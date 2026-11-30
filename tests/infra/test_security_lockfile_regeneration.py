@@ -12,6 +12,8 @@ from zipfile import ZipFile
 import pytest
 import yaml
 
+from tests.helpers.versions import python_version
+
 ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = ROOT / "scripts/check_security_lockfiles.py"
 
@@ -34,7 +36,7 @@ def _project(root: Path, tool: str, dependencies: tuple[str, ...]) -> Path:
         "[project]\n"
         f'name = "security-{tool}"\n'
         'version = "0"\n'
-        'requires-python = "==3.14.*"\n'
+        f'requires-python = "=={python_version()}.*"\n'
         f"dependencies = [\n{listed}]\n"
         "\n[tool.uv]\n"
         "package = false\n"

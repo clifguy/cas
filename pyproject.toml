@@ -2,7 +2,7 @@
 name = "cas"
 dynamic = ["version"]
 description = "Clif's Agentic System: SAGE, ROOT Harness, and CAS Application"
-requires-python = ">=3.14"
+requires-python = ">=3.15"
 dependencies = [
     # Hosted abstraction provider (Claude). Cross-platform pure-Python SDK with
     # no Apple-Silicon constraint, so it stays in the base dependency set and the
@@ -112,7 +112,7 @@ test = [
     "reportlab>=4.0",
     "Pillow>=10.0",
     "import-linter>=2.11",
-    "ruff==0.15.12",
+    "ruff==0.17.6",
 ]
 mlx = [
     # Apple-Silicon-only; the marker keeps it out of the Linux resolution path
@@ -123,7 +123,7 @@ ocr = [
     "ocrmypdf>=16.0",
 ]
 dev = [
-    "ruff==0.15.12",
+    "ruff==0.17.6",
     "pre-commit>=4.0",
 ]
 
@@ -153,7 +153,7 @@ include = ["sage*", "root_harness*", "app*"]
 # Held to the Python version declared in `versions.json` by the parity gate in
 # `tests/infra/test_shared_version_parity.py`. A Ruff target below the version
 # the project requires lints against a language level nothing here runs.
-target-version = "py314"
+target-version = "py315"
 line-length = 100
 extend-exclude = [".venv"]
 

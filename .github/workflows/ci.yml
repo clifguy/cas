@@ -458,6 +458,17 @@ jobs:
           # is self-contained and the base's own `scripts/` stays untouched.
           cp scripts/check_test_surface.py "${RUNNER_TEMP}/check_test_surface.py"
           cd "${RUNNER_TEMP}/base"
+          # The interpreter is the base's own too. setup-uv exported this
+          # revision's declared Python as UV_PYTHON, and a base whose lock was
+          # resolved for an earlier Python can have no wheels for this one, so
+          # a Python-version change would otherwise fail here before measuring
+          # anything. A base that predates the declaration keeps this
+          # revision's interpreter.
+          base_python="$(jq -r '.python.version // empty' versions.json 2>/dev/null || true)"
+          if [ -n "$base_python" ]; then
+            export UV_PYTHON="$base_python"
+          fi
+          echo "measuring the base under Python ${UV_PYTHON}"
           uv sync --locked --extra test
           .venv/bin/python "${RUNNER_TEMP}/check_test_surface.py" \
             --emit --out "${RUNNER_TEMP}/base.json"
@@ -602,7 +613,7 @@ jobs:
 
       - uses: astral-sh/ruff-action@278981a28ce3188b1e39527901f38254bf3aac89 # v4.1.0
         with:
-          version: 0.15.12
+          version: 0.17.6
 
       - run: ruff check --diff .
       - run: ruff format --check .

@@ -3,7 +3,7 @@
 # `# frozen:` version comment. Keep the ruff pin in step with pyproject.toml.
 repos:
   - repo: https://github.com/astral-sh/ruff-pre-commit
-    rev: 6fec9b7edb08fd9989088709d864a7826dc74e80  # frozen: v0.15.12
+    rev: 9026c9127e153371d7a78dfcb0c45ae2046a3d10  # frozen: v0.17.6
     hooks:
       - id: ruff
         args: [--fix]
