@@ -40,7 +40,7 @@
 # while silently receiving no further updates. The `python-base` alias below is how
 # several stages share one definition point without hiding it from the updater.
 # `tests/deploy/test_dependabot_base_image_coverage.py` enforces this.
-FROM python:3.14-slim@sha256:9aaa474097d094040649f2162a627c0049b408f52138d980916788d80f04802f AS python-base
+FROM python:3.14-slim@sha256:f57c4c23b985d95deea5bc5249e2f9c8a512b4cc9d5d3fd31900cbd2f5f0a604 AS python-base
 
 # uv drives the install from the committed lockfile (byte-identical to CI). It is
 # a stage rather than a bare `COPY --from=<image>` for the visibility reason above.
