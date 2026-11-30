@@ -6,7 +6,7 @@
 vulnerabilities:
   - id: CVE-2026-124851
     statement: >-
-      zstd (libzstd1) in the python:3.14-slim base. The fixed Debian package
+      zstd (libzstd1) in the python:3.15-slim base. The fixed Debian package
       (1.5.7+dfsg-1+deb13u1) postdates the newest published base digest;
       taking it would mean an apt-get upgrade in the image, which gives up the
       digest-pinned base's property that two builds of one commit start from

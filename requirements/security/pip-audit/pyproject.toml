@@ -1,7 +1,7 @@
 [project]
 name = "security-pip-audit"
 version = "0"
-requires-python = "==3.14.*"
+requires-python = "==3.15.*"
 dependencies = [
     "pip-audit==2.10.1",
 ]
