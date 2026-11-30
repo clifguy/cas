@@ -1,4 +1,9 @@
 version: 2
+# Every block waits seven days after a release before proposing it, so a
+# compromised or broken release has time to be reported and yanked upstream
+# before it reaches a pull request here. Cooldown applies to version updates
+# only; Dependabot security updates are not delayed. zizmor's
+# dependabot-cooldown audit holds this in the Security workflow.
 updates:
   # Routine uv version-update PRs are disabled (limit 0): the uv ecosystem
   # rewrites pyproject.toml floors/pins rather than doing lockfile-only updates
@@ -14,12 +19,16 @@ updates:
     schedule:
       interval: "weekly"
     open-pull-requests-limit: 0
+    cooldown:
+      default-days: 7
 
   - package-ecosystem: "github-actions"
     directory: "/"
     schedule:
       interval: "weekly"
     open-pull-requests-limit: 5
+    cooldown:
+      default-days: 7
 
   # Each security-workflow tool is its own non-package uv project, holding an
   # exact pin for the tool (and any floor it needs on a dependency), with a
@@ -38,6 +47,8 @@ updates:
     schedule:
       interval: "weekly"
     open-pull-requests-limit: 3
+    cooldown:
+      default-days: 7
 
   # The two root Dockerfiles digest-pin every base image they resolve, so that
   # two builds of one commit start from the same bases — the property the deploy
@@ -64,6 +75,8 @@ updates:
     schedule:
       interval: "weekly"
     open-pull-requests-limit: 5
+    cooldown:
+      default-days: 7
     ignore:
       # The SPA-builder base tracks the Node *runtime* major the rest of the
       # frontend toolchain is held to — the `setup-node` pins in ci.yml and the
@@ -96,6 +109,8 @@ updates:
     schedule:
       interval: "weekly"
     open-pull-requests-limit: 5
+    cooldown:
+      default-days: 7
     ignore:
       # @types/node tracks the Node *runtime* major, not the latest published
       # major. CI and the container SPA build run Node 26 (the `node.major` in
