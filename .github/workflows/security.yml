@@ -6,7 +6,7 @@ name: Security
 #
 #   dependency-audit  Python packages resolved in uv.lock (pip-audit)
 #   npm-audit         production dependencies of the app/ SPA (npm audit)
-#   workflow-lint     GitHub Actions workflows (zizmor)
+#   workflow-lint     GitHub Actions workflows and Dependabot config (zizmor)
 #   iac-scan          the compiled Azure deployment template (Checkov)
 #   secret-history    the whole git history, every branch (gitleaks)
 #
@@ -152,7 +152,7 @@ jobs:
       - name: Run zizmor
         run: |
           set -euo pipefail
-          "${RUNNER_TEMP}/zizmor/bin/zizmor" --offline --min-severity medium .github/workflows
+          "${RUNNER_TEMP}/zizmor/bin/zizmor" --offline --min-severity medium .github
 
   iac-scan:
     # Checkov reads the compiled ARM template rather than the Bicep sources:
