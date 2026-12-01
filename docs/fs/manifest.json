@@ -2,7 +2,7 @@
   "title": "CAS Formal Substrate Manifest",
   "description": "Inventory and version tracking for the CAS Formal Substrate (CAS-ADR-008). Each artifact's version is the release MAJOR.MINOR in which it last changed, or null until a release first publishes it; no counter is assigned when a change is authored. revision_history is assembled per release: a change adds a numberless change record under changes/unreleased/, and the release step folds every unreleased record into one entry for the new release, newest first. Entries written before this scheme, which carry a substrate counter in their version field, follow the release entries and are kept verbatim.",
   "manifest_version": "1.0",
-  "manifest_date": "2026-11-16",
+  "manifest_date": "2026-11-30",
   "json_schema_dialect": "https://json-schema.org/draft/2020-12/schema",
   "organization": {
     "description": "The formal substrate is organized by component (SAGE, ROOT Harness) with domain-specific configuration files produced by domain instantiation documents. Each component directory contains configuration schemas (JSON Schema), API operation contracts (OpenAPI 3.1.0), and data model schemas (JSON Schema) as appropriate.",
@@ -84,7 +84,7 @@
       "path": "sage/sage_core_api.openapi.yaml",
       "title": "SAGE Core API",
       "status": "draft",
-      "version": "3.9",
+      "version": "3.10",
       "role": "OpenAPI 3.1.0 specification for the SAGE Core API. Defines the REST surface for discovery, ingestion, lifecycle management, graph operations, access control, utilities, and the token-gated transfer endpoints (the byte legs of the caller-local transfer channel), plus the transfer recipe schemas the MCP tools return. Consumed by the ROOT Harness Integration Layer, MCP adapter, and CAS Application. Source authority: SAGE Architecture Reference Section 7.",
       "instantiation_checklist_items": []
     },
@@ -92,7 +92,7 @@
       "path": "cas_app_api.openapi.yaml",
       "title": "CAS Application API",
       "status": "draft",
-      "version": "3.9",
+      "version": "3.10",
       "role": "OpenAPI 3.1.0 specification for the CAS Application backend HTTP surface (mounted at the /app prefix). Defines directory scan and batch-ingest endpoints used by the CAS Application UI. Architecturally distinct from the SAGE Core API; the two specs are validated together by tests/sage/test_openapi_conformance.py and must respect URL-prefix boundaries (sage_core_api owns /sage_vaults/*, cas_app_api owns /app/*).",
       "instantiation_checklist_items": []
     },
@@ -100,7 +100,7 @@
       "path": "sage/sage_mcp_tools.catalog.json",
       "title": "SAGE MCP Tool Catalog",
       "status": "draft",
-      "version": "3.9",
+      "version": "3.10",
       "role": "The tools the SAGE MCP surfaces publish through tools/list: name, input and output schemas, annotations, and description, for the ordinary surface (/mcp) and the maintenance surface (/mcp_maint). Generated from the servers by scripts/dump_mcp_catalog.py and held to them by a test gate; the contract comparison reads it as the MCP half of the published contract.",
       "instantiation_checklist_items": []
     },
@@ -197,6 +197,73 @@
   ],
   "deferred": [],
   "revision_history": [
+    {
+      "release": "3.10",
+      "date": "2026-11-30",
+      "changes": [
+        {
+          "classification": "patch",
+          "summary": "Says on the MCP get_document tool and on the Core API document and raw-content operations that delivered bytes are the retained copy and match stored_content_hash, which differs from source_content_hash (the bytes ingested) where the source binding rewrites the copy at rest. Replaces the claim that the content is the source as ingested, and shortens the tool's delivery-mode note to the exclusivity rule its parameters already detail. The binary_content_refused message and descriptions and the body_form field now name write_to_path for the retained source bytes rather than the original bytes. The content_hash field returned with write_to_path is described as the digest of the retained copy, to compare with stored_content_hash. Description-only; no shape changes.",
+          "for_callers": ""
+        },
+        {
+          "classification": "minor",
+          "category": [
+            "capability",
+            "caller-adaptation"
+          ],
+          "summary": "Every lookup that asks whether a vault already holds some bytes now matches a document's stored_content_hash as well as its source_content_hash: the ingest duplicate refusal, the dry-run preview's duplicate verdict, batch ingest, the force re-ingest resolution, the identical-content supersede refusal, the hash-check operation (verify_hashes) and the directory scan. Where several documents carry a hash, a surviving lifecycle state still ranks first, then a delivered-digest match over a retained-copy one, then the lowest id. The duplicate_content detail gains a required matched_hash_field naming which digest matched (DuplicateContentErrorDetail in both OpenAPI specifications, the generated error contract and the MCP catalog). The hash-check, ingest and get_document descriptions say so, and the get_document descriptions add that formats kept verbatim carry equal hashes. A storage index on stored_content_hash is created idempotently at vault open; no operator step. A force re-ingest whose bytes resolve only to a retained copy (a pinned record holding them only as its copy, or, unpinned, no record delivered them) is refused with the new 409 force_reingest_retained_copy (ForceReingestRetainedCopyError in both specifications, the generated error contract and the ingest tools' error lists): reprocessing the copy under the record's provenance is a scope change the processing allowance refuses. It ships under the data-integrity exemption, without a deprecation: the old match let a downloaded copy be written as a second document, and the refusal, its required matched_hash_field and the hash check share one answer, so the two forms cannot be served side by side.",
+          "for_callers": "A file downloaded from a vault whose store rewrites its copy at rest (for example DOCX, PPTX and XLSX in a SharePoint-backed vault) is now refused on re-ingest as a duplicate of its document, instead of being ingested as a second one. verify_hashes and the directory scan report it as already held. The duplicate_content detail carries matched_hash_field, source_content_hash or stored_content_hash, saying which of the document's digests matched. A force re-ingest of a document's retained copy is refused as force_reingest_retained_copy when pinned to that document, and unpinned unless some document was delivered those exact bytes, which is then the one re-run; use recompute_pipeline on the document to re-run it. Superseding a document with its own retained copy is refused as identical_content_supersede. These ship without a deprecation under the data-integrity exemption, because the old match let a downloaded copy be written as a second document.",
+          "exemption": {
+            "kind": "data-integrity",
+            "reason": "The old lookup matched the delivered digest only, so bytes downloaded from a store that rewrites its copy at rest were ingested as a second document holding the same content, and verify_hashes reported them as new. Serving that answer beside the widened one would let callers keep writing the duplicate; the refusal and its matched_hash_field are one answer."
+          }
+        },
+        {
+          "classification": "minor",
+          "category": [
+            "operator-adaptation"
+          ],
+          "summary": "The declared Python version moves from 3.14 to 3.15 (versions.json), with requires-python, the Ruff target and the container base images (python:3.15-slim) following it. The lockfiles are re-resolved for 3.15: dependencies that had no 3.15 wheels at their previous versions are raised to releases that ship them, ocrmypdf moves to a release that no longer requires pi-heif, and huggingface-hub and beartype move past releases that imported standard-library names Python 3.15 removed. Ruff moves to a release that supports a 3.15 target. No contract change.",
+          "for_callers": "CAS now requires Python 3.15. Workstation operators install a 3.15 interpreter and recreate the virtual environment with uv sync before running the server or the suite; the container images already carry it."
+        },
+        {
+          "classification": "minor",
+          "category": [
+            "caller-adaptation"
+          ],
+          "summary": "Withdraws the deprecated timestamp form of the concurrency tokens. update_metadata's expected_version and ingest_document's expected_head_version now compare only against the document's version_token; a timestamp such as updated_at is compared like any other token and so is refused as stale_read or stale_chain_head. Refusal details carry the current version_token, and the timestamp form's deprecation warning, its parameter-description sentence and the \"in the form supplied\" wording of the stale_chain_head detail are removed from both specifications and the MCP catalog.",
+          "for_callers": "Pass version_token, read from get_document or any document record, as expected_version or expected_head_version. An updated_at timestamp is no longer accepted: it is refused as stale_read (update_metadata) or stale_chain_head (ingest_document supersede), and the refusal detail's current_version or current_head_version is the version_token to retry with.",
+          "follows_deprecation": [
+            {
+              "release": "3.3",
+              "surface": "sage_core_api",
+              "pointer": "components/schemas/IngestRequest/properties/expected_head_version/format/timestamp"
+            },
+            {
+              "release": "3.3",
+              "surface": "sage_core_api",
+              "pointer": "components/schemas/UpdateMetadataRequest/properties/expected_version/format/timestamp"
+            },
+            {
+              "release": "3.3",
+              "surface": "sage_core_api",
+              "pointer": "components/schemas/BulkMetadataItem/properties/expected_version/format/timestamp"
+            },
+            {
+              "release": "3.3",
+              "surface": "mcp",
+              "pointer": "sage/ingest_document/inputSchema/properties/expected_head_version/format/timestamp"
+            },
+            {
+              "release": "3.3",
+              "surface": "mcp",
+              "pointer": "sage/update_metadata/inputSchema/properties/items/items/properties/expected_version/format/timestamp"
+            }
+          ]
+        }
+      ]
+    },
     {
       "release": "3.9",
       "date": "2026-11-16",
