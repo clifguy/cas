@@ -367,6 +367,10 @@ async def _race_two_supersedes(
     refusal.
     """
     head = await _seed_chain_head(services, test_dir)
+    # Advance the head once, so its token differs from the one a fresh
+    # successor starts at and a report of either is distinguishable.
+    await services.graph_store.update_document(head["id"], {"title": "Advanced head"})
+    head = _parse(await get_document("test_vault", head["id"]))
     sources = {
         "a": await _write_source(test_dir, "a", "# A\n\nFirst contender."),
         "b": await _write_source(test_dir, "b", "# B\n\nSecond contender."),

@@ -970,7 +970,7 @@ paths:
             `stale_chain_head`: `expected_head_version` was supplied
             and did not match the predecessor's current version at
             supersede time. Detail carries the id and version of the
-            chain's current head and its `version_token`: the
+            chain's current head, the version being its `version_token`: the
             predecessor itself when only it has
             changed, its latest successor when it has been superseded. The
             caller can retry against that head without a further read

@@ -337,7 +337,11 @@ async def test_an_updated_at_token_is_refused_as_stale_read(vault_services):
 
 
 async def test_an_updated_at_head_token_is_refused_as_stale_chain_head(vault_services):
-    """The predecessor's own current updated_at is refused before any supersede."""
+    """The predecessor's own current updated_at is refused before any supersede.
+
+    A refused ingest carries no warnings, so the absence of a deprecation
+    warning for this parameter is held by the shipped-registry test.
+    """
     services, test_dir = vault_services
     head = await _seed(services, test_dir, "legacy_head")
     (test_dir / "legacy_head_v2.md").write_text("# legacy_head\n\nRevised content.")
@@ -353,7 +357,6 @@ async def test_an_updated_at_head_token_is_refused_as_stale_chain_head(vault_ser
     assert result["error"] == "stale_chain_head", result
     assert result["detail"]["current_head_id"] == head["id"]
     assert result["detail"]["current_head_version"] == head["version_token"]
-    assert _deprecation_warnings(result.get("warnings")) == []
     after = await _read(head["id"])
     assert after["lifecycle_status"] == "active"
     assert after["version_token"] == head["version_token"]

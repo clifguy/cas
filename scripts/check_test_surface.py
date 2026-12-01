@@ -830,7 +830,8 @@ KNOWN_TEST_REMOVALS: Final[dict[str, str]] = {
         "test_race_loser_reports_head_version_in_timestamp_form"
     ): (
         "removed with the timestamp token form: a timestamp no longer reaches the race; "
-        "test_t4_parallel_same_version_one_wins_one_stale covers the version_token report"
+        "test_t4_parallel_same_version_one_wins_one_stale covers the version_token report, "
+        "its race fixture advancing the head so the head's and successor's tokens differ"
     ),
 }
 

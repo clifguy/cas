@@ -638,7 +638,7 @@ class StaleReadError(SAGEError):
     current version at write time (CAS-ADR-038 Primitive B).
 
     Raised when a scalar-metadata write supplies an `expected_version`
-    that does not equal the document's current `updated_at`. The detail
+    that does not equal the document's current `version_token`. The detail
     envelope carries the current version so the caller can refetch
     and retry without an extra round-trip. Mirror of
     `Tier3UniqueConstraintViolation` shape per CAS-ADR-031.
