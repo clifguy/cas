@@ -17,7 +17,6 @@ from __future__ import annotations
 
 import asyncio
 import json
-from datetime import datetime
 from pathlib import Path
 
 import pytest
@@ -42,7 +41,6 @@ from sage.mcp_server import (
     update_metadata as _update_metadata_bulk,
 )
 from sage.models.schemas import Document, Edge
-from sage.services.deprecations import is_timestamp
 from tests.helpers.pipeline_wait import await_tool_idle, drain_vaults
 from tests.sage.conftest import initialize_services_for_test
 
@@ -315,7 +313,6 @@ async def _run_supersede_pair(
     sources: dict[str, str],
     contenders: dict[asyncio.Task, str],
     first_at_insert: asyncio.Event | None = None,
-    version_field: str = "version_token",
 ) -> list[dict]:
     """Run both tool calls with bounded, structured cancellation on failure."""
     async with asyncio.timeout(15):
@@ -331,7 +328,7 @@ async def _run_supersede_pair(
                         source,
                         "markdown",
                         predecessor_id=head["id"],
-                        expected_head_version=head[version_field],
+                        expected_head_version=head["version_token"],
                     )
                 )
                 contenders[task] = side
@@ -360,16 +357,14 @@ async def _race_two_supersedes(
     services: SAGEServices,
     test_dir: Path,
     monkeypatch: pytest.MonkeyPatch,
-    version_field: str = "version_token",
 ) -> tuple[dict, str, dict]:
     """Race two supersedes of one head, both holding the same token.
 
     Both initial reads see the active predecessor before either writer
     commits, so the loser passes pre-validation and reaches the locked
     version check after the winner has superseded the predecessor.
-    ``version_field`` names the head field the contenders send as
-    ``expected_head_version``. Returns the seeded head, the winner's id
-    and the loser's parsed refusal.
+    Returns the seeded head, the winner's id and the loser's parsed
+    refusal.
     """
     head = await _seed_chain_head(services, test_dir)
     sources = {
@@ -412,7 +407,7 @@ async def _race_two_supersedes(
     with monkeypatch.context() as patch:
         patch.setattr(store, "get_document", read)
         patch.setattr(store, "insert_with_supersede_atomic", insert)
-        parsed = await _run_supersede_pair(head, sources, contenders, version_field=version_field)
+        parsed = await _run_supersede_pair(head, sources, contenders)
 
     assert len(initial_reads) == 2
     assert all(state == "active" for state, _ in initial_reads.values())
@@ -446,32 +441,6 @@ async def test_t4_parallel_same_version_one_wins_one_stale(
         "current_head_id": winner_id,
         "current_head_version": winner["version_token"],
     }
-
-
-async def test_race_loser_reports_head_version_in_timestamp_form(
-    vault_services: tuple[SAGEServices, Path], monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """A deprecated timestamp token gets the successor's version as a timestamp.
-
-    The successor's ``updated_at`` can advance with pipeline work after the
-    refusal, so it is bounded rather than matched: no earlier than the
-    successor's creation, and not the archived predecessor's version.
-    """
-    services, test_dir = vault_services
-    head, winner_id, stale = await _race_two_supersedes(
-        services, test_dir, monkeypatch, version_field="updated_at"
-    )
-    head_post = _parse(await get_document("test_vault", head["id"]))
-    winner = _parse(await get_document("test_vault", winner_id))
-    detail = stale["detail"]
-    assert detail["predecessor_id"] == head["id"]
-    assert detail["expected_head_version"] == head["updated_at"]
-    assert detail["current_head_id"] == winner_id
-    reported = detail["current_head_version"]
-    assert is_timestamp(reported), detail
-    assert reported not in (head["updated_at"], head_post["updated_at"])
-    instant = datetime.fromisoformat
-    assert instant(winner["created_at"]) <= instant(reported) <= instant(winner["updated_at"])
 
 
 async def test_race_loser_retry_on_reported_head_succeeds(

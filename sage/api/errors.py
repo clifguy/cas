@@ -671,8 +671,7 @@ class StaleChainHeadError(SAGEError):
 
     Raised when an ingest with `predecessor_id` supplies an
     `expected_head_version` that does not equal the predecessor's
-    current version (its `version_token`, or `updated_at` for the
-    deprecated timestamp form) at the moment the supersede is about to
+    current `version_token` at the moment the supersede is about to
     run. The detail envelope carries the id and version of the chain's
     current head -- the predecessor when only it has changed, its latest
     successor when it has been superseded -- so the caller can use

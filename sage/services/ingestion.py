@@ -153,7 +153,6 @@ from sage.services.filename_parser import FilenameParser, ParsedMetadata
 from sage.services.graph_ops import supersedes_heads
 from sage.services.identifier_mention_inference import infer_identifier_mentions_for_document
 from sage.services.identity import generate_document_id
-from sage.services.metadata import current_version
 from sage.services.passage_split import (
     MAX_TOKENIZATION_CHARACTERS,
     embedding_input,
@@ -2459,13 +2458,13 @@ class IngestionService:
                     # that the lock above still prevents silent forks).
                     if request.expected_head_version is not None:
                         token = request.expected_head_version
-                        if current_version(fresh_pred, token) != token:
+                        if fresh_pred.version_token != token:
                             head = await self._stale_chain_head(fresh_pred)
                             raise StaleChainHeadError(
                                 predecessor_id=fresh_pred.id,
                                 expected_head_version=token,
                                 current_head_id=head.id,
-                                current_head_version=current_version(head, token),
+                                current_head_version=head.version_token,
                             )
                     transition = self._lifecycle_service.prepare_supersede(
                         fresh_pred, doc.id, modified_by=writer

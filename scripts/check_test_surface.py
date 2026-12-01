@@ -808,6 +808,30 @@ KNOWN_TEST_REMOVALS: Final[dict[str, str]] = {
         "the cache is now written by the deploy arm and an explicit write_cache caller "
         "rather than by every default-branch push"
     ),
+    ("tests/sage/test_version_token.py::test_an_updated_at_token_still_works_and_is_warned"): (
+        "replaced by test_an_updated_at_token_is_refused_as_stale_read: the deprecated "
+        "timestamp form of the concurrency tokens is withdrawn (CAS-ADR-008 clause 8)"
+    ),
+    (
+        "tests/sage/test_version_token.py::test_a_stale_updated_at_token_is_refused_in_its_own_form"
+    ): (
+        "replaced by test_an_updated_at_token_is_refused_as_stale_read: a timestamp no "
+        "longer has a form of its own; refusals carry the version_token"
+    ),
+    (
+        "tests/sage/test_version_token.py::"
+        "test_an_updated_at_head_token_still_supersedes_and_is_warned"
+    ): (
+        "replaced by test_an_updated_at_head_token_is_refused_as_stale_chain_head: the "
+        "deprecated timestamp form of expected_head_version is withdrawn"
+    ),
+    (
+        "tests/sage/test_expected_head_version.py::"
+        "test_race_loser_reports_head_version_in_timestamp_form"
+    ): (
+        "removed with the timestamp token form: a timestamp no longer reaches the race; "
+        "test_t4_parallel_same_version_one_wins_one_stale covers the version_token report"
+    ),
 }
 
 

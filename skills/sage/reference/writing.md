@@ -141,8 +141,8 @@ silently replaces work you never saw.
 
 Read the predecessor with `get_document` immediately before the call. Pass
 that read's `version_token` as `expected_head_version`, and carry forward the
-metadata that read shows. Never pass `updated_at`: the timestamp form is
-deprecated and may stop being accepted. Pipeline work does not advance the
+metadata that read shows. Never pass `updated_at`: a timestamp is refused as
+stale on current deployments, and only deprecated on older ones. Pipeline work does not advance the
 token, so the read need not wait for indexing or abstraction. If the record has
 no `version_token`, the deployment predates it. Stop and report that rather
 than passing a timestamp.

@@ -83,8 +83,6 @@ def test_the_shipped_registry_is_valid_and_holds_its_declared_forms() -> None:
     assert {
         (d.operation, d.form, d.parameter, d.value, d.field) for d in deprecations.DEPRECATIONS
     } == {
-        ("ingest_document", DeprecatedForm.FORMAT, "expected_head_version", "timestamp", None),
-        ("update_metadata", DeprecatedForm.FORMAT, "expected_version", "timestamp", None),
         (
             "search",
             DeprecatedForm.RESPONSE_FIELD,

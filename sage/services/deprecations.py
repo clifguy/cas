@@ -194,10 +194,6 @@ RESPONSE_FIELD_COMPONENTS: Final[Mapping[str, tuple[type[BaseModel], ...]]] = {
     for operation in COVERAGE_OPERATIONS
 }
 
-#: The date from which an ``updated_at`` concurrency token may stop being
-#: accepted (CAS-ADR-038, CAS-ADR-008 clause 8).
-TIMESTAMP_TOKEN_ADAPTATION: Final[dt.date] = dt.date(2026, 12, 1)
-
 #: The date from which a served processing identity may stop carrying its own
 #: configuration (CAS-ADR-008 clause 8, CAS-ADR-059).
 IDENTITY_CONFIGURATION_ADAPTATION: Final[dt.date] = dt.date(2027, 1, 4)
@@ -205,22 +201,6 @@ IDENTITY_CONFIGURATION_ADAPTATION: Final[dt.date] = dt.date(2027, 1, 4)
 #: Every deprecated form currently served. An entry names the operation id the
 #: REST operation and the MCP tool share, and stays until the adaptation ships.
 DEPRECATIONS: tuple[Deprecation, ...] = (
-    Deprecation(
-        operation="ingest_document",
-        form=DeprecatedForm.FORMAT,
-        parameter="expected_head_version",
-        value="timestamp",
-        replacement="the predecessor's version_token",
-        earliest_adaptation=TIMESTAMP_TOKEN_ADAPTATION,
-    ),
-    Deprecation(
-        operation="update_metadata",
-        form=DeprecatedForm.FORMAT,
-        parameter="expected_version",
-        value="timestamp",
-        replacement="the document's version_token",
-        earliest_adaptation=TIMESTAMP_TOKEN_ADAPTATION,
-    ),
     *(
         Deprecation(
             operation=operation,
