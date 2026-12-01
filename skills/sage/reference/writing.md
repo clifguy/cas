@@ -141,8 +141,9 @@ silently replaces work you never saw.
 
 Read the predecessor with `get_document` immediately before the call. Pass
 that read's `version_token` as `expected_head_version`, and carry forward the
-metadata that read shows. Never pass `updated_at`: the timestamp form is
-deprecated and may stop being accepted. Pipeline work does not advance the
+metadata that read shows. Never pass `updated_at`: a deployment that serves
+`version_token` either refuses a timestamp as stale or accepts it only as a
+deprecated form. Pipeline work does not advance the
 token, so the read need not wait for indexing or abstraction. If the record has
 no `version_token`, the deployment predates it. Stop and report that rather
 than passing a timestamp.
@@ -150,8 +151,10 @@ than passing a timestamp.
 A refused supersession is a finding, not a transient fault. Never retry it,
 not even with the current version the refusal reports.
 
-- `stale_chain_head`: the predecessor changed after your read, through a
-  patch, a lifecycle move or another supersession. Do not infer which from the
+- `stale_chain_head`: the version you passed is not the predecessor's
+  current `version_token`. Either it changed after your read, through a patch,
+  a lifecycle move or another supersession, or you passed something other than
+  its `version_token`, such as `updated_at`. Do not infer which from the
   refusal's detail. Resolve the head with `chain`. If the head is still the
   predecessor, another writer changed it: report its current version. If the
   head has moved, another supersession landed: report both heads. Stop either

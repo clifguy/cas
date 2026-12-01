@@ -5612,7 +5612,7 @@ SCHEMAS = json.loads(
         "type": "string"
       },
       "current_head_version": {
-        "description": "Version of the current head, in the form `expected_head_version` was supplied in.",
+        "description": "Version of the current head: its `version_token`.",
         "type": "string"
       },
       "expected_head_version": {

@@ -1,7 +1,7 @@
 """Metadata update logic for the update_metadata endpoint (BH-005, BH-006)."""
 
 import re
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 from typing import Annotated, Callable, NamedTuple
 
 import jsonschema
@@ -44,7 +44,6 @@ from sage.services._dry_run import doc_type_requirements
 from sage.services._tier3_uniqueness import require_active_unique_keys, set_fields
 from sage.services.deprecations import (
     carried_components,
-    is_timestamp,
     response_field_warnings,
     warnings_for,
     with_item_coverage_warnings,
@@ -52,36 +51,6 @@ from sage.services.deprecations import (
 from sage.services.document_surface import refresh_derived_retrieval_text
 from sage.storage.locks import DocumentLockManager
 from sage.storage.tier3_uniqueness import Tier3UniqueViolation
-
-
-def _wire_version(ts: datetime) -> str:
-    """Render a document version (`updated_at`) in the canonical wire form.
-
-    Pydantic v2 serializes UTC datetimes to ISO 8601 with a `Z` suffix
-    in JSON output; this mirrors that form so callers can round-trip
-    the value as `expected_version` without timezone normalization on
-    their side. Non-UTC timestamps fall through to the default
-    isoformat — they never appear in practice because document
-    timestamps are stamped as `datetime.now(timezone.utc)`.
-    """
-    iso = ts.isoformat()
-    if ts.tzinfo is not None and ts.utcoffset() == timedelta(0):
-        return iso.replace("+00:00", "Z")
-    return iso
-
-
-def current_version(doc: Document, token: str) -> str:
-    """The document's current version, in the form of the token it is compared with.
-
-    The token is ``version_token``, which only a caller-meaningful write
-    advances (CAS-ADR-038). A timestamp is the deprecated earlier form: the
-    document's ``updated_at``, compared as it always was, pipeline writes
-    included. Answering in the caller's own form keeps a refusal's detail
-    usable for the caller's next attempt in either form.
-    """
-    if is_timestamp(token):
-        return _wire_version(doc.updated_at)
-    return doc.version_token
 
 
 def _compute_metadata_changes(pre_doc: Document, updates: dict) -> list[FieldChange]:
@@ -263,12 +232,11 @@ class MetadataService:
             # inside the per-document lock so a concurrent winner has
             # already advanced the version before the loser observes it.
             if request.expected_version is not None:
-                current = current_version(doc, request.expected_version)
-                if current != request.expected_version:
+                if doc.version_token != request.expected_version:
                     raise StaleReadError(
                         document_id=document_id,
                         expected_version=request.expected_version,
-                        current_version=current,
+                        current_version=doc.version_token,
                     )
 
             updates: dict = {}

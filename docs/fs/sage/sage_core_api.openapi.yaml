@@ -970,8 +970,8 @@ paths:
             `stale_chain_head`: `expected_head_version` was supplied
             and did not match the predecessor's current version at
             supersede time. Detail carries the id and version of the
-            chain's current head, the version in the form the token was
-            supplied in: the predecessor itself when only it has
+            chain's current head, the version being its `version_token`: the
+            predecessor itself when only it has
             changed, its latest successor when it has been superseded. The
             caller can retry against that head without a further read
             (CAS-ADR-038 Primitive C).
@@ -6094,11 +6094,7 @@ components:
             the document's current version inside the per-document lock
             at write time; a mismatch is refused with a `stale_read` 409
             carrying the current version. When omitted (the default),
-            the write is last-writer-wins. A timestamp (the document's
-            `updated_at`, the earlier token) is deprecated: it is
-            compared with `updated_at`, which pipeline work advances,
-            draws a warning, and may stop being accepted from
-            2026-12-01.
+            the write is last-writer-wins.
         dry_run:
           type: boolean
           default: false
@@ -6332,11 +6328,7 @@ components:
             version of the chain's current head: the predecessor itself
             when only it has changed, its latest successor when it has been
             superseded. When omitted, the supersede proceeds
-            without a version check. A timestamp (the predecessor's
-            `updated_at`, the earlier token) is deprecated: it is
-            compared with `updated_at`, which pipeline work advances,
-            draws a warning, and may stop being accepted from
-            2026-12-01. Requires `predecessor_id`; supplied on a
+            without a version check. Requires `predecessor_id`; supplied on a
             fresh-chain ingest it returns 400
             `expected_head_version_requires_predecessor`.
         tier3_metadata:
@@ -7599,10 +7591,7 @@ components:
             current version inside its per-document lock; a mismatch
             surfaces a `stale_read` per-item error without aborting the
             batch (CAS-ADR-029). When omitted, the write is
-            last-writer-wins. A timestamp (the document's `updated_at`,
-            the earlier token) is deprecated: it is compared with
-            `updated_at`, which pipeline work advances, draws a warning,
-            and may stop being accepted from 2026-12-01.
+            last-writer-wins.
 
     BulkMetadataRequest:
       type: object
@@ -14170,8 +14159,7 @@ components:
         current_head_version:
           type: string
           description: >-
-            Version of the current head, in the form
-            `expected_head_version` was supplied in.
+            Version of the current head: its `version_token`.
       description: Additional context for this refusal.
     StaleChainHeadError:
       type: object

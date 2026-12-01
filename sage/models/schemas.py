@@ -1446,11 +1446,8 @@ class IngestRequest(BaseModel):
             "a `stale_chain_head` 409 carrying the id and version of the chain's "
             "current head: the predecessor itself when only it has changed, its latest "
             "successor when it has been superseded. "
-            "When omitted, the supersede proceeds without a version check. A "
-            "timestamp (the predecessor's `updated_at`, the earlier token) is "
-            "deprecated: it is compared with `updated_at`, which pipeline work "
-            "advances, draws a warning, and may stop being accepted from "
-            "2026-12-01. Requires `predecessor_id`; supplied on a fresh-chain "
+            "When omitted, the supersede proceeds without a version check. "
+            "Requires `predecessor_id`; supplied on a fresh-chain "
             "ingest it returns 400 "
             "`expected_head_version_requires_predecessor`."
         ),
@@ -2409,10 +2406,7 @@ class UpdateMetadataRequest(BaseModel):
             "document's current version inside the per-document lock at write "
             "time; a mismatch is refused with a `stale_read` 409 carrying the "
             "current version. When omitted (the default), the write is "
-            "last-writer-wins. A timestamp (the document's `updated_at`, the "
-            "earlier token) is deprecated: it is compared with `updated_at`, "
-            "which pipeline work advances, draws a warning, and may stop being "
-            "accepted from 2026-12-01."
+            "last-writer-wins."
         ),
     )
     dry_run: bool = Field(
@@ -2545,10 +2539,7 @@ class BulkMetadataItem(BaseModel):
             "does not advance. Verified against the document's current version "
             "inside its per-document lock; a mismatch surfaces a `stale_read` "
             "per-item error without aborting the batch (CAS-ADR-029). When "
-            "omitted, the write is last-writer-wins. A timestamp (the "
-            "document's `updated_at`, the earlier token) is deprecated: it is "
-            "compared with `updated_at`, which pipeline work advances, draws a "
-            "warning, and may stop being accepted from 2026-12-01."
+            "omitted, the write is last-writer-wins."
         ),
     )
 

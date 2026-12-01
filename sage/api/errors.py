@@ -638,7 +638,7 @@ class StaleReadError(SAGEError):
     current version at write time (CAS-ADR-038 Primitive B).
 
     Raised when a scalar-metadata write supplies an `expected_version`
-    that does not equal the document's current `updated_at`. The detail
+    that does not equal the document's current `version_token`. The detail
     envelope carries the current version so the caller can refetch
     and retry without an extra round-trip. Mirror of
     `Tier3UniqueConstraintViolation` shape per CAS-ADR-031.
@@ -671,8 +671,7 @@ class StaleChainHeadError(SAGEError):
 
     Raised when an ingest with `predecessor_id` supplies an
     `expected_head_version` that does not equal the predecessor's
-    current version (its `version_token`, or `updated_at` for the
-    deprecated timestamp form) at the moment the supersede is about to
+    current `version_token` at the moment the supersede is about to
     run. The detail envelope carries the id and version of the chain's
     current head -- the predecessor when only it has changed, its latest
     successor when it has been superseded -- so the caller can use

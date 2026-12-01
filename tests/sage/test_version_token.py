@@ -7,8 +7,8 @@ a replacement of the document's content. Pipeline work -- status stamps,
 abstract writes, re-projection -- leaves it alone, so a token read while a
 document is still being indexed or abstracted stays valid.
 
-The earlier token, the document's ``updated_at``, is still accepted with its
-earlier comparison and is deprecated: a call that uses it is warned.
+A timestamp, such as the document's ``updated_at``, is compared like any other
+token and so is refused as stale.
 """
 
 from __future__ import annotations
@@ -317,37 +317,31 @@ async def test_concurrent_store_writes_each_advance_the_token(vault_services):
 
 
 # ---------------------------------------------------------------------------
-# The deprecated updated_at form
+# A timestamp is a token like any other
 # ---------------------------------------------------------------------------
 
 
-async def test_an_updated_at_token_still_works_and_is_warned(vault_services):
+async def test_an_updated_at_token_is_refused_as_stale_read(vault_services):
+    """The document's own current updated_at is refused, unwarned, with the token."""
     services, test_dir = vault_services
     doc = await _seed(services, test_dir, "legacy")
 
     result = await _patch(doc["id"], title="Legacy", expected_version=doc["updated_at"])
-    assert result["status"] == "success", result
-    warnings = _deprecation_warnings(result.get("warnings"))
-    assert len(warnings) == 1
-    assert "expected_version" in warnings[0]
-    assert "version_token" in warnings[0]
-
-
-async def test_a_stale_updated_at_token_is_refused_in_its_own_form(vault_services):
-    """The deprecated form keeps its old comparison, pipeline writes included."""
-    services, test_dir = vault_services
-    doc = await _seed(services, test_dir, "legacy_stale")
-
-    await _stamp(services, doc["id"])
-    current = await _read(doc["id"])
-
-    result = await _patch(doc["id"], title="Late", expected_version=doc["updated_at"])
-    assert result["status"] == "error"
+    assert result["status"] == "error", result
     assert result["error"]["error"] == "stale_read"
-    assert result["error"]["detail"]["current_version"] == current["updated_at"]
+    assert result["error"]["detail"]["current_version"] == doc["version_token"]
+    assert _deprecation_warnings(result.get("warnings")) == []
+    after = await _read(doc["id"])
+    assert after["title"] == doc["title"]
+    assert after["version_token"] == doc["version_token"]
 
 
-async def test_an_updated_at_head_token_still_supersedes_and_is_warned(vault_services):
+async def test_an_updated_at_head_token_is_refused_as_stale_chain_head(vault_services):
+    """The predecessor's own current updated_at is refused before any supersede.
+
+    A refused ingest carries no warnings, so the absence of a deprecation
+    warning for this parameter is held by the shipped-registry test.
+    """
     services, test_dir = vault_services
     head = await _seed(services, test_dir, "legacy_head")
     (test_dir / "legacy_head_v2.md").write_text("# legacy_head\n\nRevised content.")
@@ -360,10 +354,12 @@ async def test_an_updated_at_head_token_still_supersedes_and_is_warned(vault_ser
             expected_head_version=head["updated_at"],
         )
     )
-    assert "error" not in result, result
-    warnings = _deprecation_warnings(result.get("warnings"))
-    assert len(warnings) == 1
-    assert "expected_head_version" in warnings[0]
+    assert result["error"] == "stale_chain_head", result
+    assert result["detail"]["current_head_id"] == head["id"]
+    assert result["detail"]["current_head_version"] == head["version_token"]
+    after = await _read(head["id"])
+    assert after["lifecycle_status"] == "active"
+    assert after["version_token"] == head["version_token"]
 
 
 # ---------------------------------------------------------------------------
