@@ -25,10 +25,13 @@ destructive, and every vault-scoped tool reading as open-world. So:
     state; writing a cached or derived artifact counts as a write.
 
 ``destructiveHint``
-    Declared on every writer, and left unset on read-only tools, where
-    the specification says it carries no meaning. False marks a writer
-    whose updates are purely additive; True marks one that can overwrite
-    or remove state a caller already has.
+    Declared on every tool. On a writer, False marks purely additive
+    updates and True marks one that can overwrite or remove state a
+    caller already has. On a read-only tool it is False: the
+    specification gives the hint no meaning when ``readOnlyHint`` is
+    true, but a client that applies the omitted-field default without
+    consulting ``readOnlyHint`` would otherwise treat every read as
+    destructive and confirm each call.
 
 ``openWorldHint``
     False throughout. SAGE operates on a closed vault domain. The one
@@ -53,10 +56,12 @@ from typing import Final
 
 from mcp.types import ToolAnnotations
 
-#: No code path mutates vault state. ``destructiveHint`` is left unset:
-#: the specification gives it no meaning when ``readOnlyHint`` is true.
+#: No code path mutates vault state. ``destructiveHint`` is declared False
+#: so a client that defaults an omitted hint never reads a read as
+#: destructive.
 READ_ONLY: Final[ToolAnnotations] = ToolAnnotations(
     readOnlyHint=True,
+    destructiveHint=False,
     openWorldHint=False,
 )
 
