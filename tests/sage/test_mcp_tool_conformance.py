@@ -1057,9 +1057,11 @@ def _annotation_resolves_to(annotation: Any, target: type) -> bool:
 # and every vault-scoped tool reading as open-world. So:
 #
 #   - `readOnlyHint` is declared on all tools.
-#   - `destructiveHint` is declared on every tool that mutates state and
-#     left unset on read-only tools, where the specification says it
-#     carries no meaning.
+#   - `destructiveHint` is declared on every tool, False on read-only
+#     tools. The specification gives it no meaning when `readOnlyHint` is
+#     true, but a client that applies the omitted-field default without
+#     consulting `readOnlyHint` would otherwise treat every read as
+#     destructive.
 #   - `openWorldHint` is False everywhere: SAGE operates on a closed
 #     vault domain, and `list_directory` -- the one tool that reaches
 #     outside the vault -- reads a caller-local filesystem, which is
@@ -1086,37 +1088,37 @@ def _annotation_resolves_to(annotation: Any, target: type) -> bool:
 # vault state. Writing a cached or derived artifact counts as a write.
 
 #: tool name -> (readOnlyHint, destructiveHint, openWorldHint).
-#: `destructiveHint` is None exactly for read-only tools.
-EXPECTED_ANNOTATIONS: dict[str, tuple[bool, bool | None, bool]] = {
+#: `destructiveHint` is declared on every tool; no entry expects None.
+EXPECTED_ANNOTATIONS: dict[str, tuple[bool, bool, bool]] = {
     # -- Read-only ---------------------------------------------------
-    "search": (True, None, False),
-    "traverse": (True, None, False),
-    "chain": (True, None, False),
-    "read_section": (True, None, False),
-    "list_headings": (True, None, False),
-    "list_staging_edges": (True, None, False),
-    "list_pending_metadata": (True, None, False),
-    "verify_hashes": (True, None, False),
-    "verify_preconditions": (True, None, False),
-    "get_filename_metadata": (True, None, False),
+    "search": (True, False, False),
+    "traverse": (True, False, False),
+    "chain": (True, False, False),
+    "read_section": (True, False, False),
+    "list_headings": (True, False, False),
+    "list_staging_edges": (True, False, False),
+    "list_pending_metadata": (True, False, False),
+    "verify_hashes": (True, False, False),
+    "verify_preconditions": (True, False, False),
+    "get_filename_metadata": (True, False, False),
     # `write_to_path` spills bytes to a caller-named path, but that is
     # caller-directed delivery -- an output channel, not a state change.
     # No code path in either tool mutates vault state, so both stay in
     # the CAS-ADR-034 read spine.
-    "get_document": (True, None, False),
-    "read_projection": (True, None, False),
+    "get_document": (True, False, False),
+    "read_projection": (True, False, False),
     # Reads the caller-local filesystem; side-effect free w.r.t. the vault.
-    "list_directory": (True, None, False),
-    "list_vaults": (True, None, False),
-    "get_vault_config": (True, None, False),
-    "get_vault_stats": (True, None, False),
-    "get_stack_config": (True, None, False),
-    "verify_vault_drift": (True, None, False),
-    "verify_vault_source_files": (True, None, False),
+    "list_directory": (True, False, False),
+    "list_vaults": (True, False, False),
+    "get_vault_config": (True, False, False),
+    "get_vault_stats": (True, False, False),
+    "get_stack_config": (True, False, False),
+    "verify_vault_drift": (True, False, False),
+    "verify_vault_source_files": (True, False, False),
     # Runs discover queries and reports a verdict; writes nothing.
-    "verify_vault_retrieval": (True, None, False),
+    "verify_vault_retrieval": (True, False, False),
     # Builds a scaffold for a vault that need not exist; creates nothing.
-    "get_default_vault_config": (True, None, False),
+    "get_default_vault_config": (True, False, False),
     # -- Write, additive only ----------------------------------------
     # Idempotent on the natural key; inserts only.
     "create_edges": (False, False, False),
@@ -1241,10 +1243,10 @@ def test_annotation_table_is_exhaustive_over_live_roster():
 def test_declared_annotations_match_expected_split(tool_name):
     """Each tool's declared hints equal the hand-maintained oracle.
 
-    ``destructiveHint`` is compared with ``is`` against the expected
-    value so that an unset hint (None) and an explicitly-declared False
-    stay distinguishable: ``==`` would let a read-only tool wrongly
-    carrying ``destructiveHint=False`` pass against an expected None.
+    Each hint is compared with ``is`` against the expected value so that
+    an unset hint (None) and an explicitly-declared False stay
+    distinguishable: an unset ``destructiveHint`` reads as true to a
+    client applying the specification default.
     """
     tool = _all_registered_tools()[tool_name]
     expected_read_only, expected_destructive, expected_open_world = EXPECTED_ANNOTATIONS[tool_name]
@@ -1259,8 +1261,8 @@ def test_declared_annotations_match_expected_split(tool_name):
     )
     assert ann.destructiveHint is expected_destructive, (
         f"{tool_name!r} declares destructiveHint={ann.destructiveHint!r}, "
-        f"expected {expected_destructive!r}. Read-only tools must leave it "
-        "unset (None); writers must declare it explicitly, since the MCP "
+        f"expected {expected_destructive!r}. Every tool must declare it "
+        "explicitly -- False on read-only tools -- since the MCP "
         "specification defaults an omitted destructiveHint to true."
     )
     assert ann.openWorldHint is expected_open_world, (
