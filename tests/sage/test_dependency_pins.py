@@ -58,7 +58,7 @@ SECURITY_FLOORS: Final[dict[str, tuple[str, str]]] = {
     "anyio": ("4.14.2", "GHSA-82r6-8w77-94w6"),
     "certifi": ("2026.10.19", "GHSA-6q48-6c7w-9gw2"),
     "cryptography": ("50.0.0", "GHSA-g6cj-pr64-35w5"),
-    "filelock": ("4.2.1", "CVE-2026-112940 / CVE-2026-112913 / CVE-2026-112907"),
+    "filelock": ("4.3.0", "CVE-2026-144334 and the rest of its advisory batch"),
     "mcp": ("1.30.0", "GHSA-84m7-p3x7-pcfv"),
     "pillow": ("13.0.0", "GHSA-4rr5-89j8-mwwm"),
     "pyjwt": ("2.15.0", "GHSA-42vr-xj54-vc7v"),
