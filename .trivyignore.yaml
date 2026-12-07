@@ -12,3 +12,19 @@ vulnerabilities:
       digest-pinned base's property that two builds of one commit start from
       identical layers. A base-image bump carrying the fix clears it.
     expired_at: 2026-12-30
+  - id: CVE-2026-107494
+    statement: >-
+      OpenSSL (libssl3t64, openssl, openssl-provider-legacy) in the
+      python:3.15-slim base: memory exhaustion by a malicious QUIC peer. Not
+      reachable here: uvicorn serves HTTP/1.1 over TCP, and nothing the images
+      run opens a QUIC connection. Of what links libssl, only the openssl
+      command and libcurl (a tesseract dependency, given only local files) can.
+      The fixed Debian package (3.5.10-1~deb13u1) postdates the newest
+      published base digest. A base-image bump carrying the fix clears it.
+    expired_at: 2026-12-30
+  - id: CVE-2026-124709
+    statement: >-
+      OpenSSL, the same packages: unbounded memory growth in a QUIC server.
+      Not reachable here: neither image runs one. Cleared by the same
+      base-image bump as CVE-2026-107494.
+    expired_at: 2026-12-30
