@@ -22,7 +22,10 @@ that machinery:
     A removal, narrowed input, or changed default must follow a deprecation of
     its target that a release after 3.0 published at least 30 days earlier, or
     claim an exemption. A deprecation the contract marks must be declared by a
-    record, and one a record declares must be marked (CAS-ADR-008 clause 8).
+    record, and one a record declares must be marked (CAS-ADR-008 clause 8). A
+    deprecated value format or default is stated in prose instead: its
+    declaration must name an element whose description states it, and a change
+    that drops that statement withdraws the form, so a record must follow it.
 
 ``status``
     What is waiting to be released: the unreleased records, whether a minor
@@ -127,6 +130,7 @@ _VALUE_POINTER: Final[re.Pattern[str]] = re.compile(r"/default$|/enum/|/format/[
 # enum value is a finding, but a format or default lives in prose. Withdrawing
 # one drops the deprecation from the description that stated it.
 _PROSE_VALUE_POINTER: Final[re.Pattern[str]] = re.compile(r"/default$|/format/[^/]+$")
+_FORMAT_SUFFIX: Final[re.Pattern[str]] = re.compile(r"/format/[^/]+$")
 _DEPRECATION_STATEMENT: Final[re.Pattern[str]] = re.compile("deprecat", re.IGNORECASE)
 
 
@@ -495,7 +499,7 @@ def run_check(
                 )
     _check_value_withdrawals(result, valid, head_manifest, base_contract, head_contract)
     if minor:
-        _check_deprecations(result, valid, head_manifest, today or dt.date.today())
+        _check_deprecations(result, valid, head_manifest, head_contract, today or dt.date.today())
     return result
 
 
@@ -564,6 +568,7 @@ def _check_deprecations(
     result: CheckResult,
     records: list[dict[str, Any]],
     head_manifest: Mapping[str, Any],
+    head_contract: Contract,
     today: dt.date,
 ) -> None:
     """Hold a withdrawing adaptation to a ripe deprecation, and marks to declarations."""
@@ -634,6 +639,9 @@ def _check_deprecations(
             )
     marked_at = {(f.surface, f.pointer) for f in marked}
     for surface, pointer in sorted(declared):
+        if _PROSE_VALUE_POINTER.search(pointer):
+            _check_value_statement(result, head_contract, surface, pointer)
+            continue
         if _VALUE_POINTER.search(pointer) or (surface, pointer) in marked_at:
             continue
         result.errors.append(
@@ -679,19 +687,18 @@ def _description(node: Any) -> str | None:
     return value if isinstance(value, str) else None
 
 
-def _children(document: Mapping[str, Any], node: Any, inherited: Any) -> dict[str, Any]:
+def _children(document: Mapping[str, Any], node: Any) -> dict[str, Any]:
     """The elements beneath ``node`` keyed by the pointer segment that names each.
 
     A parameter list is keyed ``<in>:<name>``, as the comparison names a
-    parameter, and an operation's list includes ``inherited``, its path item's.
-    Another list is keyed by index.
+    parameter; another list is keyed by index.
     """
     if isinstance(node, Mapping):
         return {str(key): value for key, value in node.items()}
     if not isinstance(node, list):
         return {}
     children: dict[str, Any] = {}
-    for raw in [*(inherited if isinstance(inherited, list) else []), *node]:
+    for raw in node:
         item = _follow_ref(document, raw)
         if isinstance(item, Mapping) and "name" in item and "in" in item:
             children[f"{item['in']}:{item['name']}"] = raw
@@ -700,55 +707,66 @@ def _children(document: Mapping[str, Any], node: Any, inherited: Any) -> dict[st
     return children
 
 
-def _statement(document: Mapping[str, Any], surface: str, pointer: str) -> str | None | _Absent:
-    """The description that states a value deprecation at ``pointer``.
+def _value_element(pointer: str) -> str:
+    """The pointer of the element whose default or value format ``pointer`` names."""
+    if pointer.endswith("/default"):
+        return pointer[: -len("/default")]
+    return _FORMAT_SUFFIX.sub("", pointer)
 
-    That is the nearest description at or above the element whose value or
-    default the pointer names: a parameter's own, or an enclosing one. A
-    pointer segment may itself contain ``/`` (an OpenAPI path, a media type),
-    so each step takes the longest key that the remaining pointer starts with.
+
+def _walk(
+    document: Mapping[str, Any], node: Any, rest: str, parent: Any
+) -> list[str | None] | _Absent:
+    """The description at each step from ``node`` down the remaining pointer ``rest``.
+
+    A step's description is the element's own, or failing that the one its
+    ``$ref`` reaches. A pointer segment may itself contain ``/`` (an OpenAPI
+    path, a media type), so every key the remaining pointer starts with is
+    tried, longest first, until one resolves the rest.
     """
-    stem = _PROSE_VALUE_POINTER.sub("", pointer)
-    node: Any = document
+    resolved = _follow_ref(document, node)
+    here = _description(node) or _description(resolved)
+    if not rest:
+        return [here]
+    children = _children(document, resolved)
+    inherited = parent.get("parameters") if isinstance(parent, Mapping) else None
+    if isinstance(resolved, Mapping) and isinstance(inherited, list):
+        own = resolved.get("parameters")
+        # An operation's parameters include its path item's.
+        children["parameters"] = [*inherited, *(own if isinstance(own, list) else [])]
+    for key in sorted(
+        (k for k in children if rest == k or rest.startswith(f"{k}/")), key=len, reverse=True
+    ):
+        below = _walk(document, children[key], rest[len(key) + 1 :], resolved)
+        if not isinstance(below, _Absent):
+            return [here, *below]
+    return _ABSENT
+
+
+def _descriptions(
+    document: Mapping[str, Any], surface: str, pointer: str
+) -> list[str | None] | _Absent:
+    """The descriptions from the document root down to the element a value pointer names."""
+    root: Any = document
     if surface == "mcp":
-        node = {
+        root = {
             name: {str(tool.get("name")): tool for tool in tools if isinstance(tool, Mapping)}
             for name, tools in (document.get("surfaces") or {}).items()
             if isinstance(tools, list)
         }
-    trail: list[Any] = []
-    last_key: str | None = None
-    found: str | None = None
-    rest = stem
-    while True:
-        own = _description(node)
-        resolved = _follow_ref(document, node)
-        found = own or _description(resolved) or found
-        if not rest:
-            return found
-        # An operation's parameter list inherits its path item's, two steps up.
-        path_item = trail[-2] if last_key == "parameters" and len(trail) > 1 else None
-        inherited = path_item.get("parameters") if isinstance(path_item, Mapping) else None
-        children = _children(document, resolved, inherited)
-        if (
-            isinstance(resolved, Mapping)
-            and "parameters" not in children
-            and trail
-            and isinstance(trail[-1], Mapping)
-            and isinstance(trail[-1].get("parameters"), list)
-        ):
-            children["parameters"] = []  # an operation that only inherits parameters
-        key = max(
-            (k for k in children if rest == k or rest.startswith(f"{k}/")), key=len, default=None
-        )
-        if key is None:
-            return _ABSENT
-        trail.append(resolved)
-        node, rest, last_key = children[key], rest[len(key) + 1 :], key
+    return _walk(document, root, _value_element(pointer), None)
 
 
-def _states_deprecation(statement: str | None | _Absent) -> bool:
-    return isinstance(statement, str) and bool(_DEPRECATION_STATEMENT.search(statement))
+def _states_deprecation(description: str | None) -> bool:
+    return description is not None and bool(_DEPRECATION_STATEMENT.search(description))
+
+
+def _stating_site(descriptions: list[str | None]) -> int | None:
+    """The depth of the nearest description at or above the element, if it states a deprecation."""
+    for depth in range(len(descriptions) - 1, -1, -1):
+        if descriptions[depth] is not None:
+            return depth if _states_deprecation(descriptions[depth]) else None
+    return None
 
 
 def _check_value_withdrawals(
@@ -760,14 +778,15 @@ def _check_value_withdrawals(
 ) -> None:
     """Hold the withdrawal of a deprecated value format or default to a named deprecation.
 
-    The withdrawal is read from the description that stated the deprecation:
-    one that stated it on the base and no longer does on the head withdraws
-    the form. A deprecation a released record already followed is spent. An
+    The withdrawal is read from the description that stated the deprecation,
+    the nearest one at or above the element on the base: when neither it nor
+    any description beneath it states a deprecation on the head, the form is
+    withdrawn. A deprecation a released record already followed is spent. An
     element gone from the head is a removal the comparison reports, held by
     the finding rule instead.
     """
     followed = [
-        (str(ref.get("surface")), str(ref.get("pointer")))
+        (str(ref.get("release")), str(ref.get("surface")), str(ref.get("pointer")))
         for entry in release_entries(head_manifest)
         for record in entry.get("changes") or []
         if isinstance(record, Mapping)
@@ -784,15 +803,23 @@ def _check_value_withdrawals(
     ):
         if not _PROSE_VALUE_POINTER.search(deprecation.pointer):
             continue
-        if any(s == deprecation.surface and _covers(p, deprecation.pointer) for s, p in followed):
+        if any(
+            r == deprecation.release
+            and s == deprecation.surface
+            and _covers(p, deprecation.pointer)
+            for r, s, p in followed
+        ):
             continue
         base_document = _surface_document(base_contract, deprecation.surface)
         head_document = _surface_document(head_contract, deprecation.surface)
         if base_document is None or head_document is None:
             continue
-        before = _statement(base_document, deprecation.surface, deprecation.pointer)
-        after = _statement(head_document, deprecation.surface, deprecation.pointer)
-        if not _states_deprecation(before) or after is _ABSENT or _states_deprecation(after):
+        before = _descriptions(base_document, deprecation.surface, deprecation.pointer)
+        after = _descriptions(head_document, deprecation.surface, deprecation.pointer)
+        if isinstance(before, _Absent) or isinstance(after, _Absent):
+            continue
+        site = _stating_site(before)
+        if site is None or any(_states_deprecation(d) for d in after[site:]):
             continue
         if exempt or any(
             s == deprecation.surface and _covers(p, deprecation.pointer) for s, p in named
@@ -803,6 +830,29 @@ def _check_value_withdrawals(
             f"{deprecation.release}, is withdrawn: the description that stated the deprecation "
             "no longer does, but no added record follows it or claims an exemption "
             "(CAS-ADR-008 clause 8); see docs/fs/changes/README.md"
+        )
+
+
+def _check_value_statement(
+    result: CheckResult, contract: Contract, surface: str, pointer: str
+) -> None:
+    """A declared value-format or default deprecation names an element whose prose states it.
+
+    Its withdrawal is later read from that statement, so a deprecation the gate
+    cannot read there could be withdrawn unseen.
+    """
+    document = _surface_document(contract, surface)
+    descriptions = _ABSENT if document is None else _descriptions(document, surface, pointer)
+    if isinstance(descriptions, _Absent):
+        result.errors.append(
+            f"deprecates names {surface}:{pointer}, but this change's contract has no element "
+            f"at {_value_element(pointer)}"
+        )
+    elif _stating_site(descriptions) is None:
+        result.errors.append(
+            f"deprecates names {surface}:{pointer}, but the nearest description at or above "
+            "that element does not state the deprecation; the gate reads the form's withdrawal "
+            "from that statement, so say it is deprecated there"
         )
 
 
