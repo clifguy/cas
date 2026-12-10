@@ -621,11 +621,15 @@ async def index_bound_store(pg_pool, pg_dsn, pg_schema):
     index, and a sort has no candidate list to run out of -- so on the ordinary
     fixture the ceiling these tests guard cannot occur, and they would pass
     against the defect. Refusing the sequential scan and shrinking the candidate
-    list is what makes it reachable. ``pg_pool`` is taken for its per-test
-    truncation.
+    list is what makes it reachable. The session's iterative scan is turned off
+    explicitly, because pgvector releases differ on its default; the store sets
+    its own mode per read, so this binds only the control query. ``pg_pool`` is
+    taken for its per-test truncation.
     """
     pool = _planner_bound_pool(
-        pg_dsn, pg_schema, f"-c enable_seqscan=off -c hnsw.ef_search={_CANDIDATE_LIST}"
+        pg_dsn,
+        pg_schema,
+        f"-c enable_seqscan=off -c hnsw.ef_search={_CANDIDATE_LIST} -c hnsw.iterative_scan=off",
     )
     await pool.open()
     try:
@@ -667,6 +671,9 @@ async def _index_bound_passage_rows(
         await cur.execute("SELECT current_setting('hnsw.ef_search')")
         (setting,) = await cur.fetchone()
         assert setting == str(_CANDIDATE_LIST), "the candidate-list setting never took effect"
+        await cur.execute("SELECT current_setting('hnsw.iterative_scan')")
+        (iterative,) = await cur.fetchone()
+        assert iterative == "off", "the iterative-scan setting never took effect"
         await cur.execute(
             f"SELECT document_id FROM chunks WHERE {predicate}"  # noqa: S608
             " ORDER BY embedding <=> %s::vector LIMIT %s",
