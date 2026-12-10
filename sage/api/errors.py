@@ -2277,13 +2277,13 @@ class LocalOpenNotAvailableError(SAGEError):
 
 
 class OpenExtensionNotAllowedError(SAGEError):
-    """400: the stored source's extension is not one a source adapter reads.
+    """400: the stored source's extension is not one a non-media source adapter reads.
 
     ``POST /documents/{id}/open`` hands the file to the host OS opener, which
     runs whatever the OS associates with it. An explicit ``source_type`` at
     ingest outranks the file extension, so a stored source may carry any
     extension; the opener is limited to the document formats SAGE itself
-    ingests.
+    ingests, and never takes an image, audio or video format (CAS-ADR-061).
     """
 
     def __init__(self, extension: str) -> None:
@@ -2291,8 +2291,8 @@ class OpenExtensionNotAllowedError(SAGEError):
         super().__init__(
             "open_extension_not_allowed",
             (
-                f"The source file's extension {shown} is not a document format SAGE "
-                "ingests, so it is not handed to the host OS opener."
+                f"The source file's extension {shown} is not a non-media document "
+                "format SAGE ingests, so it is not handed to the host OS opener."
             ),
             400,
         )

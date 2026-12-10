@@ -163,6 +163,79 @@ def test_media_type_refuses_anything_but_a_bare_type_and_subtype(media_type):
         MediaProperties(media_type=media_type)
 
 
+@pytest.mark.parametrize(
+    "props",
+    [
+        {"duration_seconds": float("inf")},
+        {"duration_seconds": float("nan")},
+        {"capture_location": {"latitude": 0, "longitude": 0, "altitude": float("nan")}},
+        {"capture_location": {"latitude": 0, "longitude": 0, "altitude": float("-inf")}},
+    ],
+)
+def test_media_properties_refuse_numbers_the_stored_record_cannot_hold(props):
+    """The record is stored as jsonb, which has no NaN or infinity."""
+    with pytest.raises(ValidationError):
+        MediaProperties(media_type="video/mp4", **props)
+
+
+def test_capture_time_carries_its_offset_or_is_unset():
+    """The published form is an RFC 3339 date-time, which requires an offset."""
+    aware = MediaProperties(media_type="image/jpeg", capture_time="2026-12-01T10:00:00+09:00")
+    assert aware.capture_time.utcoffset() is not None
+    with pytest.raises(ValidationError):
+        MediaProperties(media_type="image/jpeg", capture_time="2026-12-01T10:00:00")
+
+
+@pytest.mark.parametrize(
+    "props",
+    [
+        {"width": -1},
+        {"height": -1},
+        {"capture_location": {"latitude": 90.5, "longitude": 0}},
+        {"capture_location": {"latitude": -90.5, "longitude": 0}},
+        {"capture_location": {"latitude": 0, "longitude": 180.5}},
+        {"capture_location": {"latitude": 0, "longitude": -180.5}},
+    ],
+)
+def test_media_properties_refuse_out_of_range_dimensions_and_coordinates(props):
+    with pytest.raises(ValidationError):
+        MediaProperties(media_type="image/png", **props)
+
+
+def test_body_form_vocabulary_matches_between_model_and_spec():
+    """The read model and the published enum both carry ``media``, and agree."""
+    import typing
+
+    import yaml
+
+    from sage.models.schemas import DocumentWithContent
+
+    spec = yaml.safe_load((_REPO_ROOT / "docs/fs/sage/sage_core_api.openapi.yaml").read_text())
+    published = []
+
+    def walk(node):
+        if isinstance(node, dict):
+            for key, value in node.items():
+                if key == "body_form" and isinstance(value, dict) and "enum" in value:
+                    published.append({v for v in value["enum"] if v is not None})
+                walk(value)
+        elif isinstance(node, list):
+            for item in node:
+                walk(item)
+
+    walk(spec["components"]["schemas"])
+    (literal,) = [
+        arg
+        for arg in typing.get_args(DocumentWithContent.model_fields["body_form"].annotation)
+        if arg is not type(None)
+    ]
+    modelled = set(typing.get_args(literal))
+
+    assert published, "the spec publishes no body_form enum"
+    assert "media" in modelled
+    assert all(values == modelled for values in published)
+
+
 # Every member set, so a writer that drops a nested or non-JSON-native value
 # (the capture time and location) cannot round-trip unnoticed.
 _FULL_PROPS = MediaProperties(
@@ -198,6 +271,47 @@ async def test_media_properties_round_trip_storage_and_reach_summaries(graph_sto
     assert DocumentSummary.from_document(stored_text).media_properties is None
 
 
+async def test_bootstrap_adds_the_column_to_a_vault_provisioned_without_it(
+    graph_store, pg_pool, pg_schema
+):
+    """An existing vault gains a nullable, default-free column on its next open.
+
+    Every test schema is created with the column, so this drops it to stand in
+    for a vault provisioned before the record existed, then reruns bootstrap.
+    """
+    from sage.storage.postgres.schema import bootstrap_schema
+
+    column_query = (
+        "SELECT is_nullable, column_default FROM information_schema.columns "
+        "WHERE table_schema = %s AND table_name = 'documents' "
+        "AND column_name = 'media_properties'"
+    )
+    async with pg_pool.connection() as conn:
+        await conn.execute("ALTER TABLE documents DROP COLUMN media_properties")
+        try:
+            assert await (await conn.execute(column_query, (pg_schema,))).fetchall() == []
+            await bootstrap_schema(conn, schema=pg_schema, create_extensions=False)
+            # Read before the restore below, which would otherwise supply the
+            # column a broken bootstrap left out.
+            rows = await (await conn.execute(column_query, (pg_schema,))).fetchall()
+        finally:
+            # Keep the shared session schema whole for later tests.
+            await conn.execute(
+                "ALTER TABLE documents ADD COLUMN IF NOT EXISTS media_properties jsonb"
+            )
+            await conn.commit()
+    assert rows == [("YES", None)]
+
+    doc = await _persist(
+        graph_store,
+        name="mp_upgraded",
+        source_type=SourceType.IMAGE,
+        source_path="mp_upgraded.png",
+        media_properties=_FULL_PROPS,
+    )
+    assert (await graph_store.get_document(doc.id)).media_properties == _FULL_PROPS
+
+
 async def test_media_properties_written_by_a_document_update_round_trip(graph_store):
     """The internal update path stores the record the same way insert does."""
     doc = await _persist(
@@ -211,6 +325,34 @@ async def test_media_properties_written_by_a_document_update_round_trip(graph_st
     assert (await graph_store.get_document(doc.id)).media_properties == _FULL_PROPS
 
     await graph_store.update_document(doc.id, {"media_properties": None}, advance_version=False)
+    assert (await graph_store.get_document(doc.id)).media_properties is None
+
+
+async def test_stored_record_omits_unset_properties(graph_store, pg_pool):
+    """The column holds only the properties a recording declares, never nulls."""
+    doc = await _persist(
+        graph_store, name="mp_sparse", source_type=SourceType.AUDIO, source_path="mp_sparse.mp3"
+    )
+    await graph_store.update_document(
+        doc.id,
+        {"media_properties": {"media_type": "audio/mpeg", "duration_seconds": 3.0}},
+        advance_version=False,
+    )
+    async with pg_pool.connection() as conn:
+        (stored,) = await (
+            await conn.execute("SELECT media_properties FROM documents WHERE id = %s", (doc.id,))
+        ).fetchone()
+    assert stored == {"media_type": "audio/mpeg", "duration_seconds": 3.0}
+
+
+async def test_a_record_given_as_a_mapping_is_validated_before_it_is_stored(graph_store):
+    doc = await _persist(
+        graph_store, name="mp_invalid", source_type=SourceType.IMAGE, source_path="mp_invalid.png"
+    )
+    with pytest.raises(ValidationError):
+        await graph_store.update_document(
+            doc.id, {"media_properties": {"media_type": "not a media type"}}, advance_version=False
+        )
     assert (await graph_store.get_document(doc.id)).media_properties is None
 
 
@@ -327,6 +469,26 @@ async def test_media_type_falls_back_to_the_stored_filename(
 
     assert response.body_form == "media"
     assert response.media_type == "image/png"
+
+
+async def test_media_type_falls_back_to_octet_stream_when_nothing_declares_one(
+    tmp_vault_dir, graph_store, minimal_config
+):
+    service = DocumentsService(graph_store, minimal_config)
+    _seed_bytes(tmp_vault_dir, "recording.unknownext", b"opaque")
+    doc = await _persist(
+        graph_store,
+        name="media_opaque",
+        source_type=SourceType.AUDIO,
+        source_path="recording.unknownext",
+    )
+
+    response = await service.get_document_with_content(
+        doc.id, include_content=False, write_to_path=None
+    )
+
+    assert response.body_form == "media"
+    assert response.media_type == "application/octet-stream"
 
 
 @pytest.mark.parametrize(

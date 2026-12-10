@@ -3052,8 +3052,9 @@ paths:
         cloud profile SAGE runs headless and the endpoint returns 501
         `local_open_only`. Deliver the document to a browser via
         `GET /documents/{document_id}/download-url` instead. Only a source
-        file whose extension a source adapter reads is handed to the opener;
-        any other returns 400 `open_extension_not_allowed`.
+        file whose extension a non-media source adapter reads is handed to
+        the opener; an image, audio or video format never is, and any other
+        returns 400 `open_extension_not_allowed`.
       tags: [Document Metadata]
       parameters:
         - $ref: "#/components/parameters/VaultId"
@@ -3068,8 +3069,8 @@ paths:
         "400":
           description: >-
             `open_extension_not_allowed`: the source file's extension is not
-            one a source adapter reads, so the file is not handed to the host
-            OS opener.
+            one a non-media source adapter reads, so the file is not handed to
+            the host OS opener.
 
             `invalid_vault_id`: `vault_id` is not a well-formed vault id.
 
@@ -5151,7 +5152,9 @@ components:
           type: [string, "null"]
           format: date-time
           default: null
-          description: When the recording was captured, as it declares.
+          description: >-
+            When the recording was captured, as it declares, with its UTC
+            offset. Unset when the recording declares no offset.
         capture_location:
           anyOf:
             - $ref: "#/components/schemas/MediaCaptureLocation"

@@ -13,6 +13,7 @@ from typing import Annotated, Any, Literal, Union
 
 from pydantic import (
     AfterValidator,
+    AwareDatetime,
     BaseModel,
     ConfigDict,
     Field,
@@ -548,10 +549,14 @@ class MediaCaptureLocation(BaseModel):
 
     model_config = {"extra": "forbid"}
 
+    # Finite numbers only throughout the record: it is stored as jsonb, which
+    # has no representation for NaN or infinity.
     latitude: float = Field(ge=-90, le=90, description="Latitude in decimal degrees (WGS 84).")
     longitude: float = Field(ge=-180, le=180, description="Longitude in decimal degrees (WGS 84).")
     altitude: float | None = Field(
-        default=None, description="Altitude in metres, when the recording declares one."
+        default=None,
+        allow_inf_nan=False,
+        description="Altitude in metres, when the recording declares one.",
     )
 
 
@@ -585,10 +590,17 @@ class MediaProperties(BaseModel):
         default=None, ge=0, description="Frame height in pixels, for an image or video."
     )
     duration_seconds: float | None = Field(
-        default=None, ge=0, description="Playing time in seconds, for audio or video."
+        default=None,
+        ge=0,
+        allow_inf_nan=False,
+        description="Playing time in seconds, for audio or video.",
     )
-    capture_time: datetime | None = Field(
-        default=None, description="When the recording was captured, as it declares."
+    capture_time: AwareDatetime | None = Field(
+        default=None,
+        description=(
+            "When the recording was captured, as it declares, with its UTC offset. "
+            "Unset when the recording declares no offset."
+        ),
     )
     capture_location: MediaCaptureLocation | None = Field(
         default=None, description="Where the recording was captured, as it declares."

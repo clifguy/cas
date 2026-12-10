@@ -5146,6 +5146,8 @@ def _discovery_dimension(scope: str, source_hash: str):
         # Controls: a real limitation still raises the advisory in each mode.
         (RetrievalMode.KEYWORD, "limited", "not_applicable", True),
         (RetrievalMode.SEMANTIC, "not_applicable", "limited", True),
+        # Keyword retrieval does not read embeddings, so their limit is not its own.
+        (RetrievalMode.KEYWORD, "complete", "limited", False),
     ],
 )
 async def test_coverage_advisory_on_hits_treats_not_applicable_as_settled(
