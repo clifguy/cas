@@ -947,7 +947,7 @@ def test_discover_docstring_documents_source_type_vocabulary():
     only useful if the caller can read the accepted set without a probe
     round-trip.
 
-    Anti-coincidental-pass: requires (a) every one of the nine source
+    Anti-coincidental-pass: requires (a) every one of the twelve source
     types by name, AND (b) the ``invalid_filter_value`` envelope that
     names the rejection path. Listing the key alone -- which the closed
     key-set test already checks -- would not satisfy this.
@@ -963,6 +963,9 @@ def test_discover_docstring_documents_source_type_vocabulary():
         "xlsx",
         "pptx",
         "structured_data",
+        "image",
+        "audio",
+        "video",
     ):
         assert value in doc, (
             f"search docstring is missing source_type value {value!r}. "

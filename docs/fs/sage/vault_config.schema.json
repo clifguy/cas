@@ -96,7 +96,10 @@
           "email",
           "onenote",
           "teams_chat",
-          "structured_data"
+          "structured_data",
+          "image",
+          "audio",
+          "video"
         ]
       },
       "additionalProperties": {

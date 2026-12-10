@@ -61,6 +61,7 @@ from sage.instrumentation.timing import (
     QueryTimer,
     _NullPhaseCollector,
 )
+from sage.models.coverage import ProcessingCoverage
 from sage.models.enums import (
     LIGHT_DEFAULT_THRESHOLD,
     FacetField,
@@ -181,6 +182,25 @@ _MEASURED_INLINE_CEILING_BYTES = 50000
 # mode attaches a ``recommended_limit`` hint when the serialized response
 # exceeds this budget.
 DEFAULT_MCP_INLINE_BUDGET_BYTES = 45000
+
+# Coverage scopes under which a dimension leaves no unmatched content behind:
+# everything was represented, or there was nothing to represent. Any other
+# scope (limited, unknown, pending) may hide source content a search did not
+# match (CAS-ADR-059, CAS-ADR-061).
+_DISCOVERY_SETTLED_SCOPES = frozenset({"complete", "not_applicable"})
+
+
+def coverage_limits_discovery(coverage: ProcessingCoverage, *, semantic: bool) -> bool:
+    """Whether a hit's coverage leaves unmatched source content possible.
+
+    Keyword indexing counts in every mode; passage embeddings count only for a
+    semantic search. A ``not_applicable`` dimension is a declared absence, not
+    a limitation, so it never raises the coverage advisory.
+    """
+    if coverage.keyword_indexing.scope not in _DISCOVERY_SETTLED_SCOPES:
+        return True
+    return semantic and coverage.passage_embeddings.scope not in _DISCOVERY_SETTLED_SCOPES
+
 
 # Per-field value cap applied to facet aggregation when the request
 # carries no explicit ``facet_value_limit``. Declared vocabularies sit
@@ -1315,10 +1335,9 @@ class RetrievalService:
 
             if request.mode in (RetrievalMode.SEMANTIC, RetrievalMode.KEYWORD):
                 limited = any(
-                    hit.document.processing_coverage.keyword_indexing.scope != "complete"
-                    or (
-                        request.mode == RetrievalMode.SEMANTIC
-                        and hit.document.processing_coverage.passage_embeddings.scope != "complete"
+                    coverage_limits_discovery(
+                        hit.document.processing_coverage,
+                        semantic=request.mode == RetrievalMode.SEMANTIC,
                     )
                     for hit in response.results
                 )

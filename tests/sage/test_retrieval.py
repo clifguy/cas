@@ -118,6 +118,7 @@ def _make_doc(
     version_label: str | None = None,
     relocated_from: RelocationPointer | None = None,
     relocated_to: RelocationPointer | None = None,
+    media_properties: dict | None = None,
 ) -> Document:
     now = datetime.now(timezone.utc)
     return Document(
@@ -145,6 +146,7 @@ def _make_doc(
         version_label=version_label,
         relocated_from=relocated_from,
         relocated_to=relocated_to,
+        media_properties=media_properties,
     )
 
 
@@ -5625,6 +5627,7 @@ def _doc_with_every_summary_field() -> Document:
             source_content_hash=_sha("after_move"),
             relocated_at=datetime(2026, 5, 19, 9, 0, tzinfo=timezone.utc),
         ),
+        media_properties={"media_type": "image/webp", "width": 640, "height": 480},
     )
 
 

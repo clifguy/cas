@@ -61,6 +61,7 @@ from sage.models.schemas import (
     Document,
     Edge,
     LinkRequest,
+    MediaProperties,
     RelocationPointer,
     StagingEdge,
 )
@@ -94,6 +95,20 @@ _TIER3_INDEX_NAME_FORMAT = re.compile(r"^idx_tier3_unique_[A-Za-z0-9_]+$")
 _PG_CATALOG_RELNAME_CONSTRAINT = "pg_class_relname_nsp_index"
 # Upper bound on waiting for the SHARE lock a tier3 unique index build takes.
 TIER3_INDEX_LOCK_TIMEOUT = "15s"
+
+
+def _media_properties_to_jsonb(
+    properties: MediaProperties | dict | None,
+) -> Jsonb | None:
+    """Adapt a media-properties record to its column form, or NULL.
+
+    Serialized in JSON mode so ``capture_time`` lands as an ISO-8601 string.
+    Unset optional properties are omitted rather than stored as nulls.
+    """
+    if properties is None:
+        return None
+    record = MediaProperties.model_validate(properties)
+    return Jsonb(record.model_dump(mode="json", exclude_none=True))
 
 
 def _pointer_to_jsonb(pointer: RelocationPointer | None) -> Jsonb | None:
@@ -469,10 +484,10 @@ class PostgresGraphStore(GraphStore):
                 adapter_config, metadata_confirmed, relocated_from, relocated_to,
                 created_client, created_agent, last_modified_client, last_modified_agent,
                 created_by_name, last_modified_by_name, version_token, processing_resume_stage,
-                processing_coverage
+                processing_coverage, media_properties
             ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s,
                       %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s,
-                      %s, %s, %s, %s, %s, %s, %s, %s, %s)""",
+                      %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)""",
             (
                 doc.id,
                 doc.title,
@@ -512,6 +527,7 @@ class PostgresGraphStore(GraphStore):
                 int(doc.version_token),
                 processing_stage,
                 Jsonb({"attempt": 1}) if processing_stage is not None else None,
+                _media_properties_to_jsonb(doc.media_properties),
             ),
         )
         await self._sync_document_tags(conn, doc.id, doc.tags)
@@ -706,6 +722,8 @@ class PostgresGraphStore(GraphStore):
         for agent_field in ("created_agent", "last_modified_agent"):
             if agent_field in updates:
                 updates[agent_field] = _agent_to_jsonb(updates[agent_field])
+        if "media_properties" in updates:
+            updates["media_properties"] = _media_properties_to_jsonb(updates["media_properties"])
         if "metadata_confirmed" in updates:
             updates["metadata_confirmed"] = bool(updates["metadata_confirmed"])
         if "is_chain_head" in updates:
@@ -2300,6 +2318,7 @@ class PostgresGraphStore(GraphStore):
                 f"d.document_date AS d_document_date, "
                 f"d.source_modified_at AS d_source_modified_at, "
                 f"d.processing_coverage AS d_processing_coverage, "
+                f"d.media_properties AS d_media_properties, "
                 f"d.relocated_from AS d_relocated_from, "
                 f"d.relocated_to AS d_relocated_to "
                 f"FROM {walked} t "
@@ -2330,6 +2349,7 @@ class PostgresGraphStore(GraphStore):
                     "edge_created_by_name": row["edge_created_by_name"],
                     "depth": row["depth"],
                     "d_processing_coverage": row.get("d_processing_coverage"),
+                    "d_media_properties": row.get("d_media_properties"),
                     "d_title": row["title"],
                     "d_lifecycle_status": row["lifecycle_status"],
                     "d_source_type": row["source_type"],
@@ -2516,6 +2536,12 @@ class PostgresGraphStore(GraphStore):
             pipeline_error=row["pipeline_error"],
             processing_coverage=ProcessingCoverage.model_validate(
                 row.get("processing_coverage") or {}
+            ),
+            # ``.get`` for the same reason as ``stored_content_hash`` below.
+            media_properties=(
+                MediaProperties.model_validate(row["media_properties"])
+                if row.get("media_properties")
+                else None
             ),
             tier3_metadata=row["tier3_metadata"],
             # ``.get`` for the same reason as ``stored_content_hash`` above.

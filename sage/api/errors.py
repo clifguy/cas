@@ -2228,7 +2228,10 @@ class BinaryContentRefusedError(SAGEError):
     the detail directs the caller to ``read_projection`` (CAS-ADR-039), and
     the message also names ``write_to_path`` for the retained source bytes.
     Distinct from ``document_not_found``: the document exists and is
-    readable, only not via raw-byte delivery.
+    readable, only not via raw-byte delivery. A media recording (``image``,
+    ``audio``, ``video``) is not a container: its bytes are its content, so
+    it is delivered with ``body_form`` ``media`` and never refused here
+    (CAS-ADR-061).
     """
 
     def __init__(self, document_id: str, source_type: str) -> None:

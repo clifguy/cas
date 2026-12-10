@@ -2,7 +2,7 @@
 
 from functools import cache
 
-from sage.models.enums import SourceType
+from sage.models.enums import MEDIA_SOURCE_TYPES, SourceType
 from sage.source_adapters.base import SourceAdapter
 from sage.source_adapters.docx_adapter import DocxAdapter
 from sage.source_adapters.markdown_adapter import MarkdownAdapter
@@ -31,16 +31,19 @@ def build_source_adapter_registry() -> dict[SourceType, SourceAdapter]:
 
 
 @cache
-def registered_source_extensions() -> frozenset[str]:
-    """Every file extension a registered source adapter reads, lowercased.
+def openable_source_extensions() -> frozenset[str]:
+    """The registered extensions the host OS opener may be handed, lowercased.
 
-    The union of the adapters' ``EXTENSIONS``. Ingest does not limit stored
-    sources to it, since an explicit ``source_type`` outranks the extension,
-    so a consumer that must stay within the formats SAGE reads checks a
-    stored path against this set itself.
+    Every extension a non-media source adapter reads. Ingest does not limit
+    stored sources to the registered extensions, since an explicit
+    ``source_type`` outranks the extension, so the opener checks a stored path
+    against this set itself. A media adapter's extensions are left out:
+    registering a recording format for ingest is not a decision to launch the
+    host's default viewer on agent request.
     """
     return frozenset(
         extension.lower()
-        for adapter in build_source_adapter_registry().values()
+        for source_type, adapter in build_source_adapter_registry().items()
+        if source_type not in MEDIA_SOURCE_TYPES
         for extension in adapter.EXTENSIONS
     )

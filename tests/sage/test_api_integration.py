@@ -1025,6 +1025,77 @@ async def test_open_document_extension_match_ignores_case(client, monkeypatch, t
     assert len(calls) == 1 and calls[0][1].endswith("NOTES.MD")
 
 
+class _FakePngAdapter:
+    """Registry stand-in that claims ``.png``; only its extensions are read."""
+
+    EXTENSIONS = (".png",)
+
+
+@pytest.fixture
+def png_registered_as(monkeypatch):
+    """Register a ``.png``-reading adapter under the given source type.
+
+    The registry-derived extension set is cached, so it is cleared on the way
+    in and out.
+    """
+    from sage.models.enums import SourceType
+    from sage.source_adapters import registry
+
+    original = registry.build_source_adapter_registry
+
+    def _clear() -> None:
+        registry.openable_source_extensions.cache_clear()
+
+    def _register(source_type: SourceType) -> None:
+        monkeypatch.setattr(
+            registry,
+            "build_source_adapter_registry",
+            lambda: {**original(), source_type: _FakePngAdapter()},
+        )
+        _clear()
+
+    yield _register
+    monkeypatch.setattr(registry, "build_source_adapter_registry", original)
+    _clear()
+
+
+async def test_open_document_refuses_a_media_extension_even_when_registered(
+    client, monkeypatch, tmp_vault_dir, png_registered_as
+):
+    """A media adapter's extension does not join the OS-open allow-list.
+
+    Registering a format for ingest is not a decision to hand recordings to the
+    host's default viewer; the allow-list stays the non-media formats.
+    """
+    from sage.models.enums import SourceType
+
+    png_registered_as(SourceType.IMAGE)
+    calls = _recording_popen(monkeypatch)
+    doc_id = await _ingest_markdown_named(client, tmp_vault_dir, "shot.png")
+
+    resp = await client.post(f"/sage_vaults/test_vault/documents/{doc_id}/open")
+
+    assert resp.status_code == 400
+    assert resp.json()["code"] == "open_extension_not_allowed"
+    assert calls == []
+
+
+async def test_open_document_allows_the_same_extension_under_a_non_media_type(
+    client, monkeypatch, tmp_vault_dir, png_registered_as
+):
+    """Control: the refusal above is about media, not about ``.png`` itself."""
+    from sage.models.enums import SourceType
+
+    png_registered_as(SourceType.EMAIL)
+    calls = _recording_popen(monkeypatch)
+    doc_id = await _ingest_markdown_named(client, tmp_vault_dir, "shot.png")
+
+    resp = await client.post(f"/sage_vaults/test_vault/documents/{doc_id}/open")
+
+    assert resp.status_code == 200
+    assert len(calls) == 1 and calls[0][1].endswith("shot.png")
+
+
 async def test_open_document_missing_file_404(client, tmp_vault_dir):
     """If the source file is missing on disk, return content_file_missing (404)."""
     resp1 = await client.post(

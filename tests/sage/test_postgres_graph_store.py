@@ -253,6 +253,7 @@ def test_pg_row_to_document_populates_every_field():
             "trust": "asserted",
             "source": "parameter",
         },
+        "media_properties": {"media_type": "video/mp4", "width": 1920, "height": 1080},
     }
     doc = PostgresGraphStore._row_to_document(row)
     assert doc.tags == ["a", "b"]
