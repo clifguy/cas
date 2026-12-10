@@ -786,3 +786,280 @@ def test_a_format_less_deprecation_is_refused(tmp_path: Path) -> None:
     message = _errors(_check(repo))
 
     assert f"deprecates names sage_core_api:{pointer}, but" in message
+
+
+# ---------------------------------------------------------------------------
+# Withdrawing a value format or default
+#
+# A deprecated value format or default is stated in its parameter's
+# description, which the contract comparison does not read, so its withdrawal
+# yields no finding. The gate reads the withdrawal from the description: one
+# that stated the deprecation and no longer does withdraws the form, and an
+# added record must follow each such deprecation by name.
+# ---------------------------------------------------------------------------
+
+TIMESTAMP = f"{LIMIT}/schema/format/timestamp"
+LIMIT_DEFAULT = f"{LIMIT}/schema/default"
+QUERY = "sage/search/inputSchema/properties/query"
+QUERY_TIMESTAMP = f"{QUERY}/format/timestamp"
+LIMIT_STATED = "Page size. A timestamp value is deprecated and may stop being accepted."
+QUERY_STATED = "Query text. A timestamp value is deprecated and may stop being accepted."
+PATCH: dict[str, Any] = {"classification": "patch", "summary": "Rewords a description."}
+
+
+def _describe_limit(text: str) -> Any:
+    return lambda s: s["paths"]["/things"]["get"]["parameters"][0].__setitem__("description", text)
+
+
+def _describe_query(text: str) -> Any:
+    return lambda c: c["surfaces"]["sage"][0]["inputSchema"]["properties"]["query"].__setitem__(
+        "description", text
+    )
+
+
+def _value_deprecation(*targets: tuple[str, str]) -> dict[str, Any]:
+    return {
+        **DEPRECATION,
+        "summary": "Deprecates the timestamp form.",
+        "for_callers": "A timestamp value is deprecated.",
+        "deprecates": [
+            {
+                "surface": surface,
+                "pointer": pointer,
+                "replacement": "an integer",
+                "earliest_adaptation": "2026-11-01",
+            }
+            for surface, pointer in targets
+        ],
+    }
+
+
+def _ref(surface: str, pointer: str, release: str = "3.1") -> dict[str, str]:
+    return {"release": release, "surface": surface, "pointer": pointer}
+
+
+BOTH: tuple[tuple[str, str], ...] = (("sage_core_api", TIMESTAMP), ("mcp", QUERY_TIMESTAMP))
+
+
+def _value_deprecated_repo(
+    tmp_path: Path,
+    targets: tuple[tuple[str, str], ...] = BOTH,
+    *,
+    age: int = 60,
+    followed_in: str | None = None,
+) -> SubstrateRepo:
+    """Both descriptions state the deprecation 3.1 published ``age`` days ago; branch ``feature``.
+
+    ``followed_in`` names a later release whose record already followed every target.
+    """
+    repo = make_substrate_repo(tmp_path / "repo")
+    repo.edit_yaml(CORE_SPEC, _describe_limit(LIMIT_STATED))
+    repo.edit_json(CATALOG, _describe_query(QUERY_STATED))
+    _publish(repo, "3.1", TODAY - dt.timedelta(days=age), [_value_deprecation(*targets)])
+    if followed_in is not None:
+        _publish(
+            repo,
+            followed_in,
+            TODAY - dt.timedelta(days=10),
+            [_adaptation(follows_deprecation=[_ref(s, p) for s, p in targets])],
+        )
+    repo.commit("release 3.1 deprecates the timestamp forms")
+    repo.checkout("feature", create=True)
+    return repo
+
+
+def _withdraw(repo: SubstrateRepo) -> None:
+    """Drop the deprecation statement from both descriptions."""
+    repo.edit_yaml(CORE_SPEC, _describe_limit("Page size."))
+    repo.edit_json(CATALOG, _describe_query("Query text."))
+
+
+UNFOLLOWED = "no added record follows it or claims an exemption"
+
+
+def test_withdrawing_a_value_format_with_no_follows_block_fails(tmp_path: Path) -> None:
+    repo = _value_deprecated_repo(tmp_path, (("sage_core_api", TIMESTAMP),))
+    repo.edit_yaml(CORE_SPEC, _describe_limit("Page size."))
+    repo.add_record("withdraw-timestamp", **_adaptation())
+
+    result = _check(repo)
+
+    assert result.findings == []
+    assert len(result.errors) == 1, result.errors
+    assert f"sage_core_api:{TIMESTAMP}" in result.errors[0]
+    assert "release 3.1" in result.errors[0]
+    assert UNFOLLOWED in result.errors[0]
+
+
+@pytest.mark.parametrize(
+    ("named", "omitted"),
+    [(BOTH[0], BOTH[1]), (BOTH[1], BOTH[0])],
+    ids=["mcp-entry-omitted", "rest-entry-omitted"],
+)
+def test_omitting_one_entry_fails_for_that_entry_alone(
+    tmp_path: Path, named: tuple[str, str], omitted: tuple[str, str]
+) -> None:
+    repo = _value_deprecated_repo(tmp_path)
+    _withdraw(repo)
+    repo.add_record("withdraw-timestamp", **_adaptation(follows_deprecation=[_ref(*named)]))
+
+    errors = _check(repo).errors
+
+    assert len(errors) == 1, errors
+    assert f"{omitted[0]}:{omitted[1]}" in errors[0]
+    assert UNFOLLOWED in errors[0]
+
+
+def test_withdrawing_a_deprecated_default_without_following_it_fails(tmp_path: Path) -> None:
+    repo = make_substrate_repo(tmp_path / "repo")
+    repo.edit_yaml(CORE_SPEC, _describe_limit("Page size. Omitting it is deprecated."))
+    _publish(
+        repo,
+        "3.1",
+        TODAY - dt.timedelta(days=60),
+        [_value_deprecation(("sage_core_api", LIMIT_DEFAULT))],
+    )
+    repo.commit("release 3.1 deprecates omitting limit")
+    repo.checkout("feature", create=True)
+    repo.edit_yaml(CORE_SPEC, _describe_limit("Page size. Required in practice."))
+    repo.add_record("withdraw-default", **_adaptation())
+
+    errors = _check(repo).errors
+
+    assert len(errors) == 1, errors
+    assert f"sage_core_api:{LIMIT_DEFAULT}" in errors[0]
+    assert UNFOLLOWED in errors[0]
+
+
+def test_a_patch_record_does_not_hide_a_value_withdrawal(tmp_path: Path) -> None:
+    repo = _value_deprecated_repo(tmp_path)
+    _withdraw(repo)
+    repo.add_record("withdraw-timestamp", **PATCH)
+
+    message = _errors(_check(repo))
+
+    assert f"sage_core_api:{TIMESTAMP}" in message
+    assert f"mcp:{QUERY_TIMESTAMP}" in message
+
+
+def test_a_complete_follows_block_passes(tmp_path: Path) -> None:
+    repo = _value_deprecated_repo(tmp_path)
+    _withdraw(repo)
+    repo.add_record(
+        "withdraw-timestamp", **_adaptation(follows_deprecation=[_ref(*t) for t in BOTH])
+    )
+
+    assert _check(repo).errors == []
+
+
+def test_an_exemption_covers_a_value_withdrawal(tmp_path: Path) -> None:
+    repo = _value_deprecated_repo(tmp_path)
+    _withdraw(repo)
+    repo.add_record(
+        "withdraw-timestamp",
+        **_adaptation(exemption={"kind": "data-integrity", "reason": "Stated for the reviewer."}),
+    )
+
+    assert _check(repo).errors == []
+
+
+def test_rewording_that_keeps_the_statement_withdraws_nothing(tmp_path: Path) -> None:
+    repo = _value_deprecated_repo(tmp_path)
+    repo.edit_yaml(CORE_SPEC, _describe_limit("Rows per page. A timestamp is deprecated."))
+    repo.edit_json(CATALOG, _describe_query("Search text. Timestamps: Deprecated."))
+    repo.add_record("reword", **PATCH)
+
+    assert _check(repo).errors == []
+
+
+def test_a_deprecation_an_earlier_release_already_followed_needs_nothing(tmp_path: Path) -> None:
+    repo = _value_deprecated_repo(tmp_path, followed_in="3.2")
+    _withdraw(repo)
+    repo.add_record("reword", **PATCH)
+
+    assert _check(repo).errors == []
+
+
+def test_a_named_but_unripe_value_withdrawal_reports_ripeness_only(tmp_path: Path) -> None:
+    repo = _value_deprecated_repo(tmp_path, age=20)
+    _withdraw(repo)
+    repo.add_record(
+        "withdraw-timestamp", **_adaptation(follows_deprecation=[_ref(*t) for t in BOTH])
+    )
+
+    message = _errors(_check(repo))
+
+    assert "is not yet ripe" in message
+    assert UNFOLLOWED not in message
+
+
+def test_a_path_level_parameter_statement_is_read(tmp_path: Path) -> None:
+    """A parameter declared on the path item is named under each operation's pointer."""
+
+    def hoist(spec: dict[str, Any]) -> None:
+        item = spec["paths"]["/things"]
+        item["parameters"] = item["get"].pop("parameters")
+
+    repo = make_substrate_repo(tmp_path / "repo")
+    repo.edit_yaml(CORE_SPEC, hoist)
+    repo.edit_yaml(
+        CORE_SPEC,
+        lambda s: s["paths"]["/things"]["parameters"][0].__setitem__("description", LIMIT_STATED),
+    )
+    _publish(
+        repo,
+        "3.1",
+        TODAY - dt.timedelta(days=60),
+        [_value_deprecation(("sage_core_api", TIMESTAMP))],
+    )
+    repo.commit("release 3.1 deprecates the timestamp form of a path-level limit")
+    repo.checkout("feature", create=True)
+    repo.edit_yaml(
+        CORE_SPEC,
+        lambda s: s["paths"]["/things"]["parameters"][0].__setitem__("description", "Page size."),
+    )
+    repo.add_record("withdraw-timestamp", **_adaptation())
+
+    errors = _check(repo).errors
+
+    assert len(errors) == 1, errors
+    assert f"sage_core_api:{TIMESTAMP}" in errors[0]
+
+
+@pytest.mark.parametrize(
+    ("site", "pointer"),
+    [
+        ("Thing", "components/schemas/Thing/properties/id/format/timestamp"),
+        ("Stamp", "components/schemas/Thing/properties/stamp/format/timestamp"),
+    ],
+    ids=["component-property", "referenced-schema"],
+)
+def test_a_component_statement_is_read_through_references(
+    tmp_path: Path, site: str, pointer: str
+) -> None:
+    """The nearest description may be an enclosing schema's, or one a ``$ref`` reaches."""
+
+    def stamp(spec: dict[str, Any]) -> None:
+        schemas = spec["components"]["schemas"]
+        schemas["Thing"]["properties"]["stamp"] = {"$ref": "#/components/schemas/Stamp"}
+        schemas["Stamp"] = {"type": "string", "description": "A stamp."}
+        schemas["Thing"]["properties"]["id"].pop("description")
+
+    def describe(text: str) -> Any:
+        return lambda s: s["components"]["schemas"][site].__setitem__("description", text)
+
+    repo = make_substrate_repo(tmp_path / "repo")
+    repo.edit_yaml(CORE_SPEC, stamp)
+    repo.edit_yaml(CORE_SPEC, describe("A timestamp value is deprecated."))
+    _publish(
+        repo, "3.1", TODAY - dt.timedelta(days=60), [_value_deprecation(("sage_core_api", pointer))]
+    )
+    repo.commit("release 3.1 deprecates a component's timestamp form")
+    repo.checkout("feature", create=True)
+    repo.edit_yaml(CORE_SPEC, describe("Plain."))
+    repo.add_record("withdraw-timestamp", **_adaptation())
+
+    errors = _check(repo).errors
+
+    assert len(errors) == 1, errors
+    assert f"sage_core_api:{pointer}" in errors[0]

@@ -150,6 +150,18 @@ follows_deprecation:
     pointer: paths//things/get/parameters/query:limit
 ```
 
+A withdrawn value format or default yields no comparison finding, since its
+deprecation lives in prose, so the gate reads the withdrawal from that prose
+instead. Take the nearest description at or above the element the pointer
+names (the parameter's own, or an enclosing one). If it mentions deprecation on
+the base and no longer does, the change withdraws the form, and an added record
+must name that deprecation in `follows_deprecation` or claim an exemption. This
+holds whatever the record's classification, and each deprecation the change
+withdraws needs its own entry. A deprecation an earlier release's record already
+followed is spent. Removing the element outright is a removal, held as above. A
+withdrawal whose new wording still mentions deprecation is not detected; name it
+anyway.
+
 **Exempt.** An adaptation ships without a deprecation, or before its window
 closes, only for a `security-exposure`, a `data-integrity` fault, or an element
 `never-served` to a caller. The record names the exemption and the reason, and

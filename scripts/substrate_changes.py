@@ -123,6 +123,11 @@ DEPRECATION_WINDOW: Final[dt.timedelta] = dt.timedelta(days=30)
 # reported at; a format, a class of values such as timestamps, as
 # ``.../format/<name>``.
 _VALUE_POINTER: Final[re.Pattern[str]] = re.compile(r"/default$|/enum/|/format/[^/]+$")
+# The value deprecations whose withdrawal the comparison cannot see: a removed
+# enum value is a finding, but a format or default lives in prose. Withdrawing
+# one drops the deprecation from the description that stated it.
+_PROSE_VALUE_POINTER: Final[re.Pattern[str]] = re.compile(r"/default$|/format/[^/]+$")
+_DEPRECATION_STATEMENT: Final[re.Pattern[str]] = re.compile("deprecat", re.IGNORECASE)
 
 
 class ReleaseRefused(RuntimeError):
@@ -488,6 +493,7 @@ def run_check(
                     + " and ".join(missing)
                     + " change that no added record names in its category"
                 )
+    _check_value_withdrawals(result, valid, head_manifest, base_contract, head_contract)
     if minor:
         _check_deprecations(result, valid, head_manifest, today or dt.date.today())
     return result
@@ -634,6 +640,169 @@ def _check_deprecations(
             f"deprecates names {surface}:{pointer}, but this change's contract does not mark it "
             "deprecated: deprecated: true in a specification, or a description opening with "
             "Deprecated: in the MCP catalog"
+        )
+
+
+class _Absent:
+    """The element a pointer names is not in the document."""
+
+
+_ABSENT: Final[_Absent] = _Absent()
+
+
+def _surface_document(contract: Contract, surface: str) -> dict[str, Any] | None:
+    return {
+        "sage_core_api": contract.sage_core_api,
+        "cas_app_api": contract.cas_app_api,
+        "mcp": contract.mcp_catalog,
+    }.get(surface)
+
+
+def _follow_ref(document: Mapping[str, Any], node: Any) -> Any:
+    """``node`` with its local ``$ref`` chain followed, or ``node`` when one does not resolve."""
+    for _ in range(16):
+        ref = node.get("$ref") if isinstance(node, Mapping) else None
+        if not isinstance(ref, str) or not ref.startswith("#/"):
+            return node
+        target: Any = document
+        for part in ref[2:].split("/"):
+            part = part.replace("~1", "/").replace("~0", "~")
+            target = target.get(part) if isinstance(target, Mapping) else None
+        if target is None:
+            return node
+        node = target
+    return node
+
+
+def _description(node: Any) -> str | None:
+    value = node.get("description") if isinstance(node, Mapping) else None
+    return value if isinstance(value, str) else None
+
+
+def _children(document: Mapping[str, Any], node: Any, inherited: Any) -> dict[str, Any]:
+    """The elements beneath ``node`` keyed by the pointer segment that names each.
+
+    A parameter list is keyed ``<in>:<name>``, as the comparison names a
+    parameter, and an operation's list includes ``inherited``, its path item's.
+    Another list is keyed by index.
+    """
+    if isinstance(node, Mapping):
+        return {str(key): value for key, value in node.items()}
+    if not isinstance(node, list):
+        return {}
+    children: dict[str, Any] = {}
+    for raw in [*(inherited if isinstance(inherited, list) else []), *node]:
+        item = _follow_ref(document, raw)
+        if isinstance(item, Mapping) and "name" in item and "in" in item:
+            children[f"{item['in']}:{item['name']}"] = raw
+    for index, raw in enumerate(node):
+        children.setdefault(str(index), raw)
+    return children
+
+
+def _statement(document: Mapping[str, Any], surface: str, pointer: str) -> str | None | _Absent:
+    """The description that states a value deprecation at ``pointer``.
+
+    That is the nearest description at or above the element whose value or
+    default the pointer names: a parameter's own, or an enclosing one. A
+    pointer segment may itself contain ``/`` (an OpenAPI path, a media type),
+    so each step takes the longest key that the remaining pointer starts with.
+    """
+    stem = _PROSE_VALUE_POINTER.sub("", pointer)
+    node: Any = document
+    if surface == "mcp":
+        node = {
+            name: {str(tool.get("name")): tool for tool in tools if isinstance(tool, Mapping)}
+            for name, tools in (document.get("surfaces") or {}).items()
+            if isinstance(tools, list)
+        }
+    trail: list[Any] = []
+    last_key: str | None = None
+    found: str | None = None
+    rest = stem
+    while True:
+        own = _description(node)
+        resolved = _follow_ref(document, node)
+        found = own or _description(resolved) or found
+        if not rest:
+            return found
+        # An operation's parameter list inherits its path item's, two steps up.
+        path_item = trail[-2] if last_key == "parameters" and len(trail) > 1 else None
+        inherited = path_item.get("parameters") if isinstance(path_item, Mapping) else None
+        children = _children(document, resolved, inherited)
+        if (
+            isinstance(resolved, Mapping)
+            and "parameters" not in children
+            and trail
+            and isinstance(trail[-1], Mapping)
+            and isinstance(trail[-1].get("parameters"), list)
+        ):
+            children["parameters"] = []  # an operation that only inherits parameters
+        key = max(
+            (k for k in children if rest == k or rest.startswith(f"{k}/")), key=len, default=None
+        )
+        if key is None:
+            return _ABSENT
+        trail.append(resolved)
+        node, rest, last_key = children[key], rest[len(key) + 1 :], key
+
+
+def _states_deprecation(statement: str | None | _Absent) -> bool:
+    return isinstance(statement, str) and bool(_DEPRECATION_STATEMENT.search(statement))
+
+
+def _check_value_withdrawals(
+    result: CheckResult,
+    records: list[dict[str, Any]],
+    head_manifest: Mapping[str, Any],
+    base_contract: Contract,
+    head_contract: Contract,
+) -> None:
+    """Hold the withdrawal of a deprecated value format or default to a named deprecation.
+
+    The withdrawal is read from the description that stated the deprecation:
+    one that stated it on the base and no longer does on the head withdraws
+    the form. A deprecation a released record already followed is spent. An
+    element gone from the head is a removal the comparison reports, held by
+    the finding rule instead.
+    """
+    followed = [
+        (str(ref.get("surface")), str(ref.get("pointer")))
+        for entry in release_entries(head_manifest)
+        for record in entry.get("changes") or []
+        if isinstance(record, Mapping)
+        for ref in _entries(record, "follows_deprecation")
+    ]
+    named = [
+        (str(ref.get("surface")), str(ref.get("pointer")))
+        for record in records
+        for ref in _entries(record, "follows_deprecation")
+    ]
+    exempt = any(isinstance(record.get("exemption"), dict) for record in records)
+    for deprecation in sorted(
+        _released_deprecations(head_manifest), key=lambda d: (d.surface, d.pointer, d.release)
+    ):
+        if not _PROSE_VALUE_POINTER.search(deprecation.pointer):
+            continue
+        if any(s == deprecation.surface and _covers(p, deprecation.pointer) for s, p in followed):
+            continue
+        base_document = _surface_document(base_contract, deprecation.surface)
+        head_document = _surface_document(head_contract, deprecation.surface)
+        if base_document is None or head_document is None:
+            continue
+        before = _statement(base_document, deprecation.surface, deprecation.pointer)
+        after = _statement(head_document, deprecation.surface, deprecation.pointer)
+        if not _states_deprecation(before) or after is _ABSENT or _states_deprecation(after):
+            continue
+        if exempt or any(
+            s == deprecation.surface and _covers(p, deprecation.pointer) for s, p in named
+        ):
+            continue
+        result.errors.append(
+            f"{deprecation.surface}:{deprecation.pointer}, deprecated in release "
+            f"{deprecation.release}, is withdrawn: the description that stated the deprecation "
+            "no longer does, but no added record follows it or claims an exemption "
+            "(CAS-ADR-008 clause 8); see docs/fs/changes/README.md"
         )
 
 
