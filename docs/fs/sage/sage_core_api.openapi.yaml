@@ -5130,7 +5130,7 @@ components:
       properties:
         media_type:
           type: string
-          minLength: 1
+          pattern: "^[A-Za-z0-9][A-Za-z0-9!#$&^_.+-]{0,126}/[A-Za-z0-9][A-Za-z0-9!#$&^_.+-]{0,126}$"
           description: Declared media type of the retained recording, such as image/png.
         width:
           type: [integer, "null"]

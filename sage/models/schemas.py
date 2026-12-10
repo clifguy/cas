@@ -555,6 +555,16 @@ class MediaCaptureLocation(BaseModel):
     )
 
 
+# A bare ``type/subtype`` media type: RFC 6838 restricted names, no parameters.
+# The value is served as a response's Content-Type, so whitespace, separators
+# and control characters are excluded by construction.
+MEDIA_TYPE_PATTERN = (
+    r"^[A-Za-z0-9][A-Za-z0-9!#$&^_.+-]{0,126}/[A-Za-z0-9][A-Za-z0-9!#$&^_.+-]{0,126}$"
+)
+
+MediaTypeStr = Annotated[str, Field(pattern=MEDIA_TYPE_PATTERN)]
+
+
 class MediaProperties(BaseModel):
     """Intrinsic properties of a media recording (CAS-ADR-061).
 
@@ -565,8 +575,7 @@ class MediaProperties(BaseModel):
 
     model_config = {"extra": "forbid"}
 
-    media_type: str = Field(
-        min_length=1,
+    media_type: MediaTypeStr = Field(
         description="Declared media type of the retained recording, such as image/png.",
     )
     width: int | None = Field(

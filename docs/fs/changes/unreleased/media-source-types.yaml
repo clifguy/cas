@@ -8,10 +8,12 @@ summary: >-
   DocumentSummary. DocumentWithContent.body_form gains the value media, and a
   nullable media_type field reports the media type of a media body. The
   search source_type filter description lists the new types. No source
-  adapter reads them yet, so they are not inferred from any extension.
+  adapter reads them yet: they are not inferred from any extension, and an
+  ingest that names one is refused with adapter_not_found.
 for_callers: >-
-  image, audio and video are accepted wherever a source_type is, including
-  search filters. A get_document read of such a document reports body_form
+  image, audio and video are valid source_type values in filters and
+  document records, including search filters. Ingest refuses them with
+  adapter_not_found until a source adapter for the type ships. A get_document read of such a document reports body_form
   media with its media_type and, with include_content, delivers the
   recording's bytes rather than refusing them; binary_content_refused still
   applies only to docx, pdf, xlsx and pptx. Documents may carry a read-only

@@ -13,6 +13,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
+import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -24,12 +25,14 @@ from sage.models.coverage import CoverageDimension, ProcessingCoverage, Processi
 from sage.models.enums import (
     BINARY_CONTAINER_SOURCE_TYPES,
     MEDIA_SOURCE_TYPES,
+    EdgeType,
     SourceType,
 )
 from sage.models.schemas import (
     BulkMetadataItem,
     Document,
     DocumentSummary,
+    Edge,
     MediaProperties,
     UpdateMetadataRequest,
 )
@@ -134,8 +137,47 @@ def test_media_properties_requires_media_type_and_refuses_undeclared_keys():
         MediaProperties(media_type="audio/mpeg", duration_seconds=-1)
 
 
+@pytest.mark.parametrize(
+    "media_type", ["image/svg+xml", "application/vnd.ms-excel", "audio/x-m4a", "VIDEO/MP4"]
+)
+def test_media_type_accepts_bare_type_and_subtype(media_type):
+    assert MediaProperties(media_type=media_type).media_type == media_type
+
+
+@pytest.mark.parametrize(
+    "media_type",
+    [
+        "",
+        "png",
+        "image/",
+        "/png",
+        "image/png; charset=binary",
+        "image/png\r\nX-Injected: 1",
+        "image /png",
+        "image/png/extra",
+    ],
+)
+def test_media_type_refuses_anything_but_a_bare_type_and_subtype(media_type):
+    """The value becomes a response Content-Type, so only the bare form is held."""
+    with pytest.raises(ValidationError):
+        MediaProperties(media_type=media_type)
+
+
+# Every member set, so a writer that drops a nested or non-JSON-native value
+# (the capture time and location) cannot round-trip unnoticed.
+_FULL_PROPS = MediaProperties(
+    media_type="video/mp4",
+    width=1920,
+    height=1080,
+    duration_seconds=12.5,
+    capture_time="2026-12-01T10:00:00Z",
+    capture_location={"latitude": 47.6, "longitude": -122.3, "altitude": 52.0},
+    capture_device="Example Camera",
+)
+
+
 async def test_media_properties_round_trip_storage_and_reach_summaries(graph_store, tmp_vault_dir):
-    props = MediaProperties(media_type="image/png", width=2, height=3)
+    props = _FULL_PROPS
     image = await _persist(
         graph_store,
         name="mp_image",
@@ -154,6 +196,56 @@ async def test_media_properties_round_trip_storage_and_reach_summaries(graph_sto
     stored_text = await graph_store.get_document(text.id)
     assert stored_text.media_properties is None
     assert DocumentSummary.from_document(stored_text).media_properties is None
+
+
+async def test_media_properties_written_by_a_document_update_round_trip(graph_store):
+    """The internal update path stores the record the same way insert does."""
+    doc = await _persist(
+        graph_store, name="mp_update", source_type=SourceType.VIDEO, source_path="mp_update.mp4"
+    )
+    assert doc.media_properties is None
+
+    await graph_store.update_document(
+        doc.id, {"media_properties": _FULL_PROPS}, advance_version=False
+    )
+    assert (await graph_store.get_document(doc.id)).media_properties == _FULL_PROPS
+
+    await graph_store.update_document(doc.id, {"media_properties": None}, advance_version=False)
+    assert (await graph_store.get_document(doc.id)).media_properties is None
+
+
+async def test_media_properties_reach_traversal_results_through_the_query(graph_store):
+    """A traversal row read from storage carries the target's record."""
+    text = await _persist(
+        graph_store, name="mp_walk_text", source_type=SourceType.MARKDOWN, source_path="w.md"
+    )
+    image = await _persist(
+        graph_store,
+        name="mp_walk_image",
+        source_type=SourceType.IMAGE,
+        source_path="w.png",
+        media_properties=_FULL_PROPS,
+    )
+    await graph_store.insert_edge(
+        Edge(
+            id=str(uuid.uuid4()),
+            source_id=text.id,
+            target_id=image.id,
+            edge_type=EdgeType.REFERENCES,
+            created_at=datetime.now(timezone.utc),
+        )
+    )
+
+    rows = await graph_store.traverse(
+        start_id=text.id, edge_type="references", direction="outbound", depth=1
+    )
+    by_doc = {row["doc_id"]: DocumentSummary.from_traversal_row(row) for row in rows}
+    assert by_doc[image.id].media_properties == _FULL_PROPS
+
+    back = await graph_store.traverse(
+        start_id=image.id, edge_type="references", direction="inbound", depth=1
+    )
+    assert [DocumentSummary.from_traversal_row(row).media_properties for row in back] == [None]
 
 
 @pytest.mark.parametrize("model", [UpdateMetadataRequest, BulkMetadataItem])
