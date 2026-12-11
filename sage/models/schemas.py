@@ -13,6 +13,7 @@ from typing import Annotated, Any, Literal, Union
 
 from pydantic import (
     AfterValidator,
+    AwareDatetime,
     BaseModel,
     ConfigDict,
     Field,
@@ -543,6 +544,97 @@ class AssertedAgent(BaseModel):
     )
 
 
+class MediaCaptureLocation(BaseModel):
+    """Where a media recording was captured, as the recording itself declares."""
+
+    model_config = {"extra": "forbid"}
+
+    # Finite numbers only throughout the record: it is stored as jsonb, which
+    # has no representation for NaN or infinity.
+    latitude: float = Field(ge=-90, le=90, description="Latitude in decimal degrees (WGS 84).")
+    longitude: float = Field(ge=-180, le=180, description="Longitude in decimal degrees (WGS 84).")
+    altitude: float | None = Field(
+        default=None,
+        allow_inf_nan=False,
+        description="Altitude in metres, when the recording declares one.",
+    )
+
+
+# A bare ``type/subtype`` media type: RFC 6838 restricted names, no parameters.
+# The value is served as a response's Content-Type, so whitespace, separators
+# and control characters are excluded by construction.
+MEDIA_TYPE_PATTERN = (
+    r"^[A-Za-z0-9][A-Za-z0-9!#$&^_.+-]{0,126}/[A-Za-z0-9][A-Za-z0-9!#$&^_.+-]{0,126}$"
+)
+
+MediaTypeStr = Annotated[str, Field(pattern=MEDIA_TYPE_PATTERN)]
+
+
+def _jsonb_storable_text(value: str) -> str:
+    """Refuse text a jsonb value cannot hold: a NUL or an unpaired surrogate."""
+    if "\x00" in value:
+        raise ValueError("must not contain a NUL character")
+    try:
+        value.encode("utf-8")
+    except UnicodeEncodeError as exc:
+        raise ValueError("must be valid Unicode text") from exc
+    return value
+
+
+_JsonbTextStr = Annotated[str, AfterValidator(_jsonb_storable_text)]
+
+
+class MediaProperties(BaseModel):
+    """Intrinsic properties of a media recording (CAS-ADR-061).
+
+    System-populated by the source adapter from the retained bytes. They are
+    facts the recording carries about itself, not authored text: they never
+    satisfy a match, and no metadata write can set them.
+    """
+
+    model_config = {"extra": "forbid"}
+
+    media_type: MediaTypeStr = Field(
+        description="Declared media type of the retained recording, such as image/png.",
+    )
+    width: int | None = Field(
+        default=None, ge=0, description="Frame width in pixels, for an image or video."
+    )
+    height: int | None = Field(
+        default=None, ge=0, description="Frame height in pixels, for an image or video."
+    )
+    duration_seconds: float | None = Field(
+        default=None,
+        ge=0,
+        allow_inf_nan=False,
+        description="Playing time in seconds, for audio or video.",
+    )
+    capture_time: AwareDatetime | None = Field(
+        default=None,
+        description=(
+            "When the recording was captured, as it declares, with its UTC offset. "
+            "Unset when the recording declares no offset."
+        ),
+    )
+    capture_location: MediaCaptureLocation | None = Field(
+        default=None, description="Where the recording was captured, as it declares."
+    )
+    capture_device: _JsonbTextStr | None = Field(
+        default=None,
+        description=(
+            "The capturing device, as the recording names it. Contains no NUL "
+            "character, which the stored record cannot hold."
+        ),
+    )
+
+
+_MEDIA_PROPERTIES_DESCRIPTION = (
+    "System-populated intrinsic properties of a media recording (CAS-ADR-061); "
+    "null for every other source type. Not authored text and never matched; "
+    "metadata writes cannot set it."
+)
+
+
 class Document(BaseModel):
     processing_coverage: ProcessingCoverage = Field(
         default_factory=ProcessingCoverage,
@@ -550,6 +642,9 @@ class Document(BaseModel):
             "System-owned achieved processing coverage; "
             "unknown evidence does not imply completeness."
         ),
+    )
+    media_properties: MediaProperties | None = Field(
+        default=None, description=_MEDIA_PROPERTIES_DESCRIPTION
     )
     id: DocumentIdStr = Field(
         description="Immutable, assigned at creation (short hash + hint from title)."
@@ -828,6 +923,9 @@ class DocumentSummary(BaseModel):
             "unknown evidence does not imply completeness."
         ),
     )
+    media_properties: MediaProperties | None = Field(
+        default=None, description=_MEDIA_PROPERTIES_DESCRIPTION
+    )
     id: DocumentIdStr = Field(description="Unique document identifier.")
     title: str = Field(description="Human-readable document title.")
     lifecycle_status: str = Field(
@@ -942,6 +1040,7 @@ class DocumentSummary(BaseModel):
 
         return cls(
             processing_coverage=doc.processing_coverage,
+            media_properties=doc.media_properties,
             id=doc.id,
             title=doc.title,
             lifecycle_status=doc.lifecycle_status,
@@ -999,6 +1098,7 @@ class DocumentSummary(BaseModel):
         document_date = parsed_dd.strftime("%Y-%m-%d") if parsed_dd else None
         return cls(
             processing_coverage=row.get("d_processing_coverage") or ProcessingCoverage(),
+            media_properties=row.get("d_media_properties"),
             id=row["doc_id"],
             title=row["d_title"],
             lifecycle_status=row["d_lifecycle_status"],
@@ -1867,14 +1967,16 @@ class DocumentWithContent(Document):
             "the default to reflect the delivered content state."
         ),
     )
-    body_form: Literal["text", "binary"] | None = Field(
+    body_form: Literal["text", "binary", "media"] | None = Field(
         default=None,
         description=(
             "Form of the document's source body (CAS-ADR-039): `text` for a "
             "source whose bytes are scannable text, `binary` for a "
             "binary-container source (`.docx`, `.pptx`, `.pdf`, `.xlsx`) whose "
             "bytes "
-            "are a zipped or streamed package. Stamped on every `get_document` "
+            "are a zipped or streamed package, `media` for an `image`, `audio` "
+            "or `video` recording whose bytes are its content and are "
+            "delivered with its `media_type`. Stamped on every `get_document` "
             "response so a caller never has to infer the form from the bytes; "
             "`include_content=true` against a binary-container source is "
             "refused with `binary_content_refused` (400), directing the caller "
@@ -1883,6 +1985,15 @@ class DocumentWithContent(Document):
             "form (e.g. an error envelope). It describes the source, not the "
             "response: `content`, when present, is base64 for every source, a "
             "`text` source included."
+        ),
+    )
+    media_type: str | None = Field(
+        default=None,
+        description=(
+            "Media type of a `media` body (CAS-ADR-039): the recording's declared "
+            "type from `media_properties`, else the one its stored filename "
+            "implies, else `application/octet-stream`. Null for every other "
+            "body form."
         ),
     )
 

@@ -3052,8 +3052,9 @@ paths:
         cloud profile SAGE runs headless and the endpoint returns 501
         `local_open_only`. Deliver the document to a browser via
         `GET /documents/{document_id}/download-url` instead. Only a source
-        file whose extension a source adapter reads is handed to the opener;
-        any other returns 400 `open_extension_not_allowed`.
+        file whose extension a non-media source adapter reads is handed to
+        the opener; an image, audio or video format never is, and any other
+        returns 400 `open_extension_not_allowed`.
       tags: [Document Metadata]
       parameters:
         - $ref: "#/components/parameters/VaultId"
@@ -3068,8 +3069,8 @@ paths:
         "400":
           description: >-
             `open_extension_not_allowed`: the source file's extension is not
-            one a source adapter reads, so the file is not handed to the host
-            OS opener.
+            one a non-media source adapter reads, so the file is not handed to
+            the host OS opener.
 
             `invalid_vault_id`: `vault_id` is not a well-formed vault id.
 
@@ -4690,7 +4691,7 @@ components:
 
     SourceType:
       type: string
-      enum: [markdown, docx, xlsx, pptx, pdf, email, onenote, teams_chat, structured_data]
+      enum: [markdown, docx, xlsx, pptx, pdf, email, onenote, teams_chat, structured_data, image, audio, video]
       description: >-
         Source artifact format. Determines which source adapter processes
         the file during ingestion.
@@ -5093,6 +5094,80 @@ components:
           description: >-
             Name of the agent asserted at the most recent modification.
 
+    MediaCaptureLocation:
+      type: object
+      additionalProperties: false
+      description: Where a media recording was captured, as the recording itself declares.
+      required:
+        - latitude
+        - longitude
+      properties:
+        latitude:
+          type: number
+          minimum: -90
+          maximum: 90
+          description: Latitude in decimal degrees (WGS 84).
+        longitude:
+          type: number
+          minimum: -180
+          maximum: 180
+          description: Longitude in decimal degrees (WGS 84).
+        altitude:
+          type: [number, "null"]
+          default: null
+          description: Altitude in metres, when the recording declares one.
+
+    MediaProperties:
+      type: object
+      additionalProperties: false
+      description: >-
+        Intrinsic properties of a media recording (CAS-ADR-061).
+        System-populated by the source adapter from the retained bytes.
+        They are facts the recording carries about itself, not authored
+        text: they never satisfy a match, and no metadata write can set
+        them.
+      required:
+        - media_type
+      properties:
+        media_type:
+          type: string
+          pattern: "^[A-Za-z0-9][A-Za-z0-9!#$&^_.+-]{0,126}/[A-Za-z0-9][A-Za-z0-9!#$&^_.+-]{0,126}$"
+          description: Declared media type of the retained recording, such as image/png.
+        width:
+          type: [integer, "null"]
+          minimum: 0
+          default: null
+          description: Frame width in pixels, for an image or video.
+        height:
+          type: [integer, "null"]
+          minimum: 0
+          default: null
+          description: Frame height in pixels, for an image or video.
+        duration_seconds:
+          type: [number, "null"]
+          minimum: 0
+          default: null
+          description: Playing time in seconds, for audio or video.
+        capture_time:
+          type: [string, "null"]
+          format: date-time
+          default: null
+          description: >-
+            When the recording was captured, as it declares, with its UTC
+            offset. Unset when the recording declares no offset.
+        capture_location:
+          anyOf:
+            - $ref: "#/components/schemas/MediaCaptureLocation"
+            - type: "null"
+          default: null
+          description: Where the recording was captured, as it declares.
+        capture_device:
+          type: [string, "null"]
+          default: null
+          description: >-
+            The capturing device, as the recording names it. Contains no NUL
+            character, which the stored record cannot hold.
+
     Document:
       type: object
       description: >-
@@ -5114,6 +5189,15 @@ components:
         processing_coverage:
           $ref: '#/components/schemas/ProcessingCoverage'
           description: System-owned achieved processing coverage; unknown evidence does not imply completeness.
+        media_properties:
+          anyOf:
+            - $ref: "#/components/schemas/MediaProperties"
+            - type: "null"
+          default: null
+          description: >-
+            System-populated intrinsic properties of a media recording
+            (CAS-ADR-061); null for every other source type. Not authored
+            text and never matched; metadata writes cannot set it.
         id:
           type: string
           pattern: "^[0-9a-f]{8}_[a-z0-9_]+$"
@@ -5372,6 +5456,15 @@ components:
         processing_coverage:
           $ref: '#/components/schemas/ProcessingCoverage'
           description: System-owned achieved processing coverage; unknown evidence does not imply completeness.
+        media_properties:
+          anyOf:
+            - $ref: "#/components/schemas/MediaProperties"
+            - type: "null"
+          default: null
+          description: >-
+            System-populated intrinsic properties of a media recording
+            (CAS-ADR-061); null for every other source type. Not authored
+            text and never matched; metadata writes cannot set it.
         id:
           type: string
           pattern: "^[0-9a-f]{8}_[a-z0-9_]+$"
@@ -8150,13 +8243,15 @@ components:
               $ref: "#/components/schemas/ReadMeta"
             body_form:
               type: [string, "null"]
-              enum: [text, binary, null]
+              enum: [text, binary, media, null]
               description: >-
                 Form of the document's source body (CAS-ADR-039): `text` for
                 a source whose bytes are scannable text, `binary` for a
                 binary-container source (`.docx`, `.pptx`, `.pdf`, `.xlsx`) whose
                 bytes
-                are a zipped or streamed package. Stamped on every
+                are a zipped or streamed package, `media` for an `image`,
+                `audio` or `video` recording whose bytes are its content and
+                are delivered with its `media_type`. Stamped on every
                 `get_document` response so a caller never has to infer the form
                 from the bytes; `include_content=true` against a
                 binary-container source is refused with
@@ -8166,6 +8261,14 @@ components:
                 form (e.g. an error envelope). It describes the source, not the
                 response: `content`, when present, is base64 for every source, a
                 `text` source included.
+            media_type:
+              type: [string, "null"]
+              default: null
+              description: >-
+                Media type of a `media` body (CAS-ADR-039): the recording's
+                declared type from `media_properties`, else the one its stored
+                filename implies, else `application/octet-stream`. Null for
+                every other body form.
 
     TraverseResponse:
       type: object

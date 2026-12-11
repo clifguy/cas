@@ -66,6 +66,23 @@ export interface AbstractionQuality {
   candidate_sha256?: string | null;
 }
 
+export interface MediaCaptureLocation {
+  latitude: number;
+  longitude: number;
+  altitude?: number | null;
+}
+
+/** System-populated intrinsic properties of a media recording; null otherwise. */
+export interface MediaProperties {
+  media_type: string;
+  width?: number | null;
+  height?: number | null;
+  duration_seconds?: number | null;
+  capture_time?: string | null;
+  capture_location?: MediaCaptureLocation | null;
+  capture_device?: string | null;
+}
+
 export interface ProcessingCoverage {
   /** Omitted means unknown historical quality, never screened. */
   abstraction_quality?: AbstractionQuality;
@@ -192,6 +209,7 @@ export interface ProvenanceFilter {
 
 export interface Document {
   processing_coverage?: ProcessingCoverage;
+  media_properties?: MediaProperties | null;
   id: string;
   title: string;
   source_type: string;
@@ -237,6 +255,7 @@ export interface Document {
 
 export interface DocumentSummary {
   processing_coverage?: ProcessingCoverage;
+  media_properties?: MediaProperties | null;
   id: string;
   title: string;
   lifecycle_status: string;
