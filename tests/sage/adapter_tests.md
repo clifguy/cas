@@ -3850,3 +3850,204 @@ lines.
 **Expected:** The first comes back unchanged and the second as "a a", 40,000 spaces, "b", both within half a second.
 
 **Rationale:** A pattern that scans a run of spaces from every start does quadratic work. A document small enough to pass the package limits can hold a run of spaces long enough to stall the process.
+
+---
+
+## 14. Image Source Adapter
+
+The image adapter (CAS-ADR-061) retains a still image unaltered. It recovers
+legible text by OCR as authored passages, and it reports intrinsic properties
+as a system-populated `media_properties` record. OCR runs the `tesseract`
+binary directly on a raster the adapter writes off `/tmp`, on the shared
+single-worker OCR executor. Cases that need the real binary carry the
+`requires_ocr` marker. The others stub the capability probe or the tesseract
+call, so CI (which has no tesseract) still exercises every branch. Fixtures
+are drawn with Pillow at test time.
+
+### TEST-SAGE-AD-263: A screenshot's text becomes ordered passages
+
+**Artifact:** `ImageAdapter.project` (real tesseract)
+**Category:** projection, OCR
+**Precondition:** A white 900x300 PNG carrying "Error 4012" in a top block and "Connection refused by host" in a lower block, drawn far enough apart that tesseract reports two blocks.
+
+**Expected:**
+- Two passages, in order, with heading paths "Text block 1" and "Text block 2" and section indexes 0 and 1.
+- The first passage's `keyword_content` contains "4012" and the second contains "refused". Neither contains the other's phrase.
+- `content_hash` is the SHA-256 of the file bytes.
+- `projection_complete` is True and there are no limitations.
+
+**Rationale:** OCR text is authored evidence with a source location (CAS-ADR-061 §4). Block order follows reading order, so the location is stable.
+
+### TEST-SAGE-AD-264: Block grouping follows tesseract's TSV, not line order alone
+
+**Artifact:** `image_adapter._passages_from_tsv`
+**Category:** projection
+**Precondition:** A hand-written TSV with block 1 (two lines, three words), block 2 (one word), a row of confidence -1 with empty text, and a word whose text is only whitespace.
+
+**Expected:** Two passages. Block 1 reads "alpha beta\ngamma" exactly, and block 2 reads "delta". The empty and whitespace rows contribute nothing.
+
+**Rationale:** Pins the grouping without the binary, so CI covers it.
+
+### TEST-SAGE-AD-265: An image with no text projects zero passages, completely
+
+**Artifact:** `ImageAdapter.project`, then ingestion
+**Category:** coverage
+**Precondition:** A plain grey PNG, with the tesseract call stubbed to return a header-only TSV.
+
+**Expected:**
+- At the adapter: empty text, no passages, `projection_complete` True, no limitations.
+- After ingest:
+  - projection and keyword indexing are `complete` with zero passages, not `not_applicable`;
+  - abstraction evidence is `not_applicable` with the empty-readable-projection limitation.
+
+**Rationale:** CAS-ADR-061 §6: extraction that ran and found nothing is complete, not inapplicable.
+
+### TEST-SAGE-AD-266: OCR unavailable still admits the image and records the limitation
+
+**Artifact:** `ImageAdapter.project`, then ingestion
+**Category:** coverage, capability
+**Precondition:** The tesseract capability probe reports absent, and a tesseract call would fail the test.
+
+**Expected:**
+- `projection_complete` is False and `projection_limitations` is exactly `("ocr_unavailable",)`.
+- `media_properties` is still populated with the right width and height.
+- Ingest succeeds; projection coverage is `limited` with `adapter_projection_limited` and `ocr_unavailable`.
+
+**Rationale:** An absent capability reduces extraction without refusing ingest, and is a limitation, not not-applicable (CAS-ADR-061 §6, §8).
+
+### TEST-SAGE-AD-267: An image over the pixel budget is retained without OCR
+
+**Artifact:** `ImageAdapter.project`
+**Category:** resource bound
+**Precondition:** A 400x300 PNG with `max_pixels` 10,000, and a tesseract call that would fail the test.
+
+**Expected:** Limitations are exactly `("max_pixels",)`, with `projection_complete` False. Width 400 and height 300 are still reported.
+
+**Rationale:** Exceeding an extraction budget does not refuse ingest (CAS-ADR-061 §8). Dimensions come from the header, so they cost nothing to report.
+
+### TEST-SAGE-AD-268: An OCR timeout is a limitation
+
+**Artifact:** `ImageAdapter.project`
+**Category:** resource bound
+**Precondition:** The tesseract call stubbed to raise `subprocess.TimeoutExpired`, with `ocr_timeout_seconds` 1.
+
+**Expected:**
+- Limitations are exactly `("ocr_timeout",)`, with empty text and properties present.
+- The stub received the configured timeout of 1.
+- The scratch raster no longer exists afterwards.
+
+**Rationale:** A work bound, not a failure of the source.
+
+### TEST-SAGE-AD-269: A multi-frame image reports the frames it did not read
+
+**Artifact:** `ImageAdapter.project`
+**Category:** projection, coverage
+**Precondition:** A two-frame GIF, with tesseract stubbed.
+
+**Expected:** The stub received one raster, of the first frame's size. Limitations include `additional_frames_not_extracted`, and `projection_complete` is False.
+
+**Rationale:** Coverage must say what was not represented (CAS-ADR-059).
+
+### TEST-SAGE-AD-270: EXIF capture facts are reported exactly
+
+**Artifact:** `ImageAdapter.project`
+**Category:** intrinsic properties
+**Precondition:** A JPEG whose EXIF carries:
+- Make "Acme" and Model "Cam 9";
+- DateTimeOriginal "2026:03:04 05:06:07" with OffsetTimeOriginal "-05:00";
+- a GPS IFD: 40° 26' 46.302" N, 79° 58' 56.000" W, altitude 300 m above sea level.
+
+**Expected:**
+- `media_type` is "image/jpeg" and the dimensions match.
+- `capture_device` is "Acme Cam 9".
+- `capture_time` is 2026-03-04T05:06:07-05:00.
+- The latitude is 40.446195 and the longitude -79.982222, each to six places.
+- The altitude is 300.0.
+
+**Rationale:** Properties are facts the recording carries about itself (CAS-ADR-061 §5). Signs follow the reference letters.
+
+### TEST-SAGE-AD-271: Absent EXIF facts stay unset rather than guessed
+
+**Artifact:** `ImageAdapter.project`
+**Category:** intrinsic properties
+**Precondition:** Three JPEGs:
+- (a) no EXIF;
+- (b) DateTimeOriginal without any offset tag, and no GPS;
+- (c) a GPS IFD below sea level (AltitudeRef 1) with GPSDateStamp "2026:03:04" and GPSTimeStamp 10:20:30.
+
+**Expected:**
+- (a) `capture_time`, `capture_location` and `capture_device` are null.
+- (b) `capture_time` and `capture_location` are null.
+- (c) The altitude is negative, and `capture_time` is 2026-03-04T10:20:30Z, taken from the GPS stamp as UTC.
+
+**Rationale:** The record never invents an offset. GPS time is UTC by definition.
+
+### TEST-SAGE-AD-272: Retention keeps the embedded location
+
+**Artifact:** ingestion with `ImageAdapter`
+**Category:** retention, fidelity
+**Precondition:** Ingest the JPEG from AD-270.
+
+**Expected:**
+- The retained bytes equal the input bytes.
+- `source_content_hash` equals `stored_content_hash`.
+- Re-reading the retained file with Pillow still yields the GPS IFD.
+- The stored `media_properties` equals the adapter's record.
+
+**Rationale:** SAGE never strips embedded metadata (CAS-ADR-061 §3). Disclosure is the client's decision.
+
+### TEST-SAGE-AD-273: A force re-ingest refreshes the stored properties
+
+**Artifact:** ingestion with `ImageAdapter`
+**Category:** intrinsic properties
+**Precondition:** Ingest an 80x60 PNG, then clear its stored `media_properties`, as a record written before this adapter described images would have none. Then force re-ingest the same bytes.
+
+**Expected:** The re-ingest reuses the document id, and the stored `media_properties` again reports width 80 and height 60.
+
+**Rationale:** Both ingest branches write the record from the bytes just projected, so a force re-ingest brings an older record up to date.
+
+### TEST-SAGE-AD-274: Every supported encoding registers and is inferred from its extension
+
+**Artifact:** `build_source_adapter_registry`, `IngestionService.infer_source_type`
+**Category:** registration
+**Precondition:** The process registry. Fixtures in each format: PNG, JPEG, GIF, WebP, TIFF and HEIC, drawn with Pillow and pillow-heif.
+
+**Expected:**
+- The registry maps `image` to `ImageAdapter`.
+- Each of `.png .jpg .jpeg .gif .webp .heic .heif .tif .tiff` infers `image`.
+- Each fixture projects with the right `media_type` and dimensions: image/png, image/jpeg, image/gif, image/webp, image/tiff, and image/heic for the HEIC fixture.
+
+**Rationale:** The adapter is admitted process-wide (CAS-ADR-046). HEIC decoding comes from the registered pillow-heif opener.
+
+### TEST-SAGE-AD-275: Bytes that are not an image are refused as unreadable
+
+**Artifact:** `ImageAdapter.project`
+**Category:** error handling
+**Precondition:** A file named `broken.png` holding plain text.
+
+**Expected:** `SourceReadError`, and the message names the source path.
+
+**Rationale:** Consistent with the other adapters' unreadable-source refusal.
+
+### TEST-SAGE-AD-276: The OS opener still refuses an image once the adapter is registered
+
+**Artifact:** `openable_source_extensions`
+**Category:** registration, host boundary
+**Precondition:** The real process registry.
+
+**Expected:** None of the image extensions are in the openable set, and `.pdf` still is.
+
+**Rationale:** Keeps the T-0793 exclusion with the real adapter, not only a fake one.
+
+### TEST-SAGE-AD-277: Image OCR shares the PDF adapter's executor and scratch routing
+
+**Artifact:** `ImageAdapter.project`
+**Category:** off-loop projection, scratch paths
+**Precondition:** Tesseract stubbed to record the calling thread and the raster path, with the process temp dir under `/tmp`.
+
+**Expected:**
+- The call ran on a thread named `sage-ocr…`.
+- The raster path was not under `/tmp` or `/private/tmp`.
+- The raster was deleted after the call.
+
+**Rationale:** One OCR worker per process bounds memory. Leptonica cannot read a `/tmp`-rooted raster on macOS.

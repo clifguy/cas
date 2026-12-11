@@ -413,6 +413,29 @@ async def _drive_docx_shadow_write_failure(tmp_path, monkeypatch):
     return await DocxAdapter().project(built), built
 
 
+async def _drive_image_raster_write_failure(tmp_path, monkeypatch):
+    """Writing the OCR raster fails, and the OSError names the raster."""
+    from PIL import Image
+
+    from sage.source_adapters import image_adapter
+    from sage.source_adapters.image_adapter import ImageAdapter
+
+    source = tmp_path / "screen.png"
+    Image.new("RGB", (20, 10), "white").save(source, format="PNG")
+    original = Image.Image.save
+
+    def failing(self, fp, *args, **kwargs):
+        # Stub the operating-system condition at the write, leaving the
+        # adapter's own handling of it under test.
+        if str(fp) != str(source):
+            raise OSError(28, "No space left on device", str(fp))
+        return original(self, fp, *args, **kwargs)
+
+    monkeypatch.setattr(Image.Image, "save", failing)
+    monkeypatch.setattr(image_adapter, "_tesseract_available", lambda: True)
+    return await ImageAdapter().project(source), source
+
+
 async def _drive_pptx_template_library_failure(tmp_path, monkeypatch):
     """python-pptx rejects the shadow on its content-type check."""
     from sage.source_adapters.pptx_adapter import PptxAdapter
@@ -503,6 +526,16 @@ DRIVING_CASES: Final[dict[str, dict[str, Any]]] = {
             "Respelled. Gating the branch on the package's content type rather "
             "than its suffix narrows what can reach the library, but does not "
             "keep the shadow out of its hands."
+        ),
+    },
+    "image_raster_write_failure": {
+        "site": ("sage/source_adapters/image_adapter.py", "_ocr"),
+        "drive": _drive_image_raster_write_failure,
+        "survives": "No space left on device",
+        "redacted": False,
+        "disposition": (
+            "Respelled. Avoidance is unavailable: tesseract reads a file, so "
+            "the raster must be written before it runs."
         ),
     },
     "pptx_shadow_write_failure": {

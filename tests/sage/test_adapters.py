@@ -3483,19 +3483,19 @@ class TestPdfAdapter:
     async def test_ad_107_safe_ocr_tempdir_selection(
         self, monkeypatch, tempdir, env_tmpdir, expected_kind
     ):
-        """AD-107: _safe_ocr_tempdir picks a non-/tmp base only when the process
+        """AD-107: safe_ocr_tempdir picks a non-/tmp base only when the process
         temp dir resolves under /tmp; otherwise it is a no-op."""
         import os
         import tempfile
 
-        from sage.source_adapters import pdf_adapter as pdf_adapter_mod
+        from sage.source_adapters import _ocr as ocr_mod
 
         # Keep the selector hermetic: never touch the real filesystem.
-        monkeypatch.setattr(pdf_adapter_mod.os, "makedirs", lambda *a, **k: None)
+        monkeypatch.setattr(ocr_mod.os, "makedirs", lambda *a, **k: None)
         monkeypatch.setattr(tempfile, "tempdir", tempdir, raising=False)
         monkeypatch.setenv("TMPDIR", env_tmpdir)
 
-        result = pdf_adapter_mod._safe_ocr_tempdir()
+        result = ocr_mod.safe_ocr_tempdir()
 
         if expected_kind == "cache":
             assert result == os.path.expanduser("~/.cache")
@@ -3773,15 +3773,15 @@ class TestPdfAdapter:
         import tempfile as _tempfile
         import types
 
-        from sage.source_adapters import pdf_adapter as pdf_adapter_mod
-        from sage.source_adapters.pdf_adapter import PdfAdapter
-
         # The base the adapter will actually use, derived the way it derives it
         # rather than guessed: on a platform whose temp dir sits under /tmp the
         # adapter reroutes, and a file staged under the un-rerouted directory
         # would not overlap the base at all -- leaving this test green over a
         # hazard it never reached.
-        base = pdf_adapter_mod._safe_ocr_tempdir() or _tempfile.gettempdir()
+        from sage.source_adapters._ocr import safe_ocr_tempdir
+        from sage.source_adapters.pdf_adapter import PdfAdapter
+
+        base = safe_ocr_tempdir() or _tempfile.gettempdir()
         staged_dir = Path(_tempfile.mkdtemp(dir=base))
         try:
             path = _make_scanned_pdf(staged_dir / "staged.pdf")

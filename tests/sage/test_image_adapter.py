@@ -1,0 +1,470 @@
+"""Image source adapter (CAS-ADR-061): TEST-SAGE-AD-263 through AD-277.
+
+Specifications are in ``tests/sage/adapter_tests.md`` section 14. Fixtures are
+drawn with Pillow at test time. Cases that need the real ``tesseract`` binary
+are marked; the rest stub the capability probe or the tesseract call, so a
+runner without tesseract still exercises every branch.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import io
+import shutil
+import subprocess
+import threading
+from datetime import datetime, timedelta, timezone
+from fractions import Fraction
+from pathlib import Path
+
+import pytest
+from PIL import Image, ImageDraw, ImageFont
+
+from sage.models.enums import SourceType
+from sage.source_adapters import image_adapter as image_mod
+from sage.source_adapters.base import SourceReadError
+from sage.source_adapters.image_adapter import ImageAdapter
+
+requires_tesseract = pytest.mark.skipif(
+    shutil.which("tesseract") is None, reason="tesseract binary not available"
+)
+
+_TSV_HEADER = (
+    "level\tpage_num\tblock_num\tpar_num\tline_num\tword_num\t"
+    "left\ttop\twidth\theight\tconf\ttext\n"
+)
+
+_EXIF_IFD = 0x8769
+_GPS_IFD = 0x8825
+
+
+# ---------------------------------------------------------------------------
+# Fixtures
+# ---------------------------------------------------------------------------
+
+
+def _png(path: Path, size: tuple[int, int] = (40, 30), color: str = "grey") -> Path:
+    Image.new("RGB", size, color).save(path, format="PNG")
+    return path
+
+
+def _screenshot(path: Path) -> Path:
+    """A white canvas with two well-separated lines of large black text."""
+    image = Image.new("RGB", (900, 300), "white")
+    draw = ImageDraw.Draw(image)
+    font = ImageFont.load_default(size=40)
+    draw.text((40, 30), "Error 4012", fill="black", font=font)
+    draw.text((40, 200), "Connection refused by host", fill="black", font=font)
+    image.save(path, format="PNG")
+    return path
+
+
+def _dms(value: float) -> tuple[Fraction, Fraction, Fraction]:
+    degrees = int(value)
+    minutes_full = (value - degrees) * 60
+    minutes = int(minutes_full)
+    seconds = round((minutes_full - minutes) * 60, 3)
+    return (Fraction(degrees), Fraction(minutes), Fraction(seconds).limit_denominator(1000))
+
+
+def _exif_jpeg(
+    path: Path,
+    *,
+    device: tuple[str, str] | None = None,
+    original: str | None = None,
+    offset: str | None = None,
+    gps: dict[int, object] | None = None,
+) -> Path:
+    image = Image.new("RGB", (64, 48), "white")
+    exif = Image.Exif()
+    if device is not None:
+        exif[0x010F], exif[0x0110] = device
+    if original is not None or offset is not None:
+        sub = exif.get_ifd(_EXIF_IFD)
+        if original is not None:
+            sub[0x9003] = original
+        if offset is not None:
+            sub[0x9011] = offset
+    if gps is not None:
+        exif.get_ifd(_GPS_IFD).update(gps)
+    image.save(path, format="JPEG", exif=exif.tobytes())
+    return path
+
+
+_PITTSBURGH_GPS = {
+    1: "N",
+    2: (Fraction(40), Fraction(26), Fraction(46302, 1000)),
+    3: "W",
+    4: (Fraction(79), Fraction(58), Fraction(56)),
+    5: b"\x00",
+    6: Fraction(300),
+}
+
+
+def _stub_ocr(monkeypatch, tsv: str = _TSV_HEADER, record: list | None = None) -> None:
+    """Report tesseract present and answer every call with ``tsv``."""
+    monkeypatch.setattr(image_mod, "_tesseract_available", lambda: True)
+
+    def fake(raster: Path, dpi: int, timeout: float) -> str:
+        if record is not None:
+            with Image.open(raster) as seen:
+                record.append(
+                    {
+                        "raster": raster,
+                        "exists": raster.exists(),
+                        "size": seen.size,
+                        "timeout": timeout,
+                        "thread": threading.current_thread().name,
+                    }
+                )
+        return tsv
+
+    monkeypatch.setattr(image_mod, "_run_tesseract", fake)
+
+
+def _forbid_ocr(monkeypatch, *, available: bool) -> None:
+    monkeypatch.setattr(image_mod, "_tesseract_available", lambda: available)
+
+    def refuse(*_a, **_k):
+        raise AssertionError("tesseract must not run")
+
+    monkeypatch.setattr(image_mod, "_run_tesseract", refuse)
+
+
+# ---------------------------------------------------------------------------
+# Projection
+# ---------------------------------------------------------------------------
+
+
+@requires_tesseract
+async def test_ad_263_screenshot_text_becomes_ordered_passages(tmp_path):
+    """AD-263: Two separated text blocks become two ordered passages."""
+    path = _screenshot(tmp_path / "dialog.png")
+    result = await ImageAdapter().project(path)
+
+    assert [p.heading_path for p in result.passages] == ["Text block 1", "Text block 2"]
+    assert [p.section_index for p in result.passages] == [0, 1]
+    first, second = (p.keyword_content for p in result.passages)
+    assert "4012" in first and "refused" not in first
+    assert "refused" in second and "4012" not in second
+    assert result.content_hash == hashlib.sha256(path.read_bytes()).hexdigest()
+    assert result.projection_complete is True
+    assert result.projection_limitations == ()
+
+
+def test_ad_264_tsv_grouping_by_block():
+    """AD-264: Words group by block and line; empty and -1 rows drop out."""
+    rows = [
+        "1\t1\t0\t0\t0\t0\t0\t0\t900\t300\t-1\t",
+        "2\t1\t1\t0\t0\t0\t10\t10\t200\t60\t-1\t",
+        "5\t1\t1\t1\t1\t1\t10\t10\t50\t20\t96.1\talpha",
+        "5\t1\t1\t1\t1\t2\t70\t10\t50\t20\t95.0\tbeta",
+        "5\t1\t1\t1\t2\t1\t10\t40\t50\t20\t94.2\tgamma",
+        "5\t1\t1\t1\t2\t2\t70\t40\t50\t20\t90.0\t   ",
+        "2\t1\t2\t0\t0\t0\t10\t200\t200\t60\t-1\t",
+        "5\t1\t2\t1\t1\t1\t10\t200\t50\t20\t91.0\tdelta",
+    ]
+    blocks = image_mod._passages_from_tsv(_TSV_HEADER + "\n".join(rows) + "\n")
+    assert blocks == ["alpha beta\ngamma", "delta"]
+
+
+async def test_ad_265_no_text_is_complete_with_zero_passages(tmp_path, monkeypatch):
+    """AD-265: OCR that ran and found nothing is complete, not inapplicable."""
+    _stub_ocr(monkeypatch)
+    result = await ImageAdapter().project(_png(tmp_path / "blank.png"))
+    assert result.text == ""
+    assert result.passages == []
+    assert result.projection_complete is True
+    assert result.projection_limitations == ()
+
+
+async def test_ad_266_ocr_unavailable_is_a_limitation(tmp_path, monkeypatch):
+    """AD-266: An absent tesseract limits extraction; properties survive."""
+    _forbid_ocr(monkeypatch, available=False)
+    result = await ImageAdapter().project(_png(tmp_path / "a.png", (40, 30)))
+    assert result.projection_complete is False
+    assert result.projection_limitations == ("ocr_unavailable",)
+    assert result.media_properties is not None
+    assert (result.media_properties.width, result.media_properties.height) == (40, 30)
+
+
+async def test_ad_267_pixel_budget_skips_ocr_keeps_dimensions(tmp_path, monkeypatch):
+    """AD-267: Over max_pixels the image is not OCR'd but is described."""
+    _forbid_ocr(monkeypatch, available=True)
+    path = _png(tmp_path / "big.png", (400, 300))
+    result = await ImageAdapter().project(path, {"max_pixels": 10_000})
+    assert result.projection_complete is False
+    assert result.projection_limitations == ("max_pixels",)
+    assert (result.media_properties.width, result.media_properties.height) == (400, 300)
+
+
+async def test_ad_268_ocr_timeout_is_a_limitation(tmp_path, monkeypatch):
+    """AD-268: A tesseract timeout is reported and its raster removed."""
+    monkeypatch.setattr(image_mod, "_tesseract_available", lambda: True)
+    seen: list[tuple[Path, float]] = []
+
+    def slow(raster: Path, dpi: int, timeout: float) -> str:
+        seen.append((raster, timeout))
+        raise subprocess.TimeoutExpired(cmd="tesseract", timeout=timeout)
+
+    monkeypatch.setattr(image_mod, "_run_tesseract", slow)
+    result = await ImageAdapter().project(_png(tmp_path / "a.png"), {"ocr_timeout_seconds": 1})
+    assert result.projection_limitations == ("ocr_timeout",)
+    assert result.text == ""
+    assert result.media_properties is not None
+    assert [t for _, t in seen] == [1]
+    assert not seen[0][0].exists()
+
+
+async def test_ad_269_multi_frame_reads_first_frame_only(tmp_path, monkeypatch):
+    """AD-269: Frames after the first are reported as not extracted."""
+    record: list[dict] = []
+    _stub_ocr(monkeypatch, record=record)
+    path = tmp_path / "anim.gif"
+    frames = [Image.new("RGB", (30, 20), "red"), Image.new("RGB", (30, 20), "blue")]
+    frames[0].save(path, format="GIF", save_all=True, append_images=frames[1:])
+    result = await ImageAdapter().project(path)
+    assert [r["size"] for r in record] == [(30, 20)]
+    assert "additional_frames_not_extracted" in result.projection_limitations
+    assert result.projection_complete is False
+
+
+# ---------------------------------------------------------------------------
+# Intrinsic properties
+# ---------------------------------------------------------------------------
+
+
+async def test_ad_270_exif_capture_facts(tmp_path, monkeypatch):
+    """AD-270: Device, offset-aware time and signed location are exact."""
+    _stub_ocr(monkeypatch)
+    path = _exif_jpeg(
+        tmp_path / "photo.jpg",
+        device=("Acme", "Cam 9"),
+        original="2026:03:04 05:06:07",
+        offset="-05:00",
+        gps=_PITTSBURGH_GPS,
+    )
+    props = (await ImageAdapter().project(path)).media_properties
+    assert props.media_type == "image/jpeg"
+    assert (props.width, props.height) == (64, 48)
+    assert props.capture_device == "Acme Cam 9"
+    assert props.capture_time == datetime(2026, 3, 4, 5, 6, 7, tzinfo=timezone(timedelta(hours=-5)))
+    assert props.capture_time.utcoffset() == timedelta(hours=-5)
+    assert round(props.capture_location.latitude, 6) == 40.446195
+    assert round(props.capture_location.longitude, 6) == -79.982222
+    assert props.capture_location.altitude == 300.0
+
+
+async def test_ad_271a_no_exif_leaves_facts_unset(tmp_path, monkeypatch):
+    """AD-271 (a): Without EXIF nothing is invented."""
+    _stub_ocr(monkeypatch)
+    props = (await ImageAdapter().project(_exif_jpeg(tmp_path / "a.jpg"))).media_properties
+    assert props.capture_time is None
+    assert props.capture_location is None
+    assert props.capture_device is None
+
+
+async def test_ad_271b_time_without_offset_stays_unset(tmp_path, monkeypatch):
+    """AD-271 (b): A naive capture time is not given a guessed offset."""
+    _stub_ocr(monkeypatch)
+    path = _exif_jpeg(tmp_path / "b.jpg", original="2026:03:04 05:06:07")
+    props = (await ImageAdapter().project(path)).media_properties
+    assert props.capture_time is None
+    assert props.capture_location is None
+
+
+async def test_ad_271c_gps_stamp_is_utc_and_altitude_signed(tmp_path, monkeypatch):
+    """AD-271 (c): Below-sea-level altitude is negative; GPS time is UTC."""
+    _stub_ocr(monkeypatch)
+    gps = dict(_PITTSBURGH_GPS)
+    gps[5] = b"\x01"
+    gps[6] = Fraction(12)
+    gps[7] = (Fraction(10), Fraction(20), Fraction(30))
+    gps[29] = "2026:03:04"
+    path = _exif_jpeg(tmp_path / "c.jpg", original="2026:03:04 05:06:07", gps=gps)
+    props = (await ImageAdapter().project(path)).media_properties
+    assert props.capture_location.altitude == -12.0
+    assert props.capture_time == datetime(2026, 3, 4, 10, 20, 30, tzinfo=timezone.utc)
+
+
+# ---------------------------------------------------------------------------
+# Registration and refusal
+# ---------------------------------------------------------------------------
+
+_IMAGE_EXTENSIONS = [".png", ".jpg", ".jpeg", ".gif", ".webp", ".heic", ".heif", ".tif", ".tiff"]
+
+
+def test_ad_274_registry_and_extension_inference():
+    """AD-274: The process registry admits every image extension."""
+    from sage.services.ingestion import IngestionService
+    from sage.source_adapters.registry import build_source_adapter_registry
+
+    registry = build_source_adapter_registry()
+    assert isinstance(registry[SourceType.IMAGE], ImageAdapter)
+    assert sorted(ImageAdapter.EXTENSIONS) == sorted(_IMAGE_EXTENSIONS)
+    service = IngestionService.__new__(IngestionService)
+    service._adapters = registry
+    for ext in _IMAGE_EXTENSIONS:
+        assert service.infer_source_type("x" + ext) == SourceType.IMAGE, ext
+
+
+@pytest.mark.parametrize(
+    "fmt,suffix,media_type",
+    [
+        ("PNG", ".png", "image/png"),
+        ("JPEG", ".jpg", "image/jpeg"),
+        ("GIF", ".gif", "image/gif"),
+        ("WEBP", ".webp", "image/webp"),
+        ("TIFF", ".tiff", "image/tiff"),
+        ("HEIF", ".heic", "image/heic"),
+    ],
+)
+async def test_ad_274_each_encoding_projects(tmp_path, monkeypatch, fmt, suffix, media_type):
+    """AD-274: Each supported encoding decodes and reports its media type."""
+    image_mod._register_decoders()
+    _stub_ocr(monkeypatch)
+    path = tmp_path / ("sample" + suffix)
+    Image.new("RGB", (32, 24), "white").save(path, format=fmt)
+    props = (await ImageAdapter().project(path)).media_properties
+    assert props.media_type == media_type
+    assert (props.width, props.height) == (32, 24)
+
+
+async def test_ad_275_non_image_bytes_are_refused(tmp_path):
+    """AD-275: A file that is not an image is unreadable, naming the source."""
+    path = tmp_path / "broken.png"
+    path.write_text("this is not an image")
+    with pytest.raises(SourceReadError) as exc:
+        await ImageAdapter().project(path)
+    assert str(path) in str(exc.value)
+
+
+def test_ad_276_os_opener_still_excludes_images():
+    """AD-276: Registering the adapter does not open images on the host."""
+    from sage.source_adapters.registry import openable_source_extensions
+
+    openable = openable_source_extensions()
+    assert not set(_IMAGE_EXTENSIONS) & set(openable)
+    assert ".pdf" in openable
+
+
+async def test_ad_277_shared_executor_and_off_tmp_raster(tmp_path, monkeypatch):
+    """AD-277: OCR runs on the sage-ocr worker with a raster kept off /tmp."""
+    import tempfile
+
+    record: list[dict] = []
+    _stub_ocr(monkeypatch, record=record)
+    monkeypatch.setattr(tempfile, "tempdir", "/tmp")  # noqa: S108 -- the hazard under test
+    monkeypatch.setenv("TMPDIR", str(tmp_path))
+    await ImageAdapter().project(_png(tmp_path / "a.png"))
+    assert len(record) == 1
+    assert record[0]["thread"].startswith("sage-ocr")
+    assert record[0]["exists"]
+    assert not str(record[0]["raster"]).startswith(("/tmp", "/private/tmp"))
+    assert not record[0]["raster"].exists()
+
+
+# ---------------------------------------------------------------------------
+# Through ingestion
+# ---------------------------------------------------------------------------
+
+
+async def _ingest(service, tmp_vault_dir: Path, name: str, data: bytes, *, force: bool = False):
+    from sage.models.schemas import IngestRequest
+
+    path = tmp_vault_dir / name
+    path.write_bytes(data)
+    return await service.ingest(IngestRequest(source=str(path), force=force))
+
+
+@pytest.fixture
+def image_ingestion(ingestion_service, pg_pool):
+    from sage.adapters.content_store_postgres import PostgresContentStore
+
+    service = ingestion_service
+    service._adapters[SourceType.IMAGE] = ImageAdapter()
+    service._content_store = PostgresContentStore(pg_pool)
+    return service
+
+
+async def test_ad_265_ingest_no_text_coverage(
+    image_ingestion, graph_store, tmp_vault_dir, monkeypatch
+):
+    """AD-265 (ingest): zero passages, complete; abstraction not applicable."""
+    from sage.models.coverage import EMPTY_READABLE_PROJECTION
+
+    _stub_ocr(monkeypatch)
+    buf = io.BytesIO()
+    Image.new("RGB", (40, 30), "grey").save(buf, format="PNG")
+    result = await _ingest(image_ingestion, tmp_vault_dir, "blank.png", buf.getvalue())
+    coverage = (await graph_store.get_document(result.document.id)).processing_coverage
+    assert coverage.projection.scope == "complete"
+    assert coverage.keyword_indexing.scope == "complete"
+    assert coverage.abstraction_evidence.scope == "not_applicable"
+    assert EMPTY_READABLE_PROJECTION in coverage.abstraction_evidence.limitations
+
+
+async def test_ad_266_ingest_ocr_unavailable_is_limited(
+    image_ingestion, graph_store, tmp_vault_dir, monkeypatch
+):
+    """AD-266 (ingest): limited projection coverage naming the cause."""
+    _forbid_ocr(monkeypatch, available=False)
+    buf = io.BytesIO()
+    Image.new("RGB", (40, 30), "grey").save(buf, format="PNG")
+    result = await _ingest(image_ingestion, tmp_vault_dir, "shot.png", buf.getvalue())
+    doc = await graph_store.get_document(result.document.id)
+    assert doc.source_type == SourceType.IMAGE
+    assert doc.processing_coverage.projection.scope == "limited"
+    assert doc.processing_coverage.projection.limitations[:2] == [
+        "adapter_projection_limited",
+        "ocr_unavailable",
+    ]
+    assert (doc.media_properties.width, doc.media_properties.height) == (40, 30)
+
+
+async def test_ad_272_retention_keeps_embedded_location(
+    image_ingestion, graph_store, tmp_vault_dir, tmp_path, monkeypatch
+):
+    """AD-272: Bytes are retained unaltered, GPS included; record stored."""
+    _stub_ocr(monkeypatch)
+    source = _exif_jpeg(
+        tmp_path / "photo.jpg",
+        device=("Acme", "Cam 9"),
+        original="2026:03:04 05:06:07",
+        offset="-05:00",
+        gps=_PITTSBURGH_GPS,
+    )
+    raw = source.read_bytes()
+    expected = (await ImageAdapter().project(source)).media_properties
+    # Anchor the comparison below: an extractor that dropped a fact would
+    # otherwise compare None with None and pass.
+    assert expected.capture_location is not None
+    assert expected.capture_time is not None
+    assert expected.capture_device == "Acme Cam 9"
+    result = await _ingest(image_ingestion, tmp_vault_dir, "photo.jpg", raw)
+    doc = await graph_store.get_document(result.document.id)
+    retained = tmp_vault_dir / "sources" / doc.source_path
+    assert retained.read_bytes() == raw
+    assert doc.source_content_hash == "sha256:" + hashlib.sha256(raw).hexdigest()
+    assert doc.stored_content_hash in (None, doc.source_content_hash)
+    with Image.open(retained) as reread:
+        assert reread.getexif().get_ifd(_GPS_IFD)[1] == "N"
+    assert doc.media_properties == expected
+
+
+async def test_ad_273_force_reingest_refreshes_properties(
+    image_ingestion, graph_store, tmp_vault_dir, monkeypatch
+):
+    """AD-273: The force branch rewrites the record from the bytes it projects."""
+    _stub_ocr(monkeypatch)
+    buf = io.BytesIO()
+    Image.new("RGB", (80, 60), "grey").save(buf, format="PNG")
+    first = await _ingest(image_ingestion, tmp_vault_dir, "pic.png", buf.getvalue())
+    # A record written before this adapter described images carries none.
+    await graph_store.update_document(first.document.id, {"media_properties": None})
+    assert (await graph_store.get_document(first.document.id)).media_properties is None
+    second = await _ingest(image_ingestion, tmp_vault_dir, "pic.png", buf.getvalue(), force=True)
+    assert second.document.id == first.document.id
+    doc = await graph_store.get_document(first.document.id)
+    assert doc.media_properties is not None
+    assert (doc.media_properties.width, doc.media_properties.height) == (80, 60)

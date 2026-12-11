@@ -6234,8 +6234,9 @@ class BatchIngestFileMetadata(BaseModel):
         default=None,
         description=(
             "Source artifact format for this file: markdown (.md, .markdown), "
-            "docx (.docx, .dotx), xlsx (.xlsx), pptx (.pptx, .potx), pdf (.pdf) "
-            "or structured_data (.json, .jsonl, .yaml, .yml, .toml, .xml, .csv, .tsv). "
+            "docx (.docx, .dotx), xlsx (.xlsx), pptx (.pptx, .potx), pdf (.pdf), "
+            "structured_data (.json, .jsonl, .yaml, .yml, .toml, .xml, .csv, .tsv) "
+            "or image (.png, .jpg, .jpeg, .gif, .webp, .heic, .heif, .tif, .tiff). "
             "Must be a "
             "source type with a registered adapter. Optional: when omitted, it "
             "is inferred from the uploaded file's extension using the "

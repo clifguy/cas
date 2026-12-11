@@ -56,8 +56,8 @@ export async function startIngestion(
 
 /**
  * Map a filename to its SAGE source_type by extension, or null when no enabled
- * adapter handles it. The closed SourceType vocabulary is markdown / docx /
- * xlsx / pptx / pdf / structured_data; the browser must supply source_type per
+ * adapter handles it. The adapters handle markdown / docx / xlsx / pptx / pdf /
+ * structured_data / image; the browser must supply source_type per
  * file because, unlike the directory scan, there is no server-side adapter
  * detection on an upload.
  */
@@ -87,6 +87,16 @@ export function sourceTypeForFilename(name: string): string | null {
     case 'csv':
     case 'tsv':
       return 'structured_data';
+    case 'png':
+    case 'jpg':
+    case 'jpeg':
+    case 'gif':
+    case 'webp':
+    case 'heic':
+    case 'heif':
+    case 'tif':
+    case 'tiff':
+      return 'image';
     default:
       return null;
   }

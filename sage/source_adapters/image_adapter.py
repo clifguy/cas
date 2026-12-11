@@ -1,0 +1,442 @@
+"""Still-image source adapter (CAS-ADR-061).
+
+An image is retained unaltered: the adapter reads it and never rewrites it.
+Two things are derived from it, both deterministically:
+
+- Text the image legibly carries, recovered by OCR. Each block tesseract
+  reports becomes one authored passage, located by its block number in
+  reading order. An image with no recoverable text projects nothing, which is
+  a complete projection of zero passages.
+- Intrinsic properties the image declares about itself: media type,
+  dimensions, and the EXIF capture time, location and device. They are
+  reported as a system-populated ``MediaProperties`` record, never as text.
+
+OCR runs the ``tesseract`` binary directly on a raster the adapter writes off
+``/tmp``, on the process-wide OCR executor. When tesseract is absent, or the
+image exceeds the pixel budget, or OCR runs out of time, the image is still
+admitted and the projection reports the limitation instead.
+"""
+
+import asyncio
+import csv
+import hashlib
+import io
+import logging
+import subprocess
+import tempfile
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from shutil import which
+
+from PIL import Image, UnidentifiedImageError
+from pydantic import ValidationError
+
+from sage.models.schemas import MediaCaptureLocation, MediaProperties
+from sage.source_adapters._ocr import get_ocr_executor, ocr_tempdir_off_tmp
+from sage.source_adapters.base import (
+    HeadingNode,
+    ProjectedPassage,
+    ProjectionResult,
+    SourceAdapter,
+    SourceReadError,
+    positive_int,
+    redact_temp_base,
+    respell_created_path,
+)
+
+logger = logging.getLogger(__name__)
+
+# The largest image, in pixels, decoded for OCR unless the vault sets
+# ``max_pixels``. Well above a 4K screenshot or a 24-megapixel photograph, and
+# below the size at which Pillow itself starts warning of a decompression bomb.
+_DEFAULT_MAX_PIXELS = 50_000_000
+_DEFAULT_OCR_TIMEOUT_SECONDS = 180
+# Resolution assumed for an image that declares none. Tesseract sizes its
+# character models by resolution, and a screen capture rarely declares one.
+_DEFAULT_DPI = 300
+_OCR_LANGUAGE = "eng"
+
+_MEDIA_TYPES = {
+    "PNG": "image/png",
+    "JPEG": "image/jpeg",
+    "MPO": "image/jpeg",
+    "GIF": "image/gif",
+    "WEBP": "image/webp",
+    "TIFF": "image/tiff",
+}
+_HEIF_MEDIA_TYPES = {".heic": "image/heic", ".heif": "image/heif"}
+_EXTENSION_MEDIA_TYPES = {
+    ".png": "image/png",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".gif": "image/gif",
+    ".webp": "image/webp",
+    ".tif": "image/tiff",
+    ".tiff": "image/tiff",
+    **_HEIF_MEDIA_TYPES,
+}
+
+# EXIF tags and sub-IFDs read for capture facts.
+_EXIF_IFD = 0x8769
+_GPS_IFD = 0x8825
+_TAG_MAKE = 0x010F
+_TAG_MODEL = 0x0110
+_TAG_DATETIME = 0x0132
+_TAG_DATETIME_ORIGINAL = 0x9003
+_TAG_OFFSET_TIME = 0x9010
+_TAG_OFFSET_TIME_ORIGINAL = 0x9011
+_GPS_LATITUDE_REF = 1
+_GPS_LATITUDE = 2
+_GPS_LONGITUDE_REF = 3
+_GPS_LONGITUDE = 4
+_GPS_ALTITUDE_REF = 5
+_GPS_ALTITUDE = 6
+_GPS_TIMESTAMP = 7
+_GPS_DATESTAMP = 29
+
+_decoders_registered = False
+
+
+def _register_decoders() -> None:
+    """Register the HEIC/HEIF decoder with Pillow, once per process."""
+    global _decoders_registered
+    if _decoders_registered:
+        return
+    from pillow_heif import register_heif_opener
+
+    register_heif_opener()
+    _decoders_registered = True
+
+
+_register_decoders()
+
+
+def _tesseract_available() -> bool:
+    """Whether the ``tesseract`` binary is on ``PATH`` in this process."""
+    return which("tesseract") is not None
+
+
+def _run_tesseract(raster: Path, dpi: int, timeout: float) -> str:
+    """Run tesseract over ``raster`` and return its TSV output.
+
+    Raises:
+        subprocess.TimeoutExpired: tesseract ran past ``timeout`` seconds.
+        RuntimeError: tesseract is not on ``PATH`` or exited unsuccessfully.
+    """
+    binary = which("tesseract")
+    if binary is None:
+        raise RuntimeError("tesseract is not on PATH")
+    completed = subprocess.run(  # noqa: S603 -- resolved binary, fixed argv, no shell
+        [
+            binary,
+            str(raster),
+            "stdout",
+            "-l",
+            _OCR_LANGUAGE,
+            "--dpi",
+            str(dpi),
+            "tsv",
+        ],
+        capture_output=True,
+        text=True,
+        timeout=timeout,
+        check=False,
+    )
+    if completed.returncode != 0:
+        raise RuntimeError(
+            f"tesseract exited {completed.returncode}: {completed.stderr.strip()[:500]}"
+        )
+    return completed.stdout
+
+
+def _passages_from_tsv(tsv: str) -> list[str]:
+    """Group tesseract's TSV words into one text per block, in reading order.
+
+    Words join with a space and lines with a newline. Rows without a word
+    (confidence -1, or text that is only whitespace) contribute nothing, and
+    a block with no words is dropped.
+    """
+    blocks: dict[tuple[int, int], dict[tuple[int, int], list[str]]] = {}
+    reader = csv.DictReader(io.StringIO(tsv), delimiter="\t", quoting=csv.QUOTE_NONE)
+    for row in reader:
+        try:
+            if int(row["level"]) != 5 or float(row["conf"]) < 0:
+                continue
+            word = (row.get("text") or "").strip()
+            if not word:
+                continue
+            block = (int(row["page_num"]), int(row["block_num"]))
+            line = (int(row["par_num"]), int(row["line_num"]))
+        except KeyError, TypeError, ValueError:
+            continue
+        blocks.setdefault(block, {}).setdefault(line, []).append(word)
+    return [
+        "\n".join(" ".join(words) for _, words in sorted(lines.items()))
+        for _, lines in sorted(blocks.items())
+    ]
+
+
+def _media_type(image: Image.Image, source_path: Path) -> str:
+    if image.format == "HEIF":
+        return _HEIF_MEDIA_TYPES.get(source_path.suffix.lower(), "image/heif")
+    return _MEDIA_TYPES.get(image.format or "", "application/octet-stream")
+
+
+def _text(value: object) -> str | None:
+    if isinstance(value, bytes):
+        value = value.decode("utf-8", errors="replace")
+    if not isinstance(value, str):
+        return None
+    cleaned = value.replace("\x00", "").strip()
+    return cleaned or None
+
+
+def _capture_device(exif: Image.Exif) -> str | None:
+    make, model = _text(exif.get(_TAG_MAKE)), _text(exif.get(_TAG_MODEL))
+    if make and model and model.lower().startswith(make.lower()):
+        return model
+    return " ".join(part for part in (make, model) if part) or None
+
+
+def _parse_offset(value: object) -> timezone | None:
+    text = _text(value)
+    if not text or len(text) != 6 or text[0] not in "+-" or text[3] != ":":
+        return None
+    try:
+        hours, minutes = int(text[1:3]), int(text[4:6])
+    except ValueError:
+        return None
+    delta = timedelta(hours=hours, minutes=minutes)
+    return timezone(-delta if text[0] == "-" else delta)
+
+
+def _parse_exif_datetime(value: object, offset: timezone | None) -> datetime | None:
+    text = _text(value)
+    if not text or offset is None:
+        return None
+    try:
+        return datetime.strptime(text[:19], "%Y:%m:%d %H:%M:%S").replace(tzinfo=offset)
+    except ValueError:
+        return None
+
+
+def _gps_datetime(gps: dict) -> datetime | None:
+    """The GPS fix time, which GPS defines as UTC."""
+    date, stamp = _text(gps.get(_GPS_DATESTAMP)), gps.get(_GPS_TIMESTAMP)
+    if not date or not stamp:
+        return None
+    try:
+        hours, minutes, seconds = (float(part) for part in stamp)
+        day = datetime.strptime(date, "%Y:%m:%d").replace(tzinfo=timezone.utc)
+        return day + timedelta(hours=hours, minutes=minutes, seconds=seconds)
+    except TypeError, ValueError, ZeroDivisionError:
+        return None
+
+
+def _capture_time(exif: Image.Exif) -> datetime | None:
+    sub = exif.get_ifd(_EXIF_IFD)
+    original = _parse_exif_datetime(
+        sub.get(_TAG_DATETIME_ORIGINAL), _parse_offset(sub.get(_TAG_OFFSET_TIME_ORIGINAL))
+    )
+    if original is not None:
+        return original
+    modified = _parse_exif_datetime(
+        exif.get(_TAG_DATETIME), _parse_offset(sub.get(_TAG_OFFSET_TIME))
+    )
+    if modified is not None:
+        return modified
+    return _gps_datetime(exif.get_ifd(_GPS_IFD))
+
+
+def _degrees(value: object, ref: object, negative: str) -> float | None:
+    try:
+        degrees, minutes, seconds = (float(part) for part in value)  # type: ignore[union-attr]
+    except TypeError, ValueError, ZeroDivisionError:
+        return None
+    result = degrees + minutes / 60 + seconds / 3600
+    return -result if _text(ref) == negative else result
+
+
+def _capture_location(exif: Image.Exif) -> MediaCaptureLocation | None:
+    gps = exif.get_ifd(_GPS_IFD)
+    latitude = _degrees(gps.get(_GPS_LATITUDE), gps.get(_GPS_LATITUDE_REF), "S")
+    longitude = _degrees(gps.get(_GPS_LONGITUDE), gps.get(_GPS_LONGITUDE_REF), "W")
+    if latitude is None or longitude is None:
+        return None
+    altitude: float | None = None
+    if gps.get(_GPS_ALTITUDE) is not None:
+        try:
+            altitude = float(gps[_GPS_ALTITUDE])
+        except TypeError, ValueError, ZeroDivisionError:
+            altitude = None
+        ref = gps.get(_GPS_ALTITUDE_REF)
+        below = ref in (1, b"\x01") or (isinstance(ref, bytes) and ref[:1] == b"\x01")
+        if altitude is not None and below:
+            altitude = -altitude
+    try:
+        return MediaCaptureLocation(latitude=latitude, longitude=longitude, altitude=altitude)
+    except ValidationError:
+        return None
+
+
+def _properties(image: Image.Image, source_path: Path) -> MediaProperties:
+    """The image's intrinsic properties; an unreadable fact is left unset."""
+    fields: dict = {"media_type": _media_type(image, source_path)}
+    fields["width"], fields["height"] = image.size
+    try:
+        exif = image.getexif()
+    except Exception:  # noqa: BLE001 -- malformed EXIF leaves the facts unset
+        exif = Image.Exif()
+    for name, extract in (
+        ("capture_time", _capture_time),
+        ("capture_location", _capture_location),
+        ("capture_device", _capture_device),
+    ):
+        try:
+            fields[name] = extract(exif)
+        except Exception:  # noqa: BLE001 -- one malformed fact does not hide the rest
+            fields[name] = None
+    try:
+        return MediaProperties(**fields)
+    except ValidationError:
+        return MediaProperties(
+            media_type=fields["media_type"], width=fields["width"], height=fields["height"]
+        )
+
+
+def _raster(image: Image.Image) -> Image.Image:
+    """The first frame flattened onto white, in a mode tesseract reads."""
+    image.seek(0)
+    frame = image.convert("RGBA")
+    canvas = Image.new("RGB", frame.size, "white")
+    canvas.paste(frame, mask=frame.getchannel("A"))
+    return canvas
+
+
+def _ocr(image: Image.Image, source_path: Path, timeout: float) -> tuple[list[str], str | None]:
+    """OCR the first frame. Returns the block texts and a limitation, if any."""
+    dpi_info = image.info.get("dpi")
+    try:
+        dpi = round(float(dpi_info[0])) if dpi_info else _DEFAULT_DPI
+    except TypeError, ValueError, IndexError:
+        dpi = _DEFAULT_DPI
+    if dpi < 70:
+        dpi = _DEFAULT_DPI
+    with ocr_tempdir_off_tmp():
+        scratch = tempfile.NamedTemporaryFile(suffix=".png", delete=False)
+        scratch.close()
+    raster = Path(scratch.name)
+    try:
+        try:
+            _raster(image).save(raster, format="PNG")
+        except OSError as exc:
+            # The scratch raster is a path this adapter created, so the message
+            # names the caller's file in its place.
+            detail = respell_created_path(str(exc), raster, source_path)
+            raise ValueError(f"Failed to write the OCR raster for {source_path}: {detail}") from exc
+        try:
+            tsv = _run_tesseract(raster, dpi, timeout)
+        except subprocess.TimeoutExpired:
+            return [], "ocr_timeout"
+        except (OSError, RuntimeError) as exc:
+            detail = respell_created_path(str(exc), raster, source_path)
+            detail = redact_temp_base(detail, str(raster.parent), source_path)
+            logger.warning("OCR failed for %s: %s", source_path, detail)
+            return [], "ocr_failed"
+        return _passages_from_tsv(tsv), None
+    finally:
+        raster.unlink(missing_ok=True)
+
+
+def _extract(
+    source_path: Path, max_pixels: int, timeout: float
+) -> tuple[MediaProperties, list[str], tuple[str, ...]]:
+    """Decode, describe and OCR the image. Blocking; runs on the OCR executor."""
+    try:
+        image = Image.open(source_path)
+    except Image.DecompressionBombError:
+        # Pillow refuses to open an image this large at all, so only the
+        # declared encoding, read from the name, can be reported.
+        media_type = _EXTENSION_MEDIA_TYPES.get(
+            source_path.suffix.lower(), "application/octet-stream"
+        )
+        return MediaProperties(media_type=media_type), [], ("max_pixels",)
+    except (UnidentifiedImageError, OSError, ValueError) as exc:
+        raise SourceReadError(f"Failed to read image {source_path}: {exc}") from exc
+    with image:
+        width, height = image.size
+        if width * height > max_pixels:
+            return _properties(image, source_path), [], ("max_pixels",)
+        try:
+            image.load()
+        except (OSError, ValueError, SyntaxError) as exc:
+            raise SourceReadError(f"Failed to decode image {source_path}: {exc}") from exc
+        properties = _properties(image, source_path)
+        if not _tesseract_available():
+            return properties, [], ("ocr_unavailable",)
+        limitations: list[str] = []
+        blocks, limitation = _ocr(image, source_path, timeout)
+        if limitation:
+            limitations.append(limitation)
+        if getattr(image, "n_frames", 1) > 1:
+            limitations.append("additional_frames_not_extracted")
+        return properties, blocks, tuple(limitations)
+
+
+class ImageAdapter(SourceAdapter):
+    """Still images: OCR text as passages, intrinsic properties as facts."""
+
+    VERSION = "1.0.0"
+    EXTENSIONS = [".png", ".jpg", ".jpeg", ".gif", ".webp", ".heic", ".heif", ".tif", ".tiff"]
+
+    def check_config(self, config: dict | None) -> None:
+        super().check_config(config)
+        positive_int(config, "max_pixels", _DEFAULT_MAX_PIXELS)
+        positive_int(config, "ocr_timeout_seconds", _DEFAULT_OCR_TIMEOUT_SECONDS)
+
+    def effective_config(self, config: dict | None) -> dict:
+        """Include internal defaults through the same resolvers projection uses."""
+        return {
+            **super().effective_config(config),
+            "max_pixels": positive_int(config, "max_pixels", _DEFAULT_MAX_PIXELS),
+            "ocr_timeout_seconds": positive_int(
+                config, "ocr_timeout_seconds", _DEFAULT_OCR_TIMEOUT_SECONDS
+            ),
+        }
+
+    async def project(self, source_path: Path, config: dict | None = None) -> ProjectionResult:
+        self.check_config(config)
+        max_pixels = positive_int(config, "max_pixels", _DEFAULT_MAX_PIXELS)
+        timeout = positive_int(config, "ocr_timeout_seconds", _DEFAULT_OCR_TIMEOUT_SECONDS)
+        try:
+            raw = source_path.read_bytes()
+        except OSError as exc:
+            raise SourceReadError(f"Failed to read image {source_path}: {exc}") from exc
+        loop = asyncio.get_running_loop()
+        properties, blocks, limitations = await loop.run_in_executor(
+            get_ocr_executor(), _extract, source_path, max_pixels, float(timeout)
+        )
+        passages = [
+            ProjectedPassage(f"Text block {n}", text, text, n - 1)
+            for n, text in enumerate(blocks, start=1)
+        ]
+        headings = [
+            HeadingNode(1, passage.heading_path, passage.heading_path, passage.content)
+            for passage in passages
+        ]
+        return ProjectionResult(
+            text="\n\n".join(blocks),
+            headings=headings,
+            content_hash=hashlib.sha256(raw).hexdigest(),
+            adapter_version=self.VERSION,
+            title=source_path.stem,
+            metadata={
+                "source_modified_at": datetime.fromtimestamp(
+                    source_path.stat().st_mtime, tz=timezone.utc
+                ).isoformat(),
+            },
+            projection_complete=not limitations,
+            projection_limitations=limitations,
+            passages=passages,
+            media_properties=properties,
+        )

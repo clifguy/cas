@@ -2316,6 +2316,10 @@ class IngestionService:
             # filename extraction; caller wins per the precedence above.
             if final_tier3 is not None:
                 updates["tier3_metadata"] = final_tier3
+            # System-populated from the bytes just projected (CAS-ADR-061), and
+            # written even when null, so a re-ingest never keeps a record that
+            # describes the previous source.
+            updates["media_properties"] = projection.media_properties
             # Relocation provenance, on the same caller-authority footing as
             # tier3 above: a force-reingest that names where the document came
             # from is restating that fact, and leaving the previous value in
@@ -2425,7 +2429,11 @@ class IngestionService:
                 adapter_config=request.config or None,
                 relocated_from=request.relocated_from,
             )
-            doc = Document(**{**base, **field_updates})
+            # Intrinsic properties are system-populated (CAS-ADR-061): applied
+            # after the caller's fields, which have no way to name them.
+            doc = Document(
+                **{**base, **field_updates, "media_properties": projection.media_properties}
+            )
             identity = self._coverage_identity(doc, merged_config)
             # New admission stores its first fence in the same INSERT as the
             # checkpoint/status. Keep this own token across all later awaits.

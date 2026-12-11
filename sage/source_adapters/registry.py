@@ -5,6 +5,7 @@ from functools import cache
 from sage.models.enums import MEDIA_SOURCE_TYPES, SourceType
 from sage.source_adapters.base import SourceAdapter
 from sage.source_adapters.docx_adapter import DocxAdapter
+from sage.source_adapters.image_adapter import ImageAdapter
 from sage.source_adapters.markdown_adapter import MarkdownAdapter
 from sage.source_adapters.pdf_adapter import PdfAdapter
 from sage.source_adapters.pptx_adapter import PptxAdapter
@@ -27,6 +28,7 @@ def build_source_adapter_registry() -> dict[SourceType, SourceAdapter]:
         SourceType.PDF: PdfAdapter(),
         SourceType.PPTX: PptxAdapter(),
         SourceType.STRUCTURED_DATA: StructuredDataAdapter(),
+        SourceType.IMAGE: ImageAdapter(),
     }
 
 
