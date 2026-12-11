@@ -374,6 +374,12 @@ def _refusal_schemas(spec: dict[str, Any]) -> frozenset[str]:
 
 _WIDENING_COMPOSITIONS: Final[tuple[str, ...]] = ("anyOf", "oneOf")
 _COMPOSITIONS: Final[frozenset[str]] = frozenset({"anyOf", "oneOf", "allOf"})
+COMPOSITION_KEYS: Final[frozenset[str]] = _COMPOSITIONS
+
+
+def canonical_shape(value: Any) -> str:
+    """The shape the comparison matches a composition branch by, prose aside."""
+    return _canon(value)
 
 
 def _sole_composition(schema: dict[str, Any]) -> str | None:
