@@ -2719,7 +2719,7 @@ paths:
       summary: Confirm or dismiss a staging edge.
       description: >-
         `action="confirm"` promotes the staging edge to production and
-        returns the production `edge_id`, distinct from the staging id
+        returns its `production_edge_id`, distinct from the staging id
         passed in -- staging and production tables do not share an id
         space. Its `rationale_kind` follows the evidence prefix (else
         `manual`). `action="dismiss"` deletes the staging edge without
@@ -2817,7 +2817,7 @@ paths:
         and derives its `rationale_kind` from that text's prefix
         (`manual` when none is recognized), then deletes the staging
         edge. The returned response carries
-        the production `edge_id`, which is **distinct from the staging
+        the `production_edge_id`, which is **distinct from the staging
         id passed in** -- staging and production tables do not share
         an id space.
       tags: [Staging Edges]

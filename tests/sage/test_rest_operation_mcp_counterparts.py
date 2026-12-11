@@ -761,6 +761,19 @@ def _operation_ids(spec: dict) -> set[str]:
     }
 
 
+def _handler_name(app: FastAPI, path: str, method: str) -> str:
+    """The name of the function serving ``method path``, which the route class
+    takes as the operation's default identity."""
+    from fastapi.routing import APIRoute
+
+    (route,) = [
+        r
+        for r in app.routes
+        if isinstance(r, APIRoute) and r.path == path and method.upper() in r.methods
+    ]
+    return route.name
+
+
 def _committed_core_spec() -> dict:
     path = (
         Path(__file__).resolve().parents[2] / "docs" / "fs" / "sage" / "sage_core_api.openapi.yaml"
@@ -778,6 +791,9 @@ def test_multipart_bulk_ingest_operation_is_named_as_a_form_of_its_tool(yaml_app
     for spec in (live, committed):
         assert spec["paths"][path]["post"]["operationId"] == "bulk_ingest_document_upload"
         assert "batch_ingest_documents" not in _operation_ids(spec)
+    # The served operationId is overlaid from the committed spec, so the
+    # handler's own name is held separately.
+    assert _handler_name(app, path, "post") == "bulk_ingest_document_upload"
 
 
 # ---------------------------------------------------------------------------
@@ -943,9 +959,48 @@ async def test_update_staging_edge_refuses_an_unknown_edge_on_both_surfaces(
     assert resp.json()["code"] == via_tool["error"] == "staging_edge_not_found"
 
 
+async def test_update_staging_edge_checks_the_vault_before_the_action_on_both_surfaces(
+    yaml_app, tool_payload: Callable[[object], dict]
+):
+    """SE-6: an unknown vault outranks an unknown action, on either surface."""
+    app, _ = yaml_app
+    edge = "c1111111-1111-4111-8111-111111111111"
+    body = {"action": "approve"}
+
+    resp = await _rest_update(app, "no_such_vault", edge, body)
+    via_tool = tool_payload(
+        await app.state.mcp_mounts["/mcp"].call_tool(
+            "update_staging_edge", {"vault_id": "no_such_vault", "edge_id": edge, **body}
+        )
+    )
+
+    assert resp.status_code == 404, resp.text
+    assert resp.json()["code"] == via_tool["error"] == "vault_not_found"
+
+
+async def test_update_staging_edge_checks_the_agent_before_the_action_on_both_surfaces(
+    yaml_app, tool_payload: Callable[[object], dict]
+):
+    """SE-7: a malformed agent outranks an unknown action, on either surface."""
+    app, vault_id = yaml_app
+    edge = "d1111111-1111-4111-8111-111111111111"
+    body = {"action": "approve", "agent": "Not An Agent"}
+
+    resp = await _rest_update(app, vault_id, edge, body)
+    via_tool = tool_payload(
+        await app.state.mcp_mounts["/mcp"].call_tool(
+            "update_staging_edge", {"vault_id": vault_id, "edge_id": edge, **body}
+        )
+    )
+
+    assert resp.status_code == 422, resp.text
+    assert resp.json()["code"] == via_tool["error"] == "invalid_parameter"
+
+
 def test_discrete_staging_operations_are_deprecated_in_favour_of_update(yaml_app):
     """SE-5: confirm and dismiss are marked deprecated; the update operation is not."""
     app, _ = yaml_app
+    assert _handler_name(app, _STAGING_PATH, "post") == "update_staging_edge"
     for spec in (app.openapi(), _committed_core_spec()):
         assert spec["paths"][_STAGING_PATH]["post"]["operationId"] == "update_staging_edge"
         assert not spec["paths"][_STAGING_PATH]["post"].get("deprecated", False)

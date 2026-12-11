@@ -2402,7 +2402,7 @@ def register_sage_tools(
         """Confirm or dismiss a staging edge.
 
         ``action="confirm"`` promotes the staging edge to production and
-        returns the production ``edge_id``, distinct from the staging id
+        returns its ``production_edge_id``, distinct from the staging id
         passed in — staging and production tables do not share an id space.
         Its ``rationale_kind`` follows the evidence prefix (else ``manual``).
         ``action="dismiss"`` deletes the staging edge without creating a

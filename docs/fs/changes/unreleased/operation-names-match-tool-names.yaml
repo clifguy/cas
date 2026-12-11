@@ -20,6 +20,10 @@ for_callers: >-
   bulk-ingest upload by its operationId must use bulk_ingest_document_upload;
   the path and request are unchanged. update_staging_edge resolves a staging
   edge on REST with the same action and agent arguments the MCP tool takes.
+  The MCP tool now checks the vault and the agent before the action, as
+  REST does, so a call that also names an unknown vault is refused with
+  vault_not_found, and one that also carries a malformed agent with
+  invalid_parameter, rather than with invalid_action.
   confirm_staging_edge and dismiss_staging_edge are deprecated; use
   update_staging_edge with action confirm or dismiss. They may be removed
   from 2027-02-01.
