@@ -1,9 +1,11 @@
-"""Image source adapter (CAS-ADR-061): TEST-SAGE-AD-263 through AD-285.
+"""Image source adapter (CAS-ADR-061): TEST-SAGE-AD-263 through AD-292.
 
 Specifications are in ``tests/sage/adapter_tests.md`` section 14. Fixtures are
 drawn with Pillow at test time. Cases that need the real ``tesseract`` binary
-are marked; the rest stub the capability probe or the tesseract call, so a
-runner without tesseract still exercises every branch.
+are marked and skip without it; the rest stub the capability probe or the
+tesseract call, or run a stand-in binary, so a runner without tesseract still
+exercises every adapter branch and the command line. Only the marked cases show
+that real tesseract reads the raster it is given.
 """
 
 from __future__ import annotations

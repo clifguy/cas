@@ -3861,8 +3861,10 @@ into passages like any other section, and it reports intrinsic properties as a
 system-populated `media_properties` record. OCR runs the `tesseract`
 binary directly on a raster the adapter writes off `/tmp`, on the shared
 single-worker OCR executor. Cases that need the real binary carry the
-`requires_tesseract` marker. The others stub the capability probe or the tesseract
-call, so CI (which has no tesseract) still exercises every branch. Fixtures
+`requires_tesseract` marker and skip without it. The others stub the capability
+probe or the tesseract call, or run a stand-in binary (AD-286), so a runner
+without tesseract still exercises every adapter branch and the command line;
+only the marked cases show that real tesseract reads the raster it is given. Fixtures
 are drawn with Pillow at test time.
 
 ### TEST-SAGE-AD-263: A screenshot's text becomes ordered sections
