@@ -3,14 +3,17 @@
 Dependabot's docker ecosystem applies ``cooldown.default-days`` only where the
 registry gives it a publication date, and some registries do not. These tests
 drive ``scripts.check_image_cooldown`` against a stubbed registry, so no test
-reaches the network: every HTTP request goes through the fake below, and a
-request it was not told to expect fails the test.
+reaches the network: every HTTP request goes through the fake below, which
+records it. A URL the fake holds no document for is answered 404, the
+registry's own answer for an unknown manifest; tests that expect a verdict
+other than "unavailable" fail on that answer.
 """
 
 from __future__ import annotations
 
 import json
 import subprocess
+import urllib.parse
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Final
@@ -51,16 +54,19 @@ updates:
 
 
 class FakeRegistry:
-    """Answers registry requests from a table; anything else fails the test.
+    """Answers registry requests from a table, and 404 for anything else.
 
-    The first request to each registry host is answered ``401`` with a bearer
-    challenge, as ghcr.io and Docker Hub both do, so the token exchange is
-    exercised rather than assumed.
+    A request without the bearer token for its repository is answered ``401``
+    with a challenge, as ghcr.io and Docker Hub both do, so the token exchange
+    is exercised rather than assumed. Tokens are scoped to one repository, as
+    the registries scope them: a token issued for one repository is refused for
+    another, even on the same host.
     """
 
-    def __init__(self) -> None:
+    def __init__(self, token_field: str = "token") -> None:  # noqa: S107 -- a JSON key name
         self.documents: dict[str, bytes] = {}
         self.calls: list[str] = []
+        self.token_field = token_field
 
     def add_json(self, url: str, body: dict) -> None:
         self.documents[url] = json.dumps(body).encode()
@@ -68,9 +74,12 @@ class FakeRegistry:
     def __call__(self, url: str, headers: dict[str, str]) -> cooldown.Response:
         self.calls.append(url)
         if "/token?" in url:
-            return cooldown.Response(200, {}, json.dumps({"token": "t0k"}).encode())
+            scope = urllib.parse.parse_qs(urllib.parse.urlsplit(url).query)["scope"][0]
+            body = {self.token_field: f"tok-{scope}"}
+            return cooldown.Response(200, {}, json.dumps(body).encode())
         host = url.split("/")[2]
-        if headers.get("Authorization") != "Bearer t0k":
+        repository = url.split("/v2/", 1)[1].rsplit("/", 2)[0]
+        if headers.get("Authorization") != f"Bearer tok-repository:{repository}:pull":
             realm = f"https://{host}/token"
             challenge = f'Bearer realm="{realm}",service="{host}",scope="repository:x:pull"'
             return cooldown.Response(401, {"www-authenticate": challenge}, b"")
@@ -553,3 +562,188 @@ def test_option_shaped_revision_is_refused_before_any_other_git_command(repo: Pa
         cooldown.ConfigurationError, match="^git rev-parse --verify --end-of-options"
     ):
         cooldown.dockerfiles_at(repo, "--output=/dev/null")
+
+
+# --------------------------------------------------------------------------
+# Change shapes the job meets in practice
+# --------------------------------------------------------------------------
+
+_UV_REF_NEW_DIGEST: Final = f"ghcr.io/astral-sh/uv:0.13.13@sha256:{'9' * 64}"
+
+
+def test_a_new_digest_under_an_unchanged_tag_is_a_change() -> None:
+    base = {"Dockerfile": _dockerfile(_PY_REF, _UV_REF)}
+    head = {"Dockerfile": _dockerfile(_PY_REF, _UV_REF_NEW_DIGEST)}
+
+    assert cooldown.changed_image_refs(base, head) == [_UV_REF_NEW_DIGEST]
+
+
+def test_a_reference_introduced_in_two_files_is_checked_once() -> None:
+    old_uv = "ghcr.io/astral-sh/uv:0.13.12@sha256:" + "f" * 64
+    base = {"Dockerfile": _dockerfile(old_uv), "Dockerfile.bff": _dockerfile(old_uv)}
+    head = {"Dockerfile": _dockerfile(_UV_REF), "Dockerfile.bff": _dockerfile(_UV_REF)}
+    registry = _uv_registry()
+
+    refs = cooldown.changed_image_refs(base, head)
+    _evaluate(registry, refs, days=7, as_of=_PUBLISHED)
+
+    assert refs == [_UV_REF]
+    assert sum("/manifests/" in call for call in registry.calls) == 2  # 401, then 200
+
+
+def test_platform_flag_does_not_hide_the_image() -> None:
+    def platform_file(ref: str) -> str:
+        return f"FROM --platform=$BUILDPLATFORM {ref} AS builder\nFROM builder\n"
+
+    base = {"Dockerfile": platform_file(_UV_REF)}
+    head = {"Dockerfile": platform_file(_UV_REF_NEW_DIGEST)}
+
+    assert cooldown.changed_image_refs(base, head) == [_UV_REF_NEW_DIGEST]
+
+
+def test_containerfile_and_lowercase_dockerfile_names_are_read(repo: Path) -> None:
+    rev = _commit(
+        repo,
+        {"Containerfile": "FROM a\n", "api.dockerfile": "FROM b\n", "README": "x\n"},
+    )
+
+    assert set(cooldown.dockerfiles_at(repo, rev)) == {"Containerfile", "api.dockerfile"}
+
+
+def test_docker_block_for_another_directory_is_an_error(tmp_path: Path) -> None:
+    path = tmp_path / "dependabot.yml"
+    path.write_text(
+        'version: 2\nupdates:\n  - package-ecosystem: "docker"\n    directory: "/sub"\n'
+        "    cooldown:\n      default-days: 7\n"
+    )
+
+    with pytest.raises(cooldown.ConfigurationError, match="only the repository root"):
+        cooldown.read_cooldown_days(path)
+
+
+def test_main_without_head_reads_the_working_tree(repo: Path) -> None:
+    old_uv = "ghcr.io/astral-sh/uv:0.13.12@sha256:" + "f" * 64
+    base = _commit(repo, {"Dockerfile": _dockerfile(old_uv)})
+    (repo / "Dockerfile").write_text(_dockerfile(_UV_REF))
+    as_of = _iso(_PUBLISHED + timedelta(days=3))
+
+    assert _run_main(repo, _uv_registry(), "--base", base, "--as-of", as_of) == 1
+
+
+def test_invalid_as_of_is_a_usage_error(repo: Path) -> None:
+    base = _commit(repo, {"Dockerfile": _dockerfile(_UV_REF)})
+
+    status = _run_main(repo, FakeRegistry(), "--base", base, "--as-of", "2026-13-45T25:61:61Z")
+
+    assert status == 2
+
+
+# --------------------------------------------------------------------------
+# Tokens and transport
+# --------------------------------------------------------------------------
+
+
+def test_tokens_are_kept_per_repository() -> None:
+    other = f"ghcr.io/astral-sh/other:1@{_PY_DIGEST}"
+    registry = _uv_registry()
+    registry.add_json(
+        _manifest_url("ghcr.io", "astral-sh/other", _PY_DIGEST),
+        _index({_CREATED: _iso(_PUBLISHED)}, _UV_AMD64_DIGEST),
+    )
+    client = cooldown.RegistryClient(registry)
+
+    assert client.publication_time(_UV_REF) == _PUBLISHED
+    assert client.publication_time(other) == _PUBLISHED
+
+
+def test_access_token_field_is_accepted() -> None:
+    registry = FakeRegistry(token_field="access_token")
+    registry.add_json(
+        _manifest_url("ghcr.io", "astral-sh/uv", _UV_DIGEST),
+        _index({_CREATED: _iso(_PUBLISHED)}, _UV_AMD64_DIGEST),
+    )
+
+    assert cooldown.RegistryClient(registry).publication_time(_UV_REF) == _PUBLISHED
+
+
+def test_non_bearer_challenge_is_unavailable() -> None:
+    def basic_only(url: str, headers: dict[str, str]) -> cooldown.Response:
+        return cooldown.Response(401, {"www-authenticate": 'Basic realm="ghcr.io"'}, b"")
+
+    with pytest.raises(cooldown.PublicationTimeUnavailable, match="unsupported registry challenge"):
+        cooldown.RegistryClient(basic_only).publication_time(_UV_REF)
+
+
+def test_default_transport_keeps_the_token_off_redirects(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    seen: list[object] = []
+
+    class _Reply:
+        status = 200
+        headers: dict[str, str] = {}
+
+        def read(self) -> bytes:
+            return b"{}"
+
+        def __enter__(self) -> "_Reply":
+            return self
+
+        def __exit__(self, *exc: object) -> None:
+            return None
+
+    def fake_urlopen(request: object, timeout: float) -> _Reply:
+        seen.append(request)
+        return _Reply()
+
+    monkeypatch.setattr(cooldown.urllib.request, "urlopen", fake_urlopen)
+    cooldown._urllib_fetch(
+        "https://ghcr.io/v2/x/blobs/y", {"Authorization": "Bearer z", "Accept": "a/b"}
+    )
+
+    [request] = seen
+    assert request.unredirected_hdrs == {"Authorization": "Bearer z"}
+    assert request.headers == {"Accept": "a/b"}
+
+
+# --------------------------------------------------------------------------
+# Malformed registry answers are an unknown time, not a crash
+# --------------------------------------------------------------------------
+
+
+def _malformed_index_registry(index: dict) -> FakeRegistry:
+    registry = FakeRegistry()
+    registry.add_json(_manifest_url("ghcr.io", "astral-sh/uv", _UV_DIGEST), index)
+    return registry
+
+
+@pytest.mark.parametrize(
+    "build",
+    [
+        lambda: _malformed_index_registry(
+            _index({_CREATED: "2026-13-01T00:00:00Z"}, _UV_AMD64_DIGEST)
+        ),
+        lambda: _malformed_index_registry({"mediaType": _INDEX_TYPE, "manifests": ["x"]}),
+        lambda: _malformed_index_registry(
+            {
+                "mediaType": _INDEX_TYPE,
+                "manifests": [{"platform": {"os": "linux", "architecture": "amd64"}}],
+            }
+        ),
+        lambda: _malformed_index_registry({"mediaType": _MANIFEST_TYPE, "config": "x"}),
+    ],
+    ids=["invalid-calendar-date", "non-object-entry", "entry-without-digest", "string-config"],
+)
+def test_malformed_answer_is_unavailable_and_later_refs_still_report(build: object) -> None:
+    registry = build()
+    registry.add_json(
+        _manifest_url("registry-1.docker.io", "library/python", _PY_DIGEST),
+        _index({_CREATED: _iso(_PUBLISHED)}, _UV_AMD64_DIGEST),
+    )
+    as_of = _PUBLISHED + timedelta(days=8)
+
+    first, second = _evaluate(registry, [_UV_REF, _PY_REF], days=7, as_of=as_of)
+
+    assert not first.ok
+    assert "publication time unavailable" in first.message
+    assert second.ok

@@ -24,16 +24,18 @@ on:
   schedule:
     - cron: "0 7 * * 1"  # Mondays 07:00 UTC
   workflow_dispatch:
-    # Optional: re-run the image cooldown check against an earlier change. Both
-    # revisions must be commits in this repository; leave them empty for an
-    # ordinary manual run, which skips that job.
+    # Optional: re-run the image cooldown check against an earlier change. Leave
+    # them empty for an ordinary manual run, which skips that job. A revision
+    # already in the clone (any form `git rev-parse` reads) is used as given; a
+    # commit on no branch, such as a closed pull request's head, is fetched,
+    # which takes its full commit id.
     inputs:
       cooldown_base:
-        description: "image-cooldown: base revision"
+        description: "image-cooldown: base revision (full id if on no branch)"
         required: false
         default: ""
       cooldown_head:
-        description: "image-cooldown: head revision"
+        description: "image-cooldown: head revision (full id if on no branch)"
         required: false
         default: ""
       cooldown_as_of:
@@ -177,7 +179,8 @@ jobs:
     # tag was published. ghcr.io does not, so a uv bump arrives the day uv is
     # released and its pull request says the cooldown could not be applied; the
     # zizmor audit above sees only that the setting exists. This job enforces it
-    # for every image reference the change introduces, whoever proposed it: the
+    # for every image reference the change introduces in a root Dockerfile,
+    # whoever proposed it: the
     # day count comes from dependabot.yml, the publication time from the
     # registry, and a reference whose time cannot be read fails. A pull request
     # that fails here passes on a re-run once the reported eligibility time has
@@ -224,10 +227,15 @@ jobs:
             # tree is the change as it would land.
             args+=(--base "$PR_BASE")
           else
-            git fetch --no-tags --quiet origin --end-of-options "$INPUT_BASE"
+            # Fetch only what the full-history checkout lacks.
+            for rev in "$INPUT_BASE" "$INPUT_HEAD"; do
+              if [ -n "$rev" ] \
+                && ! git rev-parse --quiet --verify --end-of-options "${rev}^{commit}" > /dev/null; then
+                git fetch --no-tags --quiet origin --end-of-options "$rev"
+              fi
+            done
             args+=(--base "$INPUT_BASE")
             if [ -n "$INPUT_HEAD" ]; then
-              git fetch --no-tags --quiet origin --end-of-options "$INPUT_HEAD"
               args+=(--head "$INPUT_HEAD")
             fi
             if [ -n "$INPUT_AS_OF" ]; then

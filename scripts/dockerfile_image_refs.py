@@ -42,9 +42,14 @@ _ARG_IMAGE_RE: Final[re.Pattern[str]] = re.compile(
 _COPY_FROM_RE: Final[re.Pattern[str]] = re.compile(
     r"^COPY\s+--from=(\S+)", re.MULTILINE | re.IGNORECASE
 )
-_FROM_RE: Final[re.Pattern[str]] = re.compile(r"^FROM\s+(\S+)", re.MULTILINE | re.IGNORECASE)
+# A `--platform=...` flag precedes the image on a FROM line. Read as the
+# reference, it would hide the image: two lines differing only in the image's
+# digest would collect the same flag text.
+_FROM_RE: Final[re.Pattern[str]] = re.compile(
+    r"^FROM\s+(?:--platform=\S+\s+)?(\S+)", re.MULTILINE | re.IGNORECASE
+)
 _STAGE_RE: Final[re.Pattern[str]] = re.compile(
-    r"^FROM\s+\S+\s+AS\s+(\S+)", re.MULTILINE | re.IGNORECASE
+    r"^FROM\s+(?:--platform=\S+\s+)?\S+\s+AS\s+(\S+)", re.MULTILINE | re.IGNORECASE
 )
 
 

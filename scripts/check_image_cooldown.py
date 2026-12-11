@@ -11,16 +11,23 @@ cooldown could not be applied and proposes the newest tag at once. The
 configuration still reads as enforced, and the workflow lint that audits it
 checks only that the setting is present.
 
-This check enforces the cooldown itself, for every pinned image a change
-introduces, whatever proposed the change:
+This check enforces the cooldown itself, for every image reference a change
+introduces in a Dockerfile the docker block covers, whatever proposed the
+change:
 
-1. The day count is read from the ``docker`` block of ``dependabot.yml``. It is
-   never restated here, so the check and the updater cannot disagree. A missing
-   or malformed setting is an error, not a default.
-2. The Dockerfiles at the repository root (the docker block's directory) are
-   read at the base and head revisions. A reference present at the head and
-   absent from every base Dockerfile is a change; a reference moved between
-   files is not. A change that introduces no reference passes without
+1. The day count is read from the ``docker`` block of ``dependabot.yml`` in
+   the tree under check. It is never restated here. Dependabot reads the same
+   setting from the default branch, so the two can differ only on a change
+   that edits the setting itself; the run prints the count it applied. A
+   missing or malformed setting is an error, not a default, and so is a docker
+   block for any directory other than the repository root, which is the only
+   one scanned.
+2. The root files Dependabot's docker ecosystem reads -- any whose name
+   contains ``dockerfile`` or ``containerfile``, case-insensitively -- are read
+   at the base and head revisions. A reference present at the head and absent
+   from every base file is a change, including a new digest under an unchanged
+   tag; a reference moved between files is not, and one introduced in two
+   files is checked once. A change that introduces no reference passes without
    contacting a registry.
 3. Each introduced reference's publication time is read from its registry,
    anonymously, using the first of these that the registry provides:
@@ -28,7 +35,8 @@ introduces, whatever proposed the change:
    a. the ``org.opencontainers.image.created`` annotation on the manifest the
       reference names -- for a multi-platform image, its index;
    b. for an index without it, the same annotation on the ``linux/amd64``
-      manifest;
+      manifest -- the platform the image builds here target, so for a tag
+      that is re-pushed per platform the time reported is that platform's;
    c. the ``created`` field of that manifest's image configuration.
 
    The annotation is the publisher's own statement of when the image was
@@ -53,7 +61,9 @@ Usage::
     python -m scripts.check_image_cooldown --base <sha> --head <sha> --as-of 2026-12-07T11:29:23Z
 
 ``--head`` defaults to the working tree. ``--as-of`` evaluates the cooldown at
-a given moment instead of now, to reproduce an earlier verdict.
+a given moment instead of now, to reproduce an earlier verdict -- with the day
+count the tree under check holds, which matches the earlier one only while that
+setting is unchanged.
 
 Exit status is 0 when every introduced reference is eligible (or there is
 none), 1 when any is not, and 2 when the configuration or the revisions
@@ -94,14 +104,17 @@ _DOCKER_HUB: Final = "registry-1.docker.io"
 _HTTP_TIMEOUT_SECONDS: Final = 30
 
 # RFC 3339 with an optional fractional part of any length. Registries emit
-# nanoseconds (``.290103168Z``), which ``datetime.fromisoformat`` rejects past
-# six digits, so the fraction is captured and truncated rather than parsed.
+# nanoseconds (``.290103168Z``) and a datetime holds microseconds, so the
+# fraction is cut to six digits here rather than left to the parser. The
+# pattern checks shape only; calendar validity is ``fromisoformat``'s check.
 _TIMESTAMP_RE: Final = re.compile(
     r"^(?P<base>\d{4}-\d{2}-\d{2}[Tt ]\d{2}:\d{2}:\d{2})"
     r"(?:\.(?P<fraction>\d+))?"
     r"(?P<zone>[Zz]|[+-]\d{2}:\d{2})$"
 )
 _CHALLENGE_PARAM_RE: Final = re.compile(r'(\w+)="([^"]*)"')
+# The names Dependabot's docker ecosystem fetches from its directory.
+_DOCKERFILE_NAME_RE: Final = re.compile(r"dockerfile|containerfile", re.IGNORECASE)
 
 
 class ConfigurationError(Exception):
@@ -160,6 +173,13 @@ def read_cooldown_days(path: Path) -> int:
     ]
     if not blocks:
         raise ConfigurationError(f"{path} has no docker package-ecosystem block")
+    for block in blocks:
+        directories = block.get("directories") or [block.get("directory")]
+        if directories != ["/"]:
+            raise ConfigurationError(
+                f"{path}: a docker block covers {directories!r}; only the repository root "
+                "is scanned"
+            )
     days: set[int] = set()
     for block in blocks:
         cooldown = block.get("cooldown")
@@ -185,12 +205,12 @@ def _git(repo: Path, *args: str) -> str:
 
 
 def dockerfiles_at(repo: Path, rev: str | None) -> dict[str, str]:
-    """The root ``Dockerfile*`` files at ``rev``, or in the working tree if ``None``."""
+    """The root Dockerfiles at ``rev``, or in the working tree if ``None``."""
     if rev is None:
         return {
             path.name: path.read_text()
             for path in sorted(repo.iterdir())
-            if path.name.startswith("Dockerfile") and path.is_file()
+            if _DOCKERFILE_NAME_RE.search(path.name) and path.is_file()
         }
     # Resolve the revision to a commit id first, so a value that begins with
     # "-" is read as a revision rather than as an option of a later command.
@@ -199,7 +219,7 @@ def dockerfiles_at(repo: Path, rev: str | None) -> dict[str, str]:
     return {
         name: _git(repo, "show", f"{commit}:{name}")
         for name in sorted(names)
-        if name.startswith("Dockerfile")
+        if _DOCKERFILE_NAME_RE.search(name)
     }
 
 
@@ -245,7 +265,10 @@ def parse_timestamp(value: object) -> datetime:
     fraction = (match["fraction"] or "")[:6].ljust(6, "0")
     zone = "+00:00" if match["zone"] in ("Z", "z") else match["zone"]
     text = f"{match['base'].replace('t', 'T').replace(' ', 'T')}.{fraction}{zone}"
-    return datetime.fromisoformat(text).astimezone(UTC)
+    try:
+        return datetime.fromisoformat(text).astimezone(UTC)
+    except ValueError as exc:
+        raise PublicationTimeUnavailable(f"invalid timestamp {value!r}: {exc}") from exc
 
 
 def _urllib_fetch(url: str, headers: dict[str, str]) -> Response:
@@ -322,6 +345,16 @@ class RegistryClient:
 
     def publication_time(self, ref: str) -> datetime:
         """When ``ref`` was published, by the source order in the module docstring."""
+        try:
+            return self._publication_time(ref)
+        except (KeyError, TypeError, AttributeError) as exc:
+            # A registry answer of an unexpected shape is an unknown time, the
+            # same verdict as a missing one, not a crash of the whole run.
+            raise PublicationTimeUnavailable(
+                f"malformed registry answer ({type(exc).__name__}: {exc})"
+            ) from exc
+
+    def _publication_time(self, ref: str) -> datetime:
         image = parse_reference(ref)
         manifest = self._manifest(image, image.reference)
         created = _annotation(manifest)

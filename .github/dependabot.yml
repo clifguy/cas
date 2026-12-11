@@ -75,8 +75,8 @@ updates:
   # publication date. ghcr.io does not, so for the uv image Dependabot proposes
   # the newest tag at once and says the cooldown could not be applied. The
   # image-cooldown job in security.yml reads this block's day count and enforces
-  # it from the registry's own publication time for every image a pull request
-  # introduces.
+  # it from the registry's own publication time for every image reference a
+  # pull request introduces in a root Dockerfile.
   - package-ecosystem: "docker"
     directory: "/"
     schedule:
