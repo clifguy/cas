@@ -263,3 +263,82 @@ def test_main_checks_permissions_before_migration(
         expected.append("migration")
     assert events == expected + ["close-source", "close-target", "credential-close"]
     assert len(set(loops)) == 1, "credential and bootstrap must share one event loop"
+
+
+def test_main_never_hands_the_extension_update_switch_to_the_bootstrap(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The migration reuses the bootstrap on the target server but never carries
+    the opt-in extension-update switch, even if one leaks into its environment.
+    """
+    from types import SimpleNamespace
+
+    from sage.maintenance import postgres_migration as migration
+    from sage.storage.postgres import cloud_bootstrap, managed_identity
+
+    handed: list[dict[str, str]] = []
+
+    class Store:
+        def __init__(self, conninfo: str, *args: Any, **kwargs: Any) -> None:
+            self.identity = conninfo
+            self.major = 16 if conninfo == "source" else 17
+
+        def snapshot(self) -> Any:
+            return {"tables": {}, "sequences": {}}
+
+        def read_checkpoint(self) -> Any:
+            return None
+
+        def restore_owners(self) -> Any:
+            return []
+
+        def assert_restore_privileges(self, owners: list[str]) -> None:
+            pass
+
+        def assert_extensions_match(self, target: Any) -> None:
+            pass
+
+        def assert_fence_privileges(self) -> None:
+            pass
+
+        def capacity_report(self, directory: Path) -> Any:
+            return {}
+
+        def close(self) -> None:
+            pass
+
+    async def token(*args: Any) -> Any:
+        return SimpleNamespace(token="disposable-token")
+
+    async def close() -> None:
+        pass
+
+    async def bootstrap(env: dict[str, str]) -> None:
+        handed.append(dict(env))
+
+    for key, value in {
+        "PG_SOURCE_FQDN": "source",
+        "PG_TARGET_FQDN": "target",
+        "PG_DATABASE": "test",
+        "PG_ADMIN_USER": "administrator",
+        "SAGE_DB_ROLE": "sage",
+        "BFF_DB_ROLE": "bff",
+        "PG_MIGRATION_RUN_ID": "run",
+        "PG_SOURCE_MAJOR": "16",
+        "PG_TARGET_MAJOR": "17",
+        cloud_bootstrap.PGVECTOR_UPDATE_ENV: "true",
+    }.items():
+        monkeypatch.setenv(key, value)
+    monkeypatch.setattr(migration, "PostgresStore", Store)
+    monkeypatch.setattr(migration, "make_conninfo", lambda **kw: kw["host"])
+    monkeypatch.setattr(cloud_bootstrap, "_run", bootstrap)
+    monkeypatch.setattr(
+        managed_identity, "get_postgres_credential", lambda: SimpleNamespace(get_token=token)
+    )
+    monkeypatch.setattr(managed_identity, "close_postgres_credential", close)
+
+    assert migration.main(["preflight"]) == 0
+    assert len(handed) == 1
+    assert handed[0]["PG_FQDN"] == "target"
+    assert cloud_bootstrap.PGVECTOR_UPDATE_ENV not in handed[0]
+    assert cloud_bootstrap._config_from_env(handed[0]).update_pgvector is False

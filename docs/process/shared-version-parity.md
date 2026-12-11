@@ -77,7 +77,9 @@ server's release from that report, Azure's maintenance notes, or
 `SELECT default_version FROM pg_available_extensions WHERE name = 'vector'` on the server,
 before moving the declaration. That reads the installed library; `pg_extension.extversion`
 is per database and stays at its old value until `ALTER EXTENSION vector UPDATE`. A
-workstation builds the declared release from source (see the local runtime runbook); layer 4
+database follows a pgvector bump through a deploy with the `update_pgvector_extension` input
+set (see [updating the pgvector extension](postgres-entra-bootstrap.md#updating-the-pgvector-extension)).
+A workstation builds the declared release from source (see the local runtime runbook); layer 4
 reports a library that differs.
 
 ## PostgreSQL serving baseline and retained migration

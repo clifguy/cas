@@ -73,6 +73,14 @@ param deployClientId = 'REPLACE-WITH-DEPLOY-CLIENT-ID'
 // Until the second deployment SAGE receives no ingress key and checks none.
 // param keyVaultSecretsLoaded = true
 
+// --- pgvector extension update ------------------------------------------
+// updatePgvectorExtension defaults to false. Set it for a single deploy (the
+// infra workflow's update_pgvector_extension input) to have that deploy's
+// Postgres bootstrap run update the vector extension in the application
+// database to the server's library version. See
+// docs/process/postgres-entra-bootstrap.md.
+// param updatePgvectorExtension = false
+
 // --- Custom domains --------------------------------------------------
 // baseDomain is the owned zone the cas/sage hostnames derive from; the
 // wildcard certificate *.<baseDomain> (loaded as wildcard-tls) covers both.

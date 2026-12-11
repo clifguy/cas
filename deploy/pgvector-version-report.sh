@@ -13,7 +13,8 @@
 # Report-only: this script always exits 0. A version behind the declared release
 # raises a warning annotation; a missing line, a failed query or an inconclusive
 # report raises a notice, and a failed query's notice carries the CLI's first
-# error line. It never changes the database.
+# error line. A line that carries the update hint also raises a notice naming the
+# deploy input that performs the update. It never changes the database.
 #
 # PGVECTOR_REPORT_ATTEMPTS and PGVECTOR_REPORT_INTERVAL (seconds) bound the poll;
 # the defaults fit inside the calling step's own timeout.
@@ -90,5 +91,9 @@ case "$LINE" in
   *status=current*) ;;
   *)
     notice "$LINE" ;;
+esac
+case "$LINE" in
+  *"(update manually"*)
+    notice "to update the extension, re-run this deploy with update_pgvector_extension=true (see docs/process/postgres-entra-bootstrap.md)" ;;
 esac
 exit 0

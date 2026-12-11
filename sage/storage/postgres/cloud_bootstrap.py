@@ -27,11 +27,14 @@ Flexible Server's built-in ``postgres`` maintenance database, so principal
 creation and the database-scoped grant run there; extensions are per-database
 objects, so they are created on a connection to the application database itself.
 
-After the extensions are verified it reports, read-only, the ``vector`` extension
-version installed in the application database against the server's library version
-and the release the deployment declares. The report is one printed line; a failed
-read or a mismatch never fails the bootstrap, and the bootstrap never updates the
-extension itself.
+After the extensions are verified it reports the ``vector`` extension version
+installed in the application database against the server's library version and the
+release the deployment declares. The report is one printed line; a failed read or a
+mismatch never fails the bootstrap. The bootstrap updates the extension only when
+the deployment opts in for that run (``PGVECTOR_UPDATE=true``): it then issues
+``ALTER EXTENSION vector UPDATE`` in the application database after verifying the
+extensions, so the report reads the updated state, and a failed update fails the
+bootstrap. Without the opt-in it never updates the extension.
 
 Re-running converges: every extension create is ``IF NOT EXISTS``, every grant is
 re-grantable, and role creation is guarded by an existence check so it is never
@@ -205,6 +208,13 @@ async def verify_extensions_present(conn, database: str, extensions) -> None:
 
 PGVECTOR_REPORT_PREFIX: Final[str] = "pgvector version report:"
 
+# The opt-in switch for updating the ``vector`` extension in the application
+# database. A value set on the job stays until the deployment sets it again, so
+# every start in between updates; any value but ``true`` or ``false`` is refused
+# rather than guessed at.
+PGVECTOR_UPDATE_ENV: Final[str] = "PGVECTOR_UPDATE"
+PGVECTOR_UPDATE_SQL: Final[str] = "ALTER EXTENSION vector UPDATE"
+
 _INSTALLED_VERSION_SQL: Final[str] = "SELECT extversion FROM pg_extension WHERE extname = %s"
 _LIBRARY_VERSION_SQL: Final[str] = (
     "SELECT default_version FROM pg_available_extensions WHERE name = %s"
@@ -299,6 +309,7 @@ async def bootstrap_cloud_postgres(
     extensions: tuple[str, ...] | list[str] = DEFAULT_EXTENSIONS,
     maintenance_database: str = MAINTENANCE_DATABASE,
     declared_pgvector: str | None = None,
+    update_pgvector: bool = False,
 ) -> str:
     """Run the full admin bootstrap across the maintenance and application databases.
 
@@ -312,8 +323,14 @@ async def bootstrap_cloud_postgres(
     (a per-database function grant CONNECT + CREATE does not confer). Idempotent
     throughout: safe to re-run against an already-bootstrapped server.
 
-    Returns the read-only pgvector version report for the application database,
-    compared with ``declared_pgvector``.
+    With ``update_pgvector`` the ``vector`` extension is updated to the server's
+    library version on the application database, once, after the extensions are
+    verified and before the pgstattuple grants and the version report. The update
+    is a no-op on an extension that is already current; if it fails, the error
+    propagates and nothing after it runs.
+
+    Returns the pgvector version report for the application database, compared
+    with ``declared_pgvector``.
     """
     # Principal creation and the database-scoped grant: against the maintenance
     # database, the only place the ``pgaadauth_*`` functions exist.
@@ -331,6 +348,11 @@ async def bootstrap_cloud_postgres(
         # workload connects to -- so a create that did not take fails here loud
         # rather than as a later InsufficientPrivilege at vault load.
         await verify_extensions_present(app_conn, database, extensions)
+        # Opt-in only: bring the database's ``vector`` extension up to the server's
+        # library. A failure propagates, so neither the grants nor the report run
+        # as if the update had landed.
+        if update_pgvector:
+            await app_conn.execute(PGVECTOR_UPDATE_SQL)
         # Grant each workload role EXECUTE on the untrusted pgstattuple functions the
         # content store uses for bloat measurement. CONNECT + CREATE (granted on the
         # maintenance connection) does not carry function EXECUTE, so without this the
@@ -341,7 +363,7 @@ async def bootstrap_cloud_postgres(
             for role in app_roles:
                 await app_conn.execute(pgstattuple_grant_statement(role))
         # Report-only: read the installed and library ``vector`` versions in the
-        # database the workload uses. Never raises and never updates the extension.
+        # database the workload uses. Never raises.
         return await report_pgvector_version(app_conn, database, declared_pgvector)
 
 
@@ -355,6 +377,17 @@ class _JobConfig:
     app_roles: tuple[str, ...]
     extensions: tuple[str, ...]
     declared_pgvector: str | None = None
+    update_pgvector: bool = False
+
+
+def _update_switch(env: dict[str, str]) -> bool:
+    """Read the opt-in extension-update switch: absent, empty or ``false`` is off."""
+    raw = env.get(PGVECTOR_UPDATE_ENV, "")
+    if raw in ("", "false"):
+        return False
+    if raw == "true":
+        return True
+    raise ValueError(f"{PGVECTOR_UPDATE_ENV} must be 'true' or 'false', got {raw!r}")
 
 
 def _config_from_env(env: dict[str, str]) -> _JobConfig:
@@ -364,7 +397,8 @@ def _config_from_env(env: dict[str, str]) -> _JobConfig:
     the administrator identity to connect as, and the workload role names all
     arrive as environment variables. A missing required variable fails loud. The
     declared pgvector release is optional: without it the report still names the
-    versions it reads.
+    versions it reads. The extension-update switch is optional and off unless it is
+    exactly ``true``; an unrecognised value fails loud.
     """
 
     def _required(key: str) -> str:
@@ -386,6 +420,7 @@ def _config_from_env(env: dict[str, str]) -> _JobConfig:
         app_roles=(_required("SAGE_DB_ROLE"), _required("BFF_DB_ROLE")),
         extensions=extensions,
         declared_pgvector=env.get("PGVECTOR_DECLARED_RELEASE") or None,
+        update_pgvector=_update_switch(env),
     )
 
 
@@ -433,7 +468,10 @@ async def _run(env: dict[str, str] | None = None) -> None:
             app_roles=cfg.app_roles,
             extensions=cfg.extensions,
             declared_pgvector=cfg.declared_pgvector,
+            update_pgvector=cfg.update_pgvector,
         )
+        if cfg.update_pgvector:
+            print(f"pgvector extension update: applied in database {cfg.database!r}")
         if report:
             print(report)
         print(

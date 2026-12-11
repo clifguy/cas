@@ -223,3 +223,27 @@ def test_default_polling_fits_inside_the_report_step_timeout() -> None:
     assert worst <= steps[0]["timeout-minutes"] * 60, (
         f"{attempts} attempts every {interval}s need about {worst}s"
     )
+
+
+_HINT: Final[str] = " (update manually: ALTER EXTENSION vector UPDATE)"
+
+
+@pytest.mark.parametrize("status", ["installed-behind", "library-behind", "declared-unknown"])
+def test_an_update_hint_points_at_the_opt_in_deploy(tmp_path: Path, status: str) -> None:
+    """When the line says an update would move the database, a notice names the
+    deploy input that performs it.
+    """
+    proc, _ = _run(tmp_path, _line(status) + _HINT)
+    assert proc.returncode == 0
+    pointers = [
+        line
+        for line in proc.stdout.splitlines()
+        if line.startswith("::notice") and "update_pgvector_extension=true" in line
+    ]
+    assert len(pointers) == 1
+
+
+@pytest.mark.parametrize("status", ["current", "installed-behind", "library-behind"])
+def test_no_opt_in_pointer_without_an_update_hint(tmp_path: Path, status: str) -> None:
+    proc, _ = _run(tmp_path, _line(status))
+    assert "update_pgvector_extension" not in proc.stdout

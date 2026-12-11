@@ -622,3 +622,126 @@ def test_pgvector_report_check_rejects_each_break() -> None:
         ("removed", steps[:idx] + steps[idx + 1 :]),
     ):
         assert _pgvector_report_problem(mutated) is not None, label
+
+
+# ---------------------------------------------------------------------------
+# Opt-in pgvector extension update: a dispatch input, off by default
+# ---------------------------------------------------------------------------
+
+_UPDATE_INPUT: Final[str] = "update_pgvector_extension"
+_UPDATE_ENV: Final[str] = "UPDATE_PGVECTOR_EXTENSION"
+_UPDATE_ARG: Final[str] = 'updatePgvectorExtension="$UPDATE_PGVECTOR_EXTENSION"'
+
+
+def _update_input_problem(workflow: dict) -> str | None:
+    """Why the extension-update switch does not reach both deployment commands."""
+    inputs = (_on_block(workflow).get("workflow_dispatch") or {}).get("inputs") or {}
+    spec = inputs.get(_UPDATE_INPUT)
+    if not isinstance(spec, dict):
+        return f"workflow_dispatch must declare the {_UPDATE_INPUT!r} input"
+    if spec.get("type") != "boolean" or spec.get("default") is not False:
+        return f"{_UPDATE_INPUT!r} must be a boolean defaulting to false"
+    if spec.get("required"):
+        return f"{_UPDATE_INPUT!r} must be optional"
+    deploy = _deploy_job(workflow)
+    if (deploy.get("env") or {}).get(_UPDATE_ENV) != f"${{{{ inputs.{_UPDATE_INPUT} }}}}":
+        return f"the deploy job must map {_UPDATE_INPUT!r} into {_UPDATE_ENV}"
+    for command in ("az deployment sub what-if", "az deployment sub create"):
+        steps = [
+            s.get("run", "")
+            for s in deploy.get("steps") or []
+            if isinstance(s, dict) and command in s.get("run", "")
+        ]
+        if len(steps) != 1:
+            return f"exactly one step must run {command}"
+        # Read the command as the shell does: comment lines dropped, continuations
+        # joined, so the argument must be a token of the same logical command and
+        # not a comment, a stray line, or a substring of another value.
+        uncommented = "\n".join(
+            line for line in steps[0].splitlines() if not line.lstrip().startswith("#")
+        )
+        logical = [
+            line.split()
+            for line in uncommented.replace("\\\n", " ").splitlines()
+            if line.strip().startswith(command)
+        ]
+        if len(logical) != 1 or _UPDATE_ARG not in logical[0]:
+            return f"{command} must pass {_UPDATE_ARG}"
+    if f"inputs.{_UPDATE_INPUT}" in _job_run_text(deploy):
+        return "the input must reach the scripts through env, never inline"
+    return None
+
+
+def test_update_input_reaches_what_if_and_apply_off_by_default() -> None:
+    """The deploy-time switch is an optional boolean dispatch input defaulting to
+    false, mapped through the job environment and passed to both the what-if gate
+    and the apply, so a preview shows the same template the apply deploys.
+    """
+    problem = _update_input_problem(_load())
+    assert problem is None, problem
+
+
+def test_update_input_detector_controls() -> None:
+    import copy
+
+    workflow = _load()
+    assert _update_input_problem(workflow) is None
+
+    def mutated(change) -> dict:
+        clone = copy.deepcopy(workflow)
+        change(clone)
+        return clone
+
+    def inputs(w: dict) -> dict:
+        return _on_block(w)["workflow_dispatch"]["inputs"]
+
+    def drop_arg(command: str):
+        def change(w: dict) -> None:
+            for step in _deploy_job(w)["steps"]:
+                if isinstance(step, dict) and command in step.get("run", ""):
+                    step["run"] = step["run"].replace(_UPDATE_ARG, "")
+
+        return change
+
+    def rewrite(command: str, old: str, new: str):
+        def change(w: dict) -> None:
+            for step in _deploy_job(w)["steps"]:
+                if isinstance(step, dict) and command in step.get("run", ""):
+                    assert old in step["run"], (command, old)
+                    step["run"] = step["run"].replace(old, new)
+
+        return change
+
+    def inline(w: dict) -> None:
+        for step in _deploy_job(w)["steps"]:
+            if isinstance(step, dict) and "az deployment sub create" in step.get("run", ""):
+                step["run"] += f"\necho ${{{{ inputs.{_UPDATE_INPUT} }}}}"
+
+    cases = {
+        "input absent": lambda w: inputs(w).pop(_UPDATE_INPUT),
+        "default on": lambda w: inputs(w)[_UPDATE_INPUT].update(default=True),
+        "string type": lambda w: inputs(w)[_UPDATE_INPUT].update(type="string"),
+        "required": lambda w: inputs(w)[_UPDATE_INPUT].update(required=True),
+        "env unmapped": lambda w: _deploy_job(w)["env"].pop(_UPDATE_ENV),
+        "what-if omits": drop_arg("az deployment sub what-if"),
+        "create omits": drop_arg("az deployment sub create"),
+        "inline expansion": inline,
+        "what-if continuation dropped": rewrite(
+            "az deployment sub what-if",
+            'sharepointDriveId="$SHAREPOINT_DRIVE_ID" \\\n',
+            'sharepointDriveId="$SHAREPOINT_DRIVE_ID"\n',
+        ),
+        "create continuation dropped": rewrite(
+            "az deployment sub create",
+            'sharepointDriveId="$SHAREPOINT_DRIVE_ID" \\\n',
+            'sharepointDriveId="$SHAREPOINT_DRIVE_ID"\n',
+        ),
+        "create argument commented": rewrite(
+            "az deployment sub create", _UPDATE_ARG, f"# {_UPDATE_ARG}"
+        ),
+        "create argument renamed": rewrite(
+            "az deployment sub create", _UPDATE_ARG, f"x{_UPDATE_ARG}"
+        ),
+    }
+    for label, change in cases.items():
+        assert _update_input_problem(mutated(change)) is not None, label

@@ -46,7 +46,11 @@ with the post-bootstrap target, retaining exact parity as the final reconciliati
 contract. Missing extensions or a mismatch fail preparation. Have an authorized
 administrator align installed extension versions/schemas before the window (for
 example, an explicitly reviewed source extension update or target version selection),
-then rerun preparation; the migration tool performs no source extension update.
+then rerun preparation; the migration tool performs no source extension update. A
+deploy can update the source's `vector` extension through the opt-in in
+[updating the pgvector extension](postgres-entra-bootstrap.md#updating-the-pgvector-extension);
+follow it with a default deploy before preparing, because the setting stays on the
+bootstrap job, and a rollback's start of that job would otherwise update again.
 
 The source fence is rehearsed inside a rolled-back transaction: revoke the same
 CONNECT grants, check inherited/residual access and session-termination privileges,
