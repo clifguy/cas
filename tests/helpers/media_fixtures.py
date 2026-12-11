@@ -73,6 +73,8 @@ class Track:
     sound_version: int = 0
     # Truncates the ALAC configuration's payload to this many bytes.
     alac_cookie_length: int | None = None
+    # Nests the AAC ``esds`` inside a QuickTime ``wave`` atom.
+    esds_in_wave: bool = False
 
     @property
     def duration(self) -> int:
@@ -115,7 +117,7 @@ def _sample_entry(track: Track) -> bytes:
                 + struct.pack(">IIIII", 0x7F000000, 16, 0, 0, 1024)
             )
         if track.codec == b"mp4a":
-            body += _esds(track)
+            body += box(b"wave", _esds(track)) if track.esds_in_wave else _esds(track)
         elif track.codec == b"alac":
             body += full_box(
                 b"alac",

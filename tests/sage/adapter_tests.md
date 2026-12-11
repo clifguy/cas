@@ -4486,6 +4486,12 @@ Every file is read through a counting reader.
 - An Opus stream of 3 s with a 312-sample pre-skip, followed by a page of another stream declaring 99 s, reports 3 s and a bit rate of its size over 3 s; an Ogg FLAC stream's duration uses its STREAMINFO rate.
 - An Ogg of 400 header-less pages, a WAV, an M4A and a FLAC each followed by 256 KiB, are read by the figure library within an 8 KiB bound.
 - A well-formed MP3 larger than a 16 KiB bound keeps its duration and 128 kb/s bit rate.
+- A WAV padded 64 KiB past an 8 KiB bound keeps the duration its chunks declare: only MPEG audio's scanned duration is dropped on a clipped read.
+- An Ogg Speex stream's duration uses its header's rate (1 s), over a library figure of 7 s.
+- Where the tail gives no position (200 KiB of trailing bytes; a Skeleton first stream), the library's duration and bit rate stand.
+- The Ogg duration reader reads its first page and at most 128 KiB of tail from a 1 MiB file.
+- A first packet is bounded by its page's segment table; a FLAC packet too short for STREAMINFO, a last page with no position, and a page whose version is not 0 are not used.
+- An M4A whose first box is `moov` (no `ftyp`) reports the container's duration.
 
 **Rationale:** Properties come from headers. A recording of any size is described in bounded time and memory, without decoding the stream.
 
@@ -4583,7 +4589,9 @@ Every file is read through a counting reader.
 **Also:**
 - A mono Apple Lossless track (sample entry placeholder 2, `alac` configuration 1) reports 1 channel, in an M4A and in a MOV.
 - Without a decoder configuration, the library's channel count stands over the sample entry's; where the library reports nothing, the entry's count is used.
-- A version-2 sound description declaring 48 kHz reports 48000 in an M4A, where the library misreads it.
+- A version-2 sound description declaring 48 kHz reports 48000 in an M4A, where the library misreads it; its channel count (2) likewise stands over the library's 3, with or without an `esds`, and an `esds` nested in a QuickTime `wave` atom is read.
+- An MPEG-2.5 frame header reports a quarter of the MPEG-1 rate (12 kHz).
+- An Apple Lossless entry without a usable configuration fills in its rate only where the library reports none.
 - An Apple Lossless configuration whose rate is implausible, or whose payload is truncated, leaves the library's rate; the container walk continues to a later track.
 - A damaged MP3 reports the rate and channels of its first frame header (44100, stereo; and 24 kHz mono for a mono MPEG-2 header) over a later false header's.
 - A mono or 96 kHz Apple Lossless track reports the configuration's rate, in an M4A and in a MOV, even where the library reports 44100.

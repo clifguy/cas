@@ -332,30 +332,35 @@ def _describe_audio(source_path: Path, expected: _Format) -> tuple[str, MediaPro
     # An Ogg stream whose first codec is Theora is a video bitstream.
     track: dict = {"kind": "video" if codec == "theora" else "audio", "codec": codec}
     if tag is not None and track["kind"] == "audio":
-        # A clipped read's duration and average rate describe only a prefix.
-        if not clipped:
+        # MPEG audio is measured by scanning frames, so a clipped read's
+        # duration and average rate describe only a prefix. Other families
+        # take both from headers read before any clipping.
+        measured = not (clipped and expected.family == "mpeg_audio")
+        if measured:
             fields["duration_seconds"] = _positive(tag.duration)
-        bitrate = _positive(tag.bitrate) if not clipped else None
+        bitrate = _positive(tag.bitrate) if measured else None
         fields["bitrate_bps"] = round(bitrate * 1000) if bitrate is not None else None
         track.update(
             sample_rate_hz=_positive_int(tag.samplerate),
             channels=_positive_int(tag.channels),
             bit_depth=_positive_int(tag.bitdepth),
         )
-    if expected.family == "ogg" and track["kind"] == "audio":
+    seconds = _positive(ogg_seconds)
+    if seconds is not None and track["kind"] == "audio":
         # The last page's granule position gives the whole stream's playing
-        # time; the average rate follows from it and the file's size.
-        fields["duration_seconds"] = _positive(ogg_seconds)
-        seconds = fields["duration_seconds"]
-        fields["bitrate_bps"] = _positive_int(size * 8 / seconds) if seconds else None
+        # time; the average rate follows from it and the file's size. Where
+        # the tail gives none, the library's reading stands.
+        fields["duration_seconds"] = seconds
+        fields["bitrate_bps"] = _positive_int(size * 8 / seconds)
     if frame is not None:
         # The first frame header the stream was identified by is the stream's
         # own declaration; the library's figures can come from a later false
         # header in damaged audio.
         track["sample_rate_hz"], track["channels"] = frame
     if facts is not None:
-        # A decoder configuration's layout outranks the library's reading of
-        # the sample entry, whose channel count for compressed audio is a
+        # An explicit declaration (a decoder configuration or a version-2
+        # description) outranks the library's fixed-offset reading of the
+        # sample entry, whose older count for compressed audio is a
         # placeholder; otherwise the library's figure stands, and the entry's
         # own count fills in only where the library had none.
         if audio is not None:
@@ -368,6 +373,8 @@ def _describe_audio(source_path: Path, expected: _Format) -> tuple[str, MediaPro
                 track["sample_rate_hz"] = audio.sample_rate_hz
             if audio.channels_configured or track.get("channels") is None:
                 track["channels"] = audio.channels
+        if fields.get("duration_seconds") is None:
+            fields["duration_seconds"] = _positive(facts.duration_seconds)
         fields["capture_time"] = facts.capture_time
         fields["capture_location"] = _location(facts.location)
         fields["capture_device"] = facts.device

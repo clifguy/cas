@@ -54,8 +54,9 @@ class TrackFacts:
     quarter_turn: bool = False
     sample_rate_hz: int | None = None
     channels: int | None = None
-    # Whether ``channels`` comes from a decoder configuration rather than an
-    # ISO sample entry's count, which for compressed audio is a placeholder.
+    # Whether ``channels`` is an explicit declaration (a decoder configuration
+    # or a version-2 sound description) rather than a version-0/1 sample
+    # entry's count, which for compressed audio is a placeholder.
     channels_configured: bool = False
     # Likewise for ``sample_rate_hz``.
     sample_rate_configured: bool = False
@@ -173,18 +174,23 @@ def ogg_duration(handle: BinaryIO, size: int) -> float | None:
 
     Reads the first page, for the stream's serial number and identification
     header, and a bounded tail of the file, for the last granule position
-    that stream declares. Vorbis, Opus and FLAC streams are understood.
+    that stream declares. Vorbis, Opus, FLAC and Speex streams are understood.
     """
     handle.seek(0)
     first = handle.read(27 + 255 + 64)
     if len(first) < 27 or not first.startswith(b"OggS"):
         return None
     serial = first[14:18]
-    packet = first[27 + first[26] :]
+    # The first page's segment table bounds its packet.
+    segments = first[26]
+    body = 27 + segments
+    packet = first[body : body + sum(first[27:body])]
     if packet.startswith(b"\x01vorbis") and len(packet) >= 16:
         rate, skip = int.from_bytes(packet[12:16], "little"), 0
     elif packet.startswith(b"OpusHead") and len(packet) >= 12:
         rate, skip = 48000, int.from_bytes(packet[10:12], "little")
+    elif packet.startswith(b"Speex   ") and len(packet) >= 40:
+        rate, skip = int.from_bytes(packet[36:40], "little"), 0
     elif packet.startswith(b"\x7fFLAC") and len(packet) >= 30:
         info = packet[17:]
         rate, skip = (info[10] << 12) | (info[11] << 4) | (info[12] >> 4), 0
@@ -400,6 +406,9 @@ def _read_stsd(data: bytes, state: _IsoState) -> None:
             rate = struct.unpack(">d", entry[32:40])[0]
             channels = struct.unpack(">I", entry[40:44])[0]
             track.sample_rate_hz = round(rate) if 0 < rate < 1e7 else None
+            # A version-2 description states its figures explicitly.
+            track.channels_configured = bool(channels)
+            track.sample_rate_configured = track.sample_rate_hz is not None
         else:
             channels = struct.unpack(">H", entry[16:18])[0]
             track.sample_rate_hz = (struct.unpack(">I", entry[24:28])[0] >> 16) or None
@@ -468,6 +477,11 @@ def _aac_channels(entry: bytes, offset: int) -> int | None:
         size, kind = struct.unpack(">I4s", entry[offset : offset + 8])
         if size < 8:
             return None
+        if kind == b"wave":
+            # QuickTime nests the decoder configuration in a ``wave`` atom.
+            nested = _aac_channels(entry[offset + 8 : offset + size], 0)
+            if nested is not None:
+                return nested
         if kind == b"esds":
             esds = entry[offset + 12 : offset + size]
             try:

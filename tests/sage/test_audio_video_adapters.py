@@ -620,7 +620,7 @@ async def test_ad_303_mp3_figures_are_read_within_a_bound(tmp_path, monkeypatch)
 
 
 async def test_ad_303_ogg_duration_is_the_whole_stream_past_the_bound(tmp_path, monkeypatch):
-    """AD-303: An Ogg stream larger than the MPEG read bound reports its full duration."""
+    """AD-303: An Ogg stream larger than the read bound reports its full duration."""
     monkeypatch.setattr(av, "FIGURE_READ_BUDGET_BYTES", 1 << 10)
     ident = b"\x01vorbis" + struct.pack("<IBIiiiBB", 0, 2, 44100, 0, 128000, 0, 0xB8, 1)
     comment = b"\x03vorbis" + struct.pack("<I", 0) + struct.pack("<I", 0) + b"\x01"
@@ -685,6 +685,83 @@ async def test_ad_303_ogg_duration_comes_from_the_first_streams_last_page(tmp_pa
     assert props.bitrate_bps == round(len(data) * 8 / 3.0)
 
 
+async def test_ad_303_ogg_speex_duration_uses_its_header_rate(tmp_path, monkeypatch):
+    """AD-303: An Ogg Speex stream's duration divides by its header's rate."""
+    from types import SimpleNamespace
+
+    figures = SimpleNamespace(duration=7.0, bitrate=8, samplerate=16000, channels=1, bitdepth=None)
+    monkeypatch.setattr(av.TinyTag, "get", lambda *a, **k: figures)
+    props = (
+        await AudioAdapter().project(_write(tmp_path, "s.ogg", fx.ogg_speex()))
+    ).media_properties
+    assert props.duration_seconds == pytest.approx(1.0)
+
+
+async def test_ad_303_library_duration_stands_where_the_tail_gives_none(tmp_path, monkeypatch):
+    """AD-303: An unread tail (trailing bytes, an unknown first stream) keeps the library's."""
+    data = fx.ogg_vorbis(seconds=2.0) + b"\x00" * (200 << 10)
+    props = (await AudioAdapter().project(_write(tmp_path, "t.ogg", data))).media_properties
+    assert props.duration_seconds == pytest.approx(2.0)
+
+    from types import SimpleNamespace
+
+    figures = SimpleNamespace(duration=5.0, bitrate=96, samplerate=44100, channels=2, bitdepth=None)
+    monkeypatch.setattr(av.TinyTag, "get", lambda *a, **k: figures)
+    skeleton = fx.ogg(b"fishead\x00" + bytes(56), b"\x00" * 8, last_granule=0)
+    props = (await AudioAdapter().project(_write(tmp_path, "k.ogg", skeleton))).media_properties
+    assert (props.duration_seconds, props.bitrate_bps) == (5.0, 96000)
+
+
+async def test_ad_303_header_duration_survives_a_clipped_read(tmp_path, monkeypatch):
+    """AD-303: A WAV padded past the bound keeps the duration its chunks declare."""
+    monkeypatch.setattr(av, "FIGURE_READ_BUDGET_BYTES", 8 << 10)
+    data = fx.wav() + b"\x00" * (64 << 10)
+    plain = (await AudioAdapter().project(_write(tmp_path, "a.wav", fx.wav()))).media_properties
+    props = (await AudioAdapter().project(_write(tmp_path, "p.wav", data))).media_properties
+    assert plain.duration_seconds is not None
+    assert props.duration_seconds == plain.duration_seconds
+
+
+def test_ad_303_ogg_tail_read_is_bounded():
+    """AD-303: The Ogg duration reader reads its first page and a bounded tail only."""
+    data = fx.ogg_vorbis(seconds=2.0)
+    big = data[:-60] + b"\x00" * (1 << 20) + data[-60:]
+    handle = _Counting(big)
+    containers.ogg_duration(handle, len(big))
+    assert handle.bytes_read <= 27 + 255 + 64 + containers.OGG_TAIL_BYTES
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "short-flac-packet",
+        "packet-ends-at-its-page",
+        "unset-last-position",
+        "foreign-version-page",
+    ],
+)
+def test_ad_303_ogg_tail_rejects_unusable_pages(case):
+    """AD-303: A short first packet, an unset position or a non-version-0 page is not used."""
+    ident = b"\x01vorbis" + struct.pack("<IBIiiiBB", 0, 2, 44100, 0, 128000, 0, 0xB8, 1)
+    if case == "short-flac-packet":
+        data = fx.ogg(b"\x7fFLAC\x01\x00" + bytes(13), b"\x00" * 8, last_granule=48000)
+        assert containers.ogg_duration(_Counting(data), len(data)) is None
+        return
+    if case == "packet-ends-at-its-page":
+        # The following page's bytes are not read as the rest of the packet.
+        data = fx.ogg(b"\x7fFLAC\x01\x00", b"\x00" * 8, last_granule=48000)
+        assert containers.ogg_duration(_Counting(data), len(data)) is None
+        return
+    data = fx.ogg(ident, b"\x03vorbis" + bytes(9), last_granule=44100 * 2)
+    if case == "unset-last-position":
+        data += fx.ogg_page(b"\x00" * 8, sequence=3, granule=-1, flags=0)
+    else:
+        page = bytearray(fx.ogg_page(b"\x00" * 8, sequence=3, granule=44100 * 9, flags=0))
+        page[4] = 1
+        data += bytes(page)
+    assert containers.ogg_duration(_Counting(data), len(data)) == pytest.approx(2.0)
+
+
 async def test_ad_303_ogg_flac_duration_uses_its_streaminfo_rate(tmp_path):
     """AD-303: An Ogg FLAC stream's duration divides by the STREAMINFO sample rate."""
     props = (
@@ -694,23 +771,23 @@ async def test_ad_303_ogg_flac_duration_uses_its_streaminfo_rate(tmp_path):
     assert props.duration_seconds == pytest.approx(1.0)
 
 
-@pytest.mark.parametrize("name", sorted(av._PLAUSIBLE_LIMITS))
-def test_ad_302_each_plausibility_limit_is_inclusive(name):
+_EXPECTED_LIMITS = {
+    "width": 1 << 16,
+    "height": 1 << 16,
+    "duration_seconds": 1e9,
+    "bitrate_bps": 10**12,
+    "sample_rate_hz": 10**8,
+    "channels": 255,
+    "bit_depth": 64,
+    "frame_rate": 10**4,
+}
+
+
+@pytest.mark.parametrize("name,limit", sorted(_EXPECTED_LIMITS.items()))
+def test_ad_302_each_plausibility_limit_is_inclusive(name, limit):
     """AD-302: A figure at its limit is kept; one past it is left unset."""
-    limit = av._PLAUSIBLE_LIMITS[name]
     assert av._screened({name: limit})[name] == limit
     assert av._screened({name: limit + 1})[name] is None
-    expected = {
-        "width": 1 << 16,
-        "height": 1 << 16,
-        "duration_seconds": 1e9,
-        "bitrate_bps": 10**12,
-        "sample_rate_hz": 10**8,
-        "channels": 255,
-        "bit_depth": 64,
-        "frame_rate": 10**4,
-    }
-    assert limit == expected[name]
 
 
 async def test_ad_309_damaged_mp3_keeps_its_first_frame_figures(tmp_path, monkeypatch):
@@ -726,6 +803,63 @@ async def test_ad_309_damaged_mp3_keeps_its_first_frame_figures(tmp_path, monkey
     mono = bytes([0xFF, 0xF3, 0x44, 0xC0]) + bytes(200)
     props = (await AudioAdapter().project(_write(tmp_path, "m.mp3", mono * 4))).media_properties
     assert (props.tracks[0].sample_rate_hz, props.tracks[0].channels) == (24000, 1)
+
+
+async def test_ad_309_mpeg_2_5_frame_rate(tmp_path):
+    """AD-309: An MPEG-2.5 frame header's rate is a quarter of MPEG-1's."""
+    frame = bytes([0xFF, 0xE3, 0x44, 0x00]) + bytes(200)
+    props = (await AudioAdapter().project(_write(tmp_path, "q.mp3", frame * 4))).media_properties
+    assert (props.tracks[0].sample_rate_hz, props.tracks[0].channels) == (12000, 2)
+
+
+async def test_ad_309_version_two_description_channels_stand(tmp_path, monkeypatch):
+    """AD-309: A version-2 description's channel count, and an esds inside wave, stand."""
+    track = fx.stereo_aac(sample_rate=48000, sound_version=2, esds_in_wave=True)
+    data = fx.Movie(brand=b"M4A ", timescale=48000, duration=470 * 1024, tracks=[track]).bytes()
+    props = (await AudioAdapter().project(_write(tmp_path, "w.m4a", data))).media_properties
+    assert (props.tracks[0].sample_rate_hz, props.tracks[0].channels) == (48000, 2)
+    # A version-0 entry with its configuration inside ``wave`` takes that layout.
+    track = fx.stereo_aac(configured_channels=1, esds_in_wave=True)
+    data = fx.Movie(brand=b"M4A ", timescale=48000, duration=470 * 1024, tracks=[track]).bytes()
+    props = (await AudioAdapter().project(_write(tmp_path, "m.m4a", data))).media_properties
+    assert props.tracks[0].channels == 1
+    # Without any decoder configuration, the version-2 count outranks the
+    # library's fixed-offset misreading (1 Hz, 3 channels).
+    from types import SimpleNamespace
+
+    figures = SimpleNamespace(duration=1.0, bitrate=None, samplerate=1, channels=3, bitdepth=16)
+    monkeypatch.setattr(av.TinyTag, "get", lambda *a, **k: figures)
+    track = fx.stereo_aac(codec=b"sowt", sample_rate=48000, sound_version=2)
+    data = fx.Movie(brand=b"M4A ", timescale=48000, duration=470 * 1024, tracks=[track]).bytes()
+    props = (await AudioAdapter().project(_write(tmp_path, "p.m4a", data))).media_properties
+    assert (props.tracks[0].sample_rate_hz, props.tracks[0].channels) == (48000, 2)
+
+
+async def test_ad_309_entry_rate_fills_in_where_the_library_has_none(tmp_path, monkeypatch):
+    """AD-309: Where the library reports no rate, the sample entry's is used."""
+    from types import SimpleNamespace
+
+    figures = SimpleNamespace(
+        duration=1.0, bitrate=None, samplerate=None, channels=2, bitdepth=None
+    )
+    monkeypatch.setattr(av.TinyTag, "get", lambda *a, **k: figures)
+    # An Apple Lossless entry without a usable configuration: its rate is a
+    # placeholder, used only because the library has none.
+    track = _alac(sample_rate=32000, alac_cookie_length=0)
+    data = fx.Movie(brand=b"M4A ", timescale=32000, duration=470 * 4096, tracks=[track]).bytes()
+    props = (await AudioAdapter().project(_write(tmp_path, "r.m4a", data))).media_properties
+    assert props.tracks[0].sample_rate_hz == 32000
+
+
+async def test_ad_296_m4a_without_ftyp_keeps_its_duration(tmp_path):
+    """AD-296: An M4A whose first box is moov is described with the container's duration."""
+    data = _m4a()
+    ftyp_size = int.from_bytes(data[:4], "big")
+    assert data[4:8] == b"ftyp"
+    props = (
+        await AudioAdapter().project(_write(tmp_path, "n.m4a", data[ftyp_size:]))
+    ).media_properties
+    assert props.duration_seconds == pytest.approx(470 * 1024 / 48000, rel=0.01)
 
 
 async def test_ad_309_version_two_sound_description_rate(tmp_path):
