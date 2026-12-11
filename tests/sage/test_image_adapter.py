@@ -1,4 +1,4 @@
-"""Image source adapter (CAS-ADR-061): TEST-SAGE-AD-263 through AD-292.
+"""Image source adapter (CAS-ADR-061): TEST-SAGE-AD-263 through AD-293.
 
 Specifications are in ``tests/sage/adapter_tests.md`` section 14. Fixtures are
 drawn with Pillow at test time. Cases that need the real ``tesseract`` binary
@@ -840,6 +840,10 @@ async def test_ad_287_damaged_later_frame_is_unreadable(tmp_path, monkeypatch):
 @pytest.mark.parametrize(
     "error",
     [
+        OSError("image file is truncated"),
+        ValueError("broken data stream"),
+        SyntaxError("not a TIFF file"),
+        KeyError(259),
         TypeError("Missing dimensions"),
         IndexError("index out of range"),
         RuntimeError("Security limit exceeded"),
@@ -901,7 +905,9 @@ async def test_ad_288_over_budget_dimensions_are_as_displayed(tmp_path, monkeypa
     assert (result.media_properties.width, result.media_properties.height) == (40, 60)
 
 
-@pytest.mark.parametrize("offset", ["+25:00", "-24:00", "+05:60", "+5:000"])
+@pytest.mark.parametrize(
+    "offset", ["+25:00", "-24:00", "+05:60", "+5:000", "+01:-5", "+-1:00", "+٠١:00"]
+)
 async def test_ad_289_impossible_offset_falls_back_to_gps(tmp_path, monkeypatch, offset):
     """AD-289: An offset no clock can have declares none; the GPS time stands."""
     _stub_ocr(monkeypatch)
@@ -1053,3 +1059,56 @@ async def test_ad_292_long_block_is_divided_and_embedded(
     assert coverage.projection.scope == "complete"
     assert coverage.keyword_indexing.scope == "complete"
     assert coverage.passage_embeddings.scope == "complete"
+
+
+async def test_ad_293_unreadable_header_orientation_keeps_stored_size(tmp_path, monkeypatch):
+    """AD-293: Over budget, an unreadable orientation leaves the stored dimensions."""
+    _forbid_ocr(monkeypatch, available=True)
+
+    def broken(_image):
+        raise SyntaxError("bad exif")
+
+    monkeypatch.setattr(image_mod, "_header_orientation", broken)
+    path = _exif_jpeg(tmp_path / "h.jpg", orientation=6, image=Image.new("RGB", (60, 40)))
+    result = await ImageAdapter().project(path, {"max_pixels": 100})
+    assert result.projection_limitations == ("max_pixels",)
+    assert (result.media_properties.width, result.media_properties.height) == (60, 40)
+
+
+async def test_ad_293_rejected_record_keeps_type_and_dimensions(tmp_path, monkeypatch):
+    """AD-293 (record): A fact the record refuses drops the EXIF facts, not the image."""
+    _stub_ocr(monkeypatch)
+    monkeypatch.setattr(image_mod, "_capture_device", lambda _exif: "cam\x00era")
+    path = _exif_jpeg(
+        tmp_path / "r.jpg",
+        original="2026:03:04 05:06:07",
+        offset="-05:00",
+        image=Image.new("RGB", (64, 48)),
+    )
+    props = (await ImageAdapter().project(path)).media_properties
+    assert (props.media_type, props.width, props.height) == ("image/jpeg", 64, 48)
+    assert (props.capture_time, props.capture_location, props.capture_device) == (None, None, None)
+
+
+async def test_ad_293_malformed_resolution_declares_none(tmp_path, monkeypatch):
+    """AD-293 (resolution): A resolution that is not a number is not passed."""
+    record: list[dict] = []
+    _stub_ocr(monkeypatch, record=record)
+    real_open = Image.open
+
+    def open_with_bad_dpi(*args, **kwargs):
+        image = real_open(*args, **kwargs)
+        image.info["dpi"] = ("wide", "tall")
+        return image
+
+    monkeypatch.setattr(Image, "open", open_with_bad_dpi)
+    result = await ImageAdapter().project(_png(tmp_path / "a.png"))
+    assert result.projection_limitations == ()
+    assert [r["dpi"] for r in record] == [None]
+
+
+def test_ad_293_missing_binary_raises(tmp_path, monkeypatch):
+    """AD-293 (binary): With no tesseract on PATH the run raises, naming the cause."""
+    monkeypatch.setenv("PATH", str(tmp_path))
+    with pytest.raises(RuntimeError, match="tesseract is not on PATH"):
+        image_mod._run_tesseract(tmp_path / "r.png", None, 5.0)

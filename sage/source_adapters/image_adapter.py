@@ -210,10 +210,10 @@ def _parse_offset(value: object) -> timezone | None:
     text = _text(value)
     if not text or len(text) != 6 or text[0] not in "+-" or text[3] != ":":
         return None
-    try:
-        hours, minutes = int(text[1:3]), int(text[4:6])
-    except ValueError:
+    digits = text[1:3] + text[4:6]
+    if not (digits.isascii() and digits.isdigit()):
         return None
+    hours, minutes = int(text[1:3]), int(text[4:6])
     if minutes >= 60:
         return None
     delta = timedelta(hours=hours, minutes=minutes)
@@ -428,6 +428,7 @@ _DECODE_ERRORS = (
     SyntaxError,
     TypeError,
     IndexError,
+    KeyError,
     EOFError,
     RuntimeError,
     struct.error,
@@ -457,7 +458,8 @@ def _extract(
         try:
             image.load()
             # Counting frames reads every frame header, so a damaged later
-            # frame is found here, whether or not OCR then runs.
+            # frame header is found here, whether or not OCR then runs. Later
+            # frames' pixel data is not read.
             frames = 1 if image.format == "MPO" else getattr(image, "n_frames", 1)
         except _DECODE_ERRORS as exc:
             raise SourceReadError(f"Failed to decode image {source_path}: {exc}") from exc

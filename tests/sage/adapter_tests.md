@@ -4175,11 +4175,11 @@ are drawn with Pillow at test time.
 **Category:** error handling
 **Precondition:**
 - A two-page LZW TIFF cut inside its second page, so that page one opens and decodes but counting frames raises `TypeError`; projected with tesseract reported present and then absent.
-- A PNG whose decode is made to raise `TypeError`, `IndexError`, `RuntimeError`, `EOFError` and `struct.error` in turn.
+- A PNG whose decode is made to raise `OSError`, `ValueError`, `SyntaxError`, `KeyError`, `TypeError`, `IndexError`, `RuntimeError`, `EOFError` and `struct.error` in turn.
 
 **Expected:** Each raises `SourceReadError` ("Failed to decode image"), chained to the decoder's exception, in both tesseract states.
 
-**Rationale:** A damaged image is unreadable whichever exception its decoder raises, and whether it is refused must not depend on the host having tesseract.
+**Rationale:** A damaged image is unreadable whichever exception its decoder raises, and whether it is refused must not depend on the host having tesseract. Only the first frame's pixels and every frame's header are read, so damage confined to a later frame's pixel data is not detected.
 
 ### TEST-SAGE-AD-288: Dimensions are reported as displayed
 
@@ -4197,13 +4197,13 @@ are drawn with Pillow at test time.
 
 **Artifact:** `ImageAdapter.project`
 **Category:** intrinsic properties
-**Precondition:** A JPEG with an original capture time, a GPS time stamp, and in turn the offsets "+25:00", "-24:00", "+05:60" and "+5:000". Separately, the same with offset "+14:00".
+**Precondition:** A JPEG with an original capture time, a GPS time stamp, and in turn the offsets "+25:00", "-24:00", "+05:60", "+5:000", "+01:-5", "+-1:00" and one written in non-ASCII digits. Separately, the same with offset "+14:00".
 
 **Expected:**
 - Each impossible offset leaves the GPS time, 2026-03-04 10:20:30 UTC.
 - With "+14:00" the capture time is 2026-03-04 05:06:07+14:00, preferred over the GPS stamp.
 
-**Rationale:** An offset no clock can have is no offset, so the time falls back to the GPS stamp rather than discarding it or raising.
+**Rationale:** An offset no clock can have, or one not written as two ASCII digit pairs, is no offset, so the time falls back to the GPS stamp rather than discarding it or raising.
 
 ### TEST-SAGE-AD-290: Guards and boundaries
 
@@ -4240,3 +4240,15 @@ are drawn with Pillow at test time.
 - Projection, keyword indexing and passage embeddings are all `complete`.
 
 **Rationale:** A block is a section like any other, so it is divided to fit the embedder; otherwise its text would be keyword-matchable but never reachable by semantic search.
+
+### TEST-SAGE-AD-293: Remaining guards
+
+**Artifact:** `ImageAdapter.project`, `image_adapter._run_tesseract`
+**Category:** intrinsic properties, OCR, error handling
+**Precondition and expected:**
+- Over the budget with the header orientation made unreadable, a 60x40 JPEG tagged Orientation 6 reports the stored 60x40, with limitations `("max_pixels",)`.
+- With the device extractor returning text containing a NUL, the record keeps image/jpeg, 64 and 48 and leaves capture time, location and device null.
+- With the opened image's resolution set to non-numeric values, tesseract receives no resolution and there are no limitations.
+- With no `tesseract` on `PATH`, `_run_tesseract` raises `RuntimeError` naming the cause.
+
+**Rationale:** Each guard degrades one fact or one step without failing the image, and each is pinned so it cannot be removed unnoticed.
