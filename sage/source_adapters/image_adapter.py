@@ -390,7 +390,7 @@ def _ocr(image: Image.Image, source_path: Path, timeout: float) -> tuple[list[st
     dpi_info = image.info.get("dpi")
     try:
         dpi: int | None = round(float(dpi_info[0])) if dpi_info else None
-    except TypeError, ValueError, IndexError:
+    except TypeError, ValueError, IndexError, OverflowError:
         dpi = None
     if dpi is not None and dpi < _MIN_DECLARED_DPI:
         dpi = None
@@ -457,9 +457,9 @@ def _extract(
             return _header_properties(image, source_path), [], ("max_pixels",)
         try:
             image.load()
-            # Counting frames reads every frame header, so a damaged later
-            # frame header is found here, whether or not OCR then runs. Later
-            # frames' pixel data is not read.
+            # Counting frames walks the later frames in some formats, so some
+            # damage to them is found here, whether or not OCR then runs.
+            # Later frames are otherwise neither decoded nor validated.
             frames = 1 if image.format == "MPO" else getattr(image, "n_frames", 1)
         except _DECODE_ERRORS as exc:
             raise SourceReadError(f"Failed to decode image {source_path}: {exc}") from exc

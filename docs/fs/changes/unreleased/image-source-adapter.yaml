@@ -30,5 +30,5 @@ for_callers: >-
   valid UTC offset or a GPS time stamp is present. An image over max_pixels reports only its
   media type and dimensions. A file in another image format, such as BMP, is
   refused as unreadable even when named with an image extension, as is an
-  image whose first frame, or any frame header, is damaged; later frames'
-  pixel data is not read.
+  image whose first frame is damaged; later frames are not decoded, so damage
+  confined to them may go undetected.

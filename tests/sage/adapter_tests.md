@@ -4179,7 +4179,7 @@ are drawn with Pillow at test time.
 
 **Expected:** Each raises `SourceReadError` ("Failed to decode image"), chained to the decoder's exception, in both tesseract states.
 
-**Rationale:** A damaged image is unreadable whichever exception its decoder raises, and whether it is refused must not depend on the host having tesseract. Only the first frame's pixels and every frame's header are read, so damage confined to a later frame's pixel data is not detected.
+**Rationale:** A damaged image is unreadable whichever exception its decoder raises, and whether it is refused must not depend on the host having tesseract. Only the first frame is decoded. Counting frames finds some damage to later frames, but damage confined to a later frame, its pixel data or, in some formats, its header, may go undetected.
 
 ### TEST-SAGE-AD-288: Dimensions are reported as displayed
 
@@ -4197,7 +4197,7 @@ are drawn with Pillow at test time.
 
 **Artifact:** `ImageAdapter.project`
 **Category:** intrinsic properties
-**Precondition:** A JPEG with an original capture time, a GPS time stamp, and in turn the offsets "+25:00", "-24:00", "+05:60", "+5:000", "+01:-5", "+-1:00" and one written in non-ASCII digits. Separately, the same with offset "+14:00".
+**Precondition:** A JPEG with an original capture time, a GPS time stamp, and in turn the offsets "+25:00", "-24:00", "+05:60", "+5:000", "+01:-5" and "+-1:00". (Non-ASCII digits are pinned at the parser in AD-293, since the image writer cannot store them.) Separately, the same with offset "+14:00".
 
 **Expected:**
 - Each impossible offset leaves the GPS time, 2026-03-04 10:20:30 UTC.
@@ -4248,7 +4248,8 @@ are drawn with Pillow at test time.
 **Precondition and expected:**
 - Over the budget with the header orientation made unreadable, a 60x40 JPEG tagged Orientation 6 reports the stored 60x40, with limitations `("max_pixels",)`.
 - With the device extractor returning text containing a NUL, the record keeps image/jpeg, 64 and 48 and leaves capture time, location and device null.
-- With the opened image's resolution set to non-numeric values, tesseract receives no resolution and there are no limitations.
+- With the opened image's resolution set in turn to non-numeric text, to `None`, to infinity, and to a value with no first element, tesseract receives no resolution and there are no limitations.
+- `_parse_offset` given UTF-8 bytes spelling Arabic-Indic digits, `+٠١:00`, returns `None`.
 - With no `tesseract` on `PATH`, `_run_tesseract` raises `RuntimeError` naming the cause.
 
 **Rationale:** Each guard degrades one fact or one step without failing the image, and each is pinned so it cannot be removed unnoticed.

@@ -905,9 +905,7 @@ async def test_ad_288_over_budget_dimensions_are_as_displayed(tmp_path, monkeypa
     assert (result.media_properties.width, result.media_properties.height) == (40, 60)
 
 
-@pytest.mark.parametrize(
-    "offset", ["+25:00", "-24:00", "+05:60", "+5:000", "+01:-5", "+-1:00", "+٠١:00"]
-)
+@pytest.mark.parametrize("offset", ["+25:00", "-24:00", "+05:60", "+5:000", "+01:-5", "+-1:00"])
 async def test_ad_289_impossible_offset_falls_back_to_gps(tmp_path, monkeypatch, offset):
     """AD-289: An offset no clock can have declares none; the GPS time stands."""
     _stub_ocr(monkeypatch)
@@ -1090,21 +1088,41 @@ async def test_ad_293_rejected_record_keeps_type_and_dimensions(tmp_path, monkey
     assert (props.capture_time, props.capture_location, props.capture_device) == (None, None, None)
 
 
-async def test_ad_293_malformed_resolution_declares_none(tmp_path, monkeypatch):
-    """AD-293 (resolution): A resolution that is not a number is not passed."""
+class _NoFirstElement:
+    """A truthy resolution with no first element."""
+
+    def __bool__(self) -> bool:
+        return True
+
+    def __getitem__(self, index: int) -> object:
+        raise IndexError(index)
+
+
+@pytest.mark.parametrize(
+    "bad_dpi",
+    [("wide", "tall"), (None, None), (float("inf"), float("inf")), _NoFirstElement()],
+    ids=["text", "none", "infinite", "no-first-element"],
+)
+async def test_ad_293_malformed_resolution_declares_none(tmp_path, monkeypatch, bad_dpi):
+    """AD-293 (resolution): A resolution that is not a usable number is not passed."""
     record: list[dict] = []
     _stub_ocr(monkeypatch, record=record)
     real_open = Image.open
 
     def open_with_bad_dpi(*args, **kwargs):
         image = real_open(*args, **kwargs)
-        image.info["dpi"] = ("wide", "tall")
+        image.info["dpi"] = bad_dpi
         return image
 
     monkeypatch.setattr(Image, "open", open_with_bad_dpi)
     result = await ImageAdapter().project(_png(tmp_path / "a.png"))
     assert result.projection_limitations == ()
     assert [r["dpi"] for r in record] == [None]
+
+
+def test_ad_293_non_ascii_offset_digits_declare_none():
+    """AD-293 (offset): Digits outside ASCII declare no offset."""
+    assert image_mod._parse_offset("+\u0660\u0661:00".encode()) is None
 
 
 def test_ad_293_missing_binary_raises(tmp_path, monkeypatch):
