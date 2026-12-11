@@ -465,6 +465,7 @@ def _extract(
             raise SourceReadError(f"Failed to decode image {source_path}: {exc}") from exc
         properties = _properties(image, source_path)
         if not _tesseract_available():
+            # No frame was read, so the frame limitation does not apply.
             return properties, [], ("ocr_unavailable",)
         limitations: list[str] = []
         blocks, limitation = _ocr(image, source_path, timeout)

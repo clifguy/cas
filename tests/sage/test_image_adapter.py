@@ -1125,6 +1125,11 @@ def test_ad_293_non_ascii_offset_digits_declare_none():
     assert image_mod._parse_offset("+\u0660\u0661:00".encode()) is None
 
 
+def test_ad_293_byte_offset_is_decoded():
+    """AD-293 (offset): An offset stored as bytes is read like text."""
+    assert image_mod._parse_offset(b"+01:00") == timezone(timedelta(hours=1))
+
+
 def test_ad_293_missing_binary_raises(tmp_path, monkeypatch):
     """AD-293 (binary): With no tesseract on PATH the run raises, naming the cause."""
     monkeypatch.setenv("PATH", str(tmp_path))

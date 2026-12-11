@@ -4249,7 +4249,7 @@ are drawn with Pillow at test time.
 - Over the budget with the header orientation made unreadable, a 60x40 JPEG tagged Orientation 6 reports the stored 60x40, with limitations `("max_pixels",)`.
 - With the device extractor returning text containing a NUL, the record keeps image/jpeg, 64 and 48 and leaves capture time, location and device null.
 - With the opened image's resolution set in turn to non-numeric text, to `None`, to infinity, and to a value with no first element, tesseract receives no resolution and there are no limitations.
-- `_parse_offset` given UTF-8 bytes spelling Arabic-Indic digits, `+٠١:00`, returns `None`.
+- `_parse_offset` given UTF-8 bytes spelling Arabic-Indic digits, `+٠١:00`, returns `None`; given the bytes `+01:00`, it returns UTC+01:00.
 - With no `tesseract` on `PATH`, `_run_tesseract` raises `RuntimeError` naming the cause.
 
 **Rationale:** Each guard degrades one fact or one step without failing the image, and each is pinned so it cannot be removed unnoticed.
