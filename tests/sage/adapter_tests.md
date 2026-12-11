@@ -3882,9 +3882,9 @@ are drawn with Pillow at test time.
 
 **Artifact:** `image_adapter._passages_from_tsv`
 **Category:** projection
-**Precondition:** A hand-written TSV with block 1 (two lines, three words), block 2 (one word), a row of confidence -1 with empty text, and a word whose text is only whitespace.
+**Precondition:** A hand-written TSV with block 1 (two lines, three words), block 2 (one word), structural rows of confidence -1 with empty text, a word whose text is only whitespace, and a word-level row with text "ghost" and confidence -1.
 
-**Expected:** Two passages. Block 1 reads "alpha beta\ngamma" exactly, and block 2 reads "delta". The empty and whitespace rows contribute nothing.
+**Expected:** Two passages. Block 1 reads "alpha beta\ngamma" exactly, and block 2 reads "delta". The empty, whitespace and confidence -1 rows contribute nothing.
 
 **Rationale:** Pins the grouping without the binary, so CI covers it.
 
@@ -3915,15 +3915,18 @@ are drawn with Pillow at test time.
 
 **Rationale:** An absent capability reduces extraction without refusing ingest, and is a limitation, not not-applicable (CAS-ADR-061 §6, §8).
 
-### TEST-SAGE-AD-267: An image over the pixel budget is retained without OCR
+### TEST-SAGE-AD-267: An image over the pixel budget is retained without OCR or decoding
 
 **Artifact:** `ImageAdapter.project`
 **Category:** resource bound
-**Precondition:** A 400x300 PNG with `max_pixels` 10,000, and a tesseract call that would fail the test.
+**Precondition:** A 400x300 PNG and a 400x300 JPEG, each carrying EXIF capture facts, with `max_pixels` 10,000. A tesseract call, and any pixel decode, would fail the test.
 
-**Expected:** Limitations are exactly `("max_pixels",)`, with `projection_complete` False. Width 400 and height 300 are still reported.
+**Expected:**
+- Limitations are exactly `("max_pixels",)`, with `projection_complete` False.
+- The media type and width 400 and height 300 are still reported.
+- Capture time, location and device are null.
 
-**Rationale:** Exceeding an extraction budget does not refuse ingest (CAS-ADR-061 §8). Dimensions come from the header, so they cost nothing to report.
+**Rationale:** Exceeding an extraction budget does not refuse ingest (CAS-ADR-061 §8). Dimensions come from the header, so they cost nothing to report. EXIF can sit after the pixel data (a PNG `eXIf` chunk), so reading it could decode the very image the budget refuses.
 
 ### TEST-SAGE-AD-268: An OCR timeout is a limitation
 
@@ -3942,11 +3945,13 @@ are drawn with Pillow at test time.
 
 **Artifact:** `ImageAdapter.project`
 **Category:** projection, coverage
-**Precondition:** A two-frame GIF, with tesseract stubbed.
+**Precondition:** A two-page TIFF whose pages differ in size (30x20, then 50x40), with tesseract stubbed. Separately, a two-frame MPO (a JPEG carrying a second picture).
 
-**Expected:** The stub received one raster, of the first frame's size. Limitations include `additional_frames_not_extracted`, and `projection_complete` is False.
+**Expected:**
+- TIFF: the stub received one raster, of the first page's size. Limitations are exactly `("additional_frames_not_extracted",)`, and `projection_complete` is False.
+- MPO: no limitations, `projection_complete` True, media type image/jpeg.
 
-**Rationale:** Coverage must say what was not represented (CAS-ADR-059).
+**Rationale:** Coverage must say what was not represented (CAS-ADR-059). An MPO's later frames are previews or depth maps of the same picture, not unread content.
 
 ### TEST-SAGE-AD-270: EXIF capture facts are reported exactly
 
@@ -3970,17 +3975,21 @@ are drawn with Pillow at test time.
 
 **Artifact:** `ImageAdapter.project`
 **Category:** intrinsic properties
-**Precondition:** Three JPEGs:
+**Precondition:** JPEGs with:
 - (a) no EXIF;
 - (b) DateTimeOriginal without any offset tag, and no GPS;
-- (c) a GPS IFD below sea level (AltitudeRef 1) with GPSDateStamp "2026:03:04" and GPSTimeStamp 10:20:30.
+- (c) a GPS IFD below sea level (AltitudeRef 1) with GPSDateStamp "2026:03:04" and GPSTimeStamp 10:20:30;
+- (d) only the file-change DateTime "2026:05:06 07:08:09" with OffsetTime "+02:00";
+- (e) 33° 52' S, 151° 12' E with no altitude; the same position without hemisphere reference tags; and the same position with an unreadable (NaN) altitude.
 
 **Expected:**
 - (a) `capture_time`, `capture_location` and `capture_device` are null.
 - (b) `capture_time` and `capture_location` are null.
 - (c) The altitude is negative, and `capture_time` is 2026-03-04T10:20:30Z, taken from the GPS stamp as UTC.
+- (d) `capture_time` is null.
+- (e) Latitude is negative and longitude positive, altitude null; without references the location is null; with the unreadable altitude the location is kept and only the altitude is null.
 
-**Rationale:** The record never invents an offset. GPS time is UTC by definition.
+**Rationale:** The record never invents an offset or a hemisphere. GPS time is UTC by definition. The file-change time records an edit, not the capture. One unreadable fact does not hide the others.
 
 ### TEST-SAGE-AD-272: Retention keeps the embedded location
 
@@ -4037,7 +4046,7 @@ are drawn with Pillow at test time.
 
 **Expected:** None of the image extensions are in the openable set, and `.pdf` still is.
 
-**Rationale:** Keeps the T-0793 exclusion with the real adapter, not only a fake one.
+**Rationale:** Keeps the media exclusion from the OS opener (CAS-ADR-061) with the real adapter registered, not only a fake one.
 
 ### TEST-SAGE-AD-277: Image OCR shares the PDF adapter's executor and scratch routing
 
@@ -4051,3 +4060,96 @@ are drawn with Pillow at test time.
 - The raster was deleted after the call.
 
 **Rationale:** One OCR worker per process bounds memory. Leptonica cannot read a `/tmp`-rooted raster on macOS.
+
+### TEST-SAGE-AD-278: OCR reads the image as displayed
+
+**Artifact:** `ImageAdapter.project`
+**Category:** projection, OCR
+**Precondition:**
+- A 60x40 JPEG with EXIF Orientation 6, tesseract stubbed to record the raster.
+- With real tesseract: the AD-263 screenshot stored turned (Orientation 6 and Orientation 3).
+- PNGs whose every pixel is transparent black, in RGBA, LA and palette-with-transparency modes.
+
+**Expected:**
+- The stubbed raster is 40x60, while `media_properties` reports the stored 60x40.
+- With real tesseract, both turned screenshots yield passages containing "4012" and "refused".
+- The transparent images' rasters are white at the corner.
+
+**Rationale:** A phone photograph is stored sideways with an orientation tag; OCR of the stored pixels reads garbage. Transparency is paper, not the ink stored under it.
+
+### TEST-SAGE-AD-279: Formats outside the admitted set are refused
+
+**Artifact:** `ImageAdapter.project`
+**Category:** error handling, host boundary
+**Precondition:** BMP, PCX and ICO files named `disguised.png`, each decodable by Pillow, with a tesseract call that would fail the test.
+
+**Expected:** `SourceReadError` naming the source path.
+
+**Rationale:** Pillow identifies any format it has a plugin for, some through external interpreters. Only the formats the adapter declares are decoded.
+
+### TEST-SAGE-AD-280: A failed OCR run is a limitation
+
+**Artifact:** `ImageAdapter.project`, `image_adapter._run_tesseract`
+**Category:** error handling, coverage
+**Precondition:** Tesseract stubbed to raise `RuntimeError`, then `OSError`. Separately, a `tesseract` on `PATH` that prints a header and exits 3 with "boom" on stderr.
+
+**Expected:**
+- Limitations are exactly `("ocr_failed",)`, with empty text, properties present, and the raster removed.
+- `_run_tesseract` raises `RuntimeError` naming exit 3 and "boom", rather than returning the partial output.
+
+**Rationale:** A failed extraction is reported, never mistaken for an image with no text.
+
+### TEST-SAGE-AD-281: An image Pillow refuses to open is a pixel limitation
+
+**Artifact:** `ImageAdapter.project`
+**Category:** resource bound
+**Precondition:** Pillow's own decompression-bomb ceiling lowered below a 40x30 PNG, with `max_pixels` far above it, and a tesseract call that would fail the test.
+
+**Expected:** Limitations are exactly `("max_pixels",)`. The media type is image/png, taken from the extension, and width and height are null.
+
+**Rationale:** Pillow refuses such an image before its header is exposed, so only the declared encoding can be reported.
+
+### TEST-SAGE-AD-282: The declared resolution reaches tesseract
+
+**Artifact:** `ImageAdapter.project`
+**Category:** OCR
+**Precondition:** 40x30 PNGs declaring no resolution, 144 dpi, and 30 dpi, with tesseract stubbed to record the resolution it was given.
+
+**Expected:** 300, 144 and 300 respectively.
+
+**Rationale:** Tesseract sizes its character models by resolution. Screen captures rarely declare one, and a declared value below 70 is not a plausible print resolution.
+
+### TEST-SAGE-AD-283: Result text and passage display content
+
+**Artifact:** `ImageAdapter.project`
+**Category:** projection
+**Precondition:** Tesseract stubbed with two blocks: "first line" and "second".
+
+**Expected:**
+- The result text is exactly "first line\n\nsecond".
+- Passages display and index their block text: ("first line", "first line") and ("second", "second").
+- Headings are level 1, "Text block 1" and "Text block 2".
+
+**Rationale:** The result text decides abstraction eligibility, so its exact form is pinned, not just the passages.
+
+### TEST-SAGE-AD-284: Importing the adapter registers the HEIC decoder
+
+**Artifact:** `sage.source_adapters.image_adapter` import
+**Category:** registration
+**Precondition:** A HEIC file, and a fresh interpreter that imports only the adapter module.
+
+**Expected:** The fresh interpreter opens the file as HEIF and reports 32x24.
+
+**Rationale:** The decoder must be present wherever the adapter is, not only where a test registered it.
+
+### TEST-SAGE-AD-285: The adapter's budgets are positive integers
+
+**Artifact:** `ImageAdapter.check_config`, `ImageAdapter.effective_config`
+**Category:** configuration
+**Precondition:** `max_pixels` and `ocr_timeout_seconds` set in turn to 0, -5, "10", 1.5 and True.
+
+**Expected:**
+- Each value raises `AdapterConfigError`.
+- `effective_config` reports 50,000,000 and 180 by default, and the configured values when set.
+
+**Rationale:** Configuration errors surface when the vault config is read, not part-way through an ingest.

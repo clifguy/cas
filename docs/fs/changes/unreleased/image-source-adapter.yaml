@@ -15,12 +15,15 @@ for_callers: >-
   image, and naming source_type image is no longer refused with
   adapter_not_found. The retained bytes are the input bytes, embedded location
   included. Text the image legibly carries is recovered by OCR into passages
-  headed "Text block N", which keyword and semantic search match. An image
+  headed "Text block N", which keyword and semantic search match; a
+  photograph is read upright as its EXIF orientation directs. An image
   with no recoverable text has complete coverage with zero passages. When OCR
   cannot run, or the image exceeds max_pixels or ocr_timeout_seconds, the image
   is still ingested and its projection coverage is limited, naming
   ocr_unavailable, max_pixels, ocr_timeout or ocr_failed; a multi-frame image
   adds additional_frames_not_extracted. Reads report media_properties: media
   type, width and height, and the EXIF capture device, location and capture
-  time, the last only when the image declares a UTC offset or carries a GPS
-  time stamp.
+  time, the last only when the original capture time declares a UTC offset
+  or a GPS time stamp is present. An image over max_pixels reports only its
+  media type and dimensions. A file in another image format, such as BMP, is
+  refused as unreadable even when named with an image extension.

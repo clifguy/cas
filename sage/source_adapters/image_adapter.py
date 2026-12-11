@@ -12,9 +12,11 @@ Two things are derived from it, both deterministically:
   reported as a system-populated ``MediaProperties`` record, never as text.
 
 OCR runs the ``tesseract`` binary directly on a raster the adapter writes off
-``/tmp``, on the process-wide OCR executor. When tesseract is absent, or the
-image exceeds the pixel budget, or OCR runs out of time, the image is still
-admitted and the projection reports the limitation instead.
+``/tmp``, upright per the EXIF orientation, on the process-wide OCR executor.
+When tesseract is absent, or the image exceeds the pixel budget, or OCR runs
+out of time, the image is still admitted and the projection reports the
+limitation instead. An image over the pixel budget is described from its
+header alone: media type and dimensions, never decoded pixels or EXIF.
 """
 
 import asyncio
@@ -22,13 +24,14 @@ import csv
 import hashlib
 import io
 import logging
+import math
 import subprocess
 import tempfile
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from shutil import which
 
-from PIL import Image, UnidentifiedImageError
+from PIL import Image, ImageOps, UnidentifiedImageError
 from pydantic import ValidationError
 
 from sage.models.schemas import MediaCaptureLocation, MediaProperties
@@ -64,6 +67,9 @@ _MEDIA_TYPES = {
     "WEBP": "image/webp",
     "TIFF": "image/tiff",
 }
+# The decoders admitted. Pillow would otherwise identify any format it has a
+# plugin for, including ones that run external interpreters.
+_FORMATS = ("PNG", "JPEG", "GIF", "WEBP", "TIFF", "HEIF")
 _HEIF_MEDIA_TYPES = {".heic": "image/heic", ".heif": "image/heif"}
 _EXTENSION_MEDIA_TYPES = {
     ".png": "image/png",
@@ -81,9 +87,7 @@ _EXIF_IFD = 0x8769
 _GPS_IFD = 0x8825
 _TAG_MAKE = 0x010F
 _TAG_MODEL = 0x0110
-_TAG_DATETIME = 0x0132
 _TAG_DATETIME_ORIGINAL = 0x9003
-_TAG_OFFSET_TIME = 0x9010
 _TAG_OFFSET_TIME_ORIGINAL = 0x9011
 _GPS_LATITUDE_REF = 1
 _GPS_LATITUDE = 2
@@ -234,49 +238,66 @@ def _gps_datetime(gps: dict) -> datetime | None:
 
 
 def _capture_time(exif: Image.Exif) -> datetime | None:
+    """When the image was captured, only where the time is unambiguous.
+
+    The original capture time with its offset, else the GPS fix time. The
+    file-change time is not a capture time: an edit rewrites it.
+    """
     sub = exif.get_ifd(_EXIF_IFD)
     original = _parse_exif_datetime(
         sub.get(_TAG_DATETIME_ORIGINAL), _parse_offset(sub.get(_TAG_OFFSET_TIME_ORIGINAL))
     )
     if original is not None:
         return original
-    modified = _parse_exif_datetime(
-        exif.get(_TAG_DATETIME), _parse_offset(sub.get(_TAG_OFFSET_TIME))
-    )
-    if modified is not None:
-        return modified
     return _gps_datetime(exif.get_ifd(_GPS_IFD))
 
 
-def _degrees(value: object, ref: object, negative: str) -> float | None:
+def _degrees(value: object, ref: object, hemispheres: tuple[str, str]) -> float | None:
+    """Signed decimal degrees, or None without a hemisphere to sign them by."""
+    hemisphere = _text(ref)
+    if hemisphere not in hemispheres:
+        return None
     try:
         degrees, minutes, seconds = (float(part) for part in value)  # type: ignore[union-attr]
     except TypeError, ValueError, ZeroDivisionError:
         return None
     result = degrees + minutes / 60 + seconds / 3600
-    return -result if _text(ref) == negative else result
+    if not math.isfinite(result):
+        return None
+    return -result if hemisphere == hemispheres[1] else result
+
+
+def _altitude(gps: dict) -> float | None:
+    """Metres above sea level, negative below; None when absent or unreadable."""
+    if gps.get(_GPS_ALTITUDE) is None:
+        return None
+    try:
+        altitude = float(gps[_GPS_ALTITUDE])
+    except TypeError, ValueError, ZeroDivisionError:
+        return None
+    if not math.isfinite(altitude):
+        return None
+    ref = gps.get(_GPS_ALTITUDE_REF)
+    below = ref == 1 or (isinstance(ref, bytes) and ref[:1] == b"\x01")
+    return -altitude if below else altitude
 
 
 def _capture_location(exif: Image.Exif) -> MediaCaptureLocation | None:
     gps = exif.get_ifd(_GPS_IFD)
-    latitude = _degrees(gps.get(_GPS_LATITUDE), gps.get(_GPS_LATITUDE_REF), "S")
-    longitude = _degrees(gps.get(_GPS_LONGITUDE), gps.get(_GPS_LONGITUDE_REF), "W")
+    latitude = _degrees(gps.get(_GPS_LATITUDE), gps.get(_GPS_LATITUDE_REF), ("N", "S"))
+    longitude = _degrees(gps.get(_GPS_LONGITUDE), gps.get(_GPS_LONGITUDE_REF), ("E", "W"))
     if latitude is None or longitude is None:
         return None
-    altitude: float | None = None
-    if gps.get(_GPS_ALTITUDE) is not None:
-        try:
-            altitude = float(gps[_GPS_ALTITUDE])
-        except TypeError, ValueError, ZeroDivisionError:
-            altitude = None
-        ref = gps.get(_GPS_ALTITUDE_REF)
-        below = ref in (1, b"\x01") or (isinstance(ref, bytes) and ref[:1] == b"\x01")
-        if altitude is not None and below:
-            altitude = -altitude
     try:
-        return MediaCaptureLocation(latitude=latitude, longitude=longitude, altitude=altitude)
+        return MediaCaptureLocation(latitude=latitude, longitude=longitude, altitude=_altitude(gps))
     except ValidationError:
         return None
+
+
+def _header_properties(image: Image.Image, source_path: Path) -> MediaProperties:
+    """Media type and dimensions, read from the header without decoding."""
+    width, height = image.size
+    return MediaProperties(media_type=_media_type(image, source_path), width=width, height=height)
 
 
 def _properties(image: Image.Image, source_path: Path) -> MediaProperties:
@@ -305,9 +326,16 @@ def _properties(image: Image.Image, source_path: Path) -> MediaProperties:
 
 
 def _raster(image: Image.Image) -> Image.Image:
-    """The first frame flattened onto white, in a mode tesseract reads."""
+    """The first frame, upright, flattened onto white in a mode tesseract reads."""
     image.seek(0)
-    frame = image.convert("RGBA")
+    try:
+        upright = ImageOps.exif_transpose(image)
+    except Exception:  # noqa: BLE001 -- malformed orientation leaves the frame as stored
+        upright = image
+    if "A" not in upright.getbands() and "transparency" not in upright.info:
+        # Nothing to flatten: convert once rather than through RGBA.
+        return upright if upright.mode in ("L", "RGB") else upright.convert("RGB")
+    frame = upright.convert("RGBA")
     canvas = Image.new("RGB", frame.size, "white")
     canvas.paste(frame, mask=frame.getchannel("A"))
     return canvas
@@ -353,7 +381,7 @@ def _extract(
 ) -> tuple[MediaProperties, list[str], tuple[str, ...]]:
     """Decode, describe and OCR the image. Blocking; runs on the OCR executor."""
     try:
-        image = Image.open(source_path)
+        image = Image.open(source_path, formats=_FORMATS)
     except Image.DecompressionBombError:
         # Pillow refuses to open an image this large at all, so only the
         # declared encoding, read from the name, can be reported.
@@ -366,7 +394,8 @@ def _extract(
     with image:
         width, height = image.size
         if width * height > max_pixels:
-            return _properties(image, source_path), [], ("max_pixels",)
+            # Header facts only: reading EXIF can decode the whole image.
+            return _header_properties(image, source_path), [], ("max_pixels",)
         try:
             image.load()
         except (OSError, ValueError, SyntaxError) as exc:
@@ -378,7 +407,8 @@ def _extract(
         blocks, limitation = _ocr(image, source_path, timeout)
         if limitation:
             limitations.append(limitation)
-        if getattr(image, "n_frames", 1) > 1:
+        # An MPO's later frames are previews and depth maps of the same scene.
+        if image.format != "MPO" and getattr(image, "n_frames", 1) > 1:
             limitations.append("additional_frames_not_extracted")
         return properties, blocks, tuple(limitations)
 

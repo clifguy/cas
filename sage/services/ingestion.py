@@ -2944,7 +2944,7 @@ class IngestionService:
         ):
             raise RuntimeError(
                 "keyword_index_migration_required: run migrate_vault before processing "
-                "a workbook with separate authored keyword evidence"
+                "a source whose adapter supplies authored passages"
             )
 
         # Inspection settles before inference. The exact package was captured
