@@ -126,8 +126,9 @@ runs in that database. The deploy runs it for you when asked:
    change that takes a short lock on the extension's objects and does not rewrite vector
    data or indexes; patch and minor pgvector releases need no reindex, but read the
    release notes for the versions you are crossing before you run it.
-2. Dispatch the infra workflow for the tenant with the `update_pgvector_extension` input
-   ticked. The template passes it to the bootstrap job as `PGVECTOR_UPDATE=true`, and that
+2. Deploy the tenant with the `update_pgvector_extension` input set: through the deploy
+   procedure, `/deploy <domain> --update-pgvector-extension`, which keeps its prechecks
+   and passes `-f update_pgvector_extension=true` to the dispatch. The template passes it to the bootstrap job as `PGVECTOR_UPDATE=true`, and that
    deploy's bootstrap run issues the update in the application database after verifying
    the extensions and before the `pgstattuple` EXECUTE grants and the version report.
    (The roles and their database grants are set up earlier, on the maintenance database.)
@@ -140,11 +141,15 @@ If the update fails, the bootstrap job fails with the Postgres error, so the dep
 before app-tier convergence; nothing after the update runs. An extension that is already
 current takes the update as a no-op, so re-running is safe.
 
-The setting is part of that deploy's template: it stays on the job until the next deploy,
-which leaves the input unticked and sets it back to `false`. Any start of the job in between,
-by hand or by a migration rollback, re-runs the update, which is idempotent. The
-database-migration job, which reuses the
-bootstrap on its target server, never carries the setting: a migration only copies data.
+The setting is part of that deploy's template: it stays on the job until the next
+successful deploy, which leaves the input unset and writes it back to `false`. Until then,
+every start of the job, by hand or by a migration rollback, runs the update again and
+moves the extension to whatever library the server has at that moment, not only to the
+version this deploy saw. Follow an opt-in deploy with a default one. A database migration
+in its copying phase blocks deploys, so do not opt in while a migration is pending: its
+rollback would start the job with the setting still on. The database-migration job, which
+reuses the bootstrap on its target server, never carries the setting itself: a migration
+only copies data.
 
 ## Verify
 

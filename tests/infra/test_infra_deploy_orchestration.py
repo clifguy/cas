@@ -652,7 +652,20 @@ def _update_input_problem(workflow: dict) -> str | None:
             for s in deploy.get("steps") or []
             if isinstance(s, dict) and command in s.get("run", "")
         ]
-        if len(steps) != 1 or _UPDATE_ARG not in steps[0]:
+        if len(steps) != 1:
+            return f"exactly one step must run {command}"
+        # Read the command as the shell does: comment lines dropped, continuations
+        # joined, so the argument must be a token of the same logical command and
+        # not a comment, a stray line, or a substring of another value.
+        uncommented = "\n".join(
+            line for line in steps[0].splitlines() if not line.lstrip().startswith("#")
+        )
+        logical = [
+            line.split()
+            for line in uncommented.replace("\\\n", " ").splitlines()
+            if line.strip().startswith(command)
+        ]
+        if len(logical) != 1 or _UPDATE_ARG not in logical[0]:
             return f"{command} must pass {_UPDATE_ARG}"
     if f"inputs.{_UPDATE_INPUT}" in _job_run_text(deploy):
         return "the input must reach the scripts through env, never inline"
@@ -690,6 +703,15 @@ def test_update_input_detector_controls() -> None:
 
         return change
 
+    def rewrite(command: str, old: str, new: str):
+        def change(w: dict) -> None:
+            for step in _deploy_job(w)["steps"]:
+                if isinstance(step, dict) and command in step.get("run", ""):
+                    assert old in step["run"], (command, old)
+                    step["run"] = step["run"].replace(old, new)
+
+        return change
+
     def inline(w: dict) -> None:
         for step in _deploy_job(w)["steps"]:
             if isinstance(step, dict) and "az deployment sub create" in step.get("run", ""):
@@ -704,6 +726,22 @@ def test_update_input_detector_controls() -> None:
         "what-if omits": drop_arg("az deployment sub what-if"),
         "create omits": drop_arg("az deployment sub create"),
         "inline expansion": inline,
+        "what-if continuation dropped": rewrite(
+            "az deployment sub what-if",
+            'sharepointDriveId="$SHAREPOINT_DRIVE_ID" \\\n',
+            'sharepointDriveId="$SHAREPOINT_DRIVE_ID"\n',
+        ),
+        "create continuation dropped": rewrite(
+            "az deployment sub create",
+            'sharepointDriveId="$SHAREPOINT_DRIVE_ID" \\\n',
+            'sharepointDriveId="$SHAREPOINT_DRIVE_ID"\n',
+        ),
+        "create argument commented": rewrite(
+            "az deployment sub create", _UPDATE_ARG, f"# {_UPDATE_ARG}"
+        ),
+        "create argument renamed": rewrite(
+            "az deployment sub create", _UPDATE_ARG, f"x{_UPDATE_ARG}"
+        ),
     }
     for label, change in cases.items():
         assert _update_input_problem(mutated(change)) is not None, label

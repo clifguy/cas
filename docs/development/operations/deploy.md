@@ -19,11 +19,12 @@ scope (see *Out of scope*); the skill halts if the tenant's Environment does not
 
 ## Inputs
 
-`/deploy <domain> [--dry-run] [--allow-red-main]`
+`/deploy <domain> [--dry-run] [--allow-red-main] [--update-pgvector-extension]`
 
 - `<domain>` — the tenant domain. Resolved to a GitHub Environment via the map below.
 - `--dry-run` — inspect preconditions once, report CI readiness and the would-be command, then stop without waiting or dispatching.
 - `--allow-red-main` — explicitly bypass a known non-success, pending or absent CI run with a visible warning. It does not bypass failed API/auth reads or other preconditions.
+- `--update-pgvector-extension` — set the workflow's `update_pgvector_extension` input, so this deploy's database bootstrap job updates the `vector` extension to the library on the server. Use it only as part of the procedure in `docs/process/postgres-entra-bootstrap.md` (Updating the pgvector extension); the deploy without it never updates the extension.
 
 ### Domain → GitHub Environment map
 
@@ -62,8 +63,8 @@ Step 1. Every `gh` command below is `gh -R "$repo" …`.
 Parse `<domain>` from the arguments and look it up in the map. On a miss, halt:
 `Unknown tenant domain '<domain>'. Known: resurrection.church, cor.org.` Detect the `--dry-run` flag.
 
-Resolve `env` (e.g., `resurrection.church` → `cor-prod`). Detect the `--allow-red-main` flag alongside
-`--dry-run`.
+Resolve `env` (e.g., `resurrection.church` → `cor-prod`). Detect the `--allow-red-main` and
+`--update-pgvector-extension` flags alongside `--dry-run`.
 
 ### Step 1 — Preconditions
 
@@ -119,7 +120,9 @@ gh -R "$repo" workflow run infra.yml -f environment="$env" --ref main
 ```
 
 `-f environment=<env>` supplies the `environment`-typed `workflow_dispatch` input; `--ref main`
-deploys the committed default branch.
+deploys the committed default branch. With `--update-pgvector-extension`, append
+`-f update_pgvector_extension=true` to that command (and show it in the dry-run's would-be
+command); without the flag, pass nothing, so the input keeps its `false` default.
 
 ### Step 3 — Resolve the run id
 

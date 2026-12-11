@@ -648,6 +648,40 @@ def test_update_switch_detector_controls() -> None:
         assert _update_switch_problem(m, mn) is not None, label
 
 
+def _switch_carriers(files: dict[str, str]) -> list[str]:
+    """Bicep files, by name, that mention the extension-update switch."""
+    return sorted(
+        name
+        for name, text in files.items()
+        if "updatePgvectorExtension" in text or "PGVECTOR_UPDATE" in text
+    )
+
+
+_SWITCH_CARRIERS = ["main.bicep", "postgres-bootstrap.bicep"]
+
+
+def _infra_bicep_texts() -> dict[str, str]:
+    return {
+        path.name: path.read_text(encoding="utf-8")
+        for path in sorted(MAIN_BICEP.parent.rglob("*.bicep"))
+    }
+
+
+def test_no_other_template_carries_the_update_switch() -> None:
+    """Only the root template and the bootstrap module know the switch, so no other
+    module (another job, or a stack that reuses the bootstrap) can set it on.
+    """
+    assert _switch_carriers(_infra_bicep_texts()) == _SWITCH_CARRIERS
+
+
+def test_switch_carrier_detector_control() -> None:
+    files = _infra_bicep_texts()
+    assert len(files) > len(_SWITCH_CARRIERS)
+    other = next(name for name in files if name not in _SWITCH_CARRIERS)
+    files[other] += "\n  updatePgvectorExtension: true\n"
+    assert _switch_carriers(files) != _SWITCH_CARRIERS
+
+
 def test_migration_job_never_carries_the_update_switch() -> None:
     """The migration job shares the bootstrap entrypoint but its template and its
     deployer never set the extension-update switch.

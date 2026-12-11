@@ -978,12 +978,15 @@ def test_update_statement_is_the_extension_update():
 async def test_update_statement_is_a_no_op_on_a_current_extension(pg_dsn):
     """Against a real server, the update statement is accepted and leaves an
     extension already at the library's version where it is, so a re-run is safe.
-    Runs in this process's throwaway database, never the working one.
+    The first update brings an extension that a template database left behind up
+    to the library, so the later ones start from a known-current state. Runs in
+    this process's throwaway database, never the working one.
     """
     import psycopg
 
     async with await psycopg.AsyncConnection.connect(pg_dsn, autocommit=True) as conn:
         await conn.execute('CREATE EXTENSION IF NOT EXISTS "vector"')
+        await conn.execute(cb.PGVECTOR_UPDATE_SQL)
         read = "SELECT extversion FROM pg_extension WHERE extname = 'vector'"
         before = await (await conn.execute(read)).fetchone()
         library = await (

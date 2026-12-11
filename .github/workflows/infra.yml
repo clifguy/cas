@@ -129,8 +129,9 @@ jobs:
       # Optional: unset reaches the preflight empty, which means its default.
       PREFLIGHT_TLS_EXPIRY_WINDOW_DAYS: ${{ vars.PREFLIGHT_TLS_EXPIRY_WINDOW_DAYS }}
       IMAGE_TAG: ${{ needs.build.outputs.image_tag }}
-      # Opt-in for this deploy only: the bootstrap job updates the vector
-      # extension when true. Off unless the dispatch sets it.
+      # Opt-in: the bootstrap job updates the vector extension when true. The
+      # value stays on the job until the next deploy writes it again; off unless
+      # the dispatch sets it.
       UPDATE_PGVECTOR_EXTENSION: ${{ inputs.update_pgvector_extension }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

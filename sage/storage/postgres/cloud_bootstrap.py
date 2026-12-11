@@ -209,8 +209,9 @@ async def verify_extensions_present(conn, database: str, extensions) -> None:
 PGVECTOR_REPORT_PREFIX: Final[str] = "pgvector version report:"
 
 # The opt-in switch for updating the ``vector`` extension in the application
-# database. The deployment sets it for a single run; any value but ``true`` or
-# ``false`` is refused rather than guessed at.
+# database. A value set on the job stays until the deployment sets it again, so
+# every start in between updates; any value but ``true`` or ``false`` is refused
+# rather than guessed at.
 PGVECTOR_UPDATE_ENV: Final[str] = "PGVECTOR_UPDATE"
 PGVECTOR_UPDATE_SQL: Final[str] = "ALTER EXTENSION vector UPDATE"
 
