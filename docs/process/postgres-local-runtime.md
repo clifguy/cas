@@ -36,6 +36,25 @@ include this one. Reinstalling or upgrading `postgresql@17` can remove the
 library, because `make install` writes into that formula's directories; rebuild
 if the extension disappears.
 
+Installing a new library does not update databases that already have the
+extension: each keeps the release it was created or last updated at until it is
+updated in place. After a rebuild, update every such database and confirm the
+version it reports:
+
+```sh
+psql -X -At -d postgres -c "SELECT datname FROM pg_database WHERE datallowconn AND NOT datistemplate" |
+while IFS= read -r db; do
+  if [ -n "$(psql -X -At -d "$db" -c "SELECT 1 FROM pg_extension WHERE extname = 'vector'")" ]; then
+    psql -X -At -d "$db" -c "ALTER EXTENSION vector UPDATE" \
+      -c "SELECT current_database(), extversion FROM pg_extension WHERE extname = 'vector'"
+  fi
+done
+```
+
+Each line should name the release `versions.json` declares. The suite cannot
+catch a database left behind: it checks the library, and it runs against
+throwaway databases that are created at the current release.
+
 `pgvector` and `pg_repack` must be built for the **same** Postgres major version
 as the running server. If you upgrade the server major version, rebuild pgvector
 and reinstall pg_repack.
