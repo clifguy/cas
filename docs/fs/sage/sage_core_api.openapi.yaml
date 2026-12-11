@@ -1061,7 +1061,7 @@ paths:
                 $ref: "#/components/schemas/ErrorResponse"
   /sage_vaults/{vault_id}/documents:batch:
     post:
-      operationId: batch_ingest_documents
+      operationId: bulk_ingest_document_upload
       summary: Upload files and run the batch-ingest pipeline server-side, streaming SSE progress.
       description: >-
         Hosted-profile bulk-ingest surface (CAS-ADR-042). Accepts uploaded
@@ -2713,11 +2713,104 @@ paths:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
 
+  /sage_vaults/{vault_id}/staging-edges/{edge_id}:
+    post:
+      operationId: update_staging_edge
+      summary: Confirm or dismiss a staging edge.
+      description: >-
+        `action="confirm"` promotes the staging edge to production and
+        returns the production `edge_id`, distinct from the staging id
+        passed in -- staging and production tables do not share an id
+        space. Its `rationale_kind` follows the evidence prefix (else
+        `manual`). `action="dismiss"` deletes the staging edge without
+        creating a production edge; a future re-ingest that re-triggers the
+        inference rule will re-stage the candidate.
+
+
+        Confirm is idempotent on the natural-key triple `(source_id,
+        target_id, edge_type)`: if production already holds that edge,
+        confirm returns the existing production edge's id and consumes the
+        staging row either way. Treat confirm as at-least-once: a retry that
+        finds the staging row gone returns `staging_edge_not_found`;
+        `search` with `target="edges"` shows whether the production edge
+        landed.
+      tags: [Staging Edges]
+      parameters:
+        - $ref: "#/components/parameters/VaultId"
+        - name: edge_id
+          in: path
+          required: true
+          description: Staging edge id to confirm or dismiss.
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/StagingEdgeUpdateRequest"
+      responses:
+        "200":
+          description: >-
+            Staging edge resolved: a confirm returns the production edge
+            created, a dismiss the staging edge deleted.
+          content:
+            application/json:
+              schema:
+                anyOf:
+                  - $ref: "#/components/schemas/StagingEdgeConfirmResponse"
+                  - $ref: "#/components/schemas/StagingEdgeDismissResponse"
+        "400":
+          description: >-
+            `invalid_action`: the action is neither confirm nor dismiss;
+            `detail.known_actions` names the accepted actions.
+
+            `invalid_vault_id`: `vault_id` is not a well-formed vault id.
+
+            `invalid_edge_id`: `edge_id` is not a well-formed edge id.
+
+            `unknown_parameter`: the request carries a body field or query
+            parameter the operation does not declare.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          description: >-
+            `staging_edge_not_found`: the id is unknown (already confirmed,
+            already dismissed, or never existed).
+
+
+            `vault_not_found`: no vault registered with that id;
+            `detail.available_vaults` lists the registered vaults.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "422":
+          description: >-
+            `invalid_parameter`: a value in the request failed validation -- a
+            wrong type, a bound, a malformed value -- and no more specific
+            code reports it. `detail.parameter` locates the value as a dotted
+            path from the top of the request, with a list position as its
+            index, `detail.value` carries it, and `detail.constraint` states
+            the rule it broke.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
   /sage_vaults/{vault_id}/staging-edges/{edge_id}/confirm:
     post:
       operationId: confirm_staging_edge
+      deprecated: true
       summary: Confirm a staging edge by promoting it to a production edge.
       description: >-
+        Deprecated: use `update_staging_edge` with `action: confirm`. This
+        operation may be removed from 2027-02-01.
+
+
         Inserts a production `Edge` with a fresh id mirroring the
         staging edge's `source_id`, `target_id`, and `edge_type`,
         copies `inference_evidence` into the new edge's `rationale`
@@ -2790,8 +2883,13 @@ paths:
   /sage_vaults/{vault_id}/staging-edges/{edge_id}/dismiss:
     post:
       operationId: dismiss_staging_edge
+      deprecated: true
       summary: Dismiss a staging edge by deleting it without promotion.
       description: >-
+        Deprecated: use `update_staging_edge` with `action: dismiss`. This
+        operation may be removed from 2027-02-01.
+
+
         Deletes the staging edge from the staging table. No production
         edge is created. Used when the inferred edge is incorrect or
         not useful.
@@ -9121,6 +9219,29 @@ components:
           description: Number of staging edges in `items`.
         read_meta:
           $ref: "#/components/schemas/ReadMeta"
+
+    StagingEdgeUpdateRequest:
+      type: object
+      additionalProperties: false
+      required: [action]
+      description: >-
+        Body of a staging-edge update: the action that resolves the edge.
+      properties:
+        action:
+          type: string
+          description: >-
+            One of "confirm", "dismiss". "confirm" promotes the staging edge
+            to a production edge; "dismiss" deletes it without creating one.
+            Any other value is refused with invalid_action.
+        agent:
+          type: [string, "null"]
+          pattern: "^[a-z0-9][a-z0-9._-]{0,63}$"
+          description: >-
+            The agent making this write, as you name it: 1 to 64 of a-z,
+            0-9, '.', '_' and '-', starting with a letter or digit. Recorded
+            as asserted and never verified, in place of the agent the
+            User-Agent names. Recorded on the production edge a confirm
+            creates; a dismiss records nothing.
 
     StagingEdgeConfirmRequest:
       type: object

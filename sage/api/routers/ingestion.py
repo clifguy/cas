@@ -435,7 +435,7 @@ async def ingest(
         ),
     },
 )
-async def batch_ingest_documents(
+async def bulk_ingest_document_upload(
     files: list[UploadFile] | None = File(
         default=None,
         description="Uploaded source files to ingest, in the same order as `metadata.files`.",

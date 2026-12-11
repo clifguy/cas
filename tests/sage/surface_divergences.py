@@ -175,14 +175,7 @@ REST_ONLY_ARGUMENTS: Final[dict[tuple[str, str, str], Divergence]] = {}
 # MCP-only tools: (surface, tool) -> Divergence
 # ---------------------------------------------------------------------------
 
-MCP_ONLY_TOOLS: Final[dict[tuple[str, str], Divergence]] = {
-    ("sage_core", "update_staging_edge"): Divergence(
-        _OF,
-        "One tool selecting by its action argument; REST offers the same capability "
-        "as the discrete confirm_staging_edge and dismiss_staging_edge operations.",
-        reached_by=("confirm_staging_edge", "dismiss_staging_edge"),
-    ),
-}
+MCP_ONLY_TOOLS: Final[dict[tuple[str, str], Divergence]] = {}
 
 
 # ---------------------------------------------------------------------------
@@ -190,8 +183,8 @@ MCP_ONLY_TOOLS: Final[dict[tuple[str, str], Divergence]] = {
 # ---------------------------------------------------------------------------
 
 _STAGING_FACTORING_BASIS = (
-    "Discrete REST operation; MCP reaches the same capability through "
-    "update_staging_edge(action=...)."
+    "Deprecated discrete REST operation; update_staging_edge(action=...) carries the "
+    "same capability on both surfaces."
 )
 
 _ROOT_HARNESS = Divergence(
@@ -238,7 +231,7 @@ REST_ONLY_OPERATIONS: Final[dict[tuple[str, str], Divergence]] = {
         "a raw byte stream has no MCP tool-result form.",
         reached_by=("get_document",),
     ),
-    ("sage_core", "batch_ingest_documents"): Divergence(
+    ("sage_core", "bulk_ingest_document_upload"): Divergence(
         _DF,
         "Multipart upload with an event-stream response (CAS-ADR-042). MCP reaches "
         "caller-delivered bulk ingest through bulk_ingest_document and the transfer "

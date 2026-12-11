@@ -745,3 +745,211 @@ async def test_download_recipes_preserve_established_selection_coverage(
     assert response.content == expected_bytes
     assert recipe["content_size"] == len(expected_bytes)
     assert recipe["content_hash"] == "sha256:" + hashlib.sha256(expected_bytes).hexdigest()
+
+
+# ---------------------------------------------------------------------------
+# bulk_ingest_document_upload
+# ---------------------------------------------------------------------------
+
+
+def _operation_ids(spec: dict) -> set[str]:
+    return {
+        op.get("operationId")
+        for item in spec["paths"].values()
+        for op in item.values()
+        if isinstance(op, dict)
+    }
+
+
+def _committed_core_spec() -> dict:
+    path = (
+        Path(__file__).resolve().parents[2] / "docs" / "fs" / "sage" / "sage_core_api.openapi.yaml"
+    )
+    return yaml.safe_load(path.read_text())
+
+
+def test_multipart_bulk_ingest_operation_is_named_as_a_form_of_its_tool(yaml_app):
+    """BU-1: the multipart upload carries the bulk_ingest_document_upload name."""
+    app, _ = yaml_app
+    path = "/sage_vaults/{vault_id}/documents:batch"
+
+    live = app.openapi()
+    committed = _committed_core_spec()
+    for spec in (live, committed):
+        assert spec["paths"][path]["post"]["operationId"] == "bulk_ingest_document_upload"
+        assert "batch_ingest_documents" not in _operation_ids(spec)
+
+
+# ---------------------------------------------------------------------------
+# update_staging_edge
+# ---------------------------------------------------------------------------
+
+_STAGING_PATH = "/sage_vaults/{vault_id}/staging-edges/{edge_id}"
+
+
+async def _stage(services: SAGEServices, tmp_vault_dir: Path, stem: str, edge_id: str) -> str:
+    """Two documents and a staging edge between them; returns the staging id."""
+    from datetime import datetime, timezone
+
+    from sage.models.schemas import StagingEdge
+
+    source = await _ingest(services, tmp_vault_dir, f"{stem}_a")
+    target = await _ingest(services, tmp_vault_dir, f"{stem}_b")
+    staged, _ = await services.graph_store.insert_staging_edge(
+        StagingEdge(
+            id=edge_id,
+            source_id=source,
+            target_id=target,
+            edge_type="references",
+            inference_evidence="test",
+            confidence_tier=2,
+            created_at=datetime.now(timezone.utc),
+        )
+    )
+    return staged.id
+
+
+def _spy_staging(monkeypatch: pytest.MonkeyPatch) -> list[tuple[Any, ...]]:
+    """Count calls reaching ``StagingEdgesService.update_staging_edge``."""
+    from sage.services.staging_edges import StagingEdgesService
+
+    calls: list[tuple[Any, ...]] = []
+    original = getattr(StagingEdgesService, "update_staging_edge", None)
+
+    async def spy(self: StagingEdgesService, *args: Any, **kwargs: Any) -> Any:
+        calls.append(args)
+        assert original is not None
+        return await original(self, *args, **kwargs)
+
+    monkeypatch.setattr(StagingEdgesService, "update_staging_edge", spy, raising=False)
+    return calls
+
+
+async def _rest_update(app: FastAPI, vault_id: str, edge_id: str, body: dict):
+    async with _client(app) as client:
+        return await client.post(f"/sage_vaults/{vault_id}/staging-edges/{edge_id}", json=body)
+
+
+async def test_update_staging_edge_confirm_agrees_on_both_surfaces(
+    yaml_app, tmp_vault_dir, monkeypatch, tool_payload: Callable[[object], dict]
+):
+    """SE-1: confirm through the route and the tool reaches one entry point and agrees."""
+    app, vault_id = yaml_app
+    services = app.state.vault_registry[vault_id]
+    via_rest_id = await _stage(
+        services, tmp_vault_dir, "se1r", "61111111-1111-4111-8111-111111111111"
+    )
+    via_tool_id = await _stage(
+        services, tmp_vault_dir, "se1t", "71111111-1111-4111-8111-111111111111"
+    )
+    calls = _spy_staging(monkeypatch)
+
+    resp = await _rest_update(
+        app, vault_id, via_rest_id, {"action": "confirm", "agent": "nightly-sync"}
+    )
+    via_tool = tool_payload(
+        await app.state.mcp_mounts["/mcp"].call_tool(
+            "update_staging_edge",
+            {"vault_id": vault_id, "edge_id": via_tool_id, "action": "confirm",
+             "agent": "nightly-sync"},
+        )
+    )  # fmt: skip
+
+    assert resp.status_code == 200, resp.text
+    via_route = resp.json()
+    assert len(calls) == 2
+    assert via_route["confirmed"] is True and via_tool["confirmed"] is True
+    assert set(via_route) == set(via_tool)
+    for payload, staged in ((via_route, via_rest_id), (via_tool, via_tool_id)):
+        assert payload["staging_edge_id"] == staged
+        assert await services.graph_store.get_edge(payload["production_edge_id"]) is not None
+    # The route records the asserted agent; an in-process tool call runs outside
+    # any request, so it attributes no one (agent attribution over MCP is
+    # covered with the request middleware in place elsewhere).
+    edge = await services.graph_store.get_edge(via_route["production_edge_id"])
+    assert edge.created_agent is not None
+    assert edge.created_agent.name == "nightly-sync"
+
+
+async def test_update_staging_edge_dismiss_agrees_on_both_surfaces(
+    yaml_app, tmp_vault_dir, monkeypatch, tool_payload: Callable[[object], dict]
+):
+    """SE-2: dismiss through either surface deletes the edge and creates none."""
+    app, vault_id = yaml_app
+    services = app.state.vault_registry[vault_id]
+    via_rest_id = await _stage(
+        services, tmp_vault_dir, "se2r", "81111111-1111-4111-8111-111111111111"
+    )
+    via_tool_id = await _stage(
+        services, tmp_vault_dir, "se2t", "91111111-1111-4111-8111-111111111111"
+    )
+    calls = _spy_staging(monkeypatch)
+
+    resp = await _rest_update(app, vault_id, via_rest_id, {"action": "dismiss"})
+    via_tool = tool_payload(
+        await app.state.mcp_mounts["/mcp"].call_tool(
+            "update_staging_edge",
+            {"vault_id": vault_id, "edge_id": via_tool_id, "action": "dismiss"},
+        )
+    )
+
+    assert resp.status_code == 200, resp.text
+    assert len(calls) == 2
+    assert resp.json() == {"dismissed": True, "staging_edge_id": via_rest_id}
+    assert via_tool == {"dismissed": True, "staging_edge_id": via_tool_id}
+    assert await services.graph_store.list_staging_edges() == []
+    assert (await services.graph_store.get_edge_counts_by_type()).get("references", 0) == 0
+
+
+async def test_update_staging_edge_refuses_an_unknown_action_on_both_surfaces(
+    yaml_app, tmp_vault_dir, tool_payload: Callable[[object], dict]
+):
+    """SE-3: an unknown action is the same typed refusal, naming the vocabulary."""
+    app, vault_id = yaml_app
+    services = app.state.vault_registry[vault_id]
+    staged = await _stage(services, tmp_vault_dir, "se3", "a1111111-1111-4111-8111-111111111111")
+
+    resp = await _rest_update(app, vault_id, staged, {"action": "approve"})
+    via_tool = tool_payload(
+        await app.state.mcp_mounts["/mcp"].call_tool(
+            "update_staging_edge",
+            {"vault_id": vault_id, "edge_id": staged, "action": "approve"},
+        )
+    )
+
+    assert resp.status_code == 400, resp.text
+    body = resp.json()
+    assert body["code"] == via_tool["error"] == "invalid_action"
+    assert body["detail"]["known_actions"] == ["confirm", "dismiss"]
+    assert via_tool["detail"]["known_actions"] == ["confirm", "dismiss"]
+
+
+async def test_update_staging_edge_refuses_an_unknown_edge_on_both_surfaces(
+    yaml_app, tool_payload: Callable[[object], dict]
+):
+    """SE-4: an edge that was never staged is staging_edge_not_found on both arms."""
+    app, vault_id = yaml_app
+    missing = "b1111111-1111-4111-8111-111111111111"
+
+    resp = await _rest_update(app, vault_id, missing, {"action": "dismiss"})
+    via_tool = tool_payload(
+        await app.state.mcp_mounts["/mcp"].call_tool(
+            "update_staging_edge",
+            {"vault_id": vault_id, "edge_id": missing, "action": "dismiss"},
+        )
+    )
+
+    assert resp.status_code == 404, resp.text
+    assert resp.json()["code"] == via_tool["error"] == "staging_edge_not_found"
+
+
+def test_discrete_staging_operations_are_deprecated_in_favour_of_update(yaml_app):
+    """SE-5: confirm and dismiss are marked deprecated; the update operation is not."""
+    app, _ = yaml_app
+    for spec in (app.openapi(), _committed_core_spec()):
+        assert spec["paths"][_STAGING_PATH]["post"]["operationId"] == "update_staging_edge"
+        assert not spec["paths"][_STAGING_PATH]["post"].get("deprecated", False)
+        for verb in ("confirm", "dismiss"):
+            operation = spec["paths"][f"{_STAGING_PATH}/{verb}"]["post"]
+            assert operation["operationId"] == f"{verb}_staging_edge"
+            assert operation.get("deprecated") is True, verb

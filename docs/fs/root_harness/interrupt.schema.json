@@ -205,7 +205,7 @@
       "properties": {
         "operation": {
           "type": "string",
-          "description": "The operation being proposed. For SAGE API calls, this is the operation name (e.g., 'set_lifecycle', 'update_metadata', 'ingest'). For MCP tool calls, this is the MCP tool identifier. For workflow transitions, this is the target node ID."
+          "description": "The operation being proposed. For SAGE API calls, this is the operation name (e.g., 'update_lifecycles', 'update_metadata', 'ingest_document'). For MCP tool calls, this is the MCP tool identifier. For workflow transitions, this is the target node ID."
         },
         "target_document_id": {
           "type": ["string", "null"],

@@ -238,7 +238,7 @@ QUERY_ROWS: list[tuple[str, str, str, dict[str, str], dict[str, Any] | None, lis
         None,
         ["limit", "offset", "response_mode"],
     ),
-    ("batch_ingest_documents", "POST", f"{VS}/documents:batch", {}, None, []),
+    ("bulk_ingest_document_upload", "POST", f"{VS}/documents:batch", {}, None, []),
     (
         "update_vault_config",
         "PUT",

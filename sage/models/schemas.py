@@ -7070,6 +7070,25 @@ class StagingEdgeConfirmRequest(BaseModel):
     )
 
 
+class StagingEdgeUpdateRequest(BaseModel):
+    """Body of a staging-edge update: the action that resolves the edge."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    action: str = Field(
+        description=(
+            'One of "confirm", "dismiss". "confirm" promotes the staging edge to a production '
+            'edge; "dismiss" deletes it without creating one. Any other value is refused with '
+            "invalid_action."
+        ),
+    )
+    agent: AgentNameStr | None = Field(
+        default=None,
+        description=AGENT_ARGUMENT_DESCRIPTION
+        + " Recorded on the production edge a confirm creates; a dismiss records nothing.",
+    )
+
+
 class StagingEdgeConfirmResponse(BaseModel):
     """Returned after promoting a staging edge to a production edge."""
 

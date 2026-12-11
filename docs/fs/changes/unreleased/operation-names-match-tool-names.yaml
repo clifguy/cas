@@ -1,0 +1,34 @@
+classification: minor
+category: [capability, caller-adaptation]
+summary: >-
+  Brings REST operation names in line with the MCP tool names. The multipart
+  upload at POST /sage_vaults/{vault_id}/documents:batch is renamed from
+  batch_ingest_documents to bulk_ingest_document_upload, a delivery form of
+  bulk_ingest_document; an operationId cannot be served under two names, so
+  the rename ships without a deprecation. A new REST operation,
+  update_staging_edge at POST /sage_vaults/{vault_id}/staging-edges/{edge_id},
+  confirms or dismisses a staging edge by its action, dispatched beneath both
+  surfaces, and the discrete confirm_staging_edge and dismiss_staging_edge
+  operations are deprecated in its favour. The ROOT Harness policy schema's
+  permitted_operations enum, and the example operation names in the event
+  stream and interrupt schemas, replace retired SAGE names (discover, ingest,
+  link, refresh_views, set_lifecycle) with the live ones (search,
+  ingest_document, create_edges, recompute_views, update_lifecycles). ROOT
+  Harness has no implementation, so no policy carried the retired names.
+for_callers: >-
+  A client generated from the OpenAPI document that calls the multipart
+  bulk-ingest upload by its operationId must use bulk_ingest_document_upload;
+  the path and request are unchanged. update_staging_edge resolves a staging
+  edge on REST with the same action and agent arguments the MCP tool takes.
+  confirm_staging_edge and dismiss_staging_edge are deprecated; use
+  update_staging_edge with action confirm or dismiss. They may be removed
+  from 2027-02-01.
+deprecates:
+  - surface: sage_core_api
+    pointer: paths//sage_vaults/{vault_id}/staging-edges/{edge_id}/confirm/post
+    replacement: update_staging_edge
+    earliest_adaptation: "2027-02-01"
+  - surface: sage_core_api
+    pointer: paths//sage_vaults/{vault_id}/staging-edges/{edge_id}/dismiss/post
+    replacement: update_staging_edge
+    earliest_adaptation: "2027-02-01"

@@ -1,7 +1,10 @@
-"""Staging edge operations: list, confirm, dismiss.
+"""Staging edge operations: list, update (confirm or dismiss).
 
-Owns the work behind three endpoints:
+Owns the work behind the staging-edge endpoints and the ``update_staging_edge``
+tool:
 - GET /staging-edges -- list all Tier 2 staging edges (BE-010).
+- POST /staging-edges/{edge_id} -- resolve a staging edge by ``action``; the
+  dispatch both request surfaces share (CAS-ADR-052).
 - POST /staging-edges/{edge_id}/confirm -- promote a staging edge to
   production (BE-011): mint UUID, construct Edge, insert + delete sequence.
 - POST /staging-edges/{edge_id}/dismiss -- delete a staging edge without
@@ -12,7 +15,7 @@ import uuid
 from datetime import datetime, timezone
 
 from sage.adapters.interfaces import GraphStore
-from sage.api.errors import StagingEdgeNotFoundError
+from sage.api.errors import InvalidActionError, StagingEdgeNotFoundError
 from sage.config import VaultConfig
 from sage.models.schemas import (
     Edge,
@@ -22,6 +25,9 @@ from sage.models.schemas import (
 )
 from sage.request_identity import asserted_agent, edge_attribution
 from sage.storage.edge_provenance import derive_rationale_kind
+
+#: The actions that resolve a staging edge; any other is refused.
+STAGING_EDGE_ACTIONS: tuple[str, ...] = ("confirm", "dismiss")
 
 
 class StagingEdgesService:
@@ -110,6 +116,26 @@ class StagingEdgesService:
             staging_edge_id=edge_id,
             production_edge_id=stored.id,
         )
+
+    async def update_staging_edge(
+        self, edge_id: str, action: str, agent: str | None = None
+    ) -> StagingEdgeConfirmResponse | StagingEdgeDismissResponse:
+        """Resolve a staging edge by ``action``: confirm it or dismiss it.
+
+        An action outside ``STAGING_EDGE_ACTIONS`` is refused with
+        ``invalid_action`` naming the accepted ones. ``agent`` is recorded on
+        the production edge a confirm creates; a dismiss records nothing.
+        """
+        if action not in STAGING_EDGE_ACTIONS:
+            raise InvalidActionError(action, list(STAGING_EDGE_ACTIONS))
+        if action == "confirm":
+            # Confirm inserts the production edge and then deletes the staging
+            # row without one wrapping transaction. A delete that fails after
+            # the insert leaves the staging row beside the new edge until a
+            # later confirm consumes it, which the natural-key idempotency
+            # turns into a no-op.
+            return await self.confirm_staging_edge(edge_id, agent=agent)
+        return await self.dismiss_staging_edge(edge_id)
 
     async def dismiss_staging_edge(self, edge_id: str) -> StagingEdgeDismissResponse:
         """Delete a staging edge without creating a production edge."""
