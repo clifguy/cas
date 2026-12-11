@@ -4597,11 +4597,17 @@ Every file is read through a counting reader.
 - A version-1 description with its AAC or Apple Lossless configuration inside `wave` is read (48 kHz mono; 96 kHz mono 16-bit), with the bit rate as size over duration.
 - A version-2 Apple Lossless entry without a configuration reports its own 96 kHz; a version-2 AAC entry's configuration layout (mono) outranks its count.
 - An uncompressed (`sowt`) entry reports its channel count and 16-bit sample size.
-- QuickTime `in24`, `in32`, `fl32`, `fl64` and `twos` entries report 24, 32, 32, 64 and 16 bits, as `.m4a` and `.mov`, though each sample-size field reads 16.
+- QuickTime `in24`, `in32`, `fl32` and `fl64` entries report 24, 32, 32 and 64 bits from their code, though each sample-size field reads 16; `twos`, `raw ` and `NONE` report their sample-size field (16); as `.m4a` and `.mov`.
+- A version-0 `apac`, `ac-3`, `ec-3` or `samr` entry reports its rate and no channel count, as `.m4a` and `.mp4`; `ulaw`, `alaw`, `ima4`, `.mp3`, `sowt` and `ipcm` entries report theirs (mono); a QuickTime version-1 `opus` entry reports its count (6).
+- Opus in MP4 reports 48 kHz and `dOps`'s channel count (mono, on both adapters); without `dOps`, or with one of another version, no count.
+- A rate field holding a 32-bit integer (96000, read as 1 Hz) reports no rate; 1,000 Hz is the lowest entry rate reported.
+- A version-2 description cut to 36, 44, 52, 56 or 63 bytes records no figures; at 64 bytes, 96 kHz and 6 channels.
+- A version-2 bit depth is read for `lpcm` (24, 32); `in24` reports 24 from its code; `mp4a` none.
+- A `dfLa` whose first block is not STREAMINFO declares nothing; an ISO PCM entry without `pcmC` reports no width.
 - AAC channel configurations 11 and 12 report 7 and 8 channels, and 0 (a program config element) reports none, by the same rule as `.m4a` and `.mp4`.
 - An unconfigured Apple Lossless entry in a `.mov` reports no rate or channel count.
 - A FLAC entry reports STREAMINFO's rate (44.1 to 192 kHz), 6 channels and 24 bits from `dfLa`; without it, none of the three.
-- ISO PCM (`ipcm`) reports 96 kHz from `srat` and 24 bits from `pcmC`, in a version-0 and an ISO version-1 `stsd`.
+- ISO PCM (`ipcm`, `fpcm`) reports 96 kHz from `srat` over an entry rate field of 48000, and 24 bits from `pcmC`, in a version-0 and an ISO version-1 `stsd`.
 - A 16.16 rate field saturated at 65,535 reports no rate.
 - A direct configuration child outranks one inside `wave`; the first `wave` is searched; a malformed child ends the search.
 - After an Apple Lossless configuration whose payload is truncated, the container walk continues to a later track.

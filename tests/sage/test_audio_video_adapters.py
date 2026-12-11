@@ -904,11 +904,20 @@ async def test_ad_303_clipped_ogg_without_a_tail_position_reports_no_duration(
 
 
 @pytest.mark.parametrize(
-    "codec,width", [(b"in24", 24), (b"in32", 32), (b"fl32", 32), (b"fl64", 64), (b"twos", 16)]
+    "codec,width",
+    [
+        (b"in24", 24),
+        (b"in32", 32),
+        (b"fl32", 32),
+        (b"fl64", 64),
+        (b"twos", 16),
+        (b"raw ", 16),
+        (b"NONE", 16),
+    ],
 )
 @pytest.mark.parametrize("name", ["w.m4a", "w.mov"])
 async def test_ad_309_quicktime_pcm_width_comes_from_its_code(tmp_path, codec, width, name):
-    """AD-309: A QuickTime PCM code fixes its width; its sample-size field reads 16."""
+    """AD-309: A wide QuickTime PCM code fixes its width; others take the sample-size field."""
     track = fx.stereo_aac(codec=codec, sample_rate=48000, sound_version=1)
     data = _movie(tracks=[track]).bytes()
     adapter = AudioAdapter() if name.endswith(".m4a") else VideoAdapter()
@@ -942,6 +951,14 @@ def _dfla(rate: int, channels: int, bits: int) -> bytes:
     return fx.full_box(b"dfLa", fx.flac(rate=rate, channels=channels, bits=bits)[4:42])
 
 
+def test_ad_309_dfla_whose_first_block_is_not_streaminfo_is_not_read():
+    """AD-309: A dfLa whose first metadata block is not STREAMINFO declares nothing."""
+    dfla = bytearray(_dfla(96000, 6, 24))
+    dfla[12] = 0x04  # block type 4 (comment), not 0
+    track = fx.stereo_aac(codec=b"fLaC", sample_rate=96000, extra_children=bytes(dfla))
+    assert _entry_figures(track, b"fLaC", _entry(track)) == (None, None, None)
+
+
 @pytest.mark.parametrize("rate", [44100, 88200, 96000, 192000])
 async def test_ad_309_flac_in_mp4_figures_come_from_streaminfo(tmp_path, rate):
     """AD-309: A FLAC entry's rate field is a placeholder (and saturates); dfLa declares."""
@@ -960,12 +977,15 @@ async def test_ad_309_flac_in_mp4_figures_come_from_streaminfo(tmp_path, rate):
     assert (t.sample_rate_hz, t.channels, t.bit_depth) == (None, None, None)
 
 
+@pytest.mark.parametrize("codec", [b"ipcm", b"fpcm"])
 @pytest.mark.parametrize("stsd_version", [0, 1])
-async def test_ad_309_iso_pcm_rate_and_width_come_from_srat_and_pcmc(tmp_path, stsd_version):
+async def test_ad_309_iso_pcm_rate_and_width_come_from_srat_and_pcmc(tmp_path, stsd_version, codec):
     """AD-309: ISO PCM declares a rate past 65,535 Hz in srat and its width in pcmC."""
     children = fx.full_box(b"pcmC", bytes([1, 24])) + fx.full_box(b"srat", struct.pack(">I", 96000))
+    # The entry's own rate field holds 48000, as the system encoder writes it.
     track = fx.stereo_aac(
-        codec=b"ipcm",
+        codec=codec,
+        entry_rate_field=48000 << 16,
         sample_rate=96000,
         extra_children=children,
         stsd_version=stsd_version,
@@ -975,6 +995,94 @@ async def test_ad_309_iso_pcm_rate_and_width_come_from_srat_and_pcmc(tmp_path, s
     props = (await AudioAdapter().project(_write(tmp_path, "p.m4a", data))).media_properties
     t = props.tracks[0]
     assert (t.sample_rate_hz, t.channels, t.bit_depth) == (96000, 2, 24)
+
+
+async def test_ad_309_iso_pcm_without_pcmc_reports_no_width(tmp_path):
+    """AD-309: An ISO PCM entry without pcmC leaves its width unset."""
+    track = fx.stereo_aac(codec=b"ipcm", sample_rate=48000)
+    data = fx.Movie(brand=b"M4A ", timescale=48000, duration=48000, tracks=[track]).bytes()
+    props = (await AudioAdapter().project(_write(tmp_path, "p.m4a", data))).media_properties
+    t = props.tracks[0]
+    assert (t.sample_rate_hz, t.channels, t.bit_depth) == (48000, 2, None)
+
+
+def _entry(track: fx.Track) -> bytes:
+    """A sample entry's payload, as the ``stsd`` reader passes it on."""
+    return fx._sample_entry(track)[8:]
+
+
+def _entry_figures(track: fx.Track, codec: bytes, entry: bytes) -> tuple:
+    found = containers.TrackFacts(kind="audio")
+    containers._read_audio_entry(found, codec, entry, iso_version=track.stsd_version)
+    return found.sample_rate_hz, found.channels, found.bit_depth
+
+
+@pytest.mark.parametrize("codec", [b"apac", b"ac-3", b"ec-3", b"samr"])
+async def test_ad_309_unlisted_codec_placeholder_count_is_withheld(tmp_path, codec):
+    """AD-309: A version-0 entry's count stands only for codes that make it the stream's."""
+    track = fx.stereo_aac(codec=codec, sample_rate=48000)
+    data = _movie(tracks=[track]).bytes()
+    for name, adapter in (("u.m4a", AudioAdapter()), ("u.mp4", VideoAdapter())):
+        props = (await adapter.project(_write(tmp_path, name, data))).media_properties
+        assert (props.tracks[0].sample_rate_hz, props.tracks[0].channels) == (48000, None)
+
+
+@pytest.mark.parametrize("codec", [b"ulaw", b"alaw", b"ima4", b".mp3", b"sowt", b"ipcm"])
+def test_ad_309_listed_codec_entry_count_stands(codec):
+    """AD-309: Codes whose entry count is the stream's report it from a version-0 entry."""
+    track = fx.stereo_aac(codec=codec, sample_rate=8000, channels=1)
+    assert _entry_figures(track, codec, _entry(track))[:2] == (8000, 1)
+
+
+def test_ad_309_quicktime_version_one_count_stands_for_an_unlisted_code():
+    """AD-309: A QuickTime version-1 description's count is the stream's for any code."""
+    track = fx.stereo_aac(codec=b"opus", sample_rate=48000, channels=6, sound_version=1)
+    assert _entry_figures(track, b"opus", _entry(track))[:2] == (48000, 6)
+
+
+def _dops(channels: int, version: int = 0) -> bytes:
+    # Version, output channel count, pre-skip, input rate, gain, mapping family.
+    return fx.box(b"dOps", struct.pack(">BBHIhB", version, channels, 312, 8000, 0, 0))
+
+
+async def test_ad_309_opus_in_mp4_figures_come_from_dops(tmp_path):
+    """AD-309: Opus reports dOps's channel count and its fixed 48 kHz decoding rate."""
+    track = fx.stereo_aac(codec=b"Opus", sample_rate=8000, extra_children=_dops(1))
+    data = _movie(tracks=[track]).bytes()
+    for name, adapter in (("o.m4a", AudioAdapter()), ("o.mp4", VideoAdapter())):
+        props = (await adapter.project(_write(tmp_path, name, data))).media_properties
+        assert (props.tracks[0].sample_rate_hz, props.tracks[0].channels) == (48000, 1)
+    # Without dOps, or with one of an unknown version, the count is withheld.
+    for children in (b"", _dops(1, version=1)):
+        track = fx.stereo_aac(codec=b"Opus", sample_rate=8000, extra_children=children)
+        assert _entry_figures(track, b"Opus", _entry(track))[:2] == (48000, None)
+
+
+def test_ad_309_rate_written_as_an_integer_is_not_a_rate():
+    """AD-309: A rate field holding a 32-bit integer reads as a few hertz and is withheld."""
+    track = fx.stereo_aac(codec=b"sowt", sample_rate=96000, entry_rate_field=96000)
+    assert _entry_figures(track, b"sowt", _entry(track))[0] is None
+    track = fx.stereo_aac(codec=b"sowt", sample_rate=8000, entry_rate_field=1000 << 16)
+    assert _entry_figures(track, b"sowt", _entry(track))[0] == 1000
+
+
+@pytest.mark.parametrize("length", [36, 44, 52, 56, 63])
+def test_ad_309_cut_short_version_two_description_records_nothing(length):
+    """AD-309: A version-2 description shorter than 64 bytes records no figures."""
+    track = fx.stereo_aac(codec=b"lpcm", sample_rate=96000, channels=6, sound_version=2)
+    entry = _entry(track)
+    assert _entry_figures(track, b"lpcm", entry[:64])[:2] == (96000, 6)
+    assert _entry_figures(track, b"lpcm", entry[:length]) == (None, None, None)
+
+
+@pytest.mark.parametrize(
+    "codec,bits,depth",
+    [(b"lpcm", 24, 24), (b"lpcm", 32, 32), (b"in24", 16, 24), (b"mp4a", 24, None)],
+)
+def test_ad_309_version_two_bit_depth(codec, bits, depth):
+    """AD-309: A version-2 bit depth is read for lpcm; a wide QuickTime code's is its own."""
+    track = fx.stereo_aac(codec=codec, sample_rate=48000, sound_version=2, v2_bits=bits)
+    assert _entry_figures(track, codec, _entry(track))[2] == depth
 
 
 async def test_ad_309_saturated_rate_field_is_not_a_rate(tmp_path):
@@ -1284,12 +1392,6 @@ async def test_ad_309_pcm_entry_figures_stand(tmp_path):
         1,
         16,
     )
-
-
-async def test_ad_309_uncompressed_entry_count_stands(tmp_path):
-    """AD-309: An uncompressed entry's channel count is the stream's."""
-    props = (await AudioAdapter().project(_write(tmp_path, "p.m4a", _pcm_m4a(1)))).media_properties
-    assert (props.tracks[0].codec, props.tracks[0].channels) == ("sowt", 1)
 
 
 async def test_ad_310_figure_reader_failure_leaves_figures_unset(tmp_path, monkeypatch, caplog):

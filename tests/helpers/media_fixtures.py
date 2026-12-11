@@ -80,6 +80,11 @@ class Track:
     extra_children: bytes = b""
     # The ``stsd`` box version; 1 holds ISO version-1 sample entries.
     stsd_version: int = 0
+    # Writes this raw 32-bit value in the entry's rate field instead of the
+    # 16.16 rate (encoders write 48000 or 44100 there for higher rates).
+    entry_rate_field: int | None = None
+    # A version-2 description's bits per channel.
+    v2_bits: int = 16
     # Truncates the ALAC configuration's payload to this many bytes.
     alac_cookie_length: int | None = None
     # Nests the AAC ``esds`` inside a QuickTime ``wave`` atom.
@@ -115,8 +120,14 @@ def _sample_entry(track: Track) -> bytes:
             b"\x00" * 8
             + struct.pack(">HH", track.channels, 16)
             + b"\x00" * 4
-            # The 16.16 field saturates at 65,535, as encoders write it.
-            + struct.pack(">I", min(track.sample_rate, 0xFFFF) << 16)
+            # The 16.16 field cannot hold a rate past 65,535; this writes it
+            # saturated unless the track names the field's value.
+            + struct.pack(
+                ">I",
+                track.entry_rate_field
+                if track.entry_rate_field is not None
+                else min(track.sample_rate, 0xFFFF) << 16,
+            )
         )
         if track.sound_version == 1 and track.stsd_version == 1:
             # An ISO version-1 entry: version field 1, no QuickTime extension.
@@ -129,7 +140,7 @@ def _sample_entry(track: Track) -> bytes:
                 + b"\x00" * 6
                 + struct.pack(">HHhHII", 3, 16, -2, 0, 0x00010000, 72)
                 + struct.pack(">dI", float(track.sample_rate), track.channels)
-                + struct.pack(">IIIII", 0x7F000000, 16, 0, 0, 1024)
+                + struct.pack(">IIIII", 0x7F000000, track.v2_bits, 0, 0, 1024)
             )
         if track.codec == b"mp4a":
             config = _esds(track)

@@ -406,26 +406,45 @@ _PCM_WIDTHS = {b"in24": 24, b"in32": 32, b"fl32": 32, b"fl64": 64}
 # ISO base media PCM, whose rate above 65,535 Hz is in an ``srat`` box and
 # whose width is in a ``pcmC`` box.
 _ISO_PCM = frozenset({b"ipcm", b"fpcm"})
-# Codes whose version-0/1 entry channel count is a placeholder; the decoder
-# configuration declares the layout. Apple Lossless and FLAC entries' rates
-# are placeholders too.
+# Codes whose version-0 entry channel count is the stream's own. Any other
+# code's is a placeholder (ISO base media writes 2 whatever the layout), so
+# its count comes from a configuration box or is left unset.
+_ENTRY_COUNT_CODES = (
+    _PCM_SIZED | _PCM_WIDTHS.keys() | _ISO_PCM | {b"ulaw", b"alaw", b"ima4", b".mp3"}
+)
+# Codes whose version-0/1 channel count is a placeholder even in a QuickTime
+# version-1 description: the decoder configuration declares the layout.
 _CONFIGURED = frozenset({b"mp4a", b"alac", b"fLaC"})
+# Codes whose entry rate is a placeholder; the configuration declares it.
 _RATE_FROM_CONFIGURATION = frozenset({b"alac", b"fLaC"})
+# An entry rate below this is not an audio rate: a code that writes its rate
+# as a 32-bit integer reads as a few hertz in the 16.16 field.
+_MIN_ENTRY_RATE = 1000
+# Opus is always decoded at 48 kHz, whatever input rate the entry records.
+_OPUS_RATE = 48000
 
 
 def _read_audio_entry(track: TrackFacts, entry_type: bytes, entry: bytes, iso_version: int) -> None:
     """Record only the figures an audio sample entry declares authoritatively.
 
     A sample entry carries a channel count, a sample size and a 16.16 rate
-    whatever its codec, and for many codecs they are placeholders. Each
-    figure is recorded only where the codec makes the entry's field, a
-    QuickTime version-2 description, or the codec's configuration box the
-    stream's own declaration; otherwise it is left unset.
+    whatever its codec, and for many codecs they are placeholders. A
+    version-2 description states its figures; a QuickTime version-1
+    description's count is the stream's. In a version-0 entry the count is
+    recorded only for the codes that make it the stream's, the sample size
+    only for PCM, and the rate unless the codec makes it a placeholder or it
+    is no audio rate. A codec's configuration box (AAC, Apple Lossless,
+    FLAC, ISO PCM, Opus) overrides the entry; any figure not declared is left
+    unset.
     """
     # A QuickTime sound description's version is the entry's own; an ISO
     # ``stsd`` of version 1 holds ISO version-1 entries, laid out as version 0.
     version = struct.unpack(">H", entry[8:10])[0] if iso_version == 0 else 0
-    if version == 2 and len(entry) >= 64:
+    if version == 2 and len(entry) < 64:
+        # A cut-short version-2 description: its fixed fields are constants,
+        # not figures, so nothing is recorded.
+        return
+    if version == 2:
         rate = struct.unpack(">d", entry[32:40])[0]
         track.sample_rate_hz = round(rate) if 0 < rate < 1e7 else None
         track.channels = struct.unpack(">I", entry[40:44])[0] or None
@@ -436,8 +455,11 @@ def _read_audio_entry(track: TrackFacts, entry_type: bytes, entry: bytes, iso_ve
         channels, size = struct.unpack(">HH", entry[16:20])
         rate = struct.unpack(">I", entry[24:28])[0] >> 16
         # The 16.16 field saturates; 65,535 means "more than this field holds".
-        track.sample_rate_hz = rate if 0 < rate < 0xFFFF else None
-        track.channels = channels or None
+        track.sample_rate_hz = rate if _MIN_ENTRY_RATE <= rate < 0xFFFF else None
+        # A QuickTime version-1 description's count is the stream's; a
+        # version-0 entry's only for the codes that make it so.
+        trusted = entry_type in _ENTRY_COUNT_CODES or version == 1
+        track.channels = (channels or None) if trusted else None
         if entry_type in _PCM_SIZED:
             track.bit_depth = size or None
         if entry_type in _CONFIGURED:
@@ -466,6 +488,12 @@ def _read_audio_entry(track: TrackFacts, entry_type: bytes, entry: bytes, iso_ve
         track.channels = channels or track.channels
         track.sample_rate_hz = rate or track.sample_rate_hz
         track.bit_depth = depth
+    elif entry_type == b"Opus":
+        dops = _child_box(entry, children, b"dOps")
+        # Version (1), then the output channel count (1).
+        if dops is not None and len(dops) >= 2 and dops[0] == 0:
+            track.channels = dops[1] or track.channels
+        track.sample_rate_hz = _OPUS_RATE
 
 
 def _flac_config(entry: bytes, offset: int) -> tuple[int | None, int | None, int | None]:
