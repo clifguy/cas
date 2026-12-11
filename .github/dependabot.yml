@@ -70,6 +70,13 @@ updates:
   # every reference the image scan collects to the parser's own matcher, so a
   # future edit that parks a pin back on an `ARG` or a `COPY --from` fails there
   # instead of quietly going stale again.
+  #
+  # The cooldown below holds only for images whose registry reports a
+  # publication date. ghcr.io does not, so for the uv image Dependabot proposes
+  # the newest tag at once and says the cooldown could not be applied. The
+  # image-cooldown job in security.yml reads this block's day count and enforces
+  # it from the registry's own publication time for every image a pull request
+  # introduces.
   - package-ecosystem: "docker"
     directory: "/"
     schedule:

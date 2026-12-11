@@ -14,7 +14,7 @@ differences so a verbatim copy of the SAGE Dockerfile would not satisfy them.
 
 from pathlib import Path
 
-from tests.deploy._image_refs import (
+from scripts.dockerfile_image_refs import (
     digest_without_readable_tag,
     external_image_refs,
     image_names,

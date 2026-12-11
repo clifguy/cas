@@ -1,6 +1,8 @@
 """Collect the external image references a Dockerfile resolves at build time.
 
-Shared by the two Dockerfile structural gates. A reference that names a mutable
+Shared by the two Dockerfile structural gates and by the container-image
+cooldown check (``scripts/check_image_cooldown.py``), which uses it to find the
+references a change introduces. A reference that names a mutable
 tag lets two builds of the same commit resolve different bases, which breaks the
 property the deploy path leans on: that the image CI smoked and the image the
 deploy pushes were built from the same bases and the same locked dependency
