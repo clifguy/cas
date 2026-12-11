@@ -153,7 +153,17 @@ def test_doc_documents_the_pgvector_version_report() -> None:
     """
     text = DOC.read_text(encoding="utf-8")
     assert "pgvector version report:" in text, "doc must quote the report line's marker"
-    for status in ("current", "installed-behind", "library-behind", "unreadable"):
+    for status in (
+        "current",
+        "installed-behind",
+        "library-behind",
+        "declared-unknown",
+        "unknown",
+        "unreadable",
+    ):
         assert f"`{status}`" in text, f"doc must explain the {status!r} status"
+    section = text.split("## pgvector version report", 1)[1].split("\n## ", 1)[0]
+    for needed in ("last step", "Log Analytics", "never fail the deploy", "(update manually"):
+        assert needed in section, f"report section must say {needed!r}"
     assert "ALTER EXTENSION vector UPDATE" in text, "doc must give the manual update step"
     assert "versions.json" in text, "doc must name the declaration the report compares with"

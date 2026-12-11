@@ -478,6 +478,12 @@ _REPORT_COORDINATES: Final[dict[str, str]] = {
 }
 
 
+_REPORT_INVOCATION = (
+    "bash deploy/pgvector-version-report.sh"
+    ' "$LOG_CUSTOMER_ID" "$BOOTSTRAP_JOB" "$BOOTSTRAP_EXECUTION"'
+)
+
+
 def _pgvector_report_problem(steps: list[dict]) -> str | None:
     """Why the deploy job does not surface the bootstrap's pgvector report safely."""
     bootstrap = [i for i, s in enumerate(steps) if _step_runs(s, "az containerapp job start")]
@@ -503,15 +509,35 @@ def _pgvector_report_problem(steps: list[dict]) -> str | None:
     condition = str(report.get("if", ""))
     if "steps.bootstrap.outcome == 'success'" not in condition or "!cancelled()" not in condition:
         return "the report step must run whenever the bootstrap succeeded and the run is live"
-    run = report.get("run", "")
-    for needed in (
-        "logAnalyticsCustomerId",
-        "bootstrapJobName",
-        "steps.bootstrap.outputs.execution",
-    ):
-        if needed not in run and needed not in str(report.get("env", {})):
-            return f"the report step must resolve {needed}"
     env = report.get("env") or {}
+    if env.get("BOOTSTRAP_EXECUTION") != "${{ steps.bootstrap.outputs.execution }}":
+        return "the report step must take the execution name from the bootstrap step's output"
+    lines = [line.strip() for line in report.get("run", "").splitlines()]
+    joined = "\n".join(lines)
+
+    def first(pattern: str) -> int | None:
+        return next((i for i, line in enumerate(lines) if re.search(pattern, line)), None)
+
+    renewal = first(r"^bash deploy/azure-federated-signin\.sh --if-stale\b")
+    extension = first(r"^az extension add --name log-analytics\b")
+    invocation = first(r"^" + re.escape(_REPORT_INVOCATION) + r"$")
+    first_az = first(r"^(\w+=\"\$\()?az ")
+    for name, output in (
+        ("LOG_CUSTOMER_ID", "logAnalyticsCustomerId"),
+        ("BOOTSTRAP_JOB", "bootstrapJobName"),
+    ):
+        if not re.search(
+            rf'{name}="\$\(az deployment sub show --name "\$ENVIRONMENT_NAME" \\\s*'
+            rf"--query properties\.outputs\.{output}\.value -o tsv",
+            joined,
+        ):
+            return f"the report step must assign {name} from the {output} deployment output"
+    if invocation is None:
+        return f"the report step must run exactly: {_REPORT_INVOCATION}"
+    if renewal is None or first_az is None or renewal > first_az:
+        return "the report step must renew the deploy sign-in before its first az call"
+    if extension is None or extension > invocation:
+        return "the report step must provision the log-analytics CLI extension before the query"
     if any(env.get(k) != v for k, v in _REPORT_COORDINATES.items()):
         return "the report step must expose the deploy identity coordinates for sign-in renewal"
     return None
@@ -537,6 +563,21 @@ def test_pgvector_report_check_rejects_each_break() -> None:
         out[i] = {k: v for k, v in {**steps[i], **changes}.items() if v is not None}
         return out
 
+    def run_edit(old: str, new: str) -> list[dict]:
+        assert old in steps[idx]["run"], old
+        return replace(idx, run=steps[idx]["run"].replace(old, new))
+
+    def run_drop(pattern: str) -> list[dict]:
+        kept = [line for line in steps[idx]["run"].splitlines(True) if not re.search(pattern, line)]
+        assert len(kept) < len(steps[idx]["run"].splitlines(True)), pattern
+        return replace(idx, run="".join(kept))
+
+    def env_edit(old_key: str, new_key: str, value: str | None) -> list[dict]:
+        env = dict(steps[idx]["env"])
+        original = env.pop(old_key)
+        env[new_key] = original if value is None else value
+        return replace(idx, env=env)
+
     moved = steps[:idx] + steps[idx + 1 :]
     moved = moved[: boot + 1] + [steps[idx]] + moved[boot + 1 :]
     for label, mutated in (
@@ -551,6 +592,33 @@ def test_pgvector_report_check_rejects_each_break() -> None:
         ),
         ("not last", moved),
         ("coordinates missing", replace(idx, env=None)),
+        ("execution argument dropped", run_edit(' "$BOOTSTRAP_EXECUTION"\n', "\n")),
+        (
+            "job and execution swapped",
+            run_edit(
+                '"$BOOTSTRAP_JOB" "$BOOTSTRAP_EXECUTION"',
+                '"$BOOTSTRAP_EXECUTION" "$BOOTSTRAP_JOB"',
+            ),
+        ),
+        ("execution env renamed", env_edit("BOOTSTRAP_EXECUTION", "EXECUTION", None)),
+        (
+            "execution env bound to the wrong output",
+            env_edit(
+                "BOOTSTRAP_EXECUTION",
+                "BOOTSTRAP_EXECUTION",
+                "${{ steps.bootstrap.outputs.execution_name }}",
+            ),
+        ),
+        (
+            "renewal removed",
+            run_edit("bash deploy/azure-federated-signin.sh --if-stale || true\n", ""),
+        ),
+        ("extension not provisioned", run_drop(r"az extension add --name log-analytics")),
+        (
+            "workspace from the wrong output",
+            run_edit("logAnalyticsCustomerId", "logAnalyticsWorkspaceId"),
+        ),
+        ("job from the wrong output", run_edit("bootstrapJobName", "migrationJobName")),
         ("removed", steps[:idx] + steps[idx + 1 :]),
     ):
         assert _pgvector_report_problem(mutated) is not None, label

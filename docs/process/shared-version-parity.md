@@ -31,7 +31,7 @@ this repository's classification of every site into one class or the other.
 
 | Reads the declaration | Mechanism |
 |---|---|
-| `infra/modules/postgres.bicep`, replacement templates and migration driver | `loadJsonContent` at compile time |
+| `infra/modules/postgres.bicep`, `infra/modules/postgres-bootstrap.bicep`, replacement templates and migration driver | `loadJsonContent` at compile time |
 | `ci.yml`, `build-images.yml`, `dependabot-triage.yml`, `ruleset-drift.yml`, `abstraction-model-drift.yml`, `security.yml` | a `versions` prelude job's outputs |
 | the test suite | `tests/helpers/versions.py` |
 

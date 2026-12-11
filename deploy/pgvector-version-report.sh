@@ -12,14 +12,15 @@
 #
 # Report-only: this script always exits 0. A version behind the declared release
 # raises a warning annotation; a missing line, a failed query or an inconclusive
-# report raises a notice. It never changes the database.
+# report raises a notice, and a failed query's notice carries the CLI's first
+# error line. It never changes the database.
 #
 # PGVECTOR_REPORT_ATTEMPTS and PGVECTOR_REPORT_INTERVAL (seconds) bound the poll;
-# the defaults (8 x 30 s) fit inside the calling step's own timeout.
+# the defaults fit inside the calling step's own timeout.
 set -u
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
-ATTEMPTS="${PGVECTOR_REPORT_ATTEMPTS:-8}"
+ATTEMPTS="${PGVECTOR_REPORT_ATTEMPTS:-5}"
 INTERVAL="${PGVECTOR_REPORT_INTERVAL:-30}"
 PREFIX="pgvector version report:"
 
@@ -47,13 +48,23 @@ fi
 
 QUERY="ContainerAppConsoleLogs_CL | where TimeGenerated > ago(1d) | where ContainerJobName_s == '$JOB' | where ContainerGroupName_s startswith '$EXECUTION-' | where Log_s startswith '$PREFIX' | order by TimeGenerated desc | project Log_s | take 1"
 
+ERRFILE="$(mktemp)"
+trap 'rm -f "$ERRFILE"' EXIT
+
 LINE=""
+QUERY_ERROR=""
 attempt=1
 while [ "$attempt" -le "$ATTEMPTS" ]; do
   # A Log Analytics token is a new scope, minted with the sign-in's assertion.
   bash "$HERE/azure-federated-signin.sh" --if-stale || true
-  LINE="$(az monitor log-analytics query --workspace "$WORKSPACE" \
-    --analytics-query "$QUERY" --query "[0].Log_s" -o tsv 2>/dev/null)" || LINE=""
+  if LINE="$(az monitor log-analytics query --workspace "$WORKSPACE" \
+    --analytics-query "$QUERY" --query "[0].Log_s" -o tsv 2>"$ERRFILE")"; then
+    QUERY_ERROR=""
+  else
+    LINE=""
+    QUERY_ERROR="$(head -n 1 "$ERRFILE")"
+    QUERY_ERROR="${QUERY_ERROR:-the query exited non-zero with no error text}"
+  fi
   if [ -n "$LINE" ]; then
     break
   fi
@@ -63,6 +74,10 @@ while [ "$attempt" -le "$ATTEMPTS" ]; do
   attempt=$((attempt + 1))
 done
 
+if [ -z "$LINE" ] && [ -n "$QUERY_ERROR" ]; then
+  notice "query failed for execution $EXECUTION after $ATTEMPTS attempt(s): $QUERY_ERROR"
+  exit 0
+fi
 if [ -z "$LINE" ]; then
   notice "no report line found for execution $EXECUTION after $ATTEMPTS attempt(s); ingestion may lag. Re-run later: az monitor log-analytics query --workspace $WORKSPACE --analytics-query \"$QUERY\""
   exit 0

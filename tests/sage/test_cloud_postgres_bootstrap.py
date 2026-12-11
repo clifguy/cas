@@ -637,14 +637,61 @@ def test_report_line_names_every_version_and_the_status(installed, library, decl
     assert line.split("status=", 1)[1].split()[0] == status
 
 
-def test_report_line_names_the_update_only_when_the_installed_version_is_behind():
+@pytest.mark.parametrize(
+    ("installed", "library", "declared", "status"),
+    [
+        ("0.8.2", "0.8.7", "0.8.7", "installed-behind"),
+        ("0.7.4", "0.8.0", "0.8.7", "library-behind"),
+        ("0.8.0", "0.8.7", None, "declared-unknown"),
+    ],
+)
+def test_update_hint_appears_whenever_the_installed_version_trails_the_library(
+    installed, library, declared, status
+):
     """The manual ``ALTER EXTENSION vector UPDATE`` hint appears exactly when an
-    update would help: the installed version is behind a library that is current.
+    update would move the database: the installed version is behind the server's
+    library, whatever the status relative to the declaration.
     """
-    behind = cb.pgvector_report_line("sage", "0.8.2", "0.8.7", "0.8.7")
-    assert "ALTER EXTENSION vector UPDATE" in behind
-    for args in (("0.8.7", "0.8.7", "0.8.7"), ("0.8.0", "0.8.0", "0.8.7")):
-        assert "ALTER EXTENSION" not in cb.pgvector_report_line("sage", *args)
+    line = cb.pgvector_report_line("sage", installed, library, declared)
+    assert f"status={status}" in line
+    assert "ALTER EXTENSION vector UPDATE" in line
+
+
+@pytest.mark.parametrize(
+    ("installed", "library", "declared"),
+    [("0.8.7", "0.8.7", "0.8.7"), ("0.8.0", "0.8.0", "0.8.7"), (None, "0.8.7", "0.8.7")],
+)
+def test_no_update_hint_when_the_database_matches_its_library(installed, library, declared):
+    assert "ALTER EXTENSION" not in cb.pgvector_report_line("sage", installed, library, declared)
+
+
+@pytest.mark.parametrize("library", [None, "0.8.x", "\u00b2.8.7"])
+def test_absent_or_odd_library_is_unknown_not_an_error(library):
+    line = cb.pgvector_report_line("sage", "0.8.7", library, "0.8.7")
+    assert f"library={library or 'absent'}" in line
+    assert "status=unknown" in line
+
+
+async def test_report_renders_absent_catalog_rows():
+    conn = _RecordingConn("sage", installed_version=None, library_version=None)
+    line = await cb.report_pgvector_version(conn, "sage", "0.8.7")
+    assert "installed=absent" in line and "library=absent" in line
+    assert "status=unknown" in line
+
+
+async def test_report_never_raises_on_an_unexpected_catalog_value():
+    conn = _RecordingConn("sage", installed_version=8, library_version="0.8.7")  # type: ignore[arg-type]
+    line = await cb.report_pgvector_version(conn, "sage", "0.8.7")
+    assert line.startswith(_REPORT_PREFIX)
+    assert "status=" in line
+
+
+async def test_bootstrap_reports_an_absent_declared_release():
+    """Without a declared release the entry point still returns the report."""
+    factory = _RecordingFactory(installed_version="0.8.0", library_version="0.8.0")
+    line = await cb.bootstrap_cloud_postgres(factory, database="sage", app_roles=(_SAGE_ROLE,))
+    assert line.startswith(_REPORT_PREFIX)
+    assert "declared=absent" in line and "status=declared-unknown" in line
 
 
 def test_unreadable_line_names_the_error_class_not_its_message():

@@ -95,28 +95,34 @@ pgvector version report: database='sage' installed=0.8.0 library=0.8.0 declared=
 - `current` — the installed version is at or past the declared release.
 - `installed-behind` — the server's library has the declared release but this database
   still runs an older one. A database keeps the version it was created or last updated at.
-- `library-behind` — the server's library is older than the declaration. No extension
-  update can help: the declaration follows the release Azure ships (see
-  [shared version parity](shared-version-parity.md)), so either Azure has not yet shipped
-  it to this server or the declaration moved too early.
+- `library-behind` — the server's library is older than the declaration, so no extension
+  update can reach the declared release: the declaration follows the release Azure ships
+  (see [shared version parity](shared-version-parity.md)), so either Azure has not yet
+  shipped it to this server or the declaration moved too early. The database may still
+  trail its own library; the hint below says so.
 - `declared-unknown` or `unknown` — the declaration was absent, or a version was not
   numeric; the versions read are still printed.
 - `unreadable` — the version read failed; the line names only the error class.
 
+Whatever the status, when the installed version is older than the server's library the
+line ends with `(update manually: ALTER EXTENSION vector UPDATE)`.
+
 The deploy run shows this line in its last step, read back from Log Analytics once
 ingestion catches up, and raises a warning annotation for `installed-behind` or
 `library-behind`. That step is report-only: it runs whenever the bootstrap succeeded and
-can never fail the deploy. If ingestion is slow, its notice gives the query to re-run.
+can never fail the deploy. If ingestion is slow, its notice gives the query to re-run; if
+the query itself fails, the notice carries the Azure CLI's first error line instead.
 
-The job never updates the extension. For `installed-behind`, update it by hand: connect to
-the application database as the server's Entra administrator from inside the VNet (the
-server has no public endpoint) and run
+The job never updates the extension. When the line carries the update hint, update it by
+hand: connect to the application database as the server's Entra administrator from inside
+the VNet (the server has no public endpoint) and run
 
 ```sql
 ALTER EXTENSION vector UPDATE;
 ```
 
-The next deploy's report then reads `current`.
+The next deploy's report then reads `current`, or `library-behind` without the hint
+when the server's library is still short of the declaration.
 
 ## Verify
 

@@ -216,7 +216,7 @@ def _version_tuple(value: str | None) -> tuple[int, ...] | None:
     if not value:
         return None
     parts = value.split(".")
-    if not all(part.isdigit() for part in parts):
+    if not all(part.isascii() and part.isdigit() for part in parts):
         return None
     return tuple(int(part) for part in parts)
 
@@ -244,17 +244,21 @@ def pgvector_report_line(
     ``installed`` is the database's ``pg_extension.extversion``, ``library`` the
     server's ``pg_available_extensions.default_version`` and ``declared`` the
     release the deployment declares. The status is ``current``,
-    ``installed-behind`` (an ``ALTER EXTENSION vector UPDATE`` would close the
-    gap), ``library-behind`` (the server's library is older than the declaration,
-    so no update can), ``declared-unknown`` or ``unknown`` (a version that is not
-    numeric). Versions compare numerically, part by part.
+    ``installed-behind``, ``library-behind`` (the server's library is older than
+    the declaration, so no update can reach it), ``declared-unknown`` or
+    ``unknown`` (a version that is absent or not numeric). Versions compare
+    numerically, part by part. Whatever the status, the line carries the manual
+    ``ALTER EXTENSION vector UPDATE`` hint whenever the installed version is behind
+    the server's library, the one case an update moves the database.
     """
     status = _pgvector_status(installed, library, declared)
     line = (
         f"{PGVECTOR_REPORT_PREFIX} database={database!r} installed={installed or 'absent'} "
         f"library={library or 'absent'} declared={declared or 'absent'} status={status}"
     )
-    if status == "installed-behind":
+    have = _version_tuple(installed)
+    lib = _version_tuple(library)
+    if have is not None and lib is not None and have < lib:
         line += " (update manually: ALTER EXTENSION vector UPDATE)"
     return line
 
@@ -275,15 +279,16 @@ async def _fetch_value(conn, sql: str) -> str | None:
 async def report_pgvector_version(conn, database: str, declared: str | None) -> str:
     """Read the ``vector`` versions on ``conn`` and return the report line.
 
-    Issues only two catalog ``SELECT``s and never raises: a failed read becomes an
-    ``unreadable`` line, so the report cannot fail the bootstrap.
+    Issues only two catalog ``SELECT``s and never raises: a failed read, or a value
+    the line cannot render, becomes an ``unreadable`` line, so the report cannot
+    fail the bootstrap.
     """
     try:
         installed = await _fetch_value(conn, _INSTALLED_VERSION_SQL)
         library = await _fetch_value(conn, _LIBRARY_VERSION_SQL)
-    except Exception as exc:  # noqa: BLE001 -- report-only: any read failure is reported
+        return pgvector_report_line(database, installed, library, declared)
+    except Exception as exc:  # noqa: BLE001 -- report-only: any failure is reported
         return pgvector_unreadable_line(database, exc)
-    return pgvector_report_line(database, installed, library, declared)
 
 
 async def bootstrap_cloud_postgres(

@@ -173,7 +173,7 @@ subscription-scope deployment needs:
 | Role | Scope | Why |
 |---|---|---|
 | `CAS deployment orchestrator (<subscription>)` (custom: read, write, delete, validate and what-if on `Microsoft.Resources/deployments`, and their operation reads) | subscription | `main.bicep` deploys at subscription scope; every resource the deployment touches is still authorized against the grants below |
-| `Contributor` | resource group | the resources themselves, the resource-group update, and the Log Analytics query reads the maintenance diagnostics use |
+| `Contributor` | resource group | the resources themselves, the resource-group update, and the Log Analytics query reads the maintenance diagnostics and the deploy's pgvector version report use |
 | `Role Based Access Control Administrator`, conditioned | resource group | the templates' own role assignments: the condition admits only the role definitions the templates assign, granted to service principals |
 | `CAS deployment lock operator (<subscription>)` (custom: read, write and delete on `Microsoft.Authorization/locks`) | resource group | the relational store's delete lock |
 

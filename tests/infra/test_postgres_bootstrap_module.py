@@ -545,6 +545,22 @@ def test_compiled_job_carries_the_manifest_release(tmp_path: Path) -> None:
     proc = subprocess.run(cmd, capture_output=True, text=True)
     assert proc.returncode == 0, proc.stderr
     declared = json.loads((REPO_ROOT / "versions.json").read_text())["postgres"]["pgvector"]
-    compiled = outfile.read_text()
-    assert '"PGVECTOR_DECLARED_RELEASE"' in compiled
-    assert declared in compiled
+    template = json.loads(outfile.read_text())
+
+    def env_values(node: object) -> list[object]:
+        if isinstance(node, dict):
+            own = [node.get("value")] if node.get("name") == "PGVECTOR_DECLARED_RELEASE" else []
+            return own + [v for child in node.values() for v in env_values(child)]
+        if isinstance(node, list):
+            return [v for child in node for v in env_values(child)]
+        return []
+
+    assert env_values(template["resources"]) == ["[variables('versions').postgres.pgvector]"]
+    variables = template["variables"]
+    versions = variables["versions"]
+    reference = None
+    if isinstance(versions, str):
+        reference = re.fullmatch(r"\[variables\('([^']+)'\)\]", versions)
+    if reference:
+        versions = variables[reference.group(1)]
+    assert versions["postgres"]["pgvector"] == declared
