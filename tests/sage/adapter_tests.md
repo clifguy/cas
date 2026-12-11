@@ -3856,23 +3856,24 @@ lines.
 ## 14. Image Source Adapter
 
 The image adapter (CAS-ADR-061) retains a still image unaltered. It recovers
-legible text by OCR as authored passages, and it reports intrinsic properties
-as a system-populated `media_properties` record. OCR runs the `tesseract`
+legible text by OCR as sections headed "Text block N", which ingestion divides
+into passages like any other section, and it reports intrinsic properties as a
+system-populated `media_properties` record. OCR runs the `tesseract`
 binary directly on a raster the adapter writes off `/tmp`, on the shared
 single-worker OCR executor. Cases that need the real binary carry the
-`requires_ocr` marker. The others stub the capability probe or the tesseract
+`requires_tesseract` marker. The others stub the capability probe or the tesseract
 call, so CI (which has no tesseract) still exercises every branch. Fixtures
 are drawn with Pillow at test time.
 
-### TEST-SAGE-AD-263: A screenshot's text becomes ordered passages
+### TEST-SAGE-AD-263: A screenshot's text becomes ordered sections
 
 **Artifact:** `ImageAdapter.project` (real tesseract)
 **Category:** projection, OCR
 **Precondition:** A white 900x300 PNG carrying "Error 4012" in a top block and "Connection refused by host" in a lower block, drawn far enough apart that tesseract reports two blocks.
 
 **Expected:**
-- Two passages, in order, with heading paths "Text block 1" and "Text block 2" and section indexes 0 and 1.
-- The first passage's `keyword_content` contains "4012" and the second contains "refused". Neither contains the other's phrase.
+- Two headings, in order, with paths "Text block 1" and "Text block 2", and no adapter-supplied passages.
+- The first heading's content contains "4012" and the second's contains "refused". Neither contains the other's phrase.
 - `content_hash` is the SHA-256 of the file bytes.
 - `projection_complete` is True and there are no limitations.
 
@@ -3895,10 +3896,10 @@ are drawn with Pillow at test time.
 **Precondition:** A plain grey PNG, with the tesseract call stubbed to return a header-only TSV.
 
 **Expected:**
-- At the adapter: empty text, no passages, `projection_complete` True, no limitations.
+- At the adapter: empty text, no headings, no adapter-supplied passages, `projection_complete` True, no limitations.
 - After ingest:
   - projection and keyword indexing are `complete` with zero passages, not `not_applicable`;
-  - abstraction evidence is `not_applicable` with the empty-readable-projection limitation.
+  - abstraction evidence is `not_applicable` with exactly the empty-readable-projection limitation.
 
 **Rationale:** CAS-ADR-061 §6: extraction that ran and found nothing is complete, not inapplicable.
 
@@ -4071,8 +4072,8 @@ are drawn with Pillow at test time.
 - PNGs whose every pixel is transparent black, in RGBA, LA and palette-with-transparency modes.
 
 **Expected:**
-- The stubbed raster is 40x60, while `media_properties` reports the stored 60x40.
-- With real tesseract, both turned screenshots yield passages containing "4012" and "refused".
+- The stubbed raster is 40x60, and `media_properties` reports the same displayed 40x60.
+- With real tesseract, both turned screenshots yield sections containing "4012" and "refused".
 - The transparent images' rasters are white at the corner.
 
 **Rationale:** A phone photograph is stored sideways with an orientation tag; OCR of the stored pixels reads garbage. Transparency is paper, not the ink stored under it.
@@ -4113,24 +4114,24 @@ are drawn with Pillow at test time.
 
 **Artifact:** `ImageAdapter.project`
 **Category:** OCR
-**Precondition:** 40x30 PNGs declaring no resolution, 144 dpi, and 30 dpi, with tesseract stubbed to record the resolution it was given.
+**Precondition:** 40x30 PNGs declaring no resolution, 144 dpi, 70 dpi and 69 dpi, with tesseract stubbed to record the resolution it was given.
 
-**Expected:** 300, 144 and 300 respectively.
+**Expected:** None, 144, 70 and None respectively; None means no resolution is passed.
 
-**Rationale:** Tesseract sizes its character models by resolution. Screen captures rarely declare one, and a declared value below 70 is not a plausible print resolution.
+**Rationale:** A screen capture rarely declares a resolution, and assuming a print one for it shrinks tesseract's view of small text until most of it is lost. Without a declaration tesseract estimates its own. A declared value below 70 is not a plausible print resolution, so it is treated as none.
 
-### TEST-SAGE-AD-283: Result text and passage display content
+### TEST-SAGE-AD-283: Result text and section content
 
 **Artifact:** `ImageAdapter.project`
 **Category:** projection
 **Precondition:** Tesseract stubbed with two blocks: "first line" and "second".
 
 **Expected:**
-- The result text is exactly "first line\n\nsecond".
-- Passages display and index their block text: ("first line", "first line") and ("second", "second").
-- Headings are level 1, "Text block 1" and "Text block 2".
+- The result text is exactly "# Text block 1\n\nfirst line\n\n# Text block 2\n\nsecond".
+- Headings are (level 1, "Text block 1", path "Text block 1", content "first line") and (level 1, "Text block 2", path "Text block 2", content "second"), with no adapter-supplied passages.
+- The title is the file stem, and `source_modified_at` is the file's modification time in UTC.
 
-**Rationale:** The result text decides abstraction eligibility, so its exact form is pinned, not just the passages.
+**Rationale:** The result text decides abstraction eligibility and is what a reader sees, so its exact form is pinned, not just the sections.
 
 ### TEST-SAGE-AD-284: Importing the adapter registers the HEIC decoder
 
@@ -4153,3 +4154,87 @@ are drawn with Pillow at test time.
 - `effective_config` reports 50,000,000 and 180 by default, and the configured values when set.
 
 **Rationale:** Configuration errors surface when the vault config is read, not part-way through an ingest.
+
+### TEST-SAGE-AD-286: Tesseract's arguments and timeout
+
+**Artifact:** `image_adapter._run_tesseract`
+**Category:** OCR, resource bound
+**Precondition:** A `tesseract` on `PATH` that records its arguments and prints "level"; then one that sleeps for five seconds.
+
+**Expected:**
+- With no resolution the arguments are exactly the raster, "stdout", "-l", "eng", "tsv"; with 144 they add "--dpi", "144" before "tsv". The output is returned.
+- With a 0.5-second timeout the sleeping binary raises `subprocess.TimeoutExpired`.
+
+**Rationale:** The stubbed cases replace this function, and CI has no tesseract, so the argument list and the timeout are pinned here against a stand-in binary.
+
+### TEST-SAGE-AD-287: Damaged image data is unreadable, whatever the decoder raises
+
+**Artifact:** `ImageAdapter.project`
+**Category:** error handling
+**Precondition:**
+- A two-page LZW TIFF cut inside its second page, so that page one opens and decodes but counting frames raises `TypeError`; projected with tesseract reported present and then absent.
+- A PNG whose decode is made to raise `TypeError`, `IndexError`, `RuntimeError`, `EOFError` and `struct.error` in turn.
+
+**Expected:** Each raises `SourceReadError` ("Failed to decode image"), chained to the decoder's exception, in both tesseract states.
+
+**Rationale:** A damaged image is unreadable whichever exception its decoder raises, and whether it is refused must not depend on the host having tesseract.
+
+### TEST-SAGE-AD-288: Dimensions are reported as displayed
+
+**Artifact:** `ImageAdapter.project`
+**Category:** intrinsic properties
+**Precondition:** A 60x40 image tagged Orientation 6, saved as JPEG, PNG, WebP, TIFF and HEIC; the same JPEG at Orientation 1; and the JPEG and TIFF again with `max_pixels` 100.
+
+**Expected:**
+- Every tagged format reports width 40 and height 60; the Orientation 1 JPEG reports 60 and 40.
+- Over the budget, both report 40 and 60 with limitations `("max_pixels",)`.
+
+**Rationale:** Pillow already reports TIFF and HEIF as displayed. Reporting the other formats as stored would give one photograph different dimensions depending on its encoding.
+
+### TEST-SAGE-AD-289: An impossible offset declares none
+
+**Artifact:** `ImageAdapter.project`
+**Category:** intrinsic properties
+**Precondition:** A JPEG with an original capture time, a GPS time stamp, and in turn the offsets "+25:00", "-24:00", "+05:60" and "+5:000". Separately, the same with offset "+14:00".
+
+**Expected:**
+- Each impossible offset leaves the GPS time, 2026-03-04 10:20:30 UTC.
+- With "+14:00" the capture time is 2026-03-04 05:06:07+14:00, preferred over the GPS stamp.
+
+**Rationale:** An offset no clock can have is no offset, so the time falls back to the GPS stamp rather than discarding it or raising.
+
+### TEST-SAGE-AD-290: Guards and boundaries
+
+**Artifact:** `ImageAdapter.project`, `image_adapter._passages_from_tsv`
+**Category:** intrinsic properties, projection
+**Precondition and expected:**
+- A 40x30 PNG with `max_pixels` 1,200 is decoded and read, with no limitations.
+- With the device extractor made to raise, the device is null and the location and time are still reported.
+- With EXIF made unreadable, the media type and dimensions are still reported and the device is null.
+- Devices ("Canon", "Canon EOS R5"), ("Acme\x00", "Cam\x009") and ("Acme", "") read "Canon EOS R5", "Acme Cam9" and "Acme".
+- A TSV row with a non-numeric confidence contributes nothing; the next row's word is kept.
+- CMYK and 16-bit TIFFs reach tesseract as RGB rasters, with no limitations.
+
+**Rationale:** Each guard keeps one bad fact or row from hiding the rest, and each boundary is pinned at its edge.
+
+### TEST-SAGE-AD-291: The vault configuration schema declares the image parameters
+
+**Artifact:** `docs/fs/sage/vault_config.schema.json`
+**Category:** configuration
+**Precondition:** The schema's `adapter_defaults` parameter properties.
+
+**Expected:** `max_pixels` and `ocr_timeout_seconds` are integers with minimum 1, each described as for the image adapter.
+
+**Rationale:** The schema is the contract a vault configuration is written against.
+
+### TEST-SAGE-AD-292: A long block is divided and every passage embedded
+
+**Artifact:** ingestion with `ImageAdapter`
+**Category:** coverage, retrieval
+**Precondition:** Tesseract stubbed with one block of 700 words, longer than the test embedder's input bound.
+
+**Expected:**
+- At least two stored passages, all with heading path "Text block 1" and section index 0, together carrying the first, middle and last words.
+- Projection, keyword indexing and passage embeddings are all `complete`.
+
+**Rationale:** A block is a section like any other, so it is divided to fit the embedder; otherwise its text would be keyword-matchable but never reachable by semantic search.

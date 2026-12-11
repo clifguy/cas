@@ -8,22 +8,26 @@ summary: >-
   BatchIngestFileMetadata.source_type description in the Core API spec, list the
   new format. The vault config schema's adapter_defaults gains the image
   adapter's max_pixels and ocr_timeout_seconds. Images are retained unaltered;
-  text recovered by OCR becomes authored passages, and intrinsic properties
-  populate the read-only media_properties record.
+  text recovered by OCR becomes sections divided into passages like any other
+  text, and intrinsic properties populate the read-only media_properties
+  record.
 for_callers: >-
   Images can be ingested: a source with an image extension is inferred as
   image, and naming source_type image is no longer refused with
   adapter_not_found. The retained bytes are the input bytes, embedded location
-  included. Text the image legibly carries is recovered by OCR into passages
-  headed "Text block N", which keyword and semantic search match; a
-  photograph is read upright as its EXIF orientation directs. An image
+  included. Text the image legibly carries is recovered by OCR into sections
+  headed "Text block N", divided into passages that keyword and semantic
+  search match; a photograph is read upright as its EXIF orientation directs,
+  and an image that declares no resolution is read at the resolution
+  tesseract estimates. An image
   with no recoverable text has complete coverage with zero passages. When OCR
   cannot run, or the image exceeds max_pixels or ocr_timeout_seconds, the image
   is still ingested and its projection coverage is limited, naming
   ocr_unavailable, max_pixels, ocr_timeout or ocr_failed; a multi-frame image
   adds additional_frames_not_extracted. Reads report media_properties: media
-  type, width and height, and the EXIF capture device, location and capture
-  time, the last only when the original capture time declares a UTC offset
-  or a GPS time stamp is present. An image over max_pixels reports only its
+  type, width and height as displayed, and the EXIF capture device, location
+  and capture time, the last only when the original capture time declares a
+  valid UTC offset or a GPS time stamp is present. An image over max_pixels reports only its
   media type and dimensions. A file in another image format, such as BMP, is
-  refused as unreadable even when named with an image extension.
+  refused as unreadable even when named with an image extension, as is an
+  image whose data is damaged, in any frame.

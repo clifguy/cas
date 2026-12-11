@@ -4,12 +4,13 @@ An image is retained unaltered: the adapter reads it and never rewrites it.
 Two things are derived from it, both deterministically:
 
 - Text the image legibly carries, recovered by OCR. Each block tesseract
-  reports becomes one authored passage, located by its block number in
-  reading order. An image with no recoverable text projects nothing, which is
-  a complete projection of zero passages.
+  reports becomes a section headed "Text block N", in reading order, so it is
+  divided into passages like any other section. An image with no recoverable
+  text projects nothing, which is a complete projection of zero passages.
 - Intrinsic properties the image declares about itself: media type,
-  dimensions, and the EXIF capture time, location and device. They are
-  reported as a system-populated ``MediaProperties`` record, never as text.
+  dimensions as displayed (after its orientation), and the EXIF capture time,
+  location and device. They are reported as a system-populated
+  ``MediaProperties`` record, never as text.
 
 OCR runs the ``tesseract`` binary directly on a raster the adapter writes off
 ``/tmp``, upright per the EXIF orientation, on the process-wide OCR executor.
@@ -25,6 +26,7 @@ import hashlib
 import io
 import logging
 import math
+import struct
 import subprocess
 import tempfile
 from datetime import datetime, timedelta, timezone
@@ -38,7 +40,6 @@ from sage.models.schemas import MediaCaptureLocation, MediaProperties
 from sage.source_adapters._ocr import get_ocr_executor, ocr_tempdir_off_tmp
 from sage.source_adapters.base import (
     HeadingNode,
-    ProjectedPassage,
     ProjectionResult,
     SourceAdapter,
     SourceReadError,
@@ -54,9 +55,11 @@ logger = logging.getLogger(__name__)
 # below the size at which Pillow itself starts warning of a decompression bomb.
 _DEFAULT_MAX_PIXELS = 50_000_000
 _DEFAULT_OCR_TIMEOUT_SECONDS = 180
-# Resolution assumed for an image that declares none. Tesseract sizes its
-# character models by resolution, and a screen capture rarely declares one.
-_DEFAULT_DPI = 300
+# The lowest declared resolution passed to tesseract. Below it the declaration
+# is not a plausible print resolution, and tesseract estimates its own, as it
+# does for an image that declares none: a screen capture rarely declares one,
+# and assuming a print resolution for it loses small text.
+_MIN_DECLARED_DPI = 70
 _OCR_LANGUAGE = "eng"
 
 _MEDIA_TYPES = {
@@ -120,8 +123,10 @@ def _tesseract_available() -> bool:
     return which("tesseract") is not None
 
 
-def _run_tesseract(raster: Path, dpi: int, timeout: float) -> str:
+def _run_tesseract(raster: Path, dpi: int | None, timeout: float) -> str:
     """Run tesseract over ``raster`` and return its TSV output.
+
+    ``dpi`` is passed only when the image declares a plausible one.
 
     Raises:
         subprocess.TimeoutExpired: tesseract ran past ``timeout`` seconds.
@@ -137,8 +142,7 @@ def _run_tesseract(raster: Path, dpi: int, timeout: float) -> str:
             "stdout",
             "-l",
             _OCR_LANGUAGE,
-            "--dpi",
-            str(dpi),
+            *(("--dpi", str(dpi)) if dpi is not None else ()),
             "tsv",
         ],
         capture_output=True,
@@ -210,8 +214,14 @@ def _parse_offset(value: object) -> timezone | None:
         hours, minutes = int(text[1:3]), int(text[4:6])
     except ValueError:
         return None
+    if minutes >= 60:
+        return None
     delta = timedelta(hours=hours, minutes=minutes)
-    return timezone(-delta if text[0] == "-" else delta)
+    try:
+        return timezone(-delta if text[0] == "-" else delta)
+    except ValueError:
+        # A UTC offset is under 24 hours; a larger one declares no offset.
+        return None
 
 
 def _parse_exif_datetime(value: object, offset: timezone | None) -> datetime | None:
@@ -294,20 +304,54 @@ def _capture_location(exif: Image.Exif) -> MediaCaptureLocation | None:
         return None
 
 
+# EXIF orientations 5 to 8 turn the image a quarter, swapping its sides.
+_QUARTER_TURNS = {5, 6, 7, 8}
+_TAG_ORIENTATION = 0x0112
+
+
+def _header_orientation(image: Image.Image) -> int | None:
+    """The EXIF orientation where the header alone carries it, else None."""
+    tags = getattr(image, "tag_v2", None)
+    if tags is not None:
+        return tags.get(_TAG_ORIENTATION)
+    raw = image.info.get("exif")
+    if not isinstance(raw, bytes):
+        return None
+    exif = Image.Exif()
+    exif.load(raw)
+    return exif.get(_TAG_ORIENTATION)
+
+
+# Formats whose decoders already report, and decode, the image as displayed.
+_ORIENTED_ON_OPEN = {"TIFF", "HEIF"}
+
+
+def _displayed_size(image: Image.Image, orientation: object) -> tuple[int, int]:
+    """Width and height as the image is displayed, after its orientation."""
+    width, height = image.size
+    if image.format in _ORIENTED_ON_OPEN or orientation not in _QUARTER_TURNS:
+        return width, height
+    return height, width
+
+
 def _header_properties(image: Image.Image, source_path: Path) -> MediaProperties:
     """Media type and dimensions, read from the header without decoding."""
-    width, height = image.size
+    try:
+        orientation = _header_orientation(image)
+    except Exception:  # noqa: BLE001 -- malformed EXIF leaves the stored orientation
+        orientation = None
+    width, height = _displayed_size(image, orientation)
     return MediaProperties(media_type=_media_type(image, source_path), width=width, height=height)
 
 
 def _properties(image: Image.Image, source_path: Path) -> MediaProperties:
     """The image's intrinsic properties; an unreadable fact is left unset."""
     fields: dict = {"media_type": _media_type(image, source_path)}
-    fields["width"], fields["height"] = image.size
     try:
         exif = image.getexif()
     except Exception:  # noqa: BLE001 -- malformed EXIF leaves the facts unset
         exif = Image.Exif()
+    fields["width"], fields["height"] = _displayed_size(image, exif.get(_TAG_ORIENTATION))
     for name, extract in (
         ("capture_time", _capture_time),
         ("capture_location", _capture_location),
@@ -345,11 +389,11 @@ def _ocr(image: Image.Image, source_path: Path, timeout: float) -> tuple[list[st
     """OCR the first frame. Returns the block texts and a limitation, if any."""
     dpi_info = image.info.get("dpi")
     try:
-        dpi = round(float(dpi_info[0])) if dpi_info else _DEFAULT_DPI
+        dpi: int | None = round(float(dpi_info[0])) if dpi_info else None
     except TypeError, ValueError, IndexError:
-        dpi = _DEFAULT_DPI
-    if dpi < 70:
-        dpi = _DEFAULT_DPI
+        dpi = None
+    if dpi is not None and dpi < _MIN_DECLARED_DPI:
+        dpi = None
     with ocr_tempdir_off_tmp():
         scratch = tempfile.NamedTemporaryFile(suffix=".png", delete=False)
         scratch.close()
@@ -376,6 +420,20 @@ def _ocr(image: Image.Image, source_path: Path, timeout: float) -> tuple[list[st
         raster.unlink(missing_ok=True)
 
 
+# What Pillow and its plugins raise for damaged image data. A damaged image is
+# unreadable, whatever exception its decoder happens to raise.
+_DECODE_ERRORS = (
+    OSError,
+    ValueError,
+    SyntaxError,
+    TypeError,
+    IndexError,
+    EOFError,
+    RuntimeError,
+    struct.error,
+)
+
+
 def _extract(
     source_path: Path, max_pixels: int, timeout: float
 ) -> tuple[MediaProperties, list[str], tuple[str, ...]]:
@@ -398,7 +456,10 @@ def _extract(
             return _header_properties(image, source_path), [], ("max_pixels",)
         try:
             image.load()
-        except (OSError, ValueError, SyntaxError) as exc:
+            # Counting frames reads every frame header, so a damaged later
+            # frame is found here, whether or not OCR then runs.
+            frames = 1 if image.format == "MPO" else getattr(image, "n_frames", 1)
+        except _DECODE_ERRORS as exc:
             raise SourceReadError(f"Failed to decode image {source_path}: {exc}") from exc
         properties = _properties(image, source_path)
         if not _tesseract_available():
@@ -408,13 +469,13 @@ def _extract(
         if limitation:
             limitations.append(limitation)
         # An MPO's later frames are previews and depth maps of the same scene.
-        if image.format != "MPO" and getattr(image, "n_frames", 1) > 1:
+        if frames > 1:
             limitations.append("additional_frames_not_extracted")
         return properties, blocks, tuple(limitations)
 
 
 class ImageAdapter(SourceAdapter):
-    """Still images: OCR text as passages, intrinsic properties as facts."""
+    """Still images: OCR text as sections, intrinsic properties as facts."""
 
     VERSION = "1.0.0"
     EXTENSIONS = [".png", ".jpg", ".jpeg", ".gif", ".webp", ".heic", ".heif", ".tif", ".tiff"]
@@ -446,16 +507,14 @@ class ImageAdapter(SourceAdapter):
         properties, blocks, limitations = await loop.run_in_executor(
             get_ocr_executor(), _extract, source_path, max_pixels, float(timeout)
         )
-        passages = [
-            ProjectedPassage(f"Text block {n}", text, text, n - 1)
-            for n, text in enumerate(blocks, start=1)
-        ]
+        labels = [f"Text block {n}" for n in range(1, len(blocks) + 1)]
         headings = [
-            HeadingNode(1, passage.heading_path, passage.heading_path, passage.content)
-            for passage in passages
+            HeadingNode(1, label, label, block) for label, block in zip(labels, blocks, strict=True)
         ]
         return ProjectionResult(
-            text="\n\n".join(blocks),
+            text="\n\n".join(
+                f"# {label}\n\n{block}" for label, block in zip(labels, blocks, strict=True)
+            ),
             headings=headings,
             content_hash=hashlib.sha256(raw).hexdigest(),
             adapter_version=self.VERSION,
@@ -467,6 +526,5 @@ class ImageAdapter(SourceAdapter):
             },
             projection_complete=not limitations,
             projection_limitations=limitations,
-            passages=passages,
             media_properties=properties,
         )
