@@ -1611,10 +1611,12 @@ class PostgresContentStore(ContentStore):
         one that arm keeps. What is fixed here is the half that costs nothing.
 
         An index-served arm does not reach its ``limit`` on its own. The HNSW
-        scan keeps a bounded candidate list (``hnsw.ef_search``) and, left to
-        itself, returns no more rows than that list holds however high the
-        limit; a filter is applied to those candidates after the scan, so a
-        filtered arm can come back with fewer still, or with none. Each read
+        scan keeps a bounded candidate list (``hnsw.ef_search``) and, without
+        an iterative scan, returns no more rows than that list holds however
+        high the limit, and whether a session scans iteratively by default
+        depends on the pgvector release. A filter is applied to those
+        candidates after the scan, so a filtered arm can come back with fewer
+        still, or with none. Each read
         therefore turns on the index's iterative scan for its own transaction,
         so an arm keeps scanning until it holds its limit, the index is
         exhausted, or the scan reaches pgvector's own bounds on how far it will
