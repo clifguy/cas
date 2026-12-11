@@ -1,6 +1,8 @@
 """Collect the external image references a Dockerfile resolves at build time.
 
-Shared by the two Dockerfile structural gates. A reference that names a mutable
+Shared by the two Dockerfile structural gates and by the container-image
+cooldown check (``scripts/check_image_cooldown.py``), which uses it to find the
+references a change introduces. A reference that names a mutable
 tag lets two builds of the same commit resolve different bases, which breaks the
 property the deploy path leans on: that the image CI smoked and the image the
 deploy pushes were built from the same bases and the same locked dependency
@@ -40,9 +42,14 @@ _ARG_IMAGE_RE: Final[re.Pattern[str]] = re.compile(
 _COPY_FROM_RE: Final[re.Pattern[str]] = re.compile(
     r"^COPY\s+--from=(\S+)", re.MULTILINE | re.IGNORECASE
 )
-_FROM_RE: Final[re.Pattern[str]] = re.compile(r"^FROM\s+(\S+)", re.MULTILINE | re.IGNORECASE)
+# A `--platform=...` flag precedes the image on a FROM line. Read as the
+# reference, it would hide the image: two lines differing only in the image's
+# digest would collect the same flag text.
+_FROM_RE: Final[re.Pattern[str]] = re.compile(
+    r"^FROM\s+(?:--platform=\S+\s+)?(\S+)", re.MULTILINE | re.IGNORECASE
+)
 _STAGE_RE: Final[re.Pattern[str]] = re.compile(
-    r"^FROM\s+\S+\s+AS\s+(\S+)", re.MULTILINE | re.IGNORECASE
+    r"^FROM\s+(?:--platform=\S+\s+)?\S+\s+AS\s+(\S+)", re.MULTILINE | re.IGNORECASE
 )
 
 

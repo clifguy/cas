@@ -18,7 +18,7 @@ separate check, in ``tests/infra/test_shared_version_parity.py``.
 
 from pathlib import Path
 
-from tests.deploy._image_refs import (
+from scripts.dockerfile_image_refs import (
     digest_without_readable_tag,
     external_image_refs,
     image_names,

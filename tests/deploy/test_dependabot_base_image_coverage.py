@@ -19,7 +19,7 @@ from pathlib import Path
 
 import pytest
 
-from tests.deploy._image_refs import external_image_refs
+from scripts.dockerfile_image_refs import external_image_refs
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 
