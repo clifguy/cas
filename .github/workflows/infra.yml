@@ -27,6 +27,11 @@ on:
         description: Tenant GitHub Environment to deploy (carries its deploy identity + parameter set).
         type: environment
         required: true
+      update_pgvector_extension:
+        description: Update the vector extension in the application database to the server's library version during this deploy's bootstrap run.
+        type: boolean
+        required: false
+        default: false
 
 concurrency:
   # Serialize deploys to the same tenant; let different tenants run in parallel.
@@ -124,6 +129,9 @@ jobs:
       # Optional: unset reaches the preflight empty, which means its default.
       PREFLIGHT_TLS_EXPIRY_WINDOW_DAYS: ${{ vars.PREFLIGHT_TLS_EXPIRY_WINDOW_DAYS }}
       IMAGE_TAG: ${{ needs.build.outputs.image_tag }}
+      # Opt-in for this deploy only: the bootstrap job updates the vector
+      # extension when true. Off unless the dispatch sets it.
+      UPDATE_PGVECTOR_EXTENSION: ${{ inputs.update_pgvector_extension }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -159,7 +167,8 @@ jobs:
               postgresAadAdminObjectId="$POSTGRES_AAD_ADMIN_OBJECT_ID" \
               postgresAadAdminPrincipalName="$POSTGRES_AAD_ADMIN_PRINCIPAL_NAME" \
               sharepointSiteId="$SHAREPOINT_SITE_ID" \
-              sharepointDriveId="$SHAREPOINT_DRIVE_ID"
+              sharepointDriveId="$SHAREPOINT_DRIVE_ID" \
+              updatePgvectorExtension="$UPDATE_PGVECTOR_EXTENSION"
 
       - name: Deploy (Bicep apply)
         run: |
@@ -182,7 +191,8 @@ jobs:
               postgresAadAdminObjectId="$POSTGRES_AAD_ADMIN_OBJECT_ID" \
               postgresAadAdminPrincipalName="$POSTGRES_AAD_ADMIN_PRINCIPAL_NAME" \
               sharepointSiteId="$SHAREPOINT_SITE_ID" \
-              sharepointDriveId="$SHAREPOINT_DRIVE_ID"
+              sharepointDriveId="$SHAREPOINT_DRIVE_ID" \
+              updatePgvectorExtension="$UPDATE_PGVECTOR_EXTENSION"
 
       - name: Run the in-VNet Postgres bootstrap job
         id: bootstrap

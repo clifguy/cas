@@ -165,5 +165,42 @@ def test_doc_documents_the_pgvector_version_report() -> None:
     section = text.split("## pgvector version report", 1)[1].split("\n## ", 1)[0]
     for needed in ("last step", "Log Analytics", "never fail the deploy", "(update manually"):
         assert needed in section, f"report section must say {needed!r}"
-    assert "ALTER EXTENSION vector UPDATE" in text, "doc must give the manual update step"
     assert "versions.json" in text, "doc must name the declaration the report compares with"
+
+
+PARITY_DOC: Final[Path] = REPO_ROOT / "docs" / "process" / "shared-version-parity.md"
+_UPDATE_HEADING: Final[str] = "## Updating the pgvector extension"
+_UPDATE_ANCHOR: Final[str] = "postgres-entra-bootstrap.md#updating-the-pgvector-extension"
+
+
+def _update_section(text: str) -> str:
+    assert _UPDATE_HEADING in text, f"doc must carry {_UPDATE_HEADING!r}"
+    return text.split(_UPDATE_HEADING, 1)[1].split("\n## ", 1)[0]
+
+
+def test_doc_gives_the_opt_in_update_procedure_not_a_manual_session() -> None:
+    """The runbook updates the extension through the deploy's opt-in input; the
+    hand-run in-VNet administrator session is gone.
+    """
+    text = DOC.read_text(encoding="utf-8")
+    section = _update_section(text)
+    for needed in (
+        "update_pgvector_extension",
+        "PGVECTOR_UPDATE",
+        "ALTER EXTENSION vector UPDATE",
+        "release notes",
+        "status=current",
+        "migration",
+    ):
+        assert needed in section, f"update section must say {needed!r}"
+    assert "```sql" not in text, "the runbook must not give a hand-run SQL session"
+    assert "connect to the application database as the server's Entra administrator" not in text
+
+
+def test_parity_doc_points_at_the_opt_in_update() -> None:
+    """The version-parity rule names the opt-in deploy as the way a database
+    follows a pgvector bump.
+    """
+    text = PARITY_DOC.read_text(encoding="utf-8")
+    assert _UPDATE_ANCHOR in text, "parity doc must link the bootstrap runbook's update section"
+    assert "update_pgvector_extension" in text

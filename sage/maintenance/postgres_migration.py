@@ -849,6 +849,7 @@ def main(argv: list[str] | None = None) -> int:
     missing = [key for key in required if not os.environ.get(key)]
     if missing:
         raise ValueError("missing migration settings: " + ", ".join(missing))
+    from sage.storage.postgres.cloud_bootstrap import PGVECTOR_UPDATE_ENV
     from sage.storage.postgres.cloud_bootstrap import _run as bootstrap_target
 
     roles = (os.environ["SAGE_DB_ROLE"], os.environ["BFF_DB_ROLE"])
@@ -890,7 +891,11 @@ def main(argv: list[str] | None = None) -> int:
                 or target_snapshot.get("large_objects")
             ):
                 raise ValueError("target contains existing workload objects")
-            runner.run(bootstrap_target({**os.environ, "PG_FQDN": os.environ["PG_TARGET_FQDN"]}))
+            # The target is bootstrapped as a fresh deploy would be, but never with
+            # the opt-in extension update: a migration only copies data.
+            bootstrap_env = {**os.environ, "PG_FQDN": os.environ["PG_TARGET_FQDN"]}
+            bootstrap_env.pop(PGVECTOR_UPDATE_ENV, None)
+            runner.run(bootstrap_target(bootstrap_env))
             stores[1].assert_restore_privileges(stores[0].restore_owners())
             stores[0].assert_extensions_match(stores[1])
             stores[0].assert_fence_privileges()

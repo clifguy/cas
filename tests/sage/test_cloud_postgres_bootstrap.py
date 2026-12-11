@@ -71,8 +71,12 @@ class _RecordingConn:
         installed_version: str | None = "0.8.7",
         library_version: str | None = "0.8.7",
         version_read_error: Exception | None = None,
+        update_error: Exception | None = None,
     ) -> None:
         self.database = database
+        # ``ALTER EXTENSION vector UPDATE`` moves the installed version to the
+        # library's, as Postgres does; ``update_error`` makes it raise instead.
+        self.update_error = update_error
         self.existing = set(existing_roles)
         # The installed (``pg_extension.extversion``) and library
         # (``pg_available_extensions.default_version``) ``vector`` versions the
@@ -90,6 +94,11 @@ class _RecordingConn:
 
     async def execute(self, sql: str, params: tuple | None = None) -> _RecordingCursor:
         self.calls.append((sql, params))
+        if sql.startswith("ALTER EXTENSION"):
+            if self.update_error is not None:
+                raise self.update_error
+            self.installed_version = self.library_version
+            return _RecordingCursor(None)
         if "extversion" in sql or "pg_available_extensions" in sql:
             if self.version_read_error is not None:
                 raise self.version_read_error
@@ -778,6 +787,214 @@ async def test_run_prints_the_report_line(monkeypatch, capsys):
     assert seen["declared_pgvector"] == "0.8.7"
     out = capsys.readouterr().out.splitlines()
     assert f"{_REPORT_PREFIX} database='sage' status=current" in out
+
+
+# ---------------------------------------------------------------------------
+# Opt-in pgvector extension update
+# ---------------------------------------------------------------------------
+
+_UPDATE_SQL: Final[str] = "ALTER EXTENSION vector UPDATE"
+
+
+def _update_calls(conn: _RecordingConn) -> list[str]:
+    return [s for s in conn.sql if s.startswith("ALTER EXTENSION")]
+
+
+async def test_update_is_off_by_default():
+    """Without the switch the bootstrap issues no ``ALTER EXTENSION`` on either
+    connection and returns the same report line as the report alone would.
+    """
+    factory = _RecordingFactory(installed_version="0.8.2", library_version="0.8.7")
+    line = await cb.bootstrap_cloud_postgres(
+        factory, database="sage", app_roles=(_SAGE_ROLE, _BFF_ROLE), declared_pgvector="0.8.7"
+    )
+    assert not any(_update_calls(c) for c in factory.opened)
+    assert line == cb.pgvector_report_line("sage", "0.8.2", "0.8.7", "0.8.7")
+
+
+async def test_update_false_issues_no_alter():
+    factory = _RecordingFactory(installed_version="0.8.2", library_version="0.8.7")
+    line = await cb.bootstrap_cloud_postgres(
+        factory,
+        database="sage",
+        app_roles=(_SAGE_ROLE,),
+        declared_pgvector="0.8.7",
+        update_pgvector=False,
+    )
+    assert not any(_update_calls(c) for c in factory.opened)
+    assert "status=installed-behind" in line
+
+
+async def test_update_on_and_behind_runs_once_in_the_application_database():
+    """With the switch on, a database behind its library is updated exactly once,
+    on the application connection, after the extensions are verified and before
+    the pgstattuple grants and the version report, which then reads the updated
+    state.
+    """
+    factory = _RecordingFactory(installed_version="0.8.2", library_version="0.8.7")
+    line = await cb.bootstrap_cloud_postgres(
+        factory,
+        database="sage",
+        app_roles=(_SAGE_ROLE, _BFF_ROLE),
+        declared_pgvector="0.8.7",
+        update_pgvector=True,
+    )
+    app_sql = factory.conn_for("sage").sql
+    assert _update_calls(factory.conn_for("sage")) == [_UPDATE_SQL]
+    assert not _update_calls(factory.conn_for(cb.MAINTENANCE_DATABASE))
+    update_at = app_sql.index(_UPDATE_SQL)
+    last_verify = max(
+        i
+        for i, s in enumerate(app_sql)
+        if "FROM pg_extension WHERE extname" in s and "extversion" not in s
+    )
+    first_grant = next(i for i, s in enumerate(app_sql) if "GRANT EXECUTE" in s)
+    first_report = next(i for i, s in enumerate(app_sql) if "extversion" in s)
+    assert last_verify < update_at < first_grant < first_report
+    assert "installed=0.8.7" in line
+    assert "status=current" in line
+    assert "ALTER EXTENSION" not in line
+
+
+async def test_update_on_with_a_short_library_reports_library_behind():
+    factory = _RecordingFactory(installed_version="0.8.0", library_version="0.8.2")
+    line = await cb.bootstrap_cloud_postgres(
+        factory,
+        database="sage",
+        app_roles=(_SAGE_ROLE,),
+        declared_pgvector="0.8.7",
+        update_pgvector=True,
+    )
+    assert _update_calls(factory.conn_for("sage")) == [_UPDATE_SQL]
+    assert "installed=0.8.2" in line
+    assert "status=library-behind" in line
+    assert "ALTER EXTENSION" not in line
+
+
+async def test_update_on_and_current_is_a_safe_repeatable_no_op():
+    """An already-current extension takes the update as a no-op, and a second run
+    behaves the same.
+    """
+    for _ in range(2):
+        factory = _RecordingFactory(installed_version="0.8.7", library_version="0.8.7")
+        line = await cb.bootstrap_cloud_postgres(
+            factory,
+            database="sage",
+            app_roles=(_SAGE_ROLE,),
+            declared_pgvector="0.8.7",
+            update_pgvector=True,
+        )
+        assert _update_calls(factory.conn_for("sage")) == [_UPDATE_SQL]
+        assert "installed=0.8.7" in line and "status=current" in line
+
+
+async def test_update_failure_fails_the_bootstrap_before_grants_and_report():
+    """A failed update propagates the Postgres error: no pgstattuple grant runs and
+    no version report is read, so nothing proceeds as if the update had landed.
+    """
+    error = RuntimeError('extension "vector" has no update path')
+    factory = _RecordingFactory(
+        installed_version="0.8.2", library_version="0.8.7", update_error=error
+    )
+    with pytest.raises(RuntimeError) as raised:
+        await cb.bootstrap_cloud_postgres(
+            factory,
+            database="sage",
+            app_roles=(_SAGE_ROLE,),
+            declared_pgvector="0.8.7",
+            update_pgvector=True,
+        )
+    assert raised.value is error
+    app_sql = factory.conn_for("sage").sql
+    assert not any("GRANT EXECUTE" in s for s in app_sql)
+    assert not any("extversion" in s or "pg_available_extensions" in s for s in app_sql)
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"), [(None, False), ("", False), ("false", False), ("true", True)]
+)
+def test_config_reads_the_update_switch(raw, expected):
+    env = _bootstrap_env()
+    if raw is not None:
+        env[cb.PGVECTOR_UPDATE_ENV] = raw
+    assert cb._config_from_env(env).update_pgvector is expected
+
+
+@pytest.mark.parametrize("raw", ["TRUE", "True", "1", "yes", "on", " true", "false "])
+def test_config_refuses_an_unrecognised_update_switch(raw):
+    env = {**_bootstrap_env(), cb.PGVECTOR_UPDATE_ENV: raw}
+    with pytest.raises(ValueError, match=cb.PGVECTOR_UPDATE_ENV):
+        cb._config_from_env(env)
+
+
+def test_update_switch_variable_name():
+    assert cb.PGVECTOR_UPDATE_ENV == "PGVECTOR_UPDATE"
+
+
+@pytest.mark.parametrize("switch", ["true", "false", None])
+async def test_run_passes_the_switch_and_announces_only_an_applied_update(
+    monkeypatch, capsys, switch
+):
+    _patch_run_deferred(monkeypatch)
+    seen: dict[str, object] = {}
+
+    async def _bootstrap(connect, **kwargs):
+        seen.update(kwargs)
+        return f"{_REPORT_PREFIX} database='sage' status=current"
+
+    monkeypatch.setattr(cb, "bootstrap_cloud_postgres", _bootstrap)
+    env = _bootstrap_env()
+    if switch is not None:
+        env[cb.PGVECTOR_UPDATE_ENV] = switch
+    await cb._run(env=env)
+    assert seen["update_pgvector"] is (switch == "true")
+    out = capsys.readouterr().out.splitlines()
+    announced = [line for line in out if line.startswith("pgvector extension update:")]
+    if switch == "true":
+        assert announced == ["pgvector extension update: applied in database 'sage'"]
+        assert out.index(announced[0]) < out.index(
+            f"{_REPORT_PREFIX} database='sage' status=current"
+        )
+    else:
+        assert announced == []
+
+
+async def test_run_prints_nothing_when_the_update_fails(monkeypatch, capsys):
+    _patch_run_deferred(monkeypatch)
+
+    async def _failing(connect, **kwargs):
+        raise RuntimeError("update failed")
+
+    monkeypatch.setattr(cb, "bootstrap_cloud_postgres", _failing)
+    with pytest.raises(RuntimeError, match="update failed"):
+        await cb._run(env={**_bootstrap_env(), cb.PGVECTOR_UPDATE_ENV: "true"})
+    assert capsys.readouterr().out == ""
+
+
+def test_update_statement_is_the_extension_update():
+    assert cb.PGVECTOR_UPDATE_SQL == _UPDATE_SQL
+
+
+async def test_update_statement_is_a_no_op_on_a_current_extension(pg_dsn):
+    """Against a real server, the update statement is accepted and leaves an
+    extension already at the library's version where it is, so a re-run is safe.
+    Runs in this process's throwaway database, never the working one.
+    """
+    import psycopg
+
+    async with await psycopg.AsyncConnection.connect(pg_dsn, autocommit=True) as conn:
+        await conn.execute('CREATE EXTENSION IF NOT EXISTS "vector"')
+        read = "SELECT extversion FROM pg_extension WHERE extname = 'vector'"
+        before = await (await conn.execute(read)).fetchone()
+        library = await (
+            await conn.execute(
+                "SELECT default_version FROM pg_available_extensions WHERE name = 'vector'"
+            )
+        ).fetchone()
+        for _ in range(2):
+            await conn.execute(cb.PGVECTOR_UPDATE_SQL)
+        after = await (await conn.execute(read)).fetchone()
+    assert before == after == library
 
 
 # ---------------------------------------------------------------------------

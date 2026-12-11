@@ -55,6 +55,9 @@ param enableKeyVaultPurgeProtection bool = false
 @description('Whether the Key Vault secrets are loaded. Grants scoped to individual secrets need those secrets to exist, so the first deployment of a new tenant runs with false, the secrets are loaded, and the deployment runs again with true.')
 param keyVaultSecretsLoaded bool = true
 
+@description('Whether this deploy\'s Postgres bootstrap run updates the vector extension in the application database to the server\'s library version. Off by default; set for one deploy when the version report shows the database behind its library.')
+param updatePgvectorExtension bool = false
+
 @description('Owned base domain the custom hostnames derive from (e.g. example.com). The wildcard certificate *.<base-domain> covers both the cas and sage hostnames.')
 param baseDomain string
 
@@ -291,6 +294,7 @@ module postgresBootstrap 'modules/postgres-bootstrap.bicep' = {
     postgresDatabaseName: postgres.outputs.postgresDatabaseName
     sageIdentityId: identity.outputs.sageIdentityId
     bffIdentityId: identity.outputs.bffIdentityId
+    updatePgvectorExtension: updatePgvectorExtension
   }
 }
 

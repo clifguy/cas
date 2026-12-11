@@ -564,3 +564,122 @@ def test_compiled_job_carries_the_manifest_release(tmp_path: Path) -> None:
     if reference:
         versions = variables[reference.group(1)]
     assert versions["postgres"]["pgvector"] == declared
+
+
+# ---------------------------------------------------------------------------
+# Opt-in pgvector extension update reaches the bootstrap job only
+# ---------------------------------------------------------------------------
+
+MIGRATION_MODULE: Final[Path] = INFRA_DIR / "modules" / "postgres-migration-job.bicep"
+MIGRATION_DEPLOYER: Final[Path] = REPO_ROOT / "deploy" / "postgres-migration.py"
+
+_UPDATE_PARAM_RE: Final[re.Pattern[str]] = re.compile(
+    r"^param\s+updatePgvectorExtension\s+bool\s*=\s*false\s*$", re.MULTILINE
+)
+_UPDATE_ENV_RE: Final[re.Pattern[str]] = re.compile(
+    r"name:\s*'PGVECTOR_UPDATE'\s*\n\s*value:\s*updatePgvectorExtension\s*\?\s*'true'\s*:\s*'false'\s*$",
+    re.MULTILINE,
+)
+_UPDATE_PASS_RE: Final[re.Pattern[str]] = re.compile(
+    r"^\s*updatePgvectorExtension:\s*updatePgvectorExtension\s*$", re.MULTILINE
+)
+
+
+def _update_switch_problem(module_text: str, main_text: str) -> str | None:
+    """Why the opt-in switch does not reach the bootstrap job, off by default, alone."""
+    if not _UPDATE_PARAM_RE.search(_strip_line_comments(module_text)):
+        return "the module must declare updatePgvectorExtension as a bool defaulting to false"
+    if not _UPDATE_ENV_RE.search(_resource_block(module_text, "bootstrapJob")):
+        return "the job must set PGVECTOR_UPDATE from updatePgvectorExtension"
+    main = _strip_line_comments(main_text)
+    if not _UPDATE_PARAM_RE.search(main):
+        return "main.bicep must declare updatePgvectorExtension as a bool defaulting to false"
+    if not _UPDATE_PASS_RE.search(_module_block(main_text, "postgres-bootstrap.bicep")):
+        return "main.bicep must pass updatePgvectorExtension to the bootstrap module"
+    uses = len(re.findall(r"\bupdatePgvectorExtension\b", main))
+    if uses != 3:
+        return (
+            f"main.bicep must use updatePgvectorExtension only in its param and one pass ({uses})"
+        )
+    return None
+
+
+def test_update_switch_reaches_only_the_bootstrap_job_and_defaults_off() -> None:
+    """The deploy-time switch is a template parameter, off by default, passed into
+    the bootstrap job's environment and to no other module.
+    """
+    problem = _update_switch_problem(_module_text(), MAIN_BICEP.read_text(encoding="utf-8"))
+    assert problem is None, problem
+
+
+def test_update_switch_detector_controls() -> None:
+    module = _module_text()
+    main = MAIN_BICEP.read_text(encoding="utf-8")
+    assert _update_switch_problem(module, main) is None
+    default_on = (
+        module.replace(
+            "param updatePgvectorExtension bool = false",
+            "param updatePgvectorExtension bool = true",
+        ),
+        main,
+    )
+    no_env = (module.replace("'PGVECTOR_UPDATE'", "'SOMETHING_ELSE'"), main)
+    literal_env = (
+        _UPDATE_ENV_RE.sub("name: 'PGVECTOR_UPDATE'\n              value: 'true'", module),
+        main,
+    )
+    not_passed = (module, _UPDATE_PASS_RE.sub("", main))
+    main_default_on = (
+        module,
+        main.replace(
+            "param updatePgvectorExtension bool = false",
+            "param updatePgvectorExtension bool = true",
+        ),
+    )
+    extra_use = (module, main + "\nvar leaked = updatePgvectorExtension\n")
+    for label, (m, mn) in {
+        "module default on": default_on,
+        "env absent": no_env,
+        "env literal": literal_env,
+        "not passed": not_passed,
+        "main default on": main_default_on,
+        "passed elsewhere": extra_use,
+    }.items():
+        assert _update_switch_problem(m, mn) is not None, label
+
+
+def test_migration_job_never_carries_the_update_switch() -> None:
+    """The migration job shares the bootstrap entrypoint but its template and its
+    deployer never set the extension-update switch.
+    """
+    for path in (MIGRATION_MODULE, MIGRATION_DEPLOYER):
+        text = path.read_text(encoding="utf-8")
+        assert "PGVECTOR_UPDATE" not in text, path
+        assert "updatePgvectorExtension" not in text, path
+
+
+@pytest.mark.skipif(bicep_unavailable(), reason=UNAVAILABLE_REASON)
+def test_compiled_job_derives_the_update_switch_from_its_parameter(tmp_path: Path) -> None:
+    import json
+
+    outfile = tmp_path / "postgres-bootstrap.json"
+    cmd = bicep_command("build", MODULE, outfile)
+    assert cmd is not None
+    proc = subprocess.run(cmd, capture_output=True, text=True)
+    assert proc.returncode == 0, proc.stderr
+    template = json.loads(outfile.read_text())
+    param = template["parameters"]["updatePgvectorExtension"]
+    assert param["type"] == "bool"
+    assert param["defaultValue"] is False
+
+    def env_values(node: object) -> list[object]:
+        if isinstance(node, dict):
+            own = [node.get("value")] if node.get("name") == "PGVECTOR_UPDATE" else []
+            return own + [v for child in node.values() for v in env_values(child)]
+        if isinstance(node, list):
+            return [v for child in node for v in env_values(child)]
+        return []
+
+    assert env_values(template["resources"]) == [
+        "[if(parameters('updatePgvectorExtension'), 'true', 'false')]"
+    ]
