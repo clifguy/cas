@@ -92,7 +92,9 @@ jobs:
     # Covers the what-if gate, the full Bicep apply (managed Postgres is the long
     # pole), the retry-inclusive bootstrap wait below, app-tier convergence, and
     # the preflight gate — with headroom, so the bootstrap wait expiring reports
-    # its own failure rather than the runner killing the job mid-poll.
+    # its own failure rather than the runner killing the job mid-poll. The final
+    # report-only pgvector step carries its own short timeout so it cannot spend
+    # that headroom.
     timeout-minutes: 60
     permissions:
       contents: read
@@ -183,6 +185,7 @@ jobs:
               sharepointDriveId="$SHAREPOINT_DRIVE_ID"
 
       - name: Run the in-VNet Postgres bootstrap job
+        id: bootstrap
         # The bootstrap job creates the application managed-identity database roles
         # and pre-creates the extensions from inside the VNet (the server has no
         # public endpoint). It must complete before the apps can connect, so start
@@ -204,6 +207,9 @@ jobs:
             --name "$BOOTSTRAP_JOB" --resource-group "$RESOURCE_GROUP_NAME" \
             --query name -o tsv)"
           echo "Started bootstrap job execution: $EXECUTION"
+          # The pgvector version report at the end of the job reads this
+          # execution's console output back from Log Analytics.
+          echo "execution=$EXECUTION" >> "$GITHUB_OUTPUT"
           # Mirrors infra/modules/postgres-bootstrap.bicep; the poll-budget gate
           # binds both to that module's replicaTimeout / replicaRetryLimit, so
           # neither number can move without the other.
@@ -300,3 +306,30 @@ jobs:
             GROUP_ID="$(az group show --name "$RESOURCE_GROUP_NAME" --query id -o tsv)"
             az tag update --resource-id "$GROUP_ID" --operation Merge --tags "casPostgresMigration=serving:$POSTGRES_GENERATION" --output none
           fi
+
+      - name: Report the cloud database's pgvector version
+        # Report-only and last: surfaces the bootstrap job's pgvector version
+        # report line (installed extension, server library, declared release) and
+        # warns when the installed version is behind. It runs whenever the
+        # bootstrap succeeded -- even if the preflight failed -- and can never fail
+        # the deploy. By now converge and preflight have covered most of the Log
+        # Analytics ingestion lag. The renewal helper needs the identity
+        # coordinates in the environment; the query needs the log-analytics CLI
+        # extension, which the runner image does not ship.
+        if: ${{ !cancelled() && steps.bootstrap.outcome == 'success' }}
+        continue-on-error: true
+        timeout-minutes: 5
+        env:
+          AZURE_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID }}
+          AZURE_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
+          AZURE_SUBSCRIPTION_ID: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+          BOOTSTRAP_EXECUTION: ${{ steps.bootstrap.outputs.execution }}
+        run: |
+          set -uo pipefail
+          bash deploy/azure-federated-signin.sh --if-stale || true
+          LOG_CUSTOMER_ID="$(az deployment sub show --name "$ENVIRONMENT_NAME" \
+            --query properties.outputs.logAnalyticsCustomerId.value -o tsv || true)"
+          BOOTSTRAP_JOB="$(az deployment sub show --name "$ENVIRONMENT_NAME" \
+            --query properties.outputs.bootstrapJobName.value -o tsv || true)"
+          az extension add --name log-analytics --yes --only-show-errors || true
+          bash deploy/pgvector-version-report.sh "$LOG_CUSTOMER_ID" "$BOOTSTRAP_JOB" "$BOOTSTRAP_EXECUTION"

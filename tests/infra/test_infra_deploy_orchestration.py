@@ -464,3 +464,161 @@ def test_uncommented_run_text_strips_comment_lines() -> None:
         "only the real invocation survives; the comment's phantom mention is gone"
     )
     assert "not --resource" not in text, "the comment's --resource mention must not survive"
+
+
+# ---------------------------------------------------------------------------
+# pgvector version report: surfaced after the bootstrap, never gating the deploy
+# ---------------------------------------------------------------------------
+
+_REPORT_SCRIPT: Final[str] = "bash deploy/pgvector-version-report.sh"
+_REPORT_COORDINATES: Final[dict[str, str]] = {
+    "AZURE_CLIENT_ID": "${{ vars.AZURE_CLIENT_ID }}",
+    "AZURE_TENANT_ID": "${{ vars.AZURE_TENANT_ID }}",
+    "AZURE_SUBSCRIPTION_ID": "${{ vars.AZURE_SUBSCRIPTION_ID }}",
+}
+
+
+_REPORT_INVOCATION = (
+    "bash deploy/pgvector-version-report.sh"
+    ' "$LOG_CUSTOMER_ID" "$BOOTSTRAP_JOB" "$BOOTSTRAP_EXECUTION"'
+)
+
+
+def _pgvector_report_problem(steps: list[dict]) -> str | None:
+    """Why the deploy job does not surface the bootstrap's pgvector report safely."""
+    bootstrap = [i for i, s in enumerate(steps) if _step_runs(s, "az containerapp job start")]
+    if len(bootstrap) != 1:
+        return "expected exactly one bootstrap-job step"
+    boot = steps[bootstrap[0]]
+    if boot.get("id") != "bootstrap":
+        return "the bootstrap step must carry id: bootstrap"
+    if not re.search(r'echo "execution=\$EXECUTION" >> "\$GITHUB_OUTPUT"', boot.get("run", "")):
+        return "the bootstrap step must export its execution name"
+    reports = [i for i, s in enumerate(steps) if _step_runs(s, _REPORT_SCRIPT)]
+    if len(reports) != 1:
+        return f"expected exactly one step running {_REPORT_SCRIPT!r}"
+    index = reports[0]
+    report = steps[index]
+    if index != len(steps) - 1:
+        return "the report step must be the job's last step, after the fence release"
+    if report.get("continue-on-error") is not True:
+        return "the report step must set continue-on-error: true"
+    timeout = report.get("timeout-minutes")
+    if not isinstance(timeout, int) or not 0 < timeout <= 5:
+        return "the report step must carry its own timeout of at most 5 minutes"
+    condition = str(report.get("if", ""))
+    if "steps.bootstrap.outcome == 'success'" not in condition or "!cancelled()" not in condition:
+        return "the report step must run whenever the bootstrap succeeded and the run is live"
+    env = report.get("env") or {}
+    if env.get("BOOTSTRAP_EXECUTION") != "${{ steps.bootstrap.outputs.execution }}":
+        return "the report step must take the execution name from the bootstrap step's output"
+    lines = [line.strip() for line in report.get("run", "").splitlines()]
+    joined = "\n".join(lines)
+
+    def first(pattern: str) -> int | None:
+        return next((i for i, line in enumerate(lines) if re.search(pattern, line)), None)
+
+    renewal = first(r"^bash deploy/azure-federated-signin\.sh --if-stale\b")
+    extension = first(r"^az extension add --name log-analytics\b")
+    invocation = first(r"^" + re.escape(_REPORT_INVOCATION) + r"$")
+    first_az = first(r"^(\w+=\"\$\()?az ")
+    for name, output in (
+        ("LOG_CUSTOMER_ID", "logAnalyticsCustomerId"),
+        ("BOOTSTRAP_JOB", "bootstrapJobName"),
+    ):
+        if not re.search(
+            rf'{name}="\$\(az deployment sub show --name "\$ENVIRONMENT_NAME" \\\s*'
+            rf"--query properties\.outputs\.{output}\.value -o tsv",
+            joined,
+        ):
+            return f"the report step must assign {name} from the {output} deployment output"
+    if invocation is None:
+        return f"the report step must run exactly: {_REPORT_INVOCATION}"
+    if renewal is None or first_az is None or renewal > first_az:
+        return "the report step must renew the deploy sign-in before its first az call"
+    if extension is None or extension > invocation:
+        return "the report step must provision the log-analytics CLI extension before the query"
+    if any(env.get(k) != v for k, v in _REPORT_COORDINATES.items()):
+        return "the report step must expose the deploy identity coordinates for sign-in renewal"
+    return None
+
+
+def test_deploy_surfaces_the_pgvector_report_without_gating() -> None:
+    """After a successful bootstrap the deploy run shows the job's pgvector report,
+    from a final step that cannot fail the deploy and still runs when the
+    preflight fails.
+    """
+    problem = _pgvector_report_problem(_deploy_job(_load())["steps"])
+    assert problem is None, problem
+
+
+def test_pgvector_report_check_rejects_each_break() -> None:
+    steps = _deploy_job(_load())["steps"]
+    assert _pgvector_report_problem(steps) is None
+    idx = next(i for i, s in enumerate(steps) if _step_runs(s, _REPORT_SCRIPT))
+    boot = next(i for i, s in enumerate(steps) if _step_runs(s, "az containerapp job start"))
+
+    def replace(i: int, **changes: object) -> list[dict]:
+        out = list(steps)
+        out[i] = {k: v for k, v in {**steps[i], **changes}.items() if v is not None}
+        return out
+
+    def run_edit(old: str, new: str) -> list[dict]:
+        assert old in steps[idx]["run"], old
+        return replace(idx, run=steps[idx]["run"].replace(old, new))
+
+    def run_drop(pattern: str) -> list[dict]:
+        kept = [line for line in steps[idx]["run"].splitlines(True) if not re.search(pattern, line)]
+        assert len(kept) < len(steps[idx]["run"].splitlines(True)), pattern
+        return replace(idx, run="".join(kept))
+
+    def env_edit(old_key: str, new_key: str, value: str | None) -> list[dict]:
+        env = dict(steps[idx]["env"])
+        original = env.pop(old_key)
+        env[new_key] = original if value is None else value
+        return replace(idx, env=env)
+
+    moved = steps[:idx] + steps[idx + 1 :]
+    moved = moved[: boot + 1] + [steps[idx]] + moved[boot + 1 :]
+    for label, mutated in (
+        ("tolerance removed", replace(idx, **{"continue-on-error": None})),
+        ("own timeout removed", replace(idx, **{"timeout-minutes": None})),
+        ("timeout too long", replace(idx, **{"timeout-minutes": 30})),
+        ("gates on success()", replace(idx, **{"if": "success()"})),
+        ("bootstrap id removed", replace(boot, id=None)),
+        (
+            "execution not exported",
+            replace(boot, run=steps[boot]["run"].replace('"$GITHUB_OUTPUT"', '"/dev/null"')),
+        ),
+        ("not last", moved),
+        ("coordinates missing", replace(idx, env=None)),
+        ("execution argument dropped", run_edit(' "$BOOTSTRAP_EXECUTION"\n', "\n")),
+        (
+            "job and execution swapped",
+            run_edit(
+                '"$BOOTSTRAP_JOB" "$BOOTSTRAP_EXECUTION"',
+                '"$BOOTSTRAP_EXECUTION" "$BOOTSTRAP_JOB"',
+            ),
+        ),
+        ("execution env renamed", env_edit("BOOTSTRAP_EXECUTION", "EXECUTION", None)),
+        (
+            "execution env bound to the wrong output",
+            env_edit(
+                "BOOTSTRAP_EXECUTION",
+                "BOOTSTRAP_EXECUTION",
+                "${{ steps.bootstrap.outputs.execution_name }}",
+            ),
+        ),
+        (
+            "renewal removed",
+            run_edit("bash deploy/azure-federated-signin.sh --if-stale || true\n", ""),
+        ),
+        ("extension not provisioned", run_drop(r"az extension add --name log-analytics")),
+        (
+            "workspace from the wrong output",
+            run_edit("logAnalyticsCustomerId", "logAnalyticsWorkspaceId"),
+        ),
+        ("job from the wrong output", run_edit("bootstrapJobName", "migrationJobName")),
+        ("removed", steps[:idx] + steps[idx + 1 :]),
+    ):
+        assert _pgvector_report_problem(mutated) is not None, label

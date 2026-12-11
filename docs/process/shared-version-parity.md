@@ -31,7 +31,7 @@ this repository's classification of every site into one class or the other.
 
 | Reads the declaration | Mechanism |
 |---|---|
-| `infra/modules/postgres.bicep`, replacement templates and migration driver | `loadJsonContent` at compile time |
+| `infra/modules/postgres.bicep`, `infra/modules/postgres-bootstrap.bicep`, replacement templates and migration driver | `loadJsonContent` at compile time |
 | `ci.yml`, `build-images.yml`, `dependabot-triage.yml`, `ruleset-drift.yml`, `abstraction-model-drift.yml`, `security.yml` | a `versions` prelude job's outputs |
 | the test suite | `tests/helpers/versions.py` |
 
@@ -70,7 +70,10 @@ The deployed server is the constraint: Azure Database for PostgreSQL ships the p
 releases it supports through its own maintenance, and a server cannot install another. So the
 declaration follows the release the deployed server runs, and moves only after Azure ships the
 next one. The control plane does not report the installed extension release, so layer 3 has
-no check for it; confirm the server's release from Azure's maintenance notes, or with
+no check for it. Instead, every deploy's in-VNet bootstrap job reports, without gating, the
+installed and library releases against the declaration (see the
+[bootstrap runbook](postgres-entra-bootstrap.md#pgvector-version-report)). Confirm the
+server's release from that report, Azure's maintenance notes, or
 `SELECT default_version FROM pg_available_extensions WHERE name = 'vector'` on the server,
 before moving the declaration. That reads the installed library; `pg_extension.extversion`
 is per database and stays at its old value until `ALTER EXTENSION vector UPDATE`. A

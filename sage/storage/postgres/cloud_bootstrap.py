@@ -27,6 +27,12 @@ Flexible Server's built-in ``postgres`` maintenance database, so principal
 creation and the database-scoped grant run there; extensions are per-database
 objects, so they are created on a connection to the application database itself.
 
+After the extensions are verified it reports, read-only, the ``vector`` extension
+version installed in the application database against the server's library version
+and the release the deployment declares. The report is one printed line; a failed
+read or a mismatch never fails the bootstrap, and the bootstrap never updates the
+extension itself.
+
 Re-running converges: every extension create is ``IF NOT EXISTS``, every grant is
 re-grantable, and role creation is guarded by an existence check so it is never
 re-issued (which would error). The pure statement builders carry no driver
@@ -197,6 +203,94 @@ async def verify_extensions_present(conn, database: str, extensions) -> None:
         )
 
 
+PGVECTOR_REPORT_PREFIX: Final[str] = "pgvector version report:"
+
+_INSTALLED_VERSION_SQL: Final[str] = "SELECT extversion FROM pg_extension WHERE extname = %s"
+_LIBRARY_VERSION_SQL: Final[str] = (
+    "SELECT default_version FROM pg_available_extensions WHERE name = %s"
+)
+
+
+def _version_tuple(value: str | None) -> tuple[int, ...] | None:
+    """``"0.8.7"`` as ``(0, 8, 7)``; ``None`` for an absent or non-numeric version."""
+    if not value:
+        return None
+    parts = value.split(".")
+    if not all(part.isascii() and part.isdigit() for part in parts):
+        return None
+    return tuple(int(part) for part in parts)
+
+
+def _pgvector_status(installed: str | None, library: str | None, declared: str | None) -> str:
+    if not declared:
+        return "declared-unknown"
+    want = _version_tuple(declared)
+    have = _version_tuple(installed)
+    lib = _version_tuple(library)
+    if want is None or have is None or lib is None:
+        return "unknown"
+    if lib < want:
+        return "library-behind"
+    if have < want:
+        return "installed-behind"
+    return "current"
+
+
+def pgvector_report_line(
+    database: str, installed: str | None, library: str | None, declared: str | None
+) -> str:
+    """One line comparing the ``vector`` extension versions with the declared release.
+
+    ``installed`` is the database's ``pg_extension.extversion``, ``library`` the
+    server's ``pg_available_extensions.default_version`` and ``declared`` the
+    release the deployment declares. The status is ``current``,
+    ``installed-behind``, ``library-behind`` (the server's library is older than
+    the declaration, so no update can reach it), ``declared-unknown`` or
+    ``unknown`` (a version that is absent or not numeric). Versions compare
+    numerically, part by part. Whatever the status, the line carries the manual
+    ``ALTER EXTENSION vector UPDATE`` hint whenever the installed version is behind
+    the server's library, the one case an update moves the database.
+    """
+    status = _pgvector_status(installed, library, declared)
+    line = (
+        f"{PGVECTOR_REPORT_PREFIX} database={database!r} installed={installed or 'absent'} "
+        f"library={library or 'absent'} declared={declared or 'absent'} status={status}"
+    )
+    have = _version_tuple(installed)
+    lib = _version_tuple(library)
+    if have is not None and lib is not None and have < lib:
+        line += " (update manually: ALTER EXTENSION vector UPDATE)"
+    return line
+
+
+def pgvector_unreadable_line(database: str, error: BaseException) -> str:
+    """The report line for a version read that failed, naming only the error class."""
+    return (
+        f"{PGVECTOR_REPORT_PREFIX} database={database!r} status=unreadable ({type(error).__name__})"
+    )
+
+
+async def _fetch_value(conn, sql: str) -> str | None:
+    cursor = await conn.execute(sql, ("vector",))
+    row = await cursor.fetchone()
+    return None if row is None else row[0]
+
+
+async def report_pgvector_version(conn, database: str, declared: str | None) -> str:
+    """Read the ``vector`` versions on ``conn`` and return the report line.
+
+    Issues only two catalog ``SELECT``s and never raises: a failed read, or a value
+    the line cannot render, becomes an ``unreadable`` line, so the report cannot
+    fail the bootstrap.
+    """
+    try:
+        installed = await _fetch_value(conn, _INSTALLED_VERSION_SQL)
+        library = await _fetch_value(conn, _LIBRARY_VERSION_SQL)
+        return pgvector_report_line(database, installed, library, declared)
+    except Exception as exc:  # noqa: BLE001 -- report-only: any failure is reported
+        return pgvector_unreadable_line(database, exc)
+
+
 async def bootstrap_cloud_postgres(
     connect,
     *,
@@ -204,7 +298,8 @@ async def bootstrap_cloud_postgres(
     app_roles: tuple[str, ...] | list[str],
     extensions: tuple[str, ...] | list[str] = DEFAULT_EXTENSIONS,
     maintenance_database: str = MAINTENANCE_DATABASE,
-) -> None:
+    declared_pgvector: str | None = None,
+) -> str:
     """Run the full admin bootstrap across the maintenance and application databases.
 
     ``connect(database)`` is a factory returning an async context manager that
@@ -216,6 +311,9 @@ async def bootstrap_cloud_postgres(
     untrusted ``pgstattuple`` functions the content store reads for bloat measurement
     (a per-database function grant CONNECT + CREATE does not confer). Idempotent
     throughout: safe to re-run against an already-bootstrapped server.
+
+    Returns the read-only pgvector version report for the application database,
+    compared with ``declared_pgvector``.
     """
     # Principal creation and the database-scoped grant: against the maintenance
     # database, the only place the ``pgaadauth_*`` functions exist.
@@ -242,6 +340,9 @@ async def bootstrap_cloud_postgres(
         if "pgstattuple" in _ordered_extensions(extensions):
             for role in app_roles:
                 await app_conn.execute(pgstattuple_grant_statement(role))
+        # Report-only: read the installed and library ``vector`` versions in the
+        # database the workload uses. Never raises and never updates the extension.
+        return await report_pgvector_version(app_conn, database, declared_pgvector)
 
 
 @dataclass(frozen=True)
@@ -253,6 +354,7 @@ class _JobConfig:
     admin_user: str
     app_roles: tuple[str, ...]
     extensions: tuple[str, ...]
+    declared_pgvector: str | None = None
 
 
 def _config_from_env(env: dict[str, str]) -> _JobConfig:
@@ -260,7 +362,9 @@ def _config_from_env(env: dict[str, str]) -> _JobConfig:
 
     No coordinate is baked into this module: the private-server FQDN, the database,
     the administrator identity to connect as, and the workload role names all
-    arrive as environment variables. A missing required variable fails loud.
+    arrive as environment variables. A missing required variable fails loud. The
+    declared pgvector release is optional: without it the report still names the
+    versions it reads.
     """
 
     def _required(key: str) -> str:
@@ -281,6 +385,7 @@ def _config_from_env(env: dict[str, str]) -> _JobConfig:
         admin_user=_required("PG_ADMIN_USER"),
         app_roles=(_required("SAGE_DB_ROLE"), _required("BFF_DB_ROLE")),
         extensions=extensions,
+        declared_pgvector=env.get("PGVECTOR_DECLARED_RELEASE") or None,
     )
 
 
@@ -322,12 +427,15 @@ async def _run(env: dict[str, str] | None = None) -> None:
             yield conn
 
     try:
-        await bootstrap_cloud_postgres(
+        report = await bootstrap_cloud_postgres(
             connect,
             database=cfg.database,
             app_roles=cfg.app_roles,
             extensions=cfg.extensions,
+            declared_pgvector=cfg.declared_pgvector,
         )
+        if report:
+            print(report)
         print(
             "cloud-postgres bootstrap complete: roles "
             f"{', '.join(cfg.app_roles)} on database {cfg.database!r} "
