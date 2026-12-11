@@ -99,7 +99,8 @@ Settings).
 ## 4. Restore
 
 Verified end-to-end against a scratch database. Reinstall the runtime first per
-`postgres-local-runtime.md` §1–§2 (`brew install postgresql@17 pgvector`;
+`postgres-local-runtime.md` §1–§2 (`brew install postgresql@17`, then build
+the `vector` extension from source at the release `versions.json` declares;
 `brew services start postgresql@17`), then:
 
 ```sh
