@@ -70,7 +70,10 @@ def test_library_release_matches_the_declared_release() -> None:
 
     with psycopg.connect(dsn, autocommit=True, connect_timeout=5) as conn:
         row = conn.execute(_LIBRARY_RELEASE_SQL).fetchone()
-    assert row, "the server offers no `vector` extension"
+    assert row, (
+        f"the server offers no `vector` extension; install pgvector {pgvector_version()}, "
+        "the release versions.json declares"
+    )
 
     report_release_drift(
         str(row[0]),

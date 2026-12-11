@@ -71,9 +71,11 @@ releases it supports through its own maintenance, and a server cannot install an
 declaration follows the release the deployed server runs, and moves only after Azure ships the
 next one. The control plane does not report the installed extension release, so layer 3 has
 no check for it; confirm the server's release from Azure's maintenance notes, or with
-`SELECT extversion FROM pg_extension WHERE extname = 'vector'` on the server, before moving the
-declaration. Homebrew's `pgvector` formula follows upstream and can be newer than the
-declaration; layer 4 reports that on a workstation.
+`SELECT default_version FROM pg_available_extensions WHERE name = 'vector'` on the server,
+before moving the declaration. That reads the installed library; `pg_extension.extversion`
+is per database and stays at its old value until `ALTER EXTENSION vector UPDATE`. A
+workstation builds the declared release from source (see the local runtime runbook); layer 4
+reports a library that differs.
 
 ## PostgreSQL serving baseline and retained migration
 

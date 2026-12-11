@@ -16,16 +16,33 @@ covers the schema bootstrap's idempotence and per-vault connection footprint.
 
 ```sh
 brew install postgresql@17   # server + contrib modules (incl. pgstattuple)
-brew install pgvector        # the `vector` extension, built for the installed server
 brew install pg_repack       # optional: online bloat reclamation (used later)
 ```
 
-`pgvector` and `pg_repack` must be built for the **same** Postgres major version
-as the running server. If you upgrade the server major version, reinstall both.
+Build the `vector` extension from source, at the release `versions.json` declares
+(`postgres.pgvector`), against this server:
 
-CI and the deployed server run the pgvector release `versions.json` declares
-(`postgres.pgvector`). Homebrew's formula follows upstream and may be newer; the suite
-warns when the installed library differs from the declaration.
+```sh
+release="$(jq -er .postgres.pgvector versions.json)"
+git clone --depth 1 --branch "v$release" https://github.com/pgvector/pgvector.git
+cd pgvector
+make PG_CONFIG=/opt/homebrew/opt/postgresql@17/bin/pg_config
+make install PG_CONFIG=/opt/homebrew/opt/postgresql@17/bin/pg_config
+```
+
+Homebrew's `pgvector` formula is not used: it follows upstream, and its builds
+cover only the Postgres majors that formula currently supports, which need not
+include this one. Reinstalling or upgrading `postgresql@17` can remove the
+library, because `make install` writes into that formula's directories; rebuild
+if the extension disappears.
+
+`pgvector` and `pg_repack` must be built for the **same** Postgres major version
+as the running server. If you upgrade the server major version, rebuild pgvector
+and reinstall pg_repack.
+
+CI and the deployed server run the same declared release. The suite warns when the
+installed library differs from the declaration, and fails when the server offers
+no `vector` extension at all.
 
 `pgvector` must also be **0.8.0 or later**: semantic search uses the HNSW index's
 iterative scan, which earlier releases lack. Opening a vault refuses a server whose
