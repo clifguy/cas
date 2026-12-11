@@ -5117,6 +5117,47 @@ components:
           default: null
           description: Altitude in metres, when the recording declares one.
 
+    MediaTrack:
+      type: object
+      additionalProperties: false
+      description: One audio or video track of a recording, as its container declares it.
+      required:
+        - kind
+        - codec
+      properties:
+        kind:
+          type: string
+          enum: [audio, video]
+          description: Whether the track carries audio or video.
+        codec:
+          type: string
+          minLength: 1
+          maxLength: 64
+          description: >-
+            The track's encoding as its container names it: an ISO base media
+            sample entry code such as avc1 or mp4a, a Matroska codec ID such as
+            V_VP9, or a format name such as mp3, flac, vorbis, opus or pcm.
+        sample_rate_hz:
+          type: [integer, "null"]
+          minimum: 1
+          default: null
+          description: Audio sampling rate in hertz.
+        channels:
+          type: [integer, "null"]
+          minimum: 1
+          default: null
+          description: Audio channel count.
+        bit_depth:
+          type: [integer, "null"]
+          minimum: 1
+          default: null
+          description: Bits per audio sample, where the encoding fixes one.
+        frame_rate:
+          type: [number, "null"]
+          exclusiveMinimum: 0
+          default: null
+          description: Average video frames per second.
+
     MediaProperties:
       type: object
       additionalProperties: false
@@ -5148,6 +5189,19 @@ components:
           minimum: 0
           default: null
           description: Playing time in seconds, for audio or video.
+        bitrate_bps:
+          type: [integer, "null"]
+          minimum: 0
+          default: null
+          description: >-
+            Average bit rate in bits per second: as an MP3 or WAV stream
+            declares it, otherwise the file's size over its duration.
+        tracks:
+          type: array
+          maxItems: 64
+          items:
+            $ref: "#/components/schemas/MediaTrack"
+          description: The recording's audio and video tracks in container order; empty for an image.
         capture_time:
           type: [string, "null"]
           format: date-time
@@ -10480,12 +10534,11 @@ components:
             Source artifact format for this file: markdown (.md, .markdown),
             docx (.docx, .dotx), xlsx (.xlsx), pptx (.pptx, .potx), pdf (.pdf),
             structured_data (.json, .jsonl, .yaml, .yml, .toml, .xml, .csv,
-            .tsv) or image (.png, .jpg, .jpeg, .gif, .webp, .heic, .heif, .tif,
-            .tiff). Must be a source type with a registered adapter. Optional: when omitted, it
-            is inferred from the uploaded file's extension using the
-            extensions listed with each format, and an extension no
-            registered adapter claims is reported for that file as
-            `source_type_unresolved`.
+            .tsv), image (.png, .jpg, .jpeg, .gif, .webp, .heic, .heif, .tif,
+            .tiff), audio (.mp3, .m4a, .wav, .flac, .ogg, .oga, .opus) or video
+            (.mp4, .m4v, .mov, .webm, .mkv). Optional: when omitted, it is
+            inferred from the file's extension; an extension no format lists is
+            reported for that file as `source_type_unresolved`.
         sha256:
           type: [string, "null"]
           pattern: "^(sha256:)?[0-9a-fA-F]{64}$"

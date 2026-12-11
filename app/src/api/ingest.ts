@@ -57,7 +57,7 @@ export async function startIngestion(
 /**
  * Map a filename to its SAGE source_type by extension, or null when no enabled
  * adapter handles it. The adapters handle markdown / docx / xlsx / pptx / pdf /
- * structured_data / image; the browser must supply source_type per
+ * structured_data / image / audio / video; the browser must supply source_type per
  * file because, unlike the directory scan, there is no server-side adapter
  * detection on an upload.
  */
@@ -97,6 +97,20 @@ export function sourceTypeForFilename(name: string): string | null {
     case 'tif':
     case 'tiff':
       return 'image';
+    case 'mp3':
+    case 'm4a':
+    case 'wav':
+    case 'flac':
+    case 'ogg':
+    case 'oga':
+    case 'opus':
+      return 'audio';
+    case 'mp4':
+    case 'm4v':
+    case 'mov':
+    case 'webm':
+    case 'mkv':
+      return 'video';
     default:
       return null;
   }

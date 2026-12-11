@@ -354,6 +354,9 @@ async def test_stored_record_omits_unset_properties(graph_store, pg_pool):
             await conn.execute("SELECT media_properties FROM documents WHERE id = %s", (doc.id,))
         ).fetchone()
     assert stored == {"media_type": "audio/mpeg", "duration_seconds": 3.0}
+    # A record stored without the per-track keys reads back with their defaults.
+    read = (await graph_store.get_document(doc.id)).media_properties
+    assert (read.tracks, read.bitrate_bps, read.duration_seconds) == ([], None, 3.0)
 
 
 async def test_a_record_given_as_a_mapping_is_validated_before_it_is_stored(graph_store):

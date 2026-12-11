@@ -518,8 +518,10 @@ _INGEST_SOURCE = _ingest_param(
 _REGISTERED_SOURCE_FORMATS = (
     "markdown (.md, .markdown), docx (.docx, .dotx), xlsx (.xlsx), "
     "pptx (.pptx, .potx), pdf (.pdf), "
-    "structured_data (.json, .jsonl, .yaml, .yml, .toml, .xml, .csv, .tsv) and "
-    "image (.png, .jpg, .jpeg, .gif, .webp, .heic, .heif, .tif, .tiff)"
+    "structured_data (.json, .jsonl, .yaml, .yml, .toml, .xml, .csv, .tsv), "
+    "image (.png, .jpg, .jpeg, .gif, .webp, .heic, .heif, .tif, .tiff), "
+    "audio (.mp3, .m4a, .wav, .flac, .ogg, .oga, .opus) and "
+    "video (.mp4, .m4v, .mov, .webm, .mkv)"
 )
 
 _INGEST_SOURCE_TYPE = _ingest_param(

@@ -32,6 +32,7 @@ from sage.adapters.stubs import (
     StubAbstractionProvider,
     StubEmbeddingProvider,
 )
+from sage.source_adapters.audio_video_adapter import AudioAdapter, VideoAdapter
 from sage.source_adapters.base import SourceAdapter
 from sage.source_adapters.docx_adapter import DocxAdapter
 from sage.source_adapters.image_adapter import ImageAdapter
@@ -58,6 +59,8 @@ _PORT_BINDINGS: dict[type, list[type]] = {
     SourceAdapter: [
         DocxAdapter,
         ImageAdapter,
+        AudioAdapter,
+        VideoAdapter,
         MarkdownAdapter,
         PdfAdapter,
         PptxAdapter,

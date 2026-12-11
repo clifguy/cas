@@ -101,6 +101,7 @@ from sage.instrumentation.performance import (
 )
 from sage.models.coverage import (
     EMPTY_READABLE_PROJECTION,
+    MEDIA_RECORDING,
     CoverageDimension,
     ProcessingIdentity,
     has_empty_readable_projection,
@@ -3073,17 +3074,27 @@ class IngestionService:
                 "keyword_indexing": keyword,
                 "passage_embeddings": embedding_coverage(selection, chunks, ["embedding_pending"]),
             }
+            if not projection.text_bearing:
+                # A recording has no text dimensions: a declared absence, not
+                # a projection that ran and found nothing (CAS-ADR-061).
+                evidence = {
+                    name: CoverageDimension(scope="not_applicable", limitations=[MEDIA_RECORDING])
+                    for name in evidence
+                }
             if not await self._content_store.publish_processing(
                 document_id,
                 attempt,
                 evidence,
                 chunks=chunks,
                 surface=surface,
-                indexing_complete=False,
+                # Without text dimensions nothing is left to embed, so this
+                # publication completes indexing.
+                indexing_complete=not projection.text_bearing,
             ):
                 raise _SupersededProcessing("stale processing publication")
 
-        await self._embed_chunks(PassageWork(chunks, document_id, attempt, selection))
+        if projection.text_bearing:
+            await self._embed_chunks(PassageWork(chunks, document_id, attempt, selection))
         async with self._locks.lock(document_id):
             current = await self._store.get_document(document_id)
             if current is None:

@@ -57,6 +57,9 @@ dependencies = [
     # HEIC/HEIF decoder Pillow lacks, and ships libheif in its wheels.
     "Pillow>=10.0",
     "pillow-heif>=1.0",
+    # Audio source adapter (CAS-ADR-061): reads duration and stream figures
+    # from audio containers without decoding them. Pure Python, no binaries.
+    "tinytag>=2.1",
     "markdown-it-py>=3.0",
     "mdit-py-plugins>=0.4.0",
     # Postgres storage engine: async driver + connection pool (`pool` adds

@@ -237,6 +237,11 @@ class ProjectionResult:
     # Intrinsic properties of a media recording (CAS-ADR-061), system-populated
     # on the document record. None for every other source.
     media_properties: "MediaProperties | None" = None
+    # False when the source has no text dimensions at all: a recording whose
+    # only derived facts are its intrinsic properties (CAS-ADR-061). Ingestion
+    # then records projection, keyword indexing and passage embeddings as not
+    # applicable rather than complete with zero passages.
+    text_bearing: bool = True
 
 
 def discovery_configuration(config: dict | None) -> tuple["SelectionConfig", "FactLimits"]:

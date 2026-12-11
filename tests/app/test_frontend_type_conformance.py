@@ -221,6 +221,7 @@ ENROLLED: Final[Enrollment] = {
         "SelectionSummary": "SelectionSummary",
         "MediaProperties": "MediaProperties",
         "MediaCaptureLocation": "MediaCaptureLocation",
+        "MediaTrack": "MediaTrack",
         "Document": "Document",
         "DocumentDownloadUrlResponse": "DocumentDownloadUrlResponse",
         "DocumentSummary": "DocumentSummary",

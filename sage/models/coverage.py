@@ -539,6 +539,11 @@ class ProcessingCoverage(CoverageModel):
 EMPTY_READABLE_PROJECTION = "empty_readable_projection"
 
 
+# The limitation recorded on the text dimensions of a source that has none: a
+# media recording, whose derived facts are its intrinsic properties (CAS-ADR-061).
+MEDIA_RECORDING = "media_recording"
+
+
 def has_empty_readable_projection(coverage: ProcessingCoverage) -> bool:
     """Whether recorded coverage says the projection holds no readable text."""
     evidence = coverage.abstraction_evidence

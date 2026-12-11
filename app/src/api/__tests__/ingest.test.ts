@@ -62,6 +62,15 @@ describe('sourceTypeForFilename', () => {
     expect(sourceTypeForFilename('scan.TIFF')).toBe('image');
   });
 
+  it('A5: maps recording extensions to the audio and video source types', () => {
+    for (const name of ['a.mp3', 'a.M4A', 'a.wav', 'a.flac', 'a.ogg', 'a.oga', 'a.opus']) {
+      expect(sourceTypeForFilename(name)).toBe('audio');
+    }
+    for (const name of ['v.mp4', 'v.m4v', 'IMG_0002.MOV', 'v.webm', 'v.mkv']) {
+      expect(sourceTypeForFilename(name)).toBe('video');
+    }
+  });
+
   it('A2: returns null for unknown or extension-less names', () => {
     expect(sourceTypeForFilename('notes.txt')).toBeNull();
     expect(sourceTypeForFilename('README')).toBeNull();

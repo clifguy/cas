@@ -473,6 +473,28 @@ transfer channel and the SharePoint vault-source binding compose rather than
 compete: the channel moves bytes between the caller and the server, the
 binding persists them durably.
 
+### Request-size ceilings
+
+Measured on 2026-12-11 against `https://sage.resurrection.church`, running
+build `3.10.9+4a5adcc`, in the validation vault. Every probe carried random
+bytes and was refused or left unredeemed, so no document was created.
+
+| Path | Body | Result |
+|---|---|---|
+| `POST /sage_vaults/{vault_id}/documents:batch` (multipart) | 1, 8, 32, 64, 100, 128 and 256 MiB | Every body crossed the edge in full and reached the application, which answered `400 invalid_batch_metadata` (the probe's deliberate refusal). |
+| `PUT /upload` (transfer channel) | 104,857,600 bytes (100 MiB) | `201`, with the size and SHA-256 of the staged bytes. |
+| `PUT /upload` (transfer channel) | 104,857,601 bytes | `413 transfer_content_too_large`, `detail.max_bytes` 104857600, after the full body was sent. |
+
+Neither APIM nor the Container Apps ingress refused a request body at any
+size probed, up to 256 MiB. The binding ceiling is the application's own
+transfer ceiling, `SAGE_MAX_TRANSFER_BYTES`, which defaults to 100 MiB. Each
+upload recipe advertises it as `max_bytes`. A caller-local file larger than
+that is refused on the transfer channel, though the multipart batch route
+accepts it. Recordings reach that size quickly: two or three minutes of
+1080p phone video exceed it. Raise the setting on the deployment before large
+recordings are ingested through the transfer channel. Re-measure after a
+change to APIM policy or ingress configuration.
+
 `list_directory` remains server-local: directory discovery only means
 something on the machine that can see the files, so a cloud deployment
 refuses it and the caller enumerates its own filesystem locally. The inline

@@ -103,12 +103,16 @@ def _media_properties_to_jsonb(
     """Adapt a media-properties record to its column form, or NULL.
 
     Serialized in JSON mode so ``capture_time`` lands as an ISO-8601 string.
-    Unset optional properties are omitted rather than stored as nulls.
+    Unset optional properties are omitted rather than stored as nulls, and an
+    empty track list is omitted like them.
     """
     if properties is None:
         return None
     record = MediaProperties.model_validate(properties)
-    return Jsonb(record.model_dump(mode="json", exclude_none=True))
+    stored = record.model_dump(mode="json", exclude_none=True)
+    if not stored.get("tracks"):
+        stored.pop("tracks", None)
+    return Jsonb(stored)
 
 
 def _pointer_to_jsonb(pointer: RelocationPointer | None) -> Jsonb | None:
