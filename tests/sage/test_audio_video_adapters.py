@@ -644,7 +644,7 @@ async def test_ad_303_well_formed_mp3_keeps_its_figures_past_the_bound(tmp_path,
     assert props.bitrate_bps == 128000
 
 
-@pytest.mark.parametrize("family", ["ogg", "wav", "m4a", "flac"])
+@pytest.mark.parametrize("family", ["ogg", "wav", "flac"])
 async def test_ad_303_every_audio_family_is_read_within_the_bound(tmp_path, monkeypatch, family):
     """AD-303: The figure library's reads are bounded for every audio family."""
     monkeypatch.setattr(av, "FIGURE_READ_BUDGET_BYTES", 8 << 10)
@@ -664,8 +664,6 @@ async def test_ad_303_every_audio_family_is_read_within_the_bound(tmp_path, monk
         data, name = pages, "p.ogg"
     elif family == "wav":
         data, name = fx.wav() + filler, "p.wav"
-    elif family == "m4a":
-        data, name = _m4a(b"mp4a") + fx.box(b"free", filler), "p.m4a"
     else:
         data, name = fx.flac() + filler, "p.flac"
     await AudioAdapter().project(_write(tmp_path, name, data))
@@ -709,7 +707,8 @@ async def test_ad_303_library_duration_stands_where_the_tail_gives_none(tmp_path
     monkeypatch.setattr(av.TinyTag, "get", lambda *a, **k: figures)
     skeleton = fx.ogg(b"fishead\x00" + bytes(56), b"\x00" * 8, last_granule=0)
     props = (await AudioAdapter().project(_write(tmp_path, "k.ogg", skeleton))).media_properties
-    assert (props.duration_seconds, props.bitrate_bps) == (5.0, 96000)
+    assert props.duration_seconds == 5.0
+    assert props.bitrate_bps == round(len(skeleton) * 8 / 5.0)
 
 
 async def test_ad_303_header_duration_survives_a_clipped_read(tmp_path, monkeypatch):
@@ -728,7 +727,8 @@ def test_ad_303_ogg_tail_read_is_bounded():
     big = data[:-60] + b"\x00" * (1 << 20) + data[-60:]
     handle = _Counting(big)
     containers.ogg_duration(handle, len(big))
-    assert handle.bytes_read <= 27 + 255 + 64 + containers.OGG_TAIL_BYTES
+    assert containers.OGG_TAIL_BYTES == 128 * 1024
+    assert handle.bytes_read <= 27 + 255 + 64 + 128 * 1024
 
 
 @pytest.mark.parametrize(
@@ -835,20 +835,86 @@ async def test_ad_309_version_two_description_channels_stand(tmp_path, monkeypat
     assert (props.tracks[0].sample_rate_hz, props.tracks[0].channels) == (48000, 2)
 
 
-async def test_ad_309_entry_rate_fills_in_where_the_library_has_none(tmp_path, monkeypatch):
-    """AD-309: Where the library reports no rate, the sample entry's is used."""
-    from types import SimpleNamespace
+async def test_ad_309_m4a_is_described_without_the_library(tmp_path, monkeypatch):
+    """AD-309: ISO base media audio takes every figure from its own container reader."""
 
-    figures = SimpleNamespace(
-        duration=1.0, bitrate=None, samplerate=None, channels=2, bitdepth=None
-    )
-    monkeypatch.setattr(av.TinyTag, "get", lambda *a, **k: figures)
-    # An Apple Lossless entry without a usable configuration: its rate is a
-    # placeholder, used only because the library has none.
+    asked = []
+    monkeypatch.setattr(av.TinyTag, "get", lambda *a, **k: asked.append(k))
+    props = (await AudioAdapter().project(_write(tmp_path, "a.m4a", _m4a()))).media_properties
+    assert asked == []
+    assert props.duration_seconds == pytest.approx(470 * 1024 / 48000)
+    assert props.bitrate_bps == round(len(_m4a()) * 8 / (470 * 1024 / 48000))
+    assert (props.tracks[0].sample_rate_hz, props.tracks[0].channels) == (48000, 2)
+
+
+async def test_ad_302_nested_wave_atoms_are_damage_not_a_fault(tmp_path):
+    """AD-302: Deeply nested ``wave`` atoms are not followed; the file is still described."""
+    track = fx.stereo_aac(configured_channels=1, esds_in_wave=True, wave_depth=1200)
+    data = fx.Movie(brand=b"M4A ", timescale=48000, duration=470 * 1024, tracks=[track]).bytes()
+    props = (await AudioAdapter().project(_write(tmp_path, "deep.m4a", data))).media_properties
+    assert props.tracks[0].codec == "mp4a"
+    assert props.duration_seconds == pytest.approx(470 * 1024 / 48000)
+    props = (await VideoAdapter().project(_write(tmp_path, "deep.mov", data))).media_properties
+    assert props.tracks[0].codec == "mp4a"
+    # Only the one level QuickTime writes is searched: a configuration two
+    # levels down is not read, and the placeholder count is not reported.
+    track = fx.stereo_aac(configured_channels=1, esds_in_wave=True, wave_depth=2)
+    data = fx.Movie(brand=b"M4A ", timescale=48000, duration=470 * 1024, tracks=[track]).bytes()
+    props = (await AudioAdapter().project(_write(tmp_path, "two.m4a", data))).media_properties
+    assert props.tracks[0].channels is None
+
+
+async def test_ad_309_quicktime_version_one_entry_in_m4a(tmp_path):
+    """AD-309: A version-1 description with its configuration in ``wave`` is read as such."""
+    track = fx.stereo_aac(sound_version=1, esds_in_wave=True, configured_channels=1)
+    data = fx.Movie(brand=b"M4A ", timescale=48000, duration=470 * 1024, tracks=[track]).bytes()
+    props = (await AudioAdapter().project(_write(tmp_path, "v1.m4a", data))).media_properties
+    seconds = 470 * 1024 / 48000
+    assert (props.tracks[0].sample_rate_hz, props.tracks[0].channels) == (48000, 1)
+    assert props.bitrate_bps == round(len(data) * 8 / seconds)
+    # Apple Lossless: its configuration inside ``wave`` declares 96 kHz mono, 24-bit.
+    track = _alac(sound_version=1, alac_in_wave=True, configured_channels=1)
+    track.configured_sample_rate = 96000
+    data = fx.Movie(brand=b"M4A ", timescale=44100, duration=470 * 4096, tracks=[track]).bytes()
+    props = (await AudioAdapter().project(_write(tmp_path, "v1a.m4a", data))).media_properties
+    assert (props.tracks[0].sample_rate_hz, props.tracks[0].channels) == (96000, 1)
+    assert props.tracks[0].bit_depth == 16
+
+
+async def test_ad_309_version_two_figures_without_configuration(tmp_path):
+    """AD-309: A version-2 entry's rate stands alone; a configuration's layout outranks it."""
+    track = _alac(sample_rate=96000, sound_version=2, alac_cookie_length=0)
+    data = fx.Movie(brand=b"M4A ", timescale=96000, duration=470 * 4096, tracks=[track]).bytes()
+    props = (await AudioAdapter().project(_write(tmp_path, "v2a.m4a", data))).media_properties
+    assert (props.tracks[0].sample_rate_hz, props.tracks[0].channels) == (96000, 2)
+    track = fx.stereo_aac(sample_rate=48000, sound_version=2, configured_channels=1)
+    data = fx.Movie(brand=b"M4A ", timescale=48000, duration=470 * 1024, tracks=[track]).bytes()
+    props = (await AudioAdapter().project(_write(tmp_path, "v2c.m4a", data))).media_properties
+    assert props.tracks[0].channels == 1
+
+
+async def test_ad_303_clipped_ogg_without_a_tail_position_reports_no_duration(
+    tmp_path, monkeypatch
+):
+    """AD-303: An Ogg past the bound whose tail gives no position reports no duration."""
+    # The bound admits a few pages, so the clipped prefix has a playing time.
+    monkeypatch.setattr(av, "FIGURE_READ_BUDGET_BYTES", 16 << 10)
+    ident = b"\x01vorbis" + struct.pack("<IBIiiiBB", 0, 2, 44100, 0, 128000, 0, 0xB8, 1)
+    pages = fx.ogg_page(ident, sequence=0, granule=0, flags=0x02)
+    for n in range(1, 40):
+        pages += fx.ogg_page(b"\x00" * 4000, sequence=n, granule=44100 * n, flags=0)
+    data = pages + b"\x00" * (200 << 10)
+    props = (await AudioAdapter().project(_write(tmp_path, "c.ogg", data))).media_properties
+    assert (props.duration_seconds, props.bitrate_bps) == (None, None)
+
+
+async def test_ad_309_unconfigured_alac_entry_reports_no_placeholders(tmp_path):
+    """AD-309: An Apple Lossless entry without a configuration reports no rate or channels."""
     track = _alac(sample_rate=32000, alac_cookie_length=0)
     data = fx.Movie(brand=b"M4A ", timescale=32000, duration=470 * 4096, tracks=[track]).bytes()
     props = (await AudioAdapter().project(_write(tmp_path, "r.m4a", data))).media_properties
-    assert props.tracks[0].sample_rate_hz == 32000
+    assert (props.tracks[0].codec, props.tracks[0].sample_rate_hz) == ("alac", None)
+    assert props.tracks[0].channels is None
 
 
 async def test_ad_296_m4a_without_ftyp_keeps_its_duration(tmp_path):
@@ -875,17 +941,13 @@ async def test_ad_309_version_two_sound_description_rate(tmp_path):
     [{"configured_sample_rate": 20_000_000}, {"alac_cookie_length": 20}],
     ids=["implausible-rate", "short-configuration"],
 )
-async def test_ad_309_unusable_alac_configuration_rate_is_ignored(tmp_path, monkeypatch, overrides):
-    """AD-309: An implausible or truncated configuration rate leaves the library's figure."""
-    from types import SimpleNamespace
-
-    figures = SimpleNamespace(duration=1.0, bitrate=900, samplerate=88200, channels=2, bitdepth=16)
-    monkeypatch.setattr(av.TinyTag, "get", lambda *a, **k: figures)
+async def test_ad_309_unusable_alac_configuration_rate_is_ignored(tmp_path, overrides):
+    """AD-309: An implausible or truncated configuration rate leaves the rate unset."""
     track = _alac(sample_rate=44100, configured_channels=1, **overrides)
     data = fx.Movie(brand=b"M4A ", timescale=44100, duration=470 * 4096, tracks=[track]).bytes()
     props = (await AudioAdapter().project(_write(tmp_path, "u.m4a", data))).media_properties
-    expected_channels = 1 if "configured_sample_rate" in overrides else 2
-    assert (props.tracks[0].sample_rate_hz, props.tracks[0].channels) == (88200, expected_channels)
+    expected_channels = 1 if "configured_sample_rate" in overrides else None
+    assert (props.tracks[0].sample_rate_hz, props.tracks[0].channels) == (None, expected_channels)
     # The rest of the container is still read, including a later track.
     assert props.tracks[0].codec == "alac"
     data = _movie(tracks=[track, fx.hd_video()]).bytes()
@@ -1127,14 +1189,16 @@ def _pcm_m4a(channels: int) -> bytes:
     return fx.Movie(brand=b"M4A ", timescale=48000, duration=470 * 1024, tracks=[track]).bytes()
 
 
-async def test_ad_309_unconfigured_entry_count_yields_to_the_library(tmp_path, monkeypatch):
-    """AD-309: Without a decoder configuration the library's channel count stands."""
-    from types import SimpleNamespace
-
-    figures = SimpleNamespace(duration=1.0, bitrate=768, samplerate=48000, channels=1, bitdepth=16)
-    monkeypatch.setattr(av.TinyTag, "get", lambda *a, **k: figures)
-    props = (await AudioAdapter().project(_write(tmp_path, "p.m4a", _pcm_m4a(2)))).media_properties
-    assert props.tracks[0].channels == 1
+async def test_ad_309_pcm_entry_figures_stand(tmp_path):
+    """AD-309: An uncompressed entry's channel count and sample size are the stream's."""
+    props = (await AudioAdapter().project(_write(tmp_path, "p.m4a", _pcm_m4a(1)))).media_properties
+    track = props.tracks[0]
+    assert (track.codec, track.sample_rate_hz, track.channels, track.bit_depth) == (
+        "sowt",
+        48000,
+        1,
+        16,
+    )
 
 
 async def test_ad_309_entry_count_fills_in_when_the_library_fails(tmp_path, monkeypatch):

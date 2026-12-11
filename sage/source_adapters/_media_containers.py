@@ -405,6 +405,8 @@ def _read_stsd(data: bytes, state: _IsoState) -> None:
         if version == 2 and len(entry) >= 44:
             rate = struct.unpack(">d", entry[32:40])[0]
             channels = struct.unpack(">I", entry[40:44])[0]
+            if entry_type in _PCM_ENTRIES and len(entry) >= 52:
+                track.bit_depth = struct.unpack(">I", entry[48:52])[0] or None
             track.sample_rate_hz = round(rate) if 0 < rate < 1e7 else None
             # A version-2 description states its figures explicitly.
             track.channels_configured = bool(channels)
@@ -412,6 +414,8 @@ def _read_stsd(data: bytes, state: _IsoState) -> None:
         else:
             channels = struct.unpack(">H", entry[16:18])[0]
             track.sample_rate_hz = (struct.unpack(">I", entry[24:28])[0] >> 16) or None
+            if entry_type in _PCM_ENTRIES:
+                track.bit_depth = struct.unpack(">H", entry[18:20])[0] or None
         track.channels = channels or None
         # A compressed sample entry's channel count is a placeholder; the
         # decoder configuration that follows the entry declares the layout.
@@ -420,7 +424,8 @@ def _read_stsd(data: bytes, state: _IsoState) -> None:
         if entry_type == b"mp4a":
             configured = _aac_channels(entry, children)
         elif entry_type == b"alac":
-            configured, rate = _alac_config(entry, children)
+            configured, rate, depth = _alac_config(entry, children)
+            track.bit_depth = depth
             if rate is not None:
                 track.sample_rate_hz = rate
                 track.sample_rate_configured = True
@@ -428,6 +433,9 @@ def _read_stsd(data: bytes, state: _IsoState) -> None:
             track.channels = configured
             track.channels_configured = True
 
+
+# Uncompressed sample entries, whose counts and sample size are the stream's.
+_PCM_ENTRIES = frozenset({b"sowt", b"twos", b"lpcm", b"in24", b"in32", b"fl32", b"fl64", b"raw "})
 
 # AAC channel configurations 1 to 7; 7 is the 7.1 layout of eight channels.
 _AAC_CHANNELS = {1: 1, 2: 2, 3: 3, 4: 4, 5: 5, 6: 6, 7: 8}
@@ -447,76 +455,76 @@ def _descriptor(data: bytes, offset: int) -> tuple[int, int, int]:
     return tag, offset, length
 
 
-def _child_box(entry: bytes, offset: int, wanted: bytes) -> bytes | None:
-    """The payload of the first ``wanted`` box among a sample entry's children."""
+def _child_box(entry: bytes, offset: int, wanted: bytes, *, in_wave: bool = True) -> bytes | None:
+    """The payload of the first ``wanted`` box among a sample entry's children.
+
+    QuickTime nests a decoder configuration in a ``wave`` atom; that one level
+    is searched too, and no deeper.
+    """
+    wave = None
     while offset + 8 <= len(entry):
         size, kind = struct.unpack(">I4s", entry[offset : offset + 8])
         if size < 8:
-            return None
+            break
         if kind == wanted:
             return entry[offset + 8 : offset + size]
+        if kind == b"wave" and wave is None:
+            wave = entry[offset + 8 : offset + size]
         offset += size
+    if in_wave and wave is not None:
+        return _child_box(wave, 0, wanted, in_wave=False)
     return None
 
 
-def _alac_config(entry: bytes, offset: int) -> tuple[int | None, int | None]:
-    """The channel count and sample rate an Apple Lossless configuration declares."""
+def _alac_config(entry: bytes, offset: int) -> tuple[int | None, int | None, int | None]:
+    """The channel count, sample rate and bit depth an Apple Lossless configuration declares."""
     cookie = _child_box(entry, offset, b"alac")
     # Version and flags (4), frame length (4), five one-byte fields, the
     # channel count, maximum run (2), maximum frame bytes (4), average bit
     # rate (4), then the sample rate (4).
     if cookie is None or len(cookie) < 28:
-        return None, None
+        return None, None, None
     rate = struct.unpack(">I", cookie[24:28])[0]
-    return cookie[13] or None, rate if 0 < rate < 10_000_000 else None
+    return cookie[13] or None, rate if 0 < rate < 10_000_000 else None, cookie[9] or None
 
 
 def _aac_channels(entry: bytes, offset: int) -> int | None:
     """The channel count an ``esds`` box's AAC configuration declares."""
-    while offset + 8 <= len(entry):
-        size, kind = struct.unpack(">I4s", entry[offset : offset + 8])
-        if size < 8:
+    payload = _child_box(entry, offset, b"esds")
+    if payload is None:
+        return None
+    esds = payload[4:]  # after the box's version and flags
+    try:
+        tag, body, _ = _descriptor(esds, 0)
+        if tag != 0x03:
             return None
-        if kind == b"wave":
-            # QuickTime nests the decoder configuration in a ``wave`` atom.
-            nested = _aac_channels(entry[offset + 8 : offset + size], 0)
-            if nested is not None:
-                return nested
-        if kind == b"esds":
-            esds = entry[offset + 12 : offset + size]
-            try:
-                tag, body, _ = _descriptor(esds, 0)
-                if tag != 0x03:
-                    return None
-                flags = esds[body + 2]
-                body += 3
-                if flags & 0x80:
-                    body += 2
-                if flags & 0x40:
-                    body += 1 + esds[body]
-                if flags & 0x20:
-                    body += 2
-                tag, body, _ = _descriptor(esds, body)
-                if tag != 0x04:
-                    return None
-                tag, body, _ = _descriptor(esds, body + 13)
-                if tag != 0x05:
-                    return None
-                bits = int.from_bytes(esds[body : body + 4].ljust(4, b"\x00"), "big")
-                position = 5
-                if bits >> 27 == 31:
-                    position += 6
-                frequency = (bits >> (32 - position - 4)) & 0xF
-                position += 4
-                if frequency == 15:
-                    position += 24
-                    bits = int.from_bytes(esds[body : body + 8].ljust(8, b"\x00"), "big")
-                    return _AAC_CHANNELS.get((bits >> (64 - position - 4)) & 0xF)
-                return _AAC_CHANNELS.get((bits >> (32 - position - 4)) & 0xF)
-            except IndexError:
-                return None
-        offset += size
-    return None
+        flags = esds[body + 2]
+        body += 3
+        if flags & 0x80:
+            body += 2
+        if flags & 0x40:
+            body += 1 + esds[body]
+        if flags & 0x20:
+            body += 2
+        tag, body, _ = _descriptor(esds, body)
+        if tag != 0x04:
+            return None
+        tag, body, _ = _descriptor(esds, body + 13)
+        if tag != 0x05:
+            return None
+        bits = int.from_bytes(esds[body : body + 4].ljust(4, b"\x00"), "big")
+        position = 5
+        if bits >> 27 == 31:
+            position += 6
+        frequency = (bits >> (32 - position - 4)) & 0xF
+        position += 4
+        if frequency == 15:
+            position += 24
+            bits = int.from_bytes(esds[body : body + 8].ljust(8, b"\x00"), "big")
+            return _AAC_CHANNELS.get((bits >> (64 - position - 4)) & 0xF)
+        return _AAC_CHANNELS.get((bits >> (32 - position - 4)) & 0xF)
+    except IndexError:
+        return None
 
 
 def _fourcc(raw: bytes) -> str | None:

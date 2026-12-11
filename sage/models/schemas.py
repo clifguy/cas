@@ -641,8 +641,8 @@ class MediaProperties(BaseModel):
         default=None,
         ge=0,
         description=(
-            "Average bit rate in bits per second: as an MP3, M4A, WAV or FLAC stream "
-            "declares it, otherwise the file's size over its duration."
+            "Average bit rate in bits per second: as an MP3 or WAV stream declares it, "
+            "otherwise the file's size over its duration."
         ),
     )
     tracks: list[MediaTrack] = Field(

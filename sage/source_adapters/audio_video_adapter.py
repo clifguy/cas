@@ -77,6 +77,8 @@ _OGG_CODECS = (
     (b"\x80theora", "theora"),
 )
 _WAVE_CODECS = {1: "pcm", 3: "pcm_float"}
+# ISO base media sample entries whose version-0/1 channel count is a placeholder.
+_COMPRESSED_ENTRY_CODECS = frozenset({"mp4a", "alac"})
 _WAVE_EXTENSIBLE = 0xFFFE
 _MAX_RIFF_CHUNKS = 64
 
@@ -320,22 +322,27 @@ def _describe_audio(source_path: Path, expected: _Format) -> tuple[str, MediaPro
         size = source_path.stat().st_size
         ogg_seconds = containers.ogg_duration(handle, size) if expected.family == "ogg" else None
         handle.seek(0)
-        try:
-            reader = _BoundedReader(handle, FIGURE_READ_BUDGET_BYTES)
-            tag = TinyTag.get(file_obj=reader, tags=False)
-            clipped = reader.clipped
-        except Exception as exc:  # noqa: BLE001 -- a reader failure costs only the figures
-            logger.debug("Audio stream figures unavailable for %s: %s", source_path, exc)
-            tag, clipped = None, False
+        tag, clipped = None, False
+        # ISO base media audio is described by its own reader alone: the
+        # library reads QuickTime sound descriptions at fixed offsets that
+        # only the plain ISO layout satisfies.
+        if expected.family != "iso_bmff":
+            try:
+                reader = _BoundedReader(handle, FIGURE_READ_BUDGET_BYTES)
+                tag = TinyTag.get(file_obj=reader, tags=False)
+                clipped = reader.clipped
+            except Exception as exc:  # noqa: BLE001 -- a reader failure costs only the figures
+                logger.debug("Audio stream figures unavailable for %s: %s", source_path, exc)
         content_hash = _sha256(handle)
     fields: dict = {"media_type": expected.media_type}
     # An Ogg stream whose first codec is Theora is a video bitstream.
     track: dict = {"kind": "video" if codec == "theora" else "audio", "codec": codec}
     if tag is not None and track["kind"] == "audio":
-        # MPEG audio is measured by scanning frames, so a clipped read's
-        # duration and average rate describe only a prefix. Other families
-        # take both from headers read before any clipping.
-        measured = not (clipped and expected.family == "mpeg_audio")
+        # MPEG audio is measured by scanning frames and Ogg by walking pages,
+        # so a clipped read's duration and average rate describe only a
+        # prefix. WAV and FLAC take both from headers read before any
+        # clipping.
+        measured = not (clipped and expected.family in ("mpeg_audio", "ogg"))
         if measured:
             fields["duration_seconds"] = _positive(tag.duration)
         bitrate = _positive(tag.bitrate) if measured else None
@@ -345,36 +352,32 @@ def _describe_audio(source_path: Path, expected: _Format) -> tuple[str, MediaPro
             channels=_positive_int(tag.channels),
             bit_depth=_positive_int(tag.bitdepth),
         )
-    seconds = _positive(ogg_seconds)
-    if seconds is not None and track["kind"] == "audio":
+    if expected.family == "ogg" and track["kind"] == "audio":
         # The last page's granule position gives the whole stream's playing
-        # time; the average rate follows from it and the file's size. Where
-        # the tail gives none, the library's reading stands.
+        # time. Where the tail gives none, a whole (unclipped) library reading
+        # stands. Either way the average rate is the file's size over it.
+        seconds = _positive(ogg_seconds) or fields.get("duration_seconds")
         fields["duration_seconds"] = seconds
-        fields["bitrate_bps"] = _positive_int(size * 8 / seconds)
+        fields["bitrate_bps"] = _positive_int(size * 8 / seconds) if seconds else None
     if frame is not None:
         # The first frame header the stream was identified by is the stream's
         # own declaration; the library's figures can come from a later false
         # header in damaged audio.
         track["sample_rate_hz"], track["channels"] = frame
     if facts is not None:
-        # An explicit declaration (a decoder configuration or a version-2
-        # description) outranks the library's fixed-offset reading of the
-        # sample entry, whose older count for compressed audio is a
-        # placeholder; otherwise the library's figure stands, and the entry's
-        # own count fills in only where the library had none.
         if audio is not None:
-            # A sample entry's rate stands, except an Apple Lossless entry's
-            # without a configuration, which is a placeholder.
-            entry_rate_stands = audio.sample_rate_configured or (
-                audio.sample_rate_hz is not None and audio.codec != "alac"
-            )
-            if entry_rate_stands or track.get("sample_rate_hz") is None:
-                track["sample_rate_hz"] = audio.sample_rate_hz
-            if audio.channels_configured or track.get("channels") is None:
+            # A compressed entry's version-0/1 channel count, and an Apple
+            # Lossless entry's rate, are placeholders: only a configuration or
+            # a version-2 description declares them.
+            compressed = audio.codec in _COMPRESSED_ENTRY_CODECS
+            if audio.channels_configured or not compressed:
                 track["channels"] = audio.channels
-        if fields.get("duration_seconds") is None:
-            fields["duration_seconds"] = _positive(facts.duration_seconds)
+            if audio.sample_rate_configured or audio.codec != "alac":
+                track["sample_rate_hz"] = audio.sample_rate_hz
+            track["bit_depth"] = audio.bit_depth
+        seconds = _positive(facts.duration_seconds)
+        fields["duration_seconds"] = seconds
+        fields["bitrate_bps"] = _positive_int(size * 8 / seconds) if seconds else None
         fields["capture_time"] = facts.capture_time
         fields["capture_location"] = _location(facts.location)
         fields["capture_device"] = facts.device

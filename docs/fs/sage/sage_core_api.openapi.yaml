@@ -5194,8 +5194,8 @@ components:
           minimum: 0
           default: null
           description: >-
-            Average bit rate in bits per second: as an MP3, M4A, WAV or FLAC
-            stream declares it, otherwise the file's size over its duration.
+            Average bit rate in bits per second: as an MP3 or WAV stream
+            declares it, otherwise the file's size over its duration.
         tracks:
           type: array
           maxItems: 64

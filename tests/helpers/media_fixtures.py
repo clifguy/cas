@@ -69,8 +69,13 @@ class Track:
     configured_sample_rate: int | None = None
     # QuickTime writes a data handler (``alis``) in the media information.
     data_handler: bool = False
-    # 2 writes a QuickTime version-2 sound description (64-bit rate).
+    # 1 writes a QuickTime version-1 sound description (four packet fields
+    # follow the version-0 fields); 2 a version-2 one (64-bit rate).
     sound_version: int = 0
+    # Nests the ALAC configuration inside a QuickTime ``wave`` atom.
+    alac_in_wave: bool = False
+    # Wraps the decoder configuration in this many further ``wave`` atoms.
+    wave_depth: int = 1
     # Truncates the ALAC configuration's payload to this many bytes.
     alac_cookie_length: int | None = None
     # Nests the AAC ``esds`` inside a QuickTime ``wave`` atom.
@@ -106,8 +111,10 @@ def _sample_entry(track: Track) -> bytes:
             b"\x00" * 8
             + struct.pack(">HH", track.channels, 16)
             + b"\x00" * 4
-            + struct.pack(">I", track.sample_rate << 16)
+            + struct.pack(">I", (track.sample_rate << 16) & 0xFFFFFFFF)
         )
+        if track.sound_version == 1:
+            body = struct.pack(">H", 1) + body[2:] + struct.pack(">IIII", 1024, 0, 0, 2)
         if track.sound_version == 2:
             body = (
                 struct.pack(">H", 2)
@@ -117,9 +124,13 @@ def _sample_entry(track: Track) -> bytes:
                 + struct.pack(">IIIII", 0x7F000000, 16, 0, 0, 1024)
             )
         if track.codec == b"mp4a":
-            body += box(b"wave", _esds(track)) if track.esds_in_wave else _esds(track)
+            config = _esds(track)
+            if track.esds_in_wave:
+                for _ in range(track.wave_depth):
+                    config = box(b"wave", config)
+            body += config
         elif track.codec == b"alac":
-            body += full_box(
+            cookie = full_box(
                 b"alac",
                 struct.pack(
                     ">IBBBBBBHIII",
@@ -136,6 +147,7 @@ def _sample_entry(track: Track) -> bytes:
                     track.configured_sample_rate or track.sample_rate,
                 )[: track.alac_cookie_length],
             )
+            body += box(b"wave", cookie) if track.alac_in_wave else cookie
     return box(track.codec, head + body)
 
 

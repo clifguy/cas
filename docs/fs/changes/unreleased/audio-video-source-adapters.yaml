@@ -23,8 +23,8 @@ for_callers: >-
   found by its title, tags, metadata and edges; a transcript is a separate
   document linked to it. Its indexing completes at ingest, so indexed_at is
   set. Reads report media_properties: media type, duration, average bit rate
-  (as an MP3, M4A, WAV or FLAC stream declares it, otherwise the file's size
-  over its duration), displayed width and height for video, and each audio and
+  (as an MP3 or WAV stream declares it, otherwise the file's size over its
+  duration), displayed width and height for video, and each audio and
   video track with its codec as the container names it (an ISO base media
   sample entry code such as avc1 or mp4a, a Matroska codec ID such as V_VP9,
   or a format name such as mp3, flac, vorbis, opus or pcm) and its sample
@@ -32,9 +32,11 @@ for_callers: >-
   are reported where QuickTime metadata declares them, and capture time where
   the container fixes its offset. Properties are read from container headers
   without decoding the stream, with reads bounded per file; an Ogg stream's
-  duration is read from its last page, and an MPEG audio file too damaged or
-  padded to measure within the bound reports no duration or bit rate (other
-  families take both from headers). A recording whose header metadata is
+  duration is read from its last page, and an MPEG audio or Ogg file whose
+  duration cannot be measured within the bound reports no duration or bit
+  rate. M4A audio is described by the ISO base media reader alone, which
+  reports a compressed track's channel count only where a decoder
+  configuration or a version-2 description declares it. A recording whose header metadata is
   damaged is still ingested with the properties that could be read, while a
   file whose bytes are not the container its extension names is refused as unreadable.
   A container declaring more than 64 tracks reports the first 64, and a
