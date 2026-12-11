@@ -295,6 +295,9 @@ async def test_bootstrap_adds_the_column_to_a_vault_provisioned_without_it(
         "AND column_name = 'media_properties'"
     )
     async with pg_pool.connection() as conn:
+        # A freshly provisioned vault declares the same column the upgrade adds.
+        fresh = await (await conn.execute(column_query, (pg_schema,))).fetchall()
+        assert fresh == [("jsonb", "YES", None)]
         await conn.execute("ALTER TABLE documents DROP COLUMN media_properties")
         try:
             assert await (await conn.execute(column_query, (pg_schema,))).fetchall() == []
