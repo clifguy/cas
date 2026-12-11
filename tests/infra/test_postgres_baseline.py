@@ -27,7 +27,8 @@ def test_converged_ci_preserves_required_coverage() -> None:
     jobs = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text())["jobs"]
     assert "storage-deploy-floor" not in jobs
     assert jobs["test"]["services"]["postgres"]["image"] == (
-        "pgvector/pgvector:pg${{ needs.versions.outputs.postgres_dev_major }}"
+        "pgvector/pgvector:${{ needs.versions.outputs.pgvector }}"
+        "-pg${{ needs.versions.outputs.postgres_dev_major }}"
     )
     commands = [step.get("run", "") for step in jobs["test"]["steps"]]
     suite = [command for command in commands if ".venv/bin/pytest" in command]

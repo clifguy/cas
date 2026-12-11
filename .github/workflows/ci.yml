@@ -123,6 +123,7 @@ jobs:
     timeout-minutes: 2
     outputs:
       postgres_dev_major: ${{ steps.declared.outputs.postgres_dev_major }}
+      pgvector: ${{ steps.declared.outputs.pgvector }}
       python: ${{ steps.declared.outputs.python }}
       node: ${{ steps.declared.outputs.node }}
     steps:
@@ -135,10 +136,12 @@ jobs:
         run: |
           set -euo pipefail
           postgres_dev_major="$(jq -er .postgres.dev_major versions.json)"
+          pgvector="$(jq -er .postgres.pgvector versions.json)"
           python="$(jq -er .python.version versions.json)"
           node="$(jq -er .node.major versions.json)"
           {
             echo "postgres_dev_major=$postgres_dev_major"
+            echo "pgvector=$pgvector"
             echo "python=$python"
             echo "node=$node"
           } >> "$GITHUB_OUTPUT"
@@ -156,9 +159,11 @@ jobs:
       # built on the official postgres image, the `pgstattuple` contrib module
       # the bootstrap enables. The storage harness creates disposable schemas
       # in this throwaway container DB; SAGE_TEST_PG_DSN (set on the pytest step)
-      # points at it.
+      # points at it. The tag names the pgvector release as well as the major:
+      # a bare major tag follows each new release, and a release can change
+      # index behavior under the suite without any change here.
       postgres:
-        image: pgvector/pgvector:pg${{ needs.versions.outputs.postgres_dev_major }}
+        image: pgvector/pgvector:${{ needs.versions.outputs.pgvector }}-pg${{ needs.versions.outputs.postgres_dev_major }}
         env:
           POSTGRES_USER: postgres
           POSTGRES_PASSWORD: postgres
@@ -735,7 +740,7 @@ jobs:
       # Same pgvector image as the test job: the e2e SAGE backend externalizes
       # graph and content state to it (CAS-ADR-042).
       postgres:
-        image: pgvector/pgvector:pg${{ needs.versions.outputs.postgres_dev_major }}
+        image: pgvector/pgvector:${{ needs.versions.outputs.pgvector }}-pg${{ needs.versions.outputs.postgres_dev_major }}
         env:
           POSTGRES_USER: postgres
           POSTGRES_PASSWORD: postgres

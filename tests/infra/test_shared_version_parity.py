@@ -44,6 +44,7 @@ from tests.helpers.versions import (
     major_of,
     node_major,
     parse_ruff_target,
+    pgvector_version,
     postgres_client_major,
     postgres_deploy_major,
     postgres_dev_major,
@@ -87,13 +88,18 @@ SYSTEM_INTERPRETER_SCRIPTS: Final[tuple[Path, ...]] = (
     REPO_ROOT / "deploy" / "sharepoint_validate.py",
 )
 
-_PGVECTOR_TAG = re.compile(r"pgvector/pgvector:pg(?P<tag>[^\s\"']+)")
+# A release-and-major tag. A bare major tag (``pg17``) does not match: it moves
+# to each new pgvector release, so a service on one is not pinned to anything.
+_PGVECTOR_TAG = re.compile(r"pgvector/pgvector:(?P<release>.+?)-pg(?P<major>[^\s\"']+)")
 
 # The exact image reference each Postgres service must carry. Compared by
 # equality rather than containment: containment constrains only that the
 # expression appears somewhere in the string, which an image like
 # ``pgvector/pgvector:pg16-${{ ... }}`` satisfies while pinning the wrong tag.
-_DEV_IMAGE: Final[str] = "pgvector/pgvector:pg${{ needs.versions.outputs.postgres_dev_major }}"
+_DEV_IMAGE: Final[str] = (
+    "pgvector/pgvector:${{ needs.versions.outputs.pgvector }}"
+    "-pg${{ needs.versions.outputs.postgres_dev_major }}"
+)
 _BICEP_LINE_COMMENT = re.compile(r"//.*$", re.MULTILINE)
 
 
@@ -243,7 +249,13 @@ def test_manifest_declares_every_shared_component() -> None:
     them all is the check. Strings rather than numbers because Bicep's
     ``version`` property takes a string and a JSON ``3.14`` would be a float.
     """
-    for accessor in (postgres_deploy_major, postgres_dev_major, python_version, node_major):
+    for accessor in (
+        postgres_deploy_major,
+        postgres_dev_major,
+        pgvector_version,
+        python_version,
+        node_major,
+    ):
         accessor()
     assert major_of(postgres_dev_major()) >= major_of(postgres_deploy_major()), (
         "the development Postgres major must not sit below the deploy floor; the floor "
@@ -441,6 +453,7 @@ def test_service_images_are_the_development_major() -> None:
 EXPECTED_PRELUDE_BINDINGS: Final[dict[str, str]] = {
     "postgres_deploy_major": ".postgres.deploy_major",
     "postgres_dev_major": ".postgres.dev_major",
+    "pgvector": ".postgres.pgvector",
     "python": ".python.version",
     "node": ".node.major",
 }
@@ -609,7 +622,7 @@ def test_versions_prelude_writes_exactly_the_outputs_it_declares() -> None:
     """Each declared output is written, and each written key is declared.
 
     A declared-but-unwritten output resolves to the empty string at run time --
-    an image tag of ``pgvector/pgvector:pg`` -- rather than failing the workflow
+    an image tag of ``pgvector/pgvector:-pg`` -- rather than failing the workflow
     parse, so the consuming job runs against nothing. A written-but-undeclared
     key is dead work that reads as a binding.
     """
@@ -642,7 +655,7 @@ def test_versions_prelude_outputs_every_consumed_key() -> None:
 
     A ``needs.versions.outputs.<key>`` reference to an output the prelude does
     not declare resolves to the empty string at run time -- an image tag of
-    ``pgvector/pgvector:pg`` -- rather than failing the workflow parse. Nothing
+    ``pgvector/pgvector:-pg`` -- rather than failing the workflow parse. Nothing
     else in this suite would notice.
     """
     for path in sorted(WORKFLOWS_DIR.glob("*.yml")):
@@ -974,7 +987,7 @@ def test_control_service_image_walk_detects_a_literal_tag() -> None:
           probe:
             services:
               postgres:
-                image: pgvector/pgvector:pg99
+                image: pgvector/pgvector:0.9.9-pg99
         """
     )
     job = workflow["jobs"]["probe"]
@@ -983,7 +996,21 @@ def test_control_service_image_walk_detects_a_literal_tag() -> None:
     assert "needs.versions.outputs." not in image, (
         "the unbound-image predicate must reject a literal tag"
     )
-    assert _PGVECTOR_TAG.search(image).group("tag") == "99"
+    match = _PGVECTOR_TAG.search(image)
+    assert match is not None
+    assert (match.group("release"), match.group("major")) == ("0.9.9", "99")
+
+
+def test_control_service_image_walk_rejects_a_bare_major_tag() -> None:
+    """A tag naming only the major is unparseable, so the walk reports it.
+
+    ``pgvector/pgvector:pg17`` moves to each new pgvector release. Rejecting it
+    is what keeps a service from drifting off the declared release while still
+    running the declared major.
+    """
+    assert _PGVECTOR_TAG.search("pgvector/pgvector:pg17") is None
+    bound = "pgvector/pgvector:pg${{ needs.versions.outputs.postgres_dev_major }}"
+    assert _PGVECTOR_TAG.search(bound) is None
 
 
 def test_control_version_pin_walk_finds_pins_by_action() -> None:

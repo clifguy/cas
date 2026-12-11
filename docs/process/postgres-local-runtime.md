@@ -23,6 +23,10 @@ brew install pg_repack       # optional: online bloat reclamation (used later)
 `pgvector` and `pg_repack` must be built for the **same** Postgres major version
 as the running server. If you upgrade the server major version, reinstall both.
 
+CI and the deployed server run the pgvector release `versions.json` declares
+(`postgres.pgvector`). Homebrew's formula follows upstream and may be newer; the suite
+warns when the installed library differs from the declaration.
+
 `pgvector` must also be **0.8.0 or later**: semantic search uses the HNSW index's
 iterative scan, which earlier releases lack. Opening a vault refuses a server whose
 installed library is older, naming the version it found. The check runs per vault,

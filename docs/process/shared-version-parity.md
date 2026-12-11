@@ -15,7 +15,7 @@ each consumer reaches it, and the one hazard that constrains how a value can be 
 ## The declaration
 
 [`versions.json`](../../versions.json) at the repository root, holding the Postgres majors,
-the Python version and the Node major.
+the pgvector release, the Python version and the Node major.
 
 JSON rather than the YAML this repository prefers for human-edited configuration: Bicep can
 read JSON and text at compile time and has no YAML loader, and the manifest is read by four
@@ -58,6 +58,22 @@ from a runner. Layer 4 is `tests/infra/test_workstation_postgres_major.py`, whic
 CI, where the service container's tag is derived from the declaration so a mismatch means the
 derivation did not take effect, and warns on a workstation, where the server is the
 developer's own and the steering document permits the workstation to lag.
+`tests/infra/test_workstation_pgvector_version.py` does the same for the pgvector release.
+
+## The pgvector release
+
+`postgres.pgvector` names the release of the `vector` extension. The CI service images carry
+it in their tag (`pgvector/pgvector:<release>-pg<major>`) rather than following the bare
+major tag, which moves to each new release. The parity gate rejects a bare major tag.
+
+The deployed server is the constraint: Azure Database for PostgreSQL ships the pgvector
+releases it supports through its own maintenance, and a server cannot install another. So the
+declaration follows the release the deployed server runs, and moves only after Azure ships the
+next one. The control plane does not report the installed extension release, so layer 3 has
+no check for it; confirm the server's release from Azure's maintenance notes, or with
+`SELECT extversion FROM pg_extension WHERE extname = 'vector'` on the server, before moving the
+declaration. Homebrew's `pgvector` formula follows upstream and can be newer than the
+declaration; layer 4 reports that on a workstation.
 
 ## PostgreSQL serving baseline and retained migration
 

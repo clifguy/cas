@@ -2,7 +2,7 @@
 
 ``versions.json`` at the repository root is the single declaration of each
 version that more than one toolchain has to agree on: the Postgres majors, the
-Python version, the Node major. Consumers that can read a file at the moment
+pgvector release, the Python version, the Node major. Consumers that can read a file at the moment
 they need the value do so directly -- the infrastructure template at compile
 time, the workflows through a prelude job's outputs, the test suite through
 this module. Consumers that structurally cannot (a Dockerfile ``FROM`` line, a
@@ -59,6 +59,11 @@ def postgres_deploy_major() -> str:
 def postgres_dev_major() -> str:
     """Major PostgreSQL version the workstation and the CI service containers run."""
     return _declared("postgres", "dev_major")
+
+
+def pgvector_version() -> str:
+    """The pgvector release the workstation, the CI service containers and the server run."""
+    return _declared("postgres", "pgvector")
 
 
 def python_version() -> str:
