@@ -178,6 +178,14 @@ def test_media_properties_refuse_numbers_the_stored_record_cannot_hold(props):
         MediaProperties(media_type="video/mp4", **props)
 
 
+@pytest.mark.parametrize("device", ["Example Camera\x00\x00", "Example \ud800 Camera"])
+def test_capture_device_refuses_text_the_stored_record_cannot_hold(device):
+    """jsonb holds no NUL character and no unpaired surrogate."""
+    with pytest.raises(ValidationError):
+        MediaProperties(media_type="image/jpeg", capture_device=device)
+    assert MediaProperties(media_type="image/jpeg", capture_device="Caméra\t1").capture_device
+
+
 def test_capture_time_carries_its_offset_or_is_unset():
     """The published form is an RFC 3339 date-time, which requires an offset."""
     aware = MediaProperties(media_type="image/jpeg", capture_time="2026-12-01T10:00:00+09:00")
@@ -282,7 +290,7 @@ async def test_bootstrap_adds_the_column_to_a_vault_provisioned_without_it(
     from sage.storage.postgres.schema import bootstrap_schema
 
     column_query = (
-        "SELECT is_nullable, column_default FROM information_schema.columns "
+        "SELECT data_type, is_nullable, column_default FROM information_schema.columns "
         "WHERE table_schema = %s AND table_name = 'documents' "
         "AND column_name = 'media_properties'"
     )
@@ -300,7 +308,7 @@ async def test_bootstrap_adds_the_column_to_a_vault_provisioned_without_it(
                 "ALTER TABLE documents ADD COLUMN IF NOT EXISTS media_properties jsonb"
             )
             await conn.commit()
-    assert rows == [("YES", None)]
+    assert rows == [("jsonb", "YES", None)]
 
     doc = await _persist(
         graph_store,

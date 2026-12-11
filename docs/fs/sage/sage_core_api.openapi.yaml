@@ -5164,7 +5164,9 @@ components:
         capture_device:
           type: [string, "null"]
           default: null
-          description: The capturing device, as the recording names it.
+          description: >-
+            The capturing device, as the recording names it. Contains no NUL
+            character, which the stored record cannot hold.
 
     Document:
       type: object

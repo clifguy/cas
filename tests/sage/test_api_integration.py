@@ -1059,8 +1059,9 @@ def png_registered_as(monkeypatch):
     _clear()
 
 
+@pytest.mark.parametrize("media_type", ["image", "audio", "video"])
 async def test_open_document_refuses_a_media_extension_even_when_registered(
-    client, monkeypatch, tmp_vault_dir, png_registered_as
+    client, monkeypatch, tmp_vault_dir, png_registered_as, media_type
 ):
     """A media adapter's extension does not join the OS-open allow-list.
 
@@ -1069,14 +1070,16 @@ async def test_open_document_refuses_a_media_extension_even_when_registered(
     """
     from sage.models.enums import SourceType
 
-    png_registered_as(SourceType.IMAGE)
+    png_registered_as(SourceType(media_type))
     calls = _recording_popen(monkeypatch)
     doc_id = await _ingest_markdown_named(client, tmp_vault_dir, "shot.png")
 
     resp = await client.post(f"/sage_vaults/test_vault/documents/{doc_id}/open")
 
     assert resp.status_code == 400
-    assert resp.json()["code"] == "open_extension_not_allowed"
+    body = resp.json()
+    assert body["code"] == "open_extension_not_allowed"
+    assert "non-media" in body["message"]
     assert calls == []
 
 

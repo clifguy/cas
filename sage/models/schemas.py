@@ -570,6 +570,20 @@ MEDIA_TYPE_PATTERN = (
 MediaTypeStr = Annotated[str, Field(pattern=MEDIA_TYPE_PATTERN)]
 
 
+def _jsonb_storable_text(value: str) -> str:
+    """Refuse text a jsonb value cannot hold: a NUL or an unpaired surrogate."""
+    if "\x00" in value:
+        raise ValueError("must not contain a NUL character")
+    try:
+        value.encode("utf-8")
+    except UnicodeEncodeError as exc:
+        raise ValueError("must be valid Unicode text") from exc
+    return value
+
+
+_JsonbTextStr = Annotated[str, AfterValidator(_jsonb_storable_text)]
+
+
 class MediaProperties(BaseModel):
     """Intrinsic properties of a media recording (CAS-ADR-061).
 
@@ -605,8 +619,12 @@ class MediaProperties(BaseModel):
     capture_location: MediaCaptureLocation | None = Field(
         default=None, description="Where the recording was captured, as it declares."
     )
-    capture_device: str | None = Field(
-        default=None, description="The capturing device, as the recording names it."
+    capture_device: _JsonbTextStr | None = Field(
+        default=None,
+        description=(
+            "The capturing device, as the recording names it. Contains no NUL "
+            "character, which the stored record cannot hold."
+        ),
     )
 
 
