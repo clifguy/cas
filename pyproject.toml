@@ -50,6 +50,13 @@ dependencies = [
     "openpyxl>=3.1.5",
     "pdfplumber>=0.11",
     "pypdf>=6.11.0",
+    # Image source adapter (CAS-ADR-061): decodes still images to read their
+    # dimensions and embedded capture metadata and to rasterize them for OCR.
+    # Pillow is already present through pdfplumber and python-pptx; declared
+    # here because server code imports it directly. pillow-heif registers the
+    # HEIC/HEIF decoder Pillow lacks, and ships libheif in its wheels.
+    "Pillow>=10.0",
+    "pillow-heif>=1.0",
     "markdown-it-py>=3.0",
     "mdit-py-plugins>=0.4.0",
     # Postgres storage engine: async driver + connection pool (`pool` adds

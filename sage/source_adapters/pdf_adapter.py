@@ -20,13 +20,11 @@ import contextlib
 import hashlib
 import io
 import logging
-import os
 import re
 import sys
 import tempfile
 import threading
 from collections.abc import Iterator
-from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -34,6 +32,7 @@ import pdfplumber
 import pypdf
 
 from sage.adapters.interfaces import HEADING_PATH_SEPARATOR
+from sage.source_adapters._ocr import get_ocr_executor, ocr_tempdir_off_tmp
 from sage.source_adapters.base import (
     HeadingNode,
     ProjectionResult,
@@ -55,12 +54,6 @@ _TITLE_MAX_LINE_CHARS = 120
 # pathological page cannot stall the pipeline unbounded.
 _OCR_JOBS = 1
 _OCR_TESSERACT_TIMEOUT_SECONDS = 180.0
-
-# Path prefixes leptonica (via tesseract/ocrmypdf) cannot read on macOS: it
-# rewrites a leading ``/tmp`` in an image path to the Darwin per-user temp dir
-# and then fails to open the file.
-_TMP_PREFIXES = ("/tmp", "/private/tmp")  # noqa: S108 -- comparison target, not a write path
-
 
 _CID_PATTERN = re.compile(r"\(cid:(\d+)\)")
 
@@ -316,49 +309,6 @@ def _extract_from_path(
     return page_texts, outline_entries, info_title, actual_page_count, pages_extracted
 
 
-def _safe_ocr_tempdir() -> str | None:
-    """Return a non-``/tmp`` directory for OCR intermediates, or ``None``.
-
-    ``ocrmypdf`` builds the intermediate page raster under ``tempfile.tempdir``
-    and hands its path to tesseract. On macOS, leptonica cannot read an image
-    rooted under ``/tmp`` (see ``_TMP_PREFIXES``), so when the process temp dir
-    resolves under ``/tmp`` the raster must be routed elsewhere: ``$TMPDIR``
-    when it is itself off ``/tmp``, otherwise ``~/.cache``. Returns ``None``
-    (a no-op signal) when the temp dir is already safe.
-    """
-    if not tempfile.gettempdir().startswith(_TMP_PREFIXES):
-        return None
-    env_tmp = os.environ.get("TMPDIR") or ""
-    if env_tmp and not env_tmp.startswith(_TMP_PREFIXES):
-        base = env_tmp
-    else:
-        base = os.path.expanduser("~/.cache")
-    os.makedirs(base, exist_ok=True)
-    return base
-
-
-@contextlib.contextmanager
-def _ocr_tempdir_off_tmp() -> Iterator[None]:
-    """Scope ``tempfile.tempdir`` off ``/tmp`` for an OCR call, or no-op.
-
-    A near no-op where the process temp dir already resolves off ``/tmp``
-    (``_safe_ocr_tempdir`` returns ``None``); otherwise point
-    ``tempfile.tempdir`` at the safe base for the duration of the call so the
-    intermediate raster ocrmypdf writes lands where leptonica can read it,
-    restoring the prior value afterward.
-    """
-    base = _safe_ocr_tempdir()
-    if base is None:
-        yield
-        return
-    saved = tempfile.tempdir
-    tempfile.tempdir = base
-    try:
-        yield
-    finally:
-        tempfile.tempdir = saved
-
-
 def _ocr_to_tempfile(source_path: Path) -> Path:
     """OCR ``source_path`` to a new tempfile and return the tempfile path.
 
@@ -369,7 +319,7 @@ def _ocr_to_tempfile(source_path: Path) -> Path:
     tempfile on success.
 
     The output tempfile and the intermediate raster are routed off ``/tmp``
-    via ``_ocr_tempdir_off_tmp`` so OCR succeeds when ``$TMPDIR`` resolves
+    via ``ocr_tempdir_off_tmp`` so OCR succeeds when ``$TMPDIR`` resolves
     under ``/tmp`` (leptonica cannot read a ``/tmp``-rooted image on macOS).
     """
     try:
@@ -381,7 +331,7 @@ def _ocr_to_tempfile(source_path: Path) -> Path:
             f"binaries (brew install tesseract ghostscript)."
         ) from e
 
-    with _ocr_tempdir_off_tmp():
+    with ocr_tempdir_off_tmp():
         out = tempfile.NamedTemporaryFile(suffix=".pdf", delete=False)
         out.close()
         try:
@@ -408,26 +358,6 @@ def _ocr_to_tempfile(source_path: Path) -> Path:
             detail = redact_temp_base(detail, tempfile.gettempdir(), source_path)
             raise ValueError(f"OCR failed for {source_path}: {detail}") from e
     return Path(out.name)
-
-
-_OCR_EXECUTOR: ThreadPoolExecutor | None = None
-
-
-def _get_ocr_executor() -> ThreadPoolExecutor:
-    """Return the process-wide OCR executor, creating it on first use.
-
-    OCR is blocking (ocrmypdf drives tesseract and ghostscript), so it runs off
-    the event loop on a dedicated thread -- the same offload idiom the embedding
-    and abstraction stages use. ``max_workers=1`` serializes OCR: ocrmypdf keeps
-    process-global plugin state that is unsafe to run concurrently, and one
-    worker bounds peak memory on the single cloud replica. Module-level (not
-    per-adapter) so it is shared across adapter instances and lives for the
-    process, never leaking a thread per projection.
-    """
-    global _OCR_EXECUTOR
-    if _OCR_EXECUTOR is None:
-        _OCR_EXECUTOR = ThreadPoolExecutor(max_workers=1, thread_name_prefix="sage-ocr")
-    return _OCR_EXECUTOR
 
 
 def _ocr_and_extract(
@@ -534,7 +464,7 @@ class PdfAdapter(SourceAdapter):
                 _ocr_page_count,
                 _ocr_pages_extracted,
             ) = await loop.run_in_executor(
-                _get_ocr_executor(), _ocr_and_extract, source_path, max_pages
+                get_ocr_executor(), _ocr_and_extract, source_path, max_pages
             )
 
             total_chars = sum(len(p.strip()) for p in page_texts)

@@ -258,6 +258,8 @@ _REFUSED_PARAMETERS = [
     ("xlsx", "preview_rows", True),
     ("xlsx", "max_sheets", -1),
     ("docx", "heading_style_map", {"Custom Section": 10}),
+    ("image", "max_pixels", 0),
+    ("image", "ocr_timeout_seconds", "3"),
 ]
 
 
@@ -287,6 +289,8 @@ def test_adapter_defaults_refuses_a_parameter_the_adapter_cannot_use(
         ("xlsx", "preview_rows", 10),
         ("xlsx", "max_sheets", None),
         ("docx", "heading_style_map", {"Custom Section": 2}),
+        ("image", "max_pixels", 1),
+        ("image", "ocr_timeout_seconds", 3),
     ],
 )
 def test_adapter_defaults_accepts_a_parameter_the_adapter_can_use(

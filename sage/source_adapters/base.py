@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     from sage.models.discovery import EvidencePackage, SelectionConfig
+    from sage.models.schemas import MediaProperties
     from sage.source_adapters.structure import FactLimits, FactStream
 
 # Filename-derived tier3 extraction for ADR sources. The cas vault names
@@ -233,6 +234,9 @@ class ProjectionResult:
     projection_complete: bool | None = None
     projection_limitations: tuple[str, ...] = ()
     passages: list[ProjectedPassage] | None = None
+    # Intrinsic properties of a media recording (CAS-ADR-061), system-populated
+    # on the document record. None for every other source.
+    media_properties: "MediaProperties | None" = None
 
 
 def discovery_configuration(config: dict | None) -> tuple["SelectionConfig", "FactLimits"]:

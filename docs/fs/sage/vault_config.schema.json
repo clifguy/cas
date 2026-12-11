@@ -154,6 +154,16 @@
             "type": "integer",
             "minimum": 1,
             "description": "For the pdf adapter: cap on pages projected from one document."
+          },
+          "max_pixels": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "For the image adapter: the largest image, in pixels (width times height), decoded for text extraction. A larger image is still retained, described by the media type and the displayed dimensions its header declares, and its projection is reported limited with max_pixels."
+          },
+          "ocr_timeout_seconds": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "For the image adapter: time allowed for text extraction from one image. Running past it leaves the image retained and its projection reported limited with ocr_timeout."
           }
         }
       }
