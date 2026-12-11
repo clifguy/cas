@@ -34,9 +34,11 @@ for_callers: >-
   without decoding the stream, with reads bounded per file; an Ogg stream's
   duration is read from its last page, and an MPEG audio or Ogg file whose
   duration cannot be measured within the bound reports no duration or bit
-  rate. M4A audio is described by the ISO base media reader alone, which
-  reports a compressed track's channel count only where a decoder
-  configuration or a version-2 description declares it. A recording whose header metadata is
+  rate. M4A audio is described by the ISO base media reader alone. In every
+  ISO base media file, a sample entry's rate, channel count and sample size
+  are reported only where its codec makes them the stream's, otherwise from
+  the codec's configuration (AAC, Apple Lossless, FLAC, ISO PCM) or a
+  version-2 description. A recording whose header metadata is
   damaged is still ingested with the properties that could be read, while a
   file whose bytes are not the container its extension names is refused as unreadable.
   A container declaring more than 64 tracks reports the first 64, and a

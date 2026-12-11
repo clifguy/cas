@@ -17,9 +17,10 @@ transcript, is a separate document linked to it by an edge.
 
 A file is admitted only when its first bytes are the container its extension
 names. Structure comes from the bounded header readers in
-``_media_containers``; audio stream figures come from tinytag. Neither decodes
-the coded stream. A recognized container whose metadata is damaged is still
-admitted, with the facts that could be read.
+``_media_containers``, which also give an ISO base media file's audio figures;
+other audio stream figures come from tinytag. Neither decodes the coded stream.
+A recognized container whose metadata is damaged is still admitted, with the
+facts that could be read.
 """
 
 import asyncio
@@ -77,8 +78,6 @@ _OGG_CODECS = (
     (b"\x80theora", "theora"),
 )
 _WAVE_CODECS = {1: "pcm", 3: "pcm_float"}
-# ISO base media sample entries whose version-0/1 channel count is a placeholder.
-_COMPRESSED_ENTRY_CODECS = frozenset({"mp4a", "alac"})
 _WAVE_EXTENSIBLE = 0xFFFE
 _MAX_RIFF_CHUNKS = 64
 
@@ -366,14 +365,10 @@ def _describe_audio(source_path: Path, expected: _Format) -> tuple[str, MediaPro
         track["sample_rate_hz"], track["channels"] = frame
     if facts is not None:
         if audio is not None:
-            # A compressed entry's version-0/1 channel count, and an Apple
-            # Lossless entry's rate, are placeholders: only a configuration or
-            # a version-2 description declares them.
-            compressed = audio.codec in _COMPRESSED_ENTRY_CODECS
-            if audio.channels_configured or not compressed:
-                track["channels"] = audio.channels
-            if audio.sample_rate_configured or audio.codec != "alac":
-                track["sample_rate_hz"] = audio.sample_rate_hz
+            # The reader records only the figures the entry declares
+            # authoritatively, for this path and the video path alike.
+            track["sample_rate_hz"] = audio.sample_rate_hz
+            track["channels"] = audio.channels
             track["bit_depth"] = audio.bit_depth
         seconds = _positive(facts.duration_seconds)
         fields["duration_seconds"] = seconds

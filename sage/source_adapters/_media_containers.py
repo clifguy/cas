@@ -54,12 +54,6 @@ class TrackFacts:
     quarter_turn: bool = False
     sample_rate_hz: int | None = None
     channels: int | None = None
-    # Whether ``channels`` is an explicit declaration (a decoder configuration
-    # or a version-2 sound description) rather than a version-0/1 sample
-    # entry's count, which for compressed audio is a placeholder.
-    channels_configured: bool = False
-    # Likewise for ``sample_rate_hz``.
-    sample_rate_configured: bool = False
     bit_depth: int | None = None
     frame_rate: float | None = None
     # ISO base media bookkeeping for the frame rate.
@@ -401,44 +395,97 @@ def _read_stsd(data: bytes, state: _IsoState) -> None:
         track.width = track.width or width or None
         track.height = track.height or height or None
     elif track.kind == "audio" and len(entry) >= 28:
-        version = struct.unpack(">H", entry[8:10])[0]
-        if version == 2 and len(entry) >= 44:
-            rate = struct.unpack(">d", entry[32:40])[0]
-            channels = struct.unpack(">I", entry[40:44])[0]
-            if entry_type in _PCM_ENTRIES and len(entry) >= 52:
-                track.bit_depth = struct.unpack(">I", entry[48:52])[0] or None
-            track.sample_rate_hz = round(rate) if 0 < rate < 1e7 else None
-            # A version-2 description states its figures explicitly.
-            track.channels_configured = bool(channels)
-            track.sample_rate_configured = track.sample_rate_hz is not None
-        else:
-            channels = struct.unpack(">H", entry[16:18])[0]
-            track.sample_rate_hz = (struct.unpack(">I", entry[24:28])[0] >> 16) or None
-            if entry_type in _PCM_ENTRIES:
-                track.bit_depth = struct.unpack(">H", entry[18:20])[0] or None
+        _read_audio_entry(track, entry_type, entry, iso_version=data[0])
+
+
+# QuickTime PCM codes whose sample-size field is the stream's width (8 or 16).
+_PCM_SIZED = frozenset({b"sowt", b"twos", b"raw ", b"NONE"})
+# QuickTime PCM codes whose width the code fixes; their sample-size field
+# reads 16 whatever the width.
+_PCM_WIDTHS = {b"in24": 24, b"in32": 32, b"fl32": 32, b"fl64": 64}
+# ISO base media PCM, whose rate above 65,535 Hz is in an ``srat`` box and
+# whose width is in a ``pcmC`` box.
+_ISO_PCM = frozenset({b"ipcm", b"fpcm"})
+# Codes whose version-0/1 entry channel count is a placeholder; the decoder
+# configuration declares the layout. Apple Lossless and FLAC entries' rates
+# are placeholders too.
+_CONFIGURED = frozenset({b"mp4a", b"alac", b"fLaC"})
+_RATE_FROM_CONFIGURATION = frozenset({b"alac", b"fLaC"})
+
+
+def _read_audio_entry(track: TrackFacts, entry_type: bytes, entry: bytes, iso_version: int) -> None:
+    """Record only the figures an audio sample entry declares authoritatively.
+
+    A sample entry carries a channel count, a sample size and a 16.16 rate
+    whatever its codec, and for many codecs they are placeholders. Each
+    figure is recorded only where the codec makes the entry's field, a
+    QuickTime version-2 description, or the codec's configuration box the
+    stream's own declaration; otherwise it is left unset.
+    """
+    # A QuickTime sound description's version is the entry's own; an ISO
+    # ``stsd`` of version 1 holds ISO version-1 entries, laid out as version 0.
+    version = struct.unpack(">H", entry[8:10])[0] if iso_version == 0 else 0
+    if version == 2 and len(entry) >= 64:
+        rate = struct.unpack(">d", entry[32:40])[0]
+        track.sample_rate_hz = round(rate) if 0 < rate < 1e7 else None
+        track.channels = struct.unpack(">I", entry[40:44])[0] or None
+        if entry_type == b"lpcm":
+            track.bit_depth = struct.unpack(">I", entry[48:52])[0] or None
+        children = 64
+    else:
+        channels, size = struct.unpack(">HH", entry[16:20])
+        rate = struct.unpack(">I", entry[24:28])[0] >> 16
+        # The 16.16 field saturates; 65,535 means "more than this field holds".
+        track.sample_rate_hz = rate if 0 < rate < 0xFFFF else None
         track.channels = channels or None
-        # A compressed sample entry's channel count is a placeholder; the
-        # decoder configuration that follows the entry declares the layout.
-        children = 28 + {1: 16, 2: 36}.get(version, 0)
-        configured = None
-        if entry_type == b"mp4a":
-            configured = _aac_channels(entry, children)
-        elif entry_type == b"alac":
-            configured, rate, depth = _alac_config(entry, children)
-            track.bit_depth = depth
-            if rate is not None:
-                track.sample_rate_hz = rate
-                track.sample_rate_configured = True
-        if configured is not None:
-            track.channels = configured
-            track.channels_configured = True
+        if entry_type in _PCM_SIZED:
+            track.bit_depth = size or None
+        if entry_type in _CONFIGURED:
+            track.channels = None
+        if entry_type in _RATE_FROM_CONFIGURATION:
+            track.sample_rate_hz = None
+        children = 44 if version == 1 else 28
+    if entry_type in _PCM_WIDTHS:
+        track.bit_depth = _PCM_WIDTHS[entry_type]
+    elif entry_type in _ISO_PCM:
+        srat = _child_box(entry, children, b"srat")
+        if srat is not None and len(srat) >= 8:
+            track.sample_rate_hz = struct.unpack(">I", srat[4:8])[0] or None
+        pcmc = _child_box(entry, children, b"pcmC")
+        if pcmc is not None and len(pcmc) >= 6:
+            track.bit_depth = pcmc[5] or None
+    elif entry_type == b"mp4a":
+        track.channels = _aac_channels(entry, children) or track.channels
+    elif entry_type == b"alac":
+        channels, rate, depth = _alac_config(entry, children)
+        track.channels = channels or track.channels
+        track.sample_rate_hz = rate or track.sample_rate_hz
+        track.bit_depth = depth
+    elif entry_type == b"fLaC":
+        channels, rate, depth = _flac_config(entry, children)
+        track.channels = channels or track.channels
+        track.sample_rate_hz = rate or track.sample_rate_hz
+        track.bit_depth = depth
 
 
-# Uncompressed sample entries, whose counts and sample size are the stream's.
-_PCM_ENTRIES = frozenset({b"sowt", b"twos", b"lpcm", b"in24", b"in32", b"fl32", b"fl64", b"raw "})
+def _flac_config(entry: bytes, offset: int) -> tuple[int | None, int | None, int | None]:
+    """The channel count, sample rate and bit depth a ``dfLa`` STREAMINFO declares."""
+    payload = _child_box(entry, offset, b"dfLa")
+    # Version and flags (4), then a metadata block header (4) whose type is
+    # STREAMINFO (0), then STREAMINFO.
+    if payload is None or len(payload) < 22 or payload[4] & 0x7F != 0:
+        return None, None, None
+    info = payload[8:]
+    rate = (info[10] << 12) | (info[11] << 4) | (info[12] >> 4)
+    channels = ((info[12] >> 1) & 0x07) + 1
+    depth = (((info[12] & 0x01) << 4) | (info[13] >> 4)) + 1
+    return channels, rate or None, depth
 
-# AAC channel configurations 1 to 7; 7 is the 7.1 layout of eight channels.
-_AAC_CHANNELS = {1: 1, 2: 2, 3: 3, 4: 4, 5: 5, 6: 6, 7: 8}
+
+# AAC channel configurations 1 to 7, 11 and 12; 7 and 12 are 7.1 layouts of
+# eight channels, 11 is 6.1. Configuration 0 defers to a program config
+# element, which is not read, so the count is left unset.
+_AAC_CHANNELS = {1: 1, 2: 2, 3: 3, 4: 4, 5: 5, 6: 6, 7: 8, 11: 7, 12: 8}
 
 
 def _descriptor(data: bytes, offset: int) -> tuple[int, int, int]:

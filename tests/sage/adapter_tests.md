@@ -4265,7 +4265,8 @@ keyword indexing and passage embeddings are recorded `not_applicable`, and
 abstraction is skipped as for any empty readable projection. Text about a
 recording, such as a transcript, is a separate document linked by an edge.
 
-Audio stream figures come from tinytag. Container structure comes from two
+Audio stream figures come from tinytag, except in ISO base media (M4A), where
+the container reader supplies them. Container structure comes from two
 readers in `sage/source_adapters/_media_containers.py`, one for ISO base media
 files (MP4, MOV, M4A) and one for EBML (WebM, Matroska). Both readers seek
 between boxes or elements, never decode a stream, and stop at a fixed
@@ -4297,7 +4298,7 @@ Each has a known duration.
 
 **Also:** an MP3 behind a 2 KB ID3v2 tag is admitted and reports `mp3`, 44100 Hz and 2 channels: the tag is skipped, not refused.
 
-**Rationale:** Duration, encoding and stream figures are the intrinsic properties an audio recording carries (CAS-ADR-061 §5). The codec label comes from the adapter's own container sniff, the figures from tinytag, so each source is checked against the other's fixture.
+**Rationale:** Duration, encoding and stream figures are the intrinsic properties an audio recording carries (CAS-ADR-061 §5). The codec label comes from the adapter's own container sniff, the figures from tinytag (or, for M4A, from the sample entry and its configuration), so each source is checked against the other's fixture.
 
 ### TEST-SAGE-AD-295: An ISO base media video reports dimensions, tracks and rates
 
@@ -4486,7 +4487,7 @@ Every file is read through a counting reader.
 - An Opus stream of 3 s with a 312-sample pre-skip, followed by a page of another stream declaring 99 s, reports 3 s and a bit rate of its size over 3 s; an Ogg FLAC stream's duration uses its STREAMINFO rate.
 - An Ogg of 400 header-less pages, a WAV and a FLAC each followed by 256 KiB, are read by the figure library within an 8 KiB bound.
 - A well-formed MP3 larger than a 16 KiB bound keeps its duration and 128 kb/s bit rate.
-- A WAV padded 64 KiB past an 8 KiB bound keeps the duration its chunks declare: only MPEG audio's scanned duration is dropped on a clipped read.
+- A WAV padded 64 KiB past an 8 KiB bound keeps the duration its chunks declare: only MPEG audio's and Ogg's scanned durations are dropped on a clipped read.
 - An Ogg Speex stream's duration uses its header's rate (1 s), over a library figure of 7 s.
 - Where the tail gives no position (200 KiB of trailing bytes; a Skeleton first stream), a whole library reading's duration stands, with a bit rate of the file's size over it; an Ogg past the bound (16 KiB) with no tail position reports neither.
 - The Ogg duration reader reads its first page and at most 128 KiB of tail from a 1 MiB file.
@@ -4596,6 +4597,13 @@ Every file is read through a counting reader.
 - A version-1 description with its AAC or Apple Lossless configuration inside `wave` is read (48 kHz mono; 96 kHz mono 16-bit), with the bit rate as size over duration.
 - A version-2 Apple Lossless entry without a configuration reports its own 96 kHz; a version-2 AAC entry's configuration layout (mono) outranks its count.
 - An uncompressed (`sowt`) entry reports its channel count and 16-bit sample size.
+- QuickTime `in24`, `in32`, `fl32`, `fl64` and `twos` entries report 24, 32, 32, 64 and 16 bits, as `.m4a` and `.mov`, though each sample-size field reads 16.
+- AAC channel configurations 11 and 12 report 7 and 8 channels, and 0 (a program config element) reports none, by the same rule as `.m4a` and `.mp4`.
+- An unconfigured Apple Lossless entry in a `.mov` reports no rate or channel count.
+- A FLAC entry reports STREAMINFO's rate (44.1 to 192 kHz), 6 channels and 24 bits from `dfLa`; without it, none of the three.
+- ISO PCM (`ipcm`) reports 96 kHz from `srat` and 24 bits from `pcmC`, in a version-0 and an ISO version-1 `stsd`.
+- A 16.16 rate field saturated at 65,535 reports no rate.
+- A direct configuration child outranks one inside `wave`; the first `wave` is searched; a malformed child ends the search.
 - After an Apple Lossless configuration whose payload is truncated, the container walk continues to a later track.
 - A damaged MP3 reports the rate and channels of its first frame header (44100, stereo; and 24 kHz mono for a mono MPEG-2 header) over a later false header's.
 - A mono or 96 kHz Apple Lossless track reports the configuration's rate, in an M4A and in a MOV.

@@ -76,6 +76,10 @@ class Track:
     alac_in_wave: bool = False
     # Wraps the decoder configuration in this many further ``wave`` atoms.
     wave_depth: int = 1
+    # Further child boxes appended to the sample entry (e.g. ``dfLa``, ``srat``).
+    extra_children: bytes = b""
+    # The ``stsd`` box version; 1 holds ISO version-1 sample entries.
+    stsd_version: int = 0
     # Truncates the ALAC configuration's payload to this many bytes.
     alac_cookie_length: int | None = None
     # Nests the AAC ``esds`` inside a QuickTime ``wave`` atom.
@@ -111,9 +115,13 @@ def _sample_entry(track: Track) -> bytes:
             b"\x00" * 8
             + struct.pack(">HH", track.channels, 16)
             + b"\x00" * 4
-            + struct.pack(">I", (track.sample_rate << 16) & 0xFFFFFFFF)
+            # The 16.16 field saturates at 65,535, as encoders write it.
+            + struct.pack(">I", min(track.sample_rate, 0xFFFF) << 16)
         )
-        if track.sound_version == 1:
+        if track.sound_version == 1 and track.stsd_version == 1:
+            # An ISO version-1 entry: version field 1, no QuickTime extension.
+            body = struct.pack(">H", 1) + body[2:]
+        elif track.sound_version == 1:
             body = struct.pack(">H", 1) + body[2:] + struct.pack(">IIII", 1024, 0, 0, 2)
         if track.sound_version == 2:
             body = (
@@ -148,6 +156,7 @@ def _sample_entry(track: Track) -> bytes:
                 )[: track.alac_cookie_length],
             )
             body += box(b"wave", cookie) if track.alac_in_wave else cookie
+        body += track.extra_children
     return box(track.codec, head + body)
 
 
@@ -191,7 +200,9 @@ def trak(track: Track, track_id: int, movie_timescale: int, *, cut: int | None =
     )
     handler = b"vide" if track.kind == "video" else b"soun"
     hdlr = full_box(b"hdlr", b"\x00" * 4 + handler + b"\x00" * 12 + b"\x00")
-    stsd = full_box(b"stsd", struct.pack(">I", 1) + _sample_entry(track))
+    stsd = full_box(
+        b"stsd", struct.pack(">I", 1) + _sample_entry(track), version=track.stsd_version
+    )
     entries = track.stts_entries or [(track.sample_count, track.sample_delta)]
     stts = full_box(
         b"stts",
