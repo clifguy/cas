@@ -34,6 +34,7 @@ from sage.adapters.stubs import (
 )
 from sage.source_adapters.base import SourceAdapter
 from sage.source_adapters.docx_adapter import DocxAdapter
+from sage.source_adapters.image_adapter import ImageAdapter
 from sage.source_adapters.markdown_adapter import MarkdownAdapter
 from sage.source_adapters.pdf_adapter import PdfAdapter
 from sage.source_adapters.pptx_adapter import PptxAdapter
@@ -56,6 +57,7 @@ _PORT_BINDINGS: dict[type, list[type]] = {
     ],
     SourceAdapter: [
         DocxAdapter,
+        ImageAdapter,
         MarkdownAdapter,
         PdfAdapter,
         PptxAdapter,

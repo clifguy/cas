@@ -75,6 +75,11 @@ param bffIdentityId string
 // — not an identity coordinate.
 var acrPullRoleId = '7f951dda-4ed3-4680-a7ca-43fe172d538d' // gitleaks:allow public role id
 
+// The single version declaration (versions.json). The job compares the pgvector
+// release declared there with the extension version installed in the application
+// database and reports the result; it never updates the extension.
+var versions = loadJsonContent('../../versions.json')
+
 // The application identities become database roles named exactly by their
 // managed-identity name (the Entra principal each access token represents),
 // derived from the identity resource id — the same derivation the container-apps
@@ -167,6 +172,10 @@ resource bootstrapJob 'Microsoft.App/jobs@2024-03-01' = {
             {
               name: 'BFF_DB_ROLE'
               value: bffDbRole
+            }
+            {
+              name: 'PGVECTOR_DECLARED_RELEASE'
+              value: versions.postgres.pgvector
             }
           ]
           resources: {

@@ -421,14 +421,13 @@ _SEARCH_FILTERS = _discover_param(
         'narrow the faceted slice). Edge-target keys (target="edges"): '
         "``source_id``, ``target_id``, ``edge_type``; mixing the two sets is "
         "refused. Every key belongs nested here, e.g. "
-        'filters={"doc_type": "adr", "lifecycle_status": "active"}; a key '
-        "passed at the top level is refused with misplaced_filters rather than "
-        "dropped. ``source_type`` takes one of markdown, docx, pdf, email, "
-        "onenote, teams_chat, xlsx, pptx, structured_data, and ``edge_type`` is "
-        "closed the same "
-        "way; anything else is refused with invalid_filter_value. "
-        "``exclude_terminal_lifecycle`` drops documents in a state the vault "
-        "declares terminal. ``tier3_metadata`` takes field-to-value pairs that "
+        'filters={"doc_type": "adr", "lifecycle_status": "active"}; a '
+        "top-level key is refused with misplaced_filters, not dropped. "
+        "``source_type`` takes one of markdown, docx, pdf, email, onenote, "
+        "teams_chat, xlsx, pptx, structured_data, image, audio, video, and "
+        "``edge_type`` is closed the same way; anything else is refused with "
+        "invalid_filter_value. ``exclude_terminal_lifecycle`` drops documents "
+        "in a vault-declared terminal state. ``tier3_metadata`` takes field-to-value pairs that "
         "must all match exactly; null matches a null or absent field. A field "
         'declared as a list of scalars also takes {"contains": v} or {"any"|"all"|"none": '
         "[...]}, operands checked against its schema. "
@@ -518,8 +517,9 @@ _INGEST_SOURCE = _ingest_param(
 #: instantiates no adapter.
 _REGISTERED_SOURCE_FORMATS = (
     "markdown (.md, .markdown), docx (.docx, .dotx), xlsx (.xlsx), "
-    "pptx (.pptx, .potx), pdf (.pdf) and "
-    "structured_data (.json, .jsonl, .yaml, .yml, .toml, .xml, .csv, .tsv)"
+    "pptx (.pptx, .potx), pdf (.pdf), "
+    "structured_data (.json, .jsonl, .yaml, .yml, .toml, .xml, .csv, .tsv) and "
+    "image (.png, .jpg, .jpeg, .gif, .webp, .heic, .heif, .tif, .tiff)"
 )
 
 _INGEST_SOURCE_TYPE = _ingest_param(
@@ -1067,7 +1067,7 @@ def register_sage_tools(
         - ``content_file_missing`` (404): the vault-local file is absent.
         - ``content_too_large`` (413)
         - ``content_delivery_conflict`` (400): both delivery modes set.
-        - ``binary_content_refused`` (400): binary format; use write_to_path.
+        - ``binary_content_refused`` (400): binary container; use write_to_path.
         - ``write_path_exists`` (409)
         - ``write_path_invalid`` (400)
         - ``vault_source_store_refused`` (502): resolve it at the store before

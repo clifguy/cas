@@ -16,12 +16,55 @@ covers the schema bootstrap's idempotence and per-vault connection footprint.
 
 ```sh
 brew install postgresql@17   # server + contrib modules (incl. pgstattuple)
-brew install pgvector        # the `vector` extension, built for the installed server
 brew install pg_repack       # optional: online bloat reclamation (used later)
 ```
 
+Build the `vector` extension from source, at the release `versions.json` declares
+(`postgres.pgvector`), against this server:
+
+```sh
+release="$(jq -er .postgres.pgvector versions.json)"
+git clone --depth 1 --branch "v$release" https://github.com/pgvector/pgvector.git
+cd pgvector
+make PG_CONFIG=/opt/homebrew/opt/postgresql@17/bin/pg_config
+make install PG_CONFIG=/opt/homebrew/opt/postgresql@17/bin/pg_config
+```
+
+Homebrew's `pgvector` formula is not used: it follows upstream, and its builds
+cover only the Postgres majors that formula currently supports, which need not
+include this one. Reinstalling or upgrading `postgresql@17` can remove the
+library, because `make install` writes into that formula's directories; rebuild
+if the extension disappears.
+
+Installing a new library does not update databases that already have the
+extension: each keeps the release it was created or last updated at until it is
+updated in place. After a rebuild, update every such database and confirm the
+version it reports:
+
+```sh
+psql -X -At -d postgres -c "SELECT datname FROM pg_database WHERE datallowconn" |
+while IFS= read -r db; do
+  if [ -n "$(psql -X -At -d "$db" -c "SELECT 1 FROM pg_extension WHERE extname = 'vector'")" ]; then
+    psql -X -At -q -d "$db" -c "ALTER EXTENSION vector UPDATE" \
+      -c "SELECT current_database(), extversion FROM pg_extension WHERE extname = 'vector'"
+  fi
+done
+```
+
+The query includes `template1` when it carries the extension, since every new
+database is copied from it. Each output line, `<database>|<release>`, should
+name the release `versions.json` declares; a database already at that release
+also prints a notice saying so. The suite cannot catch a database left behind:
+it checks the library, and it runs against throwaway databases that are created
+at the current release.
+
 `pgvector` and `pg_repack` must be built for the **same** Postgres major version
-as the running server. If you upgrade the server major version, reinstall both.
+as the running server. If you upgrade the server major version, rebuild pgvector
+and reinstall pg_repack.
+
+CI and the deployed server run the same declared release. The suite warns when the
+installed library differs from the declaration, and fails when the server offers
+no `vector` extension at all.
 
 `pgvector` must also be **0.8.0 or later**: semantic search uses the HNSW index's
 iterative scan, which earlier releases lack. Opening a vault refuses a server whose

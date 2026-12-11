@@ -50,6 +50,18 @@ describe('sourceTypeForFilename', () => {
     expect(sourceTypeForFilename('table.TSV')).toBe('structured_data');
   });
 
+  it('A4: maps still-image extensions to the image source type', () => {
+    expect(sourceTypeForFilename('shot.png')).toBe('image');
+    expect(sourceTypeForFilename('photo.JPG')).toBe('image');
+    expect(sourceTypeForFilename('photo.jpeg')).toBe('image');
+    expect(sourceTypeForFilename('anim.gif')).toBe('image');
+    expect(sourceTypeForFilename('pic.webp')).toBe('image');
+    expect(sourceTypeForFilename('IMG_0001.HEIC')).toBe('image');
+    expect(sourceTypeForFilename('pic.heif')).toBe('image');
+    expect(sourceTypeForFilename('scan.tif')).toBe('image');
+    expect(sourceTypeForFilename('scan.TIFF')).toBe('image');
+  });
+
   it('A2: returns null for unknown or extension-less names', () => {
     expect(sourceTypeForFilename('notes.txt')).toBeNull();
     expect(sourceTypeForFilename('README')).toBeNull();

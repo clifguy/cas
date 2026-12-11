@@ -2239,6 +2239,7 @@ def _traversal_row_with_every_document_summary_field() -> dict:
             "source_content_hash": "sha256:" + "12" * 32,
             "relocated_at": datetime(2026, 5, 19, 9, 0, tzinfo=timezone.utc).isoformat(),
         },
+        "d_media_properties": {"media_type": "audio/mpeg", "duration_seconds": 12.5},
     }
 
 

@@ -219,6 +219,8 @@ ENROLLED: Final[Enrollment] = {
         "CoverageRange": "CoverageRange",
         "CoverageManifest": "CoverageManifest",
         "SelectionSummary": "SelectionSummary",
+        "MediaProperties": "MediaProperties",
+        "MediaCaptureLocation": "MediaCaptureLocation",
         "Document": "Document",
         "DocumentDownloadUrlResponse": "DocumentDownloadUrlResponse",
         "DocumentSummary": "DocumentSummary",

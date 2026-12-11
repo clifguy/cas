@@ -257,6 +257,8 @@ def _string_sentinel(field_name: str, constraints: dict) -> str:
         return "2026-01-01"
     if field_name.endswith("_id") or field_name == "id":
         return "0123abcd_sentinel_document"
+    if field_name == "media_type":
+        return "image/png"
     return "sentinel"
 
 

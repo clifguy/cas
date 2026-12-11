@@ -157,6 +157,7 @@ CREATE TABLE IF NOT EXISTS documents (
     relocated_from jsonb,
     relocated_to jsonb,
     processing_coverage jsonb,
+    media_properties jsonb,
     embedding_accounting jsonb,
     abstraction_state jsonb,
     processing_resume_stage text CHECK (processing_resume_stage IN ('indexing', 'abstraction')),
@@ -416,6 +417,10 @@ _TABLES: tuple[str, ...] = (
 ADDITIVE_COLUMNS: tuple[str, ...] = (
     "ALTER TABLE documents ADD COLUMN IF NOT EXISTS stored_content_hash text;",
     "ALTER TABLE documents ADD COLUMN IF NOT EXISTS processing_coverage jsonb;",
+    # Intrinsic properties of a media recording (CAS-ADR-061). Nullable with no
+    # default: null is what every non-media document, and every document
+    # written before the column existed, carries.
+    "ALTER TABLE documents ADD COLUMN IF NOT EXISTS media_properties jsonb;",
     "ALTER TABLE documents ADD COLUMN IF NOT EXISTS embedding_accounting jsonb;",
     "ALTER TABLE documents ADD COLUMN IF NOT EXISTS abstraction_state jsonb;",
     "ALTER TABLE chunks ADD COLUMN IF NOT EXISTS keyword_indexed boolean NOT NULL DEFAULT true;",

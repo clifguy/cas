@@ -476,3 +476,91 @@ def test_resource_block_detector_controls() -> None:
     grant = _resource_block(sample, "bootstrapAcrPull")
     assert "principalId" in grant, "the grant block must carry its own properties"
     assert _resource_block(sample, "absentSymbol") == ""
+
+
+# ---------------------------------------------------------------------------
+# Declared pgvector release reaches the job from versions.json
+# ---------------------------------------------------------------------------
+
+_VERSIONS_LOAD_RE: Final[re.Pattern[str]] = re.compile(
+    r"^var\s+versions\s*=\s*loadJsonContent\(\s*'\.\./\.\./versions\.json'\s*\)", re.MULTILINE
+)
+_DECLARED_ENV_RE: Final[re.Pattern[str]] = re.compile(
+    r"name:\s*'PGVECTOR_DECLARED_RELEASE'\s*\n\s*value:\s*versions\.postgres\.pgvector\b"
+)
+_VERSION_LITERAL_RE: Final[re.Pattern[str]] = re.compile(r"'\d+\.\d+\.\d+'")
+
+
+def _declared_release_problem(module_text: str) -> str | None:
+    """Why the module does not pass the manifest's pgvector release to the job."""
+    stripped = _strip_line_comments(module_text)
+    if not _VERSIONS_LOAD_RE.search(stripped):
+        return "the module must read versions.json through loadJsonContent"
+    job = _resource_block(module_text, "bootstrapJob")
+    if not _DECLARED_ENV_RE.search(job):
+        return "the job must set PGVECTOR_DECLARED_RELEASE from versions.postgres.pgvector"
+    if _VERSION_LITERAL_RE.search(stripped):
+        return "the module must not restate a version literal"
+    return None
+
+
+def test_job_passes_the_declared_pgvector_release() -> None:
+    """The bootstrap job learns the declared pgvector release from ``versions.json``
+    through the template, so its version report compares against the single
+    declaration rather than a restated literal.
+    """
+    problem = _declared_release_problem(_module_text())
+    assert problem is None, problem
+
+
+def test_declared_release_detector_controls() -> None:
+    """Each way the binding can break is caught."""
+    text = _module_text()
+    assert _declared_release_problem(text) is None
+    no_load = _VERSIONS_LOAD_RE.sub("var versions = {}", text)
+    literal = _DECLARED_ENV_RE.sub(
+        "name: 'PGVECTOR_DECLARED_RELEASE'\n              value: '0.8.7'", text
+    )
+    absent = text.replace("'PGVECTOR_DECLARED_RELEASE'", "'SOMETHING_ELSE'")
+    commented = _VERSIONS_LOAD_RE.sub(
+        "// var versions = loadJsonContent('../../versions.json')\nvar versions = {}", text
+    )
+    for label, mutated in (
+        ("load removed", no_load),
+        ("literal value", literal),
+        ("env absent", absent),
+        ("load only in a comment", commented),
+    ):
+        assert _declared_release_problem(mutated) is not None, label
+
+
+@pytest.mark.skipif(bicep_unavailable(), reason=UNAVAILABLE_REASON)
+def test_compiled_job_carries_the_manifest_release(tmp_path: Path) -> None:
+    """The compiled template embeds exactly the release ``versions.json`` declares."""
+    import json
+
+    outfile = tmp_path / "postgres-bootstrap.json"
+    cmd = bicep_command("build", MODULE, outfile)
+    assert cmd is not None
+    proc = subprocess.run(cmd, capture_output=True, text=True)
+    assert proc.returncode == 0, proc.stderr
+    declared = json.loads((REPO_ROOT / "versions.json").read_text())["postgres"]["pgvector"]
+    template = json.loads(outfile.read_text())
+
+    def env_values(node: object) -> list[object]:
+        if isinstance(node, dict):
+            own = [node.get("value")] if node.get("name") == "PGVECTOR_DECLARED_RELEASE" else []
+            return own + [v for child in node.values() for v in env_values(child)]
+        if isinstance(node, list):
+            return [v for child in node for v in env_values(child)]
+        return []
+
+    assert env_values(template["resources"]) == ["[variables('versions').postgres.pgvector]"]
+    variables = template["variables"]
+    versions = variables["versions"]
+    reference = None
+    if isinstance(versions, str):
+        reference = re.fullmatch(r"\[variables\('([^']+)'\)\]", versions)
+    if reference:
+        versions = variables[reference.group(1)]
+    assert versions["postgres"]["pgvector"] == declared

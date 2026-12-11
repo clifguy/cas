@@ -25,6 +25,9 @@ class SourceType(StrEnum):
     XLSX = "xlsx"
     PPTX = "pptx"
     STRUCTURED_DATA = "structured_data"
+    IMAGE = "image"
+    AUDIO = "audio"
+    VIDEO = "video"
 
 
 # Source types whose authoritative file is a binary container (a zipped OPC
@@ -33,14 +36,26 @@ class SourceType(StrEnum):
 # confident false negative, because the readable content lives in the
 # extracted-text projection, not the container bytes. The read path uses
 # this partition to declare a body's form and to refuse handing back raw
-# container bytes (CAS-ADR-039). Every ``SourceType`` not in this set is
-# treated as text-form for body-form purposes.
+# container bytes (CAS-ADR-039). A ``SourceType`` in neither this set nor
+# ``MEDIA_SOURCE_TYPES`` is treated as text-form for body-form purposes.
 BINARY_CONTAINER_SOURCE_TYPES: frozenset[SourceType] = frozenset(
     {
         SourceType.DOCX,
         SourceType.PDF,
         SourceType.XLSX,
         SourceType.PPTX,
+    }
+)
+
+# Source types whose authoritative file is a media recording. Unlike a
+# container, a recording's bytes are its content: no projection carries what
+# it holds. The read path declares such a body as media, with its media type,
+# and delivers it rather than refusing it (CAS-ADR-039, CAS-ADR-061).
+MEDIA_SOURCE_TYPES: frozenset[SourceType] = frozenset(
+    {
+        SourceType.IMAGE,
+        SourceType.AUDIO,
+        SourceType.VIDEO,
     }
 )
 

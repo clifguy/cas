@@ -22,7 +22,10 @@ that machinery:
     A removal, narrowed input, or changed default must follow a deprecation of
     its target that a release after 3.0 published at least 30 days earlier, or
     claim an exemption. A deprecation the contract marks must be declared by a
-    record, and one a record declares must be marked (CAS-ADR-008 clause 8).
+    record, and one a record declares must be marked (CAS-ADR-008 clause 8). A
+    deprecated value format or default is stated in prose instead: its
+    declaration must name an element whose description states it, and a change
+    that drops that statement withdraws the form, so a record must follow it.
 
 ``status``
     What is waiting to be released: the unreleased records, whether a minor
@@ -83,9 +86,11 @@ import yaml
 
 from scripts.contract_diff import (
     CALLER_ADAPTATION,
+    COMPOSITION_KEYS,
     DEPRECATION_REQUIRED_KINDS,
     Contract,
     Finding,
+    canonical_shape,
     diff_contracts,
 )
 
@@ -123,6 +128,13 @@ DEPRECATION_WINDOW: Final[dt.timedelta] = dt.timedelta(days=30)
 # reported at; a format, a class of values such as timestamps, as
 # ``.../format/<name>``.
 _VALUE_POINTER: Final[re.Pattern[str]] = re.compile(r"/default$|/enum/|/format/[^/]+$")
+# The value deprecations whose withdrawal the comparison cannot see: a removed
+# enum value is a finding, but a format or default lives in prose. Withdrawing
+# one drops the deprecation from the description that stated it.
+_PROSE_VALUE_POINTER: Final[re.Pattern[str]] = re.compile(r"/default$|/format/[^/]+$")
+_FORMAT_SUFFIX: Final[re.Pattern[str]] = re.compile(r"/format/[^/]+$")
+_COMPOSITIONS: Final[frozenset[str]] = COMPOSITION_KEYS
+_DEPRECATION_STATEMENT: Final[re.Pattern[str]] = re.compile("deprecat", re.IGNORECASE)
 
 
 class ReleaseRefused(RuntimeError):
@@ -436,6 +448,7 @@ def run_check(
         _check_release(
             result, base_tree, base_manifest, head_manifest, head_contract, head_records, newest
         )
+        _check_value_withdrawals(result, [], head_manifest, base_contract, head_contract)
         return result
 
     result.records_added = added
@@ -488,6 +501,8 @@ def run_check(
                     + " and ".join(missing)
                     + " change that no added record names in its category"
                 )
+    _check_value_statements(result, head_records, head_contract)
+    _check_value_withdrawals(result, valid, head_manifest, base_contract, head_contract)
     if minor:
         _check_deprecations(result, valid, head_manifest, today or dt.date.today())
     return result
@@ -562,6 +577,7 @@ def _check_deprecations(
 ) -> None:
     """Hold a withdrawing adaptation to a ripe deprecation, and marks to declarations."""
     released = _released_deprecations(head_manifest)
+    follows = _released_follows(head_manifest)
     named: list[tuple[str, str]] = []
     for record in records:
         for ref in _entries(record, "follows_deprecation"):
@@ -581,6 +597,12 @@ def _check_deprecations(
                     f"follows_deprecation names {label} in release {release}, which no release "
                     f"after {DEPRECATION_BASELINE} deprecates; a deprecation counts once a "
                     "release publishes it"
+                )
+            elif _spent(match, follows):
+                result.errors.append(
+                    f"follows_deprecation names {label} in release {release}, which a released "
+                    "record has already followed; a spent deprecation covers no further "
+                    "withdrawal"
                 )
             elif today < match.earliest:
                 result.errors.append(
@@ -635,6 +657,290 @@ def _check_deprecations(
             "deprecated: deprecated: true in a specification, or a description opening with "
             "Deprecated: in the MCP catalog"
         )
+
+
+class _Absent:
+    """The element a pointer names is not in the document."""
+
+
+_ABSENT: Final[_Absent] = _Absent()
+
+
+def _surface_document(contract: Contract, surface: str) -> dict[str, Any] | None:
+    return {
+        "sage_core_api": contract.sage_core_api,
+        "cas_app_api": contract.cas_app_api,
+        "mcp": contract.mcp_catalog,
+    }.get(surface)
+
+
+def _follow_ref(document: Mapping[str, Any], node: Any) -> Any:
+    """``node`` with its local ``$ref`` chain followed, or ``node`` when one does not resolve."""
+    for _ in range(16):
+        ref = node.get("$ref") if isinstance(node, Mapping) else None
+        if not isinstance(ref, str) or not ref.startswith("#/"):
+            return node
+        target: Any = document
+        for part in ref[2:].split("/"):
+            part = part.replace("~1", "/").replace("~0", "~")
+            target = target.get(part) if isinstance(target, Mapping) else None
+        if target is None:
+            return node
+        node = target
+    return node
+
+
+def _description(node: Any) -> str | None:
+    value = node.get("description") if isinstance(node, Mapping) else None
+    return value if isinstance(value, str) else None
+
+
+def _children(document: Mapping[str, Any], node: Any) -> dict[str, Any]:
+    """The elements beneath ``node`` keyed by the pointer segment that names each.
+
+    A parameter list is keyed ``<in>:<name>``, as the comparison names a
+    parameter; another list is keyed by index.
+    """
+    if isinstance(node, Mapping):
+        return {str(key): value for key, value in node.items()}
+    if not isinstance(node, list):
+        return {}
+    children: dict[str, Any] = {}
+    for raw in node:
+        item = _follow_ref(document, raw)
+        if isinstance(item, Mapping) and "name" in item and "in" in item:
+            children[f"{item['in']}:{item['name']}"] = raw
+    for index, raw in enumerate(node):
+        children.setdefault(str(index), raw)
+    return children
+
+
+def _value_element(pointer: str) -> str:
+    """The pointer of the element whose default or value format ``pointer`` names."""
+    if pointer.endswith("/default"):
+        return pointer[: -len("/default")]
+    return _FORMAT_SUFFIX.sub("", pointer)
+
+
+@dataclass(frozen=True)
+class _Mirror:
+    """The base document's node at the position a head walk has reached."""
+
+    document: Mapping[str, Any]
+    node: Any
+    parent: Any
+
+
+def _step_children(document: Mapping[str, Any], resolved: Any, parent: Any) -> dict[str, Any]:
+    children = _children(document, resolved)
+    if parent is not None and parent is document.get("paths"):
+        # A path item's parameters are named under each operation, never on their own.
+        children.pop("parameters", None)
+    inherited = parent.get("parameters") if isinstance(parent, Mapping) else None
+    if isinstance(resolved, Mapping) and isinstance(inherited, list):
+        own = resolved.get("parameters")
+        # An operation's parameters include its path item's.
+        children["parameters"] = [*inherited, *(own if isinstance(own, list) else [])]
+    return children
+
+
+def _walk(
+    document: Mapping[str, Any],
+    node: Any,
+    rest: str,
+    parent: Any,
+    via: str | None = None,
+    mirror: _Mirror | None = None,
+) -> list[str | None] | _Absent:
+    """The description at each step from ``node`` down the remaining pointer ``rest``.
+
+    A step's description is the element's own, or failing that the one its
+    ``$ref`` reaches. A pointer segment may itself contain ``/`` (an OpenAPI
+    path, a media type), so every key the remaining pointer starts with is
+    tried, longest first, until one resolves the rest. With a ``mirror`` (the base at the same
+    position), a composition branch is matched by content, as the contract
+    comparison matches branches, so reordering branches moves no element.
+    """
+    resolved = _follow_ref(document, node)
+    here = _description(node) or _description(resolved)
+    if not rest:
+        return [here]
+    children = _step_children(document, resolved, parent)
+    mirror_resolved = mirror_children = None
+    if mirror is not None:
+        mirror_resolved = _follow_ref(mirror.document, mirror.node)
+        mirror_children = _step_children(mirror.document, mirror_resolved, mirror.parent)
+    for key in sorted(
+        (k for k in children if rest == k or rest.startswith(f"{k}/")), key=len, reverse=True
+    ):
+        target = key
+        counterpart = None if mirror_children is None else mirror_children.get(key)
+        if via in _COMPOSITIONS and key.isdigit() and counterpart is not None:
+            base_shape = canonical_shape(counterpart)
+            if canonical_shape(children[key]) != base_shape:
+                target = next(
+                    (k for k in children if canonical_shape(children[k]) == base_shape), key
+                )
+        below = _walk(
+            document,
+            children[target],
+            rest[len(key) + 1 :],
+            resolved,
+            key,
+            None
+            if mirror is None or counterpart is None
+            else _Mirror(mirror.document, counterpart, mirror_resolved),
+        )
+        if not isinstance(below, _Absent):
+            return [here, *below]
+    return _ABSENT
+
+
+def _descriptions(
+    document: Mapping[str, Any], surface: str, pointer: str, base: Mapping[str, Any] | None = None
+) -> list[str | None] | _Absent:
+    """The descriptions from the document root down to the element a value pointer names.
+
+    ``base``, when given, is the earlier document the walk mirrors to match
+    composition branches by content.
+    """
+
+    def root_of(doc: Mapping[str, Any]) -> Any:
+        if surface != "mcp":
+            return doc
+        return {
+            name: {str(tool.get("name")): tool for tool in tools if isinstance(tool, Mapping)}
+            for name, tools in (doc.get("surfaces") or {}).items()
+            if isinstance(tools, list)
+        }
+
+    mirror = None if base is None else _Mirror(base, root_of(base), None)
+    return _walk(document, root_of(document), _value_element(pointer), None, None, mirror)
+
+
+def _states_deprecation(description: str | None) -> bool:
+    return description is not None and bool(_DEPRECATION_STATEMENT.search(description))
+
+
+def _nearest_states(descriptions: list[str | None]) -> bool:
+    """Whether the nearest description at or above the element states a deprecation."""
+    nearest = next((d for d in reversed(descriptions) if d is not None), None)
+    return _states_deprecation(nearest)
+
+
+def _stating_site(descriptions: list[str | None]) -> int | None:
+    """The depth of the nearest description at or above the element that states a deprecation."""
+    for depth in range(len(descriptions) - 1, -1, -1):
+        if _states_deprecation(descriptions[depth]):
+            return depth
+    return None
+
+
+def _released_follows(manifest: Mapping[str, Any] | None) -> list[tuple[str, str, str]]:
+    """Every deprecation a released record followed, as (release, surface, pointer)."""
+    return [
+        (str(ref.get("release")), str(ref.get("surface")), str(ref.get("pointer")))
+        for entry in release_entries(manifest)
+        for record in entry.get("changes") or []
+        if isinstance(record, Mapping)
+        for ref in _entries(record, "follows_deprecation")
+    ]
+
+
+def _spent(deprecation: _Deprecation, follows: list[tuple[str, str, str]]) -> bool:
+    """Whether a follow of ``deprecation``'s release covers it."""
+    return any(
+        r == deprecation.release and s == deprecation.surface and _covers(p, deprecation.pointer)
+        for r, s, p in follows
+    )
+
+
+def _check_value_withdrawals(
+    result: CheckResult,
+    records: list[dict[str, Any]],
+    head_manifest: Mapping[str, Any],
+    base_contract: Contract,
+    head_contract: Contract,
+) -> None:
+    """Hold the withdrawal of a deprecated value format or default to a named deprecation.
+
+    The withdrawal is read from the nearest description at or above the
+    element that states the deprecation on the base: when neither it nor any
+    description beneath it states a deprecation on the head, the form is
+    withdrawn. A deprecation a released record already followed is spent. An
+    element gone from the head is a removal the comparison reports, held by
+    the finding rule instead.
+    """
+    released_follows = _released_follows(head_manifest)
+    named = [
+        (str(ref.get("release")), str(ref.get("surface")), str(ref.get("pointer")))
+        for record in records
+        for ref in _entries(record, "follows_deprecation")
+    ]
+    exempt = any(isinstance(record.get("exemption"), dict) for record in records)
+    for deprecation in sorted(
+        _released_deprecations(head_manifest), key=lambda d: (d.surface, d.pointer, d.release)
+    ):
+        if not _PROSE_VALUE_POINTER.search(deprecation.pointer):
+            continue
+        if _spent(deprecation, released_follows):
+            continue
+        base_document = _surface_document(base_contract, deprecation.surface)
+        head_document = _surface_document(head_contract, deprecation.surface)
+        if base_document is None or head_document is None:
+            continue
+        before = _descriptions(base_document, deprecation.surface, deprecation.pointer)
+        after = _descriptions(
+            head_document, deprecation.surface, deprecation.pointer, base_document
+        )
+        if isinstance(before, _Absent) or isinstance(after, _Absent):
+            continue
+        site = _stating_site(before)
+        if site is None or any(_states_deprecation(d) for d in after[site:]):
+            continue
+        if exempt or _spent(deprecation, named):
+            continue
+        result.errors.append(
+            f"{deprecation.surface}:{deprecation.pointer}, deprecated in release "
+            f"{deprecation.release}, is withdrawn: the description that stated the deprecation "
+            "no longer does, but no added record follows it or claims an exemption "
+            "(CAS-ADR-008 clause 8); see docs/fs/changes/README.md"
+        )
+
+
+def _check_value_statements(
+    result: CheckResult, records: Mapping[str, Any], contract: Contract
+) -> None:
+    """Every unreleased value-format or default deprecation stays stated where it is read.
+
+    Its withdrawal is later read from the nearest description at or above the
+    element, so that description must state it from the change that declares it
+    until a release publishes it.
+    """
+    declared = sorted(
+        {
+            (str(target.get("surface")), str(target.get("pointer")))
+            for record in records.values()
+            if isinstance(record, Mapping)
+            for target in _entries(record, "deprecates")
+        }
+    )
+    for surface, pointer in declared:
+        if not _PROSE_VALUE_POINTER.search(pointer):
+            continue
+        document = _surface_document(contract, surface)
+        descriptions = _ABSENT if document is None else _descriptions(document, surface, pointer)
+        if isinstance(descriptions, _Absent):
+            result.errors.append(
+                f"deprecates names {surface}:{pointer}, but this change's contract has no "
+                f"element at {_value_element(pointer)}"
+            )
+        elif not _nearest_states(descriptions):
+            result.errors.append(
+                f"deprecates names {surface}:{pointer}, but the nearest description at or above "
+                "that element does not state the deprecation; the gate reads the form's "
+                "withdrawal from that statement, so say it is deprecated there"
+            )
 
 
 def _check_change(

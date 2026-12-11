@@ -31,7 +31,7 @@ from sage.api.errors import (
     WritePathInvalidError,
 )
 from sage.config import VaultConfig
-from sage.models.enums import BINARY_CONTAINER_SOURCE_TYPES
+from sage.models.enums import BINARY_CONTAINER_SOURCE_TYPES, MEDIA_SOURCE_TYPES
 from sage.models.schemas import (
     Document,
     DocumentDownloadUrlResponse,
@@ -46,7 +46,7 @@ from sage.services.caller_paths import (
 )
 from sage.services.deprecations import with_coverage_warnings
 from sage.services.read_diagnostics import build_not_found_detail
-from sage.source_adapters.registry import registered_source_extensions
+from sage.source_adapters.registry import openable_source_extensions
 from sage.vault_source_binding import SupportsSourceDownloadUrl, VaultSourceStore
 
 DEFAULT_MAX_INLINE_CONTENT_BYTES = 100 * 1024 * 1024
@@ -73,6 +73,17 @@ def _max_inline_content_bytes() -> int:
     if raw is None:
         return DEFAULT_MAX_INLINE_CONTENT_BYTES
     return int(raw)
+
+
+def _media_type_of(doc: Document) -> str:
+    """The media type a media recording is declared and delivered under.
+
+    The adapter's declared type when it recorded one, else the type the
+    stored filename implies, else the generic octet stream.
+    """
+    if doc.media_properties is not None:
+        return doc.media_properties.media_type
+    return mimetypes.guess_type(Path(doc.source_path).name)[0] or "application/octet-stream"
 
 
 def _attach_inline_content(
@@ -195,8 +206,8 @@ class DocumentsService:
         if not file_path.exists():
             raise ContentFileMissingError(doc.id, doc.source_path)
         # The opener runs whatever the OS associates with the file; only the
-        # formats a source adapter reads are handed to it.
-        if file_path.suffix.lower() not in registered_source_extensions():
+        # non-media formats a source adapter reads are handed to it.
+        if file_path.suffix.lower() not in openable_source_extensions():
             raise OpenExtensionNotAllowedError(file_path.suffix)
 
         platform = sys.platform
@@ -289,6 +300,7 @@ class DocumentsService:
         # read a false-clean result; the extracted text lives in the
         # projection, so direct the caller to read_projection.
         is_binary = doc.source_type in BINARY_CONTAINER_SOURCE_TYPES
+        is_media = doc.source_type in MEDIA_SOURCE_TYPES
         if include_content and is_binary:
             raise BinaryContentRefusedError(document_id, doc.source_type)
 
@@ -318,8 +330,14 @@ class DocumentsService:
         # Positive body-form signal on every delivered response. A
         # binary-container source only reaches here when content was not
         # requested (the refusal above gates include_content); a default or
-        # write-to-path read of a binary source still declares its form.
-        response.body_form = "binary" if is_binary else "text"
+        # write-to-path read of a binary source still declares its form. A
+        # media recording's bytes are its content, so it is delivered like
+        # text and declared with its media type (CAS-ADR-061).
+        if is_media:
+            response.body_form = "media"
+            response.media_type = _media_type_of(doc)
+        else:
+            response.body_form = "binary" if is_binary else "text"
 
         return with_coverage_warnings("get_document", response)
 
@@ -360,7 +378,10 @@ class DocumentsService:
             raise ContentFileMissingError(doc.id, doc.source_path)
 
         filename = Path(doc.source_path).name
-        media_type = mimetypes.guess_type(filename)[0] or "application/octet-stream"
+        if doc.source_type in MEDIA_SOURCE_TYPES:
+            media_type = _media_type_of(doc)
+        else:
+            media_type = mimetypes.guess_type(filename)[0] or "application/octet-stream"
         return SourceContentDelivery(
             filename=filename,
             media_type=media_type,

@@ -78,6 +78,7 @@ jobs:
     timeout-minutes: 2
     outputs:
       postgres_dev_major: ${{ steps.declared.outputs.postgres_dev_major }}
+      pgvector: ${{ steps.declared.outputs.pgvector }}
       python: ${{ steps.declared.outputs.python }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -89,9 +90,11 @@ jobs:
         run: |
           set -euo pipefail
           postgres_dev_major="$(jq -er .postgres.dev_major versions.json)"
+          pgvector="$(jq -er .postgres.pgvector versions.json)"
           python="$(jq -er .python.version versions.json)"
           {
             echo "postgres_dev_major=$postgres_dev_major"
+            echo "pgvector=$pgvector"
             echo "python=$python"
           } >> "$GITHUB_OUTPUT"
 
@@ -123,7 +126,7 @@ jobs:
       # cost of keeping one job rather than splitting the build in two, not an
       # oversight.
       postgres:
-        image: pgvector/pgvector:pg${{ needs.versions.outputs.postgres_dev_major }}
+        image: pgvector/pgvector:${{ needs.versions.outputs.pgvector }}-pg${{ needs.versions.outputs.postgres_dev_major }}
         env:
           POSTGRES_USER: postgres
           POSTGRES_PASSWORD: postgres

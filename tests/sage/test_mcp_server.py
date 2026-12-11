@@ -1835,6 +1835,9 @@ async def test_discover_invalid_source_type_value_rejected(vault_services):
         "xlsx",
         "pptx",
         "structured_data",
+        "image",
+        "audio",
+        "video",
     }
 
 

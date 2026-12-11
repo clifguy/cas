@@ -118,6 +118,7 @@ def _make_doc(
     version_label: str | None = None,
     relocated_from: RelocationPointer | None = None,
     relocated_to: RelocationPointer | None = None,
+    media_properties: dict | None = None,
 ) -> Document:
     now = datetime.now(timezone.utc)
     return Document(
@@ -145,6 +146,7 @@ def _make_doc(
         version_label=version_label,
         relocated_from=relocated_from,
         relocated_to=relocated_to,
+        media_properties=media_properties,
     )
 
 
@@ -5113,6 +5115,92 @@ async def test_semantic_empty_results_no_hints_when_no_raw_matches(
     assert response.hints and "coverage_advisory" in response.hints
 
 
+def _discovery_dimension(scope: str, source_hash: str):
+    from sage.models.coverage import CoverageDimension, ProcessingIdentity
+
+    if scope not in ("complete", "limited"):
+        return CoverageDimension(scope=scope)
+    represented = 1 if scope == "complete" else 0
+    return CoverageDimension(
+        scope=scope,
+        identity=ProcessingIdentity(
+            source_hash=source_hash,
+            adapter="test:1",
+            policy="test",
+            configuration={},
+            tokenization="test",
+        ),
+        counts=[{"unit": "passages", "observed": 1, "represented": represented, "total": 1}],
+        unknown_remainder=False,
+    )
+
+
+@pytest.mark.parametrize(
+    ("mode", "keyword_scope", "embedding_scope", "advised"),
+    [
+        # A declared absence settles a dimension exactly as full coverage does.
+        (RetrievalMode.KEYWORD, "not_applicable", "not_applicable", False),
+        (RetrievalMode.SEMANTIC, "complete", "not_applicable", False),
+        (RetrievalMode.SEMANTIC, "not_applicable", "complete", False),
+        (RetrievalMode.KEYWORD, "complete", "complete", False),
+        # Controls: a real limitation still raises the advisory in each mode.
+        (RetrievalMode.KEYWORD, "limited", "not_applicable", True),
+        (RetrievalMode.SEMANTIC, "not_applicable", "limited", True),
+        # Keyword retrieval does not read embeddings, so their limit is not its own.
+        (RetrievalMode.KEYWORD, "complete", "limited", False),
+    ],
+)
+async def test_coverage_advisory_on_hits_treats_not_applicable_as_settled(
+    graph_store,
+    stub_content_store,
+    seeded_embedding_provider,
+    retrieval_service,
+    mode,
+    keyword_scope,
+    embedding_scope,
+    advised,
+):
+    """The advisory on a non-empty search reads each hit's coverage scopes."""
+    doc = _make_doc(_id("doc_advisory_scope"))
+    await graph_store.insert_document(doc)
+    chunk = Chunk(
+        document_id=doc.id,
+        heading_path="Section 1",
+        content="Saffron harvest ledger for the advisory check.",
+        chunk_index=0,
+    )
+    chunk.embedding = (await seeded_embedding_provider.embed([chunk.content]))[0]
+    # Coverage is recorded the way the pipeline records it: published with its
+    # passages under a processing attempt.
+    attempt = await stub_content_store.begin_processing_attempt(doc.id)
+    assert await stub_content_store.publish_processing(
+        doc.id,
+        attempt,
+        {
+            "projection": _discovery_dimension("complete", doc.source_content_hash),
+            "keyword_indexing": _discovery_dimension(keyword_scope, doc.source_content_hash),
+            "passage_embeddings": _discovery_dimension(embedding_scope, doc.source_content_hash),
+        },
+        chunks=[chunk],
+    )
+
+    response = await retrieval_service.discover(
+        DiscoverRequest(
+            mode=mode,
+            query="saffron harvest ledger",
+            filters=RetrievalFilters(document_ids=[doc.id]),
+        )
+    )
+
+    assert [hit.document.id for hit in response.results] == [doc.id]
+    served = response.results[0].document.processing_coverage
+    assert (served.keyword_indexing.scope, served.passage_embeddings.scope) == (
+        keyword_scope,
+        embedding_scope,
+    )
+    assert ("coverage_advisory" in (response.hints or {})) is advised
+
+
 async def test_semantic_empty_results_with_hints_when_filtered_out(
     graph_store, stub_content_store, seeded_embedding_provider, retrieval_service
 ):
@@ -5625,6 +5713,7 @@ def _doc_with_every_summary_field() -> Document:
             source_content_hash=_sha("after_move"),
             relocated_at=datetime(2026, 5, 19, 9, 0, tzinfo=timezone.utc),
         ),
+        media_properties={"media_type": "image/webp", "width": 640, "height": 480},
     )
 
 

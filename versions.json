@@ -3,6 +3,7 @@
   "postgres": {
     "deploy_major": "17",
     "dev_major": "17",
+    "pgvector": "0.8.7",
     "migration": {
       "source_major": "16",
       "target_major": "17"
