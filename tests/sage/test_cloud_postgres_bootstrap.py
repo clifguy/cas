@@ -68,9 +68,18 @@ class _RecordingConn:
         database: str,
         existing_roles: tuple[str, ...] = (),
         withheld_extensions: tuple[str, ...] = (),
+        installed_version: str | None = "0.8.7",
+        library_version: str | None = "0.8.7",
+        version_read_error: Exception | None = None,
     ) -> None:
         self.database = database
         self.existing = set(existing_roles)
+        # The installed (``pg_extension.extversion``) and library
+        # (``pg_available_extensions.default_version``) ``vector`` versions the
+        # version report reads; ``version_read_error`` makes either read raise.
+        self.installed_version = installed_version
+        self.library_version = library_version
+        self.version_read_error = version_read_error
         # Extensions to report *absent* from ``pg_extension`` even after a
         # ``CREATE EXTENSION`` ran for them -- the injected "the create
         # succeeded but did not land in this database" case the bootstrap's
@@ -81,6 +90,11 @@ class _RecordingConn:
 
     async def execute(self, sql: str, params: tuple | None = None) -> _RecordingCursor:
         self.calls.append((sql, params))
+        if "extversion" in sql or "pg_available_extensions" in sql:
+            if self.version_read_error is not None:
+                raise self.version_read_error
+            value = self.installed_version if "extversion" in sql else self.library_version
+            return _RecordingCursor(None if value is None else (value,))
         if "pg_roles" in sql:
             role = params[0] if params else None
             return _RecordingCursor((1,) if role in self.existing else None)
@@ -112,13 +126,15 @@ class _RecordingFactory:
         self,
         existing_roles: tuple[str, ...] = (),
         withheld_extensions: tuple[str, ...] = (),
+        **version_kwargs: object,
     ) -> None:
         self._existing = existing_roles
         self._withheld = withheld_extensions
+        self._version_kwargs = version_kwargs
         self.opened: list[_RecordingConn] = []
 
     def __call__(self, database: str) -> contextlib.AbstractAsyncContextManager[_RecordingConn]:
-        conn = _RecordingConn(database, self._existing, self._withheld)
+        conn = _RecordingConn(database, self._existing, self._withheld, **self._version_kwargs)
         self.opened.append(conn)
         return self._cm(conn)
 
@@ -581,6 +597,140 @@ async def test_run_closes_credential_even_when_bootstrap_raises(monkeypatch):
         await cb._run(env=_bootstrap_env())
 
     assert closed["n"] == 1
+
+
+# ---------------------------------------------------------------------------
+# pgvector version report (read-only, never fails the bootstrap)
+# ---------------------------------------------------------------------------
+
+_REPORT_PREFIX: Final[str] = "pgvector version report:"
+
+
+@pytest.mark.parametrize(
+    ("installed", "library", "declared", "status"),
+    [
+        ("0.8.7", "0.8.7", "0.8.7", "current"),
+        ("0.8.10", "0.8.10", "0.8.7", "current"),
+        ("0.8.2", "0.8.7", "0.8.7", "installed-behind"),
+        ("0.8.0", "0.8.0", "0.8.7", "library-behind"),
+        ("0.8.0", "0.8.2", "0.8.7", "library-behind"),
+        ("0.8.0", "0.8.0", None, "declared-unknown"),
+        ("0.8.0", "0.8.0", "", "declared-unknown"),
+        ("0.8.x", "0.8.7", "0.8.7", "unknown"),
+        ("0.8.7", "0.8.7", "latest", "unknown"),
+        (None, "0.8.7", "0.8.7", "unknown"),
+    ],
+)
+def test_report_line_names_every_version_and_the_status(installed, library, declared, status):
+    """One line names the database, the installed, library and declared versions,
+    and the comparison. Versions compare numerically (0.8.10 is after 0.8.7), a
+    library older than the declaration is reported as such -- an extension update
+    cannot fix it -- and an unparseable or absent version never raises.
+    """
+    line = cb.pgvector_report_line("sage", installed, library, declared)
+    assert line.startswith(_REPORT_PREFIX)
+    assert "\n" not in line
+    assert "database='sage'" in line
+    assert f"installed={installed or 'absent'}" in line
+    assert f"library={library}" in line
+    assert f"declared={declared or 'absent'}" in line
+    assert line.split("status=", 1)[1].split()[0] == status
+
+
+def test_report_line_names_the_update_only_when_the_installed_version_is_behind():
+    """The manual ``ALTER EXTENSION vector UPDATE`` hint appears exactly when an
+    update would help: the installed version is behind a library that is current.
+    """
+    behind = cb.pgvector_report_line("sage", "0.8.2", "0.8.7", "0.8.7")
+    assert "ALTER EXTENSION vector UPDATE" in behind
+    for args in (("0.8.7", "0.8.7", "0.8.7"), ("0.8.0", "0.8.0", "0.8.7")):
+        assert "ALTER EXTENSION" not in cb.pgvector_report_line("sage", *args)
+
+
+def test_unreadable_line_names_the_error_class_not_its_message():
+    line = cb.pgvector_unreadable_line("sage", PermissionError("secret detail"))
+    assert line.startswith(_REPORT_PREFIX)
+    assert "database='sage'" in line
+    assert "status=unreadable" in line
+    assert "PermissionError" in line
+    assert "secret detail" not in line
+
+
+async def test_report_reads_only_and_compares_with_the_declared_release():
+    conn = _RecordingConn("sage", installed_version="0.8.2", library_version="0.8.7")
+    line = await cb.report_pgvector_version(conn, "sage", "0.8.7")
+    assert "status=installed-behind" in line
+    assert conn.calls, "the report must read the catalog"
+    for sql, _ in conn.calls:
+        assert sql.lstrip().upper().startswith("SELECT"), sql
+        assert "ALTER" not in sql.upper(), sql
+    assert any("extversion" in sql for sql in conn.sql)
+    assert any("pg_available_extensions" in sql for sql in conn.sql)
+
+
+async def test_report_failure_is_reported_not_raised():
+    conn = _RecordingConn("sage", version_read_error=RuntimeError("permission denied"))
+    line = await cb.report_pgvector_version(conn, "sage", "0.8.7")
+    assert "status=unreadable" in line
+    assert "RuntimeError" in line
+
+
+async def test_bootstrap_returns_the_report_from_the_application_database():
+    """The report runs on the application connection, after the extensions are
+    created and verified, and is returned to the caller; the maintenance
+    connection never reads the extension version.
+    """
+    factory = _RecordingFactory(installed_version="0.8.0", library_version="0.8.0")
+    line = await cb.bootstrap_cloud_postgres(
+        factory, database="sage", app_roles=(_SAGE_ROLE,), declared_pgvector="0.8.7"
+    )
+    assert line.startswith(_REPORT_PREFIX)
+    assert "status=library-behind" in line
+    app_sql = factory.conn_for("sage").sql
+    first_report = next(i for i, s in enumerate(app_sql) if "extversion" in s)
+    last_verify = max(
+        i
+        for i, s in enumerate(app_sql)
+        if "FROM pg_extension WHERE extname" in s and "extversion" not in s
+    )
+    assert first_report > last_verify
+    assert not any("extversion" in s for s in factory.conn_for(cb.MAINTENANCE_DATABASE).sql)
+    assert not any("ALTER EXTENSION" in s for c in factory.opened for s in c.sql)
+
+
+async def test_bootstrap_completes_when_the_version_read_fails():
+    factory = _RecordingFactory(version_read_error=RuntimeError("boom"))
+    line = await cb.bootstrap_cloud_postgres(
+        factory, database="sage", app_roles=(_SAGE_ROLE,), declared_pgvector="0.8.7"
+    )
+    assert "status=unreadable" in line
+    # The grants after extension creation still ran.
+    assert any("pgstattuple" in s and "GRANT EXECUTE" in s for s in factory.conn_for("sage").sql)
+
+
+def test_config_reads_the_optional_declared_release():
+    env = _bootstrap_env()
+    assert cb._config_from_env(env).declared_pgvector is None
+    assert cb._config_from_env({**env, "PGVECTOR_DECLARED_RELEASE": ""}).declared_pgvector is None
+    assert (
+        cb._config_from_env({**env, "PGVECTOR_DECLARED_RELEASE": "0.8.7"}).declared_pgvector
+        == "0.8.7"
+    )
+
+
+async def test_run_prints_the_report_line(monkeypatch, capsys):
+    _patch_run_deferred(monkeypatch)
+    seen: dict[str, object] = {}
+
+    async def _reporting_bootstrap(connect, **kwargs):
+        seen.update(kwargs)
+        return f"{_REPORT_PREFIX} database='sage' status=current"
+
+    monkeypatch.setattr(cb, "bootstrap_cloud_postgres", _reporting_bootstrap)
+    await cb._run(env={**_bootstrap_env(), "PGVECTOR_DECLARED_RELEASE": "0.8.7"})
+    assert seen["declared_pgvector"] == "0.8.7"
+    out = capsys.readouterr().out.splitlines()
+    assert f"{_REPORT_PREFIX} database='sage' status=current" in out
 
 
 # ---------------------------------------------------------------------------

@@ -464,3 +464,93 @@ def test_uncommented_run_text_strips_comment_lines() -> None:
         "only the real invocation survives; the comment's phantom mention is gone"
     )
     assert "not --resource" not in text, "the comment's --resource mention must not survive"
+
+
+# ---------------------------------------------------------------------------
+# pgvector version report: surfaced after the bootstrap, never gating the deploy
+# ---------------------------------------------------------------------------
+
+_REPORT_SCRIPT: Final[str] = "bash deploy/pgvector-version-report.sh"
+_REPORT_COORDINATES: Final[dict[str, str]] = {
+    "AZURE_CLIENT_ID": "${{ vars.AZURE_CLIENT_ID }}",
+    "AZURE_TENANT_ID": "${{ vars.AZURE_TENANT_ID }}",
+    "AZURE_SUBSCRIPTION_ID": "${{ vars.AZURE_SUBSCRIPTION_ID }}",
+}
+
+
+def _pgvector_report_problem(steps: list[dict]) -> str | None:
+    """Why the deploy job does not surface the bootstrap's pgvector report safely."""
+    bootstrap = [i for i, s in enumerate(steps) if _step_runs(s, "az containerapp job start")]
+    if len(bootstrap) != 1:
+        return "expected exactly one bootstrap-job step"
+    boot = steps[bootstrap[0]]
+    if boot.get("id") != "bootstrap":
+        return "the bootstrap step must carry id: bootstrap"
+    if not re.search(r'echo "execution=\$EXECUTION" >> "\$GITHUB_OUTPUT"', boot.get("run", "")):
+        return "the bootstrap step must export its execution name"
+    reports = [i for i, s in enumerate(steps) if _step_runs(s, _REPORT_SCRIPT)]
+    if len(reports) != 1:
+        return f"expected exactly one step running {_REPORT_SCRIPT!r}"
+    index = reports[0]
+    report = steps[index]
+    if index != len(steps) - 1:
+        return "the report step must be the job's last step, after the fence release"
+    if report.get("continue-on-error") is not True:
+        return "the report step must set continue-on-error: true"
+    timeout = report.get("timeout-minutes")
+    if not isinstance(timeout, int) or not 0 < timeout <= 5:
+        return "the report step must carry its own timeout of at most 5 minutes"
+    condition = str(report.get("if", ""))
+    if "steps.bootstrap.outcome == 'success'" not in condition or "!cancelled()" not in condition:
+        return "the report step must run whenever the bootstrap succeeded and the run is live"
+    run = report.get("run", "")
+    for needed in (
+        "logAnalyticsCustomerId",
+        "bootstrapJobName",
+        "steps.bootstrap.outputs.execution",
+    ):
+        if needed not in run and needed not in str(report.get("env", {})):
+            return f"the report step must resolve {needed}"
+    env = report.get("env") or {}
+    if any(env.get(k) != v for k, v in _REPORT_COORDINATES.items()):
+        return "the report step must expose the deploy identity coordinates for sign-in renewal"
+    return None
+
+
+def test_deploy_surfaces_the_pgvector_report_without_gating() -> None:
+    """After a successful bootstrap the deploy run shows the job's pgvector report,
+    from a final step that cannot fail the deploy and still runs when the
+    preflight fails.
+    """
+    problem = _pgvector_report_problem(_deploy_job(_load())["steps"])
+    assert problem is None, problem
+
+
+def test_pgvector_report_check_rejects_each_break() -> None:
+    steps = _deploy_job(_load())["steps"]
+    assert _pgvector_report_problem(steps) is None
+    idx = next(i for i, s in enumerate(steps) if _step_runs(s, _REPORT_SCRIPT))
+    boot = next(i for i, s in enumerate(steps) if _step_runs(s, "az containerapp job start"))
+
+    def replace(i: int, **changes: object) -> list[dict]:
+        out = list(steps)
+        out[i] = {k: v for k, v in {**steps[i], **changes}.items() if v is not None}
+        return out
+
+    moved = steps[:idx] + steps[idx + 1 :]
+    moved = moved[: boot + 1] + [steps[idx]] + moved[boot + 1 :]
+    for label, mutated in (
+        ("tolerance removed", replace(idx, **{"continue-on-error": None})),
+        ("own timeout removed", replace(idx, **{"timeout-minutes": None})),
+        ("timeout too long", replace(idx, **{"timeout-minutes": 30})),
+        ("gates on success()", replace(idx, **{"if": "success()"})),
+        ("bootstrap id removed", replace(boot, id=None)),
+        (
+            "execution not exported",
+            replace(boot, run=steps[boot]["run"].replace('"$GITHUB_OUTPUT"', '"/dev/null"')),
+        ),
+        ("not last", moved),
+        ("coordinates missing", replace(idx, env=None)),
+        ("removed", steps[:idx] + steps[idx + 1 :]),
+    ):
+        assert _pgvector_report_problem(mutated) is not None, label

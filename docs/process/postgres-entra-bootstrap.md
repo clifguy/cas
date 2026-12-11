@@ -79,6 +79,45 @@ pgvector type registration needs `vector` present, not self-created); a create t
 in a different database fails the job loud, naming the database and the missing extension,
 rather than surfacing later as a vault that fails to load.
 
+## pgvector version report
+
+After verifying the extensions, the job prints one read-only report line for the
+application database:
+
+```text
+pgvector version report: database='sage' installed=0.8.0 library=0.8.0 declared=0.8.7 status=library-behind
+```
+
+`installed` is the database's `pg_extension.extversion`, `library` the server's
+`pg_available_extensions.default_version`, and `declared` the `postgres.pgvector` release in
+`versions.json`, which the template passes to the job. The status is one of:
+
+- `current` — the installed version is at or past the declared release.
+- `installed-behind` — the server's library has the declared release but this database
+  still runs an older one. A database keeps the version it was created or last updated at.
+- `library-behind` — the server's library is older than the declaration. No extension
+  update can help: the declaration follows the release Azure ships (see
+  [shared version parity](shared-version-parity.md)), so either Azure has not yet shipped
+  it to this server or the declaration moved too early.
+- `declared-unknown` or `unknown` — the declaration was absent, or a version was not
+  numeric; the versions read are still printed.
+- `unreadable` — the version read failed; the line names only the error class.
+
+The deploy run shows this line in its last step, read back from Log Analytics once
+ingestion catches up, and raises a warning annotation for `installed-behind` or
+`library-behind`. That step is report-only: it runs whenever the bootstrap succeeded and
+can never fail the deploy. If ingestion is slow, its notice gives the query to re-run.
+
+The job never updates the extension. For `installed-behind`, update it by hand: connect to
+the application database as the server's Entra administrator from inside the VNet (the
+server has no public endpoint) and run
+
+```sql
+ALTER EXTENSION vector UPDATE;
+```
+
+The next deploy's report then reads `current`.
+
 ## Verify
 
 Roll (or restart) the SAGE container app so it opens fresh connections under its
