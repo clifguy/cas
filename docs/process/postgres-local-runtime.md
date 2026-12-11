@@ -42,18 +42,21 @@ updated in place. After a rebuild, update every such database and confirm the
 version it reports:
 
 ```sh
-psql -X -At -d postgres -c "SELECT datname FROM pg_database WHERE datallowconn AND NOT datistemplate" |
+psql -X -At -d postgres -c "SELECT datname FROM pg_database WHERE datallowconn" |
 while IFS= read -r db; do
   if [ -n "$(psql -X -At -d "$db" -c "SELECT 1 FROM pg_extension WHERE extname = 'vector'")" ]; then
-    psql -X -At -d "$db" -c "ALTER EXTENSION vector UPDATE" \
+    psql -X -At -q -d "$db" -c "ALTER EXTENSION vector UPDATE" \
       -c "SELECT current_database(), extversion FROM pg_extension WHERE extname = 'vector'"
   fi
 done
 ```
 
-Each line should name the release `versions.json` declares. The suite cannot
-catch a database left behind: it checks the library, and it runs against
-throwaway databases that are created at the current release.
+The query includes `template1` when it carries the extension, since every new
+database is copied from it. Each output line, `<database>|<release>`, should
+name the release `versions.json` declares; a database already at that release
+also prints a notice saying so. The suite cannot catch a database left behind:
+it checks the library, and it runs against throwaway databases that are created
+at the current release.
 
 `pgvector` and `pg_repack` must be built for the **same** Postgres major version
 as the running server. If you upgrade the server major version, rebuild pgvector

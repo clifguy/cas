@@ -115,9 +115,10 @@ psql -d postgres -f "$HOME/sage_vaults_backups/globals-$STAMP.sql"
 createdb sage
 pg_restore -d sage "$HOME/sage_vaults_backups/sage-$STAMP.dump"
 
-# 3. Sanity-check (bootstrap is idempotent — a belt-and-suspenders verify).
-.venv/bin/python scripts/bootstrap_postgres.py
-psql sage -c '\dt'
+# 3. Sanity-check (bootstrap is idempotent — a belt-and-suspenders verify),
+#    once per vault: each vault's tables live in a schema named for its id.
+.venv/bin/python scripts/bootstrap_postgres.py --schema <vault_id>
+psql sage -c '\dt <vault_id>.*'
 ```
 
 The restore is exercised automatically — a full dump → drop → `pg_restore` cycle
