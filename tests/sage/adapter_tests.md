@@ -4253,3 +4253,352 @@ are drawn with Pillow at test time.
 - With no `tesseract` on `PATH`, `_run_tesseract` raises `RuntimeError` naming the cause.
 
 **Rationale:** Each guard degrades one fact or one step without failing the image, and each is pinned so it cannot be removed unnoticed.
+
+## 15. Audio and Video Source Adapters
+
+The audio and video adapters (CAS-ADR-061) retain a recording unaltered and
+describe it with a system-populated `media_properties` record: media type,
+duration, dimensions as displayed, an overall bit rate, a per-track list of
+kind and codec with the track's stream figures, and capture time, location and
+device where the recording declares them. They extract no text. Projection,
+keyword indexing and passage embeddings are recorded `not_applicable`, and
+abstraction is skipped as for any empty readable projection. Text about a
+recording, such as a transcript, is a separate document linked by an edge.
+
+Audio stream figures come from tinytag. Container structure comes from two
+readers in `sage/source_adapters/_media_containers.py`, one for ISO base media
+files (MP4, MOV, M4A) and one for EBML (WebM, Matroska). Both readers seek
+between boxes or elements, never decode a stream, and stop at a fixed
+read budget and nesting depth. Fixtures are assembled byte by byte at test
+time. tinytag's parse of the same audio fixtures is independent of the
+adapter's own container sniff.
+
+### TEST-SAGE-AD-294: Each audio container projects its stream figures
+
+**Artifact:** `AudioAdapter.project`
+**Category:** intrinsic properties
+**Precondition:** One generated recording per admitted audio container:
+- MP3: MPEG-1 Layer III, 44.1 kHz stereo, 128 kb/s.
+- M4A: AAC in an ISO base media file.
+- WAV: 16-bit PCM, 8 kHz mono.
+- FLAC: 48 kHz, 24-bit, stereo.
+- Ogg Vorbis: 44.1 kHz stereo.
+- Ogg Opus: 48 kHz.
+
+Each has a known duration.
+
+**Expected:**
+- `media_type` is `audio/mpeg`, `audio/mp4`, `audio/wav`, `audio/flac`, `audio/ogg` and `audio/ogg` respectively.
+- `duration_seconds` is within 2% of the generated duration.
+- `tracks` is one audio track whose codec is `mp3`, `mp4a`, `pcm`, `flac`, `vorbis` and `opus` respectively. An ISO base media track reports its sample entry code, as video tracks do. Its `sample_rate_hz` and `channels` are the generated values. `bit_depth` is 16 for the WAV and 24 for the FLAC.
+- Width, height, capture time, location and device are null.
+- The projection is empty with no headings and no passages. `projection_complete` is True with no limitations, and `text_bearing` is False.
+- `content_hash` is the SHA-256 of the file bytes.
+
+**Also:** an MP3 behind a 2 KB ID3v2 tag is admitted and reports `mp3`, 44100 Hz and 2 channels: the tag is skipped, not refused.
+
+**Rationale:** Duration, encoding and stream figures are the intrinsic properties an audio recording carries (CAS-ADR-061 §5). The codec label comes from the adapter's own container sniff, the figures from tinytag, so each source is checked against the other's fixture.
+
+### TEST-SAGE-AD-295: An ISO base media video reports dimensions, tracks and rates
+
+**Artifact:** `VideoAdapter.project`
+**Category:** intrinsic properties
+**Precondition:** An MP4 (brand `isom`) and a MOV (brand `qt  `). Each has:
+- a movie timescale of 600, so durations are in movie units;
+- a 1920x1080 `avc1` video track with a media timescale of 30000, 300 samples of duration 1001 each;
+- an `mp4a` audio track at 48 kHz stereo.
+
+The MOV also carries a QuickTime data handler (`alis`) in each track's media information, as QuickTime writes it.
+
+**Expected:**
+- `media_type` is `video/mp4` and `video/quicktime`.
+- `duration_seconds` is the movie duration divided by the movie timescale, exactly.
+- `width` 1920 and `height` 1080.
+- `tracks`, in file order:
+  - a video track: codec `avc1`, `frame_rate` 29.97 to two places, no sample rate or channels;
+  - an audio track: codec `mp4a`, 48000 Hz, 2 channels.
+- `bitrate_bps` is the file size in bits divided by the duration, rounded.
+
+**Rationale:** The track list keeps a video's own audio track visible. The duration must apply the timescale, not report raw units.
+
+### TEST-SAGE-AD-296: Displayed dimensions follow the track matrix
+
+**Artifact:** `VideoAdapter.project`
+**Category:** intrinsic properties
+**Precondition:** The AD-295 MP4 built with track header matrices for rotations of 0°, 90°, 180° and 270°.
+
+**Expected:** 1920x1080 for 0° and 180°; 1080x1920 for 90° and 270°.
+
+**Rationale:** A phone's portrait recording is stored landscape with a rotation matrix. The record reports dimensions as displayed, as the image adapter does for EXIF orientation.
+
+### TEST-SAGE-AD-297: Capture time is reported only with a known offset
+
+**Artifact:** `VideoAdapter.project`
+**Category:** intrinsic properties
+**Precondition:** MP4 variants:
+- (a) a movie header creation time of 2026-03-04 05:06:07 and no metadata;
+- (b) a creation time of zero;
+- (c) (a) plus a QuickTime `com.apple.quicktime.creationdate` of `2026-03-04T00:06:07-0500`;
+- (d) (a) plus a `creationdate` with no offset, `2026-03-04T00:06:07`;
+- (e) a creation time of one day after the 1904 epoch, as some encoders write.
+
+**Expected:**
+- (a) `capture_time` is 2026-03-04T05:06:07+00:00, since ISO base media times are UTC.
+- (b) unset.
+- (c) 2026-03-04T00:06:07-05:00, keeping the declared offset.
+- (d) falls back to (a)'s UTC time.
+- (e) unset: a header time before 1970 is a placeholder.
+
+**Rationale:** The same rule as for images: a capture time is reported only when the recording fixes its offset. A zero creation time is an encoder's placeholder, not 1904.
+
+### TEST-SAGE-AD-298: Location and device are read from QuickTime metadata
+
+**Artifact:** `VideoAdapter.project`
+**Category:** intrinsic properties
+**Precondition:** MP4 variants:
+- (a) a user-data `©xyz` of `+40.4406-079.9959+250.000/`;
+- (b) metadata keys `com.apple.quicktime.location.ISO6709` = `-33.8568+151.2153/`, `com.apple.quicktime.make` = `Apple` and `com.apple.quicktime.model` = `iPhone 15`;
+- (c) a `©xyz` of `+95.0000+010.0000/`, out of range;
+- (d) a `©xyz` of `garbage`.
+
+**Expected:**
+- (a) latitude 40.4406, longitude -79.9959, altitude 250.0.
+- (b) latitude -33.8568, longitude 151.2153, no altitude; `capture_device` is `Apple iPhone 15`.
+- (c) and (d) leave the location null, and the rest of the record is intact.
+
+**Rationale:** ISO 6709 in decimal degrees is what recording devices write. An unparseable or impossible location is left unset rather than failing the recording.
+
+### TEST-SAGE-AD-299: A WebM or Matroska file reports its segment information and tracks
+
+**Artifact:** `VideoAdapter.project`
+**Category:** intrinsic properties
+**Precondition:** A WebM (DocType `webm`) and an MKV (DocType `matroska`). Each has:
+- a TimecodeScale of 1,000,000 and a Duration of 12345.0;
+- a DateUTC of 2026-03-04T05:06:07Z;
+- a `V_VP9` video track of 1280x720 with DefaultDuration 33,333,333 ns;
+- an `A_OPUS` audio track at 48 kHz stereo.
+
+Also an MKV with a TimecodeScale of 500,000 and a Duration of 24690.0.
+
+**Expected:**
+- `media_type` is `video/webm` and `video/x-matroska`.
+- `duration_seconds` is 12.345.
+- 1280x720.
+- `capture_time` is 2026-03-04T05:06:07+00:00.
+- `tracks`:
+  - video: `V_VP9`, `frame_rate` 30.0 to one place;
+  - audio: `A_OPUS`, 48000 Hz, 2 channels.
+- The 500,000-scale MKV also reports 12.345 seconds.
+
+**Also:** a track declaring DisplayWidth/DisplayHeight 853x480 over a 720x480 PixelWidth/PixelHeight reports 853x480, the displayed size; a display size in another DisplayUnit (an aspect ratio) keeps 720x480.
+
+**Rationale:** Matroska durations are floats in TimecodeScale units, and DateUTC counts nanoseconds from 2001-01-01 UTC. Both conversions are pinned.
+
+### TEST-SAGE-AD-300: Unknown-size elements do not stop the header read
+
+**Artifact:** `_media_containers.read_ebml`
+**Category:** parsing
+**Precondition:** A WebM written as a live recorder writes it:
+- a Segment of unknown size;
+- Info with no Duration;
+- Tracks;
+- then a Cluster of unknown size holding 1 MiB of block data.
+
+**Expected:**
+- The tracks and dimensions are read.
+- `duration_seconds` is null.
+- The reader stops at the unknown-size Cluster without reading its data.
+
+**Rationale:** Browser-recorded WebM omits the duration and the sizes. Their header facts must still be reported, and the reader must not walk the stream.
+
+### TEST-SAGE-AD-301: Bytes that are not the extension's container are refused
+
+**Artifact:** `AudioAdapter.project`, `VideoAdapter.project`
+**Category:** error handling
+**Precondition:** Each of these, in turn:
+- PNG bytes named `.mp4`;
+- plain text named `.mp3`;
+- an EBML file named `.mov`;
+- an ISO base media file named `.webm`;
+- RIFF/AVI bytes named `.wav`;
+- an empty file named `.flac`.
+
+**Expected:** `SourceReadError` naming the file. No properties are produced.
+
+**Rationale:** The same rule as for images: a file is admitted only as a recording the adapter can identify. Otherwise any bytes could be retained with a media body form they do not have.
+
+### TEST-SAGE-AD-302: A truncated recording keeps the properties already read
+
+**Artifact:** `VideoAdapter.project`, `AudioAdapter.project`
+**Category:** error handling, intrinsic properties
+**Precondition:**
+- The AD-295 MP4 cut off inside its second track box.
+- The AD-299 MKV cut off inside its Tracks element.
+- A FLAC whose STREAMINFO block is cut short.
+- An MP4 whose `mvhd` box holds 10 bytes, too few for its fields.
+
+**Expected:**
+- Each is admitted, not refused.
+- The MP4 keeps its duration and first track.
+- The MKV keeps its duration and capture time.
+- The FLAC keeps `media_type` and the `flac` codec with null figures.
+- The short-`mvhd` MP4 keeps `media_type`, with no duration, capture time or tracks.
+- No exception escapes.
+
+**Also, each admitted without an exception:**
+- A Matroska width and channel count of 2^64-1, and a Duration of 1e-200: width (and so the displayed size, which is reported as a pair), channel count and bit rate left unset; the other figures kept.
+- Each plausibility limit (width and height 65536, duration 1e9 s, bit rate 1e12, sample rate 1e8, channels 255, bit depth 64, frame rate 1e4) keeps a figure at the limit and leaves one past it unset.
+- A version-1 movie header whose creation time is 2^62 or 3e11 seconds: capture time unset, duration and the following track still reported.
+- A Matroska Duration of 1e-300 at TimecodeScale 1: bit rate unset, dimensions kept.
+- 70 tracks in an MKV and in an MP4: the first 64 in container order reported, duration kept.
+- An MP4 whose QuickTime model holds a NUL: device unset; location and tracks kept.
+- A track figure the record refuses drops the figures and keeps kind and codec; a codec longer than 64 characters drops the track.
+- An arithmetic fault inside either reader leaves the facts unset rather than escaping.
+- A file the process cannot open is refused as unreadable, naming the file.
+
+**Rationale:** A recognized container with damaged metadata is still a retained recording. The facts that were read are reported, and the rest are left unset.
+
+### TEST-SAGE-AD-303: Reading is bounded and never touches the stream
+
+**Artifact:** `_media_containers.read_iso_bmff`, `_media_containers.read_ebml`
+**Category:** parsing, resource bounds
+**Precondition:**
+- An MP4 whose 256 MiB `mdat` precedes its `moov`, as a sparse file.
+- An MKV whose Cluster declares 256 MiB.
+- An MP4 with boxes nested 100 deep.
+- An MP4 whose box declares a size beyond the end of the file.
+
+Every file is read through a counting reader.
+
+**Expected:**
+- The first two report their properties with fewer than 1 MiB read.
+- The nested file stops at the depth cap.
+- The oversized box ends the walk.
+- Every read stays within the reader's budget.
+- Removing the budget makes the over-budget case read past it.
+
+**Also:**
+- A child box declaring a size past its parent ends at the parent's end: a `tkhd` after the parent is not attributed to the child track.
+- With the node limit at 50, a moov after 100 padding boxes is never visited.
+- A Matroska segment followed by 2000 clusters reads under 4 KB: the walk stops at the first cluster.
+- An MP3 of three frames followed by 2 MB of non-frame bytes is read by the figure reader only to its byte bound, and the clipped read reports no duration or bit rate; a well-formed MP3 keeps both.
+- An Ogg Vorbis stream larger than the read bound (narrowed to 1 KiB) reports its whole 600 s duration, read from its last page.
+- An Opus stream of 3 s with a 312-sample pre-skip, followed by a page of another stream declaring 99 s, reports 3 s and a bit rate of its size over 3 s; an Ogg FLAC stream's duration uses its STREAMINFO rate.
+- An Ogg of 400 header-less pages, a WAV, an M4A and a FLAC each followed by 256 KiB, are read by the figure library within an 8 KiB bound.
+- A well-formed MP3 larger than a 16 KiB bound keeps its duration and 128 kb/s bit rate.
+
+**Rationale:** Properties come from headers. A recording of any size is described in bounded time and memory, without decoding the stream.
+
+### TEST-SAGE-AD-304: Both adapters register, and source types infer from extensions
+
+**Artifact:** `build_source_adapter_registry`, `openable_source_extensions`, ingestion's extension inference
+**Category:** registry
+**Precondition:** The process-wide registry.
+
+**Expected:**
+- `SourceType.AUDIO` maps to `AudioAdapter`, with exactly `.mp3 .m4a .wav .flac .ogg .oga .opus`.
+- `SourceType.VIDEO` maps to `VideoAdapter`, with exactly `.mp4 .m4v .mov .webm .mkv`.
+- Each extension, in either case, infers its source type.
+- None of them is in the OS-open allow-list.
+
+**Also:** every extension every registered adapter claims, and each source type, appears in the published format list.
+
+**Rationale:** Registration is process-wide (CAS-ADR-046). Recordings stay out of the host opener, as decided when the media source types were added.
+
+### TEST-SAGE-AD-305: A recording's text dimensions are recorded not applicable
+
+**Artifact:** ingestion with both adapters, then search
+**Category:** coverage, retrieval
+**Precondition:** One WAV and one MP4 ingested into a vault, each with a title-bearing filename.
+
+**Expected:**
+- Projection, keyword indexing and passage embeddings are `not_applicable`, each with exactly the limitation `media_recording` and no counts.
+- Abstraction evidence is `not_applicable` with the empty-readable-projection limitation.
+- No passages are stored.
+- The search advisory predicate, applied to the stored coverage, reports no discovery limit in either mode. Search's served advisory over `not_applicable` coverage is pinned in `test_retrieval.py`.
+- After a title edit through the metadata service, the WAV's four dimensions are still `not_applicable` and the predicate still reports no limit: re-deriving the retrieval text does not reopen them.
+- **Control:** a text-less image still records `complete` with zero passages (AD-265).
+
+**Also:** the recording's `indexed_at` is set, since nothing is left to index; and an empty Markdown document's `not_applicable` abstraction evidence survives a title edit the same way.
+
+**Rationale:** CAS-ADR-061 §6: a recording has no text dimensions, which is a declared absence, not a limitation. Discovery rests on authored text and edges.
+
+### TEST-SAGE-AD-306: Retention is byte-identical and the record is stored
+
+**Artifact:** ingestion with `VideoAdapter`
+**Category:** retention
+**Precondition:** The AD-298 (b) MP4, carrying a location.
+
+**Expected:**
+- The retained file equals the input bytes.
+- `stored_content_hash` equals `source_content_hash`, which is the SHA-256 of the input.
+- The stored `media_properties` equals the adapter's record, including its tracks and location.
+- A read reports `body_form` `media` and `media_type` `video/mp4`.
+
+**Rationale:** Recordings are retained unaltered, embedded location included (CAS-ADR-061 §3).
+
+### TEST-SAGE-AD-307: Force reingest rewrites the record
+
+**Artifact:** ingestion with `AudioAdapter`
+**Category:** retention, intrinsic properties
+**Precondition:** A WAV ingested, its stored `media_properties` cleared, then the same bytes ingested again with `force`.
+
+**Expected:** The same document id, with `media_properties` restored, its duration and track included.
+
+**Rationale:** Both ingestion branches write the record, as for images.
+
+### TEST-SAGE-AD-308: The track record refuses values it cannot represent
+
+**Artifact:** `MediaTrack`, `MediaProperties`
+**Category:** contract
+**Precondition:** Construct records with each of:
+- an unknown field;
+- a kind other than audio or video;
+- a sample rate, channel count or bit depth of zero;
+- a frame rate of zero, NaN or infinity;
+- a codec containing NUL or longer than 64 characters;
+- more than 64 tracks;
+- a negative `bitrate_bps`.
+
+**Expected:** Each is refused with a validation error. A record with every field valid is accepted and round-trips through JSON unchanged.
+
+**Rationale:** The record is stored as jsonb and served as a contract, so values it cannot hold or that mean nothing are refused at the model.
+
+### TEST-SAGE-AD-309: Codec labels come from the container, not the extension
+
+**Artifact:** `AudioAdapter.project`
+**Category:** intrinsic properties
+**Precondition:**
+- WAVs with format tags 1 (PCM), 3 (IEEE float), 0xFFFE (extensible, PCM subformat) and 0x0055 (MP3).
+- Ogg files whose first packet is Vorbis, Opus, FLAC and Speex.
+- An M4A whose sample entry is `alac`.
+- An M4A and an MP4 whose AAC sample entry gives the placeholder channel count 2 while their decoder configuration declares mono.
+
+**Expected:**
+- WAV codecs: `pcm`, `pcm_float`, `pcm`, `wav_format_0x0055`.
+- Ogg codecs: `vorbis`, `opus`, `flac`, `speex`.
+- The ALAC M4A's codec is `alac`.
+- Both placeholder recordings report 1 channel.
+
+**Also:**
+- A mono Apple Lossless track (sample entry placeholder 2, `alac` configuration 1) reports 1 channel, in an M4A and in a MOV.
+- Without a decoder configuration, the library's channel count stands over the sample entry's; where the library reports nothing, the entry's count is used.
+- A version-2 sound description declaring 48 kHz reports 48000 in an M4A, where the library misreads it.
+- An Apple Lossless configuration whose rate is implausible, or whose payload is truncated, leaves the library's rate; the container walk continues to a later track.
+- A damaged MP3 reports the rate and channels of its first frame header (44100, stereo; and 24 kHz mono for a mono MPEG-2 header) over a later false header's.
+- A mono or 96 kHz Apple Lossless track reports the configuration's rate, in an M4A and in a MOV, even where the library reports 44100.
+- An Ogg whose first stream is Theora reports a video track, and no audio-library duration or bit rate.
+
+**Rationale:** "Encoding" means what the bytes carry. Two files with the same extension can carry different codecs, and an AAC sample entry's channel count is a placeholder that encoders fill with 2. Both QuickTime cases were found by checking real recordings against AVFoundation.
+
+### TEST-SAGE-AD-310: A stream-figure reader failure leaves the figures unset
+
+**Artifact:** `AudioAdapter.project`
+**Category:** error handling
+**Precondition:** An MP3 whose frames are valid, with tinytag patched to raise.
+
+**Expected:**
+- The recording is admitted with `audio/mpeg` and a single `mp3` track: its sample rate and channels come from the first frame header (44100, 2); its bit depth, `duration_seconds` and `bitrate_bps` are null.
+- A debug log names the file.
+
+**Rationale:** The library is a dependency, not the identity check. The container sniff decides admission, and a library failure only costs the figures.

@@ -72,12 +72,23 @@ export interface MediaCaptureLocation {
   altitude?: number | null;
 }
 
+export interface MediaTrack {
+  kind: "audio" | "video";
+  codec: string;
+  sample_rate_hz?: number | null;
+  channels?: number | null;
+  bit_depth?: number | null;
+  frame_rate?: number | null;
+}
+
 /** System-populated intrinsic properties of a media recording; null otherwise. */
 export interface MediaProperties {
   media_type: string;
   width?: number | null;
   height?: number | null;
   duration_seconds?: number | null;
+  bitrate_bps?: number | null;
+  tracks?: MediaTrack[];
   capture_time?: string | null;
   capture_location?: MediaCaptureLocation | null;
   capture_device?: string | null;

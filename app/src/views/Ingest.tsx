@@ -327,7 +327,7 @@ export default function Ingest() {
               onChange={e => { if (e.target.files) handleFilesSelected(e.target.files); }}
             />
             <div style={{ marginTop: 8, color: '#999', fontSize: 12 }}>
-              Supported types: markdown (.md), docx, xlsx, pptx, pdf, data files (.json, .jsonl, .yaml, .yml, .toml, .xml, .csv, .tsv), images (.png, .jpg, .jpeg, .gif, .webp, .heic, .heif, .tif, .tiff)
+              Supported types: markdown (.md), docx, xlsx, pptx, pdf, data files (.json, .jsonl, .yaml, .yml, .toml, .xml, .csv, .tsv), images (.png, .jpg, .jpeg, .gif, .webp, .heic, .heif, .tif, .tiff), audio (.mp3, .m4a, .wav, .flac, .ogg, .oga, .opus), video (.mp4, .m4v, .mov, .webm, .mkv)
             </div>
           </div>
         </div>

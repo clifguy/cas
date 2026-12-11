@@ -3,6 +3,7 @@
 from functools import cache
 
 from sage.models.enums import MEDIA_SOURCE_TYPES, SourceType
+from sage.source_adapters.audio_video_adapter import AudioAdapter, VideoAdapter
 from sage.source_adapters.base import SourceAdapter
 from sage.source_adapters.docx_adapter import DocxAdapter
 from sage.source_adapters.image_adapter import ImageAdapter
@@ -29,6 +30,8 @@ def build_source_adapter_registry() -> dict[SourceType, SourceAdapter]:
         SourceType.PPTX: PptxAdapter(),
         SourceType.STRUCTURED_DATA: StructuredDataAdapter(),
         SourceType.IMAGE: ImageAdapter(),
+        SourceType.AUDIO: AudioAdapter(),
+        SourceType.VIDEO: VideoAdapter(),
     }
 
 

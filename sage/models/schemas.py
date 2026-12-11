@@ -584,6 +584,34 @@ def _jsonb_storable_text(value: str) -> str:
 _JsonbTextStr = Annotated[str, AfterValidator(_jsonb_storable_text)]
 
 
+class MediaTrack(BaseModel):
+    """One audio or video track of a recording, as its container declares it."""
+
+    model_config = {"extra": "forbid"}
+
+    kind: Literal["audio", "video"] = Field(description="Whether the track carries audio or video.")
+    codec: Annotated[_JsonbTextStr, Field(min_length=1, max_length=64)] = Field(
+        description=(
+            "The track's encoding as its container names it: an ISO base media "
+            "sample entry code such as avc1 or mp4a, a Matroska codec ID such as "
+            "V_VP9, or a format name such as mp3, flac, vorbis, opus or pcm."
+        ),
+    )
+    sample_rate_hz: int | None = Field(
+        default=None, ge=1, description="Audio sampling rate in hertz."
+    )
+    channels: int | None = Field(default=None, ge=1, description="Audio channel count.")
+    bit_depth: int | None = Field(
+        default=None, ge=1, description="Bits per audio sample, where the encoding fixes one."
+    )
+    frame_rate: float | None = Field(
+        default=None,
+        gt=0,
+        allow_inf_nan=False,
+        description="Average video frames per second.",
+    )
+
+
 class MediaProperties(BaseModel):
     """Intrinsic properties of a media recording (CAS-ADR-061).
 
@@ -608,6 +636,21 @@ class MediaProperties(BaseModel):
         ge=0,
         allow_inf_nan=False,
         description="Playing time in seconds, for audio or video.",
+    )
+    bitrate_bps: int | None = Field(
+        default=None,
+        ge=0,
+        description=(
+            "Average bit rate in bits per second: the audio stream's, or a video file's size "
+            "over its duration."
+        ),
+    )
+    tracks: list[MediaTrack] = Field(
+        default_factory=list,
+        max_length=64,
+        description=(
+            "The recording's audio and video tracks in container order; empty for an image."
+        ),
     )
     capture_time: AwareDatetime | None = Field(
         default=None,
@@ -6235,13 +6278,12 @@ class BatchIngestFileMetadata(BaseModel):
         description=(
             "Source artifact format for this file: markdown (.md, .markdown), "
             "docx (.docx, .dotx), xlsx (.xlsx), pptx (.pptx, .potx), pdf (.pdf), "
-            "structured_data (.json, .jsonl, .yaml, .yml, .toml, .xml, .csv, .tsv) "
-            "or image (.png, .jpg, .jpeg, .gif, .webp, .heic, .heif, .tif, .tiff). "
-            "Must be a "
-            "source type with a registered adapter. Optional: when omitted, it "
-            "is inferred from the uploaded file's extension using the "
-            "extensions listed with each format, and an extension no "
-            "registered adapter claims is reported for that file as "
+            "structured_data (.json, .jsonl, .yaml, .yml, .toml, .xml, .csv, .tsv), "
+            "image (.png, .jpg, .jpeg, .gif, .webp, .heic, .heif, .tif, .tiff), "
+            "audio (.mp3, .m4a, .wav, .flac, .ogg, .oga, .opus) "
+            "or video (.mp4, .m4v, .mov, .webm, .mkv). "
+            "Optional: when omitted, it is inferred from the file's extension; "
+            "an extension no format lists is reported for that file as "
             "`source_type_unresolved`."
         ),
     )

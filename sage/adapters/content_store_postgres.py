@@ -567,6 +567,11 @@ class PostgresContentStore(ContentStore):
         if row is None or row[0] is None:
             return
         current = ProcessingCoverage.model_validate(row[0])
+        # A dimension recorded as not applicable stays so: rewriting the
+        # document's derived text does not give the source a text dimension.
+        dimensions = tuple(
+            name for name in dimensions if getattr(current, name).scope != "not_applicable"
+        )
         # Unknown scope can still describe a published artifact. Its generation
         # and publication fence must move when maintenance replaces that artifact.
         if not any(
