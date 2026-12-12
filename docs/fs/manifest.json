@@ -2,7 +2,7 @@
   "title": "CAS Formal Substrate Manifest",
   "description": "Inventory and version tracking for the CAS Formal Substrate (CAS-ADR-008). Each artifact's version is the release MAJOR.MINOR in which it last changed, or null until a release first publishes it; no counter is assigned when a change is authored. revision_history is assembled per release: a change adds a numberless change record under changes/unreleased/, and the release step folds every unreleased record into one entry for the new release, newest first. Entries written before this scheme, which carry a substrate counter in their version field, follow the release entries and are kept verbatim.",
   "manifest_version": "1.0",
-  "manifest_date": "2026-11-30",
+  "manifest_date": "2026-12-11",
   "json_schema_dialect": "https://json-schema.org/draft/2020-12/schema",
   "organization": {
     "description": "The formal substrate is organized by component (SAGE, ROOT Harness) with domain-specific configuration files produced by domain instantiation documents. Each component directory contains configuration schemas (JSON Schema), API operation contracts (OpenAPI 3.1.0), and data model schemas (JSON Schema) as appropriate.",
@@ -18,7 +18,7 @@
       "path": "sage/vault_config.schema.json",
       "title": "SAGE Vault Configuration",
       "status": "draft",
-      "version": "3.5",
+      "version": "3.11",
       "role": "Root schema for SAGE vault configuration. A domain instantiation produces a single YAML file that validates against this schema.",
       "instantiation_checklist_items": [
         1
@@ -84,7 +84,7 @@
       "path": "sage/sage_core_api.openapi.yaml",
       "title": "SAGE Core API",
       "status": "draft",
-      "version": "3.10",
+      "version": "3.11",
       "role": "OpenAPI 3.1.0 specification for the SAGE Core API. Defines the REST surface for discovery, ingestion, lifecycle management, graph operations, access control, utilities, and the token-gated transfer endpoints (the byte legs of the caller-local transfer channel), plus the transfer recipe schemas the MCP tools return. Consumed by the ROOT Harness Integration Layer, MCP adapter, and CAS Application. Source authority: SAGE Architecture Reference Section 7.",
       "instantiation_checklist_items": []
     },
@@ -92,7 +92,7 @@
       "path": "cas_app_api.openapi.yaml",
       "title": "CAS Application API",
       "status": "draft",
-      "version": "3.10",
+      "version": "3.11",
       "role": "OpenAPI 3.1.0 specification for the CAS Application backend HTTP surface (mounted at the /app prefix). Defines directory scan and batch-ingest endpoints used by the CAS Application UI. Architecturally distinct from the SAGE Core API; the two specs are validated together by tests/sage/test_openapi_conformance.py and must respect URL-prefix boundaries (sage_core_api owns /sage_vaults/*, cas_app_api owns /app/*).",
       "instantiation_checklist_items": []
     },
@@ -100,7 +100,7 @@
       "path": "sage/sage_mcp_tools.catalog.json",
       "title": "SAGE MCP Tool Catalog",
       "status": "draft",
-      "version": "3.10",
+      "version": "3.11",
       "role": "The tools the SAGE MCP surfaces publish through tools/list: name, input and output schemas, annotations, and description, for the ordinary surface (/mcp) and the maintenance surface (/mcp_maint). Generated from the servers by scripts/dump_mcp_catalog.py and held to them by a test gate; the contract comparison reads it as the MCP half of the published contract.",
       "instantiation_checklist_items": []
     },
@@ -137,7 +137,7 @@
       "path": "root_harness/policy.schema.json",
       "title": "ROOT Harness Policy Configuration",
       "status": "draft",
-      "version": "3.0",
+      "version": "3.11",
       "role": "Defines behavioral constraints: permitted operations, scope restrictions, and tool-level approval policy.",
       "instantiation_checklist_items": [
         9
@@ -166,7 +166,7 @@
       "path": "root_harness/event_stream.schema.json",
       "title": "AgentEvent",
       "status": "draft",
-      "version": "1.0",
+      "version": "3.11",
       "role": "Schema for typed event records emitted by the ROOT Harness event stream during workflow execution. Seven event categories: workflow lifecycle, node transitions, tool interactions, LLM cycles, interrupt lifecycle, steward governance, and checkpoint operations. Consumed by the CAS Application and MCP clients via subscribe_events. See CAS-ADR-013.",
       "instantiation_checklist_items": []
     },
@@ -174,7 +174,7 @@
       "path": "root_harness/interrupt.schema.json",
       "title": "Interrupt Contracts",
       "status": "draft",
-      "version": "1.0",
+      "version": "3.11",
       "role": "Schema for human-in-the-loop interrupt descriptors and tool-level approval policies. Defines InterruptDescriptor (runtime data structure for pending interrupts), ApproveRequest (resolution payload for the approve operation), and ApprovalPolicy (per-agent configuration for tool-call approval gating). Two interrupt origins: interrupt nodes (autonomy Level 3) and approval callbacks (Levels 1-2). See ROOT Harness Architecture Reference Sections 2.5, 2.7, 4.4, and 5.2.",
       "instantiation_checklist_items": []
     },
@@ -197,6 +197,65 @@
   ],
   "deferred": [],
   "revision_history": [
+    {
+      "release": "3.11",
+      "date": "2026-12-11",
+      "changes": [
+        {
+          "classification": "minor",
+          "category": [
+            "capability"
+          ],
+          "summary": "Registers source adapters for the audio and video source types, so ingest admits MP3, M4A, WAV, FLAC and Ogg (Vorbis, Opus, FLAC, Speex) audio, inferred from .mp3, .m4a, .wav, .flac, .ogg, .oga and .opus, and MP4, MOV, WebM and Matroska video, inferred from .mp4, .m4v, .mov, .webm and .mkv. The ingest_document, bulk_ingest_document and get_filename_metadata source_type descriptions in the MCP catalog, and the BatchIngestFileMetadata.source_type description in the Core API spec, list the new formats. The read-only MediaProperties record gains bitrate_bps and a tracks list of MediaTrack entries (kind, codec, sample_rate_hz, channels, bit_depth, frame_rate). A recording's projection, keyword indexing and passage embeddings are recorded not_applicable with the limitation media_recording.",
+          "for_callers": "Recordings can be ingested: a source with an audio or video extension is inferred as audio or video, and naming either source type is no longer refused with adapter_not_found. The retained bytes are the input bytes, embedded location included. No text is derived from a recording: its projection, keyword indexing and passage embeddings are not_applicable with the limitation media_recording, abstraction is skipped as for any empty readable projection, and search raises no coverage advisory for it. It is found by its title, tags, metadata and edges; a transcript is a separate document linked to it. Its indexing completes at ingest, so indexed_at is set. Reads report media_properties: media type, duration, average bit rate (as an MP3 or WAV stream declares it, otherwise the file's size over its duration), displayed width and height for video, and each audio and video track with its codec as the container names it (an ISO base media sample entry code such as avc1 or mp4a, a Matroska codec ID such as V_VP9, or a format name such as mp3, flac, vorbis, opus or pcm) and its sample rate, channel count, bit depth or frame rate. Capture location and device are reported where QuickTime metadata declares them, and capture time where the container fixes its offset. Properties are read from container headers without decoding the stream, with reads bounded per file; an Ogg stream's duration is read from its last page, and an MPEG audio or Ogg file whose duration cannot be measured within the bound reports no duration or bit rate. M4A audio is described by the ISO base media reader alone. In every ISO base media file, a sample entry's channel count is reported only for codecs whose entry carries the stream's count (PCM, mu-law, A-law, IMA ADPCM, MP3), a QuickTime version-1 or version-2 description, or the codec's configuration (AAC, Apple Lossless, FLAC, Opus). Its rate and sample size are left unset wherever the codec makes the entry's field a placeholder. A recording whose header metadata is damaged is still ingested with the properties that could be read, while a file whose bytes are not the container its extension names is refused as unreadable. A container declaring more than 64 tracks reports the first 64, and a header figure past any plausible bound (such as a width over 65536) is left unset. Existing MediaProperties records carry an empty tracks list and a null bitrate_bps. For every document, a processing dimension recorded not_applicable now stays so when a title or tag edit re-derives its retrieval text; before, the edit reopened it as unknown, as it did for the abstraction evidence of a document with no readable text."
+        },
+        {
+          "classification": "minor",
+          "category": [
+            "capability"
+          ],
+          "summary": "Registers a source adapter for the image source type, so ingest admits PNG, JPEG, GIF, WebP, HEIC/HEIF and TIFF, inferred from .png, .jpg, .jpeg, .gif, .webp, .heic, .heif, .tif and .tiff. The ingest_document, bulk_ingest_document and get_filename_metadata source_type descriptions in the MCP catalog, and the BatchIngestFileMetadata.source_type description in the Core API spec, list the new format. The vault config schema's adapter_defaults gains the image adapter's max_pixels and ocr_timeout_seconds. Images are retained unaltered; text recovered by OCR becomes sections divided into passages like any other text, and intrinsic properties populate the read-only media_properties record.",
+          "for_callers": "Images can be ingested: a source with an image extension is inferred as image, and naming source_type image is no longer refused with adapter_not_found. The retained bytes are the input bytes, embedded location included. Text the image legibly carries is recovered by OCR into sections headed \"Text block N\", divided into passages that keyword and semantic search match; a photograph is read upright as its EXIF orientation directs, and an image that declares no resolution is read at the resolution tesseract estimates. An image with no recoverable text has complete coverage with zero passages. When OCR cannot run, or the image exceeds max_pixels or ocr_timeout_seconds, the image is still ingested and its projection coverage is limited, naming ocr_unavailable, max_pixels, ocr_timeout or ocr_failed; when OCR runs on a multi-frame image other than an MPO, additional_frames_not_extracted is added. Reads report media_properties: media type, width and height as displayed, and the EXIF capture device, location and capture time, the last only when the original capture time declares a valid UTC offset or a GPS time stamp is present. An image over max_pixels reports only its media type and dimensions. A file in another image format, such as BMP, is refused as unreadable even when named with an image extension, as is an image whose first frame is damaged; later frames are not decoded, so damage confined to them may go undetected."
+        },
+        {
+          "classification": "minor",
+          "category": [
+            "capability",
+            "caller-adaptation"
+          ],
+          "summary": "Adds the image, audio and video source types to the SourceType enum in the Core API spec and to the adapter_defaults key set in the vault config schema. Adds the MediaProperties and MediaCaptureLocation components and a nullable, system-populated media_properties field on Document and DocumentSummary. DocumentWithContent.body_form gains the value media, and a nullable media_type field reports the media type of a media body. The search source_type filter description lists the new types. The open_document description and its 400 open_extension_not_allowed text now say the host opener takes only formats a non-media source adapter reads; the behaviour is unchanged while no media adapter is registered. No source adapter reads them yet: they are not inferred from any extension, and an ingest that names one is refused with adapter_not_found.",
+          "for_callers": "image, audio and video are valid source_type values in filters and document records, including search filters. Ingest refuses them with adapter_not_found until a source adapter for the type ships. A get_document read of such a document reports body_form media with its media_type and, with include_content, delivers the recording's bytes rather than refusing them; binary_content_refused still applies only to docx, pdf, xlsx and pptx. Documents may carry a read-only media_properties record (media type, dimensions, duration, capture time, location and device); metadata writes cannot set it. A search hit whose keyword or embedding coverage is not_applicable no longer triggers the coverage advisory."
+        },
+        {
+          "classification": "minor",
+          "category": [
+            "capability",
+            "caller-adaptation"
+          ],
+          "summary": "Brings REST operation names in line with the MCP tool names. The multipart upload at POST /sage_vaults/{vault_id}/documents:batch is renamed from batch_ingest_documents to bulk_ingest_document_upload, a delivery form of bulk_ingest_document; an operationId cannot be served under two names, so the rename ships without a deprecation. A new REST operation, update_staging_edge at POST /sage_vaults/{vault_id}/staging-edges/{edge_id}, confirms or dismisses a staging edge by its action, dispatched beneath both surfaces, and the discrete confirm_staging_edge and dismiss_staging_edge operations are deprecated in its favour. The ROOT Harness policy schema's permitted_operations enum, and the example operation names in the event stream and interrupt schemas, replace retired SAGE names (discover, ingest, link, refresh_views, set_lifecycle) with the live ones (search, ingest_document, create_edges, recompute_views, update_lifecycles). ROOT Harness has no implementation, so no policy carried the retired names.",
+          "for_callers": "A client generated from the OpenAPI document that calls the multipart bulk-ingest upload by its operationId must use bulk_ingest_document_upload; the path and request are unchanged. update_staging_edge resolves a staging edge on REST with the same action and agent arguments the MCP tool takes. The MCP tool now checks the vault and the agent before the action, as REST does, so a call that also names an unknown vault is refused with vault_not_found, and one that also carries a malformed agent with invalid_parameter, rather than with invalid_action. confirm_staging_edge and dismiss_staging_edge are deprecated; use update_staging_edge with action confirm or dismiss. They may be removed from 2027-02-01.",
+          "deprecates": [
+            {
+              "surface": "sage_core_api",
+              "pointer": "paths//sage_vaults/{vault_id}/staging-edges/{edge_id}/confirm/post",
+              "replacement": "update_staging_edge",
+              "earliest_adaptation": "2027-02-01"
+            },
+            {
+              "surface": "sage_core_api",
+              "pointer": "paths//sage_vaults/{vault_id}/staging-edges/{edge_id}/dismiss/post",
+              "replacement": "update_staging_edge",
+              "earliest_adaptation": "2027-02-01"
+            }
+          ]
+        },
+        {
+          "classification": "patch",
+          "summary": "Every read-only MCP tool on both surfaces now declares destructiveHint false alongside readOnlyHint true, where it previously left the hint unset. The MCP specification defaults an omitted destructiveHint to true, so a client that applies that default without consulting readOnlyHint treated reads as destructive. Annotations only; the MCP catalog is regenerated and no tool's name, schema or behaviour changes.",
+          "for_callers": ""
+        }
+      ]
+    },
     {
       "release": "3.10",
       "date": "2026-11-30",
