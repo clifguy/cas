@@ -30,9 +30,9 @@ CORE = {
 }
 
 # Entries of the CI ``image`` filter that deliberately do not select the Azure
-# review by path. The API specifications change with ordinary contract work and
-# the image reads them only for the published schema's prose; the smoke tests
-# exercise an image without being part of one.
+# review by path. The API specifications are read at startup, but they change with
+# ordinary contract work, so selecting on them would demand the review for much
+# of it; the smoke tests exercise an image without being part of one.
 AZURE_PATH_EXEMPTIONS = {
     "docs/fs/sage/sage_core_api.openapi.yaml",
     "docs/fs/cas_app_api.openapi.yaml",
@@ -128,14 +128,19 @@ def _selects_azure(path: str) -> bool:
 
 
 def test_azure_scope_agrees_with_what_the_images_consume() -> None:
-    """Every image input selects the review, or is a named exemption that is still real."""
+    """Every individually named image input selects the review or is a live exemption.
+
+    Directories copied whole are application source and are held to a closed set.
+    """
     copied = {source for dockerfile in DOCKERFILES for source in _copy_sources(dockerfile)}
     directories = {source for source in copied if source.endswith("/")}
     assert directories <= _CODE_DIRECTORIES, (
         f"directories copied whole need a decision: {sorted(directories - _CODE_DIRECTORIES)}"
     )
+    # Asserted on the Dockerfiles' own copies: the CI filter names these files too,
+    # and would hide an enumeration that read no Dockerfile at all.
+    assert {"app/package.json", "app/package-lock.json"} <= copied, "npm inputs not enumerated"
     inputs = (copied - directories) | set(_RECIPE_FILES) | set(_filters()["image"])
-    assert {"app/package.json", "app/package-lock.json"} <= inputs, "npm inputs not enumerated"
 
     unselected = {path for path in inputs if not _selects_azure(path)}
     omitted = sorted(unselected - AZURE_PATH_EXEMPTIONS)

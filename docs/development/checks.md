@@ -38,11 +38,14 @@ authorized new files. The Azure binding selects infrastructure and deployment
 trees, workflow candidates, Bicep files, Dockerfiles and the build-context ignore
 file, Python and npm dependency/image inputs, the stack-configuration schema the
 images carry, container entry modules, maintenance job modules and PostgreSQL
-bootstrap helpers. Two image inputs are left to the semantic trigger below: the
-API specifications, which change with ordinary contract work and which the SAGE image
-reads only for the published schema's prose. The source conformance test compares
-the binding with every file the Dockerfiles copy and with the CI `image` filter,
-and names those exemptions. Trace each Dockerfile entrypoint and infrastructure job command to the
+bootstrap helpers. Two kinds of image input are left to the semantic trigger below,
+because they change with ordinary work and would select the review for much of it:
+the API specifications, which the SAGE image reads at startup for published prose
+and for which operations accept a request body, and application source that the
+Dockerfiles copy as whole directories, including the frontend build configuration
+under `app/`. The source conformance test compares the binding with every file the
+Dockerfiles copy individually and with the CI `image` filter, and names its
+exemptions. Trace each Dockerfile entrypoint and infrastructure job command to the
 executable source, including helper modules, when revising this inventory. The
 source conformance test enumerates the current literal Python module commands;
 alternate command forms require explicit coverage rather than a silent skip.
