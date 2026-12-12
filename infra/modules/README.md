@@ -126,8 +126,8 @@ its own user-assigned managed identity (from the identity module) and pulls its
 image from the registry by that identity: the module grants each identity
 `AcrPull` on the foundation's ACR (referenced existing by `acrName`) and binds
 the registry in the app's `registries` block, so no stored registry credential
-is used. Images are pinned to the immutable `{registry}/{repo}:{imageTag}` form
-(`imageTag` supplied at deploy time), never `latest`.
+is used. Images are pinned to the immutable `{registry}/{repo}@sha256:{hash}` form
+(verified SAGE and BFF platform digests supplied at deploy time), never `latest`.
 
 Ingress mirrors the facade decision. SAGE takes external container ingress on
 port 8000; the module exposes its resulting `sageFqdn`, which the orchestrator

@@ -1,0 +1,8 @@
+classification: minor
+category: [operator-adaptation]
+summary: >-
+  Production deployments verify both pushed manifests against private scan
+  receipts and pin the serving apps and jobs to the scanned platform digests.
+for_callers: >-
+  Provision the tenant registry before the first deployment. Manual applies
+  now require sageDigest and bffDigest instead of imageTag.

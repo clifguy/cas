@@ -19,11 +19,9 @@ param sageAudience = 'api://REPLACE-WITH-SAGE-APP-ID'
 param publisherEmail = 'ops@cas.invalid'
 param apimSku = 'Consumption'
 
-// Container-app deploy coordinates. The image tag is the immutable
-// {version}-{short-sha} the deploy pins (never `latest`); the BFF OIDC client id
-// is the confidential-client app registration id. Both are substituted at deploy
-// time and kept free of identity GUIDs here.
-param imageTag = 'REPLACE-WITH-IMAGE-TAG'
+// Replace both placeholders with verified platform digests.
+param sageDigest = 'sha256:0000000000000000000000000000000000000000000000000000000000000000'
+param bffDigest = 'sha256:0000000000000000000000000000000000000000000000000000000000000000'
 param bffOidcClientId = 'REPLACE-WITH-BFF-CLIENT-ID'
 
 // Public MCP client id (auth-code + PKCE, no secret) the DCR-compatibility

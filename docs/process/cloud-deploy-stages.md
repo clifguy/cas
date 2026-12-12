@@ -59,7 +59,10 @@ emitted coordinates and the remaining tenant values.
 ### Stage 1 — Infrastructure deployment
 
 `az deployment sub create` against `infra/main.bicep` with the tenant parameter
-set (supplied inline by CI from the Environment's variables). This provisions the
+set (supplied inline by CI from the Environment's variables). Before a new
+tenant's first apply, [create the registry](azure-deployment.md#first-registry)
+and [prepare and verify the image pair](azure-deployment.md#initial-apply).
+Use the two verified platform digests for the manual application. This provisions the
 resource group, network, identities, Key Vault, Postgres, APIM, the container
 apps, and the custom-domain certificate binding. The in-VNet Postgres role/schema
 bootstrap is data-plane SQL that cannot be declared as ARM, so the deployment

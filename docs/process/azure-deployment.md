@@ -61,7 +61,7 @@ rather than skipping.
 The authoritative deploy is **operator-triggered, per tenant, from committed
 code**. From the repository's **Actions → infra → Run workflow**, select the
 tenant's GitHub Environment and run it. The pipeline then, in order: builds and
-pushes that tenant's images (version baked), runs a what-if gate, applies the
+pushes and scans both tenant images, runs what-if, verifies both receipts and applies the
 Bicep, starts and waits on the in-VNet Postgres bootstrap job, converges the app
 tier, and runs the post-deploy preflight. Re-triggering is the convergence
 vehicle — every stage is idempotent — so a multi-pass bring-up is re-running the
@@ -71,9 +71,11 @@ The PR and push-to-`main` runs are **validate-only** (`az bicep build`); the
 apply happens only on dispatch, gated behind the selected Environment's
 `main`-only deployment-branch policy (per-tenant setup step 4).
 
-The break-glass fallback — a manual apply from a clean checkout, not a
-hand-patched working copy — runs the same template directly, passing the same
-parameters inline from the tenant's values:
+A manual apply requires separate authorization. Record the operator, reason,
+tenant, source SHA, run and attempt privately. Use a clean checkout and the
+verified platform digests for that tenant from the same scan pair. A manual
+apply skips the workflow gate. Record the bypass explicitly and never report it
+as a passing scan. There is no routine exception for failed or missing scans.
 
 ```bash
 az deployment sub create \
@@ -86,7 +88,7 @@ az deployment sub create \
     resourceGroupName="$RESOURCE_GROUP_NAME" \
     sageAudience="$SAGE_AUDIENCE" \
     publisherEmail="$PUBLISHER_EMAIL" \
-    imageTag="$IMAGE_TAG" \
+    sageDigest="$SAGE_DIGEST" bffDigest="$BFF_DIGEST" \
     bffOidcClientId="$BFF_OIDC_CLIENT_ID" \
     mcpClientId="$MCP_CLIENT_ID" \
     baseDomain="$BASE_DOMAIN"
@@ -422,37 +424,96 @@ cache is capped at 10 GB and evicts least-recently-used entries without
 reporting it; writing from every `main` push filled it and evicted the
 dependency layers every build relies on.
 
-Break either fact — force a deploy past its precheck, or let a base image float
-again — and the deploy is pushing an artifact nothing has tested.
+The CI smoke result describes a build of the source revision. The deployment
+job checks the actual pushed bytes separately. BuildKit reports each root
+digest. The job checks the release tag against that root and selects its
+Linux amd64 manifest, excluding attestations. Trivy scans the digest reference
+with the same pinned binary, OS package selection, HIGH/CRITICAL threshold,
+fix availability and expiring exceptions as CI. A scanner error fails the gate.
+Immediately before apply the job resolves both tags again and validates both
+receipts against the workflow SHA, run, attempt, service, registry, platform,
+digests and scanner policy. Tags remain discovery aids. Both applications,
+bootstrap and maintenance pull by digest even if a tag later moves.
 
-Because the deploy arm pushes from inside the build rather than from a later
-step, `az acr login` runs *before* the images are built there. Nothing loads an
-image into the local daemon on that arm; a build that is going to the registry
-writes to the registry.
+### First registry
 
-Images are tagged `{version}-{short-sha}` (the version is
-`sage.build_info.RELEASE_VERSION`, so the registry tag matches the stamp the
-running container reports) plus a moving `latest`; deployments pin the immutable
-`{version}-{short-sha}` tag, never `latest`. Both tags are applied as arguments
-to the build itself.
-
-The push is dormant until the tenant's `AZURE_CLIENT_ID` and `ACR_LOGIN_SERVER`
-variables are set. The registry login host is a Bicep output (`acrLoginServer`),
-so it exists only after the first deploy. On a brand-new tenant the first
-dispatch provisions the registry with the push dormant; set the variable from the
-output and re-trigger (idempotent) to push and converge:
+After creating the resource group, deploy only the registry module for a new
+tenant. Use the same subscription, group and region as the deployment. This
+creates no app or job. Existing tenants with their registry configured skip it.
 
 ```bash
-ACR_LOGIN_SERVER="$(az deployment sub show \
-  --name "$ENVIRONMENT_NAME" \
+ACR_LOGIN_SERVER="$(az deployment group create --name tenant-registry --resource-group "$RESOURCE_GROUP_NAME" \
+  --template-file infra/modules/registry.bicep --parameters location="$LOCATION" \
   --query properties.outputs.acrLoginServer.value -o tsv)"
-gh variable set ACR_LOGIN_SERVER --env "$ENVIRONMENT" --body "$ACR_LOGIN_SERVER"
+test -n "$ACR_LOGIN_SERVER" && gh variable set ACR_LOGIN_SERVER --env "$ENVIRONMENT" --body "$ACR_LOGIN_SERVER"
 ```
+
+### Private release evidence
+
+The tenant registry must disallow anonymous pulls. Its access and retention
+policy applies to the scratch images in `cas-release-evidence`. Each contains
+only `/receipts.json`. The tags are `RUN_ID-ATTEMPT-scan` and
+`RUN_ID-ATTEMPT-serving`. The latter adds the original apply approval, active revision and configured
+digest reference for each service after preflight. An absent observation is
+pending. An unexpected revision, image or traffic split fails verification.
+This checks the active revision configuration, not a hash computed inside a replica.
+
+For an authorized read-only recheck, use the workflow's checkout and a private
+temporary directory. Set `ACR`, `ENVIRONMENT_NAME`, `RESOURCE_GROUP_NAME`,
+`GITHUB_SHA`, `GITHUB_RUN_ID` and `GITHUB_RUN_ATTEMPT` from the target run.
+Authenticate Docker to that registry. Extract the serving pair without running
+the image, then compare it with the current Azure revisions.
+
+```bash
+set -euo pipefail
+export RUNNER_TEMP="$(mktemp -d)"
+ref="$ACR/cas-release-evidence:$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-serving"
+docker pull "$ref"
+cid="$(docker create "$ref" /unused)"
+docker cp "$cid:/receipts.json" "$RUNNER_TEMP/release-receipts.json"
+docker rm "$cid" >/dev/null
+python3 deploy/release_images.py check
+```
+
+Keep the extracted file private. Do not publish raw reports or credentials.
+A missing scan pair, stale attempt or failed scan requires a new successful
+workflow run. For a mismatch, hold further rollout and reconcile both revisions
+with the approved deployment. A read failure remains pending until verified.
+Only a new authorized deployment writes new serving evidence.
+
+### Initial apply
+
+For the separately authorized first apply, follow the extraction steps above
+using the preparation run's `-scan` suffix instead of `-serving`. Omit the
+`check` command because this run has no serving revisions. Set the run
+coordinates from GitHub, confirm the checkout matches the run SHA and use
+the tenant registry for both Azure CLI and Docker authentication. The gate
+requires a successful `foundation` or `tenant-registry` deployment with a matching
+registry output. Conflicting hosts block verification. If foundation failed before
+returning a host, the successful standalone deployment can establish the target.
+
+```bash
+set -euo pipefail
+test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+pair="$RUNNER_TEMP/release-receipts.json"
+export IMAGE_TAG SAGE_ROOT BFF_ROOT SAGE_DIGEST BFF_DIGEST
+IMAGE_TAG="$(jq -er '.[0].tag' "$pair")"
+SAGE_ROOT="$(jq -er '.[0].root' "$pair")"
+BFF_ROOT="$(jq -er '.[1].root' "$pair")"
+SAGE_DIGEST="$(jq -er '.[0].digest' "$pair")"
+BFF_DIGEST="$(jq -er '.[1].digest' "$pair")"
+python3 deploy/release_images.py verify
+```
+
+Only after success, run the authorized manual apply above **adding
+`keyVaultSecretsLoaded=false`** to its parameters. Seed the secrets and vault
+source before dispatching the normal workflow. Do not use this bootstrap
+setting on an existing tenant. Preparation alone never verifies a rollout.
 
 ### Push authorization
 
 The registry's admin user is disabled by design (see
-[`infra/modules/foundation.bicep`](../../infra/modules/foundation.bicep)), so
+[`infra/modules/registry.bicep`](../../infra/modules/registry.bicep)), so
 the push authenticates via the OIDC deploy identity rather than a stored
 credential — `az acr login` exchanges the workload-identity token for a registry
 token. The resource-group `Contributor` role assigned in the bootstrap (§3)
@@ -559,16 +620,17 @@ in the repository and no workflow edit.
    create its deploy identity and its environment-subject federated credential,
    run the role script (which creates the resource group), and create its
    protected GitHub Environment with its variable set.
-2. Dispatch the `infra` workflow against the new Environment. The first run may
-   leave the image push dormant (the registry does not exist yet); set
-   `ACR_LOGIN_SERVER` from the deploy output and re-trigger.
-3. Run the bootstrap scripts ([`cloud-deploy-stages.md`](cloud-deploy-stages.md)
+2. Complete [first registry setup](#first-registry) and Stage 0. Dispatch
+   `infra` with `prepare_images_only=true`. This builds and scans the pair
+   without applying infrastructure. Use the [initial apply procedure](#initial-apply)
+   and hold back secret grants until Stage 2.
+3. Finish the bootstrap scripts ([`cloud-deploy-stages.md`](cloud-deploy-stages.md)
    Stages 0/2/4) for the manual floor — Entra registrations, secret/vault-source
    seed, and DNS publication — folding their emitted coordinates into the
    Environment's variables. Once the Stage 0 Entra registrations exist, complete
    the deploy-identity `Sage.Reader` grant (per-tenant setup step 5) so the
    preflight's authenticated read clears the SAGE backend.
-4. Confirm the [post-deploy preflight gate](#post-deploy-preflight-gate) reports
+4. Dispatch the normal workflow with preparation off. Confirm the [post-deploy preflight gate](#post-deploy-preflight-gate) reports
    every layer green before treating the tenant as live.
 
 

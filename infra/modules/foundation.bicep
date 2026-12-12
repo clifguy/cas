@@ -40,10 +40,6 @@ param logAnalyticsRetentionDays int = 30
 @description('SKU name of the Azure Container Registry.')
 param acrSku string = 'Basic'
 
-// ACR names are globally unique and alphanumeric; derive a stable one from the
-// resource group id rather than taking it as a parameter.
-var acrName = toLower('acr${uniqueString(resourceGroup().id)}')
-
 // The virtual network. Subnets are declared inline so they are created as part
 // of the single VNet deployment — this avoids the concurrent-subnet-write
 // conflict that nested child subnets hit on a shared network. Subnet 0 is the
@@ -139,18 +135,12 @@ resource acaEnvironment 'Microsoft.App/managedEnvironments@2024-03-01' = {
   }
 }
 
-// The container registry the platform pulls app images from. The admin user is
-// disabled — pulls authenticate via managed identity / RBAC, never a stored
-// admin credential — keeping the no-stored-secret posture of the deploy path.
-resource registry 'Microsoft.ContainerRegistry/registries@2023-07-01' = {
-  name: acrName
-  location: location
-  tags: tags
-  sku: {
-    name: acrSku
-  }
-  properties: {
-    adminUserEnabled: false
+module registry 'registry.bicep' = {
+  name: 'tenant-registry'
+  params: {
+    location: location
+    tags: tags
+    acrSku: acrSku
   }
 }
 
@@ -167,10 +157,10 @@ output acaEnvironmentName string = acaEnvironment.name
 output acaEnvironmentDefaultDomain string = acaEnvironment.properties.defaultDomain
 
 @description('Login server host of the Azure Container Registry.')
-output acrLoginServer string = registry.properties.loginServer
+output acrLoginServer string = registry.outputs.acrLoginServer
 
 @description('Name of the Azure Container Registry (referenced as an existing resource by the container-apps module to scope its AcrPull grants).')
-output acrName string = registry.name
+output acrName string = registry.outputs.acrName
 
 @description('Resource id of the ACA infrastructure subnet.')
 output acaInfraSubnetId string = vnet.properties.subnets[0].id

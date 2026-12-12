@@ -16,6 +16,9 @@ ROOT = Path(__file__).resolve().parents[2]
 FAKE_AZ = Path(__file__).resolve().with_name("_fake_az.py")
 
 
+DIGESTS = {"sage": "sha256:" + "a" * 64, "bff": "sha256:" + "b" * 64}
+
+
 def initial_state() -> dict:
     apps = {}
     outputs = {
@@ -30,7 +33,7 @@ def initial_state() -> dict:
             "containers": [
                 {
                     "name": container,
-                    "image": f"registry.example/{kind}:approved-image",
+                    "image": f"registry.example/{kind}@{DIGESTS[kind]}",
                     "env": [{"name": "SAGE_CONFIG_PATH", "value": f"{mount}/config.cloud.yaml"}],
                     "volumeMounts": [{"volumeName": "config", "mountPath": mount}],
                 }
@@ -70,7 +73,7 @@ def initial_state() -> dict:
                     k: {"value": v}
                     for k, v in {
                         "postgresGeneration": "pg17",
-                        "imageTag": "approved-image",
+                        **{k + "Digest": v for k, v in DIGESTS.items()},
                         "resourceGroupName": "group",
                     }.items()
                 },
@@ -110,7 +113,7 @@ def run_step(
             "ENVIRONMENT_NAME": "prod",
             "RESOURCE_GROUP_NAME": "group",
             "POSTGRES_GENERATION": generation,
-            "IMAGE_TAG": "approved-image",
+            **{k.upper() + "_DIGEST": v for k, v in DIGESTS.items()},
         },
         capture_output=True,
         text=True,
@@ -192,7 +195,7 @@ def test_invalid_evidence_refuses_both_apps(tmp_path: Path, defect: str) -> None
         key = {
             "generation": "postgresGeneration",
             "group": "resourceGroupName",
-            "image_parameter": "imageTag",
+            "image_parameter": "bffDigest",
         }[defect]
         props["parameters"][key]["value"] = "wrong"
     elif defect == "fence":

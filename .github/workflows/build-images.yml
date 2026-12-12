@@ -43,8 +43,14 @@ on:
         type: boolean
         default: false
     outputs:
+      sage_root:
+        description: Pushed sage root digest from BuildKit.
+        value: ${{ jobs.build.outputs.sage_root }}
+      bff_root:
+        description: Pushed bff root digest from BuildKit.
+        value: ${{ jobs.build.outputs.bff_root }}
       image_tag:
-        description: Immutable {version}-{short-sha} tag the deploy pins the containers to.
+        description: Lookup tag checked against both BuildKit digests.
         value: ${{ jobs.build.outputs.image_tag }}
       sage_build_version:
         description: The MAJOR.MINOR.PATCH version baked into the images.
@@ -111,6 +117,8 @@ jobs:
     env:
       PYTHONUNBUFFERED: "1"
     outputs:
+      sage_root: ${{ steps.roots.outputs.sage }}
+      bff_root: ${{ steps.roots.outputs.bff }}
       image_tag: ${{ steps.ver.outputs.image_tag }}
       sage_build_version: ${{ steps.ver.outputs.sage_build_version }}
     services:
@@ -262,7 +270,7 @@ jobs:
             # Straight to the registry. Loading into the local daemon first
             # would serialise every layer into docker's image format and
             # reimport it, only to upload the same bytes a step later.
-            args+=(--push -t "${ACR}/sage:${IMAGE_TAG}" -t "${ACR}/sage:latest")
+            args+=(--push --provenance=mode=min --metadata-file "$RUNNER_TEMP/sage.json" -t "${ACR}/sage:${IMAGE_TAG}" -t "${ACR}/sage:latest")
           else
             # The smoke step below runs against this local tag.
             args+=(--load -t cas-sage:ci)
@@ -295,11 +303,21 @@ jobs:
             args+=(--cache-to "type=gha,mode=max,scope=bff-image")
           fi
           if [ "${PUSH_TO_REGISTRY}" = "true" ]; then
-            args+=(--push -t "${ACR}/bff:${IMAGE_TAG}" -t "${ACR}/bff:latest")
+            args+=(--push --provenance=mode=min --metadata-file "$RUNNER_TEMP/bff.json" -t "${ACR}/bff:${IMAGE_TAG}" -t "${ACR}/bff:latest")
           else
             args+=(--load -t cas-bff:ci)
           fi
           docker buildx build "${args[@]}" .
+
+      - name: Capture pushed manifests
+        id: roots
+        if: ${{ inputs.push }}
+        run: |
+          set -euo pipefail
+          for service in sage bff; do
+            digest=$(jq -er '."containerimage.digest" | select(test("^sha256:[a-f0-9]{64}$"))' "$RUNNER_TEMP/$service.json")
+            echo "$service=$digest" >> "$GITHUB_OUTPUT"
+          done
 
       - name: Scan images for OS-package vulnerabilities
         # Non-push arm only, against the two local tags the builds above loaded.
@@ -309,23 +327,9 @@ jobs:
         # CRITICAL vulnerability that has a fixed package version, unless
         # .trivyignore.yaml accepts it with a reason and an expiry date.
         if: ${{ !inputs.push }}
-        env:
-          TRIVY_VERSION: "0.75.0"
-          TRIVY_SHA256: "c6e65abddb348e25f10549df887045629cf28cc72453cd1c63acb717316b3f3f"
         run: |
-          set -euo pipefail
-          url="https://github.com/aquasecurity/trivy/releases/download/v${TRIVY_VERSION}/trivy_${TRIVY_VERSION}_Linux-64bit.tar.gz"
-          curl -sSfL "$url" -o "${RUNNER_TEMP}/trivy.tar.gz"
-          echo "${TRIVY_SHA256}  ${RUNNER_TEMP}/trivy.tar.gz" | sha256sum -c -
-          mkdir -p "${RUNNER_TEMP}/trivy"
-          tar -xzf "${RUNNER_TEMP}/trivy.tar.gz" -C "${RUNNER_TEMP}/trivy" trivy
-          for image in cas-sage:ci cas-bff:ci; do
-            echo "::group::trivy ${image}"
-            "${RUNNER_TEMP}/trivy/trivy" image --scanners vuln --pkg-types os \
-              --severity HIGH,CRITICAL --ignore-unfixed \
-              --ignorefile .trivyignore.yaml --exit-code 1 --no-progress "$image"
-            echo "::endgroup::"
-          done
+          bash deploy/install-trivy.sh
+          python3 deploy/release_images.py local
 
       - name: Run container smoke tests (SAGE + BFF)
         # Non-push arm only. The deploy caller reaches this workflow solely for

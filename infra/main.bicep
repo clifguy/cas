@@ -34,8 +34,15 @@ param publisherEmail string
 @description('SKU of the API Management facade. Consumption is serverless and scale-to-zero.')
 param apimSku string = 'Consumption'
 
-@description('Immutable container image tag both apps pin to ({version}-{short-sha}); supplied at deploy time, never `latest`.')
-param imageTag string
+@description('Verified linux/amd64 SAGE manifest digest.')
+@minLength(71)
+@maxLength(71)
+param sageDigest string
+
+@description('Verified linux/amd64 BFF manifest digest.')
+@minLength(71)
+@maxLength(71)
+param bffDigest string
 
 @description('Application (client) id of the CAS BFF confidential client registration (supplied at deploy time).')
 param bffOidcClientId string
@@ -241,7 +248,8 @@ module containerApps 'modules/container-apps.bicep' = {
     acaEnvironmentId: foundation.outputs.acaEnvironmentId
     acrLoginServer: foundation.outputs.acrLoginServer
     acrName: foundation.outputs.acrName
-    imageTag: imageTag
+    sageDigest: sageDigest
+    bffDigest: bffDigest
     sageIdentityId: identity.outputs.sageIdentityId
     sageIdentityClientId: identity.outputs.sageIdentityClientId
     sageIdentityPrincipalId: identity.outputs.sageIdentityPrincipalId
@@ -285,7 +293,7 @@ module postgresBootstrap 'modules/postgres-bootstrap.bicep' = {
     acaEnvironmentId: foundation.outputs.acaEnvironmentId
     acrLoginServer: foundation.outputs.acrLoginServer
     acrName: foundation.outputs.acrName
-    imageTag: imageTag
+    imageDigest: '${foundation.outputs.acrLoginServer}/sage@${sageDigest}'
     bootstrapIdentityId: identity.outputs.bootstrapIdentityId
     bootstrapIdentityClientId: identity.outputs.bootstrapIdentityClientId
     bootstrapIdentityPrincipalId: identity.outputs.bootstrapIdentityPrincipalId
@@ -313,7 +321,7 @@ module maintenanceJob 'modules/maintenance-job.bicep' = {
     tags: tags
     acaEnvironmentId: foundation.outputs.acaEnvironmentId
     acrLoginServer: foundation.outputs.acrLoginServer
-    imageTag: imageTag
+    sageDigest: sageDigest
     sageIdentityId: identity.outputs.sageIdentityId
     sageIdentityClientId: identity.outputs.sageIdentityClientId
     postgresServerFqdn: postgres.outputs.postgresServerFqdn

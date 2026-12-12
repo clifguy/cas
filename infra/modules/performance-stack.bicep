@@ -83,7 +83,6 @@ module bootstrap './postgres-bootstrap.bicep' = {
     acaEnvironmentId: env.id
     acrLoginServer: '${acrName}${environment().suffixes.acrLoginServer}'
     acrName: acrName
-    imageTag: ''
     imageDigest: imageDigest
     manageAcrPull: false
     jobName: 'pg-perf-${runId}'
