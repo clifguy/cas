@@ -34,7 +34,7 @@ from functools import wraps
 from typing import TYPE_CHECKING
 
 from psycopg import sql as pg_sql
-from psycopg.errors import ProgramLimitExceeded
+from psycopg.errors import ProgramLimitExceeded, UndefinedObject
 from psycopg.types.json import Jsonb
 
 from sage.adapters.interfaces import (
@@ -1451,35 +1451,43 @@ class PostgresContentStore(ContentStore):
         with self._query_timer.measure("drop_unread_vector_indexes"):
             dropped = False
             for index in UNREAD_VECTOR_INDEXES:
-                async with (
-                    observed_context(
-                        self._pool.connection(),
-                        "database.pool",
-                        "database.return",
-                        "database.return_failed",
-                    ) as conn,
-                    observed_context(
-                        conn.transaction(), "database.begin", "database.commit", "database.rollback"
-                    ),
-                ):
-                    # Qualified to the vault's own schema: the search path falls
-                    # through to ``public``, and a bare name would resolve an
-                    # index this vault never owned.
-                    cur = await conn.execute(
-                        "SELECT current_schema(), "
-                        "to_regclass(format('%%I.%%I', current_schema(), %s::text)) IS NOT NULL",
-                        (index,),
-                    )
-                    schema, present = await cur.fetchone()
-                    if not present:
-                        continue
-                    await conn.execute(
-                        f"SET LOCAL statement_timeout = '{_VECTOR_INDEX_DROP_TIMEOUT}'"
-                    )
-                    await conn.execute(
-                        pg_sql.SQL("DROP INDEX {}").format(pg_sql.Identifier(schema, index))
-                    )
-                    dropped = True
+                try:
+                    async with (
+                        observed_context(
+                            self._pool.connection(),
+                            "database.pool",
+                            "database.return",
+                            "database.return_failed",
+                        ) as conn,
+                        observed_context(
+                            conn.transaction(),
+                            "database.begin",
+                            "database.commit",
+                            "database.rollback",
+                        ),
+                    ):
+                        # Qualified to the vault's own schema: the search path falls
+                        # through to ``public``, and a bare name would resolve an
+                        # index this vault never owned.
+                        cur = await conn.execute(
+                            "SELECT current_schema(), to_regclass("
+                            "format('%%I.%%I', current_schema(), %s::text)) IS NOT NULL",
+                            (index,),
+                        )
+                        schema, present = await cur.fetchone()
+                        if not present:
+                            continue
+                        await conn.execute(
+                            f"SET LOCAL statement_timeout = '{_VECTOR_INDEX_DROP_TIMEOUT}'"
+                        )
+                        await conn.execute(
+                            pg_sql.SQL("DROP INDEX {}").format(pg_sql.Identifier(schema, index))
+                        )
+                        dropped = True
+                except UndefinedObject:
+                    # Another process migrating this vault dropped it while this
+                    # one waited for the table. That is the state asked for.
+                    continue
             return dropped
 
     async def migrate_indexed_structure(self, derived: Sequence[tuple[str, str, str]]) -> int:

@@ -247,8 +247,8 @@ then repeated.
 
 **After it**, an earlier release builds whichever index is missing when it opens the
 vault, in one transaction that blocks every search and write on the vault until the
-build ends. On a large vault that can also outlast a hosted startup limit. Build both
-first, while the current release is still serving, once for each migrated vault:
+build ends. Build both first, while the current release is still serving, once for
+each migrated vault:
 
 ```sh
 psql -X -v ON_ERROR_STOP=1 -d sage \
@@ -271,6 +271,14 @@ An interrupted concurrent build leaves an invalid index under the name, and the
 earlier release would accept it as present. Drop an invalid one with
 `DROP INDEX CONCURRENTLY myvault.<index>` and build it again. Do not run
 `migrate_vault` between the build and the rollback, because it drops both again.
+
+**On the hosted deployment** that rebuild is not available: nothing gives an operator
+an SQL session on its database. Run `migrate_vault` on a hosted vault only once no
+return to an earlier release is expected, and after that fix a problem with a new
+release. An earlier release deployed anyway builds the missing indexes itself while it
+starts, blocking each migrated vault until its build ends. If the platform's startup
+limit ends the container first, the build is rolled back and the next start begins it
+again, so a large vault may never open.
 
 ## Notes
 

@@ -221,7 +221,12 @@ async def test_migrate_vault_gives_up_a_drop_it_cannot_lock_and_finishes_later(
         with pytest.raises(psycopg.errors.QueryCanceled) as refused:
             async with asyncio.timeout(20):
                 await maintenance.migrate_vault()
-        assert f"idx_{table}_embedding_hnsw" in await _indexes(indexed_vault)
+        # Each drop commits on its own: the passage index goes first, and stays
+        # gone when the wait for the other table is the one that ran out.
+        kept = set(LEGACY_VECTOR_INDEXES)
+        if table == "document_surface":
+            kept.discard("idx_chunks_embedding_hnsw")
+        assert await _indexes(indexed_vault) == bare_indexes | kept
 
     assert statement_timeout_error(refused.value) is not None
     stored = await postgres_graph_store.get_document("00000001_recovered")
@@ -231,3 +236,41 @@ async def test_migrate_vault_gives_up_a_drop_it_cannot_lock_and_finishes_later(
 
     assert report.backfills_applied == [DROP_UNREAD_VECTOR_INDEXES, BACKFILL_STALE_PIPELINE_ERROR]
     assert await _indexes(indexed_vault) == bare_indexes
+
+
+async def test_two_concurrent_drops_of_one_index_both_succeed(
+    bare_indexes, pg_pool, pg_dsn, pg_schema, monkeypatch
+):
+    """Two processes migrating one vault: one reports the drop, the other nothing.
+
+    Only one process's migrations exclude each other. A reader holds the table
+    until both drops are waiting for it, so both have already seen the index.
+    """
+    monkeypatch.setattr(content_store_postgres, "_VECTOR_INDEX_DROP_TIMEOUT", "60s")
+    name = "idx_chunks_embedding_hnsw"
+    async with pg_pool.connection() as conn:
+        await conn.execute(LEGACY_VECTOR_INDEXES[name])
+    store = PostgresContentStore(pg_pool)
+
+    async def waiting() -> int:
+        cur = await reader.execute(
+            "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database()"
+            " AND wait_event_type = 'Lock' AND query LIKE %s",
+            (f"DROP INDEX%{pg_schema}%{name}%",),
+        )
+        return (await cur.fetchone())[0]
+
+    async with await psycopg.AsyncConnection.connect(
+        pg_dsn, options=f"-c search_path={pg_schema},public"
+    ) as reader:
+        await reader.execute("LOCK TABLE chunks IN ACCESS SHARE MODE")
+        drops = [asyncio.create_task(store.drop_unread_vector_indexes()) for _ in range(2)]
+        async with asyncio.timeout(30):
+            while await waiting() < 2:
+                await reader.execute("SELECT pg_stat_clear_snapshot()")
+                await asyncio.sleep(0.02)
+        await reader.rollback()
+        results = await asyncio.gather(*drops)
+
+    assert sorted(results) == [False, True]
+    assert await _indexes(pg_pool) == bare_indexes

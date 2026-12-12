@@ -11,4 +11,5 @@ for_callers: >-
   indexes that semantic search no longer reads. Vaults work unchanged until then,
   but keep paying the storage and write cost. After it has run, rolling back to an
   earlier release first needs both indexes rebuilt, as the Postgres runtime guide
-  describes.
+  describes. The hosted deployment offers no way to do that, so run migrate_vault on
+  a hosted vault only once no such rollback is expected.

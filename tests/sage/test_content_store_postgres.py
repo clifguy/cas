@@ -627,14 +627,14 @@ async def index_bound_store(pg_pool, pg_dsn, pg_schema):
     scan is turned off explicitly, because pgvector releases differ on its
     default.
 
-    The schema carries no vector index, so the one a vault provisioned by an
-    earlier release may still hold is built here, and dropped again because the
+    The schema carries no vector index, so the two a vault provisioned by an
+    earlier release may still hold are built here, and dropped again because the
     schema outlives the test. ``pg_pool`` is taken for that and for its per-test
     truncation.
     """
-    index = "idx_chunks_embedding_hnsw"
     async with pg_pool.connection() as conn:
-        await conn.execute(LEGACY_VECTOR_INDEXES[index])
+        for ddl in LEGACY_VECTOR_INDEXES.values():
+            await conn.execute(ddl)
     pool = _planner_bound_pool(
         pg_dsn,
         pg_schema,
@@ -646,7 +646,8 @@ async def index_bound_store(pg_pool, pg_dsn, pg_schema):
     finally:
         await pool.close()
         async with pg_pool.connection() as conn:
-            await conn.execute(f"DROP INDEX {index}")
+            for index in LEGACY_VECTOR_INDEXES:
+                await conn.execute(f"DROP INDEX {index}")
 
 
 async def _index_bound_passage_rows(
@@ -779,7 +780,8 @@ async def test_search_semantic_never_reads_the_vector_index(index_bound_store):
     """The statement's shape keeps the approximate index out, not the planner's costs.
 
     The connection discourages sequential scans, so a statement the index could
-    serve would be served by it. The control is the distance order it can serve.
+    serve would be served by it. The controls are the distance orders each of the
+    two indexes can serve.
     """
     store, pool = index_bound_store
     await store.index_chunks("d0", [_chunk("d0", content="zero", embedding=_emb(0))])
@@ -790,10 +792,14 @@ async def test_search_semantic_never_reads_the_vector_index(index_bound_store):
             cur = await conn.execute("EXPLAIN " + statement, args)
             return "\n".join(row[0] for row in await cur.fetchall())
 
-    control = await plan(
-        "SELECT document_id FROM chunks ORDER BY embedding <=> %s::vector LIMIT 5", [_emb(0)]
-    )
-    assert "embedding_hnsw" in control, "precondition: this connection must prefer the index"
+    for table in ("chunks", "document_surface"):
+        control = await plan(
+            f"SELECT document_id FROM {table} ORDER BY embedding <=> %s::vector LIMIT 5",  # noqa: S608
+            [_emb(0)],
+        )
+        assert f"idx_{table}_embedding_hnsw" in control, (
+            "precondition: this connection must prefer the index"
+        )
     assert "embedding_hnsw" not in await plan(sql, params)
 
 
