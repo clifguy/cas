@@ -247,8 +247,9 @@ then repeated.
 
 **After it**, an earlier release builds whichever index is missing when it opens the
 vault, in one transaction that blocks every search and write on the vault until the
-build ends. Build both first, while the current release is still serving, once for
-each migrated vault:
+build ends. Vaults are opened one after another while the server starts, so no vault
+answers until the last of those builds is done. Build both first, while the current
+release is still serving, once for each migrated vault:
 
 ```sh
 psql -X -v ON_ERROR_STOP=1 -d sage \
@@ -276,9 +277,9 @@ earlier release would accept it as present. Drop an invalid one with
 an SQL session on its database. Run `migrate_vault` on a hosted vault only once no
 return to an earlier release is expected, and after that fix a problem with a new
 release. An earlier release deployed anyway builds the missing indexes itself while it
-starts, blocking each migrated vault until its build ends. If the platform's startup
-limit ends the container first, the build is rolled back and the next start begins it
-again, so a large vault may never open.
+starts, and answers for no vault until it has finished. If the platform's startup
+limit ends the container first, the build under way is rolled back and the next start
+begins it again, so one large vault can keep the whole server from starting.
 
 ## Notes
 

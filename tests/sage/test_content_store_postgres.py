@@ -3636,14 +3636,9 @@ async def test_a_tied_within_unit_result_orders_on_the_document_id(store):
 async def test_a_tied_semantic_result_orders_on_the_document_id(store):
     """The same for the semantic verb's outer sort over its two arms.
 
-    What this buys is bounded, and the bound is worth stating: each arm still
-    takes its own ``LIMIT`` under an order the vector index supplies, and that
-    clause is deliberately left alone, since a tiebreak on it is a clause no
-    index can serve and would cost a full scan of both tables. So a tie *at an
-    arm's cutoff* can still vary the set this sorts. Fixed here is the part
-    that costs nothing: given the same rows, the answer no longer depends on
-    the order they arrived in. The fixture stays well inside both limits, so
-    the set is fixed and the sort is what is under test.
+    Every admitted embedding is measured, so what could vary between two calls
+    is the order the rows arrive in, not which rows are ranked. The fixture stays
+    well inside the limit, so the set is fixed and the sort is what is under test.
 
     Queried on ``tie_bravo``'s own vector, so it scores 1 against the pair's 0
     and must lead. As on the sibling above, the leading claim is what keeps the

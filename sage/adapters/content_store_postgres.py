@@ -1468,9 +1468,11 @@ class PostgresContentStore(ContentStore):
                     ):
                         # Qualified to the vault's own schema: the search path falls
                         # through to ``public``, and a bare name would resolve an
-                        # index this vault never owned.
+                        # index this vault never owned. With the vault's schema
+                        # gone, ``public`` is itself the current schema, and no
+                        # vault is ever named that.
                         cur = await conn.execute(
-                            "SELECT current_schema(), to_regclass("
+                            "SELECT current_schema(), current_schema() <> 'public' AND to_regclass("
                             "format('%%I.%%I', current_schema(), %s::text)) IS NOT NULL",
                             (index,),
                         )

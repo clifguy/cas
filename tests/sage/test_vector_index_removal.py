@@ -26,6 +26,7 @@ from sage.services.maintenance import (
     DROP_UNREAD_VECTOR_INDEXES,
     MaintenanceService,
 )
+from sage.storage.postgres.pool import pool_from_conninfo
 from sage.storage.postgres.schema import assert_disposable_target, bootstrap_schema, drop_schema
 from tests.helpers.vector_indexes import LEGACY_VECTOR_INDEXES
 
@@ -169,6 +170,35 @@ async def test_migrate_vault_leaves_a_same_named_index_outside_the_vault_schema(
         assert report.backfills_applied == []
         assert await foreign_present() == [True, True]
     finally:
+        async with pg_pool.connection() as conn:
+            await conn.execute("DROP TABLE IF EXISTS public.index_decoy")
+
+
+async def test_a_missing_vault_schema_does_not_redirect_the_drop_to_public(pg_pool, pg_dsn):
+    """With the vault's schema gone, the search path's next schema is ``public``.
+
+    Nothing there belongs to a vault, so the drop finds nothing to do.
+    """
+    absent = assert_disposable_target("sage_test_absent_" + os.urandom(3).hex())
+    pool = pool_from_conninfo(pg_dsn, search_path=f"{absent},public", min_size=1, max_size=1)
+    await pool.open()
+    try:
+        async with pool.connection() as conn:
+            await conn.execute("CREATE TABLE public.index_decoy (id integer)")
+            for name in LEGACY_VECTOR_INDEXES:
+                await conn.execute(f"CREATE INDEX {name} ON public.index_decoy (id)")
+            cur = await conn.execute("SELECT current_schema()")
+            assert (await cur.fetchone())[0] == "public", "the path must fall through"
+
+        assert await PostgresContentStore(pool).drop_unread_vector_indexes() is False
+
+        async with pool.connection() as conn:
+            cur = await conn.execute(
+                "SELECT indexname FROM pg_indexes WHERE tablename = 'index_decoy'"
+            )
+            assert {row[0] for row in await cur.fetchall()} == set(LEGACY_VECTOR_INDEXES)
+    finally:
+        await pool.close()
         async with pg_pool.connection() as conn:
             await conn.execute("DROP TABLE IF EXISTS public.index_decoy")
 
