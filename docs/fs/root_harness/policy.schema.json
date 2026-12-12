@@ -34,19 +34,19 @@
             "items": {
               "type": "string",
               "enum": [
-                "discover",
-                "ingest",
-                "link",
+                "search",
+                "ingest_document",
+                "create_edges",
                 "traverse",
                 "verify_preconditions",
                 "export_projection",
                 "verify_vault_retrieval",
-                "refresh_views",
+                "recompute_views",
                 "update_metadata",
-                "set_lifecycle"
+                "update_lifecycles"
               ]
             },
-            "description": "SAGE Core API operations this agent is permitted to call. A mechanical formatting agent might have [discover, update_metadata, ingest] but not set_lifecycle. A steward governing transitions might have [discover, traverse, verify_preconditions, set_lifecycle, update_metadata]."
+            "description": "SAGE Core API operations this agent is permitted to call. A mechanical formatting agent might have [search, update_metadata, ingest_document] but not update_lifecycles. A steward governing transitions might have [search, traverse, verify_preconditions, update_lifecycles, update_metadata]."
           },
           "scope_restrictions": {
             "type": "object",

@@ -833,6 +833,39 @@ KNOWN_TEST_REMOVALS: Final[dict[str, str]] = {
         "test_t4_parallel_same_version_one_wins_one_stale covers the version_token report, "
         "its race fixture advancing the head so the head's and successor's tokens differ"
     ),
+    **{
+        node: (
+            "the multipart bulk-ingest operation is renamed bulk_ingest_document_upload, "
+            "so the case runs under that id"
+        )
+        for node in (
+            "tests/sage/test_mcp_tool_conformance.py::"
+            "test_delivery_form_options_reach_the_named_counterpart"
+            "[REST_ONLY_OPERATIONS-sage_core-batch_ingest_documents]",
+            "tests/sage/test_mcp_tool_conformance.py::"
+            "test_named_counterpart_exists_on_the_other_surface"
+            "[REST_ONLY_OPERATIONS-sage_core-batch_ingest_documents]",
+            "tests/sage/test_mcp_tool_conformance.py::"
+            "test_openapi_operation_has_mcp_tool[sage_core-batch_ingest_documents]",
+            "tests/sage/test_rest_unknown_parameter.py::"
+            "test_declared_query_not_refused[batch_ingest_documents]",
+            "tests/sage/test_rest_unknown_parameter.py::"
+            "test_unknown_query_parameter_refused[batch_ingest_documents]",
+            "tests/sage/test_typed_alias_coverage.py::test_fastapi_route_param_coverage"
+            "[sage.api.routers.ingestion.batch_ingest_documents.vault_id]",
+            "tests/sage/test_vault_not_found_refusal_parity.py::"
+            "test_vault_scoped_operations_declare_vault_not_found"
+            "[sage_core-batch_ingest_documents]",
+        )
+    },
+    (
+        "tests/sage/test_mcp_tool_conformance.py::"
+        "test_named_counterpart_exists_on_the_other_surface"
+        "[MCP_ONLY_TOOLS-sage_core-update_staging_edge]"
+    ): (
+        "update_staging_edge gained a same-named REST operation, so it is no longer "
+        "an MCP-only tool; the pair is held by the paired-operation conformance tests"
+    ),
 }
 
 

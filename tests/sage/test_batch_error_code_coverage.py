@@ -68,7 +68,10 @@ _SPECS = {
 
 _INGEST_OPERATION = "ingest_document"
 #: Each batch operation with the spec that carries it.
-_BATCH_OPERATIONS = (("sage_core", "batch_ingest_documents"), ("cas_app", "bulk_ingest_document"))
+_BATCH_OPERATIONS = (
+    ("sage_core", "bulk_ingest_document_upload"),
+    ("cas_app", "bulk_ingest_document"),
+)
 _BACKTICKED = re.compile(r"`{1,2}([a-z][a-z0-9_]*)`{1,2}")
 
 #: Codes the single-document ingest declares that no batch file can raise,

@@ -87,11 +87,11 @@
 
     "tool_name": {
       "type": "string",
-      "description": "Name of the tool invoked. For SAGE API calls, this is the operation name (e.g., 'discover', 'set_lifecycle'). For MCP tools, this is the MCP tool identifier. Present on tool.* events."
+      "description": "Name of the tool invoked. For SAGE API calls, this is the operation name (e.g., 'search', 'update_lifecycles'). For MCP tools, this is the MCP tool identifier. Present on tool.* events."
     },
     "operation": {
       "type": "string",
-      "description": "The specific operation being performed. For tool.* events, mirrors tool_name for SAGE operations or provides the MCP method. For governance.* events, identifies the SAGE mutation operation (set_lifecycle, update_metadata, ingest, link)."
+      "description": "The specific operation being performed. For tool.* events, mirrors tool_name for SAGE operations or provides the MCP method. For governance.* events, identifies the SAGE mutation operation (update_lifecycles, update_metadata, ingest_document, create_edges)."
     },
     "arguments": {
       "type": "object",

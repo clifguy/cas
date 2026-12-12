@@ -109,7 +109,12 @@ def test_body_walks_are_not_empty(app, live_paths):
     application = {route.path for route in _body_routes(app, application=True)}
 
     assert len(core) >= 18, sorted(core)
-    assert {"search", "update_lifecycles", "export_projection", "batch_ingest_documents"} <= core
+    assert {
+        "search",
+        "update_lifecycles",
+        "export_projection",
+        "bulk_ingest_document_upload",
+    } <= core
     assert application == {"/app/scan", "/app/ingest"}
 
 

@@ -32,7 +32,6 @@ from sage._mcp_param import (
 from sage._tool_annotations import READ_ONLY, WRITE_ADDITIVE, WRITE_DESTRUCTIVE
 from sage.api.errors import (
     AmbiguousDocumentIdentifierError,
-    InvalidActionError,
     LegacyFormError,
     MisplacedFilterError,
     MisplacedMetadataError,
@@ -89,6 +88,7 @@ from sage.models.schemas import (
 from sage.services.metadata import PENDING_METADATA_DEFAULT_LIMIT, PENDING_METADATA_MAX_LIMIT
 from sage.services.retrieval import DEFAULT_MCP_INLINE_BUDGET_BYTES
 from sage.services.stack_config import get_stack_config_report
+from sage.services.staging_edges import STAGING_EDGE_ACTIONS
 from sage.services.transfer import DeliveryDeclaration
 from sage.services.vault_registry import VaultRegistryService
 
@@ -264,8 +264,6 @@ _RESPONSE_MODE_NOTE = "One of " + " or ".join(f'"{m.value}"' for m in ResponseMo
 #: named from the enum their request models validate.
 _EDGE_TYPE_NOTE = "One of " + ", ".join(f'"{e.value}"' for e in EdgeType) + "."
 
-#: The verbs ``update_staging_edge`` accepts; any other is refused.
-STAGING_EDGE_ACTIONS: tuple[str, ...] = ("confirm", "dismiss")
 # Collection parameters carry the alias on the element type, so the adapter
 # wraps the sequence rather than the alias. Validation is whole-argument: one
 # unusable entry fails the call rather than being dropped from the batch.
@@ -2406,7 +2404,7 @@ def register_sage_tools(
         """Confirm or dismiss a staging edge.
 
         ``action="confirm"`` promotes the staging edge to production and
-        returns the production ``edge_id``, distinct from the staging id
+        returns its ``production_edge_id``, distinct from the staging id
         passed in — staging and production tables do not share an id space.
         Its ``rationale_kind`` follows the evidence prefix (else ``manual``).
         ``action="dismiss"`` deletes the staging edge without creating a
@@ -2431,23 +2429,16 @@ def register_sage_tools(
         try:
             vault_id = _VAULT_ID_ADAPTER.validate_python(vault_id)
             edge_id = _EDGE_ID_ADAPTER.validate_python(edge_id)
-            if action not in STAGING_EDGE_ACTIONS:
-                raise InvalidActionError(action, list(STAGING_EDGE_ACTIONS))
             try:
                 request = StagingEdgeConfirmRequest(agent=agent)
             except ValidationError as exc:
                 raise validation_error_envelope(exc, root_model=StagingEdgeConfirmRequest) from exc
             v = get_vault(vault_id)
-            if action == "confirm":
-                # Confirm inserts the production edge and then deletes the
-                # staging row without one wrapping transaction. A delete that
-                # fails after the insert leaves the staging row beside the new
-                # edge until a later confirm consumes it, which the natural-key
-                # idempotency above turns into a no-op.
-                return serialize(
-                    await v.staging_edges_service.confirm_staging_edge(edge_id, agent=request.agent)
+            return serialize(
+                await v.staging_edges_service.update_staging_edge(
+                    edge_id, action, agent=request.agent
                 )
-            return serialize(await v.staging_edges_service.dismiss_staging_edge(edge_id))
+            )
         except (SAGEError, ValueError) as e:
             return error_response(e)
 

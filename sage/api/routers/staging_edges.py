@@ -1,8 +1,11 @@
-"""Staging edge endpoints: list, confirm, dismiss.
+"""Staging edge endpoints: list, update, and the deprecated confirm and dismiss.
 
 GET /sage_vaults/{vault_id}/staging-edges -- list Tier 2 staging edges (BE-010)
-POST /sage_vaults/{vault_id}/staging-edges/{edge_id}/confirm -- promote to production (BE-011)
-POST /sage_vaults/{vault_id}/staging-edges/{edge_id}/dismiss -- delete (BE-012)
+POST /sage_vaults/{vault_id}/staging-edges/{edge_id} -- confirm or dismiss by ``action``
+POST /sage_vaults/{vault_id}/staging-edges/{edge_id}/confirm -- promote to production (BE-011);
+    deprecated in favour of the update operation
+POST /sage_vaults/{vault_id}/staging-edges/{edge_id}/dismiss -- delete (BE-012); deprecated
+    in favour of the update operation
 """
 
 from fastapi import APIRouter, Body, Depends
@@ -17,6 +20,7 @@ from sage.models.schemas import (
     StagingEdgeConfirmResponse,
     StagingEdgeDismissResponse,
     StagingEdgeListResponse,
+    StagingEdgeUpdateRequest,
     VaultIdStr,
 )
 from sage.services.staging_edges import StagingEdgesService
@@ -46,8 +50,46 @@ async def list_staging_edges(
     return await service.list_staging_edges()
 
 
+_STAGING_EDGE_NOT_FOUND_404 = {
+    "model": ErrorResponse,
+    "description": (
+        "`staging_edge_not_found`: the id is unknown (already confirmed, already "
+        "dismissed, or never existed).\n\n"
+        "`vault_not_found`: no vault registered with that id; `detail.available_vaults` "
+        "lists the registered vaults."
+    ),
+}
+
+
+@router.post(
+    "/staging-edges/{edge_id}",
+    response_model=StagingEdgeConfirmResponse | StagingEdgeDismissResponse,
+    responses={
+        400: boundary_400(
+            path=("invalid_edge_id", "invalid_vault_id"),
+            request=("unknown_parameter",),
+            extra=(
+                "`invalid_action`: the action is neither confirm nor dismiss; "
+                "`detail.known_actions` names the accepted actions."
+            ),
+        ),
+        404: _STAGING_EDGE_NOT_FOUND_404,
+        422: invalid_parameter_422(),
+    },
+)
+async def update_staging_edge(
+    edge_id: EdgeIdStr,
+    body: StagingEdgeUpdateRequest,
+    vault_id: VaultIdStr = Depends(get_vault_id),
+    service: StagingEdgesService = Depends(get_staging_edges_service),
+) -> StagingEdgeConfirmResponse | StagingEdgeDismissResponse:
+    """Confirm or dismiss a staging edge."""
+    return await service.update_staging_edge(edge_id, body.action, agent=body.agent)
+
+
 @router.post(
     "/staging-edges/{edge_id}/confirm",
+    deprecated=True,
     response_model=StagingEdgeConfirmResponse,
     responses={
         400: boundary_400(
@@ -81,6 +123,7 @@ async def confirm_staging_edge(
 
 @router.post(
     "/staging-edges/{edge_id}/dismiss",
+    deprecated=True,
     response_model=StagingEdgeDismissResponse,
     responses={
         400: boundary_400(

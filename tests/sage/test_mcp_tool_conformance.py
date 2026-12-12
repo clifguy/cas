@@ -663,8 +663,12 @@ def test_every_divergence_names_an_admissible_category():
     assert all(register is globals()[name] for name, register in REGISTERS)
     assert uncategorized(REGISTERS) == []
 
+    # A register may be empty only where no divergence of its kind exists:
+    # every MCP tool now has a same-named REST operation, and every REST
+    # argument has an MCP counterpart.
+    may_be_empty = {"MCP_ONLY_TOOLS", "REST_ONLY_ARGUMENTS"}
     sizes = {name: len(register) for name, register in REGISTERS}
-    assert all(size > 0 for name, size in sizes.items() if name != "REST_ONLY_ARGUMENTS"), sizes
+    assert all(size > 0 for name, size in sizes.items() if name not in may_be_empty), sizes
     assert sum(sizes.values()) >= 45, sizes
 
 

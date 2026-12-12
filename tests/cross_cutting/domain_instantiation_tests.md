@@ -90,7 +90,7 @@ their schemas and maintain cross-reference integrity.
 ### TEST-DI-XR-006: Policy permitted_operations are valid SAGE Core API operations
 
 **Artifacts:** `domains/example_vault/policies.yaml`
-**Constraint:** Every `permitted_operations` value must be in the 13-value enum defined by policy.schema.json.
+**Constraint:** Every `permitted_operations` value must be in the enum defined by policy.schema.json.
 
 **Input:** Load policies. Extract all permitted_operations values.
 **Expected:** All values are within the enum. (This is also enforced by schema validation in TEST-DI-SM-004, but this test makes the constraint explicit.)

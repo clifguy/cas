@@ -324,7 +324,7 @@ agents: []
 policies:
   - policy_id: read_only_policy
     label: "Read-Only Policy"
-    permitted_operations: ["discover", "traverse"]
+    permitted_operations: ["search", "traverse"]
 ```
 
 **Expected:** PASS
@@ -342,17 +342,17 @@ policies:
   - policy_id: design_steward_policy
     label: "Report Steward Policy"
     description: "Governs report steward agent behavior"
-    permitted_operations: ["discover", "ingest", "traverse", "set_lifecycle", "update_metadata"]
+    permitted_operations: ["search", "ingest_document", "traverse", "update_lifecycles", "update_metadata"]
     scope_restrictions:
       doc_types: ["design_spec", "technical_disclosure"]
       lifecycle_states: ["active"]
     approval_policy:
       default_action: allow
       rules:
-        - operation: set_lifecycle
+        - operation: update_lifecycles
           action: require_approval
           condition: "lifecycle_action == archive"
-        - operation: ingest
+        - operation: ingest_document
           action: require_approval
       denial_response_format: structured_feedback
 ```
@@ -389,9 +389,9 @@ policies: []
 
 **Artifact:** `docs/fs/root_harness/policy.schema.json`
 **Category:** invalid
-**Constraint:** Operations must be from the 13-value enum
+**Constraint:** Operations must be from the enum defined by policy.schema.json
 
-**Input:** Policy with `permitted_operations: ["discover", "delete"]`
+**Input:** Policy with `permitted_operations: ["search", "delete"]`
 
 **Expected:** FAIL -- enum violation on "delete"
 **Rationale:** "delete" is not a SAGE Core API operation (no-delete invariant).
@@ -734,8 +734,8 @@ workflows:
   "agent_id": "vault_steward",
   "agent_type": "steward",
   "node_id": "extract_metadata",
-  "tool_name": "discover",
-  "operation": "discover",
+  "tool_name": "search",
+  "operation": "search",
   "arguments": {"query": "test", "mode": "semantic"}
 }
 ```
@@ -976,7 +976,7 @@ Note: This schema uses `$defs` only. Tests use `validate_sub_schema()`.
 {
   "rules": [
     {
-      "operations": ["set_lifecycle", "ingest"],
+      "operations": ["update_lifecycles", "ingest_document"],
       "action": "require_approval",
       "description": "Lifecycle and ingestion operations require human approval"
     }
