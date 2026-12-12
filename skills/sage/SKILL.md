@@ -115,11 +115,15 @@ document. It carries the ordering the per-tool descriptions cannot.
 
 ## Host compatibility
 
-Use this complete skill folder with its relative references on Claude or
-Codex. Read [the runtime guidance](reference/runtime.md) before first use on
-a host, or when a required capability is missing. A skill is instructions,
+Use this complete skill folder with its relative references on Claude, Codex
+or Gemini. Read [the runtime guidance](reference/runtime.md) before first use
+on a host, or when a required capability is missing. A skill is instructions,
 not a callable tool; resolve the host's actual tools and the selected
 deployment's served contract.
+
+Some hosts keep an installed skill in a managed store with no path on disk.
+There, load each reference file through the host's own mechanism for reading
+a skill's resources, by the relative path given here.
 
 ## Moving bytes
 
