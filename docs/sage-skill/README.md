@@ -101,6 +101,12 @@ own timestamps, so compare the files, never the two zips. Require exactly the fi
 the manifest lists under `sage/`, each with its manifest hash, and read
 `metadata.version` and `metadata.source_commit` in the downloaded `SKILL.md`.
 
+Download from the skill's own page, not from the Skills list. In one update, two
+downloads from the list within a minute of Replace skill still returned the previous
+`SKILL.md`; the download from the skill's page was current, and so was a later one from
+the list. If a check fails right after an update, open the skill's page and download
+again before replacing anything.
+
 Where Download is unavailable, ask Gemini to list the skill's files and read each one
 back as a skill resource, and read the stamp from `SKILL.md`. Read it as a resource:
 the skill lookup rewrites the frontmatter. That fallback shows the version and file
@@ -113,7 +119,11 @@ conversation also had no SAGE tools. One observed load does not show that it alw
 happens. If it does not, name the skill in the request.
 
 claude.ai also installs a skill from an uploaded zip of its folder, so the same zip is
-the one to use there. That upload has not been exercised with this command's output.
+the one to use there. Replacing an installed `sage` skill with this command's output was
+observed on December 12, 2026. In the copy that the Claude desktop app synced, all seven
+files were present and the stamp was correct. `SKILL.md` had lost one blank line from its
+frontmatter, so its hash did not match the manifest; the other six files did. Check that
+file by its stamp and a text comparison.
 
 ## Later cutover gate
 
