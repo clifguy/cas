@@ -1,9 +1,0 @@
-classification: patch
-summary: >-
-  Every read-only MCP tool on both surfaces now declares destructiveHint false
-  alongside readOnlyHint true, where it previously left the hint unset. The MCP
-  specification defaults an omitted destructiveHint to true, so a client that
-  applies that default without consulting readOnlyHint treated reads as
-  destructive. Annotations only; the MCP catalog is regenerated and no tool's
-  name, schema or behaviour changes.
-for_callers: ""
