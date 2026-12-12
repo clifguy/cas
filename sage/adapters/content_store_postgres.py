@@ -1,7 +1,7 @@
 """Postgres binding for the ContentStore port (CAS-ADR-042).
 
-A ``ContentStore`` implementation on Postgres: semantic search via pgvector
-(cosine HNSW), keyword search via native ``ts_rank`` over a generated
+A ``ContentStore`` implementation on Postgres: semantic search by exact
+pgvector cosine distance, keyword search via native ``ts_rank`` over a generated
 ``tsvector`` column, and filters pushed down to SQL ``WHERE``. The layer above
 the port (RRF fusion, salience/abstract/metadata boosts) is binding-invariant,
 so it runs on this binding unchanged.

@@ -858,10 +858,12 @@ async def test_stub_search_semantic_a_crowded_document_does_not_hide_the_next(st
 
     res = await store.search_semantic(_axis(), limit=3)
 
-    assert [(r.document_id, r.content, r.matched_chunk_count) for r in res] == [
-        ("crowd", "passage 0", 3),
-        ("a", "a", 1),
-        ("b", "b", 1),
+    assert [
+        (r.document_id, r.content, r.matched_chunk_count, r.matched_passage_count) for r in res
+    ] == [
+        ("crowd", "passage 0", 3, 3),
+        ("a", "a", 1, 1),
+        ("b", "b", 1, 1),
     ]
 
 
@@ -927,7 +929,7 @@ async def test_stub_search_semantic_an_unscorable_passage_does_not_represent_its
     [hit] = await store.search_semantic(_axis(), limit=10)
 
     assert hit.is_document_surface, "the unscorable passage took the document"
-    assert (hit.content, hit.matched_chunk_count) == ("", 0)
+    assert (hit.content, hit.matched_chunk_count, hit.matched_passage_count) == ("", 0, 0)
 
 
 async def test_stub_search_semantic_represents_a_document_by_its_best_passage(store):
@@ -961,4 +963,5 @@ async def test_stub_search_semantic_represents_a_document_by_its_best_passage(st
     assert not hit.is_document_surface, "a document whose passages matched is a passage hit"
     assert (hit.content, hit.heading_path) == ("nearest half", "Long")
     assert hit.matched_chunk_count == 2, "two sections matched; a divided one counts once"
+    assert hit.matched_passage_count == 3, "every passage counts, divided section or not"
     assert hit.section_index == 0, "the row carries its excerpt's section"

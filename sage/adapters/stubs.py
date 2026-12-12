@@ -615,12 +615,14 @@ class StubContentStore(ContentStore):
         best: dict[str, float] = {}
         representative: dict[str, Chunk] = {}
         sections: dict[str, set[int]] = {}
+        near_passages: dict[str, int] = {}
         for position, (sim, _, chunk) in enumerate(passages):
             doc_id = chunk.document_id
             best[doc_id] = max(best.get(doc_id, sim), sim)
             first = representative.setdefault(doc_id, chunk) is chunk
             if first or position < limit:
                 sections.setdefault(doc_id, set()).add(chunk.section_key)
+                near_passages[doc_id] = near_passages.get(doc_id, 0) + 1
         near = {chunk.document_id for _, _, chunk in passages[:limit]}
         for sim, doc_id in surfaces:
             if doc_id not in near and sim > best.get(doc_id, -math.inf):
@@ -642,6 +644,7 @@ class StubContentStore(ContentStore):
                         content="",
                         score=best[doc_id],
                         matched_chunk_count=0,
+                        matched_passage_count=0,
                         is_document_surface=True,
                     )
                 )
@@ -653,6 +656,7 @@ class StubContentStore(ContentStore):
                     content=chunk.content,
                     score=best[doc_id],
                     matched_chunk_count=len(sections[doc_id]),
+                    matched_passage_count=near_passages[doc_id],
                     section_index=chunk.section_key,
                 )
             )

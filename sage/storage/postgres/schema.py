@@ -36,8 +36,8 @@ DEFAULT_EXTENSIONS: tuple[str, ...] = ("vector", "pgstattuple")
 
 # The oldest pgvector library the content store runs on. Semantic search ranks by
 # exact distance and needs nothing this release added, but the floor stays: no
-# older library is tested, and a server release that searches through the HNSW
-# index's iterative scan, which arrived in 0.8.0, may open the same database.
+# older library is tested, and an earlier SAGE release, which searches through the
+# HNSW index's iterative scan added in 0.8.0, may open the same database.
 VECTOR_LIBRARY_FLOOR: tuple[int, ...] = (0, 8, 0)
 
 # Disposable test schemas carry this prefix; the harness guard refuses to

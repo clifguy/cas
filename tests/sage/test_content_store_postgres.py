@@ -887,10 +887,34 @@ async def test_search_semantic_equal_scores_resolve_by_identity(store):
     assert (hit.document_id, hit.content) == ("a", "first")
 
 
+async def test_search_semantic_tied_passages_are_counted_in_identity_order(store):
+    """Which tied passages fall among the nearest ``limit`` is fixed by identity.
+
+    Six passages tie, two to a document, and three are counted: both of ``a``
+    and the first of ``b``. ``c`` counts the one its excerpt came from.
+    """
+    tied = _graded_emb(0.5, 1)
+    for doc_id in ("c", "b", "a"):
+        await store.index_chunks(
+            doc_id,
+            [
+                _chunk(doc_id, content=f"{p}", heading_path=f"S{p}", chunk_index=p, embedding=tied)
+                for p in (1, 0)
+            ],
+        )
+
+    res = await store.search_semantic(_emb(0), limit=3)
+
+    assert [(r.document_id, r.matched_chunk_count) for r in res] == [("a", 2), ("b", 1), ("c", 1)]
+
+
 async def test_search_semantic_rows_without_a_similarity_take_no_part(store):
     """A zero vector is neither returned, counted, nor allowed to represent."""
     zero = [0.0] * EMBEDDING_DIM
     await store.index_chunks("blank", [_chunk("blank", content="blank", embedding=zero)])
+    await store.upsert_document_surface(
+        DocumentSurface(document_id="untitled", matchable="", orienting="", embedding=zero)
+    )
     await store.index_chunks(
         "doc",
         [
