@@ -3,10 +3,18 @@
 import json
 import re
 import shutil
-from fnmatch import fnmatch
+from fnmatch import fnmatch, fnmatchcase
 from pathlib import Path
 
 import pytest
+
+from tests.infra.test_ci_container_gating import (
+    _CODE_DIRECTORIES,
+    _RECIPE_FILES,
+    DOCKERFILES,
+    _copy_sources,
+    _filters,
+)
 
 ROOT = Path(__file__).resolve().parents[1]
 PROPOSED = ROOT / "docs/development/proposed"
@@ -19,6 +27,17 @@ CORE = {
     "merge",
     "push",
     "pull-request",
+}
+
+# Entries of the CI ``image`` filter that deliberately do not select the Azure
+# review by path. The API specifications are read at startup, but they change with
+# ordinary contract work, so selecting on them would demand the review for much
+# of it; the smoke tests exercise an image without being part of one.
+AZURE_PATH_EXEMPTIONS = {
+    "docs/fs/sage/sage_core_api.openapi.yaml",
+    "docs/fs/cas_app_api.openapi.yaml",
+    "tests/deploy/test_container_smoke.py",
+    "tests/deploy/test_bff_container_smoke.py",
 }
 
 
@@ -98,6 +117,67 @@ def test_azure_scope_covers_existing_deployment_and_image_inputs() -> None:
     }
     assert not missing, f"deployment/image inputs omitted: {sorted(missing)}"
     assert not any(fnmatch("docs/development/release.md", pattern) for pattern in azure["paths"])
+
+
+def _azure_paths() -> list[str]:
+    return next(i for i in profile()["bindings"] if i["id"] == "cas-azure-review")["paths"]
+
+
+def _selects_azure(path: str) -> bool:
+    return any(fnmatchcase(path, pattern) for pattern in _azure_paths())
+
+
+def test_azure_scope_agrees_with_what_the_images_consume() -> None:
+    """Every individually named image input selects the review or is a live exemption.
+
+    Directories copied whole are application source and are held to a closed set.
+    """
+    copied = {source for dockerfile in DOCKERFILES for source in _copy_sources(dockerfile)}
+    directories = {source for source in copied if source.endswith("/")}
+    assert directories <= _CODE_DIRECTORIES, (
+        f"directories copied whole need a decision: {sorted(directories - _CODE_DIRECTORIES)}"
+    )
+    # Asserted on the Dockerfiles' own copies: the CI filter names these files too,
+    # and would hide an enumeration that read no Dockerfile at all.
+    assert {"app/package.json", "app/package-lock.json"} <= copied, "npm inputs not enumerated"
+    inputs = (copied - directories) | set(_RECIPE_FILES) | set(_filters()["image"])
+
+    unselected = {path for path in inputs if not _selects_azure(path)}
+    omitted = sorted(unselected - AZURE_PATH_EXEMPTIONS)
+    assert not omitted, f"image inputs that never select the Azure review: {omitted}"
+    stale = sorted(AZURE_PATH_EXEMPTIONS - unselected)
+    assert not stale, f"exemptions that are selected or no longer image inputs: {stale}"
+
+
+def test_azure_scope_covers_files_the_templates_load() -> None:
+    """A file a Bicep template reads at compile time decides what is deployed."""
+    loaded = {
+        (template.parent / target).resolve().relative_to(ROOT.resolve()).as_posix()
+        for template in (ROOT / "infra").rglob("*.bicep*")
+        for target in re.findall(r"\bload\w+\(\s*'([^']+)'", template.read_text())
+    }
+    assert "versions.json" in loaded, "the templates' loaded files were not enumerated"
+    omitted = sorted(path for path in loaded if not _selects_azure(path))
+    assert not omitted, f"template inputs that never select the Azure review: {omitted}"
+
+
+def test_application_source_does_not_select_the_azure_review() -> None:
+    """The control: npm inputs are named exactly, not by a pattern over ``app/``."""
+    assert _selects_azure("app/package-lock.json")
+    for path in ("app/src/main.tsx", "app/tsconfig.json", "app/index.html"):
+        assert (ROOT / path).is_file(), f"control path missing: {path}"
+        assert not _selects_azure(path), f"{path} selects the Azure review"
+
+
+def test_azure_scope_copies_match_the_selected_profile() -> None:
+    """The obligation map and the staged profile restate the binding's paths."""
+    obligations = json.loads((PROPOSED / "obligations.json").read_text())["obligations"]
+    mapped = [row for row in obligations if "cas-azure-review" in row["binding_ids"]]
+    assert "cas-azure-review" in {row["id"] for row in mapped}
+    drifted = [row["id"] for row in mapped if row["applicable_paths"] != _azure_paths()]
+    assert not drifted, f"obligations whose path scope differs from the binding: {drifted}"
+    staged = json.loads((PROPOSED / "project.json").read_text())["bindings"]
+    assert next(i for i in staged if i["id"] == "cas-azure-review")["paths"] == _azure_paths()
 
 
 def test_candidate_selection_is_explicit_and_live_activation_fails_closed() -> None:
