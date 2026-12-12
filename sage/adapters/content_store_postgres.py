@@ -33,6 +33,7 @@ from datetime import datetime, timedelta, timezone
 from functools import wraps
 from typing import TYPE_CHECKING
 
+from psycopg import sql as pg_sql
 from psycopg.errors import ProgramLimitExceeded
 from psycopg.types.json import Jsonb
 
@@ -67,6 +68,7 @@ from sage.storage.postgres.schema import (
     DOCUMENT_SURFACE_TSV_GENERATION_EXPRESSION_PROBE,
     DOCUMENT_SURFACE_TSV_REBUILD,
     TEXT_SEARCH_CONFIG,
+    UNREAD_VECTOR_INDEXES,
 )
 from sage.utils.sql_patterns import escape_like
 from sage.utils.text_normalization import fold_for_query
@@ -140,6 +142,11 @@ _FILTERABLE_COLUMNS: tuple[str, ...] = ("doc_type", "document_id", "lifecycle_st
 # vault of tens of thousands of passages yields far fewer of them than rows;
 # batching keeps one statement's parameter list bounded all the same.
 _BACKFILL_BATCH_SIZE = 1000
+
+# Bound on each vector-index drop, the wait for its lock included. The drop itself
+# is a catalog change; the wait is what can run long, and every search that arrives
+# during it queues behind the exclusive lock being asked for.
+_VECTOR_INDEX_DROP_TIMEOUT = "5s"
 
 # Metadata columns update_chunk_metadata may touch (content, hence tsv, is never
 # rewritten here).
@@ -1433,6 +1440,48 @@ class PostgresContentStore(ContentStore):
                     await conn.execute(statement)
                 return True
 
+    async def drop_unread_vector_indexes(self) -> bool:
+        """Drop each unread vector index the vault's own schema still holds.
+
+        One transaction per index, so the exclusive lock on one table is released
+        before the other is asked for. The timeout covers the wait for that lock
+        and is reported as any other statement timeout is; an index dropped
+        before a later one timed out stays dropped.
+        """
+        with self._query_timer.measure("drop_unread_vector_indexes"):
+            dropped = False
+            for index in UNREAD_VECTOR_INDEXES:
+                async with (
+                    observed_context(
+                        self._pool.connection(),
+                        "database.pool",
+                        "database.return",
+                        "database.return_failed",
+                    ) as conn,
+                    observed_context(
+                        conn.transaction(), "database.begin", "database.commit", "database.rollback"
+                    ),
+                ):
+                    # Qualified to the vault's own schema: the search path falls
+                    # through to ``public``, and a bare name would resolve an
+                    # index this vault never owned.
+                    cur = await conn.execute(
+                        "SELECT current_schema(), "
+                        "to_regclass(format('%%I.%%I', current_schema(), %s::text)) IS NOT NULL",
+                        (index,),
+                    )
+                    schema, present = await cur.fetchone()
+                    if not present:
+                        continue
+                    await conn.execute(
+                        f"SET LOCAL statement_timeout = '{_VECTOR_INDEX_DROP_TIMEOUT}'"
+                    )
+                    await conn.execute(
+                        pg_sql.SQL("DROP INDEX {}").format(pg_sql.Identifier(schema, index))
+                    )
+                    dropped = True
+            return dropped
+
     async def migrate_indexed_structure(self, derived: Sequence[tuple[str, str, str]]) -> int:
         """Apply derived structure and, if needed, rebuild the keyword vector.
 
@@ -1471,8 +1520,7 @@ class PostgresContentStore(ContentStore):
         lock is still taken exactly where it is needed and no earlier.
 
         Expensive and exclusive when the rebuild does run: the re-add rewrites
-        the passage table and every index over it, including the HNSW index
-        over the embeddings, which dominates the cost on a large vault.
+        the passage table and every index over it.
 
         Returns the number of rows the backfill wrote.
         """

@@ -88,8 +88,9 @@ def test_schema_statements_omits_extensions_when_disabled():
 
 
 def test_chunks_table_has_vector_fts_and_indexes():
-    """The content chunks table carries the pgvector embedding column, the
-    generated tsvector full-text column, and their HNSW + GIN indexes."""
+    """The content chunks table carries the pgvector embedding column and the
+    generated tsvector full-text column, with a GIN index over the text and no
+    index over the embedding, which ranking by exact distance does not read."""
     assert "vector(768)" in pgschema.CHUNKS_TABLE
     assert "tsvector" in pgschema.CHUNKS_TABLE
     # The generated tsv weaves the passage's structure relative to its document
@@ -105,7 +106,7 @@ def test_chunks_table_has_vector_fts_and_indexes():
     assert "setweight" in pgschema.CHUNKS_TABLE
     content_idx = "\n".join(pgschema.CONTENT_INDEXES)
     assert "USING GIN (tsv)" in content_idx
-    assert "USING hnsw (embedding vector_cosine_ops)" in content_idx
+    assert "embedding" not in content_idx
 
 
 def test_the_passage_vector_reads_content_with_markup_brackets_replaced():
@@ -425,7 +426,7 @@ _EXPECTED_TABLES = {
 
 async def test_bootstrap_provisions_schema(pg_dsn):
     """Bootstrapping a fresh schema creates every table, the vector extension,
-    and the HNSW + GIN content indexes."""
+    and the GIN content index, and no index over an embedding."""
     import psycopg
 
     from sage.storage.postgres.schema import assert_disposable_target, bootstrap_schema
@@ -446,11 +447,11 @@ async def test_bootstrap_provisions_schema(pg_dsn):
             assert await cur.fetchone() is not None
 
             cur = await conn.execute(
-                "SELECT indexname FROM pg_indexes WHERE schemaname = %s", (schema,)
+                "SELECT indexname, indexdef FROM pg_indexes WHERE schemaname = %s", (schema,)
             )
-            indexes = {r[0] for r in await cur.fetchall()}
-            assert "idx_chunks_embedding_hnsw" in indexes
+            indexes = dict(await cur.fetchall())
             assert "idx_chunks_tsv_gin" in indexes
+            assert [name for name, ddl in indexes.items() if "(embedding" in ddl] == []
         finally:
             await conn.execute(f'DROP SCHEMA IF EXISTS "{schema}" CASCADE')  # noqa: S608
 
@@ -850,7 +851,7 @@ def test_document_surface_table_carries_both_generated_vectors():
     idx = "\n".join(pgschema.CONTENT_INDEXES)
     assert "idx_document_surface_tsv_match_gin" in idx
     assert "idx_document_surface_tsv_rank_gin" in idx
-    assert "idx_document_surface_embedding_hnsw" in idx
+    assert "embedding" not in idx
 
 
 def test_the_document_surface_vectors_read_text_with_markup_brackets_replaced():

@@ -66,9 +66,10 @@ CI and the deployed server run the same declared release. The suite warns when t
 installed library differs from the declaration, and fails when the server offers
 no `vector` extension at all.
 
-`pgvector` must also be **0.8.0 or later**, the oldest version supported: nothing
-older is tested, and earlier SAGE releases search through the HNSW index's iterative
-scan, which 0.8.0 added. Opening a vault refuses a server whose
+`pgvector` must also be **0.8.0 or later**, the oldest version supported. This
+release uses nothing 0.8.0 added, but nothing older is tested, and a rollback can
+bring back a SAGE release that searches through the HNSW iterative scan, which 0.8.0
+added. Opening a vault refuses a server whose
 installed library is older, naming the version it found. The check runs per vault,
 so on an older library the server still starts but skips **every** vault: the
 roster comes back empty, and each vault's skip reason in the startup log names the
@@ -231,6 +232,45 @@ carried all live load since the 2026-06-10 cutover, and the file-based
 fallback binding was retired once that track record was established.
 Recovering from a bad Postgres state is a restore from the scheduled backup
 (`postgres-backup-restore.md`), not a binding flip.
+
+## 7. Vector indexes and rollback
+
+Semantic search ranks by exact distance and reads no vector index, so a new vault
+gets none. A vault an earlier release provisioned keeps the two that release built,
+`idx_chunks_embedding_hnsw` and `idx_document_surface_embedding_hnsw`, until
+`migrate_vault` runs on it. The migration reports `drop_unread_vector_indexes` when
+it drops them. Each drop needs its table to itself for a moment and waits at most
+five seconds for it; a busy vault can answer `statement_timeout`, and the call is
+then repeated.
+
+**Before `migrate_vault`**, rolling back to an earlier release needs nothing here.
+
+**After it**, an earlier release builds whichever index is missing when it opens the
+vault, in one transaction that blocks every search and write on the vault until the
+build ends. On a large vault that can also outlast a hosted startup limit. Build both
+first, while the current release is still serving, once for each migrated vault:
+
+```sh
+psql -X -v ON_ERROR_STOP=1 -d sage \
+  -c "SET search_path = myvault, public" \
+  -c "SET maintenance_work_mem = '1GB'" \
+  -c "CREATE INDEX CONCURRENTLY idx_chunks_embedding_hnsw ON chunks USING hnsw (embedding vector_cosine_ops)" \
+  -c "CREATE INDEX CONCURRENTLY idx_document_surface_embedding_hnsw ON document_surface USING hnsw (embedding vector_cosine_ops)"
+```
+
+Size `maintenance_work_mem` to the server: 1 GB suits a workstation, not a small
+hosted instance. Then confirm that both are valid:
+
+```sh
+psql -X -d sage -c "SELECT indexrelid::regclass, indisvalid FROM pg_index
+  WHERE indexrelid IN ('myvault.idx_chunks_embedding_hnsw'::regclass,
+                       'myvault.idx_document_surface_embedding_hnsw'::regclass)"
+```
+
+An interrupted concurrent build leaves an invalid index under the name, and the
+earlier release would accept it as present. Drop an invalid one with
+`DROP INDEX CONCURRENTLY myvault.<index>` and build it again. Do not run
+`migrate_vault` between the build and the rollback, because it drops both again.
 
 ## Notes
 

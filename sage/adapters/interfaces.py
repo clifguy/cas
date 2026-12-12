@@ -571,6 +571,16 @@ class ContentStore(ABC):
         """
 
     @abstractmethod
+    async def drop_unread_vector_indexes(self) -> bool:
+        """Drop the vector indexes an earlier release built and nothing reads.
+
+        Returns whether there was one to drop, so a caller can report the
+        repair only when it did something. Idempotent: a second call returns
+        False. The wait for a table in use is bounded; a call that gives up
+        raises, and a later one finishes what is left.
+        """
+
+    @abstractmethod
     async def migrate_indexed_structure(self, derived: Sequence[tuple[str, str, str]]) -> int:
         """Apply ``(document_id, heading_path, structure)`` and repair the vector.
 

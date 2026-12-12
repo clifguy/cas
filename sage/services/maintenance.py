@@ -225,6 +225,11 @@ BACKFILL_EMPTY_READABLE_PROJECTION = "mark_empty_readable_projection"
 # validated credential (CAS-ADR-056), so nothing reads or writes that table.
 DROP_RETIRED_USERS_TABLE = "drop_retired_users_table"
 
+# Name reported in MigrationReport.backfills_applied when the migration dropped the
+# vector indexes an earlier release built. Semantic search ranks by exact distance,
+# so nothing reads them, while every write maintained them.
+DROP_UNREAD_VECTOR_INDEXES = "drop_unread_vector_indexes"
+
 
 def _canonical_or_none(content_hash: str | None) -> str | None:
     """Canonicalize a content hash, preserving null.
@@ -367,6 +372,11 @@ class MaintenanceService:
         only when it changed something, so a clean vault reports an empty list and a
         re-call after a repair reports nothing further.
 
+        Before any of them, the vector indexes an earlier release built are
+        dropped from the vault's own schema: semantic search ranks by exact
+        distance, so nothing reads them. Each drop waits a bounded time for its
+        table; one that gives up fails the call before any backfill has run.
+
         The first: a document that failed abstraction and was later repaired
         predates the rule that a successful terminal ``pipeline_status`` clears
         ``pipeline_error``, so it still carries the message describing a failure
@@ -459,10 +469,17 @@ class MaintenanceService:
 
     async def _migrate_vault(self) -> MigrationReport:
         """The body of ``migrate_vault``, run while pipeline work is excluded."""
+        # First, so no rewrite below maintains an index about to be dropped, and
+        # so a drop that times out waiting for its lock stops a run that has
+        # changed nothing else.
+        dropped_indexes = await self._content_store.drop_unread_vector_indexes()
+
         cleared = await self._graph_store.clear_pipeline_error_for_statuses(
             sorted(status.value for status in SUCCESSFUL_TERMINAL_PIPELINE_STATUSES)
         )
-        backfills_applied = [BACKFILL_STALE_PIPELINE_ERROR] if cleared else []
+        backfills_applied = [DROP_UNREAD_VECTOR_INDEXES] if dropped_indexes else []
+        if cleared:
+            backfills_applied.append(BACKFILL_STALE_PIPELINE_ERROR)
 
         normalized = await self._normalize_source_paths()
         if normalized:

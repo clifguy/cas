@@ -2658,7 +2658,7 @@ def register_sage_tools(
         ``pipeline_error``, reduce a stored ``source_path`` to the plain
         form ingest records (each rewrite in ``source_paths_normalized``; a
         path leaving the source tree is left as is), bring passages and keyword
-        vectors to the current shape, and drop a retired user table.
+        vectors to the current shape, and drop retired tables and indexes.
         Two backfills read sources: the heading backfill, and one marking
         an ``abstraction_skipped`` document with no passages whose source
         projects no text, so ``recompute_deferred_vault_abstracts`` reports

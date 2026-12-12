@@ -544,6 +544,10 @@ class StubContentStore(ContentStore):
         """Never rebuilds: this double has no generated vector to rebuild."""
         return False
 
+    async def drop_unread_vector_indexes(self) -> bool:
+        """Never drops: this double keeps no index."""
+        return False
+
     async def passage_vector_is_current(self) -> bool:
         """Always true: this double has no generated vector that could be stale.
 

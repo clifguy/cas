@@ -36,8 +36,8 @@ DEFAULT_EXTENSIONS: tuple[str, ...] = ("vector", "pgstattuple")
 
 # The oldest pgvector library the content store runs on. Semantic search ranks by
 # exact distance and needs nothing this release added, but the floor stays: no
-# older library is tested, and an earlier SAGE release, which searches through the
-# HNSW index's iterative scan added in 0.8.0, may open the same database.
+# older library is tested, and a rollback can put an earlier SAGE release, which
+# searches through the HNSW iterative scan added in 0.8.0, on the same database.
 VECTOR_LIBRARY_FLOOR: tuple[int, ...] = (0, 8, 0)
 
 # Disposable test schemas carry this prefix; the harness guard refuses to
@@ -384,17 +384,24 @@ IDX_DOCUMENT_SURFACE_TSV_RANK_GIN = (
     "ON document_surface USING GIN (tsv_rank);"
 )
 
+# No index over either embedding: semantic search ranks by exact distance, which
+# an approximate vector index cannot answer, and maintaining one slows every write.
 CONTENT_INDEXES: tuple[str, ...] = (
     "CREATE INDEX IF NOT EXISTS idx_chunks_document_id ON chunks(document_id);",
     IDX_CHUNKS_TSV_GIN,
-    "CREATE INDEX IF NOT EXISTS idx_chunks_embedding_hnsw "
-    "ON chunks USING hnsw (embedding vector_cosine_ops);",
     "CREATE UNIQUE INDEX IF NOT EXISTS idx_document_surface_document_id "
     "ON document_surface(document_id);",
     IDX_DOCUMENT_SURFACE_TSV_MATCH_GIN,
     IDX_DOCUMENT_SURFACE_TSV_RANK_GIN,
-    "CREATE INDEX IF NOT EXISTS idx_document_surface_embedding_hnsw "
-    "ON document_surface USING hnsw (embedding vector_cosine_ops);",
+)
+
+# The vector indexes earlier releases built, which nothing reads. A vault one of
+# those releases provisioned keeps them until it is migrated: dropping them is not
+# bootstrap work, because the bootstrap runs on every vault open and must destroy
+# nothing. An earlier release recreates whichever is missing when it opens a vault.
+UNREAD_VECTOR_INDEXES: tuple[str, ...] = (
+    "idx_chunks_embedding_hnsw",
+    "idx_document_surface_embedding_hnsw",
 )
 
 _TABLES: tuple[str, ...] = (

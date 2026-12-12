@@ -200,7 +200,9 @@ RUN: <run url>
 - **Editing infra or application code.** Changes to `infra/`, `deploy/`, or app code land through
   `/kickoff → /commit → /merge`; `/deploy` only ships what is already on `origin/main`.
 - **Rollback.** Re-deploying an earlier commit is a fresh `/deploy` after that commit is on `main`;
-  this skill has no rollback verb.
+  this skill has no rollback verb. Before going back to a release that still
+  creates vector indexes, read `docs/process/postgres-local-runtime.md` §7: a vault `migrate_vault`
+  has dropped them from needs them rebuilt first, or that release blocks it while building them.
 - **Non-cas repos.** The skill is CAS-specific (the domain→Environment map and `infra.yml` shape).
 
 ## Notes
