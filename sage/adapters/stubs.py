@@ -582,13 +582,12 @@ class StubContentStore(ContentStore):
         not apply here and this double can model the union faithfully -- unlike
         ``search_bm25``, where it deliberately does not.
 
-        The budget is modelled as the binding spends it: each surface
-        contributes its ``limit`` nearest rows, and those rows are collapsed to
-        one per document before ``limit`` counts documents. A document is
-        represented by its nearest passage wherever one was kept, scores its
-        best across both surfaces, and counts the sections its kept passages
-        belong to. A query with no norm has no similarity to anything and finds
-        nothing, as on the binding.
+        Every row is ranked and ``limit`` counts documents. A document scores
+        its best across both surfaces. Its section count covers the nearest
+        ``limit`` passages, and is at least one where a passage scored it. Its
+        nearest passage represents it in either case; otherwise only its surface
+        matched and it is a document-level hit. A query with no norm has no
+        similarity to anything and finds nothing, as on the binding.
         """
         if not any(query_embedding):
             return []
@@ -616,12 +615,18 @@ class StubContentStore(ContentStore):
         best: dict[str, float] = {}
         representative: dict[str, Chunk] = {}
         sections: dict[str, set[int]] = {}
-        for sim, _, chunk in passages[:limit]:
+        near_passages: dict[str, int] = {}
+        for position, (sim, _, chunk) in enumerate(passages):
             doc_id = chunk.document_id
             best[doc_id] = max(best.get(doc_id, sim), sim)
-            representative.setdefault(doc_id, chunk)
-            sections.setdefault(doc_id, set()).add(chunk.section_key)
-        for sim, doc_id in surfaces[:limit]:
+            first = representative.setdefault(doc_id, chunk) is chunk
+            if first or position < limit:
+                sections.setdefault(doc_id, set()).add(chunk.section_key)
+                near_passages[doc_id] = near_passages.get(doc_id, 0) + 1
+        near = {chunk.document_id for _, _, chunk in passages[:limit]}
+        for sim, doc_id in surfaces:
+            if doc_id not in near and sim > best.get(doc_id, -math.inf):
+                representative.pop(doc_id, None)
             best[doc_id] = max(best.get(doc_id, sim), sim)
 
         results: list[SearchResult] = []
@@ -639,6 +644,7 @@ class StubContentStore(ContentStore):
                         content="",
                         score=best[doc_id],
                         matched_chunk_count=0,
+                        matched_passage_count=0,
                         is_document_surface=True,
                     )
                 )
@@ -650,6 +656,7 @@ class StubContentStore(ContentStore):
                     content=chunk.content,
                     score=best[doc_id],
                     matched_chunk_count=len(sections[doc_id]),
+                    matched_passage_count=near_passages[doc_id],
                     section_index=chunk.section_key,
                 )
             )

@@ -34,10 +34,10 @@ TEXT_SEARCH_CONFIG = "english"
 # local runbook but is not in every target's managed allowlist.
 DEFAULT_EXTENSIONS: tuple[str, ...] = ("vector", "pgstattuple")
 
-# The oldest pgvector library the content store runs on. Semantic search turns on
-# the HNSW index's iterative scan, which arrived in 0.8.0; an older library would
-# not refuse the setting but drop it, serving every read capped at the index's
-# candidate list with no error to say so.
+# The oldest pgvector library the content store runs on. Semantic search ranks by
+# exact distance and needs nothing this release added, but the floor stays: no
+# older library is tested, and an earlier SAGE release, which searches through the
+# HNSW index's iterative scan added in 0.8.0, may open the same database.
 VECTOR_LIBRARY_FLOOR: tuple[int, ...] = (0, 8, 0)
 
 # Disposable test schemas carry this prefix; the harness guard refuses to
@@ -707,10 +707,9 @@ async def _assert_vector_library_floor(conn) -> None:
     """Refuse a server whose pgvector library predates the floor.
 
     Reads the version the server can load (``pg_available_extensions``) rather
-    than the version recorded against the database (``pg_extension``): the
-    setting semantic search depends on is registered by the loaded library, and a
-    database whose extension objects were never updated after a library upgrade
-    still has it.
+    than the version recorded against the database (``pg_extension``): what the
+    floor governs is the library the server loads, and a database whose extension
+    objects were never updated after a library upgrade still runs on the new one.
     """
     cursor = await conn.execute(
         "SELECT default_version FROM pg_available_extensions WHERE name = 'vector'"
@@ -725,8 +724,8 @@ async def _assert_vector_library_floor(conn) -> None:
     if not vector_extension_meets_floor(row[0]):
         raise RuntimeError(
             f"the server's pgvector library is {row[0]}, below the {floor} the "
-            f"content store needs for iterative index scans; upgrade pgvector on "
-            f"the server and reopen the vault"
+            f"content store supports; upgrade pgvector on the server and reopen "
+            f"the vault"
         )
 
 

@@ -829,6 +829,80 @@ async def test_stub_search_semantic_limit_is_a_document_budget(store):
     )
 
 
+async def test_stub_search_semantic_a_crowded_document_does_not_hide_the_next(store):
+    """Every document is ranked, and counts cover the nearest ``limit`` passages.
+
+    The others have no document-level row, so only their own passages can bring
+    them into the answer, and those lie beyond the nearest three.
+    """
+    await store.index_chunks(
+        "crowd",
+        [
+            dataclasses.replace(
+                _chunk("crowd", content=f"passage {rank}", chunk_index=rank),
+                section_index=rank,
+                embedding=_graded(0.95 - 0.05 * rank, 2 + rank),
+            )
+            for rank in range(5)
+        ],
+    )
+    for offset, (doc_id, cos) in enumerate((("a", 0.5), ("b", 0.4), ("c", 0.3))):
+        await store.index_chunks(
+            doc_id,
+            [
+                dataclasses.replace(
+                    _chunk(doc_id, content=doc_id), embedding=_graded(cos, 100 + offset)
+                )
+            ],
+        )
+
+    res = await store.search_semantic(_axis(), limit=3)
+
+    assert [
+        (r.document_id, r.content, r.matched_chunk_count, r.matched_passage_count) for r in res
+    ] == [
+        ("crowd", "passage 0", 3, 3),
+        ("a", "a", 1, 1),
+        ("b", "b", 1, 1),
+    ]
+
+
+async def test_stub_search_semantic_a_far_passage_does_not_stand_for_a_surface_match(store):
+    """A document only its document-level row matched says so.
+
+    ``titled`` ranks first by its surface while its one passage lies beyond the
+    nearest two, so that passage is no evidence of a match: nothing is counted
+    and no excerpt is offered. ``far`` has a passage just as distant and no
+    surface, so there the passage is the match and is counted.
+    """
+    for doc_id, cos, off in (("n1", 0.8, 2), ("n2", 0.7, 3), ("titled", 0.2, 4), ("far", 0.3, 5)):
+        await store.index_chunks(
+            doc_id,
+            [dataclasses.replace(_chunk(doc_id, content=doc_id), embedding=_graded(cos, off))],
+        )
+    await store.upsert_document_surface(
+        DocumentSurface(
+            document_id="titled", matchable="titled", orienting="", embedding=_graded(0.9, 9)
+        )
+    )
+
+    nearest = await store.search_semantic(_axis(), limit=2)
+    assert [
+        (r.document_id, r.content, r.matched_chunk_count, r.is_document_surface) for r in nearest
+    ] == [
+        ("titled", "", 0, True),
+        ("n1", "n1", 1, False),
+    ]
+
+    widened = await store.search_semantic(_axis(), limit=4)
+    assert [(r.document_id, r.content, r.matched_chunk_count) for r in widened] == [
+        ("titled", "titled", 1),
+        ("n1", "n1", 1),
+        ("n2", "n2", 1),
+        ("far", "far", 1),
+    ], "once its passage is among the nearest, the passage represents it"
+
+
 async def test_stub_search_semantic_a_query_with_no_norm_finds_nothing(store):
     """A zero query vector has no similarity to any row, so nothing is returned."""
     await store.index_chunks(
@@ -855,7 +929,7 @@ async def test_stub_search_semantic_an_unscorable_passage_does_not_represent_its
     [hit] = await store.search_semantic(_axis(), limit=10)
 
     assert hit.is_document_surface, "the unscorable passage took the document"
-    assert (hit.content, hit.matched_chunk_count) == ("", 0)
+    assert (hit.content, hit.matched_chunk_count, hit.matched_passage_count) == ("", 0, 0)
 
 
 async def test_stub_search_semantic_represents_a_document_by_its_best_passage(store):
@@ -889,4 +963,5 @@ async def test_stub_search_semantic_represents_a_document_by_its_best_passage(st
     assert not hit.is_document_surface, "a document whose passages matched is a passage hit"
     assert (hit.content, hit.heading_path) == ("nearest half", "Long")
     assert hit.matched_chunk_count == 2, "two sections matched; a divided one counts once"
+    assert hit.matched_passage_count == 3, "every passage counts, divided section or not"
     assert hit.section_index == 0, "the row carries its excerpt's section"

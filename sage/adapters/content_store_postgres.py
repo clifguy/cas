@@ -1,7 +1,7 @@
 """Postgres binding for the ContentStore port (CAS-ADR-042).
 
-A ``ContentStore`` implementation on Postgres: semantic search via pgvector
-(cosine HNSW), keyword search via native ``ts_rank`` over a generated
+A ``ContentStore`` implementation on Postgres: semantic search by exact
+pgvector cosine distance, keyword search via native ``ts_rank`` over a generated
 ``tsvector`` column, and filters pushed down to SQL ``WHERE``. The layer above
 the port (RRF fusion, salience/abstract/metadata boosts) is binding-invariant,
 so it runs on this binding unchanged.
@@ -1591,144 +1591,113 @@ class PostgresContentStore(ContentStore):
         its document-level row compete in one ranking. Similarity is not
         matching, so derived text is in scope here -- it exists to make a
         document findable and triageable, which is a ranking and orientation
-        value this preserves. A document-level hit carries an empty heading
-        path, marking it as document-level rather than a passage.
+        value this preserves.
 
-        Each arm orders by distance and takes its own ``limit`` *before* the
-        union, and the outer query sorts the survivors. Two properties depend
-        on that shape. It is the form pgvector's HNSW index serves -- ordering
-        the union by a computed score instead makes the planner scan both
-        tables in full, since neither index can supply that order. A row with a
-        zero vector yields a NaN distance, which sorts below every real distance
-        under the ascending order each arm uses, so an unembedded row is the
-        last thing an arm keeps rather than the first -- and a table scan can
-        still keep it when an arm returns fewer rows than its limit, though an
-        index scan never does, since the index stores no zero vector. Such a row
-        is dropped before the collapse: NaN sorts above every number, so kept
-        there it would become its document's best score and representative
-        passage, displacing a surface that genuinely matched.
+        The ranking is exact: every embedded row the filters admit is measured
+        against the query, and no approximate index takes part. A graph index
+        answers from the neighbourhood its walk reaches, and on a corpus with
+        many near-identical passages that walk can miss the nearest row
+        altogether, whatever candidate list it is given. The cost is one pass
+        over the admitted embeddings, so it grows with the vault and not with
+        ``limit``.
 
-        The outer sort is total, so the same survivors always come back in the
-        same order. The arms' own clauses are not, and deliberately: a tiebreak
-        on a distance order is a clause no vector index can supply, and adding
-        one would cost the full scan of both tables the shape above exists to
-        avoid. Two rows tied at an arm's cutoff can therefore still vary which
-        one that arm keeps. What is fixed here is the half that costs nothing.
+        ``limit`` counts documents, and documents are what is ranked: each takes
+        its best score across both surfaces, so one document's many near
+        passages cannot displace another document.
 
-        An index-served arm does not reach its ``limit`` on its own. The HNSW
-        scan keeps a bounded candidate list (``hnsw.ef_search``) and, without
-        an iterative scan, returns no more rows than that list holds however
-        high the limit, and whether a session scans iteratively by default
-        depends on the pgvector release. A filter is applied to those
-        candidates after the scan, so a filtered arm can come back with fewer
-        still, or with none. Each read
-        therefore turns on the index's iterative scan for its own transaction,
-        so an arm keeps scanning until it holds its limit, the index is
-        exhausted, or the scan reaches pgvector's own bounds on how far it will
-        go (``hnsw.max_scan_tuples`` and ``hnsw.scan_mem_multiplier``). The last
-        is a real residue: a filter admitting only rows sparse among the nearest
-        tuples can still leave an arm short of its limit on a large table. The
-        library floor the schema bootstrap enforces is what makes the setting
-        exist at all. Strict ordering is the mode chosen because everything above
-        rests on each arm's rows arriving in distance order; the relaxed mode
-        would let an arm's cutoff fall on rows it had not ranked.
+        The section and passage counts cover the nearest ``limit`` passages.
+        Every passage has some similarity to every query, so counting without a
+        bound would report each document's size. A document is represented by
+        its nearest passage when one of its passages is within that bound, or
+        when that passage is what scored it, in which case it counts at least
+        that one. Otherwise only its document-level row matched: the hit counts
+        no passage and carries an empty heading path and excerpt, because a
+        document-level row is not a passage (CAS-ADR-049).
 
-        ``limit`` counts documents. The surviving rows are collapsed to one per
-        document before the outer limit applies: the document's best score
-        across both surfaces, its nearest passage as the excerpt wherever a
-        passage reached an arm, and the number of sections those passages
-        belong to, so a section divided into several passages counts once. A
-        budget counted in rows let one document's passages be the whole
-        answer. The collapse sits outside the arms because a per-document
-        clause inside one is a clause the index cannot serve. What that leaves
-        is bounded and stated: an arm's own limit still counts rows, so a
-        document with more near passages than the limit keeps other documents
-        out of the passage arm. They still reach the answer through the
-        document surface, which holds one row per document.
+        The order is total: documents sharing a score are separated by id, and
+        passages by their index. A row with a zero vector has a NaN distance
+        and takes no part.
         """
         with self._query_timer.measure(
             "search_semantic", params={"limit": limit, "filtered": bool(filters)}
         ):
-            where, where_params = self._build_where(filters)
-            predicate = " WHERE authored_embedding" + (f" AND {where}" if where else "")
-            arms = (
-                " (SELECT document_id, heading_path, content,"  # noqa: S608
-                " 1 - (embedding <=> %s::vector) AS score,"
-                f" false AS is_document_surface, chunk_index, {_SECTION_KEY} AS section_key"
-                " FROM chunks"
-                f" WHERE {_passage_rows_only()}{' AND ' + where if where else ''}"
-                " ORDER BY embedding <=> %s::vector LIMIT %s)"
-                " UNION ALL"
-                # The stored halves are widened to a superset of the document's
-                # renderings so a query reaching for one form finds the other.
-                # That widening is for the index to match on; served back as an
-                # excerpt it reads as duplicated tokens rather than as anything
-                # the document says. A document-level row is not a passage and
-                # carries no excerpt (CAS-ADR-049).
-                " (SELECT document_id, '' AS heading_path,"
-                " '' AS content,"
-                " 1 - (embedding <=> %s::vector) AS score,"
-                " true AS is_document_surface,"
-                f" {LEGACY_DOCUMENT_HEADER_CHUNK_INDEX} AS chunk_index,"
-                " NULL::integer AS section_key FROM document_surface"
-                f"{predicate}"
-                " ORDER BY embedding <=> %s::vector LIMIT %s)"
-            )
-            sql = (
-                f"WITH scored AS (SELECT * FROM ({arms}) s"  # noqa: S608
-                " WHERE score IS NOT NULL AND score <> 'NaN'::float8),"
-                # A document is represented by its nearest passage wherever one
-                # reached the arm. Two rows can share a score, and a clause
-                # stopping there hands back whichever the scan reached first, so
-                # the passage index settles it. The heading will not serve: two
-                # passages can share one.
-                " best AS (SELECT DISTINCT ON (document_id) document_id,"
-                " heading_path, content, section_key FROM scored"
-                " WHERE NOT is_document_surface"
-                " ORDER BY document_id, score DESC, chunk_index),"
-                # The score is the document's best across both surfaces, and the
-                # count is of the sections its passages belong to, so a section
-                # divided into several passages counts once.
-                " docs AS (SELECT document_id, max(score) AS score,"
-                " count(DISTINCT section_key) AS matched_sections,"
-                " count(*) FILTER (WHERE NOT is_document_surface) AS matched_passages"
-                " FROM scored GROUP BY document_id)"
-                " SELECT d.document_id, COALESCE(b.heading_path, ''),"
-                " COALESCE(b.content, ''), d.score,"
-                # No passage row means only the document surface answered.
-                " (b.document_id IS NULL) AS is_document_surface,"
-                " b.section_key, d.matched_sections, d.matched_passages"
-                " FROM docs d LEFT JOIN best b USING (document_id)"
-                # Total, so the same survivors always come back in the same
-                # order: the id separates documents sharing a score.
-                " ORDER BY d.score DESC, d.document_id LIMIT %s"
-            )
-            params: list[object] = [
-                query_embedding,
-                *where_params,
-                query_embedding,
-                limit,
-                query_embedding,
-                *where_params,
-                query_embedding,
-                limit,
-                limit,
-            ]
-            async with (
-                observed_context(
-                    self._read_connection(),
-                    "database.pool",
-                    "database.return",
-                    "database.return_failed",
-                ) as conn,
-                observed_context(
-                    conn.transaction(), "database.begin", "database.commit", "database.rollback"
-                ),
-            ):
-                await conn.execute("SET LOCAL hnsw.iterative_scan = strict_order")
+            sql, params = self._semantic_statement(query_embedding, limit, filters)
+            async with observed_context(
+                self._read_connection(),
+                "database.pool",
+                "database.return",
+                "database.return_failed",
+            ) as conn:
                 cur = await conn.execute(sql, params)
                 rows = await cur.fetchall()
             return [self._row_to_semantic_result(r) for r in rows]
+
+    def _semantic_statement(
+        self,
+        query_embedding: list[float],
+        limit: int,
+        filters: dict[str, str | list[str]] | None,
+    ) -> tuple[str, list[object]]:
+        """The exact document ranking behind ``search_semantic``, with its parameters.
+
+        The distances are materialized before anything orders them. That is what
+        keeps the vector index out: an ordering on a stored distance is one it
+        cannot serve, so exactness follows from the statement rather than from a
+        planner setting. Passage text is read only for the rows returned.
+        """
+        where, where_params = self._build_where(filters)
+        admitted = f" AND {where}" if where else ""
+        sql = (
+            "WITH measured_passages AS MATERIALIZED ("  # noqa: S608
+            "SELECT ctid AS row_ref, document_id, chunk_index,"
+            f" {_SECTION_KEY} AS section_key, embedding <=> %s::vector AS distance"
+            f" FROM chunks WHERE {_passage_rows_only()} AND embedding IS NOT NULL{admitted}),"
+            " measured_surfaces AS MATERIALIZED ("
+            "SELECT document_id, embedding <=> %s::vector AS distance FROM document_surface"
+            f" WHERE authored_embedding AND embedding IS NOT NULL{admitted}),"
+            # NaN is what a zero vector measures, and it is no similarity at all.
+            " passages AS NOT MATERIALIZED ("
+            "SELECT * FROM measured_passages WHERE distance <> 'NaN'::float8),"
+            " surfaces AS NOT MATERIALIZED ("
+            "SELECT * FROM measured_surfaces WHERE distance <> 'NaN'::float8),"
+            " docs AS (SELECT document_id, min(distance) AS distance FROM"
+            " (SELECT document_id, distance FROM passages"
+            " UNION ALL SELECT document_id, distance FROM surfaces) both_surfaces"
+            " GROUP BY document_id ORDER BY distance, document_id LIMIT %s),"
+            " nearest AS (SELECT document_id, section_key FROM passages"
+            " ORDER BY distance, document_id, chunk_index LIMIT %s),"
+            # A section divided into several passages counts once.
+            " counts AS (SELECT document_id, count(DISTINCT section_key) AS matched_sections,"
+            " count(*) AS matched_passages FROM nearest GROUP BY document_id),"
+            # Two passages can share a distance and a heading, so the passage
+            # index settles which one represents the document.
+            " best AS (SELECT DISTINCT ON (document_id) document_id, row_ref, section_key,"
+            " passages.distance"
+            " FROM passages JOIN docs USING (document_id)"
+            " ORDER BY document_id, passages.distance, chunk_index)"
+            " SELECT d.document_id, COALESCE(c.heading_path, ''), COALESCE(c.content, ''),"
+            " 1 - d.distance,"
+            " (b.document_id IS NULL) AS is_document_surface, b.section_key,"
+            " CASE WHEN b.document_id IS NULL THEN 0 ELSE COALESCE(n.matched_sections, 1) END,"
+            " CASE WHEN b.document_id IS NULL THEN 0 ELSE COALESCE(n.matched_passages, 1) END"
+            " FROM docs d LEFT JOIN counts n USING (document_id)"
+            # A passage neither near the query nor the source of the score is
+            # no evidence of a match, so it does not stand for the document.
+            " LEFT JOIN best b ON b.document_id = d.document_id"
+            " AND (n.document_id IS NOT NULL OR b.distance = d.distance)"
+            " LEFT JOIN LATERAL (SELECT heading_path, content FROM chunks"
+            " WHERE ctid = b.row_ref) c ON true"
+            " ORDER BY d.distance, d.document_id"
+        )
+        params: list[object] = [
+            query_embedding,
+            *where_params,
+            query_embedding,
+            *where_params,
+            limit,
+            limit,
+        ]
+        return sql, params
 
     @_processing_read
     async def search_bm25(
@@ -2432,7 +2401,7 @@ class PostgresContentStore(ContentStore):
 
         The section count is selected alongside the discriminant rather than
         following from it: the row stands for a whole document, so how many of
-        its sections the arms reached is not recoverable from the row itself. A
+        its sections are near the query is not recoverable from the row itself. A
         document only its surface answered counts none, since a document-level
         row is not a passage (CAS-ADR-049 Decision 5).
         """
