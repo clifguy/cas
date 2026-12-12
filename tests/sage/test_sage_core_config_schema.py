@@ -10,6 +10,7 @@ Test IDs follow SCH-S-NNN (Schema-Stack).
 """
 
 import json
+import re
 from pathlib import Path
 
 import jsonschema
@@ -757,10 +758,10 @@ def test_committed_stack_config_profile_comment_names_both_profiles() -> None:
     start = key
     while start > 0 and lines[start - 1].startswith("#"):
         start -= 1
-    comment = " ".join(lines[start:key]).lower()
+    comment = " ".join(line.lstrip("#").strip() for line in lines[start:key]).lower()
     assert "`local`" in comment
     assert "`cloud`" in comment
-    assert "only profile" not in comment
+    assert not re.search(r"\b(?:only|sole)\b", comment), comment
 
 
 def test_sch_s_031_committed_stack_config_pins_the_abstraction_revision():

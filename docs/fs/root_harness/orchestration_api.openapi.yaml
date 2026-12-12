@@ -27,7 +27,7 @@
 #   - Named operations: interrupt resolution uses structured descriptors,
 #     not freeform text (interrupt.schema.json).
 #
-# Related CAS ADRs: 001, 008, 010, 012, 013, 044, 056.
+# Related CAS ADRs: 001, 008, 010, 012, 013, 034, 044, 056.
 # Related FS schemas: event_stream.schema.json, interrupt.schema.json.
 # =============================================================================
 

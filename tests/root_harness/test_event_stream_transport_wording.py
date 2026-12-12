@@ -8,6 +8,7 @@ clients and promises no transport by phase.
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 from tests.helpers.spec_loading import load_yaml
@@ -33,7 +34,8 @@ def test_event_stream_names_the_streamable_http_transport() -> None:
 
 
 def test_orchestration_api_carries_no_phase_language() -> None:
-    spec = load_yaml(_SPEC)
+    """No part of the specification, comments included, schedules anything by
+    numbered phase."""
     assert "phase" not in _event_stream_description().lower()
-    for server in spec["servers"]:
-        assert "phase" not in server.get("description", "").lower()
+    text = _SPEC.read_text(encoding="utf-8")
+    assert not re.search(r"\bphase\s*\d", text, re.IGNORECASE)

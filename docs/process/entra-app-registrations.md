@@ -363,8 +363,8 @@ clients are preserved. A direct `az ad app update --set api...` is not used.
 
 This grants **delegated** (signed-in user) access only. A member of the
 provisioning group can mint a SAGE token through their own `az login` session
-without a per-app consent screen. That is the same shape of access the BFF's
-delegated SAGE token and the public MCP client already get through their own
+without a per-app consent screen. That is the same shape of access the BFF
+(through its delegated SAGE token) and the public MCP client already get through their own
 registrations in §3 and §4.
 
 Pre-authorization does **not** bypass the group gate. Because the SAGE resource
@@ -396,7 +396,7 @@ fi
 
 Gate the SAGE resource service principal on the group. With assignment required
 on the resource, Entra issues a token for the SAGE audience only to an assigned
-principal. That covers every route to a token: the BFF's delegated SAGE token,
+principal. That covers every route to a token: the BFF (for its delegated SAGE token),
 the public MCP client, Azure CLI, an app a member signs in through, or an
 application acting as itself. A non-member is refused at token issuance
 (`AADSTS50105`). An application principal without a `Sage.Reader` assignment is

@@ -321,8 +321,8 @@ fi
 
 # 2a. Gate the SAGE resource itself on the group. With assignment required on
 # the resource, Entra issues a token for the SAGE audience only to an assigned
-# principal, whichever client requests it -- the BFF's delegated SAGE token,
-# the public MCP client, Azure CLI, or an application acting as itself. The
+# principal, whichever client requests it -- the BFF (for its delegated SAGE
+# token), the public MCP client, Azure CLI, or an application acting as itself. The
 # group is assigned to Sage.Reader, the role the registration declares for
 # users; an application principal (the CI deploy identity) holds its own
 # Sage.Reader assignment, granted separately, which keeps its client-credentials

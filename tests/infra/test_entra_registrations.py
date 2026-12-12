@@ -20,6 +20,7 @@ URIs are templated placeholders, never literals.
 
 from __future__ import annotations
 
+import json
 import re
 import subprocess
 from pathlib import Path
@@ -114,8 +115,11 @@ def test_runbook_records_v2_access_token_version() -> None:
     )
 
 
-#: The term for an OAuth on-behalf-of token exchange, which the BFF does not perform.
-_ON_BEHALF_OF_RE: Final[re.Pattern[str]] = re.compile(r"on-behalf-of|\bOBO\b", re.IGNORECASE)
+#: The term for an OAuth on-behalf-of token exchange, which CAS does not perform.
+#: A line may break after either hyphen, carrying a comment marker onto the next.
+_ON_BEHALF_OF_RE: Final[re.Pattern[str]] = re.compile(
+    r"on-\s*(?:(?:#|//|\*)\s*)?behalf-\s*(?:(?:#|//|\*)\s*)?of|\bOBO\b", re.IGNORECASE
+)
 
 #: Tracked trees and files that describe the BFF's SAGE token acquisition.
 _BFF_TOKEN_SURFACES: Final[tuple[str, ...]] = (
@@ -147,9 +151,10 @@ def test_bff_confidential_client_documented() -> None:
         for sentence in re.split(r"(?<=[.!?])\s+", text)
         if "bff" in sentence.lower() and "authorization-code" in sentence.lower()
     ]
-    assert any("delegated sage token" in sentence for sentence in bff_sentences), (
-        "runbook must describe the BFF as signing in with the authorization-code flow "
-        "and calling SAGE with a delegated SAGE token"
+    intro = [sentence for sentence in bff_sentences if sentence.startswith("- **the cas bff**")]
+    assert any("delegated sage token" in sentence for sentence in intro), (
+        "the runbook's opening description of the BFF must name the authorization-code "
+        "flow and the delegated SAGE token it calls SAGE with"
     )
     assert any(
         "confidential client" in sentence and "client secret or certificate" in sentence
@@ -164,13 +169,14 @@ def test_bff_confidential_client_documented() -> None:
 
 
 def test_no_on_behalf_of_wording_in_bff_surfaces() -> None:
-    """No tracked file describes the BFF's SAGE token as an on-behalf-of exchange.
+    """No tracked file in these trees uses the on-behalf-of term.
 
     The BFF signs the user in with the authorization-code flow and then acquires
-    a delegated SAGE token silently from its session token cache; it performs no
-    on-behalf-of exchange. This module is excluded because it names the term in
-    order to forbid it, and the substrate manifest because its revision history
-    records past changes in the wording they shipped with.
+    a delegated SAGE token silently from its session token cache; nothing in CAS
+    performs an on-behalf-of exchange, so the term has no correct use here. This
+    module is excluded because it names the term in order to forbid it. The
+    substrate manifest is scanned except for its revision history, which records
+    past changes in the wording they shipped with.
     """
     listed = subprocess.run(
         ["git", "-C", str(REPO_ROOT), "ls-files", "-z", "--", *_BFF_TOKEN_SURFACES],
@@ -180,18 +186,22 @@ def test_no_on_behalf_of_wording_in_bff_surfaces() -> None:
     this_module = Path(__file__).resolve().relative_to(REPO_ROOT).as_posix()
     offenders: list[str] = []
     for relative in filter(None, listed.split("\0")):
-        if relative in (this_module, "docs/fs/manifest.json"):
+        if relative == this_module:
             continue
         try:
             text = (REPO_ROOT / relative).read_text(encoding="utf-8")
         except UnicodeDecodeError, FileNotFoundError:
             continue
+        if relative == "docs/fs/manifest.json":
+            manifest = json.loads(text)
+            manifest.pop("revision_history", None)
+            text = json.dumps(manifest, indent=1)
+            relative = "docs/fs/manifest.json (outside revision_history)"
         offenders.extend(
-            f"{relative}:{number}"
-            for number, line in enumerate(text.splitlines(), start=1)
-            if _ON_BEHALF_OF_RE.search(line)
+            f"{relative}:{text.count(chr(10), 0, match.start()) + 1}"
+            for match in _ON_BEHALF_OF_RE.finditer(text)
         )
-    assert not offenders, f"on-behalf-of wording for the BFF's SAGE token: {offenders}"
+    assert not offenders, f"on-behalf-of wording, which describes no CAS flow: {offenders}"
 
 
 def test_runbook_documents_public_client_registration() -> None:
