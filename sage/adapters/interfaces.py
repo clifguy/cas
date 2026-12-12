@@ -221,7 +221,8 @@ class SearchResult:
     in documents: ``heading_path`` and ``content`` carry the document's
     best-ranking passage, and ``matched_chunk_count`` reports how many of its
     sections matched -- on the keyword arm, those carrying a query term; on the
-    semantic arm, those its passages reached. A row that leaves the count at
+    semantic arm, those with a passage among the nearest ``limit``, and never
+    fewer than one where a passage scored the document. A row that leaves the count at
     its default of 1 stands for a single passage, and a caller handed several
     for one document tallies them itself.
 
@@ -598,11 +599,12 @@ class ContentStore(ABC):
 
         ``limit`` counts documents, not rows: a document answers once, however
         many of its passages are near the query, so one document's passages
-        cannot be the whole answer. An approximate index is a binding's own
-        means of ranking, not a narrower budget: a binding whose index scan
-        stops short of its limit, or whose filter empties that scan, must scan
-        on rather than answer with what the index kept. How far it scans on may
-        itself be bounded by the index, and a binding states that bound.
+        cannot be the whole answer. Every embedded row the filters admit takes
+        part in the ranking, so no document nearer the query than the ones
+        returned is left out. Section and passage counts cover the nearest
+        ``limit`` passages, and are at least one for a document a passage
+        scored. A document scored by its document-level row, with no passage
+        that near, is a document-level hit.
 
         filters: optional pre-filter predicates (e.g. {"doc_type": "design_spec"}).
         Values may be a single string (equality) or a list of strings

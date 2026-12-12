@@ -334,10 +334,9 @@ class _VersionReportingConnection:
 async def test_bootstrap_refuses_a_vector_library_below_the_scan_floor():
     """A library older than the floor stops the vault from opening, and says why.
 
-    Semantic search depends on the index's iterative scan, which an older
-    library does not provide; without this refusal such a server serves reads
-    silently capped at the index's candidate list. The control shows the same
-    bootstrap asks the same question and proceeds when the answer clears.
+    No older library is supported or tested, so a server offering one is turned
+    away before it holds a vault. The control shows the same bootstrap asks the
+    same question and proceeds when the answer clears.
     """
     old = _VersionReportingConnection("0.7.4")
     with pytest.raises(RuntimeError, match=r"0\.7\.4.*0\.8\.0"):

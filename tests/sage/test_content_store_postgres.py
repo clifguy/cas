@@ -13,6 +13,7 @@ import dataclasses
 import inspect
 import math
 import os
+import random
 import re
 import textwrap
 import time
@@ -618,13 +619,12 @@ async def index_bound_store(pg_pool, pg_dsn, pg_schema):
     """A store whose connections must answer a distance order from the index.
 
     At a test's corpus size the planner sorts the table rather than scanning the
-    index, and a sort has no candidate list to run out of -- so on the ordinary
-    fixture the ceiling these tests guard cannot occur, and they would pass
-    against the defect. Refusing the sequential scan and shrinking the candidate
-    list is what makes it reachable. The session's iterative scan is turned off
-    explicitly, because pgvector releases differ on its default; the store sets
-    its own mode per read, so this binds only the control query. ``pg_pool`` is
-    taken for its per-test truncation.
+    index, and a sort misses nothing -- so on the ordinary fixture a statement
+    the index could serve would be answered exactly anyway, and these tests
+    would pass against the defect. Refusing the sequential scan and shrinking
+    the candidate list is what makes a miss reachable. The session's iterative
+    scan is turned off explicitly, because pgvector releases differ on its
+    default. ``pg_pool`` is taken for its per-test truncation.
     """
     pool = _planner_bound_pool(
         pg_dsn,
@@ -657,11 +657,11 @@ async def table_scan_store(pg_pool, pg_dsn, pg_schema):
 async def _index_bound_passage_rows(
     pool, query: list[float], limit: int, project: str | None = None
 ) -> list[str]:
-    """The passage arm's ordering asked of the index with no iterative scan.
+    """The passages' distance ordering asked of the index, with no iterative scan.
 
-    The control both tests stand on: it shows the connection really is bounded
-    by the candidate list, so a store read returning more rows than this did so
-    by scanning past the list rather than by the planner avoiding the index. A
+    A control: it shows the connection really does answer an ordering the index
+    can serve from the index, so a store read returning more than this did so
+    through the shape of its own statement. A
     filtered read is the one the planner most readily answers with a sort
     instead, so a test that filters carries its filter into the control.
     """
@@ -683,15 +683,14 @@ async def _index_bound_passage_rows(
 
 
 async def test_search_semantic_fills_its_limit_past_the_index_candidate_list(index_bound_store):
-    """The passage arm reaches its ``limit``, not the scan's first few rows.
+    """Every document is ranked; the section count covers the nearest passages only.
 
     Twelve passages sit at twelve distinct similarities to the query, three to a
     document, so the nearest eight are fixed by the fixture alone: all of the
-    first two documents and two passages of the third. The sections each
-    document reports are what show how far the arm reached. A scan that stops
-    at its candidate list answers with one document and two of its sections.
-    Which iterative mode the arm uses is not pinned here: at this size strict
-    and relaxed ordering return the same rows in the same order.
+    first two documents and two passages of the third. Every passage has some
+    similarity, so a count taken over all of them would only restate how many
+    sections each document has. The fourth document's passages all lie beyond
+    the eight; it is still returned, and counts the one its excerpt came from.
     """
     store, pool = index_bound_store
     for d in range(4):
@@ -714,19 +713,203 @@ async def test_search_semantic_fills_its_limit_past_the_index_candidate_list(ind
 
     res = await store.search_semantic(_emb(0), limit=8)
 
-    assert [(r.document_id, r.matched_chunk_count) for r in res] == [
-        ("d0", 3),
-        ("d1", 3),
-        ("d2", 2),
-    ], "the arm stopped at the index's candidate list"
+    assert [(r.document_id, r.matched_chunk_count, r.matched_passage_count) for r in res] == [
+        ("d0", 3, 3),
+        ("d1", 3, 3),
+        ("d2", 2, 2),
+        ("d3", 1, 1),
+    ]
+    assert res[3].content == "passage 3.0", "the excerpt is the document's nearest passage"
+
+
+async def _index_nearest(pool, query: list[float], project: str | None) -> str:
+    """The document an iterative index scan puts first: the control for recall."""
+    predicate = "chunk_index >= 0" + ("" if project is None else " AND project = %s")
+    params = ([] if project is None else [project]) + [query]
+    async with pool.connection() as conn, conn.transaction():
+        await conn.execute("SET LOCAL hnsw.iterative_scan = strict_order")
+        cur = await conn.execute(
+            f"SELECT document_id FROM chunks WHERE {predicate}"  # noqa: S608
+            " ORDER BY embedding <=> %s::vector LIMIT 10",
+            params,
+        )
+        return (await cur.fetchone())[0]
+
+
+@pytest.mark.parametrize("project", [None, "p"])
+async def test_search_semantic_returns_what_an_exact_scan_ranks_first(index_bound_store, project):
+    """No document nearer the query than the ones returned is ever left out.
+
+    The expected ranking is computed here from the vectors, not asked of the
+    database. A graph index answers from the neighbourhood its walk reached, so
+    over many queries it misses the nearest row for some of them, and scanning
+    on does not bring back a row the walk passed by. The control shows this
+    corpus and connection do produce such a miss.
+    """
+    store, pool = index_bound_store
+    rng = random.Random(7)
+
+    def unit() -> list[float]:
+        raw = [rng.gauss(0, 1) for _ in range(EMBEDDING_DIM)]
+        norm = math.sqrt(sum(x * x for x in raw))
+        return [x / norm for x in raw]
+
+    corpus = {f"d{i:03d}": (unit(), "p" if i % 2 else "other") for i in range(300)}
+    for doc_id, (embedding, owner) in corpus.items():
+        await store.index_chunks(
+            doc_id, [_chunk(doc_id, content=doc_id, embedding=embedding, project=owner)]
+        )
+
+    missed = 0
+    for _ in range(25):
+        query = unit()
+        similarity = {
+            doc_id: sum(a * b for a, b in zip(query, embedding, strict=True))
+            for doc_id, (embedding, owner) in corpus.items()
+            if project in (None, owner)
+        }
+        expected = sorted(similarity, key=lambda d: -similarity[d])[:10]
+        missed += await _index_nearest(pool, query, project) != expected[0]
+
+        res = await store.search_semantic(
+            query, limit=10, filters=None if project is None else {"project": project}
+        )
+
+        assert [r.document_id for r in res] == expected
+
+    assert missed, "precondition: the index never missed the nearest row, so this proves nothing"
+
+
+async def test_search_semantic_never_reads_the_vector_index(index_bound_store):
+    """The statement's shape keeps the approximate index out, not the planner's costs.
+
+    The connection discourages sequential scans, so a statement the index could
+    serve would be served by it. The control is the distance order it can serve.
+    """
+    store, pool = index_bound_store
+    await store.index_chunks("d0", [_chunk("d0", content="zero", embedding=_emb(0))])
+    sql, params = store._semantic_statement(_emb(0), 5, None)
+
+    async def plan(statement: str, args: list[object]) -> str:
+        async with pool.connection() as conn:
+            cur = await conn.execute("EXPLAIN " + statement, args)
+            return "\n".join(row[0] for row in await cur.fetchall())
+
+    control = await plan(
+        "SELECT document_id FROM chunks ORDER BY embedding <=> %s::vector LIMIT 5", [_emb(0)]
+    )
+    assert "embedding_hnsw" in control, "precondition: this connection must prefer the index"
+    assert "embedding_hnsw" not in await plan(sql, params)
+
+
+async def test_search_semantic_a_crowded_document_does_not_hide_the_next(store):
+    """Passages of one document cannot use up the places of others.
+
+    The others have no document-level row, so nothing but their own passages,
+    all farther than the crowd's, can bring them into the answer.
+    """
+    await store.index_chunks(
+        "crowd",
+        [
+            _chunk(
+                "crowd",
+                content=f"passage {rank}",
+                heading_path=f"Section {rank}",
+                chunk_index=rank,
+                embedding=_graded_emb(0.95 - 0.05 * rank, 1 + rank),
+            )
+            for rank in range(5)
+        ],
+    )
+    for offset, (doc_id, cos) in enumerate((("a", 0.5), ("b", 0.4), ("c", 0.3))):
+        await store.index_chunks(
+            doc_id, [_chunk(doc_id, content=doc_id, embedding=_graded_emb(cos, 100 + offset))]
+        )
+
+    res = await store.search_semantic(_emb(0), limit=3)
+
+    assert [(r.document_id, r.content, r.matched_chunk_count) for r in res] == [
+        ("crowd", "passage 0", 3),
+        ("a", "a", 1),
+        ("b", "b", 1),
+    ]
+
+
+async def test_search_semantic_a_far_passage_does_not_stand_for_a_surface_match(store):
+    """A document only its document-level row matched says so.
+
+    ``titled`` ranks first by its surface while its one passage lies beyond the
+    nearest two, so that passage is no evidence of a match: nothing is counted
+    and no excerpt is offered. ``far`` has a passage just as distant and no
+    surface, so there the passage is the match and is counted.
+    """
+    for doc_id, cos, off in (("n1", 0.8, 2), ("n2", 0.7, 3), ("titled", 0.2, 4), ("far", 0.3, 5)):
+        await store.index_chunks(
+            doc_id, [_chunk(doc_id, content=doc_id, embedding=_graded_emb(cos, off))]
+        )
+    await store.upsert_document_surface(
+        DocumentSurface(
+            document_id="titled", matchable="titled", orienting="", embedding=_graded_emb(0.9, 9)
+        )
+    )
+
+    nearest = await store.search_semantic(_emb(0), limit=2)
+    assert [
+        (r.document_id, r.content, r.matched_chunk_count, r.is_document_surface) for r in nearest
+    ] == [
+        ("titled", "", 0, True),
+        ("n1", "n1", 1, False),
+    ]
+
+    widened = await store.search_semantic(_emb(0), limit=4)
+    assert [(r.document_id, r.content, r.matched_chunk_count) for r in widened] == [
+        ("titled", "titled", 1),
+        ("n1", "n1", 1),
+        ("n2", "n2", 1),
+        ("far", "far", 1),
+    ], "once its passage is among the nearest, the passage represents it"
+
+
+async def test_search_semantic_equal_scores_resolve_by_identity(store):
+    """Ties at the cutoff and within a document do not depend on row order."""
+    tied = _graded_emb(0.5, 1)
+    await store.index_chunks("b", [_chunk("b", content="b", embedding=tied)])
+    await store.index_chunks(
+        "a",
+        [
+            _chunk("a", content="second", heading_path="S", chunk_index=1, embedding=tied),
+            _chunk("a", content="first", heading_path="S", chunk_index=0, embedding=tied),
+        ],
+    )
+
+    [hit] = await store.search_semantic(_emb(0), limit=1)
+
+    assert (hit.document_id, hit.content) == ("a", "first")
+
+
+async def test_search_semantic_rows_without_a_similarity_take_no_part(store):
+    """A zero vector is neither returned, counted, nor allowed to represent."""
+    zero = [0.0] * EMBEDDING_DIM
+    await store.index_chunks("blank", [_chunk("blank", content="blank", embedding=zero)])
+    await store.index_chunks(
+        "doc",
+        [
+            _chunk("doc", content="unembedded", heading_path="A", chunk_index=0, embedding=zero),
+            _chunk("doc", content="embedded", heading_path="B", chunk_index=1, embedding=_emb(0)),
+        ],
+    )
+
+    [hit] = await store.search_semantic(_emb(0), limit=10)
+
+    assert (hit.document_id, hit.content, hit.matched_chunk_count) == ("doc", "embedded", 1)
 
 
 async def test_search_semantic_filter_does_not_starve_the_passage_arm(index_bound_store):
-    """A filter applied after the scan must not leave the arm with nothing.
+    """A filter selects the rows that are ranked, not survivors of a ranking.
 
     The six passages nearest the query belong to a project the filter excludes,
-    so every candidate a bounded scan keeps is filtered away; the four the filter
-    admits lie beyond the list and are reached only by scanning on.
+    so every candidate a bounded index scan keeps is filtered away, and the four
+    the filter admits all lie beyond them.
     """
     store, pool = index_bound_store
     rank = 0
@@ -751,15 +934,15 @@ async def test_search_semantic_filter_does_not_starve_the_passage_arm(index_boun
         "precondition: a filtered read bounded by the index must come back empty,"
         " or this test cannot see the starvation"
     )
-    unfiltered = await store.search_semantic(_emb(0), limit=2)
-    assert {r.document_id for r in unfiltered} == {"o0"}, (
+    unfiltered = await store.search_semantic(_emb(0), limit=3)
+    assert [r.document_id for r in unfiltered] == ["o0", "o1", "o2"], (
         "positive control: the nearest rows must be ones the filter excludes"
     )
 
     res = await store.search_semantic(_emb(0), limit=4, filters={"project": "p"})
 
     assert [(r.document_id, r.matched_chunk_count) for r in res] == [("p0", 2), ("p1", 2)], (
-        "the filter emptied the bounded candidate list instead of the arm scanning on"
+        "the filter was applied to rows already cut by distance"
     )
 
 

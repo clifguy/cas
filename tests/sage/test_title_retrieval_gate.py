@@ -417,7 +417,9 @@ async def test_document_surface_competes_on_the_semantic_arm(store, corpus):
     document_id = _CORPUS[3][0]
     index = 3
 
-    surface_hits = await store.search_semantic(_distinct_embedding(index, surface=True), limit=3)
+    # One result, because every passage here is orthogonal to a surface vector:
+    # they tie, and a wider budget would count some of them as near by id alone.
+    surface_hits = await store.search_semantic(_distinct_embedding(index, surface=True), limit=1)
     assert surface_hits[0].document_id == document_id
     assert surface_hits[0].heading_path == "", (
         "the top hit should be the document-level row, which carries no heading"

@@ -66,8 +66,9 @@ CI and the deployed server run the same declared release. The suite warns when t
 installed library differs from the declaration, and fails when the server offers
 no `vector` extension at all.
 
-`pgvector` must also be **0.8.0 or later**: semantic search uses the HNSW index's
-iterative scan, which earlier releases lack. Opening a vault refuses a server whose
+`pgvector` must also be **0.8.0 or later**, the oldest release supported: earlier
+server releases search through the HNSW index's iterative scan, which arrived there,
+and nothing older is tested. Opening a vault refuses a server whose
 installed library is older, naming the version it found. The check runs per vault,
 so on an older library the server still starts but skips **every** vault: the
 roster comes back empty, and each vault's skip reason in the startup log names the
