@@ -23,7 +23,7 @@ from fastapi import FastAPI
 
 from app.backend.asgi import create_bff_app
 from app.backend.auth.config import BffAuthContext
-from app.backend.auth.sage_client import ObOSageClient
+from app.backend.auth.sage_client import DelegatedSageClient
 from app.backend.auth.session_store import InMemorySessionStore
 from app.backend.transport import HttpSageTransport
 from sage.config import SageCoreConfig
@@ -83,7 +83,7 @@ async def test_app_026_cloud_batch_upload_via_proxy_requires_session():
     store = InMemorySessionStore()
     app.state.bff_auth = BffAuthContext(settings=bff_settings(), oidc=oidc, store=store)
     app.state.sage_transport = HttpSageTransport(
-        ObOSageClient("http://sage.test", oidc, client=_mock_sage(recorder))
+        DelegatedSageClient("http://sage.test", oidc, client=_mock_sage(recorder))
     )
 
     async with _client(app) as client:  # no session cookie

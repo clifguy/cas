@@ -39,7 +39,7 @@ from app.backend.auth.oidc import (
     TokenGrant,
 )
 from app.backend.auth.rate_limit import LoginRateLimiter
-from app.backend.auth.sage_client import ObOSageClient
+from app.backend.auth.sage_client import DelegatedSageClient
 from app.backend.auth.session_store import (
     InMemorySessionStore,
     PendingLogin,
@@ -252,7 +252,7 @@ async def test_ah_002_identity_provider_calls_run_off_the_event_loop():
         assert callback.status_code == 302
 
     session = next(iter(store._sessions.values()))  # noqa: SLF001 -- test introspection
-    client = ObOSageClient(
+    client = DelegatedSageClient(
         "http://sage.test",
         oidc,
         store=store,
@@ -547,7 +547,7 @@ async def test_ah_012_changed_token_cache_is_written_back():
     # store can change what the store holds.
     session = dataclasses.replace(stored)
 
-    changed = ObOSageClient(
+    changed = DelegatedSageClient(
         "http://sage.test", RecordingOidc(new_cache="REFRESHED"), store=store, client=_ok_sage()
     )
     await changed.get("/x", session)
@@ -567,7 +567,7 @@ async def test_ah_012b_unchanged_token_cache_writes_nothing():
     session = await store.get_session("sid")
     assert session is not None
 
-    unchanged = ObOSageClient(
+    unchanged = DelegatedSageClient(
         "http://sage.test", RecordingOidc(new_cache=None), store=store, client=_ok_sage()
     )
     await unchanged.get("/x", session)

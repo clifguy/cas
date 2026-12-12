@@ -31,7 +31,7 @@ from app.backend.auth.session_store import Session, SessionStore
 _DEFAULT_TIMEOUT = httpx.Timeout(connect=5.0, read=30.0, write=30.0, pool=5.0)
 
 
-class ObOSageClient:
+class DelegatedSageClient:
     """Reach SAGE over HTTP, attaching the session's delegated bearer token."""
 
     def __init__(

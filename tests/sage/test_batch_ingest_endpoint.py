@@ -30,7 +30,7 @@ from httpx import ASGITransport, AsyncClient
 
 from app.backend.asgi import create_bff_app
 from app.backend.auth.config import BffAuthContext
-from app.backend.auth.sage_client import ObOSageClient
+from app.backend.auth.sage_client import DelegatedSageClient
 from app.backend.auth.session_store import InMemorySessionStore
 from app.backend.transport import HttpSageTransport
 from sage import mcp_server
@@ -514,7 +514,7 @@ async def test_b8_cloud_proxy_forwards_upload_to_batch_endpoint(batch_app):
         transport=httpx.ASGITransport(app=sage_app), base_url="http://sage.test"
     )
     bff.state.sage_transport = HttpSageTransport(
-        ObOSageClient("http://sage.test", oidc, client=sage_client)
+        DelegatedSageClient("http://sage.test", oidc, client=sage_client)
     )
 
     try:

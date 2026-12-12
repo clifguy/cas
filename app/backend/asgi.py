@@ -67,10 +67,12 @@ async def _assemble_transport(app: FastAPI, stack_cfg: SageCoreConfig) -> None:
         app.state.sage_transport = None
         return
 
-    from app.backend.auth.sage_client import ObOSageClient
+    from app.backend.auth.sage_client import DelegatedSageClient
 
-    client = ObOSageClient(bff_auth.settings.sage_base_url, bff_auth.oidc, store=bff_auth.store)
-    app.state.sage_transport = resolve_bff_transport(stack_cfg, oidc_client=client)
+    client = DelegatedSageClient(
+        bff_auth.settings.sage_base_url, bff_auth.oidc, store=bff_auth.store
+    )
+    app.state.sage_transport = resolve_bff_transport(stack_cfg, sage_client=client)
 
 
 def _escapes_bundle(spa_path: str) -> bool:

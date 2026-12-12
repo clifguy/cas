@@ -20,7 +20,7 @@ from starlette.requests import Request
 
 from app.backend.auth.config import BffAuthContext, BffAuthSettings, load_bff_auth_settings
 from app.backend.auth.oidc import AuthError, LoginChallenge, LoginResult, TokenGrant
-from app.backend.auth.sage_client import ObOSageClient
+from app.backend.auth.sage_client import DelegatedSageClient
 from app.backend.auth.session_store import InMemorySessionStore, Session
 from app.backend.auth.urls import external_base_url
 from sage.app import create_app
@@ -340,7 +340,7 @@ async def test_f3_logout_clears_session_and_cookie(auth_client):
 # ---------------------------------------------------------------------------
 
 
-async def test_g1_obo_client_attaches_delegated_bearer():
+async def test_g1_sage_client_attaches_delegated_bearer():
     captured: dict[str, str] = {}
 
     def handler(request: httpx.Request) -> httpx.Response:
@@ -348,7 +348,7 @@ async def test_g1_obo_client_attaches_delegated_bearer():
         return httpx.Response(200, json={"ok": True})
 
     mock = httpx.AsyncClient(transport=httpx.MockTransport(handler), base_url="http://sage")
-    client = ObOSageClient("http://sage", StubOidcService(), client=mock)
+    client = DelegatedSageClient("http://sage", StubOidcService(), client=mock)
     session = Session(
         session_id="s", subject="u", claims={}, token_cache="cache", expires_at=time.time() + 100
     )
@@ -358,7 +358,7 @@ async def test_g1_obo_client_attaches_delegated_bearer():
     await client.aclose()
 
 
-async def test_g2_obo_client_never_calls_sage_without_a_token():
+async def test_g2_sage_client_never_calls_sage_without_a_token():
     calls = {"count": 0}
 
     def handler(request: httpx.Request) -> httpx.Response:
@@ -366,7 +366,7 @@ async def test_g2_obo_client_never_calls_sage_without_a_token():
         return httpx.Response(200)
 
     mock = httpx.AsyncClient(transport=httpx.MockTransport(handler), base_url="http://sage")
-    client = ObOSageClient("http://sage", StubOidcService(), client=mock)
+    client = DelegatedSageClient("http://sage", StubOidcService(), client=mock)
     # An empty token cache cannot mint a delegated token; the stub raises.
     session = Session(
         session_id="s", subject="u", claims={}, token_cache="", expires_at=time.time() + 100

@@ -18,7 +18,7 @@ import pytest
 from fastapi import FastAPI, Request
 
 from app.backend.auth.oidc import AuthError, TokenGrant
-from app.backend.auth.sage_client import ObOSageClient
+from app.backend.auth.sage_client import DelegatedSageClient
 from app.backend.auth.session_store import Session
 from app.backend.transport import (
     HttpSageTransport,
@@ -117,7 +117,7 @@ def test_tx_001_abc_rejects_incomplete_binding():
 
 def test_tx_002_both_bindings_satisfy_port():
     """Both real bindings are `SageTransport` subclasses and instantiate."""
-    http = HttpSageTransport(ObOSageClient("http://sage.test", _StubOidc()))
+    http = HttpSageTransport(DelegatedSageClient("http://sage.test", _StubOidc()))
     inproc = InProcessSageTransport(FastAPI())
     assert isinstance(http, SageTransport)
     assert isinstance(inproc, SageTransport)
@@ -132,7 +132,7 @@ async def test_tx_003_http_binding_attaches_delegated_bearer():
     recorder: list[httpx.Request] = []
     client = httpx.AsyncClient(transport=_mock_sage(recorder), base_url="http://sage.test")
     transport = HttpSageTransport(
-        ObOSageClient("http://sage.test", _StubOidc("tok-abc"), client=client)
+        DelegatedSageClient("http://sage.test", _StubOidc("tok-abc"), client=client)
     )
 
     response = await transport.request("GET", "/sage_vaults/cas/stats", session=_session())
@@ -152,7 +152,9 @@ async def test_tx_004_http_binding_never_calls_sage_without_a_token():
     """
     recorder: list[httpx.Request] = []
     client = httpx.AsyncClient(transport=_mock_sage(recorder), base_url="http://sage.test")
-    transport = HttpSageTransport(ObOSageClient("http://sage.test", _StubOidc(None), client=client))
+    transport = HttpSageTransport(
+        DelegatedSageClient("http://sage.test", _StubOidc(None), client=client)
+    )
 
     with pytest.raises(AuthError):
         await transport.request("GET", "/sage_vaults/cas/stats", session=_session())
@@ -170,7 +172,7 @@ async def test_tx_004b_http_binding_requires_a_session():
     recorder: list[httpx.Request] = []
     client = httpx.AsyncClient(transport=_mock_sage(recorder), base_url="http://sage.test")
     oidc = _StubOidc()
-    transport = HttpSageTransport(ObOSageClient("http://sage.test", oidc, client=client))
+    transport = HttpSageTransport(DelegatedSageClient("http://sage.test", oidc, client=client))
 
     with pytest.raises(SAGEError) as excinfo:
         await transport.request("GET", "/sage_vaults/cas/stats", session=None)
@@ -214,7 +216,9 @@ async def test_tx_006_parity_equivalent_result_for_a_read():
     http_client = httpx.AsyncClient(
         transport=httpx.ASGITransport(app=sage_app), base_url="http://sage.test"
     )
-    http = HttpSageTransport(ObOSageClient("http://sage.test", _StubOidc(), client=http_client))
+    http = HttpSageTransport(
+        DelegatedSageClient("http://sage.test", _StubOidc(), client=http_client)
+    )
 
     via_inproc = await inproc.request("GET", "/sage_vaults/cas/stats")
     via_http = await http.request("GET", "/sage_vaults/cas/stats", session=_session())
@@ -238,7 +242,7 @@ def test_tx_007_registration_and_profile_resolution():
 
     inproc = resolve_bff_transport(local_cfg, sage_app=FastAPI())
     http = resolve_bff_transport(
-        cloud_cfg, oidc_client=ObOSageClient("http://sage.test", _StubOidc())
+        cloud_cfg, sage_client=DelegatedSageClient("http://sage.test", _StubOidc())
     )
 
     assert isinstance(inproc, InProcessSageTransport)
@@ -267,7 +271,7 @@ async def test_tx_009_http_binding_streams_lazily_with_bearer():
 
     client = httpx.AsyncClient(transport=httpx.MockTransport(handler), base_url="http://sage.test")
     transport = HttpSageTransport(
-        ObOSageClient("http://sage.test", _StubOidc("tok-abc"), client=client)
+        DelegatedSageClient("http://sage.test", _StubOidc("tok-abc"), client=client)
     )
 
     sr = await transport.stream("GET", "/sage_vaults/cas/documents/d1/content", session=_session())
@@ -328,7 +332,7 @@ async def test_tx_011_http_stream_requires_session():
     recorder: list[httpx.Request] = []
     client = httpx.AsyncClient(transport=_mock_sage(recorder), base_url="http://sage.test")
     oidc = _StubOidc()
-    transport = HttpSageTransport(ObOSageClient("http://sage.test", oidc, client=client))
+    transport = HttpSageTransport(DelegatedSageClient("http://sage.test", oidc, client=client))
 
     with pytest.raises(SAGEError) as excinfo:
         await transport.stream("GET", "/sage_vaults/cas/documents/d1/content", session=None)
@@ -362,7 +366,9 @@ async def test_tx_012_stream_parity_across_bindings():
     http_client = httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app), base_url="http://sage.test"
     )
-    http = HttpSageTransport(ObOSageClient("http://sage.test", _StubOidc(), client=http_client))
+    http = HttpSageTransport(
+        DelegatedSageClient("http://sage.test", _StubOidc(), client=http_client)
+    )
 
     via_inproc = await inproc.stream("GET", "/sage_vaults/cas/documents/d1/content")
     via_http = await http.stream("GET", "/sage_vaults/cas/documents/d1/content", session=_session())
@@ -376,8 +382,8 @@ async def test_tx_012_stream_parity_across_bindings():
     assert inproc_body == http_body == b"one-two"
 
 
-def test_tx_008_obo_client_builds_an_explicit_generous_timeout():
-    """An `ObOSageClient` that builds its own `httpx.AsyncClient` gives it an
+def test_tx_008_sage_client_builds_an_explicit_generous_timeout():
+    """A `DelegatedSageClient` that builds its own `httpx.AsyncClient` gives it an
     explicit, generous timeout instead of inheriting httpx's 5 s default read
     timeout, so a slow-but-successful SAGE response (cold abstract-model load,
     pgvector query latency, a scale-from-zero replica warm-up) is not cut off
@@ -386,7 +392,7 @@ def test_tx_008_obo_client_builds_an_explicit_generous_timeout():
     Anti-coincidental-pass: without the explicit timeout the client carries
     httpx's `Timeout(5.0)` default, so `.read` would be 5.0, not 30.0.
     """
-    client = ObOSageClient("http://sage.test", _StubOidc())
+    client = DelegatedSageClient("http://sage.test", _StubOidc())
 
     timeout = client._client.timeout
     assert timeout.read == 30.0
@@ -437,7 +443,9 @@ async def test_tx_013_bindings_forward_body_and_repeated_query_names(binding, po
         client = httpx.AsyncClient(
             transport=httpx.ASGITransport(app=app), base_url="http://sage.test"
         )
-        transport = HttpSageTransport(ObOSageClient("http://sage.test", _StubOidc(), client=client))
+        transport = HttpSageTransport(
+            DelegatedSageClient("http://sage.test", _StubOidc(), client=client)
+        )
         kwargs = {"session": _session()}
     params = [("tag", "a"), ("tag", "b")]
 

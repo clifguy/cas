@@ -22,7 +22,7 @@ from fastapi import FastAPI
 
 from app.backend.asgi import create_bff_app
 from app.backend.auth.config import BffAuthContext
-from app.backend.auth.sage_client import ObOSageClient
+from app.backend.auth.sage_client import DelegatedSageClient
 from app.backend.auth.session_store import InMemorySessionStore
 from app.backend.transport import HttpSageTransport
 from sage.config import SageCoreConfig
@@ -141,7 +141,7 @@ def _recording_sage(
 async def _proxying_app(sage: httpx.AsyncClient) -> FastAPI:
     app = await auth_app(with_session=True)
     app.state.sage_transport = HttpSageTransport(
-        ObOSageClient("http://sage.test", StubOidc(), client=sage)
+        DelegatedSageClient("http://sage.test", StubOidc(), client=sage)
     )
     return app
 
@@ -198,7 +198,7 @@ async def test_ctn_003c_proxy_refuses_a_literal_dot_segment_over_uvicorn():
         await store.create_session(live_session())
         app.state.bff_auth = BffAuthContext(settings=bff_settings(), oidc=StubOidc(), store=store)
         app.state.sage_transport = HttpSageTransport(
-            ObOSageClient("http://sage.test", StubOidc(), client=_recording_sage(recorder))
+            DelegatedSageClient("http://sage.test", StubOidc(), client=_recording_sage(recorder))
         )
         ok_status, _ = _raw_get(base_url, "/sage_vaults/cas/stats", {"Cookie": cookie})
         status, body = _raw_get(base_url, "/sage_vaults/cas/../../health", {"Cookie": cookie})
