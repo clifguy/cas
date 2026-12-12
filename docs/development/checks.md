@@ -35,9 +35,14 @@ different-head run or unavailable forge query is not a pass.
 
 Evaluate the complete candidate file set, including both sides of a rename and
 authorized new files. The Azure binding selects infrastructure and deployment
-trees, workflow candidates, Bicep files, Dockerfiles, Python dependency/image
-inputs, container entry modules, maintenance job modules and PostgreSQL bootstrap
-helpers. Trace each Dockerfile entrypoint and infrastructure job command to the
+trees, workflow candidates, Bicep files, Dockerfiles and the build-context ignore
+file, Python and npm dependency/image inputs, the stack-configuration schema the
+images carry, container entry modules, maintenance job modules and PostgreSQL
+bootstrap helpers. Two image inputs are left to the semantic trigger below: the
+API specifications, which change with ordinary contract work and which the SAGE image
+reads only for the published schema's prose. The source conformance test compares
+the binding with every file the Dockerfiles copy and with the CI `image` filter,
+and names those exemptions. Trace each Dockerfile entrypoint and infrastructure job command to the
 executable source, including helper modules, when revising this inventory. The
 source conformance test enumerates the current literal Python module commands;
 alternate command forms require explicit coverage rather than a silent skip.
