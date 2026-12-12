@@ -683,7 +683,9 @@ async def test_title_admits_a_document(postgres_graph_store):
     doc = _doc(701, title="Zetaword Catalog", source_path="/x/unrelated.md", tags=["alpha"])
     await postgres_graph_store.insert_document(doc)
 
-    found = await postgres_graph_store.search_metadata("zetaword")
+    found = await postgres_graph_store.search_metadata(
+        "zetaword", demoted_lifecycle_statuses=_DEMOTED
+    )
 
     assert [d.id for d in found] == [doc.id]
 
@@ -693,7 +695,9 @@ async def test_tags_admit_a_document(postgres_graph_store):
     doc = _doc(702, title="Unrelated Title", source_path="/x/unrelated.md", tags=["zetaword"])
     await postgres_graph_store.insert_document(doc)
 
-    found = await postgres_graph_store.search_metadata("zetaword")
+    found = await postgres_graph_store.search_metadata(
+        "zetaword", demoted_lifecycle_statuses=_DEMOTED
+    )
 
     assert [d.id for d in found] == [doc.id]
 
@@ -717,7 +721,9 @@ async def test_source_path_alone_does_not_admit_a_document(postgres_graph_store)
     await postgres_graph_store.insert_document(derived_only)
     await postgres_graph_store.insert_document(authored)
 
-    found = await postgres_graph_store.search_metadata("zetaword")
+    found = await postgres_graph_store.search_metadata(
+        "zetaword", demoted_lifecycle_statuses=_DEMOTED
+    )
     found_ids = [d.id for d in found]
 
     assert derived_only.id not in found_ids, (
@@ -751,7 +757,9 @@ async def test_source_path_still_orders_among_admitted_documents(postgres_graph_
     await postgres_graph_store.insert_document(tag_only)
     await postgres_graph_store.insert_document(tag_and_path)
 
-    found = await postgres_graph_store.search_metadata("zetaword")
+    found = await postgres_graph_store.search_metadata(
+        "zetaword", demoted_lifecycle_statuses=_DEMOTED
+    )
     found_ids = [d.id for d in found]
 
     assert set(found_ids) == {tag_only.id, tag_and_path.id}, (
@@ -780,7 +788,9 @@ async def test_a_wildcard_in_the_query_matches_literally(postgres_graph_store):
     await postgres_graph_store.insert_document(literal)
     await postgres_graph_store.insert_document(decoy)
 
-    found = await postgres_graph_store.search_metadata("80% Report")
+    found = await postgres_graph_store.search_metadata(
+        "80% Report", demoted_lifecycle_statuses=_DEMOTED
+    )
 
     assert [d.id for d in found] == [literal.id], (
         "the query's '%' acted as a wildcard instead of matching literally"
@@ -799,7 +809,9 @@ async def test_an_underscore_in_the_query_matches_literally(postgres_graph_store
     await postgres_graph_store.insert_document(literal)
     await postgres_graph_store.insert_document(decoy)
 
-    found = await postgres_graph_store.search_metadata("Report_v2")
+    found = await postgres_graph_store.search_metadata(
+        "Report_v2", demoted_lifecycle_statuses=_DEMOTED
+    )
 
     assert [d.id for d in found] == [literal.id], (
         "the query's '_' matched any single character instead of an underscore"
@@ -820,7 +832,9 @@ async def test_a_wildcard_in_an_abstract_query_matches_literally(postgres_graph_
     await postgres_graph_store.insert_document(literal)
     await postgres_graph_store.insert_document(decoy)
 
-    found = await postgres_graph_store.search_abstracts("80% Report")
+    found = await postgres_graph_store.search_abstracts(
+        "80% Report", demoted_lifecycle_statuses=_DEMOTED
+    )
 
     assert [d.id for d in found] == [literal.id], (
         "the query's '%' acted as a wildcard against the abstract"
@@ -845,6 +859,10 @@ async def test_a_wildcard_in_an_abstract_query_matches_literally(postgres_graph_
 # ---------------------------------------------------------------------------
 
 _BOOST_TERM = "omicronword"
+
+# The state these fixtures use for a document something else now stands in
+# for, named to the helpers as the one their cut sorts last.
+_DEMOTED = frozenset({"superseded"})
 
 
 def _metadata_doc(i: int, **kwargs) -> Document:
@@ -900,7 +918,9 @@ async def test_truncation_keeps_the_active_matches(postgres_graph_store, helper_
             expected_active.append(doc.id)
     assert len(expected_active) == 100, "fixture: exactly 100 of the 150 documents are active"
 
-    found = await getattr(postgres_graph_store, helper_name)(_BOOST_TERM, limit=100)
+    found = await getattr(postgres_graph_store, helper_name)(
+        _BOOST_TERM, limit=100, demoted_lifecycle_statuses=_DEMOTED
+    )
 
     assert [d.id for d in found] == expected_active, (
         "the truncation admitted superseded documents while active matches were cut"
@@ -922,8 +942,12 @@ async def test_truncation_is_total_among_equals(postgres_graph_store, helper_nam
     for i in reversed(range(800, 950)):
         await postgres_graph_store.insert_document(make_doc(i))
 
-    first = await getattr(postgres_graph_store, helper_name)(_BOOST_TERM, limit=100)
-    second = await getattr(postgres_graph_store, helper_name)(_BOOST_TERM, limit=100)
+    first = await getattr(postgres_graph_store, helper_name)(
+        _BOOST_TERM, limit=100, demoted_lifecycle_statuses=_DEMOTED
+    )
+    second = await getattr(postgres_graph_store, helper_name)(
+        _BOOST_TERM, limit=100, demoted_lifecycle_statuses=_DEMOTED
+    )
 
     assert [d.id for d in first] == [d.id for d in second], (
         "two identical calls over an unchanged corpus returned different slices"
@@ -948,7 +972,9 @@ async def test_recency_orders_the_truncation(postgres_graph_store, helper_name, 
     for doc in (undated, older, newer):
         await postgres_graph_store.insert_document(doc)
 
-    found = await getattr(postgres_graph_store, helper_name)(_BOOST_TERM, limit=2)
+    found = await getattr(postgres_graph_store, helper_name)(
+        _BOOST_TERM, limit=2, demoted_lifecycle_statuses=_DEMOTED
+    )
 
     assert [d.id for d in found] == [newer.id, older.id], (
         "the cut ignored document_date: an undated document survived a dated one"
@@ -983,7 +1009,9 @@ async def test_an_undated_document_is_cut_on_when_it_was_modified(
     await postgres_graph_store.insert_document(stale_but_dated)
     await postgres_graph_store.insert_document(undated_but_fresh)
 
-    found = await getattr(postgres_graph_store, helper_name)(_BOOST_TERM, limit=1)
+    found = await getattr(postgres_graph_store, helper_name)(
+        _BOOST_TERM, limit=1, demoted_lifecycle_statuses=_DEMOTED
+    )
 
     assert [d.id for d in found] == [undated_but_fresh.id], (
         "an undated document was cut on its missing authored date rather than "
@@ -1010,7 +1038,9 @@ async def test_metadata_match_quality_outranks_salience(postgres_graph_store):
     await postgres_graph_store.insert_document(title_match)
     await postgres_graph_store.insert_document(tag_match)
 
-    found = await postgres_graph_store.search_metadata(_BOOST_TERM)
+    found = await postgres_graph_store.search_metadata(
+        _BOOST_TERM, demoted_lifecycle_statuses=_DEMOTED
+    )
 
     assert [d.id for d in found] == [title_match.id, tag_match.id], (
         "the salience keys were placed ahead of the match-quality keys"
@@ -1044,11 +1074,66 @@ async def test_source_path_quality_outranks_salience(postgres_graph_store):
     await postgres_graph_store.insert_document(path_match)
     await postgres_graph_store.insert_document(salient)
 
-    found = await postgres_graph_store.search_metadata(_BOOST_TERM)
+    found = await postgres_graph_store.search_metadata(
+        _BOOST_TERM, demoted_lifecycle_statuses=_DEMOTED
+    )
 
     assert [d.id for d in found] == [path_match.id, salient.id], (
         "the salience keys were placed between the two match-quality keys"
     )
+
+
+@pytest.mark.parametrize("helper_name, make_doc", _BOOST_HELPERS)
+async def test_the_cut_demotes_only_the_named_lifecycle_states(
+    postgres_graph_store, helper_name, make_doc
+):
+    """Only the states the caller names as demoted sort last in the cut.
+
+    150 equally-matching documents cycle through active, completed and
+    archived across the id space, and only ``archived`` is named. The cut is
+    then the 100 non-archived documents in id order: completed competes with
+    active rather than sorting below it. An active-first order keeps the 50
+    active documents and then fills the cap by id from the other 100, which
+    admits archived documents while completed ones are cut, and reds here.
+    """
+    expected: list[str] = []
+    for i in range(1500, 1650):
+        status = ("active", "completed", "archived")[(i - 1500) % 3]
+        doc = make_doc(i, lifecycle_status=status)
+        await postgres_graph_store.insert_document(doc)
+        if status != "archived":
+            expected.append(doc.id)
+    assert len(expected) == 100, "fixture: exactly 100 of the 150 documents are not archived"
+
+    found = await getattr(postgres_graph_store, helper_name)(
+        _BOOST_TERM, limit=100, demoted_lifecycle_statuses=frozenset({"archived"})
+    )
+
+    assert [d.id for d in found] == expected, (
+        "the cut ranked on a lifecycle the caller did not name as demoted"
+    )
+
+
+@pytest.mark.parametrize("helper_name, make_doc", _BOOST_HELPERS)
+async def test_an_empty_demoted_set_leaves_lifecycle_out_of_the_cut(
+    postgres_graph_store, helper_name, make_doc
+):
+    """Naming no demoted state means lifecycle does not order the cut at all.
+
+    The non-active documents hold the lowest ids, so a cut that still preferred
+    active documents would return the active ones instead of the first ten.
+    """
+    ids: list[str] = []
+    for i in range(1700, 1720):
+        doc = make_doc(i, lifecycle_status="archived" if i < 1710 else "active")
+        await postgres_graph_store.insert_document(doc)
+        ids.append(doc.id)
+
+    found = await getattr(postgres_graph_store, helper_name)(
+        _BOOST_TERM, limit=10, demoted_lifecycle_statuses=frozenset()
+    )
+
+    assert [d.id for d in found] == ids[:10], "lifecycle ordered a cut that named no demoted state"
 
 
 # ---------------------------------------------------------------------------
@@ -1099,14 +1184,19 @@ async def test_the_cut_is_drawn_from_the_documents_the_filter_admits(
     # because the unfiltered cut is entirely active. On a corpus small enough
     # to fit inside the cap, or one the ranking did not sort this way, the
     # assertion below would pass against filter-after-cut too.
-    unfiltered = await helper(_BOOST_TERM, limit=100)
+    unfiltered = await helper(_BOOST_TERM, limit=100, demoted_lifecycle_statuses=_DEMOTED)
     assert len(unfiltered) == 100, "fixture: the match set must exceed the cap"
     assert not set(d.id for d in unfiltered) & set(superseded_ids), (
         "fixture: the unfiltered cut must hold no superseded document, or a "
         "filter applied after the cut would have had something to return"
     )
 
-    found = await helper(_BOOST_TERM, filters={"lifecycle_status": "superseded"}, limit=100)
+    found = await helper(
+        _BOOST_TERM,
+        filters={"lifecycle_status": "superseded"},
+        limit=100,
+        demoted_lifecycle_statuses=_DEMOTED,
+    )
 
     assert [d.id for d in found] == superseded_ids, (
         "the cut was ranked over the whole match set, so the filter had only "
@@ -1132,12 +1222,14 @@ async def test_a_minority_doc_type_survives_the_cut(postgres_graph_store, helper
             wanted_ids.append(doc.id)
     assert len(wanted_ids) == 20, "fixture: 20 of the 150 matching documents are adrs"
 
-    unfiltered = await helper(_BOOST_TERM, limit=100)
+    unfiltered = await helper(_BOOST_TERM, limit=100, demoted_lifecycle_statuses=_DEMOTED)
     assert not set(d.id for d in unfiltered) & set(wanted_ids), (
         "fixture: the 130 notes must fill the cap ahead of every adr"
     )
 
-    found = await helper(_BOOST_TERM, filters={"doc_type": "adr"}, limit=100)
+    found = await helper(
+        _BOOST_TERM, filters={"doc_type": "adr"}, limit=100, demoted_lifecycle_statuses=_DEMOTED
+    )
 
     assert [d.id for d in found] == wanted_ids, (
         "the cut was ranked over every matching type rather than the one asked for"
@@ -1195,7 +1287,12 @@ async def test_the_filtered_cut_keeps_the_salience_order(
         "this test pins an ordering rather than the ordering of a cut"
     )
 
-    found = await helper(_BOOST_TERM, filters={"lifecycle_status": "superseded"}, limit=100)
+    found = await helper(
+        _BOOST_TERM,
+        filters={"lifecycle_status": "superseded"},
+        limit=100,
+        demoted_lifecycle_statuses=_DEMOTED,
+    )
 
     assert [d.id for d in found] == expected, (
         "the filtered cut lost the boost ordering: an undated but recently "
@@ -1221,12 +1318,14 @@ async def test_the_default_failed_exclusion_survives_the_filter_pushdown(
     await postgres_graph_store.insert_document(healthy)
     await postgres_graph_store.insert_document(failed)
 
-    by_default = await helper(_BOOST_TERM)
+    by_default = await helper(_BOOST_TERM, demoted_lifecycle_statuses=_DEMOTED)
     assert [d.id for d in by_default] == [healthy.id], (
         "a failed document reached the boost with no filter asking for it"
     )
 
-    on_request = await helper(_BOOST_TERM, filters={"pipeline_status": "failed"})
+    on_request = await helper(
+        _BOOST_TERM, filters={"pipeline_status": "failed"}, demoted_lifecycle_statuses=_DEMOTED
+    )
     assert [d.id for d in on_request] == [failed.id], (
         "an explicit pipeline_status filter did not override the default exclusion"
     )
@@ -1256,7 +1355,12 @@ async def test_a_tag_filter_admits_only_documents_carrying_every_tag(
             wanted_ids.append(doc.id)
     assert len(wanted_ids) == 15, "fixture: 15 of the 150 documents carry both tags"
 
-    found = await helper(_BOOST_TERM, filters={"tags": [shared_tag, "narrowing"]}, limit=100)
+    found = await helper(
+        _BOOST_TERM,
+        filters={"tags": [shared_tag, "narrowing"]},
+        limit=100,
+        demoted_lifecycle_statuses=_DEMOTED,
+    )
 
     assert [d.id for d in found] == wanted_ids, (
         "the tag filter did not narrow to documents carrying every named tag"
@@ -1286,7 +1390,10 @@ async def test_a_tier3_filter_reaches_the_cut(postgres_graph_store, helper_name,
     assert len(wanted_ids) == 10, "fixture: 10 of the 150 documents carry the wanted value"
 
     found = await helper(
-        _BOOST_TERM, filters={"tier3_metadata": {"ticket_id": "T-WANTED"}}, limit=100
+        _BOOST_TERM,
+        filters={"tier3_metadata": {"ticket_id": "T-WANTED"}},
+        limit=100,
+        demoted_lifecycle_statuses=_DEMOTED,
     )
 
     assert [d.id for d in found] == wanted_ids, "the tier3 filter did not reach the WHERE clause"
@@ -1311,7 +1418,7 @@ async def test_an_unfiltered_cut_is_unchanged(postgres_graph_store, helper_name,
             expected_active.append(doc.id)
     assert len(expected_active) == 100, "fixture: exactly 100 of the 150 documents are active"
 
-    found = await helper(_BOOST_TERM, filters=None, limit=100)
+    found = await helper(_BOOST_TERM, filters=None, limit=100, demoted_lifecycle_statuses=_DEMOTED)
 
     assert [d.id for d in found] == expected_active, (
         "an unfiltered call no longer returns the 100 documents C8 pinned"
@@ -1340,12 +1447,17 @@ async def test_an_authority_scope_predicate_reaches_the_cut(
             wanted_ids.append(doc.id)
     assert len(wanted_ids) == 10, "fixture: 10 of the 150 documents carry an authority scope"
 
-    unfiltered = await helper(_BOOST_TERM, limit=100)
+    unfiltered = await helper(_BOOST_TERM, limit=100, demoted_lifecycle_statuses=_DEMOTED)
     assert not set(d.id for d in unfiltered) & set(wanted_ids), (
         "fixture: the 140 unscoped documents must fill the cap ahead of every scoped one"
     )
 
-    found = await helper(_BOOST_TERM, filters={"has_authority_scope": True}, limit=100)
+    found = await helper(
+        _BOOST_TERM,
+        filters={"has_authority_scope": True},
+        limit=100,
+        demoted_lifecycle_statuses=_DEMOTED,
+    )
 
     assert [d.id for d in found] == wanted_ids, (
         "the authority-scope predicate did not reach the WHERE clause"
@@ -1372,7 +1484,9 @@ async def test_an_empty_authority_scope_is_not_an_authority_scope(
     await postgres_graph_store.insert_document(scoped)
     await postgres_graph_store.insert_document(blank)
 
-    found = await helper(_BOOST_TERM, filters={"has_authority_scope": True})
+    found = await helper(
+        _BOOST_TERM, filters={"has_authority_scope": True}, demoted_lifecycle_statuses=_DEMOTED
+    )
 
     assert [d.id for d in found] == [scoped.id], (
         "a document whose authority_scope is the empty string was admitted"
@@ -1399,14 +1513,16 @@ async def test_a_filter_binds_over_the_whole_metadata_disjunction(postgres_graph
     await postgres_graph_store.insert_document(excluded)
     await postgres_graph_store.insert_document(admitted)
 
-    unfiltered = await postgres_graph_store.search_metadata(_BOOST_TERM)
+    unfiltered = await postgres_graph_store.search_metadata(
+        _BOOST_TERM, demoted_lifecycle_statuses=_DEMOTED
+    )
     assert {d.id for d in unfiltered} == {excluded.id, admitted.id}, (
         "fixture: both documents must be admitted by title, or the filter is "
         "not the only thing separating them below"
     )
 
     found = await postgres_graph_store.search_metadata(
-        _BOOST_TERM, filters={"lifecycle_status": "superseded"}
+        _BOOST_TERM, filters={"lifecycle_status": "superseded"}, demoted_lifecycle_statuses=_DEMOTED
     )
 
     assert [d.id for d in found] == [admitted.id], (

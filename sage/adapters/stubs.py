@@ -1195,6 +1195,8 @@ class StubGraphStore(GraphStore):
         query: str,
         limit: int = 20,
         filters: dict[str, object] | None = None,
+        *,
+        demoted_lifecycle_statuses: frozenset[str],
     ) -> list[Document]:
         raise self._unsupported("search_metadata")
 
@@ -1203,6 +1205,8 @@ class StubGraphStore(GraphStore):
         query: str,
         limit: int = 20,
         filters: dict[str, object] | None = None,
+        *,
+        demoted_lifecycle_statuses: frozenset[str],
     ) -> list[Document]:
         raise self._unsupported("search_abstracts")
 

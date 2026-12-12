@@ -190,9 +190,8 @@ _SALIENCE_ORDER: Final[str] = (
 )
 
 # The order the two boost helpers rank their match set by before truncating it.
-# Deliberately not ``_SALIENCE_ORDER``, though it agrees with it on every
-# document carrying an authored date: the two answer different questions, and
-# the fallback below is where that shows.
+# Deliberately not ``_SALIENCE_ORDER``: the two answer different questions, and
+# the lifecycle key and the date fallback below are where that shows.
 #
 # This one exists to mirror the retrieval layer's own reranking, because a cut
 # taken before that reranking runs should keep the rows the reranking would go
@@ -203,12 +202,18 @@ _SALIENCE_ORDER: Final[str] = (
 # timestamp to its date leaves a value that compares lexically against
 # ``document_date``. A document with neither still sorts last.
 #
+# The lifecycle key follows the same reasoning. That reranking sorts last only
+# the documents something else now stands in for, which is the vault's to
+# declare, so the caller names the demoted states and this key binds them as
+# the one parameter it takes; every other state competes on the date that
+# follows. A browsing order has no such caller, and keeps putting active first.
+#
 # The divergence is the point rather than an oversight: a browsing order should
 # not invent a date for a document that has none, and a cut that mirrors a
 # ranking must follow that ranking's own fallback.
 _BOOST_CUT_DATE: Final[str] = "COALESCE(document_date, LEFT(source_modified_at, 10))"
 _BOOST_CUT_ORDER: Final[str] = (
-    "CASE WHEN lifecycle_status = 'active' THEN 0 ELSE 1 END, "
+    "CASE WHEN lifecycle_status = ANY(%s) THEN 1 ELSE 0 END, "
     f"CASE WHEN {_BOOST_CUT_DATE} IS NULL THEN 1 ELSE 0 END, "
     f"{_BOOST_CUT_DATE} DESC"
 )
@@ -988,6 +993,7 @@ class PostgresGraphStore(GraphStore):
         order_params: list[object],
         limit: int,
         filters: dict[str, object] | None,
+        demoted_lifecycle_statuses: frozenset[str],
     ) -> list[Document]:
         """Rank and truncate a boost helper's match set over the eligible rows.
 
@@ -1022,7 +1028,13 @@ class PostgresGraphStore(GraphStore):
                     f"SELECT * FROM documents WHERE ({admits_sql}) AND ({where_sql}) "  # noqa: S608 -- builder-trusted; values are %s
                     f"ORDER BY {order_sql}{_BOOST_CUT_ORDER}{_ORDER_TIEBREAK} "
                     "LIMIT %s",
-                    [*admits_params, *where_params, *order_params, limit],
+                    [
+                        *admits_params,
+                        *where_params,
+                        *order_params,
+                        sorted(demoted_lifecycle_statuses),
+                        limit,
+                    ],
                 )
             except pg_errors.QueryCanceled:
                 raise  # a timeout, not a refused query; the surfaces type it
@@ -1035,6 +1047,8 @@ class PostgresGraphStore(GraphStore):
         query: str,
         limit: int = 20,
         filters: dict[str, object] | None = None,
+        *,
+        demoted_lifecycle_statuses: frozenset[str],
     ) -> list[Document]:
         """Documents whose authored metadata carries the query as a substring.
 
@@ -1058,6 +1072,7 @@ class PostgresGraphStore(GraphStore):
         ``filters`` narrows what is ranked, not what is returned from a rank
         already taken -- so a caller constrained to a lifecycle this ordering
         sorts last still receives a full cut of the documents it can use.
+        ``demoted_lifecycle_statuses`` names the states that sort last.
         """
         # The query is text to find, not a pattern to apply: a caller's own
         # '%' or '_' would otherwise be read as this operator's wildcards and
@@ -1072,6 +1087,7 @@ class PostgresGraphStore(GraphStore):
             [pattern, pattern],
             limit,
             filters,
+            demoted_lifecycle_statuses,
         )
 
     async def search_abstracts(
@@ -1079,6 +1095,8 @@ class PostgresGraphStore(GraphStore):
         query: str,
         limit: int = 20,
         filters: dict[str, object] | None = None,
+        *,
+        demoted_lifecycle_statuses: frozenset[str],
     ) -> list[Document]:
         """Documents whose generated abstract carries the query as a substring.
 
@@ -1103,6 +1121,7 @@ class PostgresGraphStore(GraphStore):
             [],
             limit,
             filters,
+            demoted_lifecycle_statuses,
         )
 
     # ------------------------------------------------------------------

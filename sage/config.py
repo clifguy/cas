@@ -838,6 +838,42 @@ class LifecycleConfig(BaseModel):
         retired = {t.to_state for t in self.transitions if t.action == "supersede"}
         return frozenset(state.value for state in self.states) - retired
 
+    def displaced_states(self, doc_type: str | None = None) -> frozenset[str]:
+        """The states that mean a document of `doc_type` has been displaced.
+
+        A document is displaced when something else now stands in its
+        place: a newer version superseded it, landing it in one of the
+        states a `supersede` transition reaches for its doc_type, or its
+        live version moved to another vault, leaving it `relocated`
+        (CAS-ADR-050). Finished is not displaced: a completed document,
+        or one resting in any state no supersession reaches, still stands
+        in good standing. Search ranks displaced documents below the rest
+        so a chain's head outranks the versions it replaced.
+
+        Derived from the transitions rather than restated as a literal, and
+        read per doc_type (CAS-ADR-054): a supersession scoped to one
+        doc_type displaces only that doc_type, so another doc_type resting
+        in the same state is not displaced by it. `None` asks for the vault
+        as a whole, the union across every doc_type; a per-document read
+        passes `document_scope(doc_type)`, so a document with no doc_type is
+        held to the supersessions every doc_type shares. `relocated` is named
+        because its meaning is the engine's rather than the vault's, and it
+        joins the set only where the vault declares it.
+
+        Not `supersession_surviving_states`, which is vault-wide and
+        answers which versions of an identifier to prefer, nor
+        `terminal_states`, which answers whether anyone is expected to act
+        on a document: a terminal state no supersession lands in is not
+        displaced.
+        """
+        superseded = {
+            t.to_state
+            for t in self.transitions
+            if t.action == "supersede" and t.applies_to(doc_type)
+        }
+        declared = {state.value for state in self.states}
+        return frozenset(superseded | ({RELOCATED_STATE} & declared))
+
     def state_scope(self, value: str) -> list[str] | None:
         """The doc_types the state `value` is scoped to, or None if it applies to all.
 

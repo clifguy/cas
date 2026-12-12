@@ -723,3 +723,73 @@ def test_terminal_states_derives_from_is_terminal(minimal_vault_config_dict):
     # hardcoded-base-union implementation still fails here, returning
     # `archived` alongside it, which is what the arm is for.
     assert config.lifecycle.terminal_states() == frozenset({"relocated"})
+
+
+def test_displaced_states_on_the_base_lifecycle(minimal_vault_config_dict):
+    """Superseded and relocated documents are displaced; finished ones are not.
+
+    `completed` is finished work in good standing and must not read as
+    displaced, while `archived` (where supersession lands) and `relocated`
+    (the live version moved to another vault) both do.
+    """
+    lifecycle = VaultConfig.model_validate(minimal_vault_config_dict).lifecycle
+    assert lifecycle.displaced_states() == frozenset({"archived", "relocated"})
+    assert lifecycle.displaced_states("note") == frozenset({"archived", "relocated"})
+
+
+def test_displaced_states_read_a_replacement_vocabulary(minimal_vault_config_dict):
+    """A vault replacing the base lifecycle is read from its own transitions."""
+    config = copy.deepcopy(minimal_vault_config_dict)
+    config["lifecycle"] = {
+        "base_states_required": False,
+        "states": [
+            {"value": "open", "label": "Open"},
+            {"value": "done", "label": "Done", "satisfies_dependency": True},
+            {"value": "retired", "label": "Retired", "is_terminal": True},
+        ],
+        "transitions": [
+            {"from_state": "(new)", "action": "ingest", "to_state": "open"},
+            {
+                "from_state": "open",
+                "action": "supersede",
+                "to_state": "retired",
+                "creates_edge": "supersedes",
+            },
+            {"from_state": "open", "action": "finish", "to_state": "done"},
+        ],
+    }
+    lifecycle = VaultConfig.model_validate(config).lifecycle
+    # No relocated state is declared, so none is reported.
+    assert lifecycle.displaced_states() == frozenset({"retired"})
+
+
+def test_displaced_states_are_scoped_per_doc_type(minimal_vault_config_dict):
+    """A supersession scoped to one doc_type displaces only that doc_type."""
+    config = copy.deepcopy(minimal_vault_config_dict)
+    lifecycle_dict = config["lifecycle"]
+    lifecycle_dict["states"].append({"value": "shelved", "label": "Shelved"})
+    for row in lifecycle_dict["transitions"]:
+        if row["action"] == "supersede":
+            row["doc_types"] = ["note"]
+    lifecycle_dict["transitions"].append(
+        {
+            "from_state": "active",
+            "action": "supersede",
+            "to_state": "shelved",
+            "creates_edge": "supersedes",
+            "doc_types": ["memo"],
+        }
+    )
+    lifecycle = VaultConfig.model_validate(config).lifecycle
+    assert lifecycle.displaced_states("memo") == frozenset({"shelved", "relocated"})
+    assert lifecycle.displaced_states("note") == frozenset({"archived", "relocated"})
+    # No doc_type asks for the vault as a whole.
+    assert lifecycle.displaced_states() == frozenset({"archived", "shelved", "relocated"})
+
+
+def test_displaced_states_ignore_terminality(extended_vault_config_dict):
+    """Displacement is not terminality: `sealed` is terminal but no
+    supersession lands in it, so it is not displaced."""
+    lifecycle = VaultConfig.model_validate(extended_vault_config_dict).lifecycle
+    assert "sealed" in lifecycle.terminal_states()
+    assert lifecycle.displaced_states() == frozenset({"archived", "relocated"})

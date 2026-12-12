@@ -1222,6 +1222,8 @@ class GraphStore(ABC):
         query: str,
         limit: int = 20,
         filters: dict[str, object] | None = None,
+        *,
+        demoted_lifecycle_statuses: frozenset[str],
     ) -> list[Document]:
         """Keyword search over a document's authored metadata.
 
@@ -1230,8 +1232,9 @@ class GraphStore(ABC):
         order the admitted but never widen them (CAS-ADR-049 Decision 4).
 
         Ordered by match quality first -- a title match above a source-path
-        match -- and then, among matches of equal quality, by salience: active
-        documents first, then the most recent, ties broken on the primary key.
+        match -- and then, among matches of equal quality, by salience:
+        documents in a ``demoted_lifecycle_statuses`` state last, then the most
+        recent, ties broken on the primary key.
         A document's date for that purpose is its authored ``document_date``,
         falling back to the date it was last modified; one with neither sorts
         last. Callers truncate this result, so the ordering decides which
@@ -1256,6 +1259,12 @@ class GraphStore(ABC):
         the one key here that is not also an equality: it admits documents
         whose ``authority_scope`` is set and non-empty, which is what a caller
         scoped to authoritative documents can use.
+
+        ``demoted_lifecycle_statuses`` has no default on purpose. Which states
+        mean a document has been displaced is the vault's to declare, not the
+        store's to assume; a caller mirroring the retrieval rerank passes
+        ``LifecycleConfig.displaced_states()``. An empty set leaves lifecycle
+        out of the order.
         """
 
     @abstractmethod
@@ -1264,6 +1273,8 @@ class GraphStore(ABC):
         query: str,
         limit: int = 20,
         filters: dict[str, object] | None = None,
+        *,
+        demoted_lifecycle_statuses: frozenset[str],
     ) -> list[Document]:
         """Keyword search over generated semantic abstracts.
 
@@ -1276,7 +1287,8 @@ class GraphStore(ABC):
         ``filters`` means what it means above, and for the same reason: the
         cut is drawn from the documents the ``WHERE`` clause admitted, so a
         caller's constraints belong here rather than on the result. The
-        failed-pipeline default is the same one too.
+        failed-pipeline default is the same one too, and so is
+        ``demoted_lifecycle_statuses``.
         """
 
     # --- Tier3 unique indexes ---
