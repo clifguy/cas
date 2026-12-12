@@ -195,17 +195,17 @@ def test_entra_script_sets_v2_access_token_version() -> None:
     **v2** (``requestedAccessTokenVersion: 2``).
 
     Without it, a token minted for the SAGE audience via the v2 ``/.default``
-    endpoint — which the post-deploy preflight probe and the BFF on-behalf-of
-    exchange both use — is still issued as v1, whose ``sts.windows.net`` issuer
-    APIM and the SAGE backend reject. Codifying the setting here keeps a
-    fresh-tenant bring-up or a re-provision from regressing (CAS-ADR-042).
+    endpoint — which the post-deploy preflight probe uses — is still issued as v1,
+    whose ``sts.windows.net`` issuer APIM and the SAGE backend reject. Codifying
+    the setting here keeps a fresh-tenant bring-up or a re-provision from
+    regressing (CAS-ADR-042).
     """
     text = _text(BOOTSTRAP_DIR / "entra-reconcile.py")
     # Anchor on the JSON ``key: 2`` form so a prose mention ("set it to 2") cannot
     # satisfy the gate; the optional backslash absorbs the script's escaped quote.
     assert re.search(r'requestedAccessTokenVersion\\?"\s*:\s*2', text), (
         'entra script must set "requestedAccessTokenVersion": 2 in the SAGE api PATCH '
-        "so the /.default (and on-behalf-of) token is issued as v2"
+        "so the /.default token is issued as v2"
     )
 
 
@@ -374,7 +374,7 @@ def test_entra_script_declares_all_sage_identifier_uris() -> None:
     assert uri_invocations, "entra script must pass --identifier-uris"
     required = {
         "api://${SAGE_APP_ID}": (
-            "the api://<app-id> audience URI (the BFF OBO and preflight token target)"
+            "the api://<app-id> audience URI (the BFF delegated-token and preflight token target)"
         ),
         '"https://${SAGE_PUBLIC_HOSTNAME}"': (
             "the bare-host https identity (the scope prefix the facade advertises)"

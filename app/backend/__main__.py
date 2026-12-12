@@ -19,8 +19,8 @@ def _build_parser() -> argparse.ArgumentParser:
         prog="python -m app.backend",
         description=(
             "Start the standalone CAS backend-for-frontend. Serves the SPA "
-            "same-origin and reaches SAGE over HTTP via the on-behalf-of "
-            "client; SAGE runs as a separate process."
+            "same-origin and reaches SAGE over HTTP with the signed-in user's "
+            "delegated SAGE token; SAGE runs as a separate process."
         ),
     )
     parser.add_argument(

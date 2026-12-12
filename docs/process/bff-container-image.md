@@ -56,7 +56,8 @@ it; map the platform's ingress target port to `8001`.
 
 Override the baked config by pointing `SAGE_CONFIG_PATH` at a stack config that
 selects the cloud profile (`profile: cloud`); the cloud profile binds the BFF's
-SAGE transport to the on-behalf-of HTTP client. Supply the BFF's Entra client
+SAGE transport to the HTTP client that carries the signed-in user's delegated
+SAGE token. Supply the BFF's Entra client
 coordinates and the SAGE endpoint through the environment:
 
 ```sh
@@ -87,13 +88,13 @@ missing file fails loud at startup rather than silently falling back to defaults
 | `CAS_BFF_TENANT_ID` | Entra tenant of the BFF app registration | unset |
 | `CAS_BFF_CLIENT_ID` | BFF confidential-client application id | unset |
 | `CAS_BFF_CLIENT_SECRET` | BFF client secret (cloud: from Key Vault via managed identity) | unset |
-| `CAS_BFF_SAGE_APP_ID_URI` | SAGE resource-server app id URI scoped in the on-behalf-of exchange | unset |
+| `CAS_BFF_SAGE_APP_ID_URI` | SAGE resource-server app id URI whose `Sage.Access` scope the delegated SAGE token carries | unset |
 | `CAS_BFF_SAGE_BASE_URL` | SAGE origin the BFF reaches server-side | unset |
 | `CAS_BFF_AUTHORITY_HOST` | Entra authority host | `https://login.microsoftonline.com` |
 | `CAS_BFF_POST_LOGIN_REDIRECT` | Path the SPA lands on after sign-in | `/` |
 | `CAS_BFF_CSP_ENFORCE` | Send the page content-security policy as enforcing (`1`/`true`) rather than report-only | unset (report-only) |
 
-Interactive auth, the on-behalf-of exchange, and the externalized session store
+Interactive auth, delegated SAGE token acquisition, and the externalized session store
 activate only when the four required `CAS_BFF_*` coordinates are all present;
 otherwise the BFF runs without auth and serves the SPA and health probe.
 

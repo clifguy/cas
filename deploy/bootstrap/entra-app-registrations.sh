@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Create (or reconcile) the three Entra app registrations the cloud auth model
 # depends on (CAS-ADR-042): SAGE as an OAuth resource server, the CAS BFF as a
-# confidential client that calls SAGE on-behalf-of an interactive user, and the
+# confidential client that signs a user in and calls SAGE with that user's
+# delegated token, and the
 # public MCP client (auth-code + PKCE, no secret) the DCR-compatibility facade
 # registers back at /register (CAS-ADR-042) -- then gate the SAGE resource and
 # both clients on membership in the single SAGE access-provisioning group
@@ -213,8 +214,8 @@ if [ -z "${SAGE_APP_ID}" ]; then
 fi
 # Four identifier URIs, declared together (the flag is a declarative full-set
 # replace, so a re-run keeps exactly these -- and re-running after a set
-# change IS the live-tenant trim): the api://<app-id> audience URI the BFF OBO
-# exchange and the deploy preflight token target, the https custom-domain
+# change IS the live-tenant trim): the api://<app-id> audience URI the BFF's
+# delegated SAGE token and the deploy preflight token target, the https custom-domain
 # identity the MCP edge advertises as its scope prefix, and the MCP-mount
 # forms of that identity (/mcp and /mcp_maint). The https forms exist because an MCP client sends an
 # RFC 8707 resource parameter with /authorize and Entra rejects the request
@@ -320,7 +321,7 @@ fi
 
 # 2a. Gate the SAGE resource itself on the group. With assignment required on
 # the resource, Entra issues a token for the SAGE audience only to an assigned
-# principal, whichever client requests it -- the BFF's on-behalf-of exchange,
+# principal, whichever client requests it -- the BFF's delegated SAGE token,
 # the public MCP client, Azure CLI, or an application acting as itself. The
 # group is assigned to Sage.Reader, the role the registration declares for
 # users; an application principal (the CI deploy identity) holds its own

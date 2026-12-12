@@ -70,7 +70,7 @@ servers:
 # the refusal is the same whatever the request carries; the server hosting the
 # SAGE Core API authenticates these routes as it does the Core API, and the local
 # profile carries no identity and requires nothing. The cookie also
-# governs on-behalf-of access to the SAGE Core API through the proxy routes --
+# governs delegated access to the SAGE Core API through the proxy routes --
 # which are the SAGE Core API's own surface and are specified there, not here.
 # The cookie is expressible as an `apiKey` scheme `in: cookie`; it is not
 # declared because this one document also specifies the local profile, which

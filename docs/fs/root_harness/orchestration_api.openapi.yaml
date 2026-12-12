@@ -48,7 +48,7 @@ info:
 
 servers:
   - url: http://localhost:8100
-    description: Phase 1 local development (FastAPI)
+    description: Local development server (FastAPI)
 
 # =============================================================================
 # Paths
@@ -331,8 +331,8 @@ paths:
 
         This endpoint defines the HTTP surface (SSE) consumed by the
         CAS Application and CLI. MCP clients receive the same event
-        records through stdio-compatible streaming in Phase 1, with
-        SSE or WebSocket transport added in Phase 2. The event schema
+        records over the Streamable HTTP transport (CAS-ADR-034). The
+        event schema
         is transport-independent (CAS-ADR-013).
       tags: [Event Stream]
       parameters:

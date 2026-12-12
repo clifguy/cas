@@ -15,8 +15,8 @@
 # failure (everything 404s) once made every probe "look as predicted"; the
 # controls exist to catch exactly that.
 #
-# The interactive browser leg -- a human's OIDC sign-in and the on-behalf-of
-# token exchange that follows it -- is inherently interactive and is NOT exercised
+# The interactive browser leg -- a human's OIDC sign-in and the delegated SAGE
+# token the BFF acquires after it -- is inherently interactive and is NOT exercised
 # here. This gate covers everything up to that login: the front-channel config
 # (the BFF advertises a well-formed Entra authorization_url), BFF liveness, and
 # the custom-domain TLS chain. The post-login user round-trip is confirmed once,

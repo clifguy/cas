@@ -124,7 +124,7 @@ class SageTransport(ABC):
 
 
 class HttpSageTransport(SageTransport):
-    """Hosted binding: reach SAGE over HTTP via the on-behalf-of client.
+    """Hosted binding: reach SAGE over HTTP with the user's delegated token.
 
     Every call carries the user's delegated, SAGE-audienced bearer (acquired
     by :class:`~app.backend.auth.sage_client.ObOSageClient` from the session),
@@ -284,14 +284,14 @@ class InProcessSageTransport(SageTransport):
 
 # A transport builder takes the runtime wiring its binding needs and returns
 # the transport. The profile registry selects the builder; the construction
-# deps (the OBO client for the hosted binding, the co-located SAGE app for the
+# deps (the delegated-token SAGE client for the hosted binding, the co-located SAGE app for the
 # in-process binding) are not in the stack config, so they are supplied at
 # resolution time rather than baked into the factory.
 TransportBuilder = Callable[..., SageTransport]
 
 
 def _http_transport_builder(stack_config: SageCoreConfig) -> TransportBuilder:
-    """Hosted-profile builder: wrap the supplied on-behalf-of client."""
+    """Hosted-profile builder: wrap the supplied delegated-token SAGE client."""
 
     def build(*, oidc_client: ObOSageClient, **_ignored: Any) -> SageTransport:
         return HttpSageTransport(oidc_client)
@@ -310,7 +310,7 @@ def _inprocess_transport_builder(stack_config: SageCoreConfig) -> TransportBuild
 
 # Register the BFF->SAGE transport binding for both deployment profiles
 # (CAS-ADR-042). The co-located profile binds the in-process dispatch; the
-# hosted profile binds the OBO HTTP client. A future profile attaches its own
+# hosted profile binds the delegated-token HTTP client. A future profile attaches its own
 # transport by registering a different builder here, not by branching the
 # resolver.
 profiles.register_binding(

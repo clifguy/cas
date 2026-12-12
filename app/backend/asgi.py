@@ -51,7 +51,7 @@ _DEFAULT_SPA_DIR = Path(__file__).resolve().parents[1] / "dist"
 async def _assemble_transport(app: FastAPI, stack_cfg: SageCoreConfig) -> None:
     """Assemble the BFF->SAGE transport for the active profile onto app.state.
 
-    Hosted profile: build the on-behalf-of HTTP client from the auth context
+    Hosted profile: build the delegated-token HTTP client from the auth context
     (set by ``_initialize_bff_auth``) plus the configured SAGE base URL. When
     auth is unconfigured, or no SAGE base URL is set, the transport stays
     ``None`` and the proxy answers ``auth_not_configured`` -- the app still

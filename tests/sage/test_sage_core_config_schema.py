@@ -749,6 +749,20 @@ def test_sch_s_030_stack_revision_rejects_anything_but_a_full_commit_hash(bad_va
         StackAbstractionConfig.model_validate(instance)
 
 
+def test_committed_stack_config_profile_comment_names_both_profiles() -> None:
+    """The comment on the committed `profile:` key names the local and cloud
+    profiles (CAS-ADR-042) and does not present either as the only one."""
+    lines = (_REPO_ROOT / "sage" / "config.yaml").read_text().splitlines()
+    key = next(i for i, line in enumerate(lines) if line.startswith("profile:"))
+    start = key
+    while start > 0 and lines[start - 1].startswith("#"):
+        start -= 1
+    comment = " ".join(lines[start:key]).lower()
+    assert "`local`" in comment
+    assert "`cloud`" in comment
+    assert "only profile" not in comment
+
+
 def test_sch_s_031_committed_stack_config_pins_the_abstraction_revision():
     """The committed `sage/config.yaml` names a full commit for its local model."""
     import yaml
