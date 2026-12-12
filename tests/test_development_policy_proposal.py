@@ -149,6 +149,18 @@ def test_azure_scope_agrees_with_what_the_images_consume() -> None:
     assert not stale, f"exemptions that are selected or no longer image inputs: {stale}"
 
 
+def test_azure_scope_covers_files_the_templates_load() -> None:
+    """A file a Bicep template reads at compile time decides what is deployed."""
+    loaded = {
+        (template.parent / target).resolve().relative_to(ROOT.resolve()).as_posix()
+        for template in (ROOT / "infra").rglob("*.bicep*")
+        for target in re.findall(r"\bload\w+\(\s*'([^']+)'", template.read_text())
+    }
+    assert "versions.json" in loaded, "the templates' loaded files were not enumerated"
+    omitted = sorted(path for path in loaded if not _selects_azure(path))
+    assert not omitted, f"template inputs that never select the Azure review: {omitted}"
+
+
 def test_application_source_does_not_select_the_azure_review() -> None:
     """The control: npm inputs are named exactly, not by a pattern over ``app/``."""
     assert _selects_azure("app/package-lock.json")

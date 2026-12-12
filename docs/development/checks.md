@@ -37,8 +37,8 @@ Evaluate the complete candidate file set, including both sides of a rename and
 authorized new files. The Azure binding selects infrastructure and deployment
 trees, workflow candidates, Bicep files, Dockerfiles and the build-context ignore
 file, Python and npm dependency/image inputs, the stack-configuration schema the
-images carry, container entry modules, maintenance job modules and PostgreSQL
-bootstrap helpers. Two kinds of image input are left to the semantic trigger below,
+images carry, the shared version manifest the templates load, container entry
+modules, maintenance job modules and PostgreSQL bootstrap helpers. Two kinds of image input are left to the semantic trigger below,
 because they change with ordinary work and would select the review for much of it:
 the API specifications, which the SAGE image reads at startup for published prose
 and for which operations accept a request body, and application source that the

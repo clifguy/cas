@@ -11,7 +11,7 @@ This procedure carries the complete failure-mode catalog. Resolve the CAS bindin
 
 Run it on any diff that touches a deployment surface:
 
-- **IaC** — `infra/**`, `*.bicep`, `*.bicepparam`, ARM JSON, APIM policy XML.
+- **IaC** — `infra/**`, `*.bicep`, `*.bicepparam`, ARM JSON, APIM policy XML, and `versions.json`, which the templates load for the deployed component versions.
 - **CI/CD** — `.github/workflows/**` deploy and build pipelines.
 - **Bootstrap / preflight** — container entrypoints, managed-identity or database bootstrap scripts, deploy preflight scripts.
 - **Dependency closure / image inputs** — `pyproject.toml`, `uv.lock`, `requirements*.txt`, `Dockerfile*`, `.dockerignore`, `app/package.json`, `app/package-lock.json`, `docs/fs/sage/sage_core_config.schema.json`, or any commit that adds a new runtime import or system-binary dependency. These can open a **local↔cloud parity gap** (a capability present on the workstation but absent from the deployed image) even when no `infra/` or workflow file changes — so a diff that changes what the runtime image must contain is in scope even if it touches only application code and its dependencies (see AD5, the local↔cloud parity entry).
