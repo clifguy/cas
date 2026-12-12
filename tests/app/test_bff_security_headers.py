@@ -18,7 +18,7 @@ import pytest
 from fastapi import FastAPI
 
 from app.backend.asgi import create_bff_app
-from app.backend.auth.sage_client import ObOSageClient
+from app.backend.auth.sage_client import DelegatedSageClient
 from app.backend.transport import HttpSageTransport
 from sage.config import SageCoreConfig
 from tests.helpers.bff_session import StubOidc, auth_app
@@ -83,7 +83,7 @@ def _sage(status: int = 200, headers: dict[str, str] | None = None, json: object
 async def _proxying_app(sage: httpx.AsyncClient) -> FastAPI:
     app = await auth_app(with_session=True)
     app.state.sage_transport = HttpSageTransport(
-        ObOSageClient("http://sage.test", StubOidc(), client=sage)
+        DelegatedSageClient("http://sage.test", StubOidc(), client=sage)
     )
     return app
 

@@ -29,7 +29,7 @@ import httpx
 from sage import profiles
 
 if TYPE_CHECKING:
-    from app.backend.auth.sage_client import ObOSageClient
+    from app.backend.auth.sage_client import DelegatedSageClient
     from app.backend.auth.session_store import Session
     from sage.config import SageCoreConfig
 
@@ -127,12 +127,12 @@ class HttpSageTransport(SageTransport):
     """Hosted binding: reach SAGE over HTTP with the user's delegated token.
 
     Every call carries the user's delegated, SAGE-audienced bearer (acquired
-    by :class:`~app.backend.auth.sage_client.ObOSageClient` from the session),
+    by :class:`~app.backend.auth.sage_client.DelegatedSageClient` from the session),
     so SAGE is never reached as a service principal. A request with no session
     is refused before any HTTP call is made.
     """
 
-    def __init__(self, client: ObOSageClient) -> None:
+    def __init__(self, client: DelegatedSageClient) -> None:
         self._client = client
 
     async def request(
@@ -293,8 +293,8 @@ TransportBuilder = Callable[..., SageTransport]
 def _http_transport_builder(stack_config: SageCoreConfig) -> TransportBuilder:
     """Hosted-profile builder: wrap the supplied delegated-token SAGE client."""
 
-    def build(*, oidc_client: ObOSageClient, **_ignored: Any) -> SageTransport:
-        return HttpSageTransport(oidc_client)
+    def build(*, sage_client: DelegatedSageClient, **_ignored: Any) -> SageTransport:
+        return HttpSageTransport(sage_client)
 
     return build
 
@@ -331,7 +331,7 @@ def resolve_bff_transport(stack_config: SageCoreConfig, **deps: Any) -> SageTran
     The profile registry selects the binding's builder (in-process for the
     co-located profile, HTTP for the hosted profile); ``deps`` supplies the
     runtime wiring the chosen builder needs (``sage_app`` for the in-process
-    binding, ``oidc_client`` for the HTTP binding). Mirrors the typed
+    binding, ``sage_client`` for the HTTP binding). Mirrors the typed
     ``resolve_stack_*`` accessors in :mod:`sage.mcp_init`.
     """
     resolved = profiles.resolve_profile(stack_config.profile, stack_config)

@@ -24,7 +24,7 @@ from fastapi import Depends, FastAPI
 from app.backend.asgi import create_bff_app
 from app.backend.auth.config import BffAuthContext
 from app.backend.auth.dependencies import require_session
-from app.backend.auth.sage_client import ObOSageClient
+from app.backend.auth.sage_client import DelegatedSageClient
 from app.backend.auth.session_store import InMemorySessionStore, Session
 from app.backend.transport import HttpSageTransport, SageTransport
 from sage.config import SageCoreConfig
@@ -150,7 +150,9 @@ async def test_app_006_proxy_forwards_with_obo_token():
     await store.create_session(_session())
     app.state.bff_auth = BffAuthContext(settings=settings, oidc=oidc, store=store)
     app.state.sage_transport = HttpSageTransport(
-        ObOSageClient("http://sage.test", oidc, client=_mock_sage(recorder, json_body={"stat": 1}))
+        DelegatedSageClient(
+            "http://sage.test", oidc, client=_mock_sage(recorder, json_body={"stat": 1})
+        )
     )
 
     async with httpx.AsyncClient(
@@ -180,7 +182,7 @@ async def test_app_007_proxy_rejects_without_a_session():
     store = InMemorySessionStore()
     app.state.bff_auth = BffAuthContext(settings=_settings(), oidc=oidc, store=store)
     app.state.sage_transport = HttpSageTransport(
-        ObOSageClient("http://sage.test", oidc, client=_mock_sage(recorder))
+        DelegatedSageClient("http://sage.test", oidc, client=_mock_sage(recorder))
     )
 
     async with _client(app) as client:
@@ -241,7 +243,7 @@ async def test_app_009_proxy_forwards_bare_collection_get(tmp_path):
     await store.create_session(_session())
     app.state.bff_auth = BffAuthContext(settings=settings, oidc=oidc, store=store)
     app.state.sage_transport = HttpSageTransport(
-        ObOSageClient(
+        DelegatedSageClient(
             "http://sage.test", oidc, client=_mock_sage(recorder, json_body=[{"vault_id": "cas"}])
         )
     )
@@ -278,7 +280,7 @@ async def test_app_010_proxy_forwards_bare_collection_post(tmp_path):
     await store.create_session(_session())
     app.state.bff_auth = BffAuthContext(settings=settings, oidc=oidc, store=store)
     app.state.sage_transport = HttpSageTransport(
-        ObOSageClient(
+        DelegatedSageClient(
             "http://sage.test", oidc, client=_mock_sage(recorder, json_body={"vault_id": "new"})
         )
     )
@@ -314,7 +316,7 @@ async def test_app_011_proxy_rejects_bare_collection_without_a_session(tmp_path)
     store = InMemorySessionStore()
     app.state.bff_auth = BffAuthContext(settings=_settings(), oidc=oidc, store=store)
     app.state.sage_transport = HttpSageTransport(
-        ObOSageClient("http://sage.test", oidc, client=_mock_sage(recorder))
+        DelegatedSageClient("http://sage.test", oidc, client=_mock_sage(recorder))
     )
 
     async with _client(app) as client:
@@ -342,7 +344,9 @@ async def test_app_012_proxy_maps_upstream_timeout_to_structured_504():
     await store.create_session(_session())
     app.state.bff_auth = BffAuthContext(settings=settings, oidc=oidc, store=store)
     app.state.sage_transport = HttpSageTransport(
-        ObOSageClient("http://sage.test", oidc, client=_raising_sage(httpx.ReadTimeout("slow")))
+        DelegatedSageClient(
+            "http://sage.test", oidc, client=_raising_sage(httpx.ReadTimeout("slow"))
+        )
     )
 
     async with httpx.AsyncClient(
@@ -375,7 +379,9 @@ async def test_app_013_proxy_maps_upstream_transport_error_to_structured_502():
     await store.create_session(_session())
     app.state.bff_auth = BffAuthContext(settings=settings, oidc=oidc, store=store)
     app.state.sage_transport = HttpSageTransport(
-        ObOSageClient("http://sage.test", oidc, client=_raising_sage(httpx.ConnectError("down")))
+        DelegatedSageClient(
+            "http://sage.test", oidc, client=_raising_sage(httpx.ConnectError("down"))
+        )
     )
 
     async with httpx.AsyncClient(
@@ -444,7 +450,7 @@ async def test_app_014_proxy_streams_content_route():
     await store.create_session(_session())
     app.state.bff_auth = BffAuthContext(settings=settings, oidc=oidc, store=store)
     app.state.sage_transport = HttpSageTransport(
-        ObOSageClient("http://sage.test", oidc, client=_streaming_sage(recorder))
+        DelegatedSageClient("http://sage.test", oidc, client=_streaming_sage(recorder))
     )
 
     async with httpx.AsyncClient(
@@ -490,7 +496,9 @@ async def test_app_015_only_content_route_streams():
     recorder: list[httpx.Request] = []
     oidc = _StubOidc("tok-xyz")
     spy = _SpyTransport(
-        HttpSageTransport(ObOSageClient("http://sage.test", oidc, client=_streaming_sage(recorder)))
+        HttpSageTransport(
+            DelegatedSageClient("http://sage.test", oidc, client=_streaming_sage(recorder))
+        )
     )
     app, settings = await _signed_in_app(spy)
 
@@ -524,7 +532,7 @@ async def test_app_016_streaming_route_requires_session():
     store = InMemorySessionStore()
     app.state.bff_auth = BffAuthContext(settings=_settings(), oidc=oidc, store=store)
     app.state.sage_transport = HttpSageTransport(
-        ObOSageClient("http://sage.test", oidc, client=_streaming_sage(recorder))
+        DelegatedSageClient("http://sage.test", oidc, client=_streaming_sage(recorder))
     )
 
     async with _client(app) as client:
@@ -552,7 +560,9 @@ async def test_app_017_stream_open_failures_map_to_504_and_502():
     ):
         oidc = _StubOidc("tok-xyz")
         app, settings = await _signed_in_app(
-            HttpSageTransport(ObOSageClient("http://sage.test", oidc, client=_raising_sage(exc)))
+            HttpSageTransport(
+                DelegatedSageClient("http://sage.test", oidc, client=_raising_sage(exc))
+            )
         )
 
         async with httpx.AsyncClient(
@@ -903,7 +913,7 @@ async def test_app_027_event_stream_routes_relay_events_as_emitted(route):
         await store.create_session(live_session())
         app.state.bff_auth = BffAuthContext(settings=_settings(), oidc=_StubOidc(), store=store)
         app.state.sage_transport = HttpSageTransport(
-            ObOSageClient("http://sage.test", _StubOidc(), client=sage)
+            DelegatedSageClient("http://sage.test", _StubOidc(), client=sage)
         )
         parts = urlsplit(base_url)
         conn = http.client.HTTPConnection(parts.hostname, parts.port, timeout=5)
@@ -942,7 +952,7 @@ async def test_app_028_proxy_forwards_every_value_of_a_repeated_query_name(path)
     recorder: list[httpx.Request] = []
     app, settings = await _signed_in_app(
         HttpSageTransport(
-            ObOSageClient("http://sage.test", _StubOidc(), client=_streaming_sage(recorder))
+            DelegatedSageClient("http://sage.test", _StubOidc(), client=_streaming_sage(recorder))
         )
     )
 
@@ -980,7 +990,9 @@ async def test_proxy_preserves_processing_coverage_and_generation():
         },
     }
     app.state.sage_transport = HttpSageTransport(
-        ObOSageClient("http://sage.test", oidc, client=_mock_sage(recorder, json_body=payload))
+        DelegatedSageClient(
+            "http://sage.test", oidc, client=_mock_sage(recorder, json_body=payload)
+        )
     )
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app),
