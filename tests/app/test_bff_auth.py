@@ -340,7 +340,7 @@ async def test_f3_logout_clears_session_and_cookie(auth_client):
 # ---------------------------------------------------------------------------
 
 
-async def test_g1_obo_client_attaches_delegated_bearer():
+async def test_g1_sage_client_attaches_delegated_bearer():
     captured: dict[str, str] = {}
 
     def handler(request: httpx.Request) -> httpx.Response:
@@ -358,7 +358,7 @@ async def test_g1_obo_client_attaches_delegated_bearer():
     await client.aclose()
 
 
-async def test_g2_obo_client_never_calls_sage_without_a_token():
+async def test_g2_sage_client_never_calls_sage_without_a_token():
     calls = {"count": 0}
 
     def handler(request: httpx.Request) -> httpx.Response:

@@ -866,6 +866,19 @@ KNOWN_TEST_REMOVALS: Final[dict[str, str]] = {
         "update_staging_edge gained a same-named REST operation, so it is no longer "
         "an MCP-only tool; the pair is held by the paired-operation conformance tests"
     ),
+    "tests/app/test_bff_auth.py::test_g1_obo_client_attaches_delegated_bearer": (
+        "renamed test_g1_sage_client_attaches_delegated_bearer when the client class "
+        "was renamed DelegatedSageClient: it performs no on-behalf-of exchange"
+    ),
+    "tests/app/test_bff_auth.py::test_g2_obo_client_never_calls_sage_without_a_token": (
+        "renamed test_g2_sage_client_never_calls_sage_without_a_token for the same reason"
+    ),
+    "tests/app/test_bff_standalone_app.py::test_app_006_proxy_forwards_with_obo_token": (
+        "renamed test_app_006_proxy_forwards_with_delegated_token for the same reason"
+    ),
+    "tests/app/test_bff_transport.py::test_tx_008_obo_client_builds_an_explicit_generous_timeout": (
+        "renamed test_tx_008_sage_client_builds_an_explicit_generous_timeout for the same reason"
+    ),
 }
 
 

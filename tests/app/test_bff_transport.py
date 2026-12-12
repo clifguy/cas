@@ -382,8 +382,8 @@ async def test_tx_012_stream_parity_across_bindings():
     assert inproc_body == http_body == b"one-two"
 
 
-def test_tx_008_obo_client_builds_an_explicit_generous_timeout():
-    """An `DelegatedSageClient` that builds its own `httpx.AsyncClient` gives it an
+def test_tx_008_sage_client_builds_an_explicit_generous_timeout():
+    """A `DelegatedSageClient` that builds its own `httpx.AsyncClient` gives it an
     explicit, generous timeout instead of inheriting httpx's 5 s default read
     timeout, so a slow-but-successful SAGE response (cold abstract-model load,
     pgvector query latency, a scale-from-zero replica warm-up) is not cut off

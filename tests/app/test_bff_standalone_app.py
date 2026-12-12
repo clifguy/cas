@@ -135,7 +135,7 @@ def test_app_005_existing_routers_mounted():
         assert expected in paths
 
 
-async def test_app_006_proxy_forwards_with_obo_token():
+async def test_app_006_proxy_forwards_with_delegated_token():
     """A logged-in `/sage_vaults/*` request is reverse-proxied to SAGE and the
     upstream call carries the user's delegated bearer.
 
