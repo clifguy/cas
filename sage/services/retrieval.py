@@ -52,7 +52,7 @@ from sage.api.errors import (
     StorageQueryFailedError,
     Tier3SchemaViolationError,
 )
-from sage.config import VaultConfig
+from sage.config import VaultConfig, document_scope
 from sage.instrumentation.performance import observe_operation
 from sage.instrumentation.timing import (
     NULL_QUERY_TIMER,
@@ -2137,8 +2137,8 @@ class RetrievalService:
         # use, which is why its filters are supplied to the search rather than
         # applied to what the search returns. Ranking the cut over the whole
         # corpus starves a caller constrained to a lifecycle the ordering sorts
-        # last: the cut comes back entirely active, and the gate below discards
-        # all of it.
+        # last: the cut comes back holding none of the displaced documents that
+        # caller asked for, and the gate below discards all of it.
         #
         # That gate stays as the mirror it is: what is supplied to the search
         # decides which documents are ranked, and what is applied below decides
@@ -2272,7 +2272,8 @@ class RetrievalService:
 
         BH-069: Displaced documents rank below every other document.
         Sorting is by (lifecycle_tier, score) where a document whose state
-        the vault declares displacing for its doc_type is tier 1 and every
+        the vault declares displacing for its doc_type -- or, with no
+        doc_type, for every doc_type alike -- is tier 1 and every
         other document is tier 0 (see
         ``LifecycleConfig.displaced_states``). This keeps the head of a
         supersedes chain above the versions it replaced on code-based
@@ -2307,14 +2308,15 @@ class RetrievalService:
 
         # BH-069: Sort by (lifecycle_tier, score desc). Displaced documents
         # (tier 1) rank below every other document (tier 0). The displaced
-        # set is read once per doc_type for this call.
-        displaced: dict[str | None, frozenset[str]] = {}
+        # set is read once per scope for this call; a document with no
+        # doc_type is held to the transitions every doc_type shares.
+        displaced: dict[str, frozenset[str]] = {}
 
         def tier(hit: DiscoverHit) -> int:
-            doc_type = hit.document.doc_type
-            if doc_type not in displaced:
-                displaced[doc_type] = self._config.lifecycle.displaced_states(doc_type)
-            return 1 if hit.document.lifecycle_status in displaced[doc_type] else 0
+            scope = document_scope(hit.document.doc_type)
+            if scope not in displaced:
+                displaced[scope] = self._config.lifecycle.displaced_states(scope)
+            return 1 if hit.document.lifecycle_status in displaced[scope] else 0
 
         hits.sort(key=lambda h: (tier(h), -(h.relevance_score or 0.0)))
         return hits

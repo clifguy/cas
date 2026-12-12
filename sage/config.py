@@ -854,7 +854,9 @@ class LifecycleConfig(BaseModel):
         read per doc_type (CAS-ADR-054): a supersession scoped to one
         doc_type displaces only that doc_type, so another doc_type resting
         in the same state is not displaced by it. `None` asks for the vault
-        as a whole, the union across every doc_type. `relocated` is named
+        as a whole, the union across every doc_type; a per-document read
+        passes `document_scope(doc_type)`, so a document with no doc_type is
+        held to the supersessions every doc_type shares. `relocated` is named
         because its meaning is the engine's rather than the vault's, and it
         joins the set only where the vault declares it.
 

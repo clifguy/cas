@@ -1692,7 +1692,8 @@ semantic, hybrid and keyword retrieval, regardless of content relevance score.
 A document is displaced when its `lifecycle_status` is a state a `supersede`
 transition lands in for its doc_type, or `relocated`, as
 `LifecycleConfig.displaced_states` derives from the vault's own lifecycle.
-Salience reranking sorts by (lifecycle_tier, score) where displaced = tier 1
+A document with no doc_type is held to the supersessions every doc_type
+shares. Salience reranking sorts by (lifecycle_tier, score) where displaced = tier 1
 and every other state = tier 0. A completed document is finished, not
 displaced, so it competes with active documents on score. Agents that need
 superseded versions traverse the supersedes chain from the head rather than

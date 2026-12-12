@@ -1944,13 +1944,13 @@ async def test_bh_069_chain_head_ranks_above_archived_predecessor(
     """The head of a supersede chain outranks its archived predecessor on an
     identifier lookup, whether the head is active or completed, even when the
     predecessor's wording matches the query better."""
-    query = "PV07 claims"
+    query = "RX07 budget"
     await _seed(
         graph_store,
         stub_content_store,
         seeded_embedding_provider,
         _make_doc(_id("tier_ac2_head"), lifecycle_status=head_status, version_label="v2"),
-        ["PV07 analysis and prior art review", "claims chart for the second office action"],
+        ["RX07 analysis and vendor comparison", "budget chart for the second funding round"],
     )
     await _seed(
         graph_store,
@@ -2140,7 +2140,9 @@ async def test_bh_069_displacement_is_read_per_doc_type(
     graph_store, stub_content_store, seeded_embedding_provider, minimal_vault_config_dict
 ):
     """A state a supersession lands in for one doc_type is displacing for that
-    doc_type only; another doc_type holding the same state competes on score."""
+    doc_type only; another doc_type holding the same state competes on score,
+    and so does a document with no doc_type, which no scoped supersession
+    reaches."""
     service = _service_for(
         graph_store,
         stub_content_store,
@@ -2189,6 +2191,28 @@ async def test_bh_069_displacement_is_read_per_doc_type(
     assert note_ids.index(_id("tier_sc_note_shelved")) < note_ids.index(
         _id("tier_sc_note_active")
     ), note_ids
+
+    untyped_query = "loading dock schedule"
+    await _seed(
+        graph_store,
+        stub_content_store,
+        seeded_embedding_provider,
+        _make_doc(_id("tier_sc_untyped_active")),
+        "loading dock schedule drafts for the warehouse on the north side",
+    )
+    await _seed(
+        graph_store,
+        stub_content_store,
+        seeded_embedding_provider,
+        _make_doc(_id("tier_sc_untyped_shelved"), lifecycle_status="shelved"),
+        untyped_query,
+    )
+
+    untyped = await service.discover(_tier_request(RetrievalMode.SEMANTIC, False, untyped_query))
+    untyped_ids = [h.document.id for h in untyped.results]
+    assert untyped_ids.index(_id("tier_sc_untyped_shelved")) < untyped_ids.index(
+        _id("tier_sc_untyped_active")
+    ), untyped_ids
 
 
 # ---------------------------------------------------------------------------
@@ -9912,6 +9936,136 @@ async def test_an_archived_abstract_match_stays_behind_a_full_boost_cut(
         return scores[archived.id]
 
     assert await _score(True) == pytest.approx(await _score(False)), (
+        "the abstract boost fired for a displaced document behind a full cut"
+    )
+
+
+def _boost_cut_vocabulary_config(base: dict) -> dict:
+    """The replacement vocabulary with its finished state also terminal.
+
+    `done` is terminal but no supersession reaches it, so the vault's
+    displaced set (`retired`) and its terminal set (`done`, `retired`)
+    differ, and neither matches the base lifecycle's states.
+    """
+    config = _custom_vocabulary_config(base)
+    for state in config["lifecycle"]["states"]:
+        if state["value"] == "done":
+            state["is_terminal"] = True
+    return config
+
+
+async def test_the_metadata_boost_cut_reads_the_vaults_own_vocabulary(
+    graph_store, stub_content_store, seeded_embedding_provider, minimal_vault_config_dict
+):
+    """The cut demotes what this vault's supersession displaces, by its own names.
+
+    More `open` documents than the cap match by tag, and so do one `done` and
+    one `retired` document, both newer than any of them. The cut keeps the
+    finished document and leaves the displaced one behind the full cap. A cut
+    demoting another vocabulary's names, or the vault's terminal states,
+    would keep or drop the wrong one.
+    """
+    service = _service_for(
+        graph_store,
+        stub_content_store,
+        seeded_embedding_provider,
+        _boost_cut_vocabulary_config(minimal_vault_config_dict),
+    )
+    for n in range(_OVER_CAP):
+        await graph_store.insert_document(
+            _make_doc(
+                _id(f"mv_open_{n}"),
+                lifecycle_status="open",
+                tags=[_BOOST_TAG],
+                document_date="2024-01-01",
+            )
+        )
+    done = _make_doc(
+        _id("mv_done"), lifecycle_status="done", tags=[_BOOST_TAG], document_date="2026-06-01"
+    )
+    retired = _make_doc(
+        _id("mv_retired"),
+        lifecycle_status="retired",
+        tags=[_BOOST_TAG],
+        document_date="2026-06-02",
+    )
+    await graph_store.insert_document(done)
+    await graph_store.insert_document(retired)
+
+    response = await service.discover(
+        DiscoverRequest(mode=RetrievalMode.KEYWORD, query=_BOOST_TAG, limit=100)
+    )
+
+    ids = [h.document.id for h in response.results]
+    assert len(ids) == 100, "precondition: the metadata boost must fill the result"
+    assert done.id in ids, "the cut dropped a finished document for open ones"
+    assert retired.id not in ids, "the cut kept a displaced document over open ones"
+
+
+async def test_the_abstract_boost_cut_reads_the_vaults_own_vocabulary(
+    graph_store, stub_content_store, seeded_embedding_provider, minimal_vault_config_dict
+):
+    """The abstract cut demotes this vault's displaced state, not another's.
+
+    The `done` and `retired` documents are the newest abstract matches behind
+    more `open` matches than the cap, and the only ones with a passage. The
+    boost must fire for the finished document and not for the displaced one,
+    each measured against the same request with the prefilter off.
+    """
+    service = _service_for(
+        graph_store,
+        stub_content_store,
+        seeded_embedding_provider,
+        _boost_cut_vocabulary_config(minimal_vault_config_dict),
+    )
+    for n in range(_OVER_CAP):
+        await graph_store.insert_document(
+            _make_doc(
+                _id(f"av_open_{n}"),
+                lifecycle_status="open",
+                document_date="2024-01-01",
+                semantic_abstract=f"Concerning {_BOOST_TAG} matters.",
+            )
+        )
+    done = _make_doc(
+        _id("av_done"),
+        lifecycle_status="done",
+        document_date="2026-06-01",
+        semantic_abstract=f"Concerning {_BOOST_TAG} matters.",
+    )
+    retired = _make_doc(
+        _id("av_retired"),
+        lifecycle_status="retired",
+        document_date="2026-06-02",
+        semantic_abstract=f"Concerning {_BOOST_TAG} matters.",
+    )
+    for doc in (done, retired):
+        await graph_store.insert_document(doc)
+        await _index_doc_chunks(
+            stub_content_store,
+            seeded_embedding_provider,
+            doc.id,
+            [("Section 1", f"A passage about {_BOOST_TAG} and its consequences.")],
+        )
+
+    async def _scores(use_prefilter: bool) -> dict[str, float]:
+        response = await service.discover(
+            DiscoverRequest(
+                mode=RetrievalMode.KEYWORD,
+                query=_BOOST_TAG,
+                use_abstract_prefilter=use_prefilter,
+            )
+        )
+        scores = {h.document.id: h.relevance_score for h in response.results}
+        assert {done.id, retired.id} <= scores.keys(), "precondition: the term search"
+        return scores
+
+    baseline = await _scores(False)
+    boosted = await _scores(True)
+    assert boosted[done.id] == pytest.approx(baseline[done.id] * 1.30), (
+        "the abstract boost did not fire for the finished document"
+    )
+    assert boosted[retired.id] == pytest.approx(baseline[retired.id]), (
         "the abstract boost fired for a displaced document behind a full cut"
     )
 
