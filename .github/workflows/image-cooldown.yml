@@ -1,0 +1,142 @@
+name: Image cooldown
+
+# Holds container-image pins a pull request introduces to the Dependabot
+# docker cooldown; scripts/check_image_cooldown.py carries the full rationale.
+#
+# An owner who decides a pin should land inside the cooldown (a security fix
+# the newest image carries, say) applies the `cooldown-exception` label to the
+# pull request and states the reason in its body. The label event and this
+# job's log are the record: the run still lists every young reference with its
+# publication and eligibility times, then passes. A reference whose
+# publication time cannot be read fails with or without the label.
+#
+# The check lives apart from security.yml so that adding or removing a label
+# re-runs it alone: those scans neither re-run nor get cancelled by a label
+# event. Any label event re-runs it, not only one for `cooldown-exception`,
+# because a run skipped for another label would still cancel a run in flight
+# in the same concurrency group and leave no verdict. Not a required check.
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, labeled, unlabeled]
+  workflow_dispatch:
+    # Re-run the check against an earlier change. A revision already in the
+    # clone (any form `git rev-parse` reads) is used as given; a commit on no
+    # branch, such as a closed pull request's head, is fetched, which takes its
+    # full commit id.
+    inputs:
+      cooldown_base:
+        description: "base revision (full id if on no branch)"
+        required: true
+      cooldown_head:
+        description: "head revision (full id if on no branch)"
+        required: false
+        default: ""
+      cooldown_as_of:
+        description: "evaluate at this RFC 3339 time (default now)"
+        required: false
+        default: ""
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  versions:
+    # Shared-component version manifest as job outputs, the same mechanism the
+    # other workflows use. See `docs/process/shared-version-parity.md`.
+    #
+    # Named apart from CI's `versions` job: a required status check is bound by
+    # check-run name, so a second `versions` here would join the required set.
+    name: image-cooldown-versions
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    outputs:
+      python: ${{ steps.declared.outputs.python }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: versions.json
+          sparse-checkout-cone-mode: false
+      - id: declared
+        run: |
+          set -euo pipefail
+          python="$(jq -er .python.version versions.json)"
+          echo "python=$python" >> "$GITHUB_OUTPUT"
+
+  image-cooldown:
+    # Dependabot's docker cooldown holds only where the registry reports when a
+    # tag was published. ghcr.io does not, so a uv bump arrives the day uv is
+    # released and its pull request says the cooldown could not be applied; the
+    # zizmor audit in security.yml sees only that the setting exists. This job
+    # enforces it for every image reference the change introduces in a root
+    # Dockerfile, whoever proposed it: the day count comes from dependabot.yml,
+    # the publication time from the registry, and a reference whose time cannot
+    # be read fails. A pull request that fails here passes on a re-run at or
+    # after the printed eligibility time, or once the owner applies the
+    # cooldown-exception label.
+    needs: versions
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          python-version: ${{ needs.versions.outputs.python }}
+      - name: Install PyYAML at its locked version and hashes
+        # The script needs PyYAML and nothing else outside the standard
+        # library, so it installs only that package's hashed entry from the
+        # root lock rather than syncing the whole project.
+        run: |
+          set -euo pipefail
+          uv export --locked --no-emit-project --quiet -o "${RUNNER_TEMP}/locked.txt"
+          awk '/^pyyaml==/{p=1; print; next} p && /^ /{print; next} {p=0}' \
+            "${RUNNER_TEMP}/locked.txt" > "${RUNNER_TEMP}/pyyaml.txt"
+          test -s "${RUNNER_TEMP}/pyyaml.txt"
+          uv venv "${RUNNER_TEMP}/cooldown"
+          uv pip install --python "${RUNNER_TEMP}/cooldown/bin/python" --require-hashes \
+            -r "${RUNNER_TEMP}/pyyaml.txt"
+      - name: Check introduced image references against the cooldown
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          INPUT_BASE: ${{ inputs.cooldown_base }}
+          INPUT_HEAD: ${{ inputs.cooldown_head }}
+          INPUT_AS_OF: ${{ inputs.cooldown_as_of }}
+          # Read from the event payload, never from the checked-out tree the
+          # pull request controls. False on a manual run.
+          EXCEPTION_LABEL: ${{ contains(github.event.pull_request.labels.*.name, 'cooldown-exception') }}
+        run: |
+          set -euo pipefail
+          args=()
+          if [ "$EVENT_NAME" = "pull_request" ]; then
+            # The checkout is the pull request's merge commit, so the working
+            # tree is the change as it would land.
+            args+=(--base "$PR_BASE")
+            if [ "$EXCEPTION_LABEL" = "true" ]; then
+              args+=(--exception-granted)
+            fi
+          else
+            # Fetch only what the full-history checkout lacks.
+            for rev in "$INPUT_BASE" "$INPUT_HEAD"; do
+              if [ -n "$rev" ] \
+                && ! git rev-parse --quiet --verify --end-of-options "${rev}^{commit}" > /dev/null; then
+                git fetch --no-tags --quiet origin --end-of-options "$rev"
+              fi
+            done
+            args+=(--base "$INPUT_BASE")
+            if [ -n "$INPUT_HEAD" ]; then
+              args+=(--head "$INPUT_HEAD")
+            fi
+            if [ -n "$INPUT_AS_OF" ]; then
+              args+=(--as-of "$INPUT_AS_OF")
+            fi
+          fi
+          "${RUNNER_TEMP}/cooldown/bin/python" -m scripts.check_image_cooldown "${args[@]}"
