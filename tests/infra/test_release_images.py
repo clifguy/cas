@@ -582,3 +582,72 @@ def test_receipt_tracks_the_actual_inputs(
             "result": "pass",
             "policy": {"ignore_sha256": hashlib.sha256(rules).hexdigest(), "flags": EXPECTED_FLAGS},
         }
+
+
+@pytest.mark.parametrize("failure", ["none", "checksum", "download", "cas-sage:ci", "cas-bff:ci"])
+def test_local_workflow_scans_verified_archive(release, tmp_path: Path, failure: str) -> None:
+    """Run the actual non-push scan step offline, including checksum verification."""
+    import hashlib
+    import os
+    import shutil
+    import subprocess
+    import sys
+    import tarfile
+
+    build = yaml.safe_load((ROOT / ".github/workflows/build-images.yml").read_text())
+    steps = build["jobs"]["build"]["steps"]
+    step = next(s for s in steps if s.get("name") == "Scan images for OS-package vulnerabilities")
+    assert step["if"] == "${{ !inputs.push }}" and "continue-on-error" not in step
+
+    def executable(name: str, body: str) -> Path:
+        path = tmp_path / name
+        path.write_text("#!/bin/bash\nset -eu\n" + body)
+        path.chmod(0o700)
+        return path
+
+    scanner = executable(
+        "fake-trivy",
+        r"""printf '%s\n' "$*" >> "$RUNNER_TEMP/calls"
+test "${!#}" != "$FAILURE"
+""",
+    )
+    archive = tmp_path / "archive.tar.gz"
+    with tarfile.open(archive, "w:gz") as tar:
+        tar.add(scanner, arcname="trivy")
+    checksum = hashlib.sha256(archive.read_bytes()).hexdigest()
+    (tmp_path / "deploy").mkdir()
+    shutil.copy(ROOT / "deploy/install-trivy.sh", tmp_path / "deploy")
+    source = (ROOT / "deploy/release_images.py").read_text()
+    (tmp_path / "deploy/release_images.py").write_text(source.replace(release.CHECKSUM, checksum))
+    (tmp_path / "python3").symlink_to(sys.executable)
+    executable(
+        "curl",
+        r"""test "$FAILURE" != download
+test "$2" = "$EXPECTED_URL"
+cp "$RUNNER_TEMP/archive.tar.gz" "$4"
+if [ "$FAILURE" = checksum ]; then printf x >> "$4"; fi
+""",
+    )
+    env = dict(
+        os.environ,
+        PATH=f"{tmp_path}:{os.environ['PATH']}",
+        RUNNER_TEMP=str(tmp_path),
+        FAILURE=failure,
+        EXPECTED_URL=f"https://github.com/aquasecurity/trivy/releases/download/v{release.VERSION}/trivy_{release.VERSION}_Linux-64bit.tar.gz",
+    )
+    result = subprocess.run(
+        ["bash", "-e", "-c", step["run"]], cwd=tmp_path, env=env, text=True, capture_output=True
+    )
+    assert (result.returncode == 0) == (failure == "none"), result.stderr
+    calls = tmp_path / "calls"
+    if failure in ("checksum", "download"):
+        assert not calls.exists() and not (tmp_path / "trivy/trivy").exists()
+        return
+    images = ["cas-sage:ci", "cas-bff:ci"]
+    if failure == images[0]:
+        images = images[:1]
+    assert calls.read_text().splitlines() == [
+        " ".join(["image", *EXPECTED_FLAGS, image]) for image in images
+    ]
+    if failure != "none":
+        assert "private tenant" not in result.stderr

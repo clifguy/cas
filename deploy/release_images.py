@@ -339,4 +339,6 @@ if __name__ == "__main__":
     try:
         main(sys.argv[1])
     except Exception:
+        if sys.argv[1:] == ["local"]:
+            sys.exit("Local image scan failed. See the scanner output in this CI step.")
         sys.exit("Release image verification incomplete. Check private tenant evidence.")

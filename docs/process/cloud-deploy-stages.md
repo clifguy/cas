@@ -103,7 +103,10 @@ vault surfaces immediately rather than degrading silently.
 
 ### Stage 4 — DNS publication (provider-agnostic, manual)
 
-Azure has now emitted every hostname and the cas-side ownership token:
+Check the [first-binding prerequisite](azure-deployment.md#initial-apply)
+before the full apply. When Azure requires earlier ownership validation,
+publish the BFF records from a separately staged unbound app first. Once
+the full deployment has succeeded, reconcile all records with its outputs:
 
 - `deploy/bootstrap/emit-dns-records.sh` — computes and prints the `sage` and
   `cas` CNAMEs and the `asuid` domain-ownership TXT.

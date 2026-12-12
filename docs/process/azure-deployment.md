@@ -511,6 +511,22 @@ Only a new authorized deployment writes new serving evidence.
 
 ### Initial apply
 
+**Check DNS ownership before first binding.** The template requests the BFF
+custom domain with SNI enabled during the first full apply. [Microsoft’s
+custom domain procedure](https://learn.microsoft.com/en-us/azure/container-apps/custom-domains-certificates)
+verifies DNS before binding. Confirm whether the tenant can complete that
+binding on creation. Include the initial hostname binding and its DNS
+validation in fresh-tenant acceptance. A successful image scan does not
+establish domain ownership.
+
+If validation requires the app to exist first, stop the full apply path.
+Arrange a separately authorized staged deployment of the BFF without the
+custom hostname. The current full template has no switch for that stage.
+Read the app's ingress FQDN and custom domain verification ID directly from
+Azure, publish the CNAME for `cas` and TXT for `asuid.cas` in the tenant zone,
+and verify both before binding. Do not rely on subscription outputs from a
+failed apply. Recheck the scan pair and migration guard before retrying.
+
 Before the first full apply, create the identities and vault **without**
 deploying apps. The custom-domain module imports the wildcard certificate
 even when secret grants are disabled. Use the same tenant subscription,
@@ -691,7 +707,8 @@ in the repository and no workflow edit.
    without applying infrastructure. Use the [initial apply procedure](#initial-apply)
    to provision the standalone identities and vault, seed the secrets,
    certificate and vault source, enable grants and apply the verified digests.
-3. Publish DNS ([Stage 4](cloud-deploy-stages.md#stage-4--dns-publication-provider-agnostic-manual))
+3. Confirm any required pre-binding DNS verification from the initial apply
+   procedure. Publish the remaining DNS records ([Stage 4](cloud-deploy-stages.md#stage-4--dns-publication-provider-agnostic-manual))
    after obtaining the application coordinates. Confirm the seeded site and
    drive IDs are in the Environment and complete the deploy identity's
    `Sage.Reader` grant (step 5) before preflight.
