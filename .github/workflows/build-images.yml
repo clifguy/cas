@@ -80,11 +80,14 @@ jobs:
       postgres_dev_major: ${{ steps.declared.outputs.postgres_dev_major }}
       pgvector: ${{ steps.declared.outputs.pgvector }}
       python: ${{ steps.declared.outputs.python }}
+      uv: ${{ steps.declared.outputs.uv }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          sparse-checkout: versions.json
+          sparse-checkout: |
+            /versions.json
+            /Dockerfile
           sparse-checkout-cone-mode: false
       - id: declared
         run: |
@@ -92,10 +95,12 @@ jobs:
           postgres_dev_major="$(jq -er .postgres.dev_major versions.json)"
           pgvector="$(jq -er .postgres.pgvector versions.json)"
           python="$(jq -er .python.version versions.json)"
+          uv="$(awk -F'[:@]' '/^FROM ghcr\.io\/astral-sh\/uv:[0-9]+\.[0-9]+\.[0-9]+@sha256:/ { print $2; n++ } END { exit n != 1 }' Dockerfile)"
           {
             echo "postgres_dev_major=$postgres_dev_major"
             echo "pgvector=$pgvector"
             echo "python=$python"
+            echo "uv=$uv"
           } >> "$GITHUB_OUTPUT"
 
   build:
@@ -160,6 +165,7 @@ jobs:
         with:
           enable-cache: true
           prune-cache: true
+          version: ${{ needs.versions.outputs.uv }}
           python-version: ${{ needs.versions.outputs.python }}
 
       - name: Install test dependencies

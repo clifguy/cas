@@ -49,17 +49,24 @@ jobs:
     timeout-minutes: 2
     outputs:
       python: ${{ steps.declared.outputs.python }}
+      uv: ${{ steps.declared.outputs.uv }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          sparse-checkout: versions.json
+          sparse-checkout: |
+            /versions.json
+            /Dockerfile
           sparse-checkout-cone-mode: false
       - id: declared
         run: |
           set -euo pipefail
           python="$(jq -er .python.version versions.json)"
-          echo "python=$python" >> "$GITHUB_OUTPUT"
+          uv="$(awk -F'[:@]' '/^FROM ghcr\.io\/astral-sh\/uv:[0-9]+\.[0-9]+\.[0-9]+@sha256:/ { print $2; n++ } END { exit n != 1 }' Dockerfile)"
+          {
+            echo "python=$python"
+            echo "uv=$uv"
+          } >> "$GITHUB_OUTPUT"
 
   compare:
     needs: versions
@@ -80,6 +87,7 @@ jobs:
         with:
           enable-cache: true
           prune-cache: true
+          version: ${{ needs.versions.outputs.uv }}
           python-version: ${{ needs.versions.outputs.python }}
       - run: uv sync --locked
       - run: .venv/bin/python -m scripts.check_ruleset_drift

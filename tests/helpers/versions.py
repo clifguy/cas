@@ -9,6 +9,9 @@ this module. Consumers that structurally cannot (a Dockerfile ``FROM`` line, a
 ``pyproject.toml`` key, prose in a runbook) restate the value and are held to
 the manifest by ``tests/infra/test_shared_version_parity.py`` instead.
 
+The uv version is declared on the uv ``FROM`` line of ``Dockerfile`` instead, and
+the same gate holds its consumers to that line.
+
 See ``docs/process/shared-version-parity.md`` for which components are held in
 parity and which differences are structural and therefore out of scope.
 """

@@ -22,6 +22,12 @@ read JSON and text at compile time and has no YAML loader, and the manifest is r
 toolchains, so the one inflexible consumer picks the format. Repo root rather than `infra/`
 because the workstation must not read cloud IaC to learn what to install.
 
+uv is the exception. Its declaration is the `FROM ghcr.io/astral-sh/uv:<version>@sha256:…`
+line of [`Dockerfile`](../../Dockerfile). Dependabot proposes a uv release almost weekly, it
+can edit that line, and it cannot edit `versions.json`. A declaration in the manifest would
+fail every one of those pull requests at the parity gate until someone added the matching
+edit by hand. See [the uv version](#the-uv-version).
+
 ## Readers and gated restatements
 
 The steering document's enforcement layer 1 holds that an *ungated* restatement is the
@@ -32,8 +38,9 @@ this repository's classification of every site into one class or the other.
 | Reads the declaration | Mechanism |
 |---|---|
 | `infra/modules/postgres.bicep`, `infra/modules/postgres-bootstrap.bicep`, replacement templates and migration driver | `loadJsonContent` at compile time |
-| `ci.yml`, `build-images.yml`, `dependabot-triage.yml`, `ruleset-drift.yml`, `abstraction-model-drift.yml`, `security.yml`, `image-cooldown.yml` | a `versions` prelude job's outputs |
+| `ci.yml`, `build-images.yml`, `dependabot-triage.yml`, `ruleset-drift.yml`, `abstraction-model-drift.yml`, `security.yml`, `image-cooldown.yml`, `ingest-performance.yml` | a `versions` prelude job's outputs |
 | the test suite | `tests/helpers/versions.py` |
+| every `setup-uv` step in those workflows, for the uv version | the same prelude job, which reads the tag from `Dockerfile` |
 
 A prelude job rather than a step because a service container's `image` resolves before any
 step in its own job runs, so it cannot read a value a sibling step computed — but it can read
@@ -43,6 +50,7 @@ outputs, so there is one mechanism rather than two.
 | Restates it, and is gated | Why it cannot read |
 |---|---|
 | `Dockerfile`, `Dockerfile.bff` `FROM` lines | A `FROM` line takes no file input, and the readable tag must stay on it ahead of the digest for Dependabot's `docker` ecosystem to parse it. |
+| `Dockerfile.bff` uv `FROM` line, held to `Dockerfile`'s | As above. |
 | `pyproject.toml` — `requires-python`, `[tool.ruff] target-version` | Static TOML; no interpolation. |
 | `requirements/security/*/pyproject.toml` — `requires-python` | Static TOML; no interpolation. An exact `==X.Y.*` rather than a floor, so each tool lock resolves only for the interpreter the workflows install it on. |
 | the Postgres runbooks, `README.md`, `CLAUDE.md`, the Dependabot `@types/node` note | Prose. |
@@ -59,6 +67,18 @@ CI, where the service container's tag is derived from the declaration so a misma
 derivation did not take effect, and warns on a workstation, where the server is the
 developer's own and the steering document permits the workstation to lag.
 `tests/infra/test_workstation_pgvector_version.py` does the same for the pgvector release.
+
+## The uv version
+
+The tag on `Dockerfile`'s uv line is the uv version the image builds with and the one every
+workflow runner installs. `setup-uv` installs the latest release when it is given no version
+or an empty one, so the prelude's read fails the job unless exactly one line pins a full
+release by digest. The workstation's own uv is not held to it.
+
+A release inside the Dependabot cooldown fails the `image-cooldown` job, however the line was
+edited. That job checks the image by its digest and, when the version changes, the release by
+its tag, because a tag edited without its digest would move the runners and leave the image
+where it was. The `cooldown-exception` label covers both. The job is not a required check.
 
 ## The pgvector release
 

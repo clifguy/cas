@@ -76,7 +76,9 @@ updates:
   # the newest tag at once and says the cooldown could not be applied. The
   # image-cooldown job in image-cooldown.yml reads this block's day count and
   # enforces it from the registry's own publication time for every image
-  # reference a pull request introduces in a root Dockerfile. Never list the
+  # reference a pull request introduces in a root Dockerfile. The tag on
+  # Dockerfile's uv line is also the uv version the workflow runners install, so
+  # a bump here moves both, and that job holds both. Never list the
   # `cooldown-exception` label in a block's `labels`: it is the owner's
   # per-PR exception to that check, and automation must not grant it.
   - package-ecosystem: "docker"

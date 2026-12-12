@@ -1,7 +1,8 @@
 name: Image cooldown
 
-# Holds container-image pins a pull request introduces to the Dependabot
-# docker cooldown; scripts/check_image_cooldown.py carries the full rationale.
+# Holds container-image pins a pull request introduces, and the uv release the
+# workflow runners install, to the Dependabot docker cooldown;
+# scripts/check_image_cooldown.py carries the full rationale.
 #
 # An owner who decides a pin should land inside the cooldown (a security fix
 # the newest image carries, say) applies the `cooldown-exception` label to the
@@ -56,17 +57,24 @@ jobs:
     timeout-minutes: 2
     outputs:
       python: ${{ steps.declared.outputs.python }}
+      uv: ${{ steps.declared.outputs.uv }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          sparse-checkout: versions.json
+          sparse-checkout: |
+            /versions.json
+            /Dockerfile
           sparse-checkout-cone-mode: false
       - id: declared
         run: |
           set -euo pipefail
           python="$(jq -er .python.version versions.json)"
-          echo "python=$python" >> "$GITHUB_OUTPUT"
+          uv="$(awk -F'[:@]' '/^FROM ghcr\.io\/astral-sh\/uv:[0-9]+\.[0-9]+\.[0-9]+@sha256:/ { print $2; n++ } END { exit n != 1 }' Dockerfile)"
+          {
+            echo "python=$python"
+            echo "uv=$uv"
+          } >> "$GITHUB_OUTPUT"
 
   image-cooldown:
     # Dependabot's docker cooldown holds only where the registry reports when a
@@ -74,12 +82,15 @@ jobs:
     # released and its pull request says the cooldown could not be applied; the
     # zizmor audit in security.yml sees only that the setting exists. This job
     # enforces it for every image reference the change introduces in a root
-    # Dockerfile, whoever proposed it: the day count comes from dependabot.yml,
-    # the publication time from the registry, and a reference whose time cannot
-    # be read fails. A pull request that fails on a young image passes on a
-    # re-run at or after the printed eligibility time, or once the owner
-    # applies the cooldown-exception label; one that fails on an unreadable
-    # time passes on neither.
+    # Dockerfile, and for the uv release the runners install when that changes,
+    # whoever proposed it. The proposed release is installed here, and in the
+    # pull request's other jobs, before the verdict: the check keeps it from
+    # landing unnoticed, not from running. The day count comes from
+    # dependabot.yml, the publication time from the registry, and a reference
+    # whose time cannot be read fails. A pull request that fails on a young
+    # reference passes on a re-run at or after the printed eligibility time, or
+    # once the owner applies the cooldown-exception label; one that fails on an
+    # unreadable time passes on neither.
     needs: versions
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -90,6 +101,7 @@ jobs:
           fetch-depth: 0
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
+          version: ${{ needs.versions.outputs.uv }}
           python-version: ${{ needs.versions.outputs.python }}
       - name: Install PyYAML at its locked version and hashes
         # The script needs PyYAML and nothing else outside the standard
