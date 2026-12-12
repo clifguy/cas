@@ -106,6 +106,12 @@ back as a skill resource, and read the stamp from `SKILL.md`. Read it as a resou
 the skill lookup rewrites the frontmatter. That fallback shows the version and file
 list but does not prove the bytes.
 
+**Automatic loading.** In new conversations, SAGE questions that did not name the skill
+loaded it, in both the app's Chat and Task modes. In Task mode the app showed the skill
+in use. In Chat mode the evidence is Gemini's own answer, which quoted the stamped
+commit; that conversation had no SAGE tools, so it could not go on to a vault. Two
+trials do not show that it always loads. If it does not, name the skill in the request.
+
 claude.ai also installs a skill from an uploaded zip of its folder, so the same zip is
 the one to use there. That upload has not been exercised with this command's output.
 
