@@ -107,7 +107,12 @@ jobs:
     # through the same outputs, so there is one mechanism to reason about
     # rather than two.
     #
-    # Sparse-checkout of the single tracked file this reads: the job is on the
+    # The uv version is the one output read from elsewhere: the tag on the uv
+    # `FROM` line of `Dockerfile`, where Dependabot moves the image and the
+    # runners together. setup-uv installs the latest release when it is given an
+    # empty version, so that read fails unless exactly one pinned release matches.
+    #
+    # Sparse-checkout of the two tracked files this reads: the job is on the
     # critical path of every job that needs a version, so it stays minimal.
     #
     # See `docs/process/shared-version-parity.md`.
@@ -125,12 +130,15 @@ jobs:
       postgres_dev_major: ${{ steps.declared.outputs.postgres_dev_major }}
       pgvector: ${{ steps.declared.outputs.pgvector }}
       python: ${{ steps.declared.outputs.python }}
+      uv: ${{ steps.declared.outputs.uv }}
       node: ${{ steps.declared.outputs.node }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          sparse-checkout: versions.json
+          sparse-checkout: |
+            /versions.json
+            /Dockerfile
           sparse-checkout-cone-mode: false
       - id: declared
         run: |
@@ -138,11 +146,13 @@ jobs:
           postgres_dev_major="$(jq -er .postgres.dev_major versions.json)"
           pgvector="$(jq -er .postgres.pgvector versions.json)"
           python="$(jq -er .python.version versions.json)"
+          uv="$(awk -F'[:@]' '/^FROM ghcr\.io\/astral-sh\/uv:[0-9]+\.[0-9]+\.[0-9]+@sha256:/ { print $2; n++ } END { exit n != 1 }' Dockerfile)"
           node="$(jq -er .node.major versions.json)"
           {
             echo "postgres_dev_major=$postgres_dev_major"
             echo "pgvector=$pgvector"
             echo "python=$python"
+            echo "uv=$uv"
             echo "node=$node"
           } >> "$GITHUB_OUTPUT"
 
@@ -199,6 +209,7 @@ jobs:
         with:
           enable-cache: true
           prune-cache: true
+          version: ${{ needs.versions.outputs.uv }}
           python-version: ${{ needs.versions.outputs.python }}
 
       - name: Install dependencies (from lockfile)
@@ -430,6 +441,7 @@ jobs:
         with:
           enable-cache: true
           prune-cache: true
+          version: ${{ needs.versions.outputs.uv }}
           python-version: ${{ needs.versions.outputs.python }}
 
       - name: Install dependencies (from lockfile)
@@ -642,6 +654,7 @@ jobs:
         with:
           enable-cache: true
           prune-cache: true
+          version: ${{ needs.versions.outputs.uv }}
           python-version: ${{ needs.versions.outputs.python }}
 
       - name: Install dependencies (from lockfile)
@@ -765,6 +778,7 @@ jobs:
         with:
           enable-cache: true
           prune-cache: true
+          version: ${{ needs.versions.outputs.uv }}
           python-version: ${{ needs.versions.outputs.python }}
 
       - name: Install Python dependencies (from lockfile)

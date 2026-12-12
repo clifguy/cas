@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Hold changed container-image pins to the Dependabot cooldown.
+"""Hold changed container-image pins, and the runners' uv, to the Dependabot cooldown.
 
 ``.github/dependabot.yml`` gives the ``docker`` ecosystem a cooldown: a release
 is not proposed until it has been public for ``cooldown.default-days`` days, so
@@ -73,6 +73,15 @@ change:
    earlier job reuses that event's labels; adding or removing the label starts
    a new run, which reads the current ones.
 
+6. The root ``Dockerfile`` also declares the uv release the workflow runners
+   install: each workflow reads the version from the tag on its uv ``FROM``
+   line. When that version changes, the release is checked as well, by its tag.
+   The image is resolved by digest, so a tag moved ahead of its digest would
+   put the runners on a release the image check never saw. uv publishes its
+   image as part of each release, so the registry answers for both. The image
+   is built shortly before the release is published, so its time leads the
+   release's by the length of that build.
+
 Usage::
 
     python -m scripts.check_image_cooldown --base origin/main
@@ -85,7 +94,7 @@ a given moment instead of now, to reproduce an earlier verdict -- with the day
 count the tree under check holds, which matches the earlier one only while that
 setting is unchanged.
 
-Exit status is 0 when every introduced reference is eligible (or there is
+Exit status is 0 when every reference checked is eligible (or there is
 none), or is inside the cooldown with the exception granted; 1 when any other
 reference is not eligible; and 2 when the configuration or the revisions
 cannot be read.
@@ -133,6 +142,12 @@ _TIMESTAMP_RE: Final = re.compile(
     r"^(?P<base>\d{4}-\d{2}-\d{2}[Tt ]\d{2}:\d{2}:\d{2})"
     r"(?:\.(?P<fraction>\d+))?"
     r"(?P<zone>[Zz]|[+-]\d{2}:\d{2})$"
+)
+# The uv line of the file that declares the runners' version, in the form the
+# workflows' versions preludes accept; they fail on any other.
+_RUNNER_UV_DOCKERFILE: Final = "Dockerfile"
+_RUNNER_UV_RE: Final = re.compile(
+    r"^FROM (ghcr\.io/astral-sh/uv:[0-9]+\.[0-9]+\.[0-9]+)@sha256:", re.MULTILINE
 )
 _CHALLENGE_PARAM_RE: Final = re.compile(r'(\w+)="([^"]*)"')
 # The names Dependabot's docker ecosystem fetches from its directory.
@@ -262,6 +277,12 @@ def changed_image_refs(base: dict[str, str], head: dict[str, str]) -> list[str]:
             if ref not in known and ref not in introduced:
                 introduced.append(ref)
     return introduced
+
+
+def runner_uv_ref(dockerfiles: dict[str, str]) -> str | None:
+    """The uv release the workflows install, as a tag-only image reference."""
+    match = _RUNNER_UV_RE.search(dockerfiles.get(_RUNNER_UV_DOCKERFILE, ""))
+    return match[1] if match else None
 
 
 # --------------------------------------------------------------------------
@@ -500,12 +521,17 @@ def main(argv: list[str] | None = None, *, fetch: Fetch | None = None) -> int:
     try:
         days = read_cooldown_days(config)
         as_of = parse_timestamp(args.as_of) if args.as_of else datetime.now(UTC)
-        refs = changed_image_refs(
-            dockerfiles_at(args.repo, args.base), dockerfiles_at(args.repo, args.head)
-        )
+        base = dockerfiles_at(args.repo, args.base)
+        head = dockerfiles_at(args.repo, args.head)
     except (ConfigurationError, PublicationTimeUnavailable) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
+    refs = changed_image_refs(base, head)
+    runner_uv = runner_uv_ref(head)
+    if runner_uv is not None and runner_uv != runner_uv_ref(base):
+        print(f"the workflow runners would install {runner_uv}")
+        if runner_uv not in refs:
+            refs.append(runner_uv)
     print(f"cooldown: {days} days (docker block of {config}); evaluated at {_fmt(as_of)}")
     if not refs:
         print("no image pin changed; nothing to check")

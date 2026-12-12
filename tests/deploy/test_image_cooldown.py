@@ -26,6 +26,8 @@ _UV_DIGEST: Final = "sha256:" + "a" * 64
 _UV_AMD64_DIGEST: Final = "sha256:" + "b" * 64
 _UV_CONFIG_DIGEST: Final = "sha256:" + "c" * 64
 _UV_REF: Final = f"ghcr.io/astral-sh/uv:0.13.13@{_UV_DIGEST}"
+# The same release by tag: what setup-uv installs on the runners.
+_UV_RUNNER_REF: Final = "ghcr.io/astral-sh/uv:0.13.13"
 _PY_DIGEST: Final = "sha256:" + "d" * 64
 _PY_REF: Final = f"python:3.15-slim@{_PY_DIGEST}"
 
@@ -133,10 +135,11 @@ def _iso(moment: datetime) -> str:
 
 def _uv_registry(published: datetime = _PUBLISHED) -> FakeRegistry:
     registry = FakeRegistry()
-    registry.add_json(
-        _manifest_url("ghcr.io", "astral-sh/uv", _UV_DIGEST),
-        _index({_CREATED: _iso(published)}, _UV_AMD64_DIGEST),
-    )
+    for reference in (_UV_DIGEST, "0.13.13"):
+        registry.add_json(
+            _manifest_url("ghcr.io", "astral-sh/uv", reference),
+            _index({_CREATED: _iso(published)}, _UV_AMD64_DIGEST),
+        )
     return registry
 
 
@@ -930,10 +933,11 @@ _FRACTIONAL_PUBLISHED: Final = "2026-12-10T14:14:53.988123Z"
 
 def _fractional_registry() -> FakeRegistry:
     registry = FakeRegistry()
-    registry.add_json(
-        _manifest_url("ghcr.io", "astral-sh/uv", _UV_DIGEST),
-        _index({_CREATED: _FRACTIONAL_PUBLISHED}, _UV_AMD64_DIGEST),
-    )
+    for reference in (_UV_DIGEST, "0.13.13"):
+        registry.add_json(
+            _manifest_url("ghcr.io", "astral-sh/uv", reference),
+            _index({_CREATED: _FRACTIONAL_PUBLISHED}, _UV_AMD64_DIGEST),
+        )
     return registry
 
 
@@ -985,3 +989,135 @@ def test_whole_second_times_print_as_before() -> None:
     [verdict] = _evaluate(_uv_registry(), [_UV_REF], days=7, as_of=_PUBLISHED + timedelta(days=3))
 
     assert verdict.message.endswith("eligible from 2026-12-11T14:39:25Z")
+
+
+# --------------------------------------------------------------------------
+# The uv release the runners install
+#
+# The workflows install the version named by the tag on Dockerfile's uv line,
+# while the image is resolved by the digest beside it. The two can disagree.
+# --------------------------------------------------------------------------
+
+_OLD_DIGEST: Final = "sha256:" + "f" * 64
+_OLD_UV_REF: Final = f"ghcr.io/astral-sh/uv:0.13.12@{_OLD_DIGEST}"
+
+
+def _retagged_change(repo: Path) -> tuple[str, str, FakeRegistry]:
+    """A hand edit that moves the tag and keeps the old, eligible digest."""
+    base = _commit(repo, {"Dockerfile": _dockerfile(_OLD_UV_REF)})
+    head = _commit(repo, {"Dockerfile": _dockerfile(f"ghcr.io/astral-sh/uv:0.13.13@{_OLD_DIGEST}")})
+    registry = _uv_registry()
+    registry.add_json(
+        _manifest_url("ghcr.io", "astral-sh/uv", _OLD_DIGEST),
+        _index({_CREATED: _iso(_PUBLISHED - timedelta(days=30))}, _UV_AMD64_DIGEST),
+    )
+    return base, head, registry
+
+
+def _lines(out: str, ref: str) -> list[str]:
+    """The verdict lines for exactly ``ref``, not for a longer reference it begins."""
+    return [line for line in out.splitlines() if f" {ref}: " in line]
+
+
+@pytest.mark.parametrize(("days", "status", "mark"), [(3, 1, "FAIL"), (10, 0, "ok")])
+def test_a_young_runner_release_fails_behind_an_old_digest(
+    repo: Path, capsys: pytest.CaptureFixture[str], days: int, status: int, mark: str
+) -> None:
+    base, head, registry = _retagged_change(repo)
+    as_of = _iso(_PUBLISHED + timedelta(days=days))
+
+    assert _run_main(repo, registry, "--base", base, "--head", head, "--as-of", as_of) == status
+    out = capsys.readouterr().out
+    [image] = _lines(out, f"ghcr.io/astral-sh/uv:0.13.13@{_OLD_DIGEST}")
+    [runner] = _lines(out, _UV_RUNNER_REF)
+    assert image.startswith("ok ")
+    assert runner.startswith(f"{mark} ")
+    assert "published 2026-12-04T14:39:25Z" in runner
+
+
+@pytest.mark.parametrize(("granted", "mark"), [(False, "FAIL"), (True, "EXEMPT")])
+def test_a_young_bump_reports_the_image_and_the_runner_release(
+    repo: Path, capsys: pytest.CaptureFixture[str], granted: bool, mark: str
+) -> None:
+    base, head, as_of = _young_pin_change(repo)
+    args = ["--base", base, "--head", head, "--as-of", as_of]
+
+    status = _run_main(repo, _uv_registry(), *args, *(["--exception-granted"] if granted else []))
+
+    assert status == (0 if granted else 1)
+    out = capsys.readouterr().out
+    for ref in (_UV_REF, _UV_RUNNER_REF):
+        [line] = _lines(out, ref)
+        assert line.startswith(f"{mark} ")
+
+
+def test_the_exception_does_not_cover_an_unknown_runner_release(
+    repo: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    base, head, as_of = _young_pin_change(repo)
+    registry = _uv_registry()
+    del registry.documents[_manifest_url("ghcr.io", "astral-sh/uv", "0.13.13")]
+
+    status = _run_main(
+        repo, registry, "--base", base, "--head", head, "--as-of", as_of, "--exception-granted"
+    )
+
+    assert status == 1
+    [line] = _lines(capsys.readouterr().out, _UV_RUNNER_REF)
+    assert line.startswith("FAIL ")
+    assert "publication time unavailable" in line
+
+
+@pytest.mark.parametrize(
+    ("before", "after"),
+    [
+        pytest.param([f"{_UV_RUNNER_REF}@{_OLD_DIGEST}"], [_UV_REF], id="digest-refresh"),
+        pytest.param([_UV_REF], [_UV_REF, _PY_REF], id="another-image"),
+    ],
+)
+def test_an_unchanged_runner_release_is_not_checked(
+    repo: Path, before: list[str], after: list[str]
+) -> None:
+    base = _commit(repo, {"Dockerfile": _dockerfile(*before)})
+    head = _commit(repo, {"Dockerfile": _dockerfile(*after)})
+    registry = _uv_registry()
+
+    _run_main(repo, registry, "--base", base, "--head", head)
+
+    assert registry.calls, "the changed image itself is still checked"
+    assert _manifest_url("ghcr.io", "astral-sh/uv", "0.13.13") not in registry.calls
+
+
+def test_a_first_runner_release_is_checked(repo: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    """A base that declares no uv release has nothing to compare, so the new one is checked."""
+    base = _commit(repo, {"Dockerfile": _dockerfile(_PY_REF)})
+    head = _commit(repo, {"Dockerfile": _dockerfile(_PY_REF, _UV_REF)})
+    as_of = _iso(_PUBLISHED + timedelta(days=3))
+
+    status = _run_main(repo, _uv_registry(), "--base", base, "--head", head, "--as-of", as_of)
+
+    assert status == 1
+    out = capsys.readouterr().out
+    assert f"the workflow runners would install {_UV_RUNNER_REF}\n" in out
+    [line] = _lines(out, _UV_RUNNER_REF)
+    assert line.startswith("FAIL ")
+
+
+def test_a_removed_runner_release_is_not_checked(
+    repo: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """With no uv line at the head there is no release to judge."""
+    base = _commit(repo, {"Dockerfile": _dockerfile(_PY_REF, _UV_REF)})
+    head = _commit(repo, {"Dockerfile": _dockerfile(_PY_REF)})
+    registry = _uv_registry()
+
+    assert _run_main(repo, registry, "--base", base, "--head", head) == 0
+    assert "the workflow runners would install" not in capsys.readouterr().out
+    assert not registry.calls
+
+
+def test_only_the_declaring_dockerfile_sets_the_runner_release() -> None:
+    """A uv tag in another Dockerfile is an image pin, not what the runners install."""
+    assert cooldown.runner_uv_ref({"Dockerfile": _dockerfile(_PY_REF, _UV_REF)}) == _UV_RUNNER_REF
+    assert cooldown.runner_uv_ref({"Dockerfile.bff": _dockerfile(_UV_REF)}) is None
+    assert cooldown.runner_uv_ref({"Dockerfile": _dockerfile(_PY_REF)}) is None

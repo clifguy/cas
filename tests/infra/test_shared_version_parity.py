@@ -4,7 +4,7 @@ Three versions have to agree across surfaces that are built and run by
 different toolchains: the Postgres majors (the deployed Flexible Server's, and
 the one the workstation and the CI service containers run), the Python version,
 and the Node major. ``versions.json`` at the repository root is their single
-declaration.
+declaration. The uv version is held here too, declared on ``Dockerfile``'s uv line.
 
 Consumers that can read a file when they need the value do so -- the
 infrastructure template through ``loadJsonContent`` at compile time, the
@@ -27,6 +27,7 @@ the regression it targets.
 from __future__ import annotations
 
 import json
+import os
 import re
 import subprocess
 import tomllib
@@ -36,6 +37,7 @@ from typing import Any, Final
 import pytest
 import yaml
 
+from scripts.check_image_cooldown import runner_uv_ref
 from tests.helpers.bicep import UNAVAILABLE_REASON, bicep_command, bicep_unavailable
 from tests.helpers.versions import (
     REPO_ROOT,
@@ -450,7 +452,11 @@ def test_service_images_are_the_development_major() -> None:
 # output is backed by *a* manifest read; without this it does not prove which,
 # so a prelude reading `.node.major` into an output named `python` resolves to a
 # non-empty string and passes every other check here.
+#
+# ``uv`` is the one output not read from the manifest: its declaration is the
+# ``FROM`` line of ``Dockerfile``, where Dependabot moves it.
 EXPECTED_PRELUDE_BINDINGS: Final[dict[str, str]] = {
+    "uv": "Dockerfile",
     "postgres_deploy_major": ".postgres.deploy_major",
     "postgres_dev_major": ".postgres.dev_major",
     "pgvector": ".postgres.pgvector",
@@ -459,6 +465,14 @@ EXPECTED_PRELUDE_BINDINGS: Final[dict[str, str]] = {
 }
 
 _PRELUDE_READ = re.compile(r'(\w+)="\$\(jq -er (\.[\w.]+) versions\.json\)"')
+# The one form of the uv read. It matches a full release pinned by digest and fails
+# unless exactly one line matches: an empty ``version`` input makes setup-uv install
+# the latest release without failing, so a read that found nothing must stop here.
+UV_PRELUDE_READ: Final[str] = (
+    "uv=\"$(awk -F'[:@]' "
+    "'/^FROM ghcr\\.io\\/astral-sh\\/uv:[0-9]+\\.[0-9]+\\.[0-9]+@sha256:/ "
+    "{ print $2; n++ } END { exit n != 1 }' Dockerfile)\""
+)
 _PRELUDE_ECHO = re.compile(r'echo "(\w+)=\$(\w+)"')
 
 
@@ -471,8 +485,11 @@ def _prelude_jq_reads(prelude: dict[str, Any]) -> dict[str, str]:
     """
     reads: dict[str, str] = {}
     for step in prelude.get("steps") or []:
-        for key, path in _PRELUDE_READ.findall(str((step or {}).get("run", ""))):
+        run = str((step or {}).get("run", ""))
+        for key, path in _PRELUDE_READ.findall(run):
             reads[key] = path
+        if UV_PRELUDE_READ in (line.strip() for line in run.splitlines()):
+            reads["uv"] = "Dockerfile"
     return reads
 
 
@@ -563,6 +580,10 @@ def test_versions_prelude_reads_manifest_keys_that_exist() -> None:
                 f"{EXPECTED_PRELUDE_BINDINGS[key]}; the value would resolve and every other "
                 f"check here would pass while the output carried the wrong version"
             )
+            if key == "uv":
+                assert re.fullmatch(r"\d+\.\d+\.\d+", _uv_pin(DOCKERFILE)[0])
+                checked += 1
+                continue
             value = _resolve_manifest_path(manifest_path)
             assert isinstance(value, str) and value.strip(), (
                 f"{path.name}: the versions prelude reads {manifest_path} for output "
@@ -837,6 +858,140 @@ def test_prose_names_the_declared_python_version() -> None:
 
 
 # --------------------------------------------------------------------------- #
+# uv                                                                           #
+# --------------------------------------------------------------------------- #
+
+
+def _uv_pin(dockerfile: Path) -> tuple[str, str]:
+    """The (version, digest) of the one uv image a Dockerfile builds from."""
+    found = re.findall(
+        r"^FROM ghcr\.io/astral-sh/uv:(\S+)@(sha256:[0-9a-f]{64})",
+        dockerfile.read_text(encoding="utf-8"),
+        re.MULTILINE,
+    )
+    assert len(found) == 1, f"expected one digest-pinned uv stage in {dockerfile}; found {found}"
+    return found[0]
+
+
+def _setup_uv_versions(jobs: dict[str, Any]) -> list[tuple[str, str | None]]:
+    """(job, ``version`` input or None) for every setup-uv step, None included.
+
+    A step that names no version is the regression: the action then installs
+    whatever uv is newest, so it must be reported rather than skipped. The
+    owner and name are matched in any case, as GitHub resolves them.
+    """
+    return [
+        (job_id, (step.get("with") or {}).get("version"))
+        for job_id, job in jobs.items()
+        for step in (job or {}).get("steps") or []
+        if str((step or {}).get("uses", "")).lower().startswith("astral-sh/setup-uv@")
+    ]
+
+
+def test_every_setup_uv_step_installs_the_declared_version() -> None:
+    """Each setup-uv step takes its version from the prelude, and only from it."""
+    sites = [
+        (path.name, job_id, version)
+        for path in sorted(WORKFLOWS_DIR.glob("*.y*ml"))
+        for job_id, version in _setup_uv_versions(_workflow_jobs(path))
+    ]
+    assert sites, f"no setup-uv steps found under {WORKFLOWS_DIR}"
+    unbound = [s for s in sites if s[2] != "${{ needs.versions.outputs.uv }}"]
+    assert not unbound, (
+        "every setup-uv step must install the uv the versions prelude reads from Dockerfile; "
+        f"these do not: {unbound}"
+    )
+
+
+def _uv_preludes() -> dict[str, dict[str, Any]]:
+    """The versions prelude of each workflow that installs uv."""
+    found: dict[str, dict[str, Any]] = {}
+    for path in sorted(WORKFLOWS_DIR.glob("*.y*ml")):
+        jobs = _workflow_jobs(path)
+        if _setup_uv_versions(jobs):
+            assert "versions" in jobs, f"{path.name} installs uv but has no versions prelude"
+            found[path.name] = jobs["versions"]
+    return found
+
+
+def test_every_uv_prelude_checks_out_and_reads_the_dockerfile() -> None:
+    """The read is the one canonical line, and the file it reads is checked out."""
+    preludes = _uv_preludes()
+    assert preludes, f"no workflow under {WORKFLOWS_DIR} installs uv"
+    for name, prelude in preludes.items():
+        assert _prelude_jq_writes(prelude).get("uv") == "Dockerfile", (
+            f"{name}: the versions prelude does not emit uv through {UV_PRELUDE_READ}"
+        )
+        [checkout] = [
+            s for s in prelude["steps"] if str(s.get("uses", "")).startswith("actions/checkout@")
+        ]
+        sparse = (checkout.get("with") or {}).get("sparse-checkout")
+        assert sparse is None or {"/Dockerfile", "/versions.json"} <= set(sparse.split()), (
+            f"{name}: the sparse checkout {sparse!r} omits a file the prelude reads"
+        )
+
+
+_UV_FROM: Final[str] = "FROM ghcr.io/astral-sh/uv:{tag}@sha256:" + "a" * 64 + " AS uv\n"
+
+
+@pytest.mark.parametrize(
+    ("dockerfile", "expected"),
+    [
+        pytest.param("FROM python:3.15\n" + _UV_FROM.format(tag="0.13.13"), "0.13.13", id="pin"),
+        pytest.param("FROM python:3.15\n", None, id="missing"),
+        pytest.param(_UV_FROM.format(tag="0.13.13") * 2, None, id="duplicate"),
+        pytest.param(_UV_FROM.format(tag="latest"), None, id="latest"),
+        pytest.param(_UV_FROM.format(tag="0.13"), None, id="partial-version"),
+        pytest.param("FROM ghcr.io/astral-sh/uv:0.13.13 AS uv\n", None, id="no-digest"),
+        pytest.param("# " + _UV_FROM.format(tag="0.13.13"), None, id="commented-out"),
+    ],
+)
+def test_the_prelude_step_emits_the_pin_or_fails(
+    tmp_path: Path, dockerfile: str, expected: str | None
+) -> None:
+    """Each workflow's own step, run as written, under the runner's default shell."""
+    (tmp_path / "Dockerfile").write_text(dockerfile, encoding="utf-8")
+    (tmp_path / "versions.json").write_text(
+        VERSIONS_MANIFEST.read_text(encoding="utf-8"), encoding="utf-8"
+    )
+    for name, prelude in _uv_preludes().items():
+        [run] = [s["run"] for s in prelude["steps"] if "run" in s]
+        output = tmp_path / f"{name}.output"
+        output.touch()
+        done = subprocess.run(
+            ["bash", "-e", "-c", run],
+            cwd=tmp_path,
+            env={"PATH": os.environ["PATH"], "GITHUB_OUTPUT": str(output)},
+            check=False,
+            capture_output=True,
+            text=True,
+        )
+        emitted = [ln for ln in output.read_text().splitlines() if ln.startswith("uv=")]
+        if expected is None:
+            assert done.returncode != 0, f"{name}: the step passed on an unusable uv pin"
+            assert emitted == [], name
+        else:
+            assert done.returncode == 0, f"{name}: {done.stderr}"
+            assert emitted == [f"uv={expected}"], name
+    if dockerfile.count("FROM ghcr.io/astral-sh/uv") < 2:
+        image = f"ghcr.io/astral-sh/uv:{expected}" if expected else None
+        assert runner_uv_ref({"Dockerfile": dockerfile}) == image, (
+            "the cooldown check must read the same runner version the workflows do"
+        )
+
+
+def test_both_container_images_pin_the_same_uv() -> None:
+    """``Dockerfile`` declares the version; ``Dockerfile.bff`` restates it."""
+    assert _uv_pin(DOCKERFILE_BFF) == _uv_pin(DOCKERFILE)
+
+
+def test_the_cooldown_check_reads_the_declared_uv() -> None:
+    """The check skips a file it cannot parse, so it must parse the real one."""
+    declared = {"Dockerfile": DOCKERFILE.read_text(encoding="utf-8")}
+    assert runner_uv_ref(declared) == f"ghcr.io/astral-sh/uv:{_uv_pin(DOCKERFILE)[0]}"
+
+
+# --------------------------------------------------------------------------- #
 # Node                                                                         #
 # --------------------------------------------------------------------------- #
 
@@ -1066,3 +1221,14 @@ def test_control_major_parser_rejects_an_unresolvable_spec() -> None:
     assert major_of("^24.13.2") == 24
     with pytest.raises(ValueError):
         major_of("latest")
+
+
+def test_control_setup_uv_walk_reports_a_step_that_names_no_version() -> None:
+    """A missing input is a finding, and a step of another action is not."""
+    jobs = {
+        "bare": {"steps": [{"uses": "astral-sh/setup-uv@abc"}]},
+        "floating": {"steps": [{"uses": "astral-sh/setup-uv@abc", "with": {"version": "latest"}}]},
+        "recased": {"steps": [{"uses": "Astral-sh/Setup-UV@abc"}]},
+        "other": {"steps": [{"uses": "actions/checkout@abc"}, {"run": "uv sync"}]},
+    }
+    assert _setup_uv_versions(jobs) == [("bare", None), ("floating", "latest"), ("recased", None)]
