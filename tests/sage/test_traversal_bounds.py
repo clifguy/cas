@@ -699,7 +699,7 @@ async def test_catalog_query_lets_a_timeout_through_untranslated(pg_dsn, pg_sche
         with pytest.raises(psycopg.errors.QueryCanceled) as caught:
             store = PostgresGraphStore(pool)
             if call == "search_abstracts":
-                await store.search_abstracts("anything")
+                await store.search_abstracts("anything", demoted_lifecycle_statuses=frozenset())
             else:
                 await getattr(store, call)()
         assert not isinstance(caught.value, StorageQueryError)

@@ -9,6 +9,7 @@ title indexing in chunks, semantic abstract surfacing on DocumentSummary,
 and two-pass abstract-boosted retrieval.
 """
 
+import copy
 import hashlib
 import inspect
 import json
@@ -32,6 +33,7 @@ from sage.api.errors import (
     PipelineIncompleteError,
     translate_validation_error,
 )
+from sage.config import VaultConfig
 from sage.models.enums import (
     EdgeType,
     FacetField,
@@ -1727,15 +1729,16 @@ async def test_explicit_failed_filter_returns_failed_doc_metadata_boost(
 
 
 # ---------------------------------------------------------------------------
-# BH-069: Active lifecycle tier sort -- active always ranks above non-active
+# BH-069: Lifecycle tier sort -- displaced documents rank below the rest
 # ---------------------------------------------------------------------------
 
 
 async def test_bh_069_active_lifecycle_ranks_higher(
     graph_store, stub_content_store, seeded_embedding_provider, retrieval_service
 ):
-    """Active documents always rank above non-active via lifecycle tier sort,
-    even when the non-active document has a higher content relevance score.
+    """A displaced (archived) document ranks below active and completed ones
+    even when it has the highest content relevance score, while completed
+    competes with active on score rather than sitting below it.
     """
     doc_active = _make_doc(_id("doc_active"), lifecycle_status="active")
     doc_completed = _make_doc(_id("doc_completed"), lifecycle_status="completed")
@@ -1745,7 +1748,7 @@ async def test_bh_069_active_lifecycle_ranks_higher(
     await graph_store.insert_document(doc_archived)
 
     # Give the archived doc MORE matching terms so it scores higher in BM25.
-    # The tier sort must still place the active doc first.
+    # The tier sort must still place it below both of the others.
     active_content = "Report filing process."
     archived_content = "Report filing process for clinical normalization review."
     completed_content = "Report filing process for clinical normalization."
@@ -1779,15 +1782,19 @@ async def test_bh_069_active_lifecycle_ranks_higher(
     assert _id("doc_completed") in doc_ids
     assert _id("doc_archived") in doc_ids
 
-    # Active document must appear before both non-active documents
     active_idx = doc_ids.index(_id("doc_active"))
     completed_idx = doc_ids.index(_id("doc_completed"))
     archived_idx = doc_ids.index(_id("doc_archived"))
-    assert active_idx < completed_idx, (
-        f"Active ({active_idx}) should rank above completed ({completed_idx})"
-    )
     assert active_idx < archived_idx, (
         f"Active ({active_idx}) should rank above archived ({archived_idx})"
+    )
+    assert completed_idx < archived_idx, (
+        f"Completed ({completed_idx}) should rank above archived ({archived_idx})"
+    )
+    # The completed doc matches more query terms than the active one, and
+    # with no tier between them its score decides.
+    assert completed_idx < active_idx, (
+        f"Completed ({completed_idx}) should outrank active ({active_idx}) on score"
     )
 
 
@@ -1845,6 +1852,343 @@ async def test_bh_069_deterministic_mode_unaffected(
     # Deterministic results have no relevance scores -- salience rerank is skipped
     for hit in response.results:
         assert hit.relevance_score is None
+
+
+# ---------------------------------------------------------------------------
+# BH-069: The lifecycle tier demotes displaced documents only
+#
+# A document is displaced when its state is one a supersession lands in for
+# its doc_type, or the engine-reserved relocated state. Every other state --
+# completed among them -- competes with active on score. Each scenario seeds
+# the displaced or demoted-candidate document with the query text itself, so
+# the score alone would rank it first and only the tier can move it.
+# ---------------------------------------------------------------------------
+
+_TIER_MODES = [
+    pytest.param(RetrievalMode.SEMANTIC, False, id="vector"),
+    pytest.param(RetrievalMode.SEMANTIC, True, id="hybrid"),
+    pytest.param(RetrievalMode.KEYWORD, False, id="keyword"),
+]
+
+
+def _tier_request(mode: RetrievalMode, use_hybrid: bool, query: str, limit: int = 10):
+    return DiscoverRequest(mode=mode, query=query, use_hybrid=use_hybrid, limit=limit)
+
+
+async def _seed(graph_store, content_store, embedder, doc, text: str | list[str]) -> None:
+    """Insert ``doc`` and index its text, one chunk per entry of a list.
+
+    A competitor spreads the query's terms over two chunks: it still matches
+    a conjunctive keyword query, but its best chunk carries only some of the
+    terms, so it scores strictly below a document holding them all in one.
+    """
+    texts = [text] if isinstance(text, str) else text
+    await graph_store.insert_document(doc)
+    await _index_doc_chunks(
+        content_store,
+        embedder,
+        doc.id,
+        [(f"Section {i + 1}", t) for i, t in enumerate(texts)],
+    )
+
+
+def _service_for(graph_store, content_store, embedder, config_dict) -> RetrievalService:
+    return RetrievalService(
+        graph_store=graph_store,
+        content_store=content_store,
+        embedding_provider=embedder,
+        config=VaultConfig.model_validate(config_dict),
+    )
+
+
+@pytest.mark.parametrize(("mode", "use_hybrid"), _TIER_MODES)
+async def test_bh_069_completed_document_competes_with_active_on_score(
+    graph_store, stub_content_store, seeded_embedding_provider, retrieval_service, mode, use_hybrid
+):
+    """A completed document whose text is the query ranks first even when more
+    than ``limit`` active candidates come back: finished is not displaced."""
+    query = "invoice reconciliation"
+    for i in range(5):
+        await _seed(
+            graph_store,
+            stub_content_store,
+            seeded_embedding_provider,
+            _make_doc(_id(f"tier_ac1_active_{i}")),
+            [f"invoice appendix number {i}", f"reconciliation ledger number {i}"],
+        )
+    await _seed(
+        graph_store,
+        stub_content_store,
+        seeded_embedding_provider,
+        _make_doc(_id("tier_ac1_completed"), lifecycle_status="completed"),
+        query,
+    )
+
+    response = await retrieval_service.discover(_tier_request(mode, use_hybrid, query, limit=3))
+
+    ids = [h.document.id for h in response.results]
+    assert ids[0] == _id("tier_ac1_completed"), ids
+
+
+@pytest.mark.parametrize("head_status", ["active", "completed"])
+@pytest.mark.parametrize(("mode", "use_hybrid"), _TIER_MODES)
+async def test_bh_069_chain_head_ranks_above_archived_predecessor(
+    graph_store,
+    stub_content_store,
+    seeded_embedding_provider,
+    retrieval_service,
+    mode,
+    use_hybrid,
+    head_status,
+):
+    """The head of a supersede chain outranks its archived predecessor on an
+    identifier lookup, whether the head is active or completed, even when the
+    predecessor's wording matches the query better."""
+    query = "PV07 claims"
+    await _seed(
+        graph_store,
+        stub_content_store,
+        seeded_embedding_provider,
+        _make_doc(_id("tier_ac2_head"), lifecycle_status=head_status, version_label="v2"),
+        ["PV07 analysis and prior art review", "claims chart for the second office action"],
+    )
+    await _seed(
+        graph_store,
+        stub_content_store,
+        seeded_embedding_provider,
+        _make_doc(_id("tier_ac2_pred"), lifecycle_status="archived", version_label="v1"),
+        query,
+    )
+
+    response = await retrieval_service.discover(_tier_request(mode, use_hybrid, query))
+
+    ids = [h.document.id for h in response.results]
+    assert ids.index(_id("tier_ac2_head")) < ids.index(_id("tier_ac2_pred")), ids
+
+
+@pytest.mark.parametrize(("mode", "use_hybrid"), _TIER_MODES)
+async def test_bh_069_archived_ranks_below_active_and_completed(
+    graph_store, stub_content_store, seeded_embedding_provider, retrieval_service, mode, use_hybrid
+):
+    """An archived document ranks below active and completed documents even
+    when its own score is the highest of the three."""
+    query = "respiratory rate estimation"
+    await _seed(
+        graph_store,
+        stub_content_store,
+        seeded_embedding_provider,
+        _make_doc(_id("tier_ac3_active")),
+        ["respiratory rate from wearable sensors", "estimation method used in clinic"],
+    )
+    await _seed(
+        graph_store,
+        stub_content_store,
+        seeded_embedding_provider,
+        _make_doc(_id("tier_ac3_completed"), lifecycle_status="completed"),
+        ["respiratory rate study closed out", "estimation error measured in spring"],
+    )
+    await _seed(
+        graph_store,
+        stub_content_store,
+        seeded_embedding_provider,
+        _make_doc(_id("tier_ac3_archived"), lifecycle_status="archived"),
+        query,
+    )
+
+    response = await retrieval_service.discover(_tier_request(mode, use_hybrid, query))
+
+    ids = [h.document.id for h in response.results]
+    archived_idx = ids.index(_id("tier_ac3_archived"))
+    assert ids.index(_id("tier_ac3_active")) < archived_idx, ids
+    assert ids.index(_id("tier_ac3_completed")) < archived_idx, ids
+
+
+async def test_bh_069_relocated_ranks_below_active(
+    graph_store, stub_content_store, seeded_embedding_provider, retrieval_service
+):
+    """A relocated document -- its live version moved to another vault -- is
+    displaced, so it ranks below an active document it outscores."""
+    query = "vendor onboarding procedure"
+    await _seed(
+        graph_store,
+        stub_content_store,
+        seeded_embedding_provider,
+        _make_doc(_id("tier_rel_active")),
+        "vendor onboarding procedure revision for the procurement office",
+    )
+    await _seed(
+        graph_store,
+        stub_content_store,
+        seeded_embedding_provider,
+        _make_doc(_id("tier_rel_moved"), lifecycle_status="relocated"),
+        query,
+    )
+
+    response = await retrieval_service.discover(_tier_request(RetrievalMode.SEMANTIC, False, query))
+
+    ids = [h.document.id for h in response.results]
+    assert ids.index(_id("tier_rel_active")) < ids.index(_id("tier_rel_moved")), ids
+
+
+def _custom_vocabulary_config(base: dict) -> dict:
+    """A vault replacing the base lifecycle: no `completed`, no `archived`."""
+    config = copy.deepcopy(base)
+    config["lifecycle"] = {
+        "base_states_required": False,
+        "states": [
+            {"value": "open", "label": "Open"},
+            {"value": "done", "label": "Done", "satisfies_dependency": True},
+            {"value": "retired", "label": "Retired", "is_terminal": True},
+        ],
+        "transitions": [
+            {"from_state": "(new)", "action": "ingest", "to_state": "open"},
+            {
+                "from_state": "open",
+                "action": "supersede",
+                "to_state": "retired",
+                "creates_edge": "supersedes",
+            },
+            {"from_state": "open", "action": "finish", "to_state": "done"},
+        ],
+    }
+    return config
+
+
+async def test_bh_069_custom_vocabulary_reads_its_own_declaration(
+    graph_store, stub_content_store, seeded_embedding_provider, minimal_vault_config_dict
+):
+    """A vault without `completed` gets the same ordering from its own
+    lifecycle: its finished state competes on score, and the state its
+    supersession lands in is demoted."""
+    service = _service_for(
+        graph_store,
+        stub_content_store,
+        seeded_embedding_provider,
+        _custom_vocabulary_config(minimal_vault_config_dict),
+    )
+    query = "badge access review"
+    for i in range(5):
+        await _seed(
+            graph_store,
+            stub_content_store,
+            seeded_embedding_provider,
+            _make_doc(_id(f"tier_cv_open_{i}"), lifecycle_status="open"),
+            f"badge access review notes for building wing number {i}",
+        )
+    await _seed(
+        graph_store,
+        stub_content_store,
+        seeded_embedding_provider,
+        _make_doc(_id("tier_cv_done"), lifecycle_status="done"),
+        query,
+    )
+
+    finished = await service.discover(_tier_request(RetrievalMode.SEMANTIC, False, query, 3))
+    assert finished.results[0].document.id == _id("tier_cv_done"), [
+        h.document.id for h in finished.results
+    ]
+
+    retired_query = "door controller firmware"
+    await _seed(
+        graph_store,
+        stub_content_store,
+        seeded_embedding_provider,
+        _make_doc(_id("tier_cv_open_head"), lifecycle_status="open"),
+        "door controller firmware rollout plan for the east campus",
+    )
+    await _seed(
+        graph_store,
+        stub_content_store,
+        seeded_embedding_provider,
+        _make_doc(_id("tier_cv_retired"), lifecycle_status="retired"),
+        retired_query,
+    )
+
+    retired = await service.discover(_tier_request(RetrievalMode.SEMANTIC, False, retired_query))
+    ids = [h.document.id for h in retired.results]
+    assert ids.index(_id("tier_cv_open_head")) < ids.index(_id("tier_cv_retired")), ids
+
+
+def _scoped_supersession_config(base: dict) -> dict:
+    """Supersession lands in `shelved` for memos and in `archived` for notes.
+
+    `shelved` itself is unscoped: a note reaches it by `shelve`, which is not
+    a supersession, so for a note it is a resting state, not a displacement.
+    """
+    config = copy.deepcopy(base)
+    lifecycle = config["lifecycle"]
+    lifecycle["states"].append({"value": "shelved", "label": "Shelved"})
+    for row in lifecycle["transitions"]:
+        if row["action"] == "supersede":
+            row["doc_types"] = ["note"]
+    lifecycle["transitions"].append(
+        {
+            "from_state": "active",
+            "action": "supersede",
+            "to_state": "shelved",
+            "creates_edge": "supersedes",
+            "doc_types": ["memo"],
+        }
+    )
+    lifecycle["transitions"].append(
+        {"from_state": "active", "action": "shelve", "to_state": "shelved"}
+    )
+    return config
+
+
+async def test_bh_069_displacement_is_read_per_doc_type(
+    graph_store, stub_content_store, seeded_embedding_provider, minimal_vault_config_dict
+):
+    """A state a supersession lands in for one doc_type is displacing for that
+    doc_type only; another doc_type holding the same state competes on score."""
+    service = _service_for(
+        graph_store,
+        stub_content_store,
+        seeded_embedding_provider,
+        _scoped_supersession_config(minimal_vault_config_dict),
+    )
+    memo_query = "travel policy memo"
+    await _seed(
+        graph_store,
+        stub_content_store,
+        seeded_embedding_provider,
+        _make_doc(_id("tier_sc_memo_active"), doc_type="memo"),
+        "travel policy memo for the finance committee in the new year",
+    )
+    await _seed(
+        graph_store,
+        stub_content_store,
+        seeded_embedding_provider,
+        _make_doc(_id("tier_sc_memo_shelved"), lifecycle_status="shelved", doc_type="memo"),
+        memo_query,
+    )
+    note_query = "server room humidity"
+    await _seed(
+        graph_store,
+        stub_content_store,
+        seeded_embedding_provider,
+        _make_doc(_id("tier_sc_note_active"), doc_type="note"),
+        "server room humidity readings collected over the long weekend",
+    )
+    await _seed(
+        graph_store,
+        stub_content_store,
+        seeded_embedding_provider,
+        _make_doc(_id("tier_sc_note_shelved"), lifecycle_status="shelved", doc_type="note"),
+        note_query,
+    )
+
+    memos = await service.discover(_tier_request(RetrievalMode.SEMANTIC, False, memo_query))
+    memo_ids = [h.document.id for h in memos.results]
+    assert memo_ids.index(_id("tier_sc_memo_active")) < memo_ids.index(
+        _id("tier_sc_memo_shelved")
+    ), memo_ids
+
+    notes = await service.discover(_tier_request(RetrievalMode.SEMANTIC, False, note_query))
+    note_ids = [h.document.id for h in notes.results]
+    assert note_ids.index(_id("tier_sc_note_shelved")) < note_ids.index(
+        _id("tier_sc_note_active")
+    ), note_ids
 
 
 # ---------------------------------------------------------------------------
@@ -4879,7 +5223,7 @@ async def test_bh_111_abstract_boost_composes_with_lifecycle_tier(
     seeded_embedding_provider,
     retrieval_service,
 ):
-    """Lifecycle tier sort (BH-069) places active above draft even when both
+    """Lifecycle tier sort (BH-069) places active above archived even when both
     receive the abstract boost."""
     shared_content = "Respiratory rate estimation from photoplethysmography."
     shared_abstract = "Respiratory rate analysis using PPG signal processing."
@@ -4891,7 +5235,7 @@ async def test_bh_111_abstract_boost_composes_with_lifecycle_tier(
     )
     doc_draft = _make_doc(
         _id("sal_draft"),
-        lifecycle_status="draft",
+        lifecycle_status="archived",
         semantic_abstract=shared_abstract,
     )
     await graph_store.insert_document(doc_active)
@@ -9384,7 +9728,9 @@ async def test_a_non_active_filter_still_receives_an_abstract_boost(
     # rather than left to the docstring: delete them and the cut is no longer
     # full, the abstract-matching document survives it unfiltered, and the
     # test passes against the very order it exists to reject.
-    unfiltered_cut = await graph_store.search_abstracts(_BOOST_TAG, limit=100)
+    unfiltered_cut = await graph_store.search_abstracts(
+        _BOOST_TAG, limit=100, demoted_lifecycle_statuses=frozenset({"superseded"})
+    )
     assert boosted.id not in {d.id for d in unfiltered_cut}, (
         "fixture: the active documents must fill the abstract cut ahead of the superseded one"
     )
@@ -9402,6 +9748,171 @@ async def test_a_non_active_filter_still_receives_an_abstract_boost(
     assert boosted_scores[boosted.id] == pytest.approx(baseline[boosted.id] * 1.30), (
         "the abstract boost did not fire: its cut was filled with active "
         "documents the caller's lifecycle filter excludes"
+    )
+
+
+async def test_a_completed_metadata_match_survives_a_full_boost_cut(
+    graph_store, stub_content_store, seeded_embedding_provider, retrieval_service
+):
+    """The metadata boost's cut does not drop a completed match for active ones.
+
+    More active documents than the cap match the query by tag, and so does one
+    completed document, the most recently dated of them all. Nothing else in
+    the result can admit it: no passage carries the term. If the cut still put
+    active documents first, the completed document would never reach the
+    result; ranked as the rerank ranks, it survives the cut and, newest of the
+    boosted set, leads.
+    """
+    for n in range(_OVER_CAP):
+        await graph_store.insert_document(
+            _make_doc(_id(f"mb_active_{n}"), tags=[_BOOST_TAG], document_date="2024-01-01")
+        )
+    completed = _make_doc(
+        _id("mb_completed"),
+        lifecycle_status="completed",
+        tags=[_BOOST_TAG],
+        document_date="2026-06-01",
+    )
+    await graph_store.insert_document(completed)
+
+    response = await retrieval_service.discover(
+        DiscoverRequest(mode=RetrievalMode.KEYWORD, query=_BOOST_TAG, limit=5)
+    )
+
+    assert response.results, "precondition: the metadata boost must admit documents here"
+    assert response.results[0].document.id == completed.id, [
+        h.document.id for h in response.results
+    ]
+
+
+async def test_a_completed_abstract_match_survives_a_full_boost_cut(
+    graph_store, stub_content_store, seeded_embedding_provider, retrieval_service
+):
+    """The abstract boost fires for a completed document behind a full cut.
+
+    The abstract boost only rescales documents already in the result, so the
+    discriminator is the score against the same request with the prefilter off.
+    More active documents than the cap carry a matching abstract, which fills an
+    active-first cut and leaves the completed document unboosted. No filter is
+    supplied, so nothing but the cut's own order decides whether it is ranked.
+    """
+    for n in range(_OVER_CAP):
+        await graph_store.insert_document(
+            _make_doc(
+                _id(f"cb_active_{n}"),
+                document_date="2024-01-01",
+                semantic_abstract=f"Concerning {_BOOST_TAG} matters.",
+            )
+        )
+    completed = _make_doc(
+        _id("cb_completed"),
+        lifecycle_status="completed",
+        document_date="2026-06-01",
+        semantic_abstract=f"Concerning {_BOOST_TAG} matters.",
+    )
+    await graph_store.insert_document(completed)
+    await _index_doc_chunks(
+        stub_content_store,
+        seeded_embedding_provider,
+        completed.id,
+        [("Section 1", f"A passage about {_BOOST_TAG} and its consequences.")],
+    )
+
+    async def _score(use_prefilter: bool) -> float:
+        response = await retrieval_service.discover(
+            DiscoverRequest(
+                mode=RetrievalMode.KEYWORD,
+                query=_BOOST_TAG,
+                use_abstract_prefilter=use_prefilter,
+            )
+        )
+        scores = {h.document.id: h.relevance_score for h in response.results}
+        assert completed.id in scores, "precondition: the term search must return it"
+        return scores[completed.id]
+
+    baseline = await _score(False)
+    assert await _score(True) == pytest.approx(baseline * 1.30), (
+        "the abstract boost did not fire for the completed document"
+    )
+
+
+async def test_an_archived_metadata_match_stays_behind_a_full_boost_cut(
+    graph_store, stub_content_store, seeded_embedding_provider, retrieval_service
+):
+    """The other half of the pair above: a displaced match is still cut.
+
+    The same shape with an archived document in place of the completed one,
+    again the newest. The cut must sort it behind the active matches, so a full
+    cap of them leaves it out of the result altogether. A cut that ignored
+    lifecycle would keep it as the newest match and return it.
+    """
+    for n in range(_OVER_CAP):
+        await graph_store.insert_document(
+            _make_doc(_id(f"ma_active_{n}"), tags=[_BOOST_TAG], document_date="2024-01-01")
+        )
+    archived = _make_doc(
+        _id("ma_archived"),
+        lifecycle_status="archived",
+        tags=[_BOOST_TAG],
+        document_date="2026-06-01",
+    )
+    await graph_store.insert_document(archived)
+
+    response = await retrieval_service.discover(
+        DiscoverRequest(mode=RetrievalMode.KEYWORD, query=_BOOST_TAG, limit=100)
+    )
+
+    ids = [h.document.id for h in response.results]
+    assert len(ids) == 100, "precondition: the metadata boost must fill the result"
+    assert archived.id not in ids, "the boost cut kept a displaced document over active ones"
+
+
+async def test_an_archived_abstract_match_stays_behind_a_full_boost_cut(
+    graph_store, stub_content_store, seeded_embedding_provider, retrieval_service
+):
+    """A displaced document behind a full abstract cut is not boosted.
+
+    The archived document is the newest abstract match and the only one with
+    a passage, so the term search returns it; behind a full cap of active
+    matches the cut must leave it out, and its score must equal the run with
+    the prefilter off. A cut that ignored lifecycle would boost it.
+    """
+    for n in range(_OVER_CAP):
+        await graph_store.insert_document(
+            _make_doc(
+                _id(f"aa_active_{n}"),
+                document_date="2024-01-01",
+                semantic_abstract=f"Concerning {_BOOST_TAG} matters.",
+            )
+        )
+    archived = _make_doc(
+        _id("aa_archived"),
+        lifecycle_status="archived",
+        document_date="2026-06-01",
+        semantic_abstract=f"Concerning {_BOOST_TAG} matters.",
+    )
+    await graph_store.insert_document(archived)
+    await _index_doc_chunks(
+        stub_content_store,
+        seeded_embedding_provider,
+        archived.id,
+        [("Section 1", f"A passage about {_BOOST_TAG} and its consequences.")],
+    )
+
+    async def _score(use_prefilter: bool) -> float:
+        response = await retrieval_service.discover(
+            DiscoverRequest(
+                mode=RetrievalMode.KEYWORD,
+                query=_BOOST_TAG,
+                use_abstract_prefilter=use_prefilter,
+            )
+        )
+        scores = {h.document.id: h.relevance_score for h in response.results}
+        assert archived.id in scores, "precondition: the term search must return it"
+        return scores[archived.id]
+
+    assert await _score(True) == pytest.approx(await _score(False)), (
+        "the abstract boost fired for a displaced document behind a full cut"
     )
 
 

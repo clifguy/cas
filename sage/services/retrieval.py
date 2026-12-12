@@ -2147,6 +2147,7 @@ class RetrievalService:
             request.query,
             limit=_BOOST_CUT_LIMIT,
             filters=self._boost_filters(request),
+            demoted_lifecycle_statuses=self._config.lifecycle.displaced_states(),
         )
         if not metadata_docs:
             return hits
@@ -2238,6 +2239,7 @@ class RetrievalService:
             request.query,
             limit=_BOOST_CUT_LIMIT,
             filters=self._boost_filters(request),
+            demoted_lifecycle_statuses=self._config.lifecycle.displaced_states(),
         )
         abstract_doc_ids = {doc.id for doc in abstract_docs}
 
@@ -2268,10 +2270,14 @@ class RetrievalService:
     ) -> list[DiscoverHit]:
         """Apply lifecycle tier sort and recency boost.
 
-        BH-069: Active documents always rank above non-active documents.
-        Sorting is by (lifecycle_tier, score) where active = 0, other = 1.
-        This guarantees the active head of a supersedes chain is always the
-        top result for code-based lookups.
+        BH-069: Displaced documents rank below every other document.
+        Sorting is by (lifecycle_tier, score) where a document whose state
+        the vault declares displacing for its doc_type is tier 1 and every
+        other document is tier 0 (see
+        ``LifecycleConfig.displaced_states``). This keeps the head of a
+        supersedes chain above the versions it replaced on code-based
+        lookups, while a completed document -- finished, not displaced --
+        competes with active ones on score.
 
         BH-070: Within each tier, documents with recent dates receive an
         additional decaying multiplicative boost.
@@ -2299,14 +2305,18 @@ class RetrievalService:
 
             hit.relevance_score = score
 
-        # BH-069: Sort by (lifecycle_tier, score desc).
-        # Active documents (tier 0) always rank above non-active (tier 1).
-        hits.sort(
-            key=lambda h: (
-                0 if h.document.lifecycle_status == "active" else 1,
-                -(h.relevance_score or 0.0),
-            ),
-        )
+        # BH-069: Sort by (lifecycle_tier, score desc). Displaced documents
+        # (tier 1) rank below every other document (tier 0). The displaced
+        # set is read once per doc_type for this call.
+        displaced: dict[str | None, frozenset[str]] = {}
+
+        def tier(hit: DiscoverHit) -> int:
+            doc_type = hit.document.doc_type
+            if doc_type not in displaced:
+                displaced[doc_type] = self._config.lifecycle.displaced_states(doc_type)
+            return 1 if hit.document.lifecycle_status in displaced[doc_type] else 0
+
+        hits.sort(key=lambda h: (tier(h), -(h.relevance_score or 0.0)))
         return hits
 
     @staticmethod

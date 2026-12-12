@@ -1682,32 +1682,45 @@ race conditions inherent in the background-task model.
 
 ## Salience Reranking
 
-### TEST-SAGE-BH-069: Active lifecycle tier sort in semantic retrieval
+### TEST-SAGE-BH-069: Displaced-document lifecycle tier sort in retrieval
 
 **Artifact:** `sage/services/retrieval.py` (_rerank_salience)
 **Category:** retrieval, salience
 
-**Decision:** Documents with `lifecycle_status="active"` always rank above
-non-active documents in semantic and keyword retrieval modes, regardless of
-content relevance score. Salience reranking sorts by (lifecycle_tier, score)
-where active = tier 0 and all other statuses = tier 1. Agents that need
-superseded or archived versions traverse the supersedes chain from the active
-head rather than relying on search ranking.
+**Decision:** Displaced documents rank below every other document in
+semantic, hybrid and keyword retrieval, regardless of content relevance score.
+A document is displaced when its `lifecycle_status` is a state a `supersede`
+transition lands in for its doc_type, or `relocated`, as
+`LifecycleConfig.displaced_states` derives from the vault's own lifecycle.
+Salience reranking sorts by (lifecycle_tier, score) where displaced = tier 1
+and every other state = tier 0. A completed document is finished, not
+displaced, so it competes with active documents on score. Agents that need
+superseded versions traverse the supersedes chain from the head rather than
+relying on search ranking.
 
-**Precondition:** Two documents indexed. Doc A: `lifecycle_status="active"`,
-lower content score. Doc B: `lifecycle_status="archived"`, higher content score.
+**Precondition:** Doc A: `lifecycle_status="active"`, lower content score.
+Doc B: `lifecycle_status="archived"`, highest content score. Doc C:
+`lifecycle_status="completed"`, higher content score than Doc A. With more
+than `limit` active candidates, a completed document whose text is the query.
 
-**Input:** `discover(mode="semantic", query="matching query")`
+**Input:** `discover(mode="semantic"|"keyword", query="matching query")`
 
 **Expected:**
-- Both documents appear in results.
-- Doc A ranks above Doc B despite Doc B having a higher content score.
+- Doc A and Doc C both rank above Doc B despite Doc B having the highest
+  content score.
+- Doc C ranks above Doc A: no tier separates them, so score decides.
+- The completed document whose text is the query ranks first, ahead of the
+  active candidates, rather than being cut at `limit`.
+- A chain head, active or completed, ranks above its archived predecessor.
+- A vault replacing the base vocabulary, or scoping supersession per doc_type,
+  gets the same ordering from its own declaration.
 
 **Rationale:** For code-based lookups (the dominant retrieval pattern), every
 version of a document matches equally on content, metadata, and abstract. A
-multiplicative boost was insufficient to guarantee the active version ranked
-first. Agents retrieve historical versions via supersedes chain traversal,
-so search ranking does not need to preserve that capability.
+multiplicative boost was insufficient to guarantee the head ranked first.
+Demoting every non-active state also buried finished work -- closed tickets,
+paid invoices -- below loosely related active candidates and cut it at
+`limit`, so the tier demotes only what something else now stands in for.
 
 
 ### TEST-SAGE-BH-070: Recency boost in semantic retrieval
@@ -2711,11 +2724,11 @@ signals. The abstract boost is an independent signal that should compose with
 **Category:** retrieval, abstraction, salience
 
 **Decision:** The abstract boost is applied before salience reranking. The
-lifecycle tier sort (BH-069) then ensures active documents rank above non-active
-documents regardless of abstract-boosted score magnitude.
+lifecycle tier sort (BH-069) then ensures displaced documents rank below the
+rest regardless of abstract-boosted score magnitude.
 
 **Precondition:** Two documents with matching abstracts. Document A has
-`lifecycle_status = active`. Document B has `lifecycle_status = draft`.
+`lifecycle_status = active`. Document B has `lifecycle_status = archived`.
 Both have identical chunk content and abstract text.
 
 **Input:** `discover(mode: semantic, query: <matching both abstracts>)`
@@ -2725,8 +2738,8 @@ Both have identical chunk content and abstract text.
 - Document A ranks above Document B due to lifecycle tier sort (BH-069).
 
 **Rationale:** Salience reranking captures signals (recency, lifecycle) that are
-orthogonal to abstract relevance. The tier sort guarantees active documents
-surface first; within each tier, abstract-boosted scores and recency still
+orthogonal to abstract relevance. The tier sort guarantees displaced documents
+surface last; within each tier, abstract-boosted scores and recency still
 differentiate.
 
 ### TEST-SAGE-BH-112: document_ids filter constrains keyword search to specified documents
