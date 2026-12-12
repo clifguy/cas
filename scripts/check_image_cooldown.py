@@ -52,13 +52,33 @@ change:
    naming the reference, its publication time and the moment it becomes
    eligible. A reference whose publication time cannot be read fails as well,
    saying so: an unknown age is not evidence of a sufficient one. A failed run
-   passes when re-run after the eligibility time, with nothing else changed.
+   passes when re-run at or after the printed eligibility time, with nothing
+   else changed: a time is printed to the microsecond whenever it has a
+   fractional second, so the printed instant is never earlier than the one the
+   verdict compares against.
+
+5. ``--exception-granted`` records an owner's decision that a change should
+   land inside the cooldown, typically a security fix the newest image carries.
+   Each reference inside the cooldown is still listed, marked ``EXEMPT``, with
+   its publication time and eligibility time, and the run ends by saying the
+   exception was granted; it then passes. The exception covers only a known
+   age: a reference whose publication time cannot be read still fails. In the
+   workflow the flag is set from the ``cooldown-exception`` label, read from
+   the pull request event's payload rather than from the checked-out tree, so
+   the label's value is held by whoever may label pull requests (triage or
+   write access). The workflow and this script still run from the pull
+   request's merge commit, as the day count is read from it, so a change that
+   edits them is judged by its own version of the check: that is a matter for
+   review of such a change, not something this check can hold. A re-run of an
+   earlier job reuses that event's labels; adding or removing the label starts
+   a new run, which reads the current ones.
 
 Usage::
 
     python -m scripts.check_image_cooldown --base origin/main
     python -m scripts.check_image_cooldown --base <sha> --head <sha>
     python -m scripts.check_image_cooldown --base <sha> --head <sha> --as-of 2026-12-07T11:29:23Z
+    python -m scripts.check_image_cooldown --base origin/main --exception-granted
 
 ``--head`` defaults to the working tree. ``--as-of`` evaluates the cooldown at
 a given moment instead of now, to reproduce an earlier verdict -- with the day
@@ -66,7 +86,8 @@ count the tree under check holds, which matches the earlier one only while that
 setting is unchanged.
 
 Exit status is 0 when every introduced reference is eligible (or there is
-none), 1 when any is not, and 2 when the configuration or the revisions
+none), or is inside the cooldown with the exception granted; 1 when any other
+reference is not eligible; and 2 when the configuration or the revisions
 cannot be read.
 """
 
@@ -84,13 +105,14 @@ from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Any, Final, NamedTuple
+from typing import Any, Final, Literal, NamedTuple
 
 import yaml
 
 from scripts.dockerfile_image_refs import external_image_refs
 
 CREATED_ANNOTATION: Final = "org.opencontainers.image.created"
+EXCEPTION_GRANTED_LINE: Final = "cooldown exception granted: references inside the cooldown pass"
 
 _ACCEPT_MANIFESTS: Final = ", ".join(
     [
@@ -145,13 +167,21 @@ class ImageReference:
     reference: str
 
 
+VerdictState = Literal["eligible", "young", "unavailable"]
+
+
 @dataclass(frozen=True)
 class Verdict:
-    """The outcome for one reference, with the line that reports it."""
+    """The outcome for one reference, with the line that reports it.
+
+    ``state`` is what was found; ``ok`` is whether it passes, which for a
+    ``young`` reference depends on whether the exception was granted.
+    """
 
     ref: str
     ok: bool
     message: str
+    state: VerdictState
 
 
 # --------------------------------------------------------------------------
@@ -406,7 +436,11 @@ def _platform_digest(index: dict[str, Any]) -> str:
 
 
 def _fmt(moment: datetime) -> str:
-    return moment.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+    # Never truncate: a time cut to the whole second can be earlier than the
+    # one the verdict compares, and a re-run at it would still fail.
+    moment = moment.astimezone(UTC)
+    pattern = "%Y-%m-%dT%H:%M:%S.%fZ" if moment.microsecond else "%Y-%m-%dT%H:%M:%SZ"
+    return moment.strftime(pattern)
 
 
 def evaluate(
@@ -414,25 +448,33 @@ def evaluate(
     days: int,
     as_of: datetime,
     resolve: Callable[[str], datetime],
+    *,
+    exception_granted: bool = False,
 ) -> list[Verdict]:
-    """One verdict per reference: eligible once ``days`` have passed since publication."""
+    """One verdict per reference: eligible once ``days`` have passed since publication.
+
+    With ``exception_granted`` a reference inside the cooldown passes, marked
+    ``EXEMPT``; one whose publication time is unavailable still fails.
+    """
     verdicts: list[Verdict] = []
     for ref in refs:
         try:
             published = resolve(ref)
         except PublicationTimeUnavailable as exc:
-            verdicts.append(Verdict(ref, False, f"FAIL {ref}: publication time unavailable: {exc}"))
+            message = f"FAIL {ref}: publication time unavailable: {exc}"
+            verdicts.append(Verdict(ref, False, message, "unavailable"))
             continue
         eligible = published + timedelta(days=days)
         if eligible > as_of:
+            mark = "EXEMPT" if exception_granted else "FAIL"
             message = (
-                f"FAIL {ref}: published {_fmt(published)}, inside the {days}-day cooldown; "
+                f"{mark} {ref}: published {_fmt(published)}, inside the {days}-day cooldown; "
                 f"eligible from {_fmt(eligible)}"
             )
-            verdicts.append(Verdict(ref, False, message))
+            verdicts.append(Verdict(ref, exception_granted, message, "young"))
         else:
             message = f"ok   {ref}: published {_fmt(published)}, eligible since {_fmt(eligible)}"
-            verdicts.append(Verdict(ref, True, message))
+            verdicts.append(Verdict(ref, True, message, "eligible"))
     return verdicts
 
 
@@ -443,6 +485,11 @@ def _parse_args(argv: list[str] | None) -> argparse.Namespace:
     parser.add_argument("--as-of", default=None, help="RFC 3339 time to evaluate at (default: now)")
     parser.add_argument("--repo", type=Path, default=Path.cwd(), help="repository root")
     parser.add_argument("--dependabot", type=Path, default=None, help="dependabot.yml path")
+    parser.add_argument(
+        "--exception-granted",
+        action="store_true",
+        help="pass references inside the cooldown; an unknown publication time still fails",
+    )
     return parser.parse_args(argv)
 
 
@@ -464,10 +511,15 @@ def main(argv: list[str] | None = None, *, fetch: Fetch | None = None) -> int:
         print("no image pin changed; nothing to check")
         return 0
     client = RegistryClient(fetch) if fetch is not None else RegistryClient()
-    verdicts = evaluate(refs, days, as_of, client.publication_time)
+    verdicts = evaluate(
+        refs, days, as_of, client.publication_time, exception_granted=args.exception_granted
+    )
     for verdict in verdicts:
         print(verdict.message)
-    return 0 if all(verdict.ok for verdict in verdicts) else 1
+    passed = all(verdict.ok for verdict in verdicts)
+    if passed and any(verdict.state == "young" for verdict in verdicts):
+        print(EXCEPTION_GRANTED_LINE)
+    return 0 if passed else 1
 
 
 if __name__ == "__main__":

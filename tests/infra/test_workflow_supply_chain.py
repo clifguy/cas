@@ -63,6 +63,7 @@ _EXPECTED_WORKFLOWS: Final[tuple[str, ...]] = (
     "ci.yml",
     "dependabot-triage.yml",
     "image-cache.yml",
+    "image-cooldown.yml",
     "infra.yml",
     "maintenance.yml",
     "postgres-migration.yml",

@@ -747,3 +747,241 @@ def test_malformed_answer_is_unavailable_and_later_refs_still_report(build: obje
     assert not first.ok
     assert "publication time unavailable" in first.message
     assert second.ok
+
+
+# --------------------------------------------------------------------------
+# Owner-granted exception
+# --------------------------------------------------------------------------
+
+_GRANT_LINE: Final = cooldown.EXCEPTION_GRANTED_LINE
+
+
+def _young_pin_change(repo: Path) -> tuple[str, str, str]:
+    old_uv = "ghcr.io/astral-sh/uv:0.13.12@sha256:" + "f" * 64
+    base = _commit(repo, {"Dockerfile": _dockerfile(old_uv)})
+    head = _commit(repo, {"Dockerfile": _dockerfile(_UV_REF)})
+    return base, head, _iso(_PUBLISHED + timedelta(days=3))
+
+
+def test_exception_passes_a_young_pin_naming_image_times_and_the_grant(
+    repo: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    base, head, as_of = _young_pin_change(repo)
+
+    status = _run_main(
+        repo,
+        _uv_registry(),
+        "--base",
+        base,
+        "--head",
+        head,
+        "--as-of",
+        as_of,
+        "--exception-granted",
+    )
+
+    assert status == 0
+    out = capsys.readouterr().out
+    [line] = [line for line in out.splitlines() if _UV_REF in line]
+    assert line.startswith("EXEMPT")
+    assert "2026-12-04T14:39:25Z" in line
+    assert "2026-12-11T14:39:25Z" in line
+    assert out.rstrip().splitlines()[-1] == _GRANT_LINE
+
+
+def test_exception_does_not_cover_an_unavailable_publication_time(
+    repo: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    base, head, as_of = _young_pin_change(repo)
+
+    status = _run_main(
+        repo,
+        FakeRegistry(),
+        "--base",
+        base,
+        "--head",
+        head,
+        "--as-of",
+        as_of,
+        "--exception-granted",
+    )
+
+    assert status == 1
+    out = capsys.readouterr().out
+    assert f"FAIL {_UV_REF}: publication time unavailable" in out
+    assert _GRANT_LINE not in out
+
+
+def test_exception_verdicts_mark_young_passing_and_unavailable_failing() -> None:
+    registry = _uv_registry()
+    as_of = _PUBLISHED + timedelta(days=3)
+
+    young, unknown = cooldown.evaluate(
+        [_UV_REF, _PY_REF],
+        7,
+        as_of,
+        cooldown.RegistryClient(registry).publication_time,
+        exception_granted=True,
+    )
+
+    assert young.ok
+    assert young.state == "young"
+    assert not unknown.ok
+    assert unknown.state == "unavailable"
+
+
+def _two_pin_change(repo: Path) -> tuple[str, str]:
+    old_uv = "ghcr.io/astral-sh/uv:0.13.12@sha256:" + "f" * 64
+    old_py = "python:3.15-slim@sha256:" + "9" * 64
+    base = _commit(repo, {"Dockerfile": _dockerfile(old_uv, old_py)})
+    head = _commit(repo, {"Dockerfile": _dockerfile(_UV_REF, _PY_REF)})
+    return base, head
+
+
+def test_exception_beside_an_unavailable_reference_fails_the_run(
+    repo: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    base, head = _two_pin_change(repo)
+    as_of = _iso(_PUBLISHED + timedelta(days=3))
+
+    status = _run_main(
+        repo,
+        _uv_registry(),
+        "--base",
+        base,
+        "--head",
+        head,
+        "--as-of",
+        as_of,
+        "--exception-granted",
+    )
+
+    assert status == 1
+    out = capsys.readouterr().out
+    assert f"EXEMPT {_UV_REF}" in out
+    assert f"FAIL {_PY_REF}: publication time unavailable" in out
+    assert _GRANT_LINE not in out
+
+
+def test_exception_passes_every_young_reference_and_reports_the_grant_once(
+    repo: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    base, head = _two_pin_change(repo)
+    registry = _uv_registry()
+    registry.add_json(
+        _manifest_url("registry-1.docker.io", "library/python", _PY_DIGEST),
+        _index({_CREATED: _iso(_PUBLISHED)}, _UV_AMD64_DIGEST),
+    )
+    as_of = _iso(_PUBLISHED + timedelta(days=3))
+
+    status = _run_main(
+        repo, registry, "--base", base, "--head", head, "--as-of", as_of, "--exception-granted"
+    )
+
+    assert status == 0
+    out = capsys.readouterr().out
+    assert f"EXEMPT {_UV_REF}" in out
+    assert f"EXEMPT {_PY_REF}" in out
+    assert out.count(_GRANT_LINE) == 1
+
+
+def test_without_the_exception_a_young_pin_still_fails_unchanged(
+    repo: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    base, head, as_of = _young_pin_change(repo)
+
+    assert _run_main(repo, _uv_registry(), "--base", base, "--head", head, "--as-of", as_of) == 1
+    out = capsys.readouterr().out
+    assert f"FAIL {_UV_REF}: published 2026-12-04T14:39:25Z, inside the 7-day cooldown" in out
+    assert "EXEMPT" not in out
+    assert _GRANT_LINE not in out
+
+
+def test_exception_on_an_eligible_pin_reports_no_grant(
+    repo: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    base, head, _ = _young_pin_change(repo)
+    as_of = _iso(_PUBLISHED + timedelta(days=10))
+
+    status = _run_main(
+        repo,
+        _uv_registry(),
+        "--base",
+        base,
+        "--head",
+        head,
+        "--as-of",
+        as_of,
+        "--exception-granted",
+    )
+
+    assert status == 0
+    out = capsys.readouterr().out
+    assert f"ok   {_UV_REF}" in out
+    assert _GRANT_LINE not in out
+
+
+# --------------------------------------------------------------------------
+# Printed eligibility is an instant at which the check passes
+# --------------------------------------------------------------------------
+
+_FRACTIONAL_PUBLISHED: Final = "2026-12-10T14:14:53.988123Z"
+
+
+def _fractional_registry() -> FakeRegistry:
+    registry = FakeRegistry()
+    registry.add_json(
+        _manifest_url("ghcr.io", "astral-sh/uv", _UV_DIGEST),
+        _index({_CREATED: _FRACTIONAL_PUBLISHED}, _UV_AMD64_DIGEST),
+    )
+    return registry
+
+
+def _printed_eligibility(message: str) -> str:
+    return message.rsplit("eligible from ", 1)[1].strip()
+
+
+def test_printed_eligibility_of_a_fractional_time_passes_exactly_then() -> None:
+    published = cooldown.parse_timestamp(_FRACTIONAL_PUBLISHED)
+    [young] = _evaluate(
+        _fractional_registry(), [_UV_REF], days=7, as_of=published + timedelta(days=3)
+    )
+    printed = cooldown.parse_timestamp(_printed_eligibility(young.message))
+
+    [at_printed] = _evaluate(_fractional_registry(), [_UV_REF], days=7, as_of=printed)
+    [just_before] = _evaluate(
+        _fractional_registry(),
+        [_UV_REF],
+        days=7,
+        as_of=published + timedelta(days=7) - timedelta(microseconds=1),
+    )
+
+    assert at_printed.ok
+    assert not just_before.ok
+
+
+def test_printed_eligibility_reproduces_a_pass_through_as_of(
+    repo: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    old_uv = "ghcr.io/astral-sh/uv:0.13.12@sha256:" + "f" * 64
+    base = _commit(repo, {"Dockerfile": _dockerfile(old_uv)})
+    head = _commit(repo, {"Dockerfile": _dockerfile(_UV_REF)})
+    early = "2026-12-12T00:00:00Z"
+
+    assert (
+        _run_main(repo, _fractional_registry(), "--base", base, "--head", head, "--as-of", early)
+        == 1
+    )
+    [line] = [line for line in capsys.readouterr().out.splitlines() if _UV_REF in line]
+    printed = _printed_eligibility(line)
+
+    assert (
+        _run_main(repo, _fractional_registry(), "--base", base, "--head", head, "--as-of", printed)
+        == 0
+    )
+
+
+def test_whole_second_times_print_as_before() -> None:
+    [verdict] = _evaluate(_uv_registry(), [_UV_REF], days=7, as_of=_PUBLISHED + timedelta(days=3))
+
+    assert verdict.message.endswith("eligible from 2026-12-11T14:39:25Z")
