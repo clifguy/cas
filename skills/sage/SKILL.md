@@ -122,8 +122,9 @@ not a callable tool; resolve the host's actual tools and the selected
 deployment's served contract.
 
 Some hosts keep an installed skill in a managed store with no path on disk.
-There, load each reference file through the host's own mechanism for reading
-a skill's resources, by the relative path given here.
+There, when this skill routes you to a reference file, load that file through
+the host's own mechanism for reading a skill's resources, by the relative
+path given here.
 
 ## Moving bytes
 

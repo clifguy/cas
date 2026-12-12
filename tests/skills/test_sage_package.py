@@ -294,6 +294,11 @@ def test_archive_is_reproducible(package, tmp_path):
 
 
 def test_archive_carries_the_manifest_modes(package, tmp_path):
+    # The builder gives every file one mode, so vary one here; a constant would pass otherwise.
+    (package / "sage/reference/runtime.md").chmod(0o600)
+    listing = json.loads((package / "manifest.json").read_text())
+    listing["files"]["sage/reference/runtime.md"]["mode"] = 0o600
+    (package / "manifest.json").write_text(json.dumps(listing))
     out = tmp_path / "sage.zip"
     archive_package(package, out)
     manifest = verify_package(package)["files"]
@@ -303,6 +308,7 @@ def test_archive_carries_the_manifest_modes(package, tmp_path):
             assert info.create_system == 3
             assert stat.S_IMODE(mode) == manifest[info.filename.rstrip("/")]["mode"]
             assert stat.S_ISDIR(mode) == info.is_dir()
+            assert bool(info.external_attr & 0x10) == info.is_dir()
 
 
 @pytest.mark.parametrize("damage", ["delete", "extra", "modify", "mode"])
@@ -337,10 +343,21 @@ def test_archive_preserves_existing_output(package, tmp_path, existing):
         assert out.is_symlink() and not target.exists()
 
 
-def test_archive_refuses_output_inside_the_package(package):
+@pytest.mark.parametrize("route", ["direct", "new-folder", "symlink", "other-case"])
+def test_archive_refuses_output_inside_the_package(package, tmp_path, route):
     """Writing there would leave a package that no longer verifies."""
+    parent = package
+    if route == "new-folder":
+        parent = package / "new"
+    elif route == "symlink":
+        parent = tmp_path / "link"
+        parent.symlink_to(package / "sage/reference")
+    elif route == "other-case":
+        parent = package.with_name(package.name.upper())
+        if not parent.exists():
+            pytest.skip("needs a case-insensitive volume")
     with pytest.raises(PackageError, match="inside the package"):
-        archive_package(package, package / "sage.zip")
+        archive_package(package, parent / "sage.zip")
     assert verify_package(package)["source_commit"] == REV
 
 

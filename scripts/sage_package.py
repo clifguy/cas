@@ -196,7 +196,8 @@ def archive_package(package: Path, output: Path) -> dict:
     manifest = verify_package(package)
     if os.path.lexists(output):
         raise PackageError("Output already exists")
-    if output.resolve().is_relative_to(package.resolve()):
+    # Compare identity, not text: a case-insensitive volume accepts other spellings.
+    if any(p.exists() and p.samefile(package) for p in output.resolve().parents):
         raise PackageError("Output must not be inside the package")
     buffer = io.BytesIO()
     with zipfile.ZipFile(buffer, "w", zipfile.ZIP_STORED) as archive:

@@ -97,20 +97,20 @@ the app's own controls and can change; confirm them on screen.
 statement that files match is a comparison of text, not a hash. Use More options >
 Download to save the installed skill, then compare the SHA-256 of each file with the
 package's `manifest.json`. The downloaded zip has no top-level `sage/` folder and its
-own timestamps, so compare the files, never the two zips. Require the same seven
-files, each with its manifest hash, and read `metadata.version` and
-`metadata.source_commit` in the downloaded `SKILL.md`.
+own timestamps, so compare the files, never the two zips. Require exactly the files
+the manifest lists under `sage/`, each with its manifest hash, and read
+`metadata.version` and `metadata.source_commit` in the downloaded `SKILL.md`.
 
 Where Download is unavailable, ask Gemini to list the skill's files and read each one
 back as a skill resource, and read the stamp from `SKILL.md`. Read it as a resource:
 the skill lookup rewrites the frontmatter. That fallback shows the version and file
 list but does not prove the bytes.
 
-**Automatic loading.** In new conversations, SAGE questions that did not name the skill
-loaded it, in both the app's Chat and Task modes. In Task mode the app showed the skill
-in use. In Chat mode the evidence is Gemini's own answer, which quoted the stamped
-commit; that conversation had no SAGE tools, so it could not go on to a vault. Two
-trials do not show that it always loads. If it does not, name the skill in the request.
+**Automatic loading.** In a new Task conversation, a SAGE question that did not name the
+skill loaded it, and the app showed the skill in use. In a new Chat conversation, Gemini
+said it had loaded the skill only when asked afterwards, which does not prove it; that
+conversation also had no SAGE tools. One observed load does not show that it always
+happens. If it does not, name the skill in the request.
 
 claude.ai also installs a skill from an uploaded zip of its folder, so the same zip is
 the one to use there. That upload has not been exercised with this command's output.

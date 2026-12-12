@@ -10,9 +10,10 @@ transfer reference. Use the current host's available tools. Do not silently
 select an older same-named installation on another host.
 
 A host that keeps skills in a managed store with no path on disk still holds the
-complete folder; a missing path there is not a broken installation. Load each
-reference through the host's skill-resource mechanism. If a required reference
-cannot be loaded, stop the action that depends on it and report that.
+complete folder; a missing path there is not a broken installation. When the
+entry point routes you to a reference, load it through the host's skill-resource
+mechanism. If a required reference cannot be loaded, stop the action that depends
+on it and report that.
 
 Discover the host's tools as they are now, at the start of the work. Hosts
 rename and regroup the tools that reach a server, sometimes from one day to the
@@ -24,10 +25,14 @@ inventory. Connected local MCP tools do not imply hosted access. When a vault
 is absent from one deployment, check every other configured deployment before
 reporting it unavailable. Several deployments can appear under look-alike server
 names, and a host may show the same display name for more than one. Identify each
-by what its own `list_vaults` returns, never by its name, and confirm that a
-maintenance surface belongs to the same deployment before pairing the two. If
-those results do not tell two deployments apart, or both hold the vault the
-request names, ask which is meant.
+by what its own `list_vaults` returns, never by its name. If those results do not
+tell two deployments apart, or both hold the vault the request names, ask which
+is meant.
+
+A maintenance surface has no `list_vaults`, so do not pair it with a deployment
+by name either. Confirm the pairing with a read-only maintenance call, such as
+`get_vault_config`, for a vault that only one deployment's `list_vaults`
+returned. If no call settles it, do not use that maintenance surface.
 
 Read the target's live tool contract through the available authenticated
 client/API; do not invent signatures, endpoints or credentials. A host may omit
