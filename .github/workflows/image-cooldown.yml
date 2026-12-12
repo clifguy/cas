@@ -76,9 +76,10 @@ jobs:
     # enforces it for every image reference the change introduces in a root
     # Dockerfile, whoever proposed it: the day count comes from dependabot.yml,
     # the publication time from the registry, and a reference whose time cannot
-    # be read fails. A pull request that fails here passes on a re-run at or
-    # after the printed eligibility time, or once the owner applies the
-    # cooldown-exception label.
+    # be read fails. A pull request that fails on a young image passes on a
+    # re-run at or after the printed eligibility time, or once the owner
+    # applies the cooldown-exception label; one that fails on an unreadable
+    # time passes on neither.
     needs: versions
     runs-on: ubuntu-latest
     timeout-minutes: 5

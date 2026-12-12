@@ -753,7 +753,7 @@ def test_malformed_answer_is_unavailable_and_later_refs_still_report(build: obje
 # Owner-granted exception
 # --------------------------------------------------------------------------
 
-_LABEL_LINE: Final = cooldown.EXCEPTION_GRANTED_LINE
+_GRANT_LINE: Final = cooldown.EXCEPTION_GRANTED_LINE
 
 
 def _young_pin_change(repo: Path) -> tuple[str, str, str]:
@@ -763,7 +763,7 @@ def _young_pin_change(repo: Path) -> tuple[str, str, str]:
     return base, head, _iso(_PUBLISHED + timedelta(days=3))
 
 
-def test_exception_passes_a_young_pin_naming_image_times_and_the_label(
+def test_exception_passes_a_young_pin_naming_image_times_and_the_grant(
     repo: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     base, head, as_of = _young_pin_change(repo)
@@ -786,7 +786,7 @@ def test_exception_passes_a_young_pin_naming_image_times_and_the_label(
     assert line.startswith("EXEMPT")
     assert "2026-12-04T14:39:25Z" in line
     assert "2026-12-11T14:39:25Z" in line
-    assert out.rstrip().splitlines()[-1] == _LABEL_LINE
+    assert out.rstrip().splitlines()[-1] == _GRANT_LINE
 
 
 def test_exception_does_not_cover_an_unavailable_publication_time(
@@ -809,10 +809,10 @@ def test_exception_does_not_cover_an_unavailable_publication_time(
     assert status == 1
     out = capsys.readouterr().out
     assert f"FAIL {_UV_REF}: publication time unavailable" in out
-    assert _LABEL_LINE not in out
+    assert _GRANT_LINE not in out
 
 
-def test_exception_with_one_young_and_one_unavailable_reference_fails() -> None:
+def test_exception_verdicts_mark_young_passing_and_unavailable_failing() -> None:
     registry = _uv_registry()
     as_of = _PUBLISHED + timedelta(days=3)
 
@@ -860,7 +860,7 @@ def test_exception_beside_an_unavailable_reference_fails_the_run(
     out = capsys.readouterr().out
     assert f"EXEMPT {_UV_REF}" in out
     assert f"FAIL {_PY_REF}: publication time unavailable" in out
-    assert _LABEL_LINE not in out
+    assert _GRANT_LINE not in out
 
 
 def test_exception_passes_every_young_reference_and_reports_the_grant_once(
@@ -882,7 +882,7 @@ def test_exception_passes_every_young_reference_and_reports_the_grant_once(
     out = capsys.readouterr().out
     assert f"EXEMPT {_UV_REF}" in out
     assert f"EXEMPT {_PY_REF}" in out
-    assert out.count(_LABEL_LINE) == 1
+    assert out.count(_GRANT_LINE) == 1
 
 
 def test_without_the_exception_a_young_pin_still_fails_unchanged(
@@ -894,7 +894,7 @@ def test_without_the_exception_a_young_pin_still_fails_unchanged(
     out = capsys.readouterr().out
     assert f"FAIL {_UV_REF}: published 2026-12-04T14:39:25Z, inside the 7-day cooldown" in out
     assert "EXEMPT" not in out
-    assert _LABEL_LINE not in out
+    assert _GRANT_LINE not in out
 
 
 def test_exception_on_an_eligible_pin_reports_no_grant(
@@ -918,7 +918,7 @@ def test_exception_on_an_eligible_pin_reports_no_grant(
     assert status == 0
     out = capsys.readouterr().out
     assert f"ok   {_UV_REF}" in out
-    assert _LABEL_LINE not in out
+    assert _GRANT_LINE not in out
 
 
 # --------------------------------------------------------------------------

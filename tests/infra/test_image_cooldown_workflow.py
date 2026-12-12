@@ -128,53 +128,65 @@ def test_the_label_expression_is_exactly_the_event_label_test() -> None:
     assert step["env"]["EXCEPTION_LABEL"] == _LABEL_EXPRESSION
 
 
-def test_the_job_runs_on_every_event_without_a_condition() -> None:
-    assert "if" not in _job(_load(WORKFLOW))
+def test_nothing_skips_or_softens_the_check_on_any_event() -> None:
+    workflow = _load(WORKFLOW)
+    pull_request = _triggers(workflow)["pull_request"]
+    assert set(pull_request) == {"types"}, "no paths or branch filter on pull_request"
+    for name in ("versions", "image-cooldown"):
+        job = workflow["jobs"][name]
+        assert "if" not in job, name
+        assert "continue-on-error" not in job, name
+        for step in job["steps"]:
+            assert "if" not in step, (name, step)
+            assert "continue-on-error" not in step, (name, step)
 
 
-def _run_step(tmp_path: Path, event: str, label: str) -> tuple[list[str], str]:
+def test_the_event_bindings_are_exactly_the_event_fields() -> None:
+    env = _check_step(_job(_load(WORKFLOW)))["env"]
+    assert env["EVENT_NAME"] == "${{ github.event_name }}"
+    assert env["PR_BASE"] == "${{ github.event.pull_request.base.sha }}"
+    assert env["INPUT_BASE"] == "${{ inputs.cooldown_base }}"
+
+
+def _run_step(
+    tmp_path: Path, event: str, label: str, *, status: int = 0
+) -> tuple[list[str], subprocess.CompletedProcess[str], dict[str, str]]:
     stub = tmp_path / "cooldown" / "bin" / "python"
     stub.parent.mkdir(parents=True)
     record = tmp_path / "argv"
-    stub.write_text(f'#!/bin/sh\nfor a in "$@"; do echo "$a"; done > "{record}"\n')
+    stub.write_text(f'#!/bin/sh\nfor a in "$@"; do echo "$a"; done > "{record}"\nexit {status}\n')
     stub.chmod(stub.stat().st_mode | stat.S_IEXEC)
     repo = tmp_path / "repo"
     repo.mkdir()
     git = ["git", "-C", str(repo)]
     subprocess.run([*git, "init", "-q"], check=True)
-    subprocess.run(
-        [
-            *git,
-            "-c",
-            "user.name=t",
-            "-c",
-            "user.email=t@example.invalid",
-            "commit",
-            "-q",
-            "--allow-empty",
-            "-m",
-            "c",
-        ],
-        check=True,
-    )
-    sha = subprocess.run(
-        [*git, "rev-parse", "HEAD"], check=True, capture_output=True, text=True
-    ).stdout.strip()
+    shas = []
+    for message in ("pull request base", "manual base"):
+        subprocess.run(
+            [*git, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit"]
+            + ["-q", "--allow-empty", "-m", message],
+            check=True,
+        )
+        shas.append(
+            subprocess.run(
+                [*git, "rev-parse", "HEAD"], check=True, capture_output=True, text=True
+            ).stdout.strip()
+        )
     env = {
         "PATH": os.environ["PATH"],
         "RUNNER_TEMP": str(tmp_path),
         "EVENT_NAME": event,
-        "PR_BASE": sha,
-        "INPUT_BASE": sha,
+        "PR_BASE": shas[0],
+        "INPUT_BASE": shas[1],
         "INPUT_HEAD": "",
         "INPUT_AS_OF": "",
         "EXCEPTION_LABEL": label,
     }
     run = _check_step(_job(_load(WORKFLOW)))["run"]
     done = subprocess.run(
-        ["bash", "-c", run], cwd=repo, env=env, check=True, capture_output=True, text=True
+        ["bash", "-c", run], cwd=repo, env=env, check=False, capture_output=True, text=True
     )
-    return record.read_text().splitlines(), done.stdout
+    return record.read_text().splitlines(), done, env
 
 
 @pytest.mark.parametrize(
@@ -189,8 +201,17 @@ def _run_step(tmp_path: Path, event: str, label: str) -> tuple[list[str], str]:
 def test_the_step_passes_the_flag_only_for_a_labelled_pull_request(
     tmp_path: Path, event: str, label: str, granted: bool
 ) -> None:
-    argv, stdout = _run_step(tmp_path, event, label)
+    argv, done, env = _run_step(tmp_path, event, label)
 
-    assert argv[:3] == ["-m", "scripts.check_image_cooldown", "--base"]
+    assert done.returncode == 0, done.stderr
+    base = env["PR_BASE"] if event == "pull_request" else env["INPUT_BASE"]
+    assert argv[:4] == ["-m", "scripts.check_image_cooldown", "--base", base]
     assert ("--exception-granted" in argv) is granted
-    assert (f"the {LABEL} label is on this pull request" in stdout) is granted
+    assert (f"the {LABEL} label is on this pull request" in done.stdout) is granted
+
+
+@pytest.mark.parametrize("event", ["pull_request", "workflow_dispatch"])
+def test_a_failing_check_fails_the_step(tmp_path: Path, event: str) -> None:
+    _argv, done, _env = _run_step(tmp_path, event, "true", status=1)
+
+    assert done.returncode == 1
