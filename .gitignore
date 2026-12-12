@@ -46,6 +46,9 @@ repo_file_inventory.xlsx
 # handoff notes, deleted once their planning work completes; not tracked.
 /context-*.md
 
+# Local working files and evidence for work in progress at repo root; not tracked.
+/work/
+
 # Generated complete workflow installation (canonical review pointer stays tracked)
 /.agents/skills/*
 !/.agents/skills/cas-code-review/
