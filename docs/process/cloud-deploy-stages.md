@@ -75,7 +75,7 @@ procedure creates the identities and Key Vault separately, loads the secrets
 and certificate, then enables their grants before any import. Never run the
 full template against an empty vault with the grants disabled.
 
-### Stage 2 — Post-deploy seed (secrets and vault source)
+### Stage 2 — Seed (secrets and vault source)
 
 After the standalone vault and identity deployments, complete these steps
 before the subscription deployment. Existing tenants keep their current seed.
@@ -90,8 +90,8 @@ before the subscription deployment. Existing tenants keep their current seed.
   configuration into the document library (CAS-ADR-043); **emits
   `sharepointSiteId` and `sharepointDriveId`**.
 
-If the SharePoint ids were not known at Stage 1, fold them into the parameter set
-and redeploy Stage 1 so the SAGE config binds the document-store vault source.
+Supply both IDs to the first full apply and the GitHub Environment so the
+SAGE configuration binds the same vault source on subsequent deployments.
 
 ### Stage 3 — Convergence
 

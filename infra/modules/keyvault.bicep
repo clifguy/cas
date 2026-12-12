@@ -31,7 +31,7 @@ param bffPrincipalId string
 @description('Principal id of the API Management gateway managed identity granted certificate and ingress-key read.')
 param apimPrincipalId string
 
-@description('Whether the secrets are loaded. A grant scoped to one secret needs that secret to exist, and secrets are loaded after the first deployment of a new tenant; deploy that first time with false, load the secrets, then deploy again with true.')
+@description('Keep true for full deployments. On a new tenant deploy the standalone vault module with false, load secrets and the certificate, then enable grants before the first full apply.')
 param keyVaultSecretsLoaded bool = true
 
 @description('Enable purge protection. Off by default: the setting is irreversible — Azure refuses false once it has been applied — and vault-wide, so it binds every workload whose secrets share the vault rather than only this one. On, it hardens against secret loss but blocks deletion for the full soft-delete window. While it is off, soft delete is the recovery path.')

@@ -7,6 +7,20 @@ from pathlib import Path
 import pytest
 import yaml
 
+EXPECTED_FLAGS = [
+    "--scanners",
+    "vuln",
+    "--pkg-types",
+    "os",
+    "--severity",
+    "HIGH,CRITICAL",
+    "--ignore-unfixed",
+    "--ignorefile",
+    ".trivyignore.yaml",
+    "--exit-code",
+    "1",
+    "--no-progress",
+]
 ROOT = Path(__file__).resolve().parents[2]
 D = ["sha256:" + c * 64 for c in "abcd"]
 
@@ -146,6 +160,8 @@ def test_observation(release) -> None:
     [
         "none",
         "retag",
+        "source-change",
+        "run-change",
         "failed",
         "private",
         "attempt",
@@ -231,6 +247,12 @@ def test_pipeline(release, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, defe
                 raise subprocess.CalledProcessError(1, args, output="private report")
             return ""
         if args[:2] == ("docker", "build"):
+            assert set(p.name for p in cwd.iterdir()) == {"Dockerfile", "receipts.json"}
+            assert (cwd / "Dockerfile").read_text().splitlines() == [
+                "FROM scratch",
+                "COPY receipts.json /receipts.json",
+            ]
+            assert args[-1] == "."
             saved.append(json.loads((cwd / "receipts.json").read_text()))
             return ""
         if args[:2] == ("docker", "push"):
@@ -275,11 +297,41 @@ def test_pipeline(release, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, defe
         return
     release.main("scan")
     assert scans == ["tenant.azurecr.io/sage@" + D[2], "tenant.azurecr.io/bff@" + D[3]]
+    import hashlib
+
+    for i, service in enumerate(("sage", "bff")):
+        assert saved[0][i] == {
+            "service": service,
+            "registry": "tenant.azurecr.io",
+            "tag": "v1-abc",
+            "sha": "1" * 40,
+            "run": "22",
+            "attempt": "3",
+            "platform": "linux/amd64",
+            "root": D[i],
+            "digest": D[i + 2],
+            "result": "pass",
+            "scanner": "trivy " + release.VERSION,
+            "policy": {
+                "flags": EXPECTED_FLAGS,
+                "ignore_sha256": hashlib.sha256(
+                    (ROOT / ".trivyignore.yaml").read_bytes()
+                ).hexdigest(),
+            },
+        }
     for line in environment.read_text().splitlines():
         monkeypatch.setenv(*line.split("=", 1))
     after_scan = True
     if defect in ("private-after", "registry-after"):
         with pytest.raises(ValueError):
+            release.main("verify")
+        return
+    if defect in ("source-change", "run-change"):
+        if defect == "source-change":
+            monkeypatch.setenv("GITHUB_SHA", "9" * 40)
+        else:
+            monkeypatch.setenv("GITHUB_RUN_ID", "99")
+        with pytest.raises(ValueError, match="receipt mismatch"):
             release.main("verify")
         return
     if defect in ("retag", "attempt"):
@@ -435,3 +487,98 @@ def test_digest_delivery() -> None:
         assert [
             line.strip() for line in body.splitlines() if line.strip().startswith("image:")
         ] == ["image: " + image]
+
+
+def test_command_failure_is_not_scan_success(release, capsys: pytest.CaptureFixture[str]) -> None:
+    import subprocess
+    import sys
+
+    assert release.run(sys.executable, "-c", "print('ok')") == "ok"
+    with pytest.raises(subprocess.CalledProcessError) as exc:
+        release.run(sys.executable, "-c", "import sys; print('private'); sys.exit(7)")
+    assert exc.value.returncode == 7
+    assert exc.value.stdout.strip() == "private"
+    assert capsys.readouterr() == ("", "")
+
+
+@pytest.mark.parametrize("push", [False, True])
+@pytest.mark.parametrize("service", ["sage", "bff"])
+def test_build_emits_metadata_for_its_own_image(service: str, push: bool, tmp_path: Path) -> None:
+    import os
+    import subprocess
+
+    build = yaml.safe_load((ROOT / ".github/workflows/build-images.yml").read_text())
+    steps = build["jobs"]["build"]["steps"]
+    step = next(s for s in steps if s.get("name") == f"Build {service.upper()} image")
+    env = dict(
+        os.environ,
+        RUNNER_TEMP=str(tmp_path),
+        ACR="tenant.azurecr.io",
+        SAGE_BUILD_VERSION="1.0.0",
+        SAGE_BUILD_IDENTITY="1234567",
+        IMAGE_TAG="v1-abc",
+        PUSH_TO_REGISTRY=str(push).lower(),
+        WRITE_CACHE="true",
+    )
+    command = r"""docker() {
+    printf '%s\n' "$@"
+    while [ "$#" -gt 0 ]; do
+        if [ "$1" = --metadata-file ]; then
+            printf '{"containerimage.digest":"%s"}' "$TEST_ROOT" > "$2"
+        fi
+        shift
+    done
+}
+""" + step["run"]
+    env["TEST_ROOT"] = D[int(service == "bff")]
+    args = subprocess.run(
+        ["bash", "-c", command], env=env, check=True, text=True, capture_output=True
+    ).stdout.splitlines()
+    assert args[:2] == ["buildx", "build"]
+    metadata = tmp_path / f"{service}.json"
+    if not push:
+        assert "--load" in args and f"cas-{service}:ci" in args
+        assert "--push" not in args and "--metadata-file" not in args
+        assert not metadata.exists()
+        return
+    import json
+
+    assert json.loads(metadata.read_text()) == {"containerimage.digest": env["TEST_ROOT"]}
+    assert "--push" in args and "--provenance=mode=min" in args
+    assert args[args.index("--platform") + 1] == "linux/amd64"
+    assert args.count("--metadata-file") == 1
+    assert args[args.index("--metadata-file") + 1] == str(tmp_path / f"{service}.json")
+    assert f"tenant.azurecr.io/{service}:v1-abc" in args
+    assert ("Dockerfile.bff" in args) == (service == "bff")
+
+
+def test_receipt_tracks_the_actual_inputs(
+    release, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    import hashlib
+
+    monkeypatch.chdir(tmp_path)
+    ignore = Path(".trivyignore.yaml")
+    for i, service in enumerate(("sage", "bff")):
+        rules = f"# policy {i}\nvulnerabilities: []\n".encode()
+        ignore.write_bytes(rules)
+        sha = str(i + 2) * 40
+        monkeypatch.setenv("GITHUB_SHA", sha)
+        monkeypatch.setenv("GITHUB_RUN_ID", str(120 + i))
+        monkeypatch.setenv("GITHUB_RUN_ATTEMPT", str(i + 1))
+        monkeypatch.setattr(release, "VERSION", f"1.2.{i}")
+        record = release.receipt(service, D[i + 2], "pass")
+        assert record == {
+            "service": service,
+            "registry": "tenant.azurecr.io",
+            "tag": "v1-abc",
+            "sha": sha,
+            "run": str(120 + i),
+            "attempt": str(i + 1),
+            "platform": "linux/amd64",
+            "root": D[i],
+            "digest": D[i + 2],
+            "scanner": f"trivy 1.2.{i}",
+            "result": "pass",
+            "policy": {"ignore_sha256": hashlib.sha256(rules).hexdigest(), "flags": EXPECTED_FLAGS},
+        }

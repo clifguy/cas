@@ -59,7 +59,7 @@ param abstractionModel string = 'claude-haiku-5-5'
 @description('Enable Key Vault purge protection. Off by default; the setting is irreversible once applied and vault-wide, so enable it per tenant only where every workload sharing the vault can accept a deletion block for the full soft-delete window.')
 param enableKeyVaultPurgeProtection bool = false
 
-@description('Whether the Key Vault secrets are loaded. Grants scoped to individual secrets need those secrets to exist, so the first deployment of a new tenant runs with false, the secrets are loaded, and the deployment runs again with true.')
+@description('Keep true for full deployments. On a new tenant deploy the standalone vault module with false, load secrets and the certificate, then enable grants before the first full apply.')
 param keyVaultSecretsLoaded bool = true
 
 @description('Whether this deploy\'s Postgres bootstrap run updates the vector extension in the application database to the server\'s library version. Off by default; set for one deploy when the version report shows the database behind its library.')

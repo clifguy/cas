@@ -9,12 +9,11 @@ is the deployment entry point and the one-time per-tenant setup the workflow
 depends on. The staged ordering the run encodes is in
 [`cloud-deploy-stages.md`](cloud-deploy-stages.md).
 
-The orchestrator [`infra/main.bicep`](../../infra/main.bicep) targets the
-**subscription** scope: it creates the resource group and deploys each
-hosting-environment module into it. The workflow's `validate` job (Bicep compile
-+ lint) runs on every change; the `build` and `deploy` jobs run only on an
-operator-triggered dispatch and stay **dormant** until the selected tenant's
-deploy identity is configured (they are gated on its `AZURE_CLIENT_ID` variable).
+The [subscription template](../../infra/main.bicep) manages the resource
+group and its modules. The role setup creates the group before dispatch.
+PR validation compiles the templates. Dispatch builds the images and either
+prepares them or deploys them. Configure the identity and registry first.
+A missing push produces no manifest metadata and blocks both paths.
 
 The *deploy* identity bootstrapped below is distinct from the *runtime* auth
 identities. The Entra app registrations the cloud profile authenticates with —
@@ -77,8 +76,28 @@ verified platform digests for that tenant from the same scan pair. A manual
 apply skips the workflow gate. Record the bypass explicitly and never report it
 as a passing scan. There is no routine exception for failed or missing scans.
 
+Use this example only for the [initial apply](#initial-apply) of a new
+tenant. For an existing tenant, including recovery, use the normal guarded
+workflow with the current Environment and follow the [Postgres recovery
+procedure](postgres-cloud-recovery.md) if a migration is in progress. Never
+clear a generation or a migration fence to make a retry pass.
+
+Use the same exported variables as the workflow deploy job, including the
+deploy identity client ID, database administrator coordinates and seeded
+SharePoint IDs. Explicitly set the generation to the empty string only for
+a new tenant on its original database. Set `UPDATE_PGVECTOR_EXTENSION=false`.
+Use the private temporary directory from the verification steps. Stop on a
+failed guard, verify or apply. Keep other tenant operations paused throughout.
+
 ```bash
+set -euo pipefail
+: "${SHAREPOINT_SITE_ID:?}" "${SHAREPOINT_DRIVE_ID:?}" "${RUNNER_TEMP:?}"
+test -z "$POSTGRES_GENERATION"
+test "$UPDATE_PGVECTOR_EXTENSION" = false
+bash deploy/postgres-migration-guard.sh deploy "$RESOURCE_GROUP_NAME" "$POSTGRES_GENERATION"
+python3 deploy/release_images.py verify
 az deployment sub create \
+  --query properties.outputs --output json \
   --name "$ENVIRONMENT_NAME" \
   --location "$LOCATION" \
   --template-file infra/main.bicep \
@@ -91,7 +110,14 @@ az deployment sub create \
     sageDigest="$SAGE_DIGEST" bffDigest="$BFF_DIGEST" \
     bffOidcClientId="$BFF_OIDC_CLIENT_ID" \
     mcpClientId="$MCP_CLIENT_ID" \
-    baseDomain="$BASE_DOMAIN"
+    deployClientId="$DEPLOY_CLIENT_ID" \
+    baseDomain="$BASE_DOMAIN" \
+    postgresGeneration="$POSTGRES_GENERATION" \
+    postgresAadAdminObjectId="$POSTGRES_AAD_ADMIN_OBJECT_ID" \
+    postgresAadAdminPrincipalName="$POSTGRES_AAD_ADMIN_PRINCIPAL_NAME" \
+    sharepointSiteId="$SHAREPOINT_SITE_ID" \
+    sharepointDriveId="$SHAREPOINT_DRIVE_ID" \
+    updatePgvectorExtension="$UPDATE_PGVECTOR_EXTENSION" > "$RUNNER_TEMP/release-approval.json"
 ```
 
 Subscription-scope deployments require a `--location` (it records the deployment
@@ -316,10 +342,9 @@ gh variable set PREFLIGHT_VAULT_SOURCE    --env "$ENVIRONMENT" --body "document_
 # gh variable set PREFLIGHT_TLS_EXPIRY_WINDOW_DAYS --env "$ENVIRONMENT" --body "30"
 ```
 
-Once the deploy identity variables are in place the `build` and `deploy` jobs
-activate on the next dispatch, and the first run provisions the resource group —
-exercising the full GitHub-OIDC → Entra workload-identity → `az deployment` chain
-end to end.
+Complete the role grants, [registry setup](#first-registry) and tenant
+variables before dispatch. Follow the [initial apply](#initial-apply) sequence
+for a new tenant.
 
 ### 5. Grant the deploy identity read on SAGE
 
@@ -520,7 +545,7 @@ az deployment group create "${vault_args[@]}" keyVaultSecretsLoaded=true --outpu
 ```
 
 Verify the secrets and certificate and allow the grants to propagate before
-import. Seed the [vault source](cloud-deploy-stages.md#stage-2--post-deploy-seed-secrets-and-vault-source)
+import. Seed the [vault source](cloud-deploy-stages.md#stage-2--seed-secrets-and-vault-source)
 using the identity `id-sage-${ENVIRONMENT_NAME}`. Carry the emitted site and
 drive IDs into the deployment. Stop on any failed preparation step.
 
@@ -664,13 +689,12 @@ in the repository and no workflow edit.
 2. Complete [first registry setup](#first-registry) and Stage 0. Dispatch
    `infra` with `prepare_images_only=true`. This builds and scans the pair
    without applying infrastructure. Use the [initial apply procedure](#initial-apply)
-   and hold back secret grants until Stage 2.
-3. Finish the bootstrap scripts ([`cloud-deploy-stages.md`](cloud-deploy-stages.md)
-   Stages 0/2/4) for the manual floor — Entra registrations, secret/vault-source
-   seed, and DNS publication — folding their emitted coordinates into the
-   Environment's variables. Once the Stage 0 Entra registrations exist, complete
-   the deploy-identity `Sage.Reader` grant (per-tenant setup step 5) so the
-   preflight's authenticated read clears the SAGE backend.
+   to provision the standalone identities and vault, seed the secrets,
+   certificate and vault source, enable grants and apply the verified digests.
+3. Publish DNS ([Stage 4](cloud-deploy-stages.md#stage-4--dns-publication-provider-agnostic-manual))
+   after obtaining the application coordinates. Confirm the seeded site and
+   drive IDs are in the Environment and complete the deploy identity's
+   `Sage.Reader` grant (step 5) before preflight.
 4. Dispatch the normal workflow with preparation off. Confirm the [post-deploy preflight gate](#post-deploy-preflight-gate) reports
    every layer green before treating the tenant as live.
 
