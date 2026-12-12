@@ -271,7 +271,7 @@ async def test_migrate_vault_gives_up_a_drop_it_cannot_lock_and_finishes_later(
 async def test_two_concurrent_drops_of_one_index_both_succeed(
     bare_indexes, pg_pool, pg_dsn, pg_schema, monkeypatch
 ):
-    """Two processes migrating one vault: one reports the drop, the other nothing.
+    """Two processes dropping one index: one reports the drop, the other nothing.
 
     Only one process's migrations exclude each other. A reader holds the table
     until both drops are waiting for it, so both have already seen the index.

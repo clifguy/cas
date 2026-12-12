@@ -9,7 +9,8 @@ summary: >-
 for_callers: >-
   Operators: run migrate_vault once on each existing vault to drop two vector
   indexes that semantic search no longer reads. Vaults work unchanged until then,
-  but keep paying the storage and write cost. After it has run, rolling back to an
-  earlier release first needs both indexes rebuilt, as the Postgres runtime guide
-  describes. The hosted deployment offers no way to do that, so run migrate_vault on
-  a hosted vault only once no such rollback is expected.
+  but keep paying the storage and write cost. Once it has run, and for a vault
+  created under this release, rolling back to an earlier release first needs both
+  indexes rebuilt, as the Postgres runtime guide describes. The hosted deployment
+  offers no way to do that, so run migrate_vault on a hosted vault, or load a large
+  new one, only once no such rollback is expected.

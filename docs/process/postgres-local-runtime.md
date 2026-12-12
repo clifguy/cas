@@ -243,13 +243,13 @@ it drops them. Each drop needs its table to itself for a moment and waits at mos
 five seconds for it; a busy vault can answer `statement_timeout`, and the call is
 then repeated.
 
-**Before `migrate_vault`**, rolling back to an earlier release needs nothing here.
-
-**After it**, an earlier release builds whichever index is missing when it opens the
+**Rolling back to an earlier release** concerns every vault without the two indexes: one
+`migrate_vault` has run on, and one created under this release. Any other vault needs
+nothing here. An earlier release builds whichever index is missing when it opens the
 vault, in one transaction that blocks every search and write on the vault until the
 build ends. Vaults are opened one after another while the server starts, so no vault
 answers until the last of those builds is done. Build both first, while the current
-release is still serving, once for each migrated vault:
+release is still serving, once for each vault without them:
 
 ```sh
 psql -X -v ON_ERROR_STOP=1 -d sage \
@@ -259,8 +259,8 @@ psql -X -v ON_ERROR_STOP=1 -d sage \
   -c "CREATE INDEX CONCURRENTLY idx_document_surface_embedding_hnsw ON document_surface USING hnsw (embedding vector_cosine_ops)"
 ```
 
-Size `maintenance_work_mem` to the server: 1 GB suits a workstation, not a small
-hosted instance. Then confirm that both are valid:
+Size `maintenance_work_mem` to the server: 1 GB suits a workstation. Then
+confirm that both are valid:
 
 ```sh
 psql -X -d sage -c "SELECT indexrelid::regclass, indisvalid FROM pg_index
@@ -276,10 +276,12 @@ earlier release would accept it as present. Drop an invalid one with
 **On the hosted deployment** that rebuild is not available: nothing gives an operator
 an SQL session on its database. Run `migrate_vault` on a hosted vault only once no
 return to an earlier release is expected, and after that fix a problem with a new
-release. An earlier release deployed anyway builds the missing indexes itself while it
-starts, and answers for no vault until it has finished. If the platform's startup
-limit ends the container first, the build under way is rolled back and the next start
-begins it again, so one large vault can keep the whole server from starting.
+release. Holding it back does not cover a vault created under this release, so load a
+large new one only once no return is expected either. An earlier release deployed
+anyway builds the missing indexes itself while it starts, and answers for no vault
+until it has finished. If the platform's startup limit ends the container first, the
+build under way is rolled back and the next start begins it again, so one large vault
+can keep the whole server from starting.
 
 ## Notes
 

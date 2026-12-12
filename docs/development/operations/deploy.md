@@ -201,10 +201,11 @@ RUN: <run url>
   `/kickoff → /commit → /merge`; `/deploy` only ships what is already on `origin/main`.
 - **Rollback.** Re-deploying an earlier commit is a fresh `/deploy` after that commit is on `main`;
   this skill has no rollback verb. A release that still creates vector indexes
-  rebuilds them at startup in any vault where `migrate_vault` dropped them. It serves no
-  vault until every rebuild is done, which may outlast the startup limit, and no operator route can
-  rebuild them first. Read `docs/process/postgres-local-runtime.md` §7 before running
-  `migrate_vault` on a hosted vault.
+  rebuilds them at startup in any vault without them: one `migrate_vault` has run on, or one
+  created under a release that no longer creates them. It serves no vault until every rebuild is
+  done, which may outlast the startup limit, and no operator route can rebuild them first. Read
+  `docs/process/postgres-local-runtime.md` §7 before running `migrate_vault` on a hosted vault or
+  loading a large new one.
 - **Non-cas repos.** The skill is CAS-specific (the domain→Environment map and `infra.yml` shape).
 
 ## Notes
