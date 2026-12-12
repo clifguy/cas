@@ -753,7 +753,7 @@ def test_malformed_answer_is_unavailable_and_later_refs_still_report(build: obje
 # Owner-granted exception
 # --------------------------------------------------------------------------
 
-_LABEL_LINE: Final = "cooldown exception granted by the cooldown-exception label"
+_LABEL_LINE: Final = cooldown.EXCEPTION_GRANTED_LINE
 
 
 def _young_pin_change(repo: Path) -> tuple[str, str, str]:
@@ -830,6 +830,61 @@ def test_exception_with_one_young_and_one_unavailable_reference_fails() -> None:
     assert unknown.state == "unavailable"
 
 
+def _two_pin_change(repo: Path) -> tuple[str, str]:
+    old_uv = "ghcr.io/astral-sh/uv:0.13.12@sha256:" + "f" * 64
+    old_py = "python:3.15-slim@sha256:" + "9" * 64
+    base = _commit(repo, {"Dockerfile": _dockerfile(old_uv, old_py)})
+    head = _commit(repo, {"Dockerfile": _dockerfile(_UV_REF, _PY_REF)})
+    return base, head
+
+
+def test_exception_beside_an_unavailable_reference_fails_the_run(
+    repo: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    base, head = _two_pin_change(repo)
+    as_of = _iso(_PUBLISHED + timedelta(days=3))
+
+    status = _run_main(
+        repo,
+        _uv_registry(),
+        "--base",
+        base,
+        "--head",
+        head,
+        "--as-of",
+        as_of,
+        "--exception-granted",
+    )
+
+    assert status == 1
+    out = capsys.readouterr().out
+    assert f"EXEMPT {_UV_REF}" in out
+    assert f"FAIL {_PY_REF}: publication time unavailable" in out
+    assert _LABEL_LINE not in out
+
+
+def test_exception_passes_every_young_reference_and_reports_the_grant_once(
+    repo: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    base, head = _two_pin_change(repo)
+    registry = _uv_registry()
+    registry.add_json(
+        _manifest_url("registry-1.docker.io", "library/python", _PY_DIGEST),
+        _index({_CREATED: _iso(_PUBLISHED)}, _UV_AMD64_DIGEST),
+    )
+    as_of = _iso(_PUBLISHED + timedelta(days=3))
+
+    status = _run_main(
+        repo, registry, "--base", base, "--head", head, "--as-of", as_of, "--exception-granted"
+    )
+
+    assert status == 0
+    out = capsys.readouterr().out
+    assert f"EXEMPT {_UV_REF}" in out
+    assert f"EXEMPT {_PY_REF}" in out
+    assert out.count(_LABEL_LINE) == 1
+
+
 def test_without_the_exception_a_young_pin_still_fails_unchanged(
     repo: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -870,7 +925,7 @@ def test_exception_on_an_eligible_pin_reports_no_grant(
 # Printed eligibility is an instant at which the check passes
 # --------------------------------------------------------------------------
 
-_FRACTIONAL_PUBLISHED: Final = "2026-12-10T14:14:53.988Z"
+_FRACTIONAL_PUBLISHED: Final = "2026-12-10T14:14:53.988123Z"
 
 
 def _fractional_registry() -> FakeRegistry:

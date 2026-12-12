@@ -121,6 +121,7 @@ jobs:
             # tree is the change as it would land.
             args+=(--base "$PR_BASE")
             if [ "$EXCEPTION_LABEL" = "true" ]; then
+              echo "the cooldown-exception label is on this pull request"
               args+=(--exception-granted)
             fi
           else

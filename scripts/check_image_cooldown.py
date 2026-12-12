@@ -63,11 +63,15 @@ change:
    its publication time and eligibility time, and the run ends by saying the
    exception was granted; it then passes. The exception covers only a known
    age: a reference whose publication time cannot be read still fails. In the
-   workflow the flag is set from the ``cooldown-exception`` label in the pull
-   request event's own data, so it is held by whoever may label pull requests
-   (triage or write access) and not by anything the change itself contains.
-   A re-run of an earlier job reuses that event's labels; adding or removing
-   the label starts a new run, which reads the current ones.
+   workflow the flag is set from the ``cooldown-exception`` label, read from
+   the pull request event's payload rather than from the checked-out tree, so
+   the label's value is held by whoever may label pull requests (triage or
+   write access). The workflow and this script still run from the pull
+   request's merge commit, as the day count is read from it, so a change that
+   edits them is judged by its own version of the check: that is a matter for
+   review of such a change, not something this check can hold. A re-run of an
+   earlier job reuses that event's labels; adding or removing the label starts
+   a new run, which reads the current ones.
 
 Usage::
 
@@ -108,7 +112,7 @@ import yaml
 from scripts.dockerfile_image_refs import external_image_refs
 
 CREATED_ANNOTATION: Final = "org.opencontainers.image.created"
-EXCEPTION_GRANTED_LINE: Final = "cooldown exception granted by the cooldown-exception label"
+EXCEPTION_GRANTED_LINE: Final = "cooldown exception granted: references inside the cooldown pass"
 
 _ACCEPT_MANIFESTS: Final = ", ".join(
     [
