@@ -1,7 +1,10 @@
 # SAGE skill maintenance and package preparation
 
 `skills/sage/` is the canonical operational skill, owned by CAS. It is independent
-of the development-workflow distribution and named `sage` on both supported hosts.
+of the development-workflow distribution and named `sage` on every supported host:
+Claude, Codex and Gemini. Claude and Codex are installed by the transactional
+installer; Gemini, which keeps skills in a managed store with no path on disk, is
+installed by uploading a zip.
 The retained source provenance is in `source-provenance.json`; `coverage.md` maps
 all gap and portability obligations. Hosted vault documents are historical inputs
 only. No future vault storage or publication is selected. Distribution design is
@@ -40,7 +43,7 @@ No workflow roster, reviewer asset, source checkout, server package or third-par
 Python module is needed at installation time. POSIX Python 3.10+ is required for
 the shared transaction engine; other operating systems are unverified.
 
-## Explicit targets and transactions
+## Installer targets and transactions
 
 Use an explicit existing personal configuration root. Codex's selected personal
 root can be `$CODEX_HOME` (default `~/.codex`); Claude's can be
@@ -64,6 +67,53 @@ apply. Drift, stale plans and concurrent locks refuse before mutation. An
 interrupted installation blocks use until `recover` restores the recorded state.
 Rollback requires the current exact transaction and refuses newer owned edits.
 Retain package, trusted manifest digest, plan and transaction backup for recovery.
+
+## Gemini: install by upload
+
+The installer cannot reach Gemini's store, so its plan, transaction, receipt and
+rollback do not apply there. Make the upload from a built package:
+
+```sh
+.venv/bin/python scripts/sage_package.py archive /absolute/package --output /absolute/sage.zip
+```
+
+`archive` verifies the package first and refuses one that fails, an output that
+already exists and an output inside the package. The zip holds only the package's
+`sage/` folder, byte for byte, with the stamped `SKILL.md`; archiving the same
+package again gives an identical zip. It prints the zip's SHA-256. Keep the package
+and the zip of every version you install: the previous zip is the only rollback.
+
+These steps were observed in the Gemini macOS app on December 12, 2026. They are
+the app's own controls and can change; confirm them on screen.
+
+- **Install.** Customize > Skills > Create > Upload skill, then select the zip. An
+  upload is refused while a skill named `sage` is installed.
+- **Update.** Open the installed `sage` skill, then More options > Replace skill, and
+  select the new zip. It replaces the skill in place and leaves one `sage` entry.
+- **Roll back.** Replace the skill with the previous version's zip, then check it.
+- **Remove.** More options > Uninstall or Delete. Neither has been exercised here.
+
+**Check the installed version.** Gemini cannot hash its installed copy, and its own
+statement that files match is a comparison of text, not a hash. Use More options >
+Download to save the installed skill, then compare the SHA-256 of each file with the
+package's `manifest.json`. The downloaded zip has no top-level `sage/` folder and its
+own timestamps, so compare the files, never the two zips. Require exactly the files
+the manifest lists under `sage/`, each with its manifest hash, and read
+`metadata.version` and `metadata.source_commit` in the downloaded `SKILL.md`.
+
+Where Download is unavailable, ask Gemini to list the skill's files and read each one
+back as a skill resource, and read the stamp from `SKILL.md`. Read it as a resource:
+the skill lookup rewrites the frontmatter. That fallback shows the version and file
+list but does not prove the bytes.
+
+**Automatic loading.** In a new Task conversation, a SAGE question that did not name the
+skill loaded it, and the app showed the skill in use. In a new Chat conversation, Gemini
+said it had loaded the skill only when asked afterwards, which does not prove it; that
+conversation also had no SAGE tools. One observed load does not show that it always
+happens. If it does not, name the skill in the request.
+
+claude.ai also installs a skill from an uploaded zip of its folder, so the same zip is
+the one to use there. That upload has not been exercised with this command's output.
 
 ## Later cutover gate
 

@@ -1,13 +1,26 @@
 """Behavioral checks for the shipped standalone SAGE package adapter."""
 
+import hashlib
+import io
 import json
+import os
 import shutil
+import stat
+import subprocess
+import sys
+import zipfile
 from pathlib import Path
 
 import pytest
 import yaml
 
-from scripts.sage_package import PackageError, build_package, verify_package
+from scripts import sage_package
+from scripts.sage_package import (
+    PackageError,
+    archive_package,
+    build_package,
+    verify_package,
+)
 
 ROOT = Path(__file__).resolve().parents[2]
 REV = "a" * 40
@@ -97,9 +110,6 @@ def test_manifest_cannot_broaden_skill_ownership(source, tmp_path):
 
 @pytest.mark.parametrize("host", ["codex-personal", "claude-personal"])
 def test_detached_cli_install_verify_noop_and_rollback(source, tmp_path, host):
-    import subprocess
-    import sys
-
     out = tmp_path / "package"
     build_package(source, out, REV, "3.0.2")
     shutil.rmtree(source)
@@ -155,8 +165,6 @@ def test_changed_upstream_engine_is_not_packaged(source, tmp_path):
 
 
 def test_export_reads_committed_blobs_after_checkout_changes(source, tmp_path):
-    import subprocess
-
     from scripts.sage_package import export_sources
 
     def git(*args):
@@ -240,3 +248,199 @@ def test_source_without_frontmatter_refused(source, tmp_path):
     with pytest.raises(PackageError, match="frontmatter"):
         build_package(source, out, REV, "v3.9.0")
     assert not out.exists()
+
+
+@pytest.fixture
+def package(source, tmp_path):
+    out = tmp_path / "package"
+    build_package(source, out, REV, "v3.9.0")
+    return out
+
+
+def test_archive_holds_exactly_the_packaged_skill(package, tmp_path):
+    """An uploaded archive carries the stamped skill folder and nothing else."""
+    out = tmp_path / "sage.zip"
+    result = archive_package(package, out)
+    skill = {
+        path.relative_to(package).as_posix(): path.read_bytes()
+        for path in (package / "sage").rglob("*")
+        if path.is_file()
+    }
+    with zipfile.ZipFile(out) as archive:
+        assert archive.testzip() is None
+        files = {i.filename: archive.read(i) for i in archive.infolist() if not i.is_dir()}
+        folders = {i.filename for i in archive.infolist() if i.is_dir()}
+        assert len(archive.namelist()) == len(set(archive.namelist()))
+    assert files == skill
+    assert folders == {"sage/", "sage/reference/"}
+    stamped = yaml.safe_load(files["sage/SKILL.md"].decode().split("---\n", 2)[1])
+    assert stamped["metadata"] == {"version": "v3.9.0", "source_commit": REV}
+    assert result["sha256"] == hashlib.sha256(out.read_bytes()).hexdigest()
+
+
+def test_archive_is_reproducible(package, tmp_path):
+    """The bytes follow from the package contents, not from when or where it was built."""
+    one, two = tmp_path / "one.zip", tmp_path / "two.zip"
+    archive_package(package, one)
+    for path in package.rglob("*"):
+        os.utime(path, (1_000_000_000, 1_000_000_000))
+    archive_package(package, two)
+    assert one.read_bytes() == two.read_bytes()
+    with zipfile.ZipFile(one) as archive:
+        # Compressed bytes depend on the zlib build; stored bytes do not.
+        assert {i.compress_type for i in archive.infolist()} == {zipfile.ZIP_STORED}
+        # Two archives made in the same clock tick would agree even with a live timestamp.
+        assert {i.date_time for i in archive.infolist()} == {(1980, 1, 1, 0, 0, 0)}
+
+
+def test_archive_carries_the_manifest_modes(package, tmp_path):
+    # The builder gives every file one mode, so vary one here; a constant would pass otherwise.
+    (package / "sage/reference/runtime.md").chmod(0o600)
+    listing = json.loads((package / "manifest.json").read_text())
+    listing["files"]["sage/reference/runtime.md"]["mode"] = 0o600
+    (package / "manifest.json").write_text(json.dumps(listing))
+    out = tmp_path / "sage.zip"
+    archive_package(package, out)
+    manifest = verify_package(package)["files"]
+    with zipfile.ZipFile(out) as archive:
+        for info in archive.infolist():
+            mode = info.external_attr >> 16
+            assert info.create_system == 3
+            assert stat.S_IMODE(mode) == manifest[info.filename.rstrip("/")]["mode"]
+            assert stat.S_ISDIR(mode) == info.is_dir()
+            assert bool(info.external_attr & 0x10) == info.is_dir()
+
+
+@pytest.mark.parametrize("damage", ["delete", "extra", "modify", "mode"])
+def test_archive_refuses_package_that_fails_verification(package, tmp_path, damage):
+    path = package / "sage/reference/runtime.md"
+    if damage == "delete":
+        path.unlink()
+    elif damage == "extra":
+        (package / "sage/notes.md").write_text("unlisted")
+    elif damage == "modify":
+        path.write_text("changed")
+    else:
+        path.chmod(0o755)
+    out = tmp_path / "new" / "sage.zip"
+    with pytest.raises(PackageError):
+        archive_package(package, out)
+    assert not out.parent.exists()
+
+
+@pytest.mark.parametrize("existing", ["file", "dangling-symlink"])
+def test_archive_preserves_existing_output(package, tmp_path, existing):
+    out, target = tmp_path / "sage.zip", tmp_path / "absent"
+    if existing == "file":
+        out.write_bytes(b"owner")
+    else:
+        out.symlink_to(target)
+    with pytest.raises(PackageError, match="already exists"):
+        archive_package(package, out)
+    if existing == "file":
+        assert out.read_bytes() == b"owner"
+    else:
+        assert out.is_symlink() and not target.exists()
+
+
+@pytest.mark.parametrize("route", ["direct", "new-folder", "symlink", "other-case"])
+def test_archive_refuses_output_inside_the_package(package, tmp_path, route):
+    """Writing there would leave a package that no longer verifies."""
+    parent = package
+    if route == "new-folder":
+        parent = package / "new"
+    elif route == "symlink":
+        parent = tmp_path / "link"
+        parent.symlink_to(package / "sage/reference")
+    elif route == "other-case":
+        parent = package.with_name(package.name.upper())
+        if not parent.exists():
+            pytest.skip("needs a case-insensitive volume")
+    with pytest.raises(PackageError, match="inside the package"):
+        archive_package(package, parent / "sage.zip")
+    assert verify_package(package)["source_commit"] == REV
+
+
+def test_archive_refuses_file_changed_after_verification(package, tmp_path, monkeypatch):
+    def verify_then_change(root):
+        manifest = verify_package(root)
+        (package / "sage/reference/runtime.md").write_text("changed")
+        return manifest
+
+    monkeypatch.setattr(sage_package, "verify_package", verify_then_change)
+    out = tmp_path / "sage.zip"
+    with pytest.raises(PackageError, match="changed"):
+        archive_package(package, out)
+    assert not out.exists()
+
+
+def test_archive_does_not_replace_output_created_meanwhile(package, tmp_path, monkeypatch):
+    """The output can appear after the first check; it still belongs to whoever made it."""
+    out = tmp_path / "sage.zip"
+
+    def verify_then_create(root):
+        manifest = verify_package(root)
+        out.write_bytes(b"owner")
+        return manifest
+
+    monkeypatch.setattr(sage_package, "verify_package", verify_then_create)
+    monkeypatch.setattr(sage_package.os.path, "lexists", lambda path: False)
+    with pytest.raises(PackageError, match="already exists"):
+        archive_package(package, out)
+    assert out.read_bytes() == b"owner"
+
+
+def test_archive_failed_write_leaves_no_partial_output(package, tmp_path, monkeypatch):
+    out = tmp_path / "sage.zip"
+    real_open = Path.open
+
+    class FullDisk(io.FileIO):
+        def write(self, data):
+            super().write(bytes(data)[:10])
+            raise OSError("No space left on device")
+
+    def open_output(self, mode="r", *args, **kwargs):
+        if self == out:
+            return FullDisk(str(self), mode.replace("b", ""))
+        return real_open(self, mode, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", open_output)
+    with pytest.raises(OSError, match="No space left"):
+        archive_package(package, out)
+    assert not out.exists()
+
+
+def test_archive_command_runs_from_the_detached_package(package, source, tmp_path):
+    shutil.rmtree(source)
+
+    def run(output):
+        return subprocess.run(
+            [
+                sys.executable,
+                str(package / "support/sage_package.py"),
+                "archive",
+                str(package),
+                "--output",
+                str(output),
+            ],
+            cwd=tmp_path,
+            capture_output=True,
+            text=True,
+        )
+
+    out = tmp_path / "sage.zip"
+    done = run(out)
+    assert done.returncode == 0, done.stderr
+    assert json.loads(done.stdout) == {
+        "status": "archived",
+        "source_commit": REV,
+        "cas_release": "v3.9.0",
+        "sha256": hashlib.sha256(out.read_bytes()).hexdigest(),
+    }
+    before = out.read_bytes()
+    refused = run(out)
+    assert refused.returncode == 2
+    assert "already exists" in refused.stderr
+    assert refused.stdout == ""
+    assert out.read_bytes() == before
+    assert verify_package(package)["source_commit"] == REV

@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import io
 import json
 import os
 import re
@@ -15,6 +16,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import zipfile
 from pathlib import Path
 
 sys.dont_write_bytecode = True
@@ -183,6 +185,55 @@ def build_package(source: Path, output: Path, commit: str, release: str) -> dict
     return manifest
 
 
+def archive_package(package: Path, output: Path) -> dict:
+    """Zip a verified package's skill folder for hosts that install by upload.
+
+    The bytes depend only on the package: entries are sorted, carry one fixed
+    timestamp and the manifest's modes, and are stored uncompressed because
+    compressed output varies between zlib builds.
+    """
+    package, output = Path(package), Path(output)
+    manifest = verify_package(package)
+    if os.path.lexists(output):
+        raise PackageError("Output already exists")
+    # Compare identity, not text: a case-insensitive volume accepts other spellings.
+    if any(p.exists() and p.samefile(package) for p in output.resolve().parents):
+        raise PackageError("Output must not be inside the package")
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w", zipfile.ZIP_STORED) as archive:
+        for name, entry in sorted(manifest["files"].items()):
+            if name != "sage" and not name.startswith("sage/"):
+                continue
+            folder = entry.get("directory", False)
+            data = b"" if folder else (package / name).read_bytes()
+            if not folder and hashlib.sha256(data).hexdigest() != entry["sha256"]:
+                raise PackageError(f"Package changed after verification: {name}")
+            info = zipfile.ZipInfo(name + "/" if folder else name, (1980, 1, 1, 0, 0, 0))
+            info.create_system = 3  # Unix, so the modes below are read as such.
+            info.external_attr = ((stat.S_IFDIR if folder else stat.S_IFREG) | entry["mode"]) << 16
+            if folder:
+                info.external_attr |= 0x10  # The MS-DOS directory flag.
+            archive.writestr(info, data)
+    payload = buffer.getvalue()
+    output.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        # Exclusive creation also refuses an output that appeared since the check above.
+        stream = output.open("xb")
+    except FileExistsError as exc:
+        raise PackageError("Output already exists") from exc
+    try:
+        with stream:
+            stream.write(payload)
+    except BaseException:
+        output.unlink()
+        raise
+    return {
+        "source_commit": manifest["source_commit"],
+        "cas_release": manifest["cas_release"],
+        "sha256": hashlib.sha256(payload).hexdigest(),
+    }
+
+
 class SageVerifier:
     def verify(self, bundle, installed=False, manifest_path=None):
         return verify_package(Path(bundle), installed=installed, manifest_path=manifest_path)
@@ -235,8 +286,14 @@ def main() -> None:
     b.add_argument("--output", type=Path, required=True)
     v = sub.add_parser("verify")
     v.add_argument("package", type=Path)
+    a = sub.add_parser("archive")
+    a.add_argument("package", type=Path)
+    a.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
     try:
+        if args.command == "archive":
+            print(json.dumps({"status": "archived", **archive_package(args.package, args.output)}))
+            return
         if args.command == "verify":
             manifest = verify_package(args.package)
         else:
