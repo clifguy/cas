@@ -5,7 +5,7 @@ Covers the `SageTransport` port and its two profile-selected bindings
 
 The seam is one authenticated request/response call. The in-process binding
 dispatches against the co-located SAGE app (no socket, no bearer); the HTTP
-binding reaches SAGE over the wire via the on-behalf-of client, attaching the
+binding reaches SAGE over the wire via the delegated-token client, attaching the
 user's delegated bearer on every call. Per CAS-ADR-042's weakest-binding
 constraint, the contract carries no guarantee a binding cannot honor.
 

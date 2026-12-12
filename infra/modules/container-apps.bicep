@@ -79,7 +79,7 @@ param postgresServerFqdn string
 @description('Name of the database SAGE and the BFF session store connect to.')
 param postgresDatabaseName string
 
-@description('SAGE resource-server audience (api://<app-id>) — the token audience and the BFF on-behalf-of scope resource.')
+@description('SAGE resource-server audience (api://<app-id>) — the token audience and the resource of the delegated Sage.Access scope the BFF requests.')
 param sageAudience string
 
 @description('Application (client) id of the CAS BFF confidential client registration.')

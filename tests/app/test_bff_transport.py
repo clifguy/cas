@@ -183,7 +183,7 @@ async def test_tx_004b_http_binding_requires_a_session():
 async def test_tx_005_inprocess_binding_dispatches_without_a_bearer():
     """The in-process binding reaches the co-located SAGE app and carries no
     delegated bearer -- proving it is the direct, in-process path, distinct
-    from the OBO/HTTP binding.
+    from the delegated-token HTTP binding.
 
     Anti-coincidental-pass: if `InProcessSageTransport` were an alias of the
     HTTP binding it would require a session and attach a bearer, so the

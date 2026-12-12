@@ -3,7 +3,7 @@
 Covers configuration gating (the on-box profile is unaffected), the OIDC login
 challenge, forwarded-host redirect-URI construction, the callback that opens a
 session and sets the cookie, the failure modes, session-info/logout, and the
-on-behalf-of SAGE client that forwards the delegated bearer.
+SAGE client that forwards the delegated bearer.
 
 The identity provider is mocked end to end (a ``StubOidcService``); there is no
 live network. The session store is the in-memory binding; the durable Postgres
@@ -336,7 +336,7 @@ async def test_f3_logout_clears_session_and_cookie(auth_client):
 
 
 # ---------------------------------------------------------------------------
-# G. On-behalf-of SAGE client (AC#2)
+# G. Delegated-token SAGE client (AC#2)
 # ---------------------------------------------------------------------------
 
 

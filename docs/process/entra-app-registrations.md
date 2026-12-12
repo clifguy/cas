@@ -7,8 +7,9 @@ that model:
 - **SAGE** is an **OAuth resource server** — it exposes the scopes and app roles
   that authorize calls to its REST and MCP surfaces.
 - **The CAS BFF** (the app backend, a backend-for-frontend) is a **confidential
-  client** — it signs users in interactively and calls SAGE **on-behalf-of** the
-  signed-in user, never as a service principal.
+  client** — it signs users in with the authorization-code flow and calls SAGE
+  with a **delegated SAGE token** for the signed-in user, never as a service
+  principal.
 - **The public MCP client** is a **public client** (authorization-code + PKCE, no
   secret) — a standards-default MCP client authenticates directly against Entra
   through the DCR-compatibility facade at the SAGE edge (CAS-ADR-042), since
@@ -175,7 +176,7 @@ fi
 ```
 
 The identifier URIs serve different callers. `api://<SAGE_APP_ID>` is the
-audience the BFF's on-behalf-of exchange and the deploy preflight token target.
+audience the BFF's delegated SAGE token and the deploy preflight token target.
 The **https identities** exist for the MCP edge: the facade advertises
 `https://<SAGE_PUBLIC_HOSTNAME>/Sage.Access` as its scope, and a standards MCP
 client sends an RFC 8707 `resource` parameter with `/authorize`. Entra rejects
@@ -311,8 +312,9 @@ is the **app-only** path (CAS-ADR-042). That path needs a per-principal
 [`azure-deployment.md`](azure-deployment.md)).
 
 `requestedAccessTokenVersion: 2` pins the resource to **v2** access tokens. A
-token minted for this audience via the `/.default` scope endpoint — which the
-deploy preflight probe and the BFF on-behalf-of exchange both use — then carries
+token minted for this audience through the v2 endpoint — the deploy preflight
+probe's `/.default` request and the BFF's delegated `Sage.Access` request alike —
+then carries
 the tenant's v2.0 issuer, the issuer the APIM `validate-jwt` policy and the SAGE
 backend validate against. The v1 `--resource` endpoint ignores this setting and
 returns an `sts.windows.net` (v1) issuer, so it must not be used to reach SAGE.
@@ -361,8 +363,8 @@ clients are preserved. A direct `az ad app update --set api...` is not used.
 
 This grants **delegated** (signed-in user) access only. A member of the
 provisioning group can mint a SAGE token through their own `az login` session
-without a per-app consent screen. That is the same shape of access the BFF's
-on-behalf-of exchange and the public MCP client already get through their own
+without a per-app consent screen. That is the same shape of access the BFF
+(through its delegated SAGE token) and the public MCP client already get through their own
 registrations in §3 and §4.
 
 Pre-authorization does **not** bypass the group gate. Because the SAGE resource
@@ -394,7 +396,7 @@ fi
 
 Gate the SAGE resource service principal on the group. With assignment required
 on the resource, Entra issues a token for the SAGE audience only to an assigned
-principal. That covers every route to a token: the BFF's on-behalf-of exchange,
+principal. That covers every route to a token: the BFF (for its delegated SAGE token),
 the public MCP client, Azure CLI, an app a member signs in through, or an
 application acting as itself. A non-member is refused at token issuance
 (`AADSTS50105`). An application principal without a `Sage.Reader` assignment is
@@ -526,7 +528,9 @@ does not broadly admin-consent extra declarations, create direct user app-role
 assignments, or remove existing assignments. Multiple matching AllPrincipals
 grants stop the run for operator diagnosis.
 
-On-behalf-of (OBO) requires the BFF to authenticate as a confidential client,
+The BFF's authorization-code sign-in and its delegated SAGE token acquisition
+require it to authenticate as a confidential client — it presents its credential
+when it redeems the authorization code and whenever it refreshes the token —
 which means a client secret or certificate. Custody of that credential (Key Vault
 plus a managed identity) is handled by the secrets capability of the cloud
 profile, not by this registration step — do **not** store a secret in the repo.
@@ -654,7 +658,7 @@ python3 deploy/bootstrap/entra-reconcile.py permission "$MCP_OBJECT_ID" "$MCP_CL
 The Graph registration is read only. The grant belongs to the disposable or
 production client explicitly selected by the operator, with Graph as its resource.
 A grant readback establishes directory consent, not successful PKCE, refresh-token
-issuance, BFF sign-in or OBO. Verify those flows separately against a deployment.
+issuance, BFF sign-in or its delegated SAGE token. Verify those flows separately against a deployment.
 
 Finally, gate the client's own sign-in on the single provisioning group
 (CAS-ADR-044), using the same steps and the same `appRoleAssignedTo` collection
@@ -752,7 +756,7 @@ and MCP alike — validates the **same** Entra-issued token against that one
 audience and that one issuer, so authorization is **uniform** across surfaces.
 There is a **single issuer**: a token minted for the resource server is honored
 identically on the REST and MCP surfaces, and the delegated user identity carried
-by the BFF's on-behalf-of token reaches SAGE on every path. Who may obtain such a
+by the BFF's delegated SAGE token reaches SAGE on every path. Who may obtain such a
 token is settled before any surface sees it, at the resource's group gate (§2).
 
 ## What this procedure does NOT do
@@ -761,7 +765,7 @@ These are deliberately separate changes, named here as capabilities:
 
 - **Validating the token inside SAGE.** The resource-server enforcement that
   honors the Entra JWT uniformly across REST and MCP is SAGE-side code.
-- **The BFF login flow.** Interactive OIDC sign-in, the on-behalf-of exchange,
+- **The BFF login flow.** Interactive OIDC sign-in, delegated SAGE token acquisition,
   proxy-header handling, and externalized session state are BFF-side code.
 - **The APIM edge.** The facade's JWT policy and the MCP discovery handshake are
   provisioned with the API-management module.

@@ -10,6 +10,7 @@ Test IDs follow SCH-S-NNN (Schema-Stack).
 """
 
 import json
+import re
 from pathlib import Path
 
 import jsonschema
@@ -747,6 +748,20 @@ def test_sch_s_030_stack_revision_rejects_anything_but_a_full_commit_hash(bad_va
         jsonschema.validate(instance, schema)
     with pytest.raises(ValidationError):
         StackAbstractionConfig.model_validate(instance)
+
+
+def test_committed_stack_config_profile_comment_names_both_profiles() -> None:
+    """The comment on the committed `profile:` key names the local and cloud
+    profiles (CAS-ADR-042) and does not present either as the only one."""
+    lines = (_REPO_ROOT / "sage" / "config.yaml").read_text().splitlines()
+    key = next(i for i, line in enumerate(lines) if line.startswith("profile:"))
+    start = key
+    while start > 0 and lines[start - 1].startswith("#"):
+        start -= 1
+    comment = " ".join(line.lstrip("#").strip() for line in lines[start:key]).lower()
+    assert "`local`" in comment
+    assert "`cloud`" in comment
+    assert not re.search(r"\b(?:only|sole)\b", comment), comment
 
 
 def test_sch_s_031_committed_stack_config_pins_the_abstraction_revision():

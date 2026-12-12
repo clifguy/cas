@@ -3,8 +3,8 @@
 Locks the shape of ``docs/process/entra-app-registrations.md`` — the one-time,
 hand-run procedure that provisions the three Microsoft Entra app registrations
 the cloud authentication model depends on: SAGE as an OAuth resource server, the
-CAS backend-for-frontend as a confidential client that calls SAGE on-behalf-of an
-interactive user, and the public MCP client as a PKCE public client — and the
+CAS backend-for-frontend as a confidential client that calls SAGE with the
+signed-in user's delegated token, and the public MCP client as a PKCE public client — and the
 single provisioning-group sign-in gate (CAS-ADR-044) both interactive clients
 share. The cloud auth model these registrations realize is recorded in
 CAS-ADR-042; its concrete binding roster lives in the SAGE Deployment Profile
@@ -20,6 +20,7 @@ URIs are templated placeholders, never literals.
 
 from __future__ import annotations
 
+import json
 import re
 import subprocess
 from pathlib import Path
@@ -114,10 +115,30 @@ def test_runbook_records_v2_access_token_version() -> None:
     )
 
 
+#: The term for an OAuth on-behalf-of token exchange, which CAS does not perform.
+#: A line may break after either hyphen, carrying a comment marker onto the next.
+_ON_BEHALF_OF_RE: Final[re.Pattern[str]] = re.compile(
+    r"on-\s*(?:(?:#|//|\*)\s*)?behalf-\s*(?:(?:#|//|\*)\s*)?of|\bOBO\b", re.IGNORECASE
+)
+
+#: Tracked trees and files that describe the BFF's SAGE token acquisition.
+_BFF_TOKEN_SURFACES: Final[tuple[str, ...]] = (
+    "app",
+    "deploy",
+    "infra",
+    "docs/process",
+    "docs/fs",
+    "tests",
+    "pyproject.toml",
+)
+
+
 def test_bff_confidential_client_documented() -> None:
     """The CAS BFF confidential-client registration configures redirect URIs,
-    grants the API permission onto the SAGE resource server, and enables the
-    on-behalf-of flow.
+    grants the API permission onto the SAGE resource server, and is described by
+    the flow the BFF actually runs: an authorization-code sign-in followed by a
+    delegated SAGE token for the signed-in user. The BFF performs no
+    on-behalf-of exchange, so the runbook must not claim one.
     """
     text = _runbook_text()
     lowered = text.lower()
@@ -125,9 +146,62 @@ def test_bff_confidential_client_documented() -> None:
     assert ("requiredResourceAccess" in text) or ("permission add" in lowered), (
         "BFF registration must grant the API permission onto the SAGE resource server"
     )
-    assert ("on-behalf-of" in lowered) or ("obo" in lowered), (
-        "BFF registration must enable the on-behalf-of (OBO) flow"
+    bff_sentences = [
+        " ".join(sentence.lower().split())
+        for sentence in re.split(r"(?<=[.!?])\s+", text)
+        if "bff" in sentence.lower() and "authorization-code" in sentence.lower()
+    ]
+    intro = [sentence for sentence in bff_sentences if sentence.startswith("- **the cas bff**")]
+    assert any("delegated sage token" in sentence for sentence in intro), (
+        "the runbook's opening description of the BFF must name the authorization-code "
+        "flow and the delegated SAGE token it calls SAGE with"
     )
+    assert any(
+        "confidential client" in sentence and "client secret or certificate" in sentence
+        for sentence in bff_sentences
+    ), (
+        "runbook must attribute the BFF's confidential-client requirement to the "
+        "authorization-code flow it runs"
+    )
+    assert not _ON_BEHALF_OF_RE.search(text), (
+        "runbook must not describe the BFF's SAGE token as an on-behalf-of (OBO) exchange"
+    )
+
+
+def test_no_on_behalf_of_wording_in_bff_surfaces() -> None:
+    """No tracked file in these trees uses the on-behalf-of term.
+
+    The BFF signs the user in with the authorization-code flow and then acquires
+    a delegated SAGE token silently from its session token cache; nothing in CAS
+    performs an on-behalf-of exchange, so the term has no correct use here. This
+    module is excluded because it names the term in order to forbid it. The
+    substrate manifest is scanned except for its revision history, which records
+    past changes in the wording they shipped with.
+    """
+    listed = subprocess.run(
+        ["git", "-C", str(REPO_ROOT), "ls-files", "-z", "--", *_BFF_TOKEN_SURFACES],
+        capture_output=True,
+        check=True,
+    ).stdout.decode("utf-8")
+    this_module = Path(__file__).resolve().relative_to(REPO_ROOT).as_posix()
+    offenders: list[str] = []
+    for relative in filter(None, listed.split("\0")):
+        if relative == this_module:
+            continue
+        try:
+            text = (REPO_ROOT / relative).read_text(encoding="utf-8")
+        except UnicodeDecodeError, FileNotFoundError:
+            continue
+        if relative == "docs/fs/manifest.json":
+            manifest = json.loads(text)
+            manifest.pop("revision_history", None)
+            text = json.dumps(manifest, indent=1)
+            relative = "docs/fs/manifest.json (outside revision_history)"
+        offenders.extend(
+            f"{relative}:{text.count(chr(10), 0, match.start()) + 1}"
+            for match in _ON_BEHALF_OF_RE.finditer(text)
+        )
+    assert not offenders, f"on-behalf-of wording, which describes no CAS flow: {offenders}"
 
 
 def test_runbook_documents_public_client_registration() -> None:

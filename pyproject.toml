@@ -69,7 +69,7 @@ dependencies = [
     # the embedded SQLite/LanceDB fallback needs neither.
     "psycopg[binary,pool]>=3.2",
     "pgvector>=0.3",
-    # Confidential-client OIDC sign-in and delegated (on-behalf-of) downstream
+    # Confidential-client OIDC sign-in and delegated downstream
     # token acquisition for the application backend-for-frontend auth flow
     # (cloud profile, CAS-ADR-042). Microsoft first-party; cross-platform pure
     # Python, so it stays in the base set like the hosted abstraction SDK.
