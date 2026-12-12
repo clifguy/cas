@@ -34,8 +34,15 @@ param publisherEmail string
 @description('SKU of the API Management facade. Consumption is serverless and scale-to-zero.')
 param apimSku string = 'Consumption'
 
-@description('Immutable container image tag both apps pin to ({version}-{short-sha}); supplied at deploy time, never `latest`.')
-param imageTag string
+@description('Verified linux/amd64 SAGE manifest digest.')
+@minLength(71)
+@maxLength(71)
+param sageDigest string
+
+@description('Verified linux/amd64 BFF manifest digest.')
+@minLength(71)
+@maxLength(71)
+param bffDigest string
 
 @description('Application (client) id of the CAS BFF confidential client registration (supplied at deploy time).')
 param bffOidcClientId string
@@ -52,7 +59,7 @@ param abstractionModel string = 'claude-haiku-5-5'
 @description('Enable Key Vault purge protection. Off by default; the setting is irreversible once applied and vault-wide, so enable it per tenant only where every workload sharing the vault can accept a deletion block for the full soft-delete window.')
 param enableKeyVaultPurgeProtection bool = false
 
-@description('Whether the Key Vault secrets are loaded. Grants scoped to individual secrets need those secrets to exist, so the first deployment of a new tenant runs with false, the secrets are loaded, and the deployment runs again with true.')
+@description('Keep true for full deployments. On a new tenant deploy the standalone vault module with false, load secrets and the certificate, then enable grants before the first full apply.')
 param keyVaultSecretsLoaded bool = true
 
 @description('Whether this deploy\'s Postgres bootstrap run updates the vector extension in the application database to the server\'s library version. Off by default; set for one deploy when the version report shows the database behind its library.')
@@ -241,7 +248,8 @@ module containerApps 'modules/container-apps.bicep' = {
     acaEnvironmentId: foundation.outputs.acaEnvironmentId
     acrLoginServer: foundation.outputs.acrLoginServer
     acrName: foundation.outputs.acrName
-    imageTag: imageTag
+    sageDigest: sageDigest
+    bffDigest: bffDigest
     sageIdentityId: identity.outputs.sageIdentityId
     sageIdentityClientId: identity.outputs.sageIdentityClientId
     sageIdentityPrincipalId: identity.outputs.sageIdentityPrincipalId
@@ -285,7 +293,7 @@ module postgresBootstrap 'modules/postgres-bootstrap.bicep' = {
     acaEnvironmentId: foundation.outputs.acaEnvironmentId
     acrLoginServer: foundation.outputs.acrLoginServer
     acrName: foundation.outputs.acrName
-    imageTag: imageTag
+    imageDigest: '${foundation.outputs.acrLoginServer}/sage@${sageDigest}'
     bootstrapIdentityId: identity.outputs.bootstrapIdentityId
     bootstrapIdentityClientId: identity.outputs.bootstrapIdentityClientId
     bootstrapIdentityPrincipalId: identity.outputs.bootstrapIdentityPrincipalId
@@ -313,7 +321,7 @@ module maintenanceJob 'modules/maintenance-job.bicep' = {
     tags: tags
     acaEnvironmentId: foundation.outputs.acaEnvironmentId
     acrLoginServer: foundation.outputs.acrLoginServer
-    imageTag: imageTag
+    sageDigest: sageDigest
     sageIdentityId: identity.outputs.sageIdentityId
     sageIdentityClientId: identity.outputs.sageIdentityClientId
     postgresServerFqdn: postgres.outputs.postgresServerFqdn

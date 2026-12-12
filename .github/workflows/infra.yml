@@ -27,6 +27,11 @@ on:
         description: Tenant GitHub Environment to deploy (carries its deploy identity + parameter set).
         type: environment
         required: true
+      prepare_images_only:
+        description: Build and scan for initial tenant setup only. Does not deploy.
+        type: boolean
+        required: false
+        default: false
       update_pgvector_extension:
         description: Update the vector extension in the application database to the server's library version during this deploy's bootstrap run.
         type: boolean
@@ -42,7 +47,7 @@ concurrency:
 # OIDC: the deploy identity is a Microsoft Entra workload identity federated to
 # this repository's GitHub OIDC token. No client secret is stored. The id-token
 # write permission that lets a job request that token is granted only on the
-# jobs that sign in (`build`, through the reusable build, and `deploy`), so the
+# jobs that sign in (`build`, through the reusable build, `prepare`, and `deploy`), so the
 # PR-reachable `validate` job never holds it.
 permissions:
   contents: read
@@ -66,10 +71,10 @@ jobs:
         run: az bicep build --file infra/performance.bicep --outfile "${RUNNER_TEMP}/performance.json"
 
   build:
-    # Build both images from the committed commit and push the immutable
+    # Build both images from the selected commit and push the
     # {version}-{short-sha} tag to the selected tenant's registry, via the shared
     # reusable build workflow (single source of the build that the CI gate also
-    # uses). Only on an operator-triggered deploy; the push is itself dormant
+    # uses). Only on operator-triggered preparation or deployment. The push is dormant
     # until the tenant's registry coordinate is configured.
     needs: validate
     if: github.event_name == 'workflow_dispatch'
@@ -80,6 +85,40 @@ jobs:
     permissions:
       contents: read
       id-token: write
+
+  prepare:
+    name: Prepare initial tenant images only (no rollout)
+    needs: build
+    if: github.event_name == 'workflow_dispatch' && inputs.prepare_images_only
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      id-token: write
+    environment: ${{ inputs.environment }}
+    env:
+      RESOURCE_GROUP_NAME: ${{ vars.RESOURCE_GROUP_NAME }}
+      ACR: ${{ vars.ACR_LOGIN_SERVER }}
+      SAGE_ROOT: ${{ needs.build.outputs.sage_root }}
+      BFF_ROOT: ${{ needs.build.outputs.bff_root }}
+      IMAGE_TAG: ${{ needs.build.outputs.image_tag }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Scan final production images
+        run: |
+          set -euo pipefail
+          az acr login --name "${ACR%.azurecr.io}" >/dev/null
+          bash deploy/install-trivy.sh
+          python3 deploy/release_images.py scan
 
   deploy:
     # Apply the deployment and converge the tenant. Bound to the dispatch-selected
@@ -92,7 +131,7 @@ jobs:
     # `vars.AZURE_CLIENT_ID` would evaluate empty and skip the apply forever. The
     # real gate is the environment binding (its `main`-only branch policy) plus azure/login,
     # which fails loudly if the tenant's identity is not configured.
-    if: github.event_name == 'workflow_dispatch'
+    if: github.event_name == 'workflow_dispatch' && !inputs.prepare_images_only
     runs-on: ubuntu-latest
     # Covers the what-if gate, the full Bicep apply (managed Postgres is the long
     # pole), the retry-inclusive bootstrap wait below, app-tier convergence, and
@@ -128,6 +167,9 @@ jobs:
       PREFLIGHT_VAULT_SOURCE: ${{ vars.PREFLIGHT_VAULT_SOURCE }}
       # Optional: unset reaches the preflight empty, which means its default.
       PREFLIGHT_TLS_EXPIRY_WINDOW_DAYS: ${{ vars.PREFLIGHT_TLS_EXPIRY_WINDOW_DAYS }}
+      ACR: ${{ vars.ACR_LOGIN_SERVER }}
+      SAGE_ROOT: ${{ needs.build.outputs.sage_root }}
+      BFF_ROOT: ${{ needs.build.outputs.bff_root }}
       IMAGE_TAG: ${{ needs.build.outputs.image_tag }}
       # Opt-in: the bootstrap job updates the vector extension when true. The
       # value stays on the job until the next deploy writes it again; off unless
@@ -147,6 +189,13 @@ jobs:
       - name: Check database migration fence
         run: bash deploy/postgres-migration-guard.sh deploy "$RESOURCE_GROUP_NAME" "$POSTGRES_GENERATION"
 
+      - name: Scan final production images
+        run: |
+          set -euo pipefail
+          az acr login --name "${ACR%.azurecr.io}" >/dev/null
+          bash deploy/install-trivy.sh
+          python3 deploy/release_images.py scan
+
       - name: What-if gate (preview; blocks on a Bicep error)
         # A malformed template fails what-if non-zero, so this gates the apply.
         run: |
@@ -159,7 +208,7 @@ jobs:
               resourceGroupName="$RESOURCE_GROUP_NAME" \
               sageAudience="$SAGE_AUDIENCE" \
               publisherEmail="$PUBLISHER_EMAIL" \
-              imageTag="$IMAGE_TAG" \
+              sageDigest="$SAGE_DIGEST" bffDigest="$BFF_DIGEST" \
               bffOidcClientId="$BFF_OIDC_CLIENT_ID" \
               mcpClientId="$MCP_CLIENT_ID" \
               deployClientId="$DEPLOY_CLIENT_ID" \
@@ -171,9 +220,21 @@ jobs:
               sharepointDriveId="$SHAREPOINT_DRIVE_ID" \
               updatePgvectorExtension="$UPDATE_PGVECTOR_EXTENSION"
 
+      - name: Refresh Azure sign-in for registry verification
+        uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Verify both scan receipts before apply
+        run: python3 deploy/release_images.py verify
+
       - name: Deploy (Bicep apply)
+        id: apply
         run: |
           az deployment sub create \
+            --query properties.outputs --output json \
             --name "$ENVIRONMENT_NAME" \
             --location "$LOCATION" \
             --template-file infra/main.bicep \
@@ -183,7 +244,7 @@ jobs:
               resourceGroupName="$RESOURCE_GROUP_NAME" \
               sageAudience="$SAGE_AUDIENCE" \
               publisherEmail="$PUBLISHER_EMAIL" \
-              imageTag="$IMAGE_TAG" \
+              sageDigest="$SAGE_DIGEST" bffDigest="$BFF_DIGEST" \
               bffOidcClientId="$BFF_OIDC_CLIENT_ID" \
               mcpClientId="$MCP_CLIENT_ID" \
               deployClientId="$DEPLOY_CLIENT_ID" \
@@ -193,7 +254,7 @@ jobs:
               postgresAadAdminPrincipalName="$POSTGRES_AAD_ADMIN_PRINCIPAL_NAME" \
               sharepointSiteId="$SHAREPOINT_SITE_ID" \
               sharepointDriveId="$SHAREPOINT_DRIVE_ID" \
-              updatePgvectorExtension="$UPDATE_PGVECTOR_EXTENSION"
+              updatePgvectorExtension="$UPDATE_PGVECTOR_EXTENSION" > "$RUNNER_TEMP/release-approval.json"
 
       - name: Run the in-VNet Postgres bootstrap job
         id: bootstrap
@@ -308,6 +369,11 @@ jobs:
             PREFLIGHT_EXPECTED_PG_MAJOR="$EXPECTED_PG_MAJOR" \
             PREFLIGHT_RESOURCE_GROUP="$RESOURCE_GROUP_NAME" \
             deploy/cloud-preflight.sh
+
+      - name: Compare serving revisions to private scan receipts
+        # Preserve the original apply evidence even if convergence or preflight failed.
+        if: "!cancelled() && steps.apply.outcome == 'success'"
+        run: python3 deploy/release_images.py observe
 
       - name: Release verified migration fence after preflight
         run: |

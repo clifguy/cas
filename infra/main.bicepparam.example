@@ -45,14 +45,15 @@ param publisherEmail = 'REPLACE-WITH-OPS-EMAIL'
 param mcpClientId = 'REPLACE-WITH-MCP-CLIENT-ID'
 
 // --- Container apps --------------------------------------------------
-// imageTag is the immutable {version}-{short-sha} the deploy pins (never
-// `latest`). bffOidcClientId is the CAS BFF confidential-client app id,
+// bffOidcClientId is the CAS BFF confidential-client app id,
 // emitted by the Entra bootstrap script. abstractionModel defaults to the
 // committed hosted Claude model id; override only to pin a different model.
 // deployClientId is the client id of the deploy identity CI signs in as, named
 // in SAGE's client map so writes under it record their client as CI; leave it
 // empty to leave that identity unnamed.
-param imageTag = 'REPLACE-WITH-IMAGE-TAG'
+// Replace both placeholders with verified platform digests.
+param sageDigest = 'sha256:0000000000000000000000000000000000000000000000000000000000000000'
+param bffDigest = 'sha256:0000000000000000000000000000000000000000000000000000000000000000'
 param bffOidcClientId = 'REPLACE-WITH-BFF-CLIENT-ID'
 param deployClientId = 'REPLACE-WITH-DEPLOY-CLIENT-ID'
 
@@ -66,11 +67,9 @@ param deployClientId = 'REPLACE-WITH-DEPLOY-CLIENT-ID'
 // recovery path. Deletion protection for the durable store is not a parameter:
 // the relational-store module declares a CanNotDelete lock unconditionally.
 
-// keyVaultSecretsLoaded defaults to true. Key Vault access is granted per
-// secret, and a grant scoped to a secret needs that secret to exist. On a new
-// tenant, deploy first with false, load the secrets
-// (deploy/bootstrap/load-key-vault-secrets.sh), then deploy again with true.
-// Until the second deployment SAGE receives no ingress key and checks none.
+// Keep true for the full template. Seed the standalone Key Vault and
+// enable grants before the first certificate import. See the initial apply
+// procedure in docs/process/azure-deployment.md.
 // param keyVaultSecretsLoaded = true
 
 // --- pgvector extension update ------------------------------------------

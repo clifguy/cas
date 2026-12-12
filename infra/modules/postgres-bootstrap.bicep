@@ -35,11 +35,8 @@ param acrLoginServer string
 @description('Name of the Azure Container Registry (referenced existing to scope the AcrPull grant).')
 param acrName string
 
-@description('Immutable SAGE image tag the job runs ({version}-{short-sha}); never `latest`.')
-param imageTag string
-
-@description('Optional immutable SAGE image for isolated trials; empty preserves the serving tag path.')
-param imageDigest string = ''
+@description('Fully qualified immutable SAGE image reference.')
+param imageDigest string
 
 @description('Whether this same-group bootstrap declares registry access; isolated trials grant exact cross-group access separately.')
 param manageAcrPull bool = true
@@ -146,7 +143,7 @@ resource bootstrapJob 'Microsoft.App/jobs@2024-03-01' = {
       containers: [
         {
           name: 'pg-bootstrap'
-          image: empty(imageDigest) ? '${acrLoginServer}/sage:${imageTag}' : imageDigest
+          image: imageDigest
           command: [
             'python'
             '-m'

@@ -3,7 +3,7 @@
 Locks the shape of ``.github/workflows/build-images.yml`` — the
 ``workflow_call`` reusable workflow that builds the SAGE and CAS BFF images,
 runs the container smoke tests on the non-push arm, and (when invoked with push
-enabled) pushes the immutable ``{version}-{short-sha}`` tag to a tenant's
+enabled) pushes the ``{version}-{short-sha}`` lookup tag to a tenant's
 container registry. Both the CI workflow (build + smoke, push off) and the
 deploy pipeline (build + push to the selected tenant's registry) call it, so its
 input/output contract is the single source the two callers share. The push
@@ -342,7 +342,7 @@ def test_images_are_pushed_from_the_build_step() -> None:
         )
 
     joined = "\n".join(_run_of(step) for step in build_steps)
-    assert "IMAGE_TAG" in joined, "the immutable {version}-{short-sha} tag must be applied"
+    assert "IMAGE_TAG" in joined, "the {version}-{short-sha} lookup tag must be applied"
     assert ":latest" in joined, (
         "the moving `latest` tag is part of the published contract and must "
         "survive the move to a direct push"
@@ -489,8 +489,8 @@ def test_the_sage_build_refreshes_its_apt_layer_daily_on_every_arm() -> None:
     day while two same-day builds of one commit still share the layer.
 
     The argument has to be unconditional: placed inside the push or cache-write
-    branch, one arm would keep reusing the stale layer, and the deploy arm runs
-    no vulnerability scan to notice.
+    branch, one arm would keep reusing the stale layer. The deploy caller
+    scans the pushed digest separately from the local CI scan.
     """
     sage_steps = [
         step for step in _steps() if _is_buildx_step(step) and "Dockerfile.bff" not in _run_of(step)

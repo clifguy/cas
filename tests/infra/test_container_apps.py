@@ -234,17 +234,20 @@ def test_declares_two_container_apps() -> None:
 
 
 def test_images_pinned_to_immutable_tag() -> None:
-    """Each image is pinned to the immutable ``{registry}/{repo}:{tag}`` form built
-    from the ACR login server and the deploy-time image tag — never ``:latest``.
+    """Each image is pinned to the immutable ``{registry}/{repo}@{digest}`` form built
+    from the ACR login server and the verified digest — never ``:latest``.
     """
     text = _strip_line_comments(CONTAINER_APPS.read_text(encoding="utf-8"))
     image_lines = [m.group(0) for m in re.finditer(r"image:\s*'[^']*'", text)]
-    assert image_lines, "no container `image:` declaration found"
+    assert len(image_lines) == 2
+    assert "/sage@${sageDigest}" in _sage_app_block(text)
+    assert "/bff@${bffDigest}" in text
     for line in image_lines:
         assert ":latest'" not in line, f"image must not use the mutable :latest tag: {line}"
-        assert "${imageTag}" in line and "${acrLoginServer}" in line, (
-            f"image must interpolate the ACR login server and the immutable tag: {line}"
-        )
+        assert (
+            any(f"/{k}@${{{k}Digest}}" in line for k in ("sage", "bff"))
+            and "${acrLoginServer}" in line
+        ), f"image must interpolate the ACR login server and the verified digest: {line}"
 
 
 def test_registry_pull_authenticates_by_identity() -> None:
@@ -711,11 +714,11 @@ def test_container_app_count_detector_controls() -> None:
 
 
 def test_image_tag_detector_controls() -> None:
-    """A ``:latest`` image is caught; an interpolated immutable tag passes."""
+    """A ``:latest`` image is caught; an interpolated digest passes."""
     latest = "image: '${acrLoginServer}/sage:latest'"
-    pinned = "image: '${acrLoginServer}/sage:${imageTag}'"
+    pinned = "image: '${acrLoginServer}/sage@${sageDigest}'"
     assert ":latest'" in latest and ":latest'" not in pinned
-    assert "${imageTag}" in pinned and "${imageTag}" not in latest
+    assert "@${sageDigest}" in pinned and "@${sageDigest}" not in latest
 
 
 def test_env_name_detector_controls() -> None:

@@ -114,10 +114,12 @@ def validate_app(
     return app, approved, revision["active"]
 
 
-def converge(az: Azure, environment: str, group: str, generation: str, image_tag: str) -> None:
+def converge(
+    az: Azure, environment: str, group: str, generation: str, digests: dict[str, str]
+) -> None:
     require(
-        bool(environment and group and image_tag),
-        "environment, resource group, and image tag are required",
+        bool(environment and group and all(digests.values())),
+        "environment, resource group, and image digests are required",
     )
     deployment = az("deployment", "sub", "show", "--name", environment)
     props = deployment["properties"]
@@ -125,7 +127,7 @@ def converge(az: Azure, environment: str, group: str, generation: str, image_tag
     for key, value in {
         "postgresGeneration": generation,
         "resourceGroupName": group,
-        "imageTag": image_tag,
+        **{k + "Digest": v for k, v in digests.items()},
     }.items():
         require(props["parameters"][key]["value"] == value, f"deployment parameter mismatch: {key}")
     output(deployment, "postgresServerFqdn")
@@ -139,7 +141,7 @@ def converge(az: Azure, environment: str, group: str, generation: str, image_tag
     # Validate both apps before changing either. Never use saved rollback revisions
     # as approval for the target database or select the first historical revision.
     plans = [
-        validate_app(az, deployment, group, kind, f"{registry}/{kind}:{image_tag}")
+        validate_app(az, deployment, group, kind, f"{registry}/{kind}@{digests[kind]}")
         for kind in ("sage", "bff")
     ]
     require(plans[0][0] != plans[1][0], "deployment names the same app twice")
@@ -173,7 +175,7 @@ def main() -> int:
             os.environ["ENVIRONMENT_NAME"],
             os.environ["RESOURCE_GROUP_NAME"],
             os.environ.get("POSTGRES_GENERATION", ""),
-            os.environ["IMAGE_TAG"],
+            {k: os.environ[k.upper() + "_DIGEST"] for k in ("sage", "bff")},
         )
     except (
         ValueError,

@@ -169,7 +169,12 @@ def test_foundation_module_exists() -> None:
 def test_foundation_declares_all_required_resources() -> None:
     """The four foundation resources are all declared (none silently dropped)."""
     text = FOUNDATION.read_text(encoding="utf-8")
-    for resource_type in (_VNET_TYPE, _ACA_ENV_TYPE, _LOG_ANALYTICS_TYPE, _ACR_TYPE):
+    assert "module registry 'registry.bicep'" in _strip_line_comments(text)
+    registry = FOUNDATION.with_name("registry.bicep").read_text()
+    assert _declares_resource_type(registry, _ACR_TYPE)
+    assert registry.count("resource registry ") == 1
+    assert "Microsoft.App/" not in registry
+    for resource_type in (_VNET_TYPE, _ACA_ENV_TYPE, _LOG_ANALYTICS_TYPE):
         assert _declares_resource_type(text, resource_type), (
             f"foundation.bicep must declare a {resource_type} resource"
         )
@@ -214,7 +219,8 @@ def test_foundation_acr_admin_user_disabled() -> None:
     """The ACR keeps the admin user disabled — auth is via managed identity /
     RBAC, not a stored admin credential (the OIDC, no-stored-secret posture).
     """
-    text = _strip_line_comments(FOUNDATION.read_text(encoding="utf-8"))
+    text = _strip_line_comments(FOUNDATION.with_name("registry.bicep").read_text())
+    assert "anonymousPullEnabled: false" in text
     assert re.search(r"adminUserEnabled:\s*false", text), "the ACR must set adminUserEnabled: false"
     assert not re.search(r"adminUserEnabled:\s*true", text), (
         "the ACR must not enable the admin user"

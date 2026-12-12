@@ -317,13 +317,13 @@ Set the intended environment's persistent `POSTGRES_GENERATION` to the verified
 generation, then explicitly dispatch the normal `infra` workflow from the
 approved main revision. Its shared module switches SAGE, BFF, bootstrap, and
 maintenance together. During deployment the fence becomes `cutover:<generation>`;
-a retry may target only that generation. Successful serving preflight advances
+a retry may target only that generation. Successful serving preflight and digest verification advance
 it to `serving:<generation>`, permitting normal maintenance while preventing an
 accidental empty-generation switch back.
 
 App-tier convergence validates both apps before restarting or activating either.
 The successful serving deployment supplies each app's approved revision name,
-image tag, and an ARM `guid()` fingerprint of its exact generated cloud configuration.
+verified image digest, and an ARM `guid()` fingerprint of its exact generated cloud configuration.
 The driver checks the deployment's generation and resource group against the workflow
 inputs and the migration fence, verifies each revision's image and configuration
 mount, and compares the stored configuration value with that fingerprint. The

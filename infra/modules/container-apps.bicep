@@ -40,8 +40,15 @@ param acrLoginServer string
 @description('Name of the Azure Container Registry (referenced existing to scope the AcrPull grants).')
 param acrName string
 
-@description('Immutable image tag both apps pin to ({version}-{short-sha}); never `latest`.')
-param imageTag string
+@description('Verified linux/amd64 SAGE manifest digest.')
+@minLength(71)
+@maxLength(71)
+param sageDigest string
+
+@description('Verified linux/amd64 BFF manifest digest.')
+@minLength(71)
+@maxLength(71)
+param bffDigest string
 
 @description('Resource id of the SAGE managed identity the SAGE app runs as.')
 param sageIdentityId string
@@ -300,7 +307,7 @@ resource sageApp 'Microsoft.App/containerApps@2024-03-01' = {
       containers: [
         {
           name: 'sage'
-          image: '${acrLoginServer}/sage:${imageTag}'
+          image: '${acrLoginServer}/sage@${sageDigest}'
           // 2.0 vCPU / 4.0 GiB — a valid ACA Consumption CPU:memory combo. The
           // embedding model loads lazily on first vault content embedding, which
           // happens during lifespan startup; at the ACA default (0.5 vCPU / 1 GiB)
@@ -422,7 +429,7 @@ resource bffApp 'Microsoft.App/containerApps@2024-03-01' = {
       containers: [
         {
           name: 'cas-bff'
-          image: '${acrLoginServer}/bff:${imageTag}'
+          image: '${acrLoginServer}/bff@${bffDigest}'
           env: [
             {
               name: 'SAGE_CONFIG_PATH'

@@ -85,6 +85,7 @@
         "*.bicepparam",
         "Dockerfile*",
         ".dockerignore",
+        ".trivyignore.yaml",
         "pyproject.toml",
         "uv.lock",
         "requirements*.txt",

@@ -43,8 +43,10 @@ param acaEnvironmentId string
 @description('Login server host of the Azure Container Registry the SAGE image is pulled from.')
 param acrLoginServer string
 
-@description('Immutable SAGE image tag the job runs ({version}-{short-sha}); never `latest`.')
-param imageTag string
+@description('Verified linux/amd64 SAGE manifest digest.')
+@minLength(71)
+@maxLength(71)
+param sageDigest string
 
 @description('Resource id of the SAGE managed identity the job runs as (schema owner + SharePoint Sites.Selected writer). Its name is the Postgres role the job connects as.')
 param sageIdentityId string
@@ -122,7 +124,7 @@ resource maintenanceJob 'Microsoft.App/jobs@2024-03-01' = {
       containers: [
         {
           name: 'maintenance'
-          image: '${acrLoginServer}/sage:${imageTag}'
+          image: '${acrLoginServer}/sage@${sageDigest}'
           command: [
             'python'
             '-m'

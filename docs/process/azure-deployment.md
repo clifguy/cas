@@ -9,12 +9,11 @@ is the deployment entry point and the one-time per-tenant setup the workflow
 depends on. The staged ordering the run encodes is in
 [`cloud-deploy-stages.md`](cloud-deploy-stages.md).
 
-The orchestrator [`infra/main.bicep`](../../infra/main.bicep) targets the
-**subscription** scope: it creates the resource group and deploys each
-hosting-environment module into it. The workflow's `validate` job (Bicep compile
-+ lint) runs on every change; the `build` and `deploy` jobs run only on an
-operator-triggered dispatch and stay **dormant** until the selected tenant's
-deploy identity is configured (they are gated on its `AZURE_CLIENT_ID` variable).
+The [subscription template](../../infra/main.bicep) manages the resource
+group and its modules. The role setup creates the group before dispatch.
+PR validation compiles the templates. Dispatch builds the images and either
+prepares them or deploys them. Configure the identity and registry first.
+A missing push produces no manifest metadata and blocks both paths.
 
 The *deploy* identity bootstrapped below is distinct from the *runtime* auth
 identities. The Entra app registrations the cloud profile authenticates with —
@@ -61,7 +60,7 @@ rather than skipping.
 The authoritative deploy is **operator-triggered, per tenant, from committed
 code**. From the repository's **Actions → infra → Run workflow**, select the
 tenant's GitHub Environment and run it. The pipeline then, in order: builds and
-pushes that tenant's images (version baked), runs a what-if gate, applies the
+pushes and scans both tenant images, runs what-if, verifies both receipts and applies the
 Bicep, starts and waits on the in-VNet Postgres bootstrap job, converges the app
 tier, and runs the post-deploy preflight. Re-triggering is the convergence
 vehicle — every stage is idempotent — so a multi-pass bring-up is re-running the
@@ -71,12 +70,34 @@ The PR and push-to-`main` runs are **validate-only** (`az bicep build`); the
 apply happens only on dispatch, gated behind the selected Environment's
 `main`-only deployment-branch policy (per-tenant setup step 4).
 
-The break-glass fallback — a manual apply from a clean checkout, not a
-hand-patched working copy — runs the same template directly, passing the same
-parameters inline from the tenant's values:
+A manual apply requires separate authorization. Record the operator, reason,
+tenant, source SHA, run and attempt privately. Use a clean checkout and the
+verified platform digests for that tenant from the same scan pair. A manual
+apply skips the workflow gate. Record the bypass explicitly and never report it
+as a passing scan. There is no routine exception for failed or missing scans.
+
+Use this example only for the [initial apply](#initial-apply) of a new
+tenant. For an existing tenant, including recovery, use the normal guarded
+workflow with the current Environment and follow the [Postgres recovery
+procedure](postgres-cloud-recovery.md) if a migration is in progress. Never
+clear a generation or a migration fence to make a retry pass.
+
+Use the same exported variables as the workflow deploy job, including the
+deploy identity client ID, database administrator coordinates and seeded
+SharePoint IDs. Explicitly set the generation to the empty string only for
+a new tenant on its original database. Set `UPDATE_PGVECTOR_EXTENSION=false`.
+Use the private temporary directory from the verification steps. Stop on a
+failed guard, verify or apply. Keep other tenant operations paused throughout.
 
 ```bash
+set -euo pipefail
+: "${SHAREPOINT_SITE_ID:?}" "${SHAREPOINT_DRIVE_ID:?}" "${RUNNER_TEMP:?}"
+test -z "$POSTGRES_GENERATION"
+test "$UPDATE_PGVECTOR_EXTENSION" = false
+bash deploy/postgres-migration-guard.sh deploy "$RESOURCE_GROUP_NAME" "$POSTGRES_GENERATION"
+python3 deploy/release_images.py verify
 az deployment sub create \
+  --query properties.outputs --output json \
   --name "$ENVIRONMENT_NAME" \
   --location "$LOCATION" \
   --template-file infra/main.bicep \
@@ -86,10 +107,17 @@ az deployment sub create \
     resourceGroupName="$RESOURCE_GROUP_NAME" \
     sageAudience="$SAGE_AUDIENCE" \
     publisherEmail="$PUBLISHER_EMAIL" \
-    imageTag="$IMAGE_TAG" \
+    sageDigest="$SAGE_DIGEST" bffDigest="$BFF_DIGEST" \
     bffOidcClientId="$BFF_OIDC_CLIENT_ID" \
     mcpClientId="$MCP_CLIENT_ID" \
-    baseDomain="$BASE_DOMAIN"
+    deployClientId="$DEPLOY_CLIENT_ID" \
+    baseDomain="$BASE_DOMAIN" \
+    postgresGeneration="$POSTGRES_GENERATION" \
+    postgresAadAdminObjectId="$POSTGRES_AAD_ADMIN_OBJECT_ID" \
+    postgresAadAdminPrincipalName="$POSTGRES_AAD_ADMIN_PRINCIPAL_NAME" \
+    sharepointSiteId="$SHAREPOINT_SITE_ID" \
+    sharepointDriveId="$SHAREPOINT_DRIVE_ID" \
+    updatePgvectorExtension="$UPDATE_PGVECTOR_EXTENSION" > "$RUNNER_TEMP/release-approval.json"
 ```
 
 Subscription-scope deployments require a `--location` (it records the deployment
@@ -314,10 +342,9 @@ gh variable set PREFLIGHT_VAULT_SOURCE    --env "$ENVIRONMENT" --body "document_
 # gh variable set PREFLIGHT_TLS_EXPIRY_WINDOW_DAYS --env "$ENVIRONMENT" --body "30"
 ```
 
-Once the deploy identity variables are in place the `build` and `deploy` jobs
-activate on the next dispatch, and the first run provisions the resource group —
-exercising the full GitHub-OIDC → Entra workload-identity → `az deployment` chain
-end to end.
+Complete the role grants, [registry setup](#first-registry) and tenant
+variables before dispatch. Follow the [initial apply](#initial-apply) sequence
+for a new tenant.
 
 ### 5. Grant the deploy identity read on SAGE
 
@@ -422,37 +449,153 @@ cache is capped at 10 GB and evicts least-recently-used entries without
 reporting it; writing from every `main` push filled it and evicted the
 dependency layers every build relies on.
 
-Break either fact — force a deploy past its precheck, or let a base image float
-again — and the deploy is pushing an artifact nothing has tested.
+The CI smoke result describes a build of the source revision. The deployment
+job checks the actual pushed bytes separately. BuildKit reports each root
+digest. The job checks the release tag against that root and selects its
+Linux amd64 manifest, excluding attestations. Trivy scans the digest reference
+with the same pinned binary, OS package selection, HIGH/CRITICAL threshold,
+fix availability and expiring exceptions as CI. A scanner error fails the gate.
+Immediately before apply the job resolves both tags again and validates both
+receipts against the workflow SHA, run, attempt, service, registry, platform,
+digests and scanner policy. Tags remain discovery aids. Both applications,
+bootstrap and maintenance pull by digest even if a tag later moves.
 
-Because the deploy arm pushes from inside the build rather than from a later
-step, `az acr login` runs *before* the images are built there. Nothing loads an
-image into the local daemon on that arm; a build that is going to the registry
-writes to the registry.
+### First registry
 
-Images are tagged `{version}-{short-sha}` (the version is
-`sage.build_info.RELEASE_VERSION`, so the registry tag matches the stamp the
-running container reports) plus a moving `latest`; deployments pin the immutable
-`{version}-{short-sha}` tag, never `latest`. Both tags are applied as arguments
-to the build itself.
-
-The push is dormant until the tenant's `AZURE_CLIENT_ID` and `ACR_LOGIN_SERVER`
-variables are set. The registry login host is a Bicep output (`acrLoginServer`),
-so it exists only after the first deploy. On a brand-new tenant the first
-dispatch provisions the registry with the push dormant; set the variable from the
-output and re-trigger (idempotent) to push and converge:
+After creating the resource group, deploy only the registry module for a new
+tenant. Use the same subscription, group and region as the deployment. This
+creates no app or job. Existing tenants with their registry configured skip it.
 
 ```bash
-ACR_LOGIN_SERVER="$(az deployment sub show \
-  --name "$ENVIRONMENT_NAME" \
+ACR_LOGIN_SERVER="$(az deployment group create --name tenant-registry --resource-group "$RESOURCE_GROUP_NAME" \
+  --template-file infra/modules/registry.bicep --parameters location="$LOCATION" \
   --query properties.outputs.acrLoginServer.value -o tsv)"
-gh variable set ACR_LOGIN_SERVER --env "$ENVIRONMENT" --body "$ACR_LOGIN_SERVER"
+test -n "$ACR_LOGIN_SERVER" && gh variable set ACR_LOGIN_SERVER --env "$ENVIRONMENT" --body "$ACR_LOGIN_SERVER"
 ```
+
+### Private release evidence
+
+The tenant registry must disallow anonymous pulls. Its access and retention
+policy applies to the scratch images in `cas-release-evidence`. Each contains
+only `/receipts.json`. The tags are `RUN_ID-ATTEMPT-scan` and
+`RUN_ID-ATTEMPT-serving`. The latter adds the original apply approval, active revision and configured
+digest reference for each service. After a successful apply, observation runs
+even if bootstrap, convergence or preflight fails, unless the job is canceled.
+It cannot clear an earlier failure or release the migration fence on failure.
+Missing approval or readback data leaves the affected service pending. If the
+job is canceled or evidence cannot be pushed, treat the missing pair as pending. An unexpected revision, image or traffic split fails verification.
+This checks the active revision configuration, not a hash computed inside a replica.
+
+For an authorized read-only recheck, use the workflow's checkout and a private
+temporary directory. Set `ACR`, `ENVIRONMENT_NAME`, `RESOURCE_GROUP_NAME`,
+`GITHUB_SHA`, `GITHUB_RUN_ID` and `GITHUB_RUN_ATTEMPT` from the target run.
+Authenticate Docker to that registry. Extract the serving pair without running
+the image, then compare it with the current Azure revisions.
+
+```bash
+set -euo pipefail
+export RUNNER_TEMP="$(mktemp -d)"
+ref="$ACR/cas-release-evidence:$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-serving"
+docker pull "$ref"
+cid="$(docker create "$ref" /unused)"
+docker cp "$cid:/receipts.json" "$RUNNER_TEMP/release-receipts.json"
+docker rm "$cid" >/dev/null
+python3 deploy/release_images.py check
+```
+
+Keep the extracted file private. Do not publish raw reports or credentials.
+A missing scan pair, stale attempt or failed scan requires a new successful
+workflow run. For a mismatch, hold further rollout and reconcile both revisions
+with the approved deployment. A read failure remains pending until verified.
+Only a new authorized deployment writes new serving evidence.
+
+### Initial apply
+
+**Check DNS ownership before first binding.** The template requests the BFF
+custom domain with SNI enabled during the first full apply. [Microsoft’s
+custom domain procedure](https://learn.microsoft.com/en-us/azure/container-apps/custom-domains-certificates)
+verifies DNS before binding. Confirm whether the tenant can complete that
+binding on creation. Include the initial hostname binding and its DNS
+validation in fresh-tenant acceptance. A successful image scan does not
+establish domain ownership.
+
+If validation requires the app to exist first, stop the full apply path.
+Arrange a separately authorized staged deployment of the BFF without the
+custom hostname. The current full template has no switch for that stage.
+Read the app's ingress FQDN and custom domain verification ID directly from
+Azure, publish the CNAME for `cas` and TXT for `asuid.cas` in the tenant zone,
+and verify both before binding. Do not rely on subscription outputs from a
+failed apply. Recheck the scan pair and migration guard before retrying.
+
+Before the first full apply, create the identities and vault **without**
+deploying apps. The custom-domain module imports the wildcard certificate
+even when secret grants are disabled. Use the same tenant subscription,
+resource group, environment name, region and tags as the full deployment.
+Run the following in Bash after registry setup, only for an authorized new tenant.
+
+```bash
+set -euo pipefail
+tags="$(jq -cn --arg env "$ENVIRONMENT_NAME" '{project:"CAS",environment:$env,managedBy:"bicep"}')"
+ids="$(az deployment group create --resource-group "$RESOURCE_GROUP_NAME" --name identity \
+  --template-file infra/modules/identity.bicep --parameters location="$LOCATION" \
+  environmentName="$ENVIRONMENT_NAME" tags="$tags" --query properties.outputs -o json)"
+vault_args=(--resource-group "$RESOURCE_GROUP_NAME" --name keyvault
+  --template-file infra/modules/keyvault.bicep --parameters location="$LOCATION" tags="$tags")
+for role in sage bff apim; do
+  principal="$(jq -er --arg role "$role" '.[$role+"IdentityPrincipalId"].value | strings | select(length>0)' <<<"$ids")"
+  vault_args+=("${role}PrincipalId=$principal")
+done
+KEY_VAULT_NAME="$(az deployment group create "${vault_args[@]}" keyVaultSecretsLoaded=false \
+  --query properties.outputs.keyVaultName.value -o tsv)"
+test -n "$KEY_VAULT_NAME"
+export KEY_VAULT_NAME
+```
+
+Use this group output for `KV` in the [secret loading guide](key-vault-secrets.md)
+instead of querying subscription outputs. Obtain the operator roles there,
+supply the loader inputs privately, then run the following in the same shell.
+
+```bash
+bash deploy/bootstrap/load-key-vault-secrets.sh
+az deployment group create "${vault_args[@]}" keyVaultSecretsLoaded=true --output none
+```
+
+Verify the secrets and certificate and allow the grants to propagate before
+import. Seed the [vault source](cloud-deploy-stages.md#stage-2--seed-secrets-and-vault-source)
+using the identity `id-sage-${ENVIRONMENT_NAME}`. Carry the emitted site and
+drive IDs into the deployment. Stop on any failed preparation step.
+
+For the separately authorized first apply, follow the extraction steps above
+using the preparation run's `-scan` suffix instead of `-serving`. Omit the
+`check` command because this run has no serving revisions. Set the run
+coordinates from GitHub, confirm the checkout matches the run SHA and use
+the tenant registry for both Azure CLI and Docker authentication. The gate
+requires a successful `foundation` or `tenant-registry` deployment with a matching
+registry output. Conflicting hosts block verification. If foundation failed before
+returning a host, the successful standalone deployment can establish the target.
+
+```bash
+set -euo pipefail
+test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+pair="$RUNNER_TEMP/release-receipts.json"
+export IMAGE_TAG SAGE_ROOT BFF_ROOT SAGE_DIGEST BFF_DIGEST
+IMAGE_TAG="$(jq -er '.[0].tag' "$pair")"
+SAGE_ROOT="$(jq -er '.[0].root' "$pair")"
+BFF_ROOT="$(jq -er '.[1].root' "$pair")"
+SAGE_DIGEST="$(jq -er '.[0].digest' "$pair")"
+BFF_DIGEST="$(jq -er '.[1].digest' "$pair")"
+python3 deploy/release_images.py verify
+```
+
+Only after success, use the verified digests in the authorized manual apply
+above with secret grants enabled (the default). Dispatch the normal workflow
+for bootstrap, convergence, preflight and serving evidence. Preparation alone
+never verifies a rollout.
 
 ### Push authorization
 
 The registry's admin user is disabled by design (see
-[`infra/modules/foundation.bicep`](../../infra/modules/foundation.bicep)), so
+[`infra/modules/registry.bicep`](../../infra/modules/registry.bicep)), so
 the push authenticates via the OIDC deploy identity rather than a stored
 credential — `az acr login` exchanges the workload-identity token for a registry
 token. The resource-group `Contributor` role assigned in the bootstrap (§3)
@@ -559,16 +702,17 @@ in the repository and no workflow edit.
    create its deploy identity and its environment-subject federated credential,
    run the role script (which creates the resource group), and create its
    protected GitHub Environment with its variable set.
-2. Dispatch the `infra` workflow against the new Environment. The first run may
-   leave the image push dormant (the registry does not exist yet); set
-   `ACR_LOGIN_SERVER` from the deploy output and re-trigger.
-3. Run the bootstrap scripts ([`cloud-deploy-stages.md`](cloud-deploy-stages.md)
-   Stages 0/2/4) for the manual floor — Entra registrations, secret/vault-source
-   seed, and DNS publication — folding their emitted coordinates into the
-   Environment's variables. Once the Stage 0 Entra registrations exist, complete
-   the deploy-identity `Sage.Reader` grant (per-tenant setup step 5) so the
-   preflight's authenticated read clears the SAGE backend.
-4. Confirm the [post-deploy preflight gate](#post-deploy-preflight-gate) reports
+2. Complete [first registry setup](#first-registry) and Stage 0. Dispatch
+   `infra` with `prepare_images_only=true`. This builds and scans the pair
+   without applying infrastructure. Use the [initial apply procedure](#initial-apply)
+   to provision the standalone identities and vault, seed the secrets,
+   certificate and vault source, enable grants and apply the verified digests.
+3. Confirm any required pre-binding DNS verification from the initial apply
+   procedure. Publish the remaining DNS records ([Stage 4](cloud-deploy-stages.md#stage-4--dns-publication-provider-agnostic-manual))
+   after obtaining the application coordinates. Confirm the seeded site and
+   drive IDs are in the Environment and complete the deploy identity's
+   `Sage.Reader` grant (step 5) before preflight.
+4. Dispatch the normal workflow with preparation off. Confirm the [post-deploy preflight gate](#post-deploy-preflight-gate) reports
    every layer green before treating the tenant as live.
 
 

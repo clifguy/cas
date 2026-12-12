@@ -189,6 +189,15 @@ ACTUAL_COMMIT: <full-sha or unknown>
 RUN: <run url>
 ```
 
+### Production image verification
+
+`--allow-red-main` affects only the source CI precheck. It cannot waive the
+two final-image scans, receipt verification or serving comparison. For each
+run report the attempt and verification outcome. Treat unavailable serving
+evidence as pending and flag disagreement explicitly. Follow the
+[private evidence procedure](../../process/azure-deployment.md#private-release-evidence)
+for an authorized read-only comparison. Never paste receipts into a PR.
+
 ## Out of scope
 
 - **First-time tenant bring-up.** The irreducible manual floor (Discipline §"The irreducible manual
