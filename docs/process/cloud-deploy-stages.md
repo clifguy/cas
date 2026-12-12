@@ -32,10 +32,9 @@ The dependency edges that force the sequence:
   rights, deliberately outside the Bicep/CI path; their app ids are *inputs* to
   the deployment (the SAGE audience and the BFF client id).
 - The **Key Vault secrets and certificate** can only be loaded after the vault
-  exists, which is after the deployment.
+  exists. Provision the vault before the first certificate import.
 - The **vault-source seed** can only grant the SAGE managed identity its
-  site-scoped permission after that identity exists, which is after the
-  deployment.
+  site-scoped permission after the identity module has run.
 - The **cas DNS records** depend on the BFF container app's ingress FQDN and
   domain-ownership token, which exist only once the app is deployed.
 
@@ -61,7 +60,8 @@ emitted coordinates and the remaining tenant values.
 `az deployment sub create` against `infra/main.bicep` with the tenant parameter
 set (supplied inline by CI from the Environment's variables). Before a new
 tenant's first apply, [create the registry](azure-deployment.md#first-registry)
-and [prepare and verify the image pair](azure-deployment.md#initial-apply).
+and follow the [initial apply procedure](azure-deployment.md#initial-apply)
+to prepare the identities, seed the vault and verify the image pair.
 Use the two verified platform digests for the manual application. This provisions the
 resource group, network, identities, Key Vault, Postgres, APIM, the container
 apps, and the custom-domain certificate binding. The in-VNet Postgres role/schema
@@ -70,17 +70,15 @@ declares it as an idempotent Container Apps job and CI **starts that job and wai
 for it** as part of this stage. The deployment is idempotent; re-running
 reconciles.
 
-Key Vault access is granted per secret, and a grant scoped to a secret needs that
-secret to exist. On a **new tenant**, the first run of this stage is an operator
-run, because the CI deploy always uses the default: run the same
-`az deployment sub create` command the workflow runs, with
-`keyVaultSecretsLoaded=false` added to its parameters. The grants and the
-gateway ingress key are held back, and SAGE receives no key and so checks none.
-Load the secrets (Stage 2), then deploy through CI as usual.
+A new tenant needs Stage 2 **before the first full apply**. The initial
+procedure creates the identities and Key Vault separately, loads the secrets
+and certificate, then enables their grants before any import. Never run the
+full template against an empty vault with the grants disabled.
 
 ### Stage 2 — Post-deploy seed (secrets and vault source)
 
-After the vault and the SAGE identity exist:
+After the standalone vault and identity deployments, complete these steps
+before the subscription deployment. Existing tenants keep their current seed.
 
 - `deploy/bootstrap/load-key-vault-secrets.sh` — loads the abstraction-provider
   key, the BFF client secret, and the wildcard TLS certificate into Key Vault,

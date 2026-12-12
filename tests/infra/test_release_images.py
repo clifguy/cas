@@ -32,7 +32,14 @@ def test_gate_order() -> None:
     )
     for action in ["scan", "verify", "observe"]:
         gate = steps[position("release_images.py " + action)]
-        assert "if" not in gate and "continue-on-error" not in gate
+        assert "continue-on-error" not in gate
+        if action == "observe":
+            assert steps[position("deployment sub create")]["id"] == "apply"
+            assert gate["if"] == "!cancelled() && steps.apply.outcome == 'success'"
+            fence = steps[position("casPostgresMigration=serving")]
+            assert "if" not in fence and steps.index(fence) > steps.index(gate)
+        else:
+            assert "if" not in gate
         assert gate["run"].strip().endswith("python3 deploy/release_images.py " + action)
     assert "release-approval.json" in runs[position("deployment sub create")]
     for name in ("sage", "bff"):
@@ -118,7 +125,18 @@ def test_observation(release) -> None:
     assert release.compare([row], "app--one", ref)["status"] == "match"
     assert release.compare([row], "app--two", ref)["status"] == "mismatch"
     assert release.compare([row], "app--one", ref + "0")["status"] == "mismatch"
+    del row["properties"]["trafficWeight"]
+    assert release.compare([row], "app--one", ref)["status"] == "pending"
     row["properties"]["trafficWeight"] = 20
+    second = copy.deepcopy(row)
+    second["name"] = "app--two"
+    second["properties"]["trafficWeight"] = 80
+    split = release.compare([row, second], "app--one", ref)
+    assert split["status"] == "mismatch"
+    assert split["revisions"] == [
+        {"revision": "app--one", "images": [ref], "trafficWeight": 20},
+        {"revision": "app--two", "images": [ref], "trafficWeight": 80},
+    ]
     assert release.compare([row], "app--one", ref)["status"] == "mismatch"
     assert release.compare([], "app--one", ref)["status"] == "pending"
 
@@ -136,6 +154,12 @@ def test_observation(release) -> None:
         "registry",
         "push",
         "historical",
+        "missing-output",
+        "broken-output",
+        "partial-output",
+        "blank-output",
+        "private-after",
+        "registry-after",
     ],
 )
 def test_pipeline(release, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, defect: str) -> None:
@@ -150,6 +174,7 @@ def test_pipeline(release, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, defe
         ENVIRONMENT_NAME="prod",
     ).items():
         monkeypatch.setenv(key, value)
+    after_scan = False
     saved = []
     scans = []
     roots = D[:2]
@@ -168,12 +193,18 @@ def test_pipeline(release, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, defe
             return json.dumps(
                 {
                     "state": "Succeeded",
-                    "host": "second.azurecr.io" if defect == "registry" else "tenant.azurecr.io",
+                    "host": "second.azurecr.io"
+                    if defect == "registry" or (after_scan and defect == "registry-after")
+                    else "tenant.azurecr.io",
                 }
             )
         if args[:3] == ("az", "acr", "show"):
             return json.dumps(
-                {"anonymousPullEnabled": defect == "private", "loginServer": "tenant.azurecr.io"}
+                {
+                    "anonymousPullEnabled": defect == "private"
+                    or (after_scan and defect == "private-after"),
+                    "loginServer": "tenant.azurecr.io",
+                }
             )
         if args[:3] == ("az", "acr", "repository"):
             return roots[int("bff:v1-abc" in args)]
@@ -191,6 +222,10 @@ def test_pipeline(release, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, defe
             assert args[args.index("--severity") + 1] == "HIGH,CRITICAL"
             assert args[args.index("--pkg-types") + 1] == "os"
             assert "--ignore-unfixed" in args and ".trivyignore.yaml" in args
+            assert args[args.index("--scanners") + 1] == "vuln"
+            assert args[args.index("--image-src") + 1] == "remote"
+            assert args[args.index("--platform") + 1] == "linux/amd64"
+            assert args[args.index("--ignorefile") + 1] == ".trivyignore.yaml"
             scans.append(args[-1])
             if defect == "failed" and "bff@" in args[-1]:
                 raise subprocess.CalledProcessError(1, args, output="private report")
@@ -242,6 +277,11 @@ def test_pipeline(release, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, defe
     assert scans == ["tenant.azurecr.io/sage@" + D[2], "tenant.azurecr.io/bff@" + D[3]]
     for line in environment.read_text().splitlines():
         monkeypatch.setenv(*line.split("=", 1))
+    after_scan = True
+    if defect in ("private-after", "registry-after"):
+        with pytest.raises(ValueError):
+            release.main("verify")
+        return
     if defect in ("retag", "attempt"):
         if defect == "retag":
             roots[1] = D[0]
@@ -251,6 +291,24 @@ def test_pipeline(release, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, defe
             release.main("verify")
         return
     release.main("verify")
+    if defect.endswith("-output"):
+        output = tmp_path / "release-approval.json"
+        if defect == "missing-output":
+            output.unlink()
+        elif defect == "broken-output":
+            output.write_text("{")
+        else:
+            if defect == "partial-output":
+                del approval["sageContainerAppName"]
+            else:
+                approval["sageContainerAppRevision"]["value"] = " "
+            output.write_text(json.dumps(approval))
+        with pytest.raises(ValueError, match="serving evidence incomplete"):
+            release.main("observe")
+        expected = "match" if defect in ("partial-output", "blank-output") else "pending"
+        assert [r["serving"]["status"] for r in saved[1]] == ["pending", expected]
+        assert pushed[-1].endswith("-serving")
+        return
     if defect in ("none", "historical"):
         release.main("observe")
         assert [r["serving"]["status"] for r in saved[1]] == ["match", "match"]
@@ -343,3 +401,37 @@ def test_registry_recovery(release, monkeypatch: pytest.MonkeyPatch, case: str) 
     else:
         with pytest.raises(ValueError):
             release.check_target()
+
+
+def test_digest_delivery() -> None:
+    """Trace the two distinct build roots and every app and job input."""
+    build = yaml.safe_load((ROOT / ".github/workflows/build-images.yml").read_text())
+    jobs = yaml.safe_load((ROOT / ".github/workflows/infra.yml").read_text())["jobs"]
+    assert jobs["build"]["uses"] == "./.github/workflows/build-images.yml"
+    for service in ("sage", "bff"):
+        key = service + "_root"
+        assert (
+            build[True]["workflow_call"]["outputs"][key]["value"]
+            == "${{ jobs.build.outputs." + key + " }}"
+        )
+        for job in ("prepare", "deploy"):
+            assert jobs[job]["env"][key.upper()] == "${{ needs.build.outputs." + key + " }}"
+    main = (ROOT / "infra/main.bicep").read_text()
+    for module, params in {
+        "container-apps": ["sageDigest: sageDigest", "bffDigest: bffDigest"],
+        "maintenance-job": ["sageDigest: sageDigest"],
+        "postgres-bootstrap": [
+            "imageDigest: '${foundation.outputs.acrLoginServer}/sage@${sageDigest}'"
+        ],
+    }.items():
+        block = main.split(f"'modules/{module}.bicep' = {{", 1)[1].split("\n}", 1)[0]
+        for param in params:
+            assert param in [line.strip() for line in block.splitlines()]
+    for module, image in {
+        "postgres-bootstrap": "imageDigest",
+        "maintenance-job": "'${acrLoginServer}/sage@${sageDigest}'",
+    }.items():
+        body = (ROOT / f"infra/modules/{module}.bicep").read_text()
+        assert [
+            line.strip() for line in body.splitlines() if line.strip().startswith("image:")
+        ] == ["image: " + image]

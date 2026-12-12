@@ -454,8 +454,11 @@ The tenant registry must disallow anonymous pulls. Its access and retention
 policy applies to the scratch images in `cas-release-evidence`. Each contains
 only `/receipts.json`. The tags are `RUN_ID-ATTEMPT-scan` and
 `RUN_ID-ATTEMPT-serving`. The latter adds the original apply approval, active revision and configured
-digest reference for each service after preflight. An absent observation is
-pending. An unexpected revision, image or traffic split fails verification.
+digest reference for each service. After a successful apply, observation runs
+even if bootstrap, convergence or preflight fails, unless the job is canceled.
+It cannot clear an earlier failure or release the migration fence on failure.
+Missing approval or readback data leaves the affected service pending. If the
+job is canceled or evidence cannot be pushed, treat the missing pair as pending. An unexpected revision, image or traffic split fails verification.
 This checks the active revision configuration, not a hash computed inside a replica.
 
 For an authorized read-only recheck, use the workflow's checkout and a private
@@ -483,6 +486,44 @@ Only a new authorized deployment writes new serving evidence.
 
 ### Initial apply
 
+Before the first full apply, create the identities and vault **without**
+deploying apps. The custom-domain module imports the wildcard certificate
+even when secret grants are disabled. Use the same tenant subscription,
+resource group, environment name, region and tags as the full deployment.
+Run the following in Bash after registry setup, only for an authorized new tenant.
+
+```bash
+set -euo pipefail
+tags="$(jq -cn --arg env "$ENVIRONMENT_NAME" '{project:"CAS",environment:$env,managedBy:"bicep"}')"
+ids="$(az deployment group create --resource-group "$RESOURCE_GROUP_NAME" --name identity \
+  --template-file infra/modules/identity.bicep --parameters location="$LOCATION" \
+  environmentName="$ENVIRONMENT_NAME" tags="$tags" --query properties.outputs -o json)"
+vault_args=(--resource-group "$RESOURCE_GROUP_NAME" --name keyvault
+  --template-file infra/modules/keyvault.bicep --parameters location="$LOCATION" tags="$tags")
+for role in sage bff apim; do
+  principal="$(jq -er --arg role "$role" '.[$role+"IdentityPrincipalId"].value | strings | select(length>0)' <<<"$ids")"
+  vault_args+=("${role}PrincipalId=$principal")
+done
+KEY_VAULT_NAME="$(az deployment group create "${vault_args[@]}" keyVaultSecretsLoaded=false \
+  --query properties.outputs.keyVaultName.value -o tsv)"
+test -n "$KEY_VAULT_NAME"
+export KEY_VAULT_NAME
+```
+
+Use this group output for `KV` in the [secret loading guide](key-vault-secrets.md)
+instead of querying subscription outputs. Obtain the operator roles there,
+supply the loader inputs privately, then run the following in the same shell.
+
+```bash
+bash deploy/bootstrap/load-key-vault-secrets.sh
+az deployment group create "${vault_args[@]}" keyVaultSecretsLoaded=true --output none
+```
+
+Verify the secrets and certificate and allow the grants to propagate before
+import. Seed the [vault source](cloud-deploy-stages.md#stage-2--post-deploy-seed-secrets-and-vault-source)
+using the identity `id-sage-${ENVIRONMENT_NAME}`. Carry the emitted site and
+drive IDs into the deployment. Stop on any failed preparation step.
+
 For the separately authorized first apply, follow the extraction steps above
 using the preparation run's `-scan` suffix instead of `-serving`. Omit the
 `check` command because this run has no serving revisions. Set the run
@@ -505,10 +546,10 @@ BFF_DIGEST="$(jq -er '.[1].digest' "$pair")"
 python3 deploy/release_images.py verify
 ```
 
-Only after success, run the authorized manual apply above **adding
-`keyVaultSecretsLoaded=false`** to its parameters. Seed the secrets and vault
-source before dispatching the normal workflow. Do not use this bootstrap
-setting on an existing tenant. Preparation alone never verifies a rollout.
+Only after success, use the verified digests in the authorized manual apply
+above with secret grants enabled (the default). Dispatch the normal workflow
+for bootstrap, convergence, preflight and serving evidence. Preparation alone
+never verifies a rollout.
 
 ### Push authorization
 

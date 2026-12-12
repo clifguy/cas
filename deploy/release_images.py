@@ -225,23 +225,33 @@ def compare(rows: list[dict], expected: str, image: str) -> dict:
     active = [r for r in rows if r["properties"]["active"] is True]
     if not active:
         return {"status": "pending"}
-    if len(active) != 1:
-        return {"status": "mismatch"}
+    revisions = [
+        {
+            "revision": row["name"],
+            "images": [c["image"] for c in row["properties"]["template"]["containers"]],
+            "trafficWeight": row["properties"].get("trafficWeight"),
+        }
+        for row in active
+    ]
+    if len(active) != 1 or len(revisions[0]["images"]) != 1:
+        return {"status": "mismatch", "revisions": revisions}
     row = active[0]
     props = row["properties"]
     containers = props["template"]["containers"]
-    if len(containers) != 1:
-        return {"status": "mismatch"}
     actual = containers[0]["image"]
     status = "match" if row["name"] == expected and actual == image else "mismatch"
     if status == "match" and props.get("trafficWeight") != 100:
         status = "pending" if props.get("trafficWeight") is None else "mismatch"
-    return dict(status=status, revision=row["name"], image=actual)
+    return dict(
+        status=status, revision=row["name"], image=actual, trafficWeight=props.get("trafficWeight")
+    )
 
 
 def readback(approval: dict, image: str) -> dict:
     app = approval["app"]
     revision = approval["revision"]
+    if not all(isinstance(v, str) and v.strip() for v in (app, revision)):
+        raise ValueError("missing approval")
     rows = json.loads(
         run(
             "az",
@@ -297,12 +307,19 @@ def main(action: str) -> None:
     if action == "observe":
         # Capture the actual apply response. The environment deployment name
         # will be reused on the next rollout.
-        outputs = json.loads((path.parent / "release-approval.json").read_text())
+        try:
+            outputs = json.loads((path.parent / "release-approval.json").read_text())
+        except (OSError, ValueError):
+            outputs = {}
         for service in SERVICES:
-            approvals[service] = {
-                "app": outputs[service + "ContainerAppName"]["value"],
-                "revision": outputs[service + "ContainerAppRevision"]["value"],
-            }
+            approvals[service] = {}
+            for key, suffix in (("app", "Name"), ("revision", "Revision")):
+                try:
+                    value = outputs[service + "ContainerApp" + suffix]["value"]
+                except (KeyError, TypeError):
+                    continue
+                if isinstance(value, str) and value.strip():
+                    approvals[service][key] = value
     for record in records:
         k = record["service"]
         record["approval"] = approvals[k]

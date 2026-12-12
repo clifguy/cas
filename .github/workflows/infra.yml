@@ -231,6 +231,7 @@ jobs:
         run: python3 deploy/release_images.py verify
 
       - name: Deploy (Bicep apply)
+        id: apply
         run: |
           az deployment sub create \
             --query properties.outputs --output json \
@@ -370,6 +371,8 @@ jobs:
             deploy/cloud-preflight.sh
 
       - name: Compare serving revisions to private scan receipts
+        # Preserve the original apply evidence even if convergence or preflight failed.
+        if: "!cancelled() && steps.apply.outcome == 'success'"
         run: python3 deploy/release_images.py observe
 
       - name: Release verified migration fence after preflight
