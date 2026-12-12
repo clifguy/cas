@@ -877,13 +877,14 @@ def _setup_uv_versions(jobs: dict[str, Any]) -> list[tuple[str, str | None]]:
     """(job, ``version`` input or None) for every setup-uv step, None included.
 
     A step that names no version is the regression: the action then installs
-    whatever uv is newest, so it must be reported rather than skipped.
+    whatever uv is newest, so it must be reported rather than skipped. The
+    owner and name are matched in any case, as GitHub resolves them.
     """
     return [
         (job_id, (step.get("with") or {}).get("version"))
         for job_id, job in jobs.items()
         for step in (job or {}).get("steps") or []
-        if str((step or {}).get("uses", "")).startswith("astral-sh/setup-uv@")
+        if str((step or {}).get("uses", "")).lower().startswith("astral-sh/setup-uv@")
     ]
 
 
@@ -1227,6 +1228,7 @@ def test_control_setup_uv_walk_reports_a_step_that_names_no_version() -> None:
     jobs = {
         "bare": {"steps": [{"uses": "astral-sh/setup-uv@abc"}]},
         "floating": {"steps": [{"uses": "astral-sh/setup-uv@abc", "with": {"version": "latest"}}]},
+        "recased": {"steps": [{"uses": "Astral-sh/Setup-UV@abc"}]},
         "other": {"steps": [{"uses": "actions/checkout@abc"}, {"run": "uv sync"}]},
     }
-    assert _setup_uv_versions(jobs) == [("bare", None), ("floating", "latest")]
+    assert _setup_uv_versions(jobs) == [("bare", None), ("floating", "latest"), ("recased", None)]

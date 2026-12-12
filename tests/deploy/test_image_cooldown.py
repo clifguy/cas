@@ -1088,6 +1088,34 @@ def test_an_unchanged_runner_release_is_not_checked(
     assert _manifest_url("ghcr.io", "astral-sh/uv", "0.13.13") not in registry.calls
 
 
+def test_a_first_runner_release_is_checked(repo: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    """A base that declares no uv release has nothing to compare, so the new one is checked."""
+    base = _commit(repo, {"Dockerfile": _dockerfile(_PY_REF)})
+    head = _commit(repo, {"Dockerfile": _dockerfile(_PY_REF, _UV_REF)})
+    as_of = _iso(_PUBLISHED + timedelta(days=3))
+
+    status = _run_main(repo, _uv_registry(), "--base", base, "--head", head, "--as-of", as_of)
+
+    assert status == 1
+    out = capsys.readouterr().out
+    assert f"the workflow runners would install {_UV_RUNNER_REF}\n" in out
+    [line] = _lines(out, _UV_RUNNER_REF)
+    assert line.startswith("FAIL ")
+
+
+def test_a_removed_runner_release_is_not_checked(
+    repo: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """With no uv line at the head there is no release to judge."""
+    base = _commit(repo, {"Dockerfile": _dockerfile(_PY_REF, _UV_REF)})
+    head = _commit(repo, {"Dockerfile": _dockerfile(_PY_REF)})
+    registry = _uv_registry()
+
+    assert _run_main(repo, registry, "--base", base, "--head", head) == 0
+    assert "the workflow runners would install" not in capsys.readouterr().out
+    assert not registry.calls
+
+
 def test_only_the_declaring_dockerfile_sets_the_runner_release() -> None:
     """A uv tag in another Dockerfile is an image pin, not what the runners install."""
     assert cooldown.runner_uv_ref({"Dockerfile": _dockerfile(_PY_REF, _UV_REF)}) == _UV_RUNNER_REF

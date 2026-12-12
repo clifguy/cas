@@ -78,7 +78,9 @@ change:
    line. When that version changes, the release is checked as well, by its tag.
    The image is resolved by digest, so a tag moved ahead of its digest would
    put the runners on a release the image check never saw. uv publishes its
-   image as part of each release, so the registry answers for both.
+   image as part of each release, so the registry answers for both. The image
+   is built shortly before the release is published, so its time leads the
+   release's by the length of that build.
 
 Usage::
 
