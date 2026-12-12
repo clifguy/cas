@@ -5,8 +5,8 @@ summary: >-
   MCP clients (CAS-ADR-034) in place of a phased stdio, SSE or WebSocket plan,
   and the local server's description drops its phase label. In
   cas_app_api.openapi.yaml a YAML comment describes the session cookie as
-  governing delegated access to the SAGE Core API rather than on-behalf-of
-  access, matching what the backend-for-frontend does: it signs the user in
+  governing delegated access to the SAGE Core API, matching what the
+  backend-for-frontend does: it signs the user in
   with the authorization-code flow and then acquires a delegated SAGE token
   from its session token cache. No operation, schema, parameter or response
   changes.
