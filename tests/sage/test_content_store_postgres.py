@@ -36,6 +36,7 @@ from sage.adapters.interfaces import (
 )
 from sage.storage.postgres.schema import EMBEDDING_DIM
 from sage.utils.rrf import rrf_fuse
+from tests.helpers.vector_indexes import LEGACY_VECTOR_INDEXES
 
 if TYPE_CHECKING:
     from psycopg_pool import AsyncConnectionPool
@@ -624,8 +625,16 @@ async def index_bound_store(pg_pool, pg_dsn, pg_schema):
     would pass against the defect. Refusing the sequential scan and shrinking
     the candidate list is what makes a miss reachable. The session's iterative
     scan is turned off explicitly, because pgvector releases differ on its
-    default. ``pg_pool`` is taken for its per-test truncation.
+    default.
+
+    The schema carries no vector index, so the two a vault provisioned by an
+    earlier release may still hold are built here, and dropped again because the
+    schema outlives the test. ``pg_pool`` is taken for that and for its per-test
+    truncation.
     """
+    async with pg_pool.connection() as conn:
+        for ddl in LEGACY_VECTOR_INDEXES.values():
+            await conn.execute(ddl)
     pool = _planner_bound_pool(
         pg_dsn,
         pg_schema,
@@ -636,22 +645,9 @@ async def index_bound_store(pg_pool, pg_dsn, pg_schema):
         yield PostgresContentStore(pool), pool
     finally:
         await pool.close()
-
-
-@pytest.fixture
-async def table_scan_store(pg_pool, pg_dsn, pg_schema):
-    """A store whose connections must answer a distance order from the table.
-
-    An HNSW index over cosine distance stores no zero vector, so an index scan
-    never returns such a row and a defect in how one is scored is invisible
-    through it. Refusing index scans is what lets a test reach the row.
-    """
-    pool = _planner_bound_pool(pg_dsn, pg_schema, "-c enable_indexscan=off")
-    await pool.open()
-    try:
-        yield PostgresContentStore(pool), pool
-    finally:
-        await pool.close()
+        async with pg_pool.connection() as conn:
+            for index in LEGACY_VECTOR_INDEXES:
+                await conn.execute(f"DROP INDEX {index}")
 
 
 async def _index_bound_passage_rows(
@@ -784,7 +780,8 @@ async def test_search_semantic_never_reads_the_vector_index(index_bound_store):
     """The statement's shape keeps the approximate index out, not the planner's costs.
 
     The connection discourages sequential scans, so a statement the index could
-    serve would be served by it. The control is the distance order it can serve.
+    serve would be served by it. The controls are the distance orders each of the
+    two indexes can serve.
     """
     store, pool = index_bound_store
     await store.index_chunks("d0", [_chunk("d0", content="zero", embedding=_emb(0))])
@@ -795,10 +792,14 @@ async def test_search_semantic_never_reads_the_vector_index(index_bound_store):
             cur = await conn.execute("EXPLAIN " + statement, args)
             return "\n".join(row[0] for row in await cur.fetchall())
 
-    control = await plan(
-        "SELECT document_id FROM chunks ORDER BY embedding <=> %s::vector LIMIT 5", [_emb(0)]
-    )
-    assert "embedding_hnsw" in control, "precondition: this connection must prefer the index"
+    for table in ("chunks", "document_surface"):
+        control = await plan(
+            f"SELECT document_id FROM {table} ORDER BY embedding <=> %s::vector LIMIT 5",  # noqa: S608
+            [_emb(0)],
+        )
+        assert f"idx_{table}_embedding_hnsw" in control, (
+            "precondition: this connection must prefer the index"
+        )
     assert "embedding_hnsw" not in await plan(sql, params)
 
 
@@ -1009,17 +1010,16 @@ async def test_search_semantic_limit_is_a_document_budget(store):
 
 
 async def test_search_semantic_an_unscorable_passage_does_not_represent_its_document(
-    table_scan_store,
+    store, pg_pool
 ):
     """A passage with no defined similarity neither wins the excerpt nor the score.
 
     A zero vector has no cosine, so its score is NaN, and NaN sorts above every
     number: kept in the collapse, it becomes the document's best score and its
     representative passage, displacing the document surface that genuinely
-    matched. The control shows the table scan does return the row, so the
+    matched. The control shows the distance order does return the row, so the
     assertion is not passing because the plan never saw it.
     """
-    store, pool = table_scan_store
     await store.index_chunks(
         "doc",
         [_chunk("doc", content="unembedded", heading_path="Body", embedding=[0.0] * EMBEDDING_DIM)],
@@ -1027,14 +1027,14 @@ async def test_search_semantic_an_unscorable_passage_does_not_represent_its_docu
     await store.upsert_document_surface(
         DocumentSurface(document_id="doc", matchable="doc", orienting="", embedding=_emb(0))
     )
-    async with pool.connection() as conn, conn.cursor() as cur:
+    async with pg_pool.connection() as conn, conn.cursor() as cur:
         await cur.execute(
             "SELECT document_id FROM chunks WHERE chunk_index >= 0"
             " ORDER BY embedding <=> %s::vector LIMIT 10",
             (_emb(0),),
         )
         assert [r[0] for r in await cur.fetchall()] == ["doc"], (
-            "precondition: the table scan must return the unembedded passage"
+            "precondition: a distance order must return the unembedded passage"
         )
 
     [hit] = await store.search_semantic(_emb(0), limit=10)
@@ -3636,14 +3636,9 @@ async def test_a_tied_within_unit_result_orders_on_the_document_id(store):
 async def test_a_tied_semantic_result_orders_on_the_document_id(store):
     """The same for the semantic verb's outer sort over its two arms.
 
-    What this buys is bounded, and the bound is worth stating: each arm still
-    takes its own ``LIMIT`` under an order the vector index supplies, and that
-    clause is deliberately left alone, since a tiebreak on it is a clause no
-    index can serve and would cost a full scan of both tables. So a tie *at an
-    arm's cutoff* can still vary the set this sorts. Fixed here is the part
-    that costs nothing: given the same rows, the answer no longer depends on
-    the order they arrived in. The fixture stays well inside both limits, so
-    the set is fixed and the sort is what is under test.
+    Every admitted embedding is measured, so what could vary between two calls
+    is the order the rows arrive in, not which rows are ranked. The fixture stays
+    well inside the limit, so the set is fixed and the sort is what is under test.
 
     Queried on ``tie_bravo``'s own vector, so it scores 1 against the pair's 0
     and must lead. As on the sibling above, the leading claim is what keeps the

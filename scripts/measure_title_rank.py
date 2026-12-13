@@ -116,7 +116,7 @@ _SURFACE_MODE = {
 # it, and nothing else reclaims what that leaves: the test harness's orphan
 # sweep targets `sage_test_db_*` *databases*, not schemas. So each run clears
 # what earlier ones stranded, which also keeps a full copy of a large corpus --
-# embeddings and vector index included -- from accumulating inside the working
+# embeddings and keyword indexes included -- from accumulating inside the working
 # database.
 _SCHEMA_PREFIX = "sage_test_titlerank_"
 
