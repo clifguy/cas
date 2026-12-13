@@ -203,6 +203,18 @@ async def test_apply_full_cascade_and_receipt_outside_vault(built_vault):
     assert list(built_vault.vault_root.rglob("receipt.json")) == []
 
 
+async def test_apply_removes_a_linked_declaration(built_vault):
+    """Teardown completes for a vault whose declaration is a link, sparing its target."""
+    real = built_vault.vault_root.parent / "configs" / "victim.yaml"
+    real.parent.mkdir()
+    built_vault.config_path.rename(real)
+    built_vault.config_path.symlink_to(real)
+
+    assert await delete_vault(**_common(built_vault)) == 0
+    assert not built_vault.vault_dir.exists()
+    assert real.is_file()
+
+
 # ---------------------------------------------------------------------------
 # D.14 -- typed-confirm mismatch aborts
 # ---------------------------------------------------------------------------

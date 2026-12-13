@@ -213,8 +213,14 @@ def test_config_snapshot_refuses_redirected_declarations(tmp_path, target):
 
     with pytest.raises(VaultRootEscapeError):
         DeclarationWrites().restore(store, "first", b"replacement", {})
+    with pytest.raises(VaultRootEscapeError):
+        store.write_config("first", {})
+    with pytest.raises(VaultRootEscapeError):
+        store.write_config_bytes("first", b"replacement")
     assert other.read_bytes() == b"unchanged"
     assert expected.read_bytes() == b"unchanged"
+    # Asking where a linked vault lives is not a configuration change.
+    assert store.config_locator("first") == expected
 
 
 def test_config_snapshot_requires_a_single_vault_id(tmp_path):

@@ -833,31 +833,39 @@ class FilesystemVaultSourceStore(VaultSourceStore):
         # Accept a single canonical slug, never a caller-selected path.
         if not re.fullmatch(VAULT_ID_PATTERN, vault_id):
             raise ValueError("Invalid vault id for configuration storage")
-        name = os.path.basename(vault_id)
-        path = self._vault_root / name / "vault_config.yaml"
+        return self._vault_root / os.path.basename(vault_id) / "vault_config.yaml"
+
+    def _confined_config_path(self, vault_id: str) -> Path:
+        """The declaration's path, refused when a link redirects it elsewhere.
+
+        Applied where configuration bytes are read or replaced, not in the
+        locator: ingest and teardown consult the locator only to learn where
+        or how a vault is stored, and a linked vault stays usable there.
+        """
+        path = self.config_locator(vault_id)
         # A symlink can redirect one vault to another even within the root.
-        if path.resolve() != self._vault_root.resolve() / name / "vault_config.yaml":
+        if path.resolve() != self._vault_root.resolve() / path.parent.name / path.name:
             raise VaultRootEscapeError("Configuration must stay in its own vault directory")
         return path
 
     def write_config(self, vault_id: str, config_dict: dict) -> None:
         from sage.vault_management import _write_config_yaml
 
-        _write_config_yaml(self.config_locator(vault_id), config_dict)
+        _write_config_yaml(self._confined_config_path(vault_id), config_dict)
 
     def delete_config(self, vault_id: str) -> None:
         self.config_locator(vault_id).unlink(missing_ok=True)
 
     def read_config_bytes(self, vault_id: str) -> bytes | None:
         try:
-            return self.config_locator(vault_id).read_bytes()
+            return self._confined_config_path(vault_id).read_bytes()
         except FileNotFoundError:
             return None
 
     def write_config_bytes(self, vault_id: str, data: bytes) -> None:
         from sage.vault_management import _atomic_write_bytes
 
-        _atomic_write_bytes(self.config_locator(vault_id), data)
+        _atomic_write_bytes(self._confined_config_path(vault_id), data)
 
     @staticmethod
     def _internal_relative(storage_root: Path, source_path: Path) -> str | None:

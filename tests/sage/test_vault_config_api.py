@@ -1806,13 +1806,15 @@ async def test_unrestored_declaration_blocks_writes_until_reconciled(
     assert (await client.post(url + "/edges", json={"items": [item]})).json()["success_count"] == 1
 
 
+@pytest.mark.parametrize("outcome", ["unknown", "refused"])
 @pytest.mark.parametrize("operation", ["create", "update"])
 async def test_rollback_preserves_independent_declaration(
-    isolated_vault_client, monkeypatch, operation
+    isolated_vault_client, monkeypatch, operation, outcome
 ):
     import httpx
     import yaml
 
+    from sage.vault_source_document_store import SourceStoreRefusalError
     from tests.helpers.vault_source_selection import select_vault_source_binding
     from tests.sage.test_vault_edge_types import declaration
 
@@ -1823,13 +1825,23 @@ async def test_rollback_preserves_independent_declaration(
     separate = b"# independent edit\n" + yaml.safe_dump(config).encode()
     write = fake.write_config_bytes
 
+    # A refusal leaves nothing pending, so only the byte comparison in the
+    # rollback stands between it and the independent edit.
+    failure = (
+        httpx.ReadTimeout("no acknowledgement")
+        if outcome == "unknown"
+        else SourceStoreRefusalError(
+            "no acknowledgement", operation="write config", target=name, status=409
+        )
+    )
+
     def independent_change(vault_id, data):
         write(vault_id, separate)
-        raise httpx.ReadTimeout("no acknowledgement")
+        raise failure
 
     with monkeypatch.context() as patch:
         patch.setattr(fake, "write_config_bytes", independent_change)
-        with pytest.raises(httpx.ReadTimeout, match="no acknowledgement"):
+        with pytest.raises(type(failure), match="no acknowledgement"):
             if operation == "create":
                 await client.post("/sage_vaults", json={"config": config})
             else:
@@ -1839,7 +1851,9 @@ async def test_rollback_preserves_independent_declaration(
                 )
     assert fake.read_config_bytes(name) == separate
     assert fake.uploads == 1 and fake.deletes == 0
-    if operation == "update":
+    if operation == "update" and outcome == "refused":
+        assert app.state.vault_registry[name].graph_store.configuration_uncertain
+    elif operation == "update":
         assert (await client.post(f"/sage_vaults/{name}/maintenance/reload")).status_code == 400
         assert app.state.vault_registry[name].graph_store.configuration_uncertain
         response = await client.put(
@@ -1949,3 +1963,84 @@ async def test_identical_pending_declaration_cannot_prove_completion(
     assert retry.status_code == 400 and "pending" in retry.text
     other = _new_vault(root, "other")
     assert (await client.post("/sage_vaults", json={"config": other})).status_code == 201
+
+
+def _declaration_store(write, locator=None):
+    class Store:
+        def config_locator(self, vault_id):
+            return locator
+
+        def write_config(self, vault_id, config):
+            write()
+
+    return Store()
+
+
+@pytest.mark.parametrize(
+    ("status", "pending"),
+    [
+        (400, False),
+        (409, False),
+        (423, False),
+        (429, False),
+        (408, True),
+        (500, True),
+        (503, True),
+        (504, True),
+        (None, True),
+    ],
+)
+def test_only_open_outcomes_leave_a_declaration_pending(status, pending):
+    from sage.api.errors import VaultConfigValidationError
+    from sage.vault_management import DeclarationWrites
+    from sage.vault_source_document_store import SourceStoreRefusalError
+
+    def refuse():
+        raise SourceStoreRefusalError("no", operation="write config", target="v", status=status)
+
+    writes = DeclarationWrites()
+    with pytest.raises(SourceStoreRefusalError):
+        writes.write(_declaration_store(refuse), "v", b"before", {"vault": {}})
+    if pending:
+        with pytest.raises(VaultConfigValidationError) as caught:
+            writes.check("v", b"before")
+        assert "pending" in str(caught.value.detail)
+    else:
+        writes.check("v", b"before")
+
+
+def test_unsent_or_local_declaration_write_is_not_pending(tmp_path):
+    import httpx
+
+    from sage.vault_management import DeclarationWrites
+    from sage.vault_source_document_store import RequestNotSentError, SharePointGraphClient
+
+    sent = []
+
+    def no_token():
+        raise OSError("identity endpoint unavailable")
+
+    def handle(request):
+        sent.append(request)
+        return httpx.Response(200)
+
+    graph = SharePointGraphClient(
+        site_id="site",
+        drive_id="drive",
+        root_path="vaults",
+        token_provider=no_token,
+        http_client=httpx.Client(transport=httpx.MockTransport(handle)),
+    )
+    writes = DeclarationWrites()
+    remote = _declaration_store(lambda: graph.write_config_bytes("v", b"new"))
+    with pytest.raises(RequestNotSentError) as caught:
+        writes.write(remote, "v", b"before", {"vault": {}})
+    assert isinstance(caught.value.__cause__, OSError)
+    assert sent == []
+    writes.check("v", b"before")
+
+    # A filesystem write has finished, one way or the other, when it raises.
+    local = _declaration_store(no_token, locator=tmp_path / "vault_config.yaml")
+    with pytest.raises(OSError, match="identity endpoint"):
+        writes.write(local, "v", b"before", {"vault": {}})
+    writes.check("v", b"before")

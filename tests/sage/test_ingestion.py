@@ -4257,3 +4257,27 @@ async def test_indexing_constructs_bounded_embedding_windows(ingestion_service, 
     assert len(expected) == 19
     assert len({tuple(vector) for vector in expected}) == 19
     assert [chunk.embedding for chunk in chunks] == expected
+
+
+@pytest.mark.parametrize("linked", ["nothing", "declaration", "directory"])
+async def test_ingest_accepts_a_vault_with_a_linked_declaration(
+    linked, tmp_path, tmp_vault_dir, ingestion_service, minimal_config, monkeypatch
+):
+    """Where the declaration is linked from has no bearing on a retained source."""
+    root = tmp_path / "declarations"
+    monkeypatch.setattr("sage.vault_management._VAULTS_ROOT", root)
+    vault = root / minimal_config.vault.id
+    real = tmp_path / "elsewhere"
+    real.mkdir()
+    (real / "vault_config.yaml").write_text("vault: {}\n")
+    if linked == "directory":
+        root.mkdir()
+        vault.symlink_to(real, target_is_directory=True)
+    elif linked == "declaration":
+        vault.mkdir(parents=True)
+        (vault / "vault_config.yaml").symlink_to(real / "vault_config.yaml")
+    _create_test_file(tmp_vault_dir, "reports/linked.md")
+    result = await ingestion_service.ingest(
+        IngestRequest(source="reports/linked.md", source_type=SourceType.MARKDOWN)
+    )
+    assert result.is_new

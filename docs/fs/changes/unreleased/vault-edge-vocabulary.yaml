@@ -17,6 +17,14 @@ for_callers: >-
   working lifecycle edge creation is withdrawn. Restore any missing stored
   or staged relationship definitions before startup, retiring them if needed.
   On edge_definition_busy retry staging confirmation after configuration changes.
+  Align vault.id with the vault's directory or document-store key before
+  upgrading, because startup now skips a mismatched declaration and reload
+  refuses it. Configuration updates also refuse a filesystem vault whose
+  directory or declaration is a link to another location; such a vault still
+  loads and accepts documents. After a remote configuration write with an
+  unknown outcome, changes and reloads for that vault are refused until the
+  requested bytes appear. If they never do, confirm the request has settled
+  and reconcile the declaration before restarting.
   Withdrawal requires a later release on or after 2027-01-31 and at least
   30 days after the release publishing this notice.
 deprecates:

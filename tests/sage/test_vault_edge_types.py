@@ -45,6 +45,7 @@ def test_discovery(minimal_config):
     entries = {item["edge_type"]: item for item in service.edge_types().model_dump()["entries"]}
     assert entries["bills_for"] == dict(declaration(writable=False), origin="auxiliary")
     assert entries["references"]["origin"] == "standard"
+    assert entries["covers"]["origin"] == entries["sync_target"]["origin"] == "legacy"
     assert not entries["authoritative_for"]["writable"]
     assert "bills_for" not in {
         item["edge_type"]
@@ -575,3 +576,42 @@ async def test_optional_fallback_preserves_stored_policy(
                         )
                     )
                     assert any(node.edge.id == edge.id for node in inherited.nodes) == expected
+
+
+async def test_chain_refuses_undeclared_name(graph_store, minimal_config):
+    from sage.api.errors import InvalidParameterError
+    from sage.models.schemas import ChainRequest
+
+    a = _id("a")
+    await graph_store.insert_document(_make_doc(a))
+    request = ChainRequest(document_id=a, edge_type="bills_for")
+    with pytest.raises(InvalidParameterError):
+        await GraphOpsService(graph_store, minimal_config).chain(request)
+    declared = GraphOpsService(graph_store, configured(minimal_config, declaration()))
+    assert (await declared.chain(request)).total_length == 1
+
+
+async def test_policy_replay_requires_the_same_request(graph_store, minimal_config):
+    from sage.api.errors import EdgeAnchorPolicyViolationError
+
+    a, b, c = map(_id, "abc")
+    for doc in (a, b, c):
+        await graph_store.insert_document(_make_doc(doc))
+    before = GraphOpsService(graph_store, configured(minimal_config, declaration()))
+    await before._create_edge(LinkRequest(source_id=c, target_id=a, edge_type="supersedes"))
+    before = GraphOpsService(
+        graph_store, configured(minimal_config, declaration("transitive_source"))
+    )
+    item = dict(source_id=c, target_id=b, edge_type="bills_for", source_valid_from_version=c)
+    edge, created = await before._create_edge(LinkRequest(**item))
+    assert created
+    after = GraphOpsService(
+        graph_store, configured(minimal_config, declaration("transitive_target"))
+    )
+    replay, created = await after._create_edge(LinkRequest(**item))
+    assert replay.id == edge.id and not created
+    # A different anchor is a different request, though the old policy allows it.
+    with pytest.raises(EdgeAnchorPolicyViolationError):
+        await after._create_edge(LinkRequest(**dict(item, source_valid_from_version=a)))
+    with pytest.raises(EdgeAnchorPolicyViolationError):
+        await after._create_edge_strict(LinkRequest(**item))

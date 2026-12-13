@@ -79,9 +79,17 @@ class _ResolutionPathRecorder:
 
     def __init__(self) -> None:
         self.entries: list[ResolutionPathEntry] = []
+        self._seen: set[tuple[str | None, ...]] = set()
+
+    def _record(self, entry: ResolutionPathEntry) -> None:
+        """Keep each decision once, however many paths reached the edge."""
+        key = tuple(entry.model_dump().values())
+        if key not in self._seen:
+            self._seen.add(key)
+            self.entries.append(entry)
 
     def anchor_hit(self, edge_id: str, anchor_field: str, anchor_version: str) -> None:
-        self.entries.append(
+        self._record(
             ResolutionPathEntry(
                 event_type="anchor_hit",
                 edge_id=edge_id,
@@ -91,7 +99,7 @@ class _ResolutionPathRecorder:
         )
 
     def anchor_miss(self, edge_id: str, anchor_field: str, anchor_version: str | None) -> None:
-        self.entries.append(
+        self._record(
             ResolutionPathEntry(
                 event_type="anchor_miss",
                 edge_id=edge_id,
@@ -101,7 +109,7 @@ class _ResolutionPathRecorder:
         )
 
     def retracts_applied(self, edge_id: str, retracting_edge_id: str) -> None:
-        self.entries.append(
+        self._record(
             ResolutionPathEntry(
                 event_type="retracts_applied",
                 edge_id=edge_id,
@@ -110,7 +118,7 @@ class _ResolutionPathRecorder:
         )
 
     def tombstone_applied(self, edge_id: str, tombstone_version: str) -> None:
-        self.entries.append(
+        self._record(
             ResolutionPathEntry(
                 event_type="tombstone_applied",
                 edge_id=edge_id,

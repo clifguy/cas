@@ -84,6 +84,14 @@ _UPLOAD_FRAGMENT_QUANTUM = 327_680
 _UPLOAD_FRAGMENT_BYTES = 32 * _UPLOAD_FRAGMENT_QUANTUM
 
 
+class RequestNotSentError(Exception):
+    """A configuration change failed before any request reached the store.
+
+    Lets a caller tell a change that cannot have happened from one whose
+    outcome is unknown. The underlying failure is chained as the cause.
+    """
+
+
 class SourceStoreRefusalError(Exception):
     """The document store refused an operation the binding asked of it.
 
@@ -221,7 +229,15 @@ class SharePointGraphClient:
         """Issue a Graph request with a fresh bearer token and one throttle retry."""
         extra_headers = kwargs.pop("headers", {})
         for attempt in range(2):
-            headers = {"Authorization": f"Bearer {self._token_provider()}", **extra_headers}  # type: ignore[dict-item]
+            try:
+                token = self._token_provider()
+            except Exception as exc:
+                if config_mutation:
+                    raise RequestNotSentError(
+                        "No access token was available, so the configuration request was not sent"
+                    ) from exc
+                raise
+            headers = {"Authorization": f"Bearer {token}", **extra_headers}  # type: ignore[dict-item]
             resp = self._http.request(method, url, headers=headers, **kwargs)  # type: ignore[arg-type]
             # A gateway can report a backend outage while the request is
             # still running. Only replay an explicitly throttled config mutation.

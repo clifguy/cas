@@ -58,22 +58,24 @@ class DeclarationWrites:
 
         import httpx
 
-        from sage.vault_source_document_store import SourceStoreRefusalError
+        from sage.vault_source_document_store import (
+            RequestNotSentError,
+            SourceStoreRefusalError,
+        )
 
         try:
             yield
-        except httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout:
-            # No connection was available to send this request.
+        except RequestNotSentError, httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout:
+            # The request never left this process.
             raise
         except BaseException as exc:
-            refused = isinstance(exc, SourceStoreRefusalError) and exc.status in (
-                400,
-                401,
-                403,
-                404,
-                409,
-                412,
-                429,
+            # A client-error status rejects the request outright. A request
+            # timeout (408) or any server-side failure leaves the outcome open.
+            refused = (
+                isinstance(exc, SourceStoreRefusalError)
+                and exc.status is not None
+                and 400 <= exc.status < 500
+                and exc.status != 408
             )
             if not refused:
                 self._pending[vault_id] = before, target

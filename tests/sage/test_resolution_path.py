@@ -458,3 +458,33 @@ async def test_cr_042_resolution_path_preserves_event_order(graph_store, graph_o
     ]
     if anchor_indices and retract_indices:
         assert max(anchor_indices) < min(retract_indices)
+
+
+async def test_debug_records_each_decision_once_per_edge(graph_store, graph_ops_service):
+    """Several routes to one edge repeat no event."""
+    a, b, c, d, e = map(_id, "abcde")
+    for doc in (a, b, c, d, e):
+        await graph_store.insert_document(_make_doc(doc))
+    edges = {}
+    for source, target in [(a, b), (a, c), (b, d), (c, d), (d, e)]:
+        edge, _ = await graph_ops_service._create_edge(
+            LinkRequest(
+                source_id=source,
+                target_id=target,
+                edge_type="references",
+                source_valid_from_version=source,
+                target_valid_from_version=target,
+            )
+        )
+        edges[source, target] = edge.id
+    request = TraverseRequest(
+        start_id=a, edge_type="references", direction="outbound", depth=3, debug=True
+    )
+    found = await graph_ops_service.traverse(request)
+    assert {node.document.id for node in found.nodes} == {b, c, d, e}
+    for edge_id in edges.values():
+        events = [x for x in found.resolution_path if x.edge_id == edge_id]
+        assert [(x.event_type, x.anchor_field) for x in events] == [
+            ("anchor_hit", "source_valid_from_version"),
+            ("anchor_hit", "target_valid_from_version"),
+        ]
