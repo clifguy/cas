@@ -222,11 +222,9 @@ jobs:
         # pinned in pyproject; mlx-lm is excluded (Apple-Silicon-only).
         run: uv sync --locked --extra test
 
-      - name: Resolve the pinned model revisions
-        # The embedding model and its remote code are pinned to commits in the
-        # embedding adapter. The model cache is keyed on those pins, so a cache
-        # is reused only while they are unchanged and a new pin fetches its own
-        # commit. Runs after the install because it reads the pins from source.
+      - name: Resolve the pinned embedding cache key
+        # The cache key names the pinned embedding snapshot. A new revision
+        # fetches its own snapshot. Runs after install to read the pin from source.
         id: model-pins
         run: >-
           .venv/bin/python -c "from sage.adapters.hub_cache import pinned_cache_key;

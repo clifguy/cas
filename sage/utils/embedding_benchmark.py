@@ -263,9 +263,10 @@ def main() -> int:
     parser.add_argument("--uninstrumented", action="store_true")
     args = parser.parse_args()
     import torch
+    import transformers
 
     from sage.adapters.embedding_nomic import (
-        MODEL_PINS,
+        MODEL_REVISIONS,
         NOMIC_MODEL_NAME,
         NomicEmbeddingProvider,
     )
@@ -285,8 +286,8 @@ def main() -> int:
             "kind": "identity",
             "architecture": platform.machine(),
             "model": NOMIC_MODEL_NAME,
-            "model_revision": MODEL_PINS[NOMIC_MODEL_NAME].revision,
-            "code_revision": MODEL_PINS[NOMIC_MODEL_NAME].code_revision,
+            "model_revision": MODEL_REVISIONS[NOMIC_MODEL_NAME],
+            "transformers_version": transformers.__version__,
             "image_digest": os.environ.get("BENCHMARK_IMAGE_DIGEST"),
             "revision": os.environ.get("CONTAINER_APP_REVISION"),
             "replica": os.environ.get("CONTAINER_APP_REPLICA_NAME"),

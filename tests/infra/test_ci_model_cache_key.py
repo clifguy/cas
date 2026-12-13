@@ -1,4 +1,4 @@
-"""The CI model cache is keyed on the pinned model and remote-code revisions.
+"""The CI model cache is keyed on the pinned embedding model revisions.
 
 A static key restores whatever an earlier run cached, whichever commit that
 was. Keyed on the pins, a cache is reused only while the pins are unchanged,
@@ -15,7 +15,7 @@ from typing import Any, Final
 
 import yaml
 
-from sage.adapters.embedding_nomic import MODEL_PINS
+from sage.adapters.embedding_nomic import MODEL_REVISIONS
 
 REPO_ROOT: Final[Path] = Path(__file__).resolve().parents[2]
 CI_WORKFLOW: Final[Path] = REPO_ROOT / ".github" / "workflows" / "ci.yml"
@@ -69,7 +69,8 @@ def test_pin_step_emits_every_pinned_revision(tmp_path):
     env = dict(os.environ, GITHUB_OUTPUT=str(output))
     subprocess.run(["bash", "-euo", "pipefail", "-c", command], cwd=REPO_ROOT, env=env, check=True)
     lines = output.read_text().splitlines()
-    assert len(lines) == 1 and lines[0].startswith("key="), lines
-    for pin in MODEL_PINS.values():
-        assert pin.revision in lines[0]
-        assert pin.code_revision in lines[0]
+    snapshots = [
+        f"{name.replace('/', '--')}-{revision}"
+        for name, revision in sorted(MODEL_REVISIONS.items())
+    ]
+    assert lines == ["key=" + "-".join(snapshots)]

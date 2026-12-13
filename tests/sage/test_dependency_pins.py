@@ -362,17 +362,7 @@ def test_ci_installs_from_lockfile() -> None:
 
 
 def test_transformers_upper_bound_pinned() -> None:
-    """``transformers`` is a direct dependency carrying a ``< 5.12`` ceiling.
-
-    Forward-looking guard: transformers 5.12 removes
-    ``get_extended_attention_mask``, which nomic-embed-text's remote modeling
-    code still calls at load time -- crossing it would be a startup
-    ``AttributeError``. transformers is otherwise only transitive (via
-    sentence-transformers / mlx-lm), so the bound must be declared directly to
-    apply. The ceiling is asserted by what it admits/excludes rather than a
-    literal string, so a reformat that keeps the bound still passes; a future
-    edit that drops or loosens it past 5.12.0 fails here.
-    """
+    """The direct Transformers requirement admits 5.11 and excludes 5.12."""
     spec = _direct_dependency_specifier("transformers")
     assert spec is not None, (
         "transformers must be a direct [project.dependencies] entry to carry "
@@ -382,10 +372,7 @@ def test_transformers_upper_bound_pinned() -> None:
         f"transformers specifier {spec} must admit 5.11.x (the bound is an "
         "upper ceiling, not an exact pin)."
     )
-    assert not spec.contains("5.12.0"), (
-        f"transformers specifier {spec} must exclude 5.12.0 -- the release that "
-        "removes get_extended_attention_mask."
-    )
+    assert not spec.contains("5.12.0"), f"transformers specifier {spec} must exclude 5.12.0."
 
 
 def test_mcp_upper_bound_pinned(locked: dict[str, set[str]]) -> None:

@@ -13,7 +13,7 @@ from .recovery_checks import atomic, originals, require
 async def inspect():
     from transformers import AutoTokenizer
 
-    from sage.adapters.embedding_nomic import MAX_INPUT_TOKENS, MODEL_PINS, NOMIC_MODEL_NAME
+    from sage.adapters.embedding_nomic import MAX_INPUT_TOKENS, MODEL_REVISIONS, NOMIC_MODEL_NAME
     from sage.adapters.tokenization import require_bounded_tokenizer_input
     from sage.services.ingestion import IngestionService
     from sage.source_adapters.structured_data_adapter import StructuredDataAdapter
@@ -25,9 +25,9 @@ async def inspect():
             require_bounded_tokenizer_input(text)
             return len(self.tokenizer(text)["input_ids"])
 
-    pin = MODEL_PINS[NOMIC_MODEL_NAME]
+    revision = MODEL_REVISIONS[NOMIC_MODEL_NAME]
     tokenizer = AutoTokenizer.from_pretrained(
-        NOMIC_MODEL_NAME, revision=pin.revision, local_files_only=True
+        NOMIC_MODEL_NAME, revision=revision, local_files_only=True, trust_remote_code=False
     )
     service = IngestionService.__new__(IngestionService)
     service._embedding = TokenizerOnly()
@@ -58,9 +58,7 @@ async def inspect():
         }
         rows.append(row)
         path = settings().root / "input-workload.json"
-        atomic(
-            path, {"tokenizer_model": NOMIC_MODEL_NAME, "revision": pin.revision, "records": rows}
-        )
+        atomic(path, {"tokenizer_model": NOMIC_MODEL_NAME, "revision": revision, "records": rows})
         print(json.dumps(row), flush=True)
 
 

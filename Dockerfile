@@ -75,9 +75,8 @@ COPY sage/ ./sage/
 COPY app/backend/ ./app/backend/
 RUN uv sync --locked --no-dev --extra ocr
 
-# Pre-bake the Nomic embedder weights and remote code, at their pinned
-# commits, so the runtime loads them with no HuggingFace egress at first vault
-# init.
+# Pre-bake the pinned Nomic model snapshot via the native loader so the
+# runtime needs no Hugging Face egress at first vault init.
 RUN .venv/bin/python -c "from sage.adapters.embedding_nomic import NomicEmbeddingProvider; NomicEmbeddingProvider()"
 
 # --------------------------------------------------------------------------

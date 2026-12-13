@@ -620,12 +620,10 @@ async def read_embedding_evidence(store: object, document_id: str, dimensions: i
 
 
 async def worker(args: argparse.Namespace) -> int:
-    from dataclasses import asdict
-
     import httpx
 
     from sage import build_info
-    from sage.adapters.embedding_nomic import MODEL_PINS, NOMIC_MODEL_NAME
+    from sage.adapters.embedding_nomic import MODEL_REVISIONS, NOMIC_MODEL_NAME
     from sage.app import create_app
     from sage.config import SageCoreConfig, VaultConfig
     from sage.models.schemas import IngestRequest
@@ -666,7 +664,7 @@ async def worker(args: argparse.Namespace) -> int:
         "failures": [],
         "progress": [],
     }
-    report["model_pin"] = asdict(MODEL_PINS[NOMIC_MODEL_NAME])
+    report["model_pin"] = {"revision": MODEL_REVISIONS[NOMIC_MODEL_NAME]}
     report["build"] = (
         build_info.BUILD_VERSION
         if hasattr(build_info, "BUILD_VERSION")

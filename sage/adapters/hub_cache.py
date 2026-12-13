@@ -16,7 +16,7 @@ import sys
 from collections.abc import Iterable
 from pathlib import Path
 
-from sage.adapters.embedding_nomic import MODEL_PINS
+from sage.adapters.embedding_nomic import MODEL_REVISIONS
 from sage.config import SageCoreConfig
 
 logger = logging.getLogger(__name__)
@@ -28,7 +28,7 @@ _EMBEDDING_FILES = (
     "config.json",
     "model.safetensors",
     "tokenizer.json",
-    "modules.json",
+    "tokenizer_config.json",
     "1_Pooling/config.json",
 )
 # Files an MLX model snapshot must hold beyond its weights.
@@ -58,10 +58,8 @@ def _holds(snapshot: Path, files: Iterable[str]) -> bool:
 
 
 def _pinned_snapshots_cached(stack_config: SageCoreConfig) -> bool:
-    for model_name, pin in MODEL_PINS.items():
-        if not _holds(_snapshot_dir(model_name, pin.revision), _EMBEDDING_FILES):
-            return False
-        if not _holds(_snapshot_dir(pin.code_repo, pin.code_revision), pin.code_sha256):
+    for model_name, revision in MODEL_REVISIONS.items():
+        if not _holds(_snapshot_dir(model_name, revision), _EMBEDDING_FILES):
             return False
     abstraction = stack_config.abstraction
     if abstraction.provider == "local-mlx" and abstraction.model is not None:
@@ -106,6 +104,6 @@ def pinned_cache_key() -> str:
     built for an older one.
     """
     return "-".join(
-        f"{name.replace('/', '--')}-{pin.revision}-{pin.code_revision}"
-        for name, pin in sorted(MODEL_PINS.items())
+        f"{name.replace('/', '--')}-{revision}"
+        for name, revision in sorted(MODEL_REVISIONS.items())
     )
