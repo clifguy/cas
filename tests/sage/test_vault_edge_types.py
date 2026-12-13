@@ -496,3 +496,82 @@ async def test_cold_start_missing_declaration(
                     TraverseRequest(start_id=a, edge_type="bills_for")
                 )
                 assert [n.document.id for n in found.nodes] == [b]
+
+
+@pytest.mark.parametrize("name", ["covers", "bundles_with", "instantiated_from"])
+@pytest.mark.parametrize(
+    "policy", ["none", "transitive_source", "transitive_target", "transitive_both"]
+)
+@pytest.mark.parametrize("operation", ["walk", "retraction", "retry"])
+async def test_optional_fallback_preserves_stored_policy(
+    graph_store, pg_dsn, pg_schema, minimal_config, tmp_path, name, policy, operation
+):
+    import yaml
+
+    from sage.adapters.stubs import StubContentStore
+    from sage.config import load_vault_config
+    from sage.storage.postgres.graph_store import PostgresGraphStore
+    from sage.storage.postgres.pool import pool_from_conninfo
+    from tests.sage.conftest import initialize_services_for_test
+
+    a, b, c, d = map(_id, "abcd")
+    for doc in (a, b, c, d):
+        await graph_store.insert_document(_make_doc(doc))
+    graph = GraphOpsService(
+        graph_store, configured(minimal_config, declaration(policy, edge_type=name))
+    )
+    item = dict(source_id=a, target_id=b, edge_type=name)
+    source = policy in ("transitive_source", "transitive_both")
+    target = policy in ("transitive_target", "transitive_both")
+    if source:
+        item["source_valid_from_version"] = a
+    if target:
+        item["target_valid_from_version"] = b
+    edge, _ = await graph._create_edge(LinkRequest(**item))
+    for successor, predecessor in ((c, a), (d, b)):
+        await graph._create_edge(
+            LinkRequest(source_id=successor, target_id=predecessor, edge_type="supersedes")
+        )
+    if operation == "retraction":
+        await graph._create_edge(
+            LinkRequest(
+                source_id=a,
+                edge_type="retracts",
+                source_valid_from_version=a,
+                retracted_edge_id=edge.id,
+            )
+        )
+    await graph_store.close()
+    path = tmp_path / "vault_config.yaml"
+    path.write_text(yaml.safe_dump(minimal_config.model_dump(mode="json")))
+    async with pool_from_conninfo(pg_dsn, search_path=f"{pg_schema},public") as pool:
+        reopened = PostgresGraphStore(pool)
+        await reopened.initialize()
+        async with initialize_services_for_test(
+            load_vault_config(path), graph_store=reopened, content_store=StubContentStore()
+        ) as services:
+            reader = services.graph_ops_service
+            if operation == "retry":
+                result = await reader.create_edges(
+                    BulkLinkRequest(items=[item, dict(source_id=c, target_id=b, edge_type=name)])
+                )
+                assert result.success_count == 1
+                assert result.results[0].created is False
+                assert result.results[0].edge.id == edge.id
+                assert result.results[1].error is not None
+                return
+            direct = await reader.traverse(
+                TraverseRequest(start_id=a, edge_type=name, direction="outbound", depth=1)
+            )
+            if operation == "retraction":
+                assert direct.nodes == []
+                return
+            assert [node.document.id for node in direct.nodes] == [b]
+            for edge_filter in (name, None):
+                for start, direction, expected in ((c, "outbound", source), (d, "inbound", target)):
+                    inherited = await reader.traverse(
+                        TraverseRequest(
+                            start_id=start, direction=direction, edge_type=edge_filter, depth=1
+                        )
+                    )
+                    assert any(node.edge.id == edge.id for node in inherited.nodes) == expected

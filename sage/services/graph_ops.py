@@ -195,6 +195,7 @@ class GraphOpsService:
         self._edge_type_registry = edge_type_registry or EdgeTypeRegistry.from_entries(
             config.edge_type_registry.entries
         )
+        self._variable_names = self._edge_type_registry.variable_policy_names()
         # Serializes link() across concurrent callers: a read-then-write
         # sequence (read_link_context, then insert_edge) that must not
         # interleave with another call's, else the two race on the same
@@ -494,7 +495,7 @@ class GraphOpsService:
                 if (
                     on_conflict != "noop"
                     or request.target_id is None
-                    or not self._edge_type_registry.auxiliary(request.edge_type)
+                    or request.edge_type not in self._variable_names
                 ):
                     raise
                 existing = await self._store.find_edge_by_natural_key(
@@ -1291,7 +1292,7 @@ class GraphOpsService:
             policy = self._effective_policy(row)
             if (
                 row.get("resolution_policy") is not None
-                and self._edge_type_registry.auxiliary(row["edge_type"])
+                and row["edge_type"] in self._variable_names
             ) or policy in (
                 ResolutionPolicy.TRANSITIVE_SOURCE,
                 ResolutionPolicy.TRANSITIVE_TARGET,
@@ -1317,7 +1318,7 @@ class GraphOpsService:
             policy = self._effective_policy(row)
             if not (
                 row.get("resolution_policy") is not None
-                and self._edge_type_registry.auxiliary(row["edge_type"])
+                and row["edge_type"] in self._variable_names
             ) and policy not in (
                 ResolutionPolicy.TRANSITIVE_SOURCE,
                 ResolutionPolicy.TRANSITIVE_TARGET,
@@ -1425,7 +1426,7 @@ class GraphOpsService:
             phases = [request.direction]
 
         edge_type_filter = request.edge_type
-        local_names = tuple(e.edge_type for e in self._config.edge_type_registry.entries)
+        variable_names = tuple(sorted(self._variable_names))
 
         raw: list[dict] = []
         remaining = row_cap
@@ -1433,8 +1434,10 @@ class GraphOpsService:
             seeds = await self._determine_seeds(request.start_id, request.edge_type, phase, cache)
             for seed in seeds:
                 limit = {} if remaining is None else {"row_limit": remaining}
-                if seed != request.start_id and local_names:
-                    limit["inherited_types"] = local_names
+                if seed != request.start_id and (
+                    edge_type_filter is None or edge_type_filter in self._variable_names
+                ):
+                    limit["inherited_types"] = variable_names
                 rows = await self._store.traverse(
                     start_id=seed,
                     edge_type=edge_type_filter,
@@ -1477,7 +1480,7 @@ class GraphOpsService:
 
         # A declaration can change. Collect historical candidates before
         # testing the frozen policy of each first hop.
-        if self._edge_type_registry.auxiliary(edge_type):
+        if edge_type in self._variable_names:
             return list(await cache.get(start_id)) or [start_id]
         if policy == ResolutionPolicy.NONE:
             return [start_id]

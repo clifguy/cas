@@ -1280,3 +1280,68 @@ async def test_removal_during_unrelated_replacement(app, client, monkeypatch):
     assert "bills_for" in (await client.get(url + "/edge-types")).text
     remove = await client.put(url + "/config", json={"edge_type_registry": {"entries": []}})
     assert remove.status_code == 200, remove.text
+
+
+@pytest.mark.parametrize("reload", [False, True])
+@pytest.mark.parametrize("cancel", [False, True])
+async def test_teardown_after_publication_keeps_new_config(
+    isolated_vault_client, monkeypatch, cancel, caplog, reload
+):
+    import asyncio
+
+    from sage.config import load_vault_config
+    from sage.models.schemas import BulkLinkRequest
+    from tests.sage.test_graph_ops import _id, _make_doc
+    from tests.sage.test_vault_edge_types import declaration
+
+    client, app, root = isolated_vault_client
+    url = "/sage_vaults/test_vault/config"
+    path = root / "test_vault" / "vault_config.yaml"
+    response = await client.put(url, json={"edge_type_registry": {"entries": [declaration()]}})
+    assert response.status_code == 200
+    assert load_vault_config(path).edge_type_registry.entries
+    old = app.state.vault_registry["test_vault"]
+    a, b = map(_id, "ab")
+    for doc in (a, b):
+        await old.graph_store.insert_document(_make_doc(doc))
+
+    async def replace():
+        change = {"edge_type_registry": {"entries": []}}
+        if reload:
+            import yaml
+
+            old.from_declaration = True
+            old.config_path = path
+            path.write_text(yaml.safe_dump({**yaml.safe_load(path.read_text()), **change}))
+            return await client.post("/sage_vaults/test_vault/maintenance/reload")
+        return await client.put(url, json=change)
+
+    async def fail_stop():
+        if cancel:
+            raise asyncio.CancelledError()
+        raise RuntimeError("worker teardown failed")
+
+    try:
+        with monkeypatch.context() as patch:
+            patch.setattr(old.ingestion_service, "stop_worker", fail_stop)
+            if cancel:
+                with pytest.raises(asyncio.CancelledError):
+                    await replace()
+            else:
+                response = await replace()
+                assert response.status_code == 200
+                assert "worker teardown failed" in caplog.text
+        new = app.state.vault_registry["test_vault"]
+        assert new is not old
+        assert new.config.edge_type_registry.entries == []
+        assert load_vault_config(path).edge_type_registry.entries == []
+        stale = await old.graph_ops_service.create_edges(
+            BulkLinkRequest(items=[dict(source_id=a, target_id=b, edge_type="bills_for")])
+        )
+        assert stale.results[0].error["error"] == "invalid_parameter"
+        assert "changing" in stale.results[0].error["message"]
+        assert "bills_for" not in await new.graph_store.get_edge_counts_by_type()
+    finally:
+        await old.ingestion_service.stop_worker()
+        old.close_timing()
+        await old.close_storage()

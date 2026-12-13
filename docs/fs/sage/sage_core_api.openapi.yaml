@@ -1605,7 +1605,7 @@ paths:
                 $ref: "#/components/schemas/TraverseResponse"
         "400":
           description: >-
-            Invalid edge type or direction.
+            A reserved relationship with unresolved policy returns `tbd_policy_edge`.
 
             `invalid_vault_id`: `vault_id` is not a well-formed vault id.
 
@@ -1631,6 +1631,8 @@ paths:
                 $ref: "#/components/schemas/ErrorResponse"
         "422":
           description: >-
+            An empty or undeclared relationship name returns `invalid_parameter`.
+
             `invalid_parameter`: a value in the request failed validation -- a
             wrong type, a bound, a malformed value -- and no more specific
             code reports it. `detail.parameter` locates the value as a dotted
@@ -1706,8 +1708,6 @@ paths:
                 $ref: "#/components/schemas/ChainResponse"
         "400":
           description: >-
-            Invalid edge type.
-
             `invalid_vault_id`: `vault_id` is not a well-formed vault id.
 
             `invalid_document_id`: a document id in the request is not
@@ -1732,6 +1732,8 @@ paths:
                 $ref: "#/components/schemas/ErrorResponse"
         "422":
           description: >-
+            An empty or undeclared relationship name returns `invalid_parameter`.
+
             `invalid_parameter`: a value in the request failed validation -- a
             wrong type, a bound, a malformed value -- and no more specific
             code reports it. `detail.parameter` locates the value as a dotted

@@ -1334,7 +1334,21 @@ async def reload_vault_in_registry(
             raise
     registry[vault_id] = new_services
     if old is not None:
-        await old.ingestion_service.stop_worker()
-        old.close_timing()
-        await old.close_storage()
+        # Commit before yielding. A cancelled caller must never reopen
+        # this generation for writes or restore its configuration.
+        old.graph_store.configuration_replaced = True
+        try:
+            try:
+                await old.ingestion_service.stop_worker()
+            except Exception:
+                _logger.exception("Failed to stop superseded worker for %s", vault_id)
+        finally:
+            try:
+                old.close_timing()
+            except Exception:
+                _logger.exception("Failed to close superseded timing for %s", vault_id)
+            try:
+                await old.close_storage()
+            except Exception:
+                _logger.exception("Failed to close superseded storage for %s", vault_id)
     return new_services

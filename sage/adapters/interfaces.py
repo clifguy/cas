@@ -1089,6 +1089,7 @@ class GraphStore(ABC):
     # Registry services share one store per vault generation. Admission
     # and counter changes cannot yield to another task on its event loop.
     configuration_changing: bool = False
+    configuration_replaced: bool = False
     edge_writes_in_flight: int = 0
 
     @contextmanager

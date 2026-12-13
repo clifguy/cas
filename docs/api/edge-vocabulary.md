@@ -68,6 +68,10 @@ manifest date of the release that publishes this notice.
 Startup checks stored and staged names before serving a vault. If an
 external edit removed a required definition, restore it from the last
 compatible configuration, using `writable: false` for retired names.
+The three optional names stay available through the legacy default during
+transition. If an offline edit drops their local declarations, stored rows
+retain their policies, but new writes use the legacy default. Keep explicit
+retired declarations to prevent new writes.
 Reconcile old lifecycle and inference settings before previewing or
 applying any configuration update. Validation covers the whole result.
 

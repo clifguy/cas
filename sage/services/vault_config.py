@@ -391,6 +391,10 @@ class VaultConfigService:
         try:
             reloaded = await self._registry_service.reload(vault_id, new_config)
         except BaseException:
+            # Publication commits the new configuration and indexes. Even
+            # cancellation during old-service teardown must preserve them.
+            if self._store.configuration_replaced:
+                raise
             # Roll back the yaml so on-disk state continues to match the
             # in-memory registry, which still holds the old services per
             # reload_vault_in_registry's build-new-first guarantee. The

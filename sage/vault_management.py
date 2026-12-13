@@ -160,7 +160,8 @@ def replacing_vault_services(store: GraphStore) -> Iterator[None]:
     try:
         yield
     except BaseException:
-        store.configuration_changing = False
+        if not store.configuration_replaced:
+            store.configuration_changing = False
         raise
 
 

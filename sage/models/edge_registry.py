@@ -100,6 +100,14 @@ class EdgeTypeRegistry:
     def auxiliary(self, name: str) -> bool:
         return name in self._entries
 
+    def variable_policy_names(self) -> frozenset[str]:
+        """Include optional names even after fallback to the legacy vocabulary.
+
+        A stored edge can carry a former local policy regardless of the
+        name's current origin, write availability or default policy.
+        """
+        return frozenset(self._entries) | OPTIONAL
+
     def entries(self) -> list[dict]:
         entries = []
         for name, policy in self._policies.items():

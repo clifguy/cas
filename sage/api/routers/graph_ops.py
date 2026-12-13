@@ -126,7 +126,7 @@ async def check_preconditions(
         400: boundary_400(
             path=("invalid_vault_id",),
             request=("invalid_document_id", "unknown_parameter"),
-            extra="Invalid edge type or direction.",
+            extra="A reserved relationship with unresolved policy returns `tbd_policy_edge`.",
         ),
         404: {
             "model": ErrorResponse,
@@ -136,7 +136,9 @@ async def check_preconditions(
                 "lists the registered vaults."
             ),
         },
-        422: invalid_parameter_422(),
+        422: invalid_parameter_422(
+            "An empty or undeclared relationship name returns `invalid_parameter`."
+        ),
     },
 )
 async def traverse(
@@ -154,7 +156,6 @@ async def traverse(
         400: boundary_400(
             path=("invalid_vault_id",),
             request=("invalid_document_id", "unknown_parameter"),
-            extra="Invalid edge type.",
         ),
         404: {
             "model": ErrorResponse,
@@ -164,7 +165,9 @@ async def traverse(
                 "lists the registered vaults."
             ),
         },
-        422: invalid_parameter_422(),
+        422: invalid_parameter_422(
+            "An empty or undeclared relationship name returns `invalid_parameter`."
+        ),
     },
 )
 async def chain(
