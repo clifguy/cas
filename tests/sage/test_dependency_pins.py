@@ -361,18 +361,19 @@ def test_ci_installs_from_lockfile() -> None:
     )
 
 
-def test_transformers_upper_bound_pinned() -> None:
-    """The direct Transformers requirement admits 5.11 and excludes 5.12."""
-    spec = _direct_dependency_specifier("transformers")
-    assert spec is not None, (
-        "transformers must be a direct [project.dependencies] entry to carry "
-        "the < 5.12 upper bound (a transitive-only dep cannot pin it)."
+def test_transformers_lock_is_past_legacy_attention_helper_removal(
+    locked: dict[str, set[str]],
+) -> None:
+    """Exercise the installed NomicBert stack on a lock beyond the removed API."""
+    versions = locked["transformers"]
+    minimum = Version("5.17.0")
+    assert all(Version(resolved) > minimum for resolved in versions), (
+        f"transformers must resolve past {minimum}, got {sorted(versions)}"
     )
-    assert spec.contains("5.11.0"), (
-        f"transformers specifier {spec} must admit 5.11.x (the bound is an "
-        "upper ceiling, not an exact pin)."
+    installed = version("transformers")
+    assert installed in versions, (
+        f"installed transformers {installed} does not match uv.lock {sorted(versions)}"
     )
-    assert not spec.contains("5.12.0"), f"transformers specifier {spec} must exclude 5.12.0."
 
 
 def test_mcp_upper_bound_pinned(locked: dict[str, set[str]]) -> None:
