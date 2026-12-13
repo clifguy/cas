@@ -340,22 +340,6 @@ class VaultSourceStore(ABC):
     def write_config_bytes(self, vault_id: str, data: bytes) -> None:
         """Restore a captured declaration without parsing or normalizing it."""
 
-    def restore_config(self, vault_id: str, snapshot: bytes | None, attempted: dict) -> None:
-        """Undo an unpublished write, including creation of a new declaration."""
-        # A lost acknowledgement can mean either the old or new bytes are
-        # present. Avoid a second write when the original is already intact.
-        current = self.read_config_bytes(vault_id)
-        if current == snapshot:
-            return
-        if current != encode_config(attempted):
-            raise RuntimeError("The stored declaration changed independently. Refusing rollback.")
-        if snapshot is None:
-            self.delete_config(vault_id)
-        else:
-            self.write_config_bytes(vault_id, snapshot)
-        if self.read_config_bytes(vault_id) != snapshot:
-            raise RuntimeError("Could not verify the restored vault configuration")
-
     @abstractmethod
     def write_config(self, vault_id: str, config_dict: dict) -> None:
         """Persist a vault's configuration declaration (atomically)."""

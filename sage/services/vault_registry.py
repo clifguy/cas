@@ -39,6 +39,7 @@ from sage.models.schemas import (
 from sage.services._tier3_uniqueness import activate_unique_pairs, declared_unique_pairs
 from sage.vault_management import (
     CONFIG_FAILURES,
+    DeclarationWrites,
     _assert_roots_within_bound_root,
     _assert_unique_index_names_storable,
     _validate_config,
@@ -78,6 +79,7 @@ class VaultRegistryService:
         self._registry = registry
         self._initialize_services = initialize_services
         self._creating: set[str] = set()
+        self.declarations = DeclarationWrites()
 
     @staticmethod
     def get_default_config(vault_id: str, name: str = "", owner: str = "") -> dict:
@@ -360,6 +362,8 @@ class VaultRegistryService:
         config_path = vault_source_store.config_locator(vault_id)
         # A missing filesystem locator says nothing about remote declarations.
         old_yaml_bytes = vault_source_store.read_config_bytes(vault_id)
+        declarations = self.declarations
+        declarations.check(vault_id, old_yaml_bytes)
         # Only the roots this call brings into existence are its to remove if
         # initialization fails; one that already existed is left as found.
         created_roots = [
@@ -375,7 +379,7 @@ class VaultRegistryService:
 
         try:
             # A failed remote acknowledgement may follow a successful write.
-            vault_source_store.write_config(vault_id, body.config)
+            declarations.write(vault_source_store, vault_id, old_yaml_bytes, body.config)
             services = await self._initialize_services(
                 config,
                 config_path=config_path,
@@ -423,7 +427,7 @@ class VaultRegistryService:
             # The original exception propagates; rollback failures log and
             # are swallowed.
             try:
-                vault_source_store.restore_config(vault_id, old_yaml_bytes, body.config)
+                declarations.restore(vault_source_store, vault_id, old_yaml_bytes, body.config)
                 for root in created_roots:
                     shutil.rmtree(root, ignore_errors=True)
             except BaseException:
@@ -495,6 +499,7 @@ class VaultRegistryService:
         config_path = old_services.config_path
         if old_services.from_declaration:
             store = resolve_stack_vault_source_store(get_stack_config())
+            self.declarations.check_reload(vault_id, store)
             try:
                 config = store.load_config(
                     DiscoveredVault(config_path=config_path, vault_id=vault_id)

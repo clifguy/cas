@@ -19,6 +19,90 @@ from pydantic import ValidationError
 from sage.adapters.interfaces import GraphStore
 from sage.api.errors import VaultConfigValidationError
 from sage.config import VaultConfig
+from sage.vault_source_binding import VaultSourceStore, encode_config
+
+
+class DeclarationWrites:
+    """Track outstanding remote mutations across generations of one registry."""
+
+    def __init__(self) -> None:
+        self._pending: dict[str, tuple[bytes | None, bytes | None]] = {}
+
+    def check(self, vault_id: str, current: bytes | None) -> None:
+        if vault_id not in self._pending:
+            return
+        before, target = self._pending[vault_id]
+        # With a single writer only a transition to distinct target bytes
+        # proves completion. A no-op PUT can still overwrite a later edit.
+        if target == before or current != target:
+            raise VaultConfigValidationError(
+                [
+                    "A remote configuration write is pending. Confirm completion and reconcile "
+                    "the declaration before retrying. If no transition is visible, restart "
+                    "only after verifying that the request has settled."
+                ]
+            )
+        del self._pending[vault_id]
+
+    def check_reload(self, vault_id: str, store: VaultSourceStore) -> None:
+        if vault_id in self._pending:
+            self.check(vault_id, store.read_config_bytes(vault_id))
+
+    @contextmanager
+    def _track(
+        self, store: VaultSourceStore, vault_id: str, before: bytes | None, target: bytes | None
+    ) -> Iterator[None]:
+        if store.config_locator(vault_id) is not None:
+            yield
+            return
+
+        import httpx
+
+        from sage.vault_source_document_store import SourceStoreRefusalError
+
+        try:
+            yield
+        except httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout:
+            # No connection was available to send this request.
+            raise
+        except BaseException as exc:
+            refused = isinstance(exc, SourceStoreRefusalError) and exc.status in (
+                400,
+                401,
+                403,
+                404,
+                409,
+                412,
+                429,
+            )
+            if not refused:
+                self._pending[vault_id] = before, target
+            raise
+
+    def write(
+        self, store: VaultSourceStore, vault_id: str, snapshot: bytes | None, config: dict
+    ) -> None:
+        with self._track(store, vault_id, snapshot, encode_config(config)):
+            store.write_config(vault_id, config)
+
+    def restore(
+        self, store: VaultSourceStore, vault_id: str, snapshot: bytes | None, attempted: dict
+    ) -> None:
+        """Undo an unpublished write only after it has settled."""
+        current = store.read_config_bytes(vault_id)
+        self.check(vault_id, current)
+        if current == snapshot:
+            return
+        if current != encode_config(attempted):
+            raise RuntimeError("The stored declaration changed independently. Refusing rollback.")
+        with self._track(store, vault_id, current, snapshot):
+            if snapshot is None:
+                store.delete_config(vault_id)
+            else:
+                store.write_config_bytes(vault_id, snapshot)
+        if store.read_config_bytes(vault_id) != snapshot:
+            raise RuntimeError("Could not verify the restored vault configuration")
+
 
 _REQUIRED_SECTIONS = (
     "vault",
@@ -284,8 +368,6 @@ def _write_config_yaml(config_path: Path, config_dict: dict) -> None:
     fd, tmp_path = tempfile.mkstemp(dir=str(config_path.parent), suffix=".yaml.tmp")
     try:
         with open(fd, "wb") as f:
-            from sage.vault_source_binding import encode_config
-
             f.write(encode_config(config_dict))
         Path(tmp_path).replace(config_path)
     except BaseException:

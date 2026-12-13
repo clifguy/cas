@@ -372,6 +372,12 @@ async def isolated_vault_client(monkeypatch, tmp_path, minimal_vault_config_dict
     rather than the user's real ``~/sage_vaults/test_vault/vault_config.yaml``.
     Yields ``(client, app, isolated_root)``.
     """
+    # Each test replaces remote storage. Scope the matching pending requests
+    # to that same lifetime, while REST and MCP still share one registry.
+    from sage.mcp_server import _vault_registry_service
+    from sage.vault_management import DeclarationWrites
+
+    monkeypatch.setattr(_vault_registry_service, "declarations", DeclarationWrites())
     isolated_root = tmp_path / "sage_vaults"
     monkeypatch.setattr("sage.vault_management._VAULTS_ROOT", isolated_root)
 
@@ -1682,17 +1688,19 @@ async def test_uncertain_declaration_write_restores_snapshot(
     write = fake.write_config_bytes
     calls = []
 
+    failure = httpx.ReadTimeout if when == "after" else httpx.ConnectTimeout
+
     def lose_response(vault_id, data):
         calls.append(data)
         if len(calls) == 1:
             if when == "after":
                 write(vault_id, data)
-            raise httpx.ReadTimeout("no acknowledgement")
+            raise failure("no acknowledgement")
         write(vault_id, data)
 
     with monkeypatch.context() as patch:
         patch.setattr(fake, "write_config_bytes", lose_response)
-        with pytest.raises(httpx.ReadTimeout, match="no acknowledgement"):
+        with pytest.raises(failure, match="no acknowledgement"):
             if operation == "update":
                 await client.put(url, json={"edge_type_registry": {"entries": []}})
             else:
@@ -1751,7 +1759,7 @@ async def test_unrestored_declaration_blocks_writes_until_reconciled(
         if b"bills_for" in data:
             if failure == "ignored":
                 return
-            raise OSError("restore unavailable")
+            raise httpx.ConnectError("restore unavailable")
         write(vault_id, data)
         if failure == "unreadable":
             patch.setattr(fake, "read_config_bytes", unreadable)
@@ -1819,5 +1827,107 @@ async def test_rollback_preserves_independent_declaration(
         response = await client.put(
             f"/sage_vaults/{name}/config", json={"edge_type_registry": {"entries": []}}
         )
-        assert response.status_code == 200
-        assert not app.state.vault_registry[name].graph_store.configuration_uncertain
+        assert response.status_code == 400 and "pending" in response.text
+        assert fake.read_config_bytes(name) == separate
+
+
+@pytest.mark.parametrize("operation", ["create", "update", "restore", "delete"])
+async def test_delayed_declaration_blocks_conflicts(isolated_vault_client, monkeypatch, operation):
+    import httpx
+
+    from tests.helpers.vault_source_selection import select_vault_source_binding
+    from tests.sage.test_graph_ops import _id, _make_doc
+    from tests.sage.test_vault_edge_types import declaration
+
+    client, app, root = isolated_vault_client
+    fake = select_vault_source_binding(monkeypatch, "document_store")
+    name = "delayed_vault"
+    url = f"/sage_vaults/{name}"
+    config = _new_vault(root, name)
+    declared = {"entries": [declaration()]}
+    update = operation in ("update", "restore")
+    if update:
+        config["edge_type_registry"] = declared
+        assert (await client.post("/sage_vaults", json={"config": config})).status_code == 201
+        store = app.state.vault_registry[name].graph_store
+        a, b = map(_id, "ab")
+        for doc in (a, b):
+            await store.insert_document(_make_doc(doc))
+        item = dict(source_id=a, target_id=b, edge_type="bills_for")
+    write = fake.write_config_bytes
+    delete = fake.delete_config
+    pending = []
+
+    def delay(vault_id, data):
+        if operation in ("restore", "delete") and b"bills_for" not in data:
+            write(vault_id, data)
+        else:
+            pending.append(lambda: write(vault_id, data))
+        raise httpx.ReadTimeout("delayed")
+
+    def delay_delete(vault_id):
+        pending.append(lambda: delete(vault_id))
+        raise httpx.ReadTimeout("delayed delete")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(fake, "write_config_bytes", delay)
+        patch.setattr(fake, "delete_config", delay_delete)
+        with pytest.raises(httpx.ReadTimeout, match="delayed"):
+            if update:
+                await client.put(url + "/config", json={"edge_type_registry": {"entries": []}})
+            else:
+                await client.post("/sage_vaults", json={"config": config})
+    assert len(pending) == 1
+    prior = fake.read_config_bytes(name)
+    if update:
+        assert (await client.post(url + "/edges", json={"items": [item]})).json()[
+            "success_count"
+        ] == 0
+        assert (await client.post(url + "/maintenance/reload")).status_code == 400
+        retry = await client.put(url + "/config", json={"edge_type_registry": declared})
+    else:
+        config["edge_type_registry"] = declared
+        retry = await client.post("/sage_vaults", json={"config": config})
+    assert retry.status_code == 400 and "pending" in retry.text
+    assert fake.read_config_bytes(name) == prior
+    pending[0]()
+    assert fake.read_config_bytes(name) != prior
+    if update:
+        assert (await client.post(url + "/edges", json={"items": [item]})).json()[
+            "success_count"
+        ] == 0
+        assert not await store.get_edge_counts_by_type()
+        assert (await client.post(url + "/maintenance/reload")).status_code == 200
+        assert bool(app.state.vault_registry[name].config.edge_type_registry.entries) == (
+            operation == "restore"
+        )
+    else:
+        assert (await client.post("/sage_vaults", json={"config": config})).status_code == 201
+
+
+async def test_identical_pending_declaration_cannot_prove_completion(
+    isolated_vault_client, monkeypatch
+):
+    import httpx
+
+    from sage.vault_source_binding import encode_config
+    from tests.helpers.vault_source_selection import select_vault_source_binding
+
+    client, _, root = isolated_vault_client
+    fake = select_vault_source_binding(monkeypatch, "document_store")
+    config = _new_vault(root, "identical")
+    fake.write_config_bytes("identical", encode_config(config))
+
+    def pending(vault_id, data):
+        assert data == fake.read_config_bytes(vault_id)
+        raise httpx.ReadTimeout("delayed")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(fake, "write_config_bytes", pending)
+        with pytest.raises(httpx.ReadTimeout):
+            await client.post("/sage_vaults", json={"config": config})
+    config["vault"]["name"] = "Replacement"
+    retry = await client.post("/sage_vaults", json={"config": config})
+    assert retry.status_code == 400 and "pending" in retry.text
+    other = _new_vault(root, "other")
+    assert (await client.post("/sage_vaults", json={"config": other})).status_code == 201

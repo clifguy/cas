@@ -65,13 +65,23 @@ manifest date of the release that publishes this notice.
 
 ## Rollout and recovery
 
-If a configuration write times out, check the saved declaration and the
-serving configuration before retrying. A lost response can follow a
-successful write. SAGE attempts to restore the previous bytes before
-activation. If restoration cannot be confirmed, the old service blocks
-edge and staging inserts. Reconcile the saved declaration and reload it,
-or apply a corrected configuration. An in-memory vault requires a
-successful configuration update. Verify discovery before resuming writes.
+A remote configuration write or rollback can finish after a timeout.
+Under the single-writer assumption, SAGE can confirm completion when the
+saved bytes change from the snapshot to the exact requested result.
+Until then the serving process blocks conflicting creates, updates and
+reloads for that ID (HTTP 400), plus edge and staging inserts on the old
+service. Seeing the old bytes or a missing file does not prove failure.
+Graph configuration mutations retry an explicit throttle only.
+
+Quiesce other writers and check the remote operation before retrying.
+After the expected change appears, reconcile the saved declaration and
+reload it, apply a corrected configuration, or retry creation if absent
+from the registry. An in-memory vault requires a configuration update.
+If the request never committed or wrote identical bytes, confirm it is
+no longer in flight with the storage operator, reconcile the declaration
+and then restart. The pending state is process-local. Do not restart or
+fail over while the request can still complete. Verify discovery before
+resuming writes.
 
 Keep `vault.id` aligned with the vault's directory or document-store key.
 Startup skips a mismatched declaration. Reload refuses an identity change

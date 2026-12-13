@@ -215,12 +215,18 @@ class SharePointGraphClient:
 
     # -- transport ---------------------------------------------------------
 
-    def _request(self, method: str, url: str, **kwargs: object) -> httpx.Response:
+    def _request(
+        self, method: str, url: str, *, config_mutation: bool = False, **kwargs: object
+    ) -> httpx.Response:
         """Issue a Graph request with a fresh bearer token and one throttle retry."""
         extra_headers = kwargs.pop("headers", {})
         for attempt in range(2):
             headers = {"Authorization": f"Bearer {self._token_provider()}", **extra_headers}  # type: ignore[dict-item]
             resp = self._http.request(method, url, headers=headers, **kwargs)  # type: ignore[arg-type]
+            # A gateway can report a backend outage while the request is
+            # still running. Only replay an explicitly throttled config mutation.
+            if config_mutation and resp.status_code != 429:
+                return resp
             if resp.status_code in _RETRY_STATUSES and attempt == 0:
                 retry_after = resp.headers.get("Retry-After")
                 self._sleep(float(retry_after) if retry_after else 0.0)
@@ -309,6 +315,7 @@ class SharePointGraphClient:
         resp = self._request(
             "PUT",
             self._content_url(vault_id, _CONFIG_FILENAME),
+            config_mutation=True,
             content=data,
             headers={"Content-Type": "application/octet-stream"},
         )
@@ -317,7 +324,9 @@ class SharePointGraphClient:
 
     def delete_config(self, vault_id: str) -> None:
         """Delete the vault's config item; a missing item is tolerated (idempotent)."""
-        resp = self._request("DELETE", self._item_url(vault_id, _CONFIG_FILENAME))
+        resp = self._request(
+            "DELETE", self._item_url(vault_id, _CONFIG_FILENAME), config_mutation=True
+        )
         if resp.status_code == 404:
             return
         if resp.status_code >= 400:

@@ -74,6 +74,11 @@ class _FakeServices:
 
 
 class _FakeRegistryService:
+    def __init__(self):
+        from sage.vault_management import DeclarationWrites
+
+        self.declarations = DeclarationWrites()
+
     async def reload(self, vault_id: str, new_config: VaultConfig) -> _FakeServices:
         # update_config delegates the registry-mutation step here; a stand-in
         # keeps the test off initialize_services (and therefore off Postgres).

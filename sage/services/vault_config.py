@@ -364,6 +364,8 @@ class VaultConfigService:
         )
         # A missing filesystem locator says nothing about remote declarations.
         old_yaml_bytes = vault_source_store.read_config_bytes(vault_id)
+        declarations = self._registry_service.declarations
+        declarations.check(vault_id, old_yaml_bytes)
 
         # Build the new indexes before anything is persisted. The build is
         # the authority on a duplicate written since the scan: it fails, and
@@ -380,7 +382,7 @@ class VaultConfigService:
         try:
             # A remote write can commit before its acknowledgement is lost.
             # Keep the write itself inside the pre-publication rollback scope.
-            vault_source_store.write_config(vault_id, merged)
+            declarations.write(vault_source_store, vault_id, old_yaml_bytes, merged)
             reloaded = await self._registry_service.reload(vault_id, new_config)
         except BaseException:
             # Publication commits the new configuration and indexes. Even
@@ -394,7 +396,7 @@ class VaultConfigService:
             # failures are logged and swallowed so they cannot mask the
             # cause.
             try:
-                vault_source_store.restore_config(vault_id, old_yaml_bytes, merged)
+                declarations.restore(vault_source_store, vault_id, old_yaml_bytes, merged)
             except BaseException:
                 # The old vocabulary may no longer match durable storage.
                 # Refuse inserts until a successful replacement reconciles it.

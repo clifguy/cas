@@ -1772,3 +1772,21 @@ def test_vsb_ds_091_a_refused_fragment_on_its_merits_stays_non_retryable(tmp_pat
 
     assert excinfo.value.retryable is False
     assert excinfo.value.status == 507
+
+
+@pytest.mark.parametrize("method", ["PUT", "DELETE"])
+@pytest.mark.parametrize(("status", "count"), [(503, 1), (429, 2)])
+def test_config_mutation_retries_only_explicit_throttle(method, status, count):
+    calls = []
+
+    def refuse(request):
+        calls.append(request.method)
+        return httpx.Response(status)
+
+    client = _client(refuse)
+    with pytest.raises(SourceStoreRefusalError, match=str(status)):
+        if method == "PUT":
+            client.write_config_bytes("v", b"data")
+        else:
+            client.delete_config("v")
+    assert calls == [method] * count

@@ -209,8 +209,10 @@ def test_config_snapshot_refuses_redirected_declarations(tmp_path, target):
         expected.symlink_to(other)
     with pytest.raises(VaultRootEscapeError):
         store.read_config_bytes("first")
+    from sage.vault_management import DeclarationWrites
+
     with pytest.raises(VaultRootEscapeError):
-        store.restore_config("first", b"replacement", {})
+        DeclarationWrites().restore(store, "first", b"replacement", {})
     assert other.read_bytes() == b"unchanged"
     assert expected.read_bytes() == b"unchanged"
 
