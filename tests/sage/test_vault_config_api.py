@@ -5,6 +5,7 @@ the vaults router. Uses the same app/client fixture pattern as
 test_api_integration.py.
 """
 
+import asyncio
 import copy
 
 import pytest
@@ -1519,3 +1520,138 @@ async def test_update_bound_to_loaded_vault(isolated_vault_client, preview):
     assert app.state.vault_registry == {"test_vault": original}
     assert not (root / "other_vault" / "vault_config.yaml").exists()
     assert not (root / "test_vault" / "vault_config.yaml").exists()
+
+
+def _new_vault(root, name):
+    config = VaultRegistryService.get_default_config(name, name, "testuser")
+    config["vault"].update(
+        storage_root=str(root / name / "sources"), brain_root=str(root / name / "brain")
+    )
+    return config
+
+
+@pytest.mark.parametrize("backend", ["filesystem", "document_store"])
+@pytest.mark.parametrize("failure", [None, RuntimeError, asyncio.CancelledError])
+async def test_concurrent_vault_creation_reserves_only_the_requested_id(
+    isolated_vault_client, monkeypatch, backend, failure
+):
+    from tests.helpers.vault_source_selection import select_vault_source_binding
+    from tests.sage.test_vault_edge_types import declaration
+
+    client, app, root = isolated_vault_client
+    fake = select_vault_source_binding(monkeypatch, backend)
+    registry = app.state.vault_registry_service
+    initialize = registry._initialize_services
+    name = "first_vault"
+    config = _new_vault(root, name)
+    competing = dict(config, edge_type_registry={"entries": [declaration()]})
+    responses = []
+
+    async def create(body):
+        return await client.post("/sage_vaults", json={"config": body})
+
+    async def interleave(*args, **kwargs):
+        # Hold the first create just before publication. Let other calls run
+        # through the real initializer without recursively invoking this hook.
+        monkeypatch.setattr(registry, "_initialize_services", initialize)
+        if failure is None:
+            pending = await initialize(*args, **kwargs)
+        responses.append(await create(competing))
+        if responses[0].status_code == 201:
+            # Release a competing service even if the exclusion regresses.
+            await registry._evict(name)
+        responses.append(await create(_new_vault(root, "second_vault")))
+        if failure:
+            raise failure("creation interrupted")
+        return pending
+
+    monkeypatch.setattr(registry, "_initialize_services", interleave)
+    if failure:
+        with pytest.raises(failure, match="creation interrupted"):
+            await create(config)
+        assert name not in app.state.vault_registry
+    assert (await create(config)).status_code == 201
+    assert [r.status_code for r in responses] == [409, 201]
+    assert responses[0].json()["code"] == "vault_already_exists"
+    assert not app.state.vault_registry[name].config.edge_type_registry.entries
+    data = (
+        fake.read_config_bytes(name) if fake else (root / name / "vault_config.yaml").read_bytes()
+    )
+    assert data and b"bills_for" not in data
+
+
+@pytest.mark.parametrize("backend", ["filesystem", "document_store"])
+async def test_reload_refuses_another_vault_identity(isolated_vault_client, monkeypatch, backend):
+    import yaml
+
+    from tests.helpers.vault_source_selection import select_vault_source_binding
+    from tests.sage.test_vault_edge_types import declaration
+
+    client, app, root = isolated_vault_client
+    fake = select_vault_source_binding(monkeypatch, backend)
+    name = "original_vault"
+    config = _new_vault(root, name)
+    assert (await client.post("/sage_vaults", json={"config": config})).status_code == 201
+    original = app.state.vault_registry[name]
+    url = f"/sage_vaults/{name}/maintenance/reload"
+
+    def save(identity):
+        config["vault"]["id"] = identity
+        config["edge_type_registry"] = {"entries": [declaration()]}
+        data = yaml.safe_dump(config).encode()
+        if fake is None:
+            (root / name / "vault_config.yaml").write_bytes(data)
+        else:
+            fake.write_config_bytes(name, data)
+
+    save("test_vault")
+    refusal = await client.post(url)
+    assert refusal.status_code == 400, refusal.text
+    assert refusal.json()["code"] == "vault_config_validation_error"
+    assert "vault.id" in refusal.text
+    assert app.state.vault_registry[name] is original
+    assert not original.graph_store.configuration_changing
+    save(name)
+    assert (await client.post(url)).status_code == 200
+    current = app.state.vault_registry[name]
+    assert current.config.vault.id == name
+    assert current.config.edge_type_registry.entries[0].edge_type == "bills_for"
+
+
+async def test_vault_eviction_keeps_stale_edge_writers_out(isolated_vault_client, monkeypatch):
+    from sage.api.errors import VaultConfigValidationError
+    from sage.models.schemas import BulkLinkRequest
+    from tests.sage.test_graph_ops import _id, _make_doc
+    from tests.sage.test_vault_edge_types import declaration
+
+    client, app, _ = isolated_vault_client
+    name = "test_vault"
+    registry = app.state.vault_registry_service
+    change = {"edge_type_registry": {"entries": [declaration()]}}
+    assert (await client.put(f"/sage_vaults/{name}/config", json=change)).status_code == 200
+    services = registry.installed_services(name)
+    store = services.graph_store
+    a, b = map(_id, "ab")
+    for doc in (a, b):
+        await store.insert_document(_make_doc(doc))
+    with store._edge_write("bills_for"):
+        with pytest.raises(VaultConfigValidationError):
+            await registry._evict(name)
+    assert registry.installed_services(name) is services
+
+    stop = services.ingestion_service.stop_worker
+    attempts = []
+
+    async def stale_write():
+        assert name not in app.state.vault_registry
+        attempts.append(
+            await services.graph_ops_service.create_edges(
+                BulkLinkRequest(items=[dict(source_id=a, target_id=b, edge_type="bills_for")])
+            )
+        )
+        await stop()
+
+    monkeypatch.setattr(services.ingestion_service, "stop_worker", stale_write)
+    await registry._evict(name)
+    assert attempts[0].results[0].error["error"] == "invalid_parameter"
+    assert store.configuration_changing

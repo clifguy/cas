@@ -65,6 +65,12 @@ manifest date of the release that publishes this notice.
 
 ## Rollout and recovery
 
+Keep `vault.id` aligned with the vault's directory or document-store key.
+Startup skips a mismatched declaration. Reload refuses an identity change
+and keeps the current services. Within one process, a second creation for
+an ID already being created returns HTTP 409 (`vault_already_exists`).
+Check the registry after the first request finishes before retrying.
+
 Startup checks stored and staged names before serving a vault. If an
 external edit removed a required definition, restore it from the last
 compatible configuration, using `writable: false` for retired names.

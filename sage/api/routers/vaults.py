@@ -257,7 +257,8 @@ async def update_vault_config(
         409: {
             "model": ErrorResponse,
             "description": (
-                "`vault_already_exists`: a vault with the requested `id` is already registered."
+                "`vault_already_exists`: a vault with the requested `id` is registered "
+                "or being created."
                 "\n\n`tier3_unique_activation_blocked`: documents surviving in the "
                 "vault's storage already share a value a `unique_keys` entry "
                 "declares unique; the vault is not created. Detail carries "

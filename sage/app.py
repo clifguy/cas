@@ -750,6 +750,10 @@ def create_app(
                 for discovered in vault_source_store.discover():
                     try:
                         vc = vault_source_store.load_config(discovered)
+                        if discovered.vault_id is not None and discovered.vault_id != vc.vault.id:
+                            raise ValueError(
+                                f"vault.id must match the discovered vault {discovered.vault_id!r}"
+                            )
                         await _initialize_vault(
                             app,
                             vc,

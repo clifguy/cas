@@ -77,6 +77,7 @@ class VaultRegistryService:
     ) -> None:
         self._registry = registry
         self._initialize_services = initialize_services
+        self._creating: set[str] = set()
 
     @staticmethod
     def get_default_config(vault_id: str, name: str = "", owner: str = "") -> dict:
@@ -222,7 +223,7 @@ class VaultRegistryService:
             try:
                 if discovered_ids is None:
                     discovered_ids = self._discovered_vault_ids()
-                if vault_id not in discovered_ids:
+                if vault_id not in discovered_ids and self._registry.get(vault_id) is services:
                     await self._evict(vault_id)
                     logger.warning(
                         "Evicted vault %s from the registry: no longer present in "
@@ -294,10 +295,18 @@ class VaultRegistryService:
         if services is None:
             return
         services.ingestion_service.refuse_during_migration()
-        self._registry.pop(vault_id, None)
-        await services.ingestion_service.stop_worker()
-        services.close_timing()
-        await services.close_storage()
+        # A recreation can start as soon as this id disappears. Exclude
+        # in-flight inserts and leave any outstanding service references fenced.
+        with replacing_vault_services(services.graph_store):
+            self._registry.pop(vault_id, None)
+            services.graph_store.configuration_replaced = True
+            try:
+                await services.ingestion_service.stop_worker()
+            finally:
+                try:
+                    services.close_timing()
+                finally:
+                    await services.close_storage()
 
     async def create_vault(self, body: CreateVaultRequest) -> VaultSummary:
         """Create a new vault from a full config dict.
@@ -314,8 +323,21 @@ class VaultRegistryService:
         _assert_roots_within_bound_root(config)
         _assert_unique_index_names_storable(config)
 
-        if vault_id in self._registry:
+        # REST and MCP share this service. Reserve the id without yielding
+        # before taking a snapshot or starting a build. A placeholder in the
+        # registry would expose a partially initialized vault to readers.
+        if vault_id in self._registry or vault_id in self._creating:
             raise VaultAlreadyExistsError(vault_id)
+        self._creating.add(vault_id)
+        try:
+            return await self._create_reserved_vault(config, body)
+        finally:
+            self._creating.remove(vault_id)
+
+    async def _create_reserved_vault(
+        self, config: VaultConfig, body: CreateVaultRequest
+    ) -> VaultSummary:
+        vault_id = config.vault.id
 
         # CAS-ADR-042/043: thread the active deployment profile's abstraction
         # binding through (local profile -> the stack-built provider,

@@ -1943,12 +1943,12 @@ class VaultConfigValidationError(SAGEError):
 
 
 class VaultAlreadyExistsError(SAGEError):
-    """409: vault_id already registered."""
+    """409: vault_id registered or reserved for creation."""
 
     def __init__(self, vault_id: str) -> None:
         super().__init__(
             "vault_already_exists",
-            f"Vault '{vault_id}' already exists",
+            f"Vault '{vault_id}' already exists or is being created",
             409,
             {"vault_id": vault_id},
         )

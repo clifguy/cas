@@ -1287,6 +1287,12 @@ async def reload_vault_in_registry(
     may begin while the new services are being built; services built for a
     refused reload are closed.
     """
+    if config.vault.id != vault_id:
+        from sage.api.errors import VaultConfigValidationError
+
+        raise VaultConfigValidationError(
+            ["vault.id must match the registered vault. Restore the original id before reloading."]
+        )
     old = registry.get(vault_id)
     content_store_factory = None
     graph_store_factory = None

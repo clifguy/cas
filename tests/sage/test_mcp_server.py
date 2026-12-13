@@ -2480,7 +2480,9 @@ async def test_reload_vault_preserves_content_store_factory_across_two_reloads(
     def my_factory(_brain_root):
         return StubContentStore()
 
-    config = VaultConfig.model_validate(minimal_vault_config_dict)
+    initial = _copy_dict(minimal_vault_config_dict)
+    initial["vault"]["id"] = "factory_vault"
+    config = VaultConfig.model_validate(initial)
     async with initialize_services_for_test(
         config,
         content_store_factory=my_factory,
@@ -2525,6 +2527,7 @@ async def test_reload_vault_picks_up_yaml_edits(minimal_vault_config_dict, tmp_v
 
     config_path = tmp_path / "vault_config.yaml"
     initial_config_dict = _copy_dict(minimal_vault_config_dict)
+    initial_config_dict["vault"]["id"] = "yaml_reload_vault"
     initial_config_dict["abstraction"] = {"enabled": True}
     config_path.write_text(_yaml.safe_dump(initial_config_dict))
 

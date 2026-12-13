@@ -2163,7 +2163,7 @@ paths:
         "409":
           description: >-
             `vault_already_exists`: a vault with the requested `id` is
-            already registered.
+            registered or being created.
 
 
             `tier3_unique_activation_blocked`: documents surviving in the

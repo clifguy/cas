@@ -302,6 +302,8 @@ class _FakeGraphStore:
     ) -> None:
         self._counts = counts
         self._raises = raises
+        self.configuration_changing = False
+        self.edge_writes_in_flight = 0
         self._storage_present = storage_present
         self._total = total
         self._total_raises = total_raises
@@ -1066,3 +1068,21 @@ def json_roundtrip(value: dict) -> dict:
     import json
 
     return json.loads(json.dumps(value))
+
+
+async def test_stale_listing_cannot_evict_a_replacement(monkeypatch):
+    config = _vault_config_with_every_summary_field()
+    previous = _FakeServices(config=config)
+    current = _FakeServices(config=config)
+    registry = {config.vault.id: previous}
+    service = VaultRegistryService(registry, _unused_initialize_services)
+    _patch_source_store(monkeypatch, _FakeSourceStore())
+
+    async def replace_while_checking(vault_id):
+        registry[vault_id] = current
+        return False
+
+    monkeypatch.setattr(previous.graph_store, "storage_present", replace_while_checking)
+    assert await service.list_vaults() == []
+    assert registry[config.vault.id] is current
+    assert not current.close_storage_called

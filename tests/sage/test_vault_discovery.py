@@ -471,3 +471,27 @@ async def test_f10_reload_round_trips_on_disk_yaml_edit_through_lifespan(
         rebuilt = app.state.vault_registry[vault_id]
         assert isinstance(rebuilt.content_store, StubContentStore)
         assert rebuilt.content_store_factory is not None
+
+
+@pytest.mark.parametrize("backend", ["filesystem", "document_store"])
+async def test_discovery_checks_identity_before_installation(
+    vault_root, minimal_vault_config_dict, monkeypatch, backend
+):
+    from tests.helpers.vault_source_selection import select_vault_source_binding
+
+    fake = select_vault_source_binding(monkeypatch, backend)
+    for name in ("first", "second"):
+        config = copy.deepcopy(minimal_vault_config_dict)
+        config["vault"]["id"] = "second"
+        data = yaml.safe_dump(config).encode()
+        if fake is None:
+            path = vault_root / name / "vault_config.yaml"
+            path.parent.mkdir()
+            path.write_bytes(data)
+        else:
+            fake.write_config_bytes(name, data)
+    calls = _patch_initialize_vault(monkeypatch)
+    app = create_app(vault_root=vault_root)
+    async with app.router.lifespan_context(app):
+        assert set(app.state.vault_registry) == {"second"}
+    assert calls == ["second"]
