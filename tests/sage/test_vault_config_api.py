@@ -1624,6 +1624,24 @@ async def test_reload_refuses_another_vault_identity(isolated_vault_client, monk
     assert current.config.edge_type_registry.entries[0].edge_type == "bills_for"
 
 
+async def test_reload_checks_installed_identity_before_recovery(isolated_vault_client, monkeypatch):
+    client, app, root = isolated_vault_client
+    name = "installed_vault"
+    config = _new_vault(root, name)
+    assert (await client.post("/sage_vaults", json={"config": config})).status_code == 201
+    registry = app.state.vault_registry_service
+
+    def unexpected(*args):
+        pytest.fail("mismatched registry key reached the storage check")
+
+    with monkeypatch.context() as patch:
+        patch.setitem(app.state.vault_registry, "alias", app.state.vault_registry[name])
+        patch.setattr(registry.declarations, "check_reload", unexpected)
+        result = await client.post("/sage_vaults/alias/maintenance/reload")
+        assert result.status_code == 400 and "loaded vault" in result.text
+    assert (await client.post(f"/sage_vaults/{name}/maintenance/reload")).status_code == 200
+
+
 async def test_vault_eviction_keeps_stale_edge_writers_out(isolated_vault_client, monkeypatch):
     from sage.api.errors import VaultConfigValidationError
     from sage.models.schemas import BulkLinkRequest

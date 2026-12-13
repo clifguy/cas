@@ -496,13 +496,18 @@ class VaultRegistryService:
         old_services = self._registry.get(vault_id)
         if old_services is None:
             raise VaultNotFoundError(vault_id, available_vaults=self._registry)
+        # Storage access belongs to the installed vault, including any
+        # recovery read before the ordinary declaration load.
+        installed_id = old_services.config.vault.id
+        if installed_id != vault_id:
+            raise VaultConfigValidationError(["Requested vault does not match the loaded vault"])
         config_path = old_services.config_path
         if old_services.from_declaration:
             store = resolve_stack_vault_source_store(get_stack_config())
-            self.declarations.check_reload(vault_id, store)
+            self.declarations.check_reload(installed_id, store)
             try:
                 config = store.load_config(
-                    DiscoveredVault(config_path=config_path, vault_id=vault_id)
+                    DiscoveredVault(config_path=config_path, vault_id=installed_id)
                 )
             except CONFIG_FAILURES as exc:
                 # The declaration this reload exists to pick up is the one a
