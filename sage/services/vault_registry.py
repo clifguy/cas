@@ -41,7 +41,6 @@ from sage.vault_management import (
     CONFIG_FAILURES,
     _assert_roots_within_bound_root,
     _assert_unique_index_names_storable,
-    _atomic_write_bytes,
     _validate_config,
     bound_vault_root,
     config_refusal,
@@ -337,6 +336,8 @@ class VaultRegistryService:
         )
 
         config_path = vault_source_store.config_locator(vault_id)
+        # A missing filesystem locator says nothing about remote declarations.
+        old_yaml_bytes = vault_source_store.read_config_bytes(vault_id)
         # Only the roots this call brings into existence are its to remove if
         # initialization fails; one that already existed is left as found.
         created_roots = [
@@ -350,13 +351,6 @@ class VaultRegistryService:
         for root in created_roots:
             root.mkdir(parents=True, exist_ok=True)
 
-        # Snapshot the pre-write yaml bytes (almost always None, since this
-        # path runs only for a vault_id absent from the registry) so a
-        # failure below can restore the on-disk state without leaving an
-        # orphan yaml in place.
-        old_yaml_bytes = (
-            config_path.read_bytes() if config_path is not None and config_path.exists() else None
-        )
         vault_source_store.write_config(vault_id, body.config)
 
         try:
@@ -401,22 +395,19 @@ class VaultRegistryService:
                     raise
             self._registry[vault_id] = services
         except BaseException:
-            # Restore the on-disk yaml so the user can retry create_vault
+            # Restore the stored declaration so the user can retry create_vault
             # cleanly. A failed initialize_services releases what it built
             # itself, and nothing can fail once the services are registered.
             # The original exception propagates; rollback failures log and
             # are swallowed.
             try:
-                if old_yaml_bytes is None:
-                    vault_source_store.delete_config(vault_id)
-                elif config_path is not None:
-                    _atomic_write_bytes(config_path, old_yaml_bytes)
+                vault_source_store.restore_config(vault_id, old_yaml_bytes)
                 for root in created_roots:
                     shutil.rmtree(root, ignore_errors=True)
             except BaseException:
                 logger.exception(
                     "rollback of vault_config.yaml failed after create_vault "
-                    "failure for vault_id=%s; orphan yaml may exist on disk",
+                    "failure for vault_id=%s; stored declaration may diverge",
                     vault_id,
                 )
             raise

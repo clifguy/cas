@@ -2496,17 +2496,17 @@ paths:
 
     put:
       operationId: update_vault_config
-      summary: Update vault configuration at the section level.
+      summary: Replace non-null vault configuration sections in full.
       description: >-
-        Non-null sections replace whole sections. Others stay unchanged.
-        Force cannot change vault.id or remove a referenced edge type.
-        Removing document types or states with attached documents returns
-        409 and affected counts unless force=true.
+        Even force cannot change vault.id or remove referenced edge types.
+        Removing document types or states in use returns 409 and counts
+        unless force=true.
         Use `POST /sage_vaults` to create a new vault instead of changing its ID.
 
-        The update writes to disk and takes effect at once; if any step
-        fails, the yaml is rolled back and the previous config keeps
-        serving. A separate vault reload is only required when external
+        Before activation, failed reloads keep old services and attempt
+        rollback. After activation, cleanup failures leave changes in place.
+        Read back config before retrying interrupted updates.
+        A separate vault reload is only required when external
         processes edited `vault_config.yaml` outside the running server.
 
 

@@ -325,6 +325,21 @@ class VaultSourceStore(ABC):
         """
 
     @abstractmethod
+    def read_config_bytes(self, vault_id: str) -> bytes | None:
+        """Snapshot the stored declaration exactly. Only absence returns None."""
+
+    @abstractmethod
+    def write_config_bytes(self, vault_id: str, data: bytes) -> None:
+        """Restore a captured declaration without parsing or normalizing it."""
+
+    def restore_config(self, vault_id: str, snapshot: bytes | None) -> None:
+        """Undo an unpublished write, including creation of a new declaration."""
+        if snapshot is None:
+            self.delete_config(vault_id)
+        else:
+            self.write_config_bytes(vault_id, snapshot)
+
+    @abstractmethod
     def write_config(self, vault_id: str, config_dict: dict) -> None:
         """Persist a vault's configuration declaration (atomically)."""
 
@@ -824,6 +839,17 @@ class FilesystemVaultSourceStore(VaultSourceStore):
     def delete_config(self, vault_id: str) -> None:
         self.config_locator(vault_id).unlink(missing_ok=True)
 
+    def read_config_bytes(self, vault_id: str) -> bytes | None:
+        try:
+            return self.config_locator(vault_id).read_bytes()
+        except FileNotFoundError:
+            return None
+
+    def write_config_bytes(self, vault_id: str, data: bytes) -> None:
+        from sage.vault_management import _atomic_write_bytes
+
+        _atomic_write_bytes(self.config_locator(vault_id), data)
+
     @staticmethod
     def _internal_relative(storage_root: Path, source_path: Path) -> str | None:
         """The source's vault-relative path when it already lives under the vault
@@ -1081,8 +1107,7 @@ class DocumentStoreVaultSourceStore(VaultSourceStore):
                 "the document-store vault-source binding requires a vault_id on the "
                 "discovered vault; got None."
             )
-        client = self._get_client()
-        data = client.read_config_bytes(discovered.vault_id)  # type: ignore[attr-defined]
+        data = self.read_config_bytes(discovered.vault_id)
         if data is None:
             raise FileNotFoundError(
                 f"no vault configuration declaration for vault {discovered.vault_id!r} "
@@ -1111,7 +1136,12 @@ class DocumentStoreVaultSourceStore(VaultSourceStore):
         # responsibility under both bindings (the weakest-binding rule); the
         # service layer validates before persisting.
         text = yaml.safe_dump(config_dict, default_flow_style=False, sort_keys=False)
-        data = text.encode("utf-8")
+        self.write_config_bytes(vault_id, text.encode("utf-8"))
+
+    def read_config_bytes(self, vault_id: str) -> bytes | None:
+        return self._get_client().read_config_bytes(vault_id)  # type: ignore[attr-defined]
+
+    def write_config_bytes(self, vault_id: str, data: bytes) -> None:
         client = self._get_client()
         client.write_config_bytes(vault_id, data)  # type: ignore[attr-defined]
 

@@ -234,6 +234,8 @@ _CONFIG_CALL_ARGS: dict[str, tuple] = {
     "discover": (),
     "load_config": (object(),),
     "config_locator": ("v",),
+    "read_config_bytes": ("v",),
+    "write_config_bytes": ("v", b"config"),
     "write_config": ("v", {}),
     "delete_config": ("v",),
 }

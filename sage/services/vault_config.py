@@ -49,7 +49,6 @@ from sage.vault_management import (
     _ALL_SECTIONS,
     _assert_roots_within_bound_root,
     _assert_unique_index_names_storable,
-    _atomic_write_bytes,
     _check_destructive_changes,
     _validate_config,
     config_path_for_vault,
@@ -360,15 +359,8 @@ class VaultConfigService:
         vault_source_store = resolve_stack_vault_source_store(
             get_stack_config(), vault_root=get_vault_root()
         )
-        config_path = vault_source_store.config_locator(vault_id)
-        # Snapshot the pre-write bytes so a reload failure below can
-        # restore the on-disk yaml byte-for-byte. Snapshotting bytes
-        # (rather than re-serializing the model) preserves the shape of
-        # the original yaml even when caller body sections differ in
-        # field-completeness from a model_dump round-trip.
-        old_yaml_bytes = (
-            config_path.read_bytes() if config_path is not None and config_path.exists() else None
-        )
+        # A missing filesystem locator says nothing about remote declarations.
+        old_yaml_bytes = vault_source_store.read_config_bytes(vault_id)
 
         # Build the new indexes before anything is persisted. The build is
         # the authority on a duplicate written since the scan: it fails, and
@@ -395,21 +387,18 @@ class VaultConfigService:
             # cancellation during old-service teardown must preserve them.
             if self._store.configuration_replaced:
                 raise
-            # Roll back the yaml so on-disk state continues to match the
+            # Roll back the yaml so persisted state continues to match the
             # in-memory registry, which still holds the old services per
             # reload_vault_in_registry's build-new-first guarantee. The
             # original exception is the one that propagates -- rollback
             # failures are logged and swallowed so they cannot mask the
             # cause.
             try:
-                if old_yaml_bytes is not None and config_path is not None:
-                    _atomic_write_bytes(config_path, old_yaml_bytes)
-                else:
-                    vault_source_store.delete_config(vault_id)
+                vault_source_store.restore_config(vault_id, old_yaml_bytes)
             except BaseException:
                 logger.exception(
                     "rollback of vault_config.yaml failed after reload "
-                    "failure for vault_id=%s; on-disk yaml may diverge "
+                    "failure for vault_id=%s; stored declaration may diverge "
                     "from in-memory state",
                     vault_id,
                 )

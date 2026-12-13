@@ -2204,15 +2204,15 @@ def register_sage_tools(
         force: _UPDATE_CONFIG_FORCE = False,
         dry_run: _UPDATE_CONFIG_DRY_RUN = False,
     ) -> dict:
-        """Update vault configuration at the section level.
+        """Replace non-null vault configuration sections in full.
 
-        Non-null sections replace whole sections. Others stay unchanged.
-        Force cannot change vault.id or remove a referenced edge type.
-        Removing document types or states with attached documents returns
-        409 and affected counts unless force=true.
+        Even force cannot change vault.id or remove referenced edge types.
+        Removing document types or states in use returns 409 and counts
+        unless force=true.
 
-        The update writes to disk and takes effect at once; if any step
-        fails, the yaml is rolled back and the previous config keeps serving.
+        Before activation, failed reloads keep old services and attempt
+        rollback. After activation, cleanup failures leave changes in place.
+        Read back config before retrying interrupted updates.
 
         ``unique_keys`` changes take effect before the call returns;
         ``tier3_uniqueness_collisions`` names entries still unenforced.

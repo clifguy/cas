@@ -607,7 +607,7 @@ async def test_update_config_rollback_failure_does_not_mask_original_exception(
     # making it raise simulates an I/O error during rollback (disk full,
     # permission revoked, etc.). The initial-write call uses
     # ``_write_config_yaml`` and is untouched by this monkeypatch.
-    import sage.services.vault_config as _vc_module
+    import sage.vault_management as vault_management
 
     rollback_calls = {"n": 0}
 
@@ -615,7 +615,7 @@ async def test_update_config_rollback_failure_does_not_mask_original_exception(
         rollback_calls["n"] += 1
         raise OSError("ROLLBACK FAILURE: simulated I/O error during yaml rollback")
 
-    monkeypatch.setattr(_vc_module, "_atomic_write_bytes", failing_atomic_write_bytes)
+    monkeypatch.setattr(vault_management, "_atomic_write_bytes", failing_atomic_write_bytes)
 
     resp = await client.put(
         "/sage_vaults/test_vault/config",
@@ -1345,3 +1345,161 @@ async def test_teardown_after_publication_keeps_new_config(
         await old.ingestion_service.stop_worker()
         old.close_timing()
         await old.close_storage()
+
+
+@pytest.mark.parametrize("existing", [True, False])
+@pytest.mark.parametrize("cancel", [False, True])
+async def test_document_store_rollback_before_publication(
+    isolated_vault_client, monkeypatch, existing, cancel
+):
+    import asyncio
+
+    import yaml
+
+    from sage.storage.postgres.graph_store import PostgresGraphStore
+    from tests.helpers.vault_source_selection import select_vault_source_binding
+    from tests.sage.test_vault_edge_types import declaration
+
+    client, app, _ = isolated_vault_client
+    fake = select_vault_source_binding(monkeypatch, "document_store")
+    name = "test_vault"
+    old = app.state.vault_registry[name]
+    if existing:
+        fake.write_config_bytes(
+            name,
+            b"# preserve original bytes\n"
+            + yaml.safe_dump(old.config.model_dump(mode="json")).encode(),
+        )
+    before = fake.read_config_bytes(name)
+    observed = []
+
+    async def fail_scan(self):
+        observed.append(fake.read_config_bytes(name))
+        if cancel:
+            raise asyncio.CancelledError()
+        raise RuntimeError("edge scan failed")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(PostgresGraphStore, "referenced_edge_types", fail_scan)
+        with pytest.raises(asyncio.CancelledError if cancel else RuntimeError):
+            await client.put(
+                "/sage_vaults/test_vault/config",
+                json={"edge_type_registry": {"entries": [declaration()]}},
+            )
+    assert len(observed) == 1 and b"bills_for" in observed[0]
+    assert fake.read_config_bytes(name) == before
+    assert fake.list_vault_ids() == ([name] if existing else [])
+    assert app.state.vault_registry[name] is old
+    assert not old.graph_store.configuration_changing
+
+
+@pytest.mark.parametrize("existing", [True, False])
+async def test_document_store_creation_rollback(isolated_vault_client, monkeypatch, existing):
+    import yaml
+
+    from tests.helpers.vault_source_selection import select_vault_source_binding
+
+    client, app, root = isolated_vault_client
+    fake = select_vault_source_binding(monkeypatch, "document_store")
+    name = "create_target"
+    config = VaultRegistryService.get_default_config(name, "Creation", "testuser")
+    config["vault"]["storage_root"] = str(root / name / "sources")
+    config["vault"]["brain_root"] = str(root / name / "brain")
+    if existing:
+        fake.write_config_bytes(name, b"# unregistered\n" + yaml.safe_dump(config).encode())
+    before = fake.read_config_bytes(name)
+
+    async def fail_build(*args, **kwargs):
+        assert fake.read_config_bytes(name) not in (None, before)
+        raise RuntimeError("new services refused")
+
+    monkeypatch.setattr(app.state.vault_registry_service, "_initialize_services", fail_build)
+    with pytest.raises(RuntimeError, match="new services refused"):
+        await client.post("/sage_vaults", json={"config": config})
+    assert name not in app.state.vault_registry
+    assert fake.read_config_bytes(name) == before
+
+
+@pytest.mark.parametrize("backend", ["filesystem", "document_store"])
+async def test_recreate_cannot_lose_declaration_for_stored_edge(
+    isolated_vault_client, monkeypatch, backend
+):
+    from tests.helpers.vault_source_selection import select_vault_source_binding
+    from tests.sage.test_graph_ops import _id, _make_doc
+    from tests.sage.test_vault_edge_types import declaration
+
+    client, app, root = isolated_vault_client
+    fake = select_vault_source_binding(monkeypatch, backend)
+    name = "test_vault"
+    url = f"/sage_vaults/{name}"
+
+    def snapshot():
+        if fake is not None:
+            return fake.read_config_bytes(name)
+        return (root / name / "vault_config.yaml").read_bytes()
+
+    change = {"edge_type_registry": {"entries": [declaration()]}}
+    assert (await client.put(url + "/config", json=change)).status_code == 200
+    old = app.state.vault_registry[name]
+    a, b = map(_id, "ab")
+    for doc in (a, b):
+        await old.graph_store.insert_document(_make_doc(doc))
+    response = await client.post(
+        url + "/edges", json={"items": [dict(source_id=a, target_id=b, edge_type="bills_for")]}
+    )
+    assert response.json()["success_count"] == 1
+    before = snapshot()
+    assert b"bills_for" in before
+    config = old.config.model_dump(mode="json")
+    del config["edge_type_registry"]
+    config["vault"].update(
+        storage_root=str(root / name / "sources"), brain_root=str(root / name / "brain")
+    )
+    await app.state.vault_registry_service._evict(name)
+    response = await client.post("/sage_vaults", json={"config": config})
+    assert response.status_code == 400, response.text
+    assert "restore missing edge definitions" in response.text
+    assert name not in app.state.vault_registry
+    assert snapshot() == before
+
+
+@pytest.mark.parametrize("phase", ["snapshot", "teardown"])
+async def test_document_store_update_interruption(isolated_vault_client, monkeypatch, phase):
+    import asyncio
+
+    import yaml
+
+    from tests.helpers.vault_source_selection import select_vault_source_binding
+    from tests.sage.test_vault_edge_types import declaration
+
+    client, app, _ = isolated_vault_client
+    fake = select_vault_source_binding(monkeypatch, "document_store")
+    name = "test_vault"
+    old = app.state.vault_registry[name]
+    before = yaml.safe_dump(old.config.model_dump(mode="json")).encode()
+    fake.write_config_bytes(name, before)
+
+    def unreadable(_vault_id):
+        raise OSError("failed snapshot")
+
+    async def interrupted():
+        raise asyncio.CancelledError()
+
+    with monkeypatch.context() as patch:
+        if phase == "snapshot":
+            patch.setattr(fake, "read_config_bytes", unreadable)
+        else:
+            patch.setattr(old.ingestion_service, "stop_worker", interrupted)
+        with pytest.raises(OSError if phase == "snapshot" else asyncio.CancelledError):
+            await client.put(
+                "/sage_vaults/test_vault/config",
+                json={"edge_type_registry": {"entries": [declaration()]}},
+            )
+    current = app.state.vault_registry[name]
+    if phase == "snapshot":
+        assert current is old
+        assert fake.uploads == 1 and fake.read_config_bytes(name) == before
+    else:
+        assert current is not old and old.graph_store.configuration_changing
+        assert current.config.edge_type_registry.entries[0].edge_type == "bills_for"
+        assert b"bills_for" in fake.read_config_bytes(name)

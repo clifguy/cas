@@ -53,7 +53,15 @@ logger = logging.getLogger(__name__)
 #: exists at all. Named rather than derived because the split is a judgement
 #: about what a refusal *means*, not a property the port exposes.
 CONFIG_METHOD_NAMES = frozenset(
-    {"discover", "load_config", "config_locator", "write_config", "delete_config"}
+    {
+        "discover",
+        "load_config",
+        "config_locator",
+        "read_config_bytes",
+        "write_config_bytes",
+        "write_config",
+        "delete_config",
+    }
 )
 
 #: The half the wrapper translates, derived from the port so a source-byte
@@ -237,6 +245,12 @@ class _TranslatingVaultSourceStore(VaultSourceStore):
 
     def config_locator(self, vault_id: str) -> Path | None:
         return self.binding.config_locator(vault_id)
+
+    def read_config_bytes(self, vault_id: str) -> bytes | None:
+        return self.binding.read_config_bytes(vault_id)
+
+    def write_config_bytes(self, vault_id: str, data: bytes) -> None:
+        self.binding.write_config_bytes(vault_id, data)
 
     def write_config(self, vault_id: str, config_dict: dict) -> None:
         self.binding.write_config(vault_id, config_dict)
