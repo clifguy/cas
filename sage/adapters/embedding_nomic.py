@@ -58,7 +58,9 @@ def _build_pinned_model(model_name: str, revision: str) -> Any:
     transformer = Transformer(
         model_name,
         max_seq_length=MAX_INPUT_TOKENS,
-        model_kwargs=dict(pinned),
+        # Transformers can enable Hub kernels by default. Keep CPU inference in
+        # the installed stack.
+        model_kwargs={**pinned, "use_kernels": False},
         config_kwargs=dict(pinned),
         processor_kwargs=dict(pinned),
     )
