@@ -135,11 +135,8 @@ function GraphExplorerContent() {
     return () => { current = false; };
   }, [vaultId, centerNodeId, depth, debugMode]);
 
-  // Build and render vis-network from traversal data
-  const renderGraph = useCallback(() => {
-    if (!containerRef.current || loading) return;
-
-    // Build node and edge sets, applying client-side filters
+  // Share one filtered population between the canvas and the readable list.
+  const { nodeMap, documents, anchors, visEdgeData, pairs } = useMemo(() => {
     const nodeMap = new Map<string, DocumentSummary>();
     if (centerDoc && lifecycleFilters[centerDoc.lifecycle_status]) {
       nodeMap.set(centerDoc.id, centerDoc);
@@ -183,10 +180,6 @@ function GraphExplorerContent() {
         borderWidth: doc.id === centerNodeId ? 3 : 1,
       };
     });
-    const visNodes = new DataSet([
-      ...documents,
-      ...Array.from(anchors, id => ({ id, label: 'Version ' + id, shape: 'box', color: '#eee' })),
-    ]);
     const visible = (id: string) => nodeMap.has(id) || anchors.has(id);
 
     // Deduplicate edges and filter to edges where both endpoints are in nodeMap.
@@ -212,6 +205,7 @@ function GraphExplorerContent() {
           dashes: tombstoned ? [1, 4] as number[] : style.dashes,
           color: { color: style.color, opacity: tombstoned ? 0.35 : 1 },
           arrows: 'to',
+          name: n.edge.edge_type + (tombstoned ? ' (tombstoned)' : ''),
           label: n.edge.edge_type.replace(/_/g, ' ') + (tombstoned ? ' (tombstoned)' : ''),
           font: { size: 9, color: tombstoned ? '#bbb' : '#999', strokeWidth: 0 },
         };
@@ -225,16 +219,36 @@ function GraphExplorerContent() {
       if (!pairs.has(key)) pairs.set(key, []);
       pairs.get(key)!.push(edge);
     }
+    return { nodeMap, documents, anchors, visEdgeData, pairs };
+  }, [traversalData, centerDoc, centerNodeId, hiddenTypes, lifecycleFilters]);
+
+  const parallel = Array.from(pairs.values()).filter(group => group.length > 1).flat();
+  function endpoint(id: string) {
+    const doc = nodeMap.get(id);
+    return doc ? `${doc.title} (${id})` : `Version ${id}`;
+  }
+
+  const renderGraph = useCallback(() => {
+    if (!containerRef.current || loading) return;
+    const visNodes = new DataSet([
+      ...documents,
+      ...Array.from(anchors, id => ({ id, label: 'Version ' + id, shape: 'box', color: '#eee' })),
+    ]);
     const visEdges = new DataSet(Array.from(pairs.values()).flatMap(group =>
       group.map((edge, index) => {
         if (group.length === 1) return edge;
+        // Layout, zoom and arbitrary name lengths defeat fixed label offsets.
+        // Keep every arrow interactive and put its full name in normal flow.
+        const title = document.createElement('span');
+        title.textContent = edge.name;
+        const arrow = { ...edge, label: '', title };
         if (edge.from === edge.to) {
-          return { ...edge, selfReference: { size: 35, angle: 2 * Math.PI * index / group.length } };
+          return { ...arrow, selfReference: { size: 35, angle: 2 * Math.PI * index / group.length } };
         }
         const offset = (2 * index - group.length + 1) / (group.length - 1);
         const clockwise = (offset > 0) === (edge.from < edge.to);
         return {
-          ...edge,
+          ...arrow,
           smooth: {
             enabled: offset !== 0,
             type: clockwise ? 'curvedCW' : 'curvedCCW',
@@ -288,7 +302,7 @@ function GraphExplorerContent() {
     });
 
     return () => network.destroy();
-  }, [traversalData, centerDoc, centerNodeId, layout, hiddenTypes, lifecycleFilters, navigate, loading]);
+  }, [nodeMap, documents, anchors, visEdgeData, pairs, centerNodeId, layout, navigate, loading]);
 
   useEffect(() => {
     const cleanup = renderGraph();
@@ -383,6 +397,16 @@ function GraphExplorerContent() {
         </div>
       </div>
 
+      {parallel.length > 0 && (
+        <div style={{ fontSize: 12, marginBlock: 8, overflowWrap: 'anywhere' }}>
+          Parallel relationships
+          <ul aria-label="Parallel relationships">
+            {parallel.map(edge => (
+              <li key={edge.id}>{endpoint(edge.from)} → <strong>{edge.name}</strong> → {endpoint(edge.to)}</li>
+            ))}
+          </ul>
+        </div>
+      )}
       <AdditionalRelationships counts={counts.filter(row =>
         !hiddenTypes.has(row.type) && lifecycleFilters[row.document.lifecycle_status],
       )} />

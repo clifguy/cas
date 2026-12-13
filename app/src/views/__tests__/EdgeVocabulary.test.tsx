@@ -196,13 +196,13 @@ it('shows a rejected staged candidate, refreshes its availability and still allo
   const { writes, discover } = server([definition]);
   render(<MemoryRouter><EdgeReview vaultId="one" edges={[candidate('pays')]} /></MemoryRouter>);
   await screen.findByText(/Purchase pays invoice/);
-  discover.mockResolvedValueOnce(Response.json({ entries: [{ ...definition, writable: false }] }));
+  discover.mockResolvedValueOnce(Response.json({ entries: [{ ...definition, description: 'Former payment', writable: false }] }));
   writes.mockReturnValueOnce(Response.json({
     code: 'invalid_parameter', message: 'Invalid edge_id', detail: { constraint: 'Type retired' },
   }, { status: 422 }));
   fireEvent.click(screen.getByText('Confirm'));
   await screen.findByText(/Type retired/);
-  await screen.findByText(/unavailable for creation/);
+  await screen.findByText('auxiliary · Former payment · unavailable for creation');
   expect(screen.getByText('Confirm')).toBeDisabled();
   fireEvent.click(screen.getByText('Dismiss'));
   await screen.findByText('No edges pending review.');
@@ -297,6 +297,10 @@ it.each([false, true])('resolves a counted sibling to its own edge, graph=%s', a
   if (graph) {
     const toggle = await screen.findByRole('checkbox', { name: /historical/ });
     expect(toggle).toBeChecked();
+    expect(arrows).toMatchObject([
+      { from: 'a', to: 'b', label: '', smooth: { type: 'curvedCCW' }, title: { textContent: 'pays' } },
+      { from: 'b', to: 'a', label: '', smooth: { type: 'curvedCCW' }, title: { textContent: 'historical' } },
+    ]);
     fireEvent.click(screen.getByRole('checkbox', { name: /Purchase pays invoice/ }));
     expect(drawn).toEqual(['historical']);
     expect(arrows[0]).toMatchObject({ from: 'b', to: 'a' });
