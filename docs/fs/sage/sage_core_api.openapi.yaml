@@ -1019,6 +1019,12 @@ paths:
             `metadata.tags` and `detail.constraint` states the rule. No
             document is created.
 
+            `invalid_parameter`: `predecessor_id` names a document that
+            already has a successor, or the link to it would give a
+            re-ingested document a second predecessor or create a cycle.
+            `detail.constraint` says which. Read the predecessor's chain
+            and supersede its current head. Nothing is stored.
+
             `invalid_parameter`: a value in the request failed validation -- a
             wrong type, a bound, a malformed value -- and no more specific
             code reports it. `detail.parameter` locates the value as a dotted
@@ -6559,8 +6565,8 @@ components:
             `supersede` in (`archived` in the create-vault scaffold).
             Predecessor validation (exists + the vault's transition
             table permits `supersede` from its current state + different
-            content hash) runs before projection; failures return
-            404/409 before any pipeline work begins.
+            content hash + no existing successor) runs before projection;
+            failures return 404/409/422 before any pipeline work begins.
         expected_head_version:
           type: [string, "null"]
           description: >-

@@ -78,6 +78,13 @@ def pattern_is_discriminating(pattern: dict) -> bool:
     )
 
 
+def inference_tier(value: object) -> int | None:
+    """JSON Schema integers include 1.0, 2.0 and 3.0 and exclude booleans."""
+    if type(value) in (int, float) and value in (1, 2, 3):
+        return int(value)
+    return None
+
+
 def enabled_identifier_mention_patterns(edge_inference: object) -> list[dict]:
     """Collect enabled identifier patterns for configuration diagnostics.
 
@@ -95,7 +102,10 @@ def enabled_identifier_mention_patterns(edge_inference: object) -> list[dict]:
     if not isinstance(assignments, list):
         return patterns
     for assignment in assignments:
-        if not isinstance(assignment, dict) or assignment.get("tier", 1) not in (1, 2):
+        if not isinstance(assignment, dict) or inference_tier(assignment.get("tier", 1)) not in (
+            1,
+            2,
+        ):
             continue
         rules = assignment.get("inference_rules")
         if not isinstance(rules, list):

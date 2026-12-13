@@ -868,7 +868,7 @@ async def test_reject_before_retention(
     external = tmp_path / "external.md"
     external.write_text("# External\n\nNew external bytes.")
     links = {
-        "fork": [("old", "a"), ("old", "b")],
+        "fork": [("a", "old")],
         "cycle": [("old", "a"), ("a", "old")],
         "reuse_fork": [("reuse", "a")],
     }
@@ -1058,3 +1058,255 @@ async def test_independent_chain_repairs(graph_store, minimal_config, lock_manag
     }
     (manual,) = await graph_store.get_edges_by_source("11223344_b3")
     assert manual.target_id == "11223344_b1"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("route", ["ingest", "force", "lifecycle", "promotion", "batch"])
+async def test_stored_branch_does_not_block_a_new_head(
+    tmp_vault_dir,
+    graph_store,
+    lock_manager,
+    stub_content_store,
+    stub_embedding_provider,
+    stub_abstraction_provider,
+    minimal_config,
+    route,
+):
+    """A document with two predecessors can still be revised on every path."""
+    from sage.models.schemas import IngestRequest, SetLifecycleRequest
+    from sage.services.batch_inference import EdgePlan, PlannedEdge
+    from tests.sage.test_supersede_precondition_table_driven import _build_services, _seed_file
+
+    lifecycle, ingestion = _build_services(
+        minimal_config,
+        graph_store,
+        lock_manager,
+        stub_content_store,
+        stub_embedding_provider,
+        stub_abstraction_provider,
+    )
+    ops = GraphOpsService(graph_store, minimal_config)
+    docs = {}
+    for name in ("a", "b", "head", "next"):
+        _seed_file(tmp_vault_dir, name + ".md", f"# {name}\n\n{name} body.")
+        if name == "next" and route == "ingest":
+            continue
+        docs[name] = (
+            await ingestion.ingest(IngestRequest(source=name + ".md", source_type="markdown"))
+        ).document.id
+    for older in ("a", "b"):
+        await ops._create_edge(
+            LinkRequest(
+                source_id=docs["head"],
+                target_id=docs[older],
+                edge_type=EdgeType.SUPERSEDES,
+                rationale="consolidated",
+            )
+        )
+    assert len(await graph_store.get_edges_by_source(docs["head"])) == 2
+
+    if route in ("ingest", "force"):
+        for dry in (True, False):
+            result = await ingestion.ingest(
+                IngestRequest(
+                    source="next.md",
+                    source_type="markdown",
+                    predecessor_id=docs["head"],
+                    force=route == "force",
+                    dry_run=dry,
+                )
+            )
+        successor = result.document.id
+    else:
+        successor = docs["next"]
+        if route == "lifecycle":
+            for dry in (True, False):
+                await lifecycle._set_lifecycle(
+                    docs["head"],
+                    SetLifecycleRequest(action="supersede", successor_id=successor, dry_run=dry),
+                )
+        elif route == "promotion":
+            candidate = StagingEdge(
+                id=str(uuid4()),
+                source_id=successor,
+                target_id=docs["head"],
+                edge_type=EdgeType.SUPERSEDES,
+                inference_evidence="[version_chain] review",
+                created_at=datetime.now(timezone.utc),
+            )
+            await graph_store.insert_staging_edge(candidate)
+            await StagingEdgesService(graph_store, minimal_config, ops).confirm_staging_edge(
+                candidate.id
+            )
+        else:
+            plan = EdgePlan(
+                edges=[
+                    PlannedEdge(
+                        successor, docs["head"], EdgeType.SUPERSEDES, 1, "version_chain", "v2"
+                    )
+                ]
+            )
+            result = await resolve_and_execute(plan, {}, graph_store, ops, lifecycle, lock_manager)
+            assert result.edges_created == {"supersedes": 1}
+    (edge,) = await graph_store.get_edges_by_target(docs["head"])
+    assert edge.source_id == successor
+    assert len(await graph_store.get_edges_by_source(docs["head"])) == 2
+
+
+@pytest.mark.parametrize(
+    "pairs, source, refusal",
+    [
+        ([("c", "a"), ("c", "b")], "d", None),
+        ([("c", "a"), ("c", "b")], None, None),
+        ([("x", "d"), ("y", "d")], "d", None),
+        ([("e", "c")], "d", "fork"),
+        ([("e", "c")], None, "fork"),
+        ([("d", "e")], "d", "fork"),
+        ([], "c", "cycle"),
+        # The successor sits on the second branch of the predecessor's history.
+        ([("c", "a"), ("c", "d")], "d", "cycle"),
+        ([("c", "a"), ("c", "b"), ("b", "d")], "d", "cycle"),
+    ],
+)
+def test_join_refuses_only_what_the_link_creates(pairs, source, refusal):
+    from sage.adapters.interfaces import LineageConflict, check_linear_join
+
+    if refusal is None:
+        check_linear_join("c", source, pairs)
+    else:
+        with pytest.raises(LineageConflict, match=refusal):
+            check_linear_join("c", source, pairs)
+
+
+@pytest.mark.parametrize(
+    "edge_type, tier, rules, covers, chain",
+    [
+        ("covers", 2, [{"method": "filename_code_match", "source_segment": "code"}], 2, 1),
+        # The built-in match ignores the selector, so it must stay a suggestion.
+        ("covers", 1, [{"method": "filename_code_match", "pattern": "^x$"}], 2, 1),
+        ("covers", 1, [{"method": "filename_code_match"}], 1, 1),
+        ("covers", 2, [{"method": "identifier_mention"}], 2, 1),
+        ("covers", 3, None, None, 1),
+        ("supersedes", 1, [{"method": "version_chain", "pattern": "v{N}"}], 2, 1),
+        ("supersedes", 2, [{"method": "version_chain", "pattern": "v{N}"}], 2, 2),
+        ("supersedes", 1, None, 2, 1),
+        ("supersedes", 1, [{"method": "re_ingestion"}], 2, 1),
+        ("supersedes", 3, None, 2, None),
+        ("bundles_with", 2, [{"method": "filename_code_match", "pattern": "x"}], None, 1),
+    ],
+)
+def test_assignment_does_not_silently_disable_a_built_in_rule(
+    edge_type, tier, rules, covers, chain
+):
+    import json
+    from pathlib import Path
+
+    from jsonschema import validate
+
+    from sage.services.batch_inference import EdgeInferenceEngine
+
+    assignment = {"edge_type": edge_type, "tier": tier}
+    if rules is not None:
+        assignment["inference_rules"] = rules
+    config = {"tier_assignments": [assignment]}
+    validate(config, json.loads(Path("docs/fs/sage/edge_inference.schema.json").read_text()))
+    items = [
+        InferenceItem(
+            "wf", False, ParsedMetadata(title="Checks", doc_type="checklist", codes=["PV06"])
+        ),
+        InferenceItem(
+            "spec", False, ParsedMetadata(title="Spec", doc_type="design_spec", codes=["PV06"])
+        ),
+        *(
+            InferenceItem(v, False, ParsedMetadata(title="Report", doc_type="report", version=v))
+            for v in ("v1", "v2")
+        ),
+    ]
+    planned = {
+        edge.edge_type: edge.tier
+        for edge in EdgeInferenceEngine(config).build_edge_plan(items, []).edges
+    }
+    expected = {EdgeType.COVERS: covers, EdgeType.SUPERSEDES: chain}
+    assert planned == {name: value for name, value in expected.items() if value is not None}
+
+
+def test_identifier_diagnostics_reject_boolean_tier():
+    from sage.config import enabled_identifier_mention_patterns
+
+    def patterns(**tier):
+        rule = {"method": "identifier_mention", "patterns": [{"regex": "X"}]}
+        return enabled_identifier_mention_patterns(
+            {"tier_assignments": [{"edge_type": "references", "inference_rules": [rule], **tier}]}
+        )
+
+    assert patterns(tier=True) == []
+    for accepted in ({"tier": 1}, {"tier": 2.0}, {}):
+        assert patterns(**accepted) == [{"regex": "X"}]
+
+
+@pytest.mark.asyncio
+async def test_repair_refuses_a_stale_removal(graph_store, minimal_config, lock_manager):
+    from sage.adapters.interfaces import LineageConflict
+
+    await _seed(graph_store)
+    lifecycle = LifecycleService(graph_store, lock_manager, minimal_config)
+    transition = lifecycle.prepare_supersede(await graph_store.get_document(TARGET), SOURCE)
+    before = await graph_store.get_document(TARGET)
+    with pytest.raises(LineageConflict, match="original inferred version link"):
+        await graph_store.repair_chain_atomic(
+            [(str(uuid4()), SOURCE, TARGET)], [(transition.edge, transition.predecessor_updates)]
+        )
+    assert await graph_store.get_edges_by_target(TARGET) == []
+    assert await graph_store.get_document(TARGET) == before
+
+
+@pytest.mark.asyncio
+async def test_repair_waits_for_a_competing_link(
+    graph_store, minimal_config, lock_manager, monkeypatch
+):
+    """A repair that starts while another writer is mid-insert sees that writer's link."""
+    import asyncio
+
+    from sage.adapters.interfaces import LineageConflict
+
+    await _seed(graph_store)
+    other = (await graph_store.get_document(SOURCE)).model_copy(
+        update={"id": "11223344_other", "source_path": "other.md"}
+    )
+    await graph_store.insert_document(other)
+    lifecycle = LifecycleService(graph_store, lock_manager, minimal_config)
+    target = await graph_store.get_document(TARGET)
+    winner = lifecycle.prepare_supersede(target, SOURCE)
+    repair = lifecycle.prepare_supersede(target, other.id)
+    insert = graph_store._exec_insert_edge
+    started, proceed = asyncio.Event(), asyncio.Event()
+
+    async def pause(conn, edge):
+        await insert(conn, edge)
+        if edge.source_id == SOURCE:
+            started.set()
+            await proceed.wait()
+
+    monkeypatch.setattr(graph_store, "_exec_insert_edge", pause)
+
+    async def compete():
+        with pytest.raises(LineageConflict, match="fork"):
+            await graph_store.repair_chain_atomic([], [(repair.edge, {})])
+
+    async with asyncio.timeout(10), asyncio.TaskGroup() as tasks:
+        tasks.create_task(graph_store.insert_edge(winner.edge, require_linear=True))
+        await started.wait()
+        loser = tasks.create_task(compete())
+        try:
+            for _ in range(200):
+                rows = await graph_store._fetch_rows(
+                    "SELECT 1 FROM pg_locks WHERE relation = 'edges'::regclass AND NOT granted"
+                )
+                if rows or loser.done():
+                    break
+                await asyncio.sleep(0.01)
+            assert rows and not loser.done()
+        finally:
+            proceed.set()
+    (edge,) = await graph_store.get_edges_by_target(TARGET)
+    assert edge.source_id == SOURCE

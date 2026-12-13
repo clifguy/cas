@@ -551,7 +551,7 @@ _INGEST_PREDECESSOR_ID = _ingest_param(
         "the predecessor's value. A ``supersede_target_not_active`` refusal "
         "carries the ``allowed_states``; move the predecessor to one with "
         "``update_lifecycles`` (``reactivate`` from ``completed``) rather than "
-        "archiving it first."
+        "archiving it first. ``invalid_parameter``: supersede the chain head instead."
     ),
 )
 

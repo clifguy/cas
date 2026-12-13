@@ -12,5 +12,8 @@ for_callers: >-
   for edge_id, inspect detail.constraint before retrying
   or dismissing the candidate, which remains in staging. A conflicting
   supersession can also report invalid_parameter for successor_id or
-  predecessor_id. Refresh the chain before retrying. Batch staging counts
-  exclude suggestions already present.
+  predecessor_id when the predecessor already has a successor, the successor
+  already has a predecessor, or the link would create a cycle. Read the chain
+  and supersede its current head. Branches stored elsewhere in the history do
+  not block a new version. Batch staging counts exclude suggestions already
+  present.

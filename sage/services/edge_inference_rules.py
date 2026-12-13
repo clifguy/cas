@@ -3,6 +3,7 @@
 import logging
 from collections.abc import Iterator
 
+from sage.config import inference_tier
 from sage.models.edge_registry import EdgeTypeRegistry
 from sage.models.enums import EdgeType, ResolutionPolicy
 
@@ -88,11 +89,34 @@ def inference_rule_issue(
     return None
 
 
-def inference_tier(value: object) -> int | None:
-    """JSON Schema integers include 1.0, 2.0 and 3.0 and exclude booleans."""
-    if type(value) in (int, float) and value in (1, 2, 3):
-        return int(value)
-    return None
+def legacy_default_tier(
+    edge_inference: object, method: str, edge_type: EdgeType, default: int
+) -> int | None:
+    """Tier for a built-in filename rule when no registry has been supplied.
+
+    The built-in rules predate tier assignments and never read them. An
+    assignment without a usable rule must not turn one off silently, so only
+    manual, invalid or conflicting tiers withhold it. An automatic assignment
+    cannot raise a built-in suggestion to a direct write.
+    """
+    tiers = {
+        inference_tier(assignment.get("tier"))
+        for assignment in inference_assignments(edge_inference)
+        if assignment.get("edge_type") == edge_type
+    }
+    if not tiers:
+        # A vault that gave the method to another type has replaced the default.
+        return None if any(assigned_method(edge_inference, method)) else default
+    if len(tiers) > 1 or tiers & {None, 3}:
+        return None
+    tier = max(default, *tiers)
+    logger.warning(
+        "Keeping the built-in %s -> %s rule at tier %d: the assignment has no usable rule",
+        method,
+        edge_type,
+        tier,
+    )
+    return tier
 
 
 def effective_rules(

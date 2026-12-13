@@ -1573,9 +1573,9 @@ class IngestRequest(BaseModel):
             "state the vault's transition table lands `supersede` in "
             "(`archived` in the create-vault scaffold). Predecessor validation "
             "(exists + the vault's transition table permits `supersede` from "
-            "its current state + different content hash) runs before "
-            "projection; failures return 404/409 before any pipeline work "
-            "begins."
+            "its current state + different content hash + no existing "
+            "successor) runs before projection; failures return 404/409/422 "
+            "before any pipeline work begins."
         ),
     )
     expected_head_version: str | None = Field(

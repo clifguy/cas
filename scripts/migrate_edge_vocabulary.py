@@ -342,6 +342,13 @@ def preview(snapshot: dict) -> dict:
             a in owners and inference_tier(a.get("tier")) == tier for a in assigned
         ):
             conflicts.add(name)
+        elif (
+            name == "supersedes"
+            and not any(a in owners for a in assigned)
+            and any(inference_tier(a.get("tier")) in (1, 2) for a in assigned)
+        ):
+            # The built-in rule runs today and would stop with a registry.
+            conflicts.add(name)
 
     # Freeze the evidence separately from the declarations that can change.
     # Endpoint lifecycle state is part of database captures and receives the

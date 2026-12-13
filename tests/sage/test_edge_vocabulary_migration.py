@@ -393,3 +393,34 @@ def test_migration_missing_assignments(section):
     assert "configuration" in plan["missing_coverage"]
     with pytest.raises(ValueError, match="configuration"):
         apply_plan(snapshot, plan)
+
+
+def test_migration_apply_refuses_a_list_removed_after_preview():
+    from scripts.migrate_edge_vocabulary import apply_plan, preview
+
+    snapshot = _snapshot("local", "legacy")
+    plan = preview(snapshot)
+    assert apply_plan(snapshot, plan)
+    snapshot["config"]["edge_inference"] = {}
+    with pytest.raises(ValueError, match="missing tier_assignments list"):
+        apply_plan(snapshot, plan)
+
+
+@pytest.mark.parametrize(
+    "tier, rules, conflicts",
+    [
+        (1, None, ["supersedes"]),
+        (2, [{"method": "re_ingestion"}], ["supersedes"]),
+        (1, [{"method": "version_chain"}], []),
+        (3, None, []),
+    ],
+)
+def test_migration_flags_a_version_assignment_without_its_rule(tier, rules, conflicts):
+    from scripts.migrate_edge_vocabulary import preview
+
+    snapshot = _snapshot("local", "legacy")
+    assignment = {"edge_type": "supersedes", "tier": tier}
+    if rules is not None:
+        assignment["inference_rules"] = rules
+    snapshot["config"]["edge_inference"]["tier_assignments"] = [assignment]
+    assert preview(snapshot)["conflicts"] == conflicts

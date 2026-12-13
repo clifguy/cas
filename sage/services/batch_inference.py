@@ -49,11 +49,10 @@ from sage.models.enums import EdgeType, RationaleKind
 from sage.models.schemas import Edge, EdgeWarning, LinkRequest, StagingEdge
 from sage.services.edge_inference_rules import (
     InferenceVocabulary,
-    assigned_method,
     effective_rules,
     endpoint_anchors,
-    inference_assignments,
     inference_rule_issue,
+    legacy_default_tier,
 )
 from sage.services.filename_parser import ParsedMetadata, normalize_version
 from sage.services.graph_ops import GraphOpsService
@@ -201,19 +200,12 @@ class EdgeInferenceEngine:
         registry: InferenceVocabulary | None = None,
     ) -> None:
         registry = registry or InferenceVocabulary()
-        explicitly_assigned = {
-            value
-            for assignment in inference_assignments(edge_inference)
-            if isinstance(value := assignment.get("edge_type"), str)
-        }
         chain_rules = effective_rules(edge_inference, "version_chain", registry)
         self._chain_tier = chain_rules[0][1] if chain_rules else None
-        if (
-            registry.legacy
-            and EdgeType.SUPERSEDES not in explicitly_assigned
-            and not any(assigned_method(edge_inference, "version_chain"))
-        ):
-            self._chain_tier = 1
+        if registry.legacy and self._chain_tier is None:
+            self._chain_tier = legacy_default_tier(
+                edge_inference, "version_chain", EdgeType.SUPERSEDES, 1
+            )
 
         self._filename_assignments = list(
             dict.fromkeys(
@@ -224,13 +216,14 @@ class EdgeInferenceEngine:
             )
         )
         # Old vaults have a built-in covers rule even without a tier entry.
-        # An explicit covers assignment owns its own behavior.
-        if (
-            registry.legacy
-            and EdgeType.COVERS not in explicitly_assigned
-            and not any(assigned_method(edge_inference, "filename_code_match"))
+        if registry.legacy and all(
+            name != EdgeType.COVERS for name, _ in self._filename_assignments
         ):
-            self._filename_assignments.append((EdgeType.COVERS, 2))
+            covers_tier = legacy_default_tier(
+                edge_inference, "filename_code_match", EdgeType.COVERS, 2
+            )
+            if covers_tier is not None:
+                self._filename_assignments.append((EdgeType.COVERS, covers_tier))
 
     def build_edge_plan(
         self,

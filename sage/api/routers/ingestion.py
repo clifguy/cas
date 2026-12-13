@@ -329,7 +329,12 @@ def _codes_and_tags_conflict(
                 "`invalid_parameter`: `metadata` supplies both `codes` and "
                 "`tags`, which set the same field. `detail.parameter` locates "
                 "it at `metadata.tags` and `detail.constraint` states the "
-                "rule. No document is created."
+                "rule. No document is created.\n\n"
+                "`invalid_parameter`: `predecessor_id` names a document that "
+                "already has a successor, or the link to it would give a "
+                "re-ingested document a second predecessor or create a cycle. "
+                "`detail.constraint` says which. Read the predecessor's chain "
+                "and supersede its current head. Nothing is stored."
             ),
         ),
         500: {

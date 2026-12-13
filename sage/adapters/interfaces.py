@@ -891,7 +891,7 @@ class LineageConflict(Exception):
 def check_linear_extension(
     edge: Edge, pairs: Sequence[tuple[str, str]], *, strict: bool = False
 ) -> None:
-    """Accept a replay or a join between two disjoint linear chains."""
+    """Accept a replay or a link from a chain's oldest member to another's head."""
     source, target = edge.source_id, edge.target_id
     if target is None or edge.edge_type != "supersedes":
         raise LineageConflict("expected a supersedes link with a predecessor")
@@ -901,38 +901,40 @@ def check_linear_extension(
 def check_linear_join(
     target: str, source: str | None, pairs: Sequence[tuple[str, str]], *, strict: bool = True
 ) -> None:
-    """Check both components, or only the predecessor for an unallocated successor."""
+    """Refuse a fork, merge or cycle that the proposed link itself would create.
+
+    ``source`` is None when the successor has no identity yet. Stored history
+    can already branch elsewhere in either component. That is reported when
+    the chain is read and does not prevent its current head being revised.
+    """
     if (source, target) in pairs:
         if strict:
             raise LineageConflict("supersedes link already exists")
         return
     older: dict[str, list[str]] = {}
-    newer: dict[str, list[str]] = {}
-    for a, b in pairs:
-        older.setdefault(a, []).append(b)
-        newer.setdefault(b, []).append(a)
+    for newer, predecessor in pairs:
+        if predecessor == target:
+            raise LineageConflict(
+                "the proposed link would create a fork: the predecessor already has a successor"
+            )
+        older.setdefault(newer, []).append(predecessor)
     if source is None:
-        if target in newer:
-            raise LineageConflict("the predecessor already has a successor")
-        walks = [(target, older)]
-    else:
-        older.setdefault(source, []).append(target)
-        newer.setdefault(target, []).append(source)
-        walks = [(source, newer), (target, older)]
-    # Walk outwards from the proposed join. A repeated vertex in either
-    # direction is a cycle, including a join within the same chain.
-    visited = set()
-    for start, direction in walks:
-        node = start
-        while True:
-            if node in visited or len(older.get(node, ())) > 1 or len(newer.get(node, ())) > 1:
-                raise LineageConflict(
-                    "the proposed link would create a fork or cycle in version history"
-                )
+        return
+    if source in older:
+        raise LineageConflict(
+            "the proposed link would create a fork: the successor already has a predecessor"
+        )
+    # The link closes a cycle when the successor is already in the
+    # predecessor's history. Follow every branch of that history.
+    visited: set[str] = set()
+    pending = [target]
+    while pending:
+        node = pending.pop()
+        if node == source:
+            raise LineageConflict("the proposed link would create a cycle in version history")
+        if node not in visited:
             visited.add(node)
-            if node not in direction:
-                break
-            node = direction[node][0]
+            pending.extend(older.get(node, ()))
 
 
 class NaturalKeyConflict(Exception):
