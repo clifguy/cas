@@ -1,0 +1,92 @@
+# Review records for the exact suppressions in checkov-baseline.json.
+accepted:
+- file: /main.json
+  resource: Microsoft.ApiManagement/service.[variables('apimName')]
+  check_id: CKV_AZURE_107
+  owner: CAS repository owner
+  reviewed_on: '2026-12-12'
+  review_due: '2027-03-12'
+  decision_ref: 5b741605
+  reason: The template specifies a Consumption gateway without VNet integration at the
+    public API edge.
+  revisit_when: The API gateway tier changes or the deployment gains a private networking design.
+- file: /main.json
+  resource: Microsoft.ApiManagement/service.[variables('apimName')]
+  check_id: CKV_AZURE_174
+  owner: CAS repository owner
+  reviewed_on: '2026-12-12'
+  review_due: '2027-03-12'
+  decision_ref: 5b741605
+  reason: The gateway provides the public HTTPS entry point for API clients.
+  revisit_when: A private API ingress design can support the intended clients.
+- file: /main.json
+  resource: Microsoft.ContainerRegistry/registries.[variables('acrName')]
+  check_id: CKV_AZURE_139
+  owner: CAS repository owner
+  reviewed_on: '2026-12-12'
+  review_due: '2027-03-12'
+  decision_ref: 5b741605
+  reason: The template defaults to Basic registry and public endpoint access. Pushes and pulls require
+    authenticated access.
+  revisit_when: The registry tier or the network path for builds and deployments changes.
+- file: /main.json
+  resource: Microsoft.ContainerRegistry/registries.[variables('acrName')]
+  check_id: CKV_AZURE_163
+  owner: CAS repository owner
+  reviewed_on: '2026-12-12'
+  review_due: '2027-03-12'
+  decision_ref: 5b741605
+  reason: The ARM rule requires a registry SKU above Basic. The CI image build uses Trivy to scan
+    the images for fixed high and critical OS vulnerabilities.
+  revisit_when: The registry tier changes or registry-side image scanning is adopted.
+- file: /main.json
+  resource: Microsoft.ContainerRegistry/registries.[variables('acrName')]
+  check_id: CKV_AZURE_166
+  owner: CAS repository owner
+  reviewed_on: '2026-12-12'
+  review_due: '2027-03-12'
+  decision_ref: 5b741605
+  reason: The current registry and deployment flow do not use registry-side quarantine or verification
+    marks. CI scans locally built images with Trivy.
+  revisit_when: The registry workflow adopts quarantine or a new image promotion policy.
+- file: /main.json
+  resource: Microsoft.KeyVault/vaults.[variables('kvName')]
+  check_id: CKV_AZURE_109
+  owner: CAS repository owner
+  reviewed_on: '2026-12-12'
+  review_due: '2027-03-12'
+  decision_ref: 5b741605
+  reason: The template permits public vault access to support its gateway integration.
+    Azure RBAC governs access to secrets.
+  revisit_when: The gateway tier or the vault access network design changes.
+- file: /main.json
+  resource: Microsoft.KeyVault/vaults.[variables('kvName')]
+  check_id: CKV_AZURE_110
+  owner: CAS repository owner
+  reviewed_on: '2026-12-12'
+  review_due: '2027-03-12'
+  decision_ref: 54d8e15d
+  reason: Purge protection is irreversible and applies to the whole vault. Soft delete remains
+    enabled for recovery.
+  revisit_when: A dedicated vault is available so the purge policy can be set for its own workloads.
+- file: /main.json
+  resource: Microsoft.KeyVault/vaults.[variables('kvName')]
+  check_id: CKV_AZURE_189
+  owner: CAS repository owner
+  reviewed_on: '2026-12-12'
+  review_due: '2027-03-12'
+  decision_ref: 5b741605
+  reason: The public vault endpoint supports the gateway integration defined in the template.
+    Access to secrets requires authorization.
+  revisit_when: The gateway or vault clients can move to a private access path.
+- file: /main.json
+  resource: Microsoft.KeyVault/vaults.[variables('kvName')]
+  check_id: CKV_AZURE_42
+  owner: CAS repository owner
+  reviewed_on: '2026-12-12'
+  review_due: '2027-03-12'
+  decision_ref: 5b741605
+  reason: Soft delete provides recovery in the current design. The Checkov rule also requires
+    purge protection.
+  revisit_when: The vault recovery settings change or a dedicated vault is available for purge
+    protection.
