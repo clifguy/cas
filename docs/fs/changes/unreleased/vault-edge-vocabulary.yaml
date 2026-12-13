@@ -9,6 +9,8 @@ for_callers: >-
   relationship names as strings and check write availability in each vault.
   Declare covers, bundles_with and instantiated_from locally before global
   availability ends. Reconcile authoritative_for and sync_target explicitly.
+  Reconcile legacy lifecycle creates_edge settings before configuration updates.
+  Only supersede creates supersedes. Stored unsupported uses load with a warning.
   Withdrawal requires a later release on or after 2027-01-31 and at least
   30 days after the release publishing this notice.
 deprecates:

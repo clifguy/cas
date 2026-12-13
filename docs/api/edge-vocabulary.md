@@ -44,6 +44,12 @@ applies to future edges. To retire a relationship keep its entry and set
 `writable` to false. Resolve staged work and configuration references before
 removing a definition. Changing meaning calls for a new name.
 
+During replacement the serving vault rejects conflicting writes. Refresh
+discovery before retrying. Quiesce other processes and replicas before
+changing definitions. The in-process guard does not coordinate independent
+servers. Reconcile warnings about old lifecycle and inference references
+before writing the next configuration. Only `supersede` creates `supersedes`.
+
 The six standards are `supersedes`, `merged_from`, `retracts`, `references`,
 `depends_on` and `derived_from`. During transition, legacy `covers`,
 `bundles_with` and `instantiated_from` remain globally available with both

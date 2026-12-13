@@ -1215,7 +1215,7 @@ class PostgresGraphStore(GraphStore):
     # ------------------------------------------------------------------
 
     async def insert_edge(self, edge: Edge, on_conflict: OnConflict = "raise") -> tuple[Edge, bool]:
-        with self._query_timer.measure("insert_edge"):
+        with self._edge_write(edge.edge_type), self._query_timer.measure("insert_edge"):
             try:
                 async with observed_context(
                     self._pool.connection(), "graph.pool", "graph.return", "graph.return_failed"
@@ -1860,7 +1860,7 @@ class PostgresGraphStore(GraphStore):
     async def insert_staging_edge(
         self, edge: StagingEdge, on_conflict: OnConflict = "raise"
     ) -> tuple[StagingEdge, bool]:
-        with self._query_timer.measure("insert_staging_edge"):
+        with self._edge_write(edge.edge_type), self._query_timer.measure("insert_staging_edge"):
             try:
                 async with observed_context(
                     self._pool.connection(), "graph.pool", "graph.return", "graph.return_failed"
@@ -2306,18 +2306,19 @@ class PostgresGraphStore(GraphStore):
             if inherited_types:
                 inheritance = (
                     " AND (NOT (e.edge_type = ANY(%(inherited_types)s)) "
+                    "OR e.resolution_policy IS NULL "
                     "OR e.resolution_policy IN ('transitive_both', %(near_policy)s))"
                 )
             seed = (
                 f"SELECT {edge_cols}, {seed_follow} AS doc_id, 1 AS depth, "  # noqa: S608 -- trusted builders; values are bound
-                f"ARRAY[%(start)s::text, {seed_follow}] AS path, "
+                f"ARRAY[%(start)s::text, {seed_follow}] AS path, ARRAY[e.id] AS edge_path, "
                 f"{seed_follow} = %(start)s AS closes "
                 f"FROM edges e WHERE {seed_match}{type_filter}{inheritance} "
                 f"AND {seed_follow} IS NOT NULL"
             )
             recurse = (
                 f"SELECT {edge_cols}, {recurse_follow} AS doc_id, t.depth + 1 AS depth, "  # noqa: S608 -- trusted builders; values are bound
-                f"t.path || {recurse_follow}, "
+                f"t.path || {recurse_follow}, t.edge_path || e.id, "
                 f"{recurse_follow} = ANY(t.path) AS closes "
                 f"FROM edges e INNER JOIN traversal t ON {recurse_join} "
                 f"WHERE t.depth < %(depth)s AND NOT t.closes{type_filter} "
@@ -2362,6 +2363,7 @@ class PostgresGraphStore(GraphStore):
             return [
                 {
                     "edge_id": row["edge_id"],
+                    "edge_path": row["edge_path"],
                     "doc_id": row["doc_id"],
                     "edge_type": row["edge_type"],
                     "edge_created_at": row["edge_created_at"],

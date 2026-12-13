@@ -49,18 +49,26 @@ from sage.models.schemas import (
     IngestRequest,
 )
 
+_RESERVED = {"sync_target", "authoritative_for"}
+
 
 def edge_warnings(registry: EdgeTypeRegistry, *names: str | None) -> list[str] | None:
     """A vault declaration replaces reliance on a global compatibility name."""
     return [
         legacy_edge_warning(name)
-        for name in sorted(set(names) & OPTIONAL)
+        for name in sorted(set(names) & (OPTIONAL | _RESERVED))
         if not registry.auxiliary(name)
     ] or None
 
 
 def legacy_edge_warning(name: str) -> str:
     """Only global reliance is deprecated. Local declarations keep the name."""
+    if name in _RESERVED:
+        return (
+            f"Deprecated: {name} is reserved. Reconcile with the vault owner. "
+            "Withdrawal requires a later release, no earlier than 2027-01-31 "
+            "and at least 30 days after the deprecation release."
+        )
     return (
         f"Deprecated: global availability of {name}. Declare it in this vault. "
         "Withdrawal requires a later release, no earlier than 2027-01-31 "

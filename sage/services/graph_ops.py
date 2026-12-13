@@ -8,7 +8,7 @@ import logging
 import uuid
 from datetime import datetime, timezone
 
-from sage.adapters.interfaces import GraphStore, NaturalKeyConflict
+from sage.adapters.interfaces import EdgeDefinitionBusy, GraphStore, NaturalKeyConflict
 from sage.api.errors import (
     DocumentNotFoundError,
     EdgeAnchorPolicyViolationError,
@@ -466,6 +466,8 @@ class GraphOpsService:
         policy = self._policy(request.edge_type, write=True)
 
         async with self._link_lock:
+            if request.edge_type in getattr(self._store, "changing_edge_types", ()):
+                raise self._changing_definition(request.edge_type)
             ctx = await self._store.read_link_context(request, policy)
 
             # Error order preserves pre-batching behavior: document
@@ -645,13 +647,25 @@ class GraphOpsService:
                     dry_run=False,
                 )
 
-            stored_edge, created = await self._store.insert_edge(edge, on_conflict=on_conflict)
+            try:
+                stored_edge, created = await self._store.insert_edge(edge, on_conflict=on_conflict)
+            except EdgeDefinitionBusy as exc:
+                raise self._changing_definition(edge.edge_type) from exc
             return LinkResponse(
                 edge=stored_edge,
                 created=created,
                 existing_rationale=stored_edge.rationale if not created else None,
                 dry_run=False,
             )
+
+    @staticmethod
+    def _changing_definition(name: str) -> InvalidParameterError:
+        return InvalidParameterError(
+            "edge_type",
+            name,
+            "The declaration is changing",
+            "Refresh list_edge_types and retry using the current definition.",
+        )
 
     def _validate_link_request_shape(self, request: LinkRequest, policy: ResolutionPolicy) -> None:
         """Enforce the policy-keyed field-shape invariant.
@@ -1209,7 +1223,17 @@ class GraphOpsService:
         # start_id are dropped. Equal-to-start is kept (CR-034: historical
         # query at the merge point still surfaces the edge).
         filtered = await self._apply_tombstones(filtered, request.start_id, cache, recorder)
-        return filtered, truncated
+        # A suppressed hop invalidates only the paths that used it. Delay
+        # deduplication until alternate paths have had a chance to survive.
+        visible = {row["edge_id"] for row in filtered}
+        by_edge: dict[str, dict] = {}
+        for row in filtered:
+            if not visible.issuperset(row.get("edge_path", ())):
+                continue
+            eid = row["edge_id"]
+            if eid not in by_edge or row["depth"] < by_edge[eid]["depth"]:
+                by_edge[eid] = row
+        return list(by_edge.values()), truncated
 
     async def _supersedes_heads(self, doc_id: str) -> list[str]:
         """Return the heads of ``doc_id``'s supersedes chain reachable forward."""
@@ -1237,7 +1261,10 @@ class GraphOpsService:
         candidate_ids: list[str] = []
         for row in rows:
             policy = self._effective_policy(row)
-            if self._edge_type_registry.auxiliary(row["edge_type"]) or policy in (
+            if (
+                row.get("resolution_policy") is not None
+                and self._edge_type_registry.auxiliary(row["edge_type"])
+            ) or policy in (
                 ResolutionPolicy.TRANSITIVE_SOURCE,
                 ResolutionPolicy.TRANSITIVE_TARGET,
                 ResolutionPolicy.TRANSITIVE_BOTH,
@@ -1247,7 +1274,7 @@ class GraphOpsService:
         if not candidate_ids:
             return rows
 
-        retracts_map = await self._store.get_retracts_for_edges(candidate_ids)
+        retracts_map = await self._store.get_retracts_for_edges(list(dict.fromkeys(candidate_ids)))
         if not retracts_map:
             return rows
 
@@ -1260,7 +1287,10 @@ class GraphOpsService:
                 kept.append(row)
                 continue
             policy = self._effective_policy(row)
-            if not self._edge_type_registry.auxiliary(row["edge_type"]) and policy not in (
+            if not (
+                row.get("resolution_policy") is not None
+                and self._edge_type_registry.auxiliary(row["edge_type"])
+            ) and policy not in (
                 ResolutionPolicy.TRANSITIVE_SOURCE,
                 ResolutionPolicy.TRANSITIVE_TARGET,
                 ResolutionPolicy.TRANSITIVE_BOTH,
@@ -1369,7 +1399,7 @@ class GraphOpsService:
         edge_type_filter = request.edge_type
         local_names = tuple(e.edge_type for e in self._config.edge_type_registry.entries)
 
-        raw_by_edge: dict[str, dict] = {}
+        raw: list[dict] = []
         remaining = row_cap
         for phase in phases:
             seeds = await self._determine_seeds(request.start_id, request.edge_type, phase, cache)
@@ -1388,15 +1418,11 @@ class GraphOpsService:
                 if remaining is not None:
                     rows = rows[:remaining]
                     remaining -= len(rows)
-                for row in rows:
-                    eid = row["edge_id"]
-                    existing = raw_by_edge.get(eid)
-                    if existing is None or row["depth"] < existing["depth"]:
-                        raw_by_edge[eid] = row
+                raw.extend(rows)
                 if truncated:
-                    return list(raw_by_edge.values()), True
+                    return raw, True
 
-        return list(raw_by_edge.values()), False
+        return raw, False
 
     async def _determine_seeds(
         self,

@@ -1046,3 +1046,73 @@ async def test_edge_declaration_preview_and_discovery(client):
     assert response.status_code == 200
     assert dict(declaration(), writable=True, origin="auxiliary") in response.json()["entries"]
     assert await mcp_server.list_edge_types("test_vault") == response.json()
+
+
+async def test_edge_write_during_removal(app, client, monkeypatch):
+    from tests.sage.test_vault_edge_types import _id, _make_doc, declaration
+
+    url = "/sage_vaults/test_vault"
+    put = await client.put(
+        url + "/config", json={"edge_type_registry": {"entries": [declaration()]}}
+    )
+    assert put.status_code == 200, put.text
+    old = app.state.vault_registry["test_vault"]
+    store = old.graph_store
+    a, b = map(_id, "ab")
+    for doc in (a, b):
+        await store.insert_document(_make_doc(doc))
+    original = store.list_staging_edges
+    writes = []
+
+    async def interleave():
+        result = await client.post(
+            url + "/edges", json={"items": [dict(source_id=a, target_id=b, edge_type="bills_for")]}
+        )
+        writes.append(result.json()["success_count"])
+        return await original()
+
+    monkeypatch.setattr(store, "list_staging_edges", interleave)
+    remove = await client.put(
+        url + "/config?force=true", json={"edge_type_registry": {"entries": []}}
+    )
+    assert writes == [0]
+    assert remove.status_code == 200, remove.text
+    assert "bills_for" not in (await client.get(url + "/edge-types")).text
+    assert not await app.state.vault_registry["test_vault"].graph_store.get_edge_counts_by_type()
+
+    from sage.models.schemas import BulkLinkRequest
+
+    stale = await old.graph_ops_service.create_edges(
+        BulkLinkRequest(items=[dict(source_id=a, target_id=b, edge_type="bills_for")])
+    )
+    assert stale.error_count == 1
+
+
+async def test_removal_during_insert(app, client, monkeypatch):
+    from tests.sage.test_vault_edge_types import _id, _make_doc, declaration
+
+    url = "/sage_vaults/test_vault"
+    put = await client.put(
+        url + "/config", json={"edge_type_registry": {"entries": [declaration()]}}
+    )
+    assert put.status_code == 200, put.text
+    store = app.state.vault_registry["test_vault"].graph_store
+    a, b = map(_id, "ab")
+    for doc in (a, b):
+        await store.insert_document(_make_doc(doc))
+    original = store._exec_insert_edge
+    removals = []
+
+    async def interleave(conn, edge):
+        result = await client.put(url + "/config", json={"edge_type_registry": {"entries": []}})
+        removals.append(result.json())
+        await original(conn, edge)
+
+    monkeypatch.setattr(store, "_exec_insert_edge", interleave)
+    result = await client.post(
+        url + "/edges", json={"items": [dict(source_id=a, target_id=b, edge_type="bills_for")]}
+    )
+    assert result.json()["success_count"] == 1
+    assert removals[0]["code"] == "vault_config_validation_error"
+    assert "in progress" in str(removals[0])
+    assert "bills_for" in (await client.get(url + "/edge-types")).text

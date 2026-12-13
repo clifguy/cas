@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Callable
+from contextlib import nullcontext
 from datetime import datetime
 from typing import TYPE_CHECKING
 
@@ -51,6 +52,7 @@ from sage.vault_management import (
     _atomic_write_bytes,
     _check_destructive_changes,
     _validate_config,
+    changing_edge_definitions,
     config_path_for_vault,
     protect_edge_definitions,
 )
@@ -282,6 +284,24 @@ class VaultConfigService:
         _assert_roots_within_bound_root(new_config, previous=old_config)
         _assert_unique_index_names_storable(new_config, previous=old_config)
 
+        guard = (
+            nullcontext()
+            if body.dry_run
+            else changing_edge_definitions(old_config, new_config, self._store)
+        )
+        with guard:
+            return await self._apply_config(vault_id, body, force, new_config, body_dict, merged)
+
+    async def _apply_config(
+        self,
+        vault_id: str,
+        body: UpdateVaultConfigRequest,
+        force: bool,
+        new_config: VaultConfig,
+        body_dict: dict,
+        merged: dict,
+    ) -> UpdateVaultConfigResponse:
+        old_config = self._config
         await protect_edge_definitions(old_config, new_config, self._store)
         warnings = await _check_destructive_changes(old_config, new_config, self._store)
 

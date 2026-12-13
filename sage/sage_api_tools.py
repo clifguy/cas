@@ -160,11 +160,10 @@ _LINK_ITEMS = published_item_list(
         mcp=(
             f"{_BATCH_SHAPE_NOTE} A per-item error surfaces in the response's "
             "per-item error envelope rather than as a batch-level 400. "
-            "Use list_edge_types before writing. Global availability of covers, "
-            "bundles_with and instantiated_from is deprecated. Declare them locally "
-            "before withdrawal (no earlier than 2027-01-31). "
-            "Per-item anchor fields by edge_type policy "
-            "bucket: ``none`` (supersedes, retracts, merged_from) takes no "
+            "Use list_edge_types. Deprecated globally: declare covers, bundles_with and "
+            "instantiated_from locally. Reconcile reserved authoritative_for and sync_target "
+            "with the owner. No withdrawal before 2027-01-31. "
+            "Per-item anchor fields: ``none`` (supersedes, retracts, merged_from) takes no "
             "anchor fields, except that ``retracts`` takes a one-sided "
             "``source_valid_from_version`` and ``retracted_edge_id`` (no "
             "``target_id``); ``transitive_source`` (derived_from) requires "
@@ -426,7 +425,7 @@ _SEARCH_FILTERS = _discover_param(
         "top-level key is refused with misplaced_filters, not dropped. "
         "``source_type`` takes one of markdown, docx, pdf, email, onenote, "
         "teams_chat, xlsx, pptx, structured_data, image, audio, video, and "
-        "``edge_type`` is closed the same way; anything else is refused with "
+        "see list_edge_types for ``edge_type``. Unknown values give "
         "invalid_filter_value. ``exclude_terminal_lifecycle`` drops documents "
         "in a vault-declared terminal state. ``tier3_metadata`` takes field-to-value pairs that "
         "must all match exactly; null matches a null or absent field. A field "
@@ -2208,10 +2207,10 @@ def register_sage_tools(
     ) -> dict:
         """Update vault configuration at the section level.
 
-        Each top-level section provided in the request body replaces
-        the current section wholesale; omitted sections are preserved unchanged.
-        Partial-section merges are not supported -- callers must supply the complete section.
+        Non-null sections replace whole sections. Others stay unchanged.
         Force cannot change vault.id or remove a referenced edge type.
+        Removing document types or states with attached documents returns
+        409 and affected counts unless force=true.
 
         The update writes to disk and takes effect at once; if any step
         fails, the yaml is rolled back and the previous config keeps serving.
@@ -2222,7 +2221,7 @@ def register_sage_tools(
         Error modes:
         - ``invalid_vault_id`` (400)
         - ``vault_not_found`` (404)
-        - ``destructive_config_change`` (409): see above
+        - ``destructive_config_change`` (409): review counts before forcing
         - ``vault_config_validation_error`` (400): the merged config fails
           validation, changes ``vault.id``, or its ``vault`` section declares
           a retired field

@@ -146,7 +146,7 @@
           },
           "creates_edge": {
             "type": "string",
-            "description": "If this transition automatically creates a graph edge, the edge_type value. The supersede action creates a 'supersedes' edge from the new version to the old."
+            "description": "Only supersede supports creates_edge, with value 'supersedes' from the new version to the old. Other stored uses load with a warning and require reconciliation before update."
           },
           "doc_types": {
             "type": ["array", "null"],

@@ -2496,11 +2496,11 @@ paths:
       operationId: update_vault_config
       summary: Update vault configuration at the section level.
       description: >-
-        Each top-level section provided in the request body replaces
-        the current section wholesale; omitted sections are preserved
-        unchanged. Partial-section merges are not supported -- callers
-        must supply the complete section.
-
+        Non-null sections replace whole sections. Others stay unchanged.
+        Force cannot change vault.id or remove a referenced edge type.
+        Removing document types or states with attached documents returns
+        409 and affected counts unless force=true.
+        Use `POST /sage_vaults` to create a new vault instead of changing its ID.
 
         The update writes to disk and takes effect at once; if any step
         fails, the yaml is rolled back and the previous config keeps
@@ -2510,13 +2510,6 @@ paths:
 
         `unique_keys` changes take effect before the call returns;
         `tier3_uniqueness_collisions` names entries still unenforced.
-
-
-        Destructive changes (removing a `doc_type` or lifecycle state
-        that still has documents attached) are rejected with 409 and
-        a warnings list unless the caller passes `?force=true`.
-        Changing `vault.id` is never permitted, even with `force`; use
-        `POST /sage_vaults` to create a new vault instead.
       tags: [Vault Management]
       parameters:
         - $ref: "#/components/parameters/VaultId"

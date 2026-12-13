@@ -44,6 +44,7 @@ from sage.vault_management import (
     _atomic_write_bytes,
     _validate_config,
     bound_vault_root,
+    changing_edge_definitions,
     config_refusal,
     protect_edge_definitions,
 )
@@ -496,16 +497,27 @@ class VaultRegistryService:
         else:
             config = old_services.config
 
-        if old_services.config.edge_type_registry != config.edge_type_registry:
-            await protect_edge_definitions(old_services.config, config, old_services.graph_store)
-        new_services = await reload_vault_in_registry(
-            self._registry,
-            vault_id,
-            config,
-            config_path=config_path,
-            registry_service=self,
-            from_declaration=old_services.from_declaration,
+        from contextlib import nullcontext
+
+        changed = old_services.config.edge_type_registry != config.edge_type_registry
+        guard = (
+            changing_edge_definitions(old_services.config, config, old_services.graph_store)
+            if changed
+            else nullcontext()
         )
+        with guard:
+            if changed:
+                await protect_edge_definitions(
+                    old_services.config, config, old_services.graph_store
+                )
+            new_services = await reload_vault_in_registry(
+                self._registry,
+                vault_id,
+                config,
+                config_path=config_path,
+                registry_service=self,
+                from_declaration=old_services.from_declaration,
+            )
 
         try:
             document_count: int | None = await new_services.graph_store.get_total_document_count()

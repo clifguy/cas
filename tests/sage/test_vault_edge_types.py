@@ -87,6 +87,21 @@ async def test_policy_history(graph_store, minimal_config, policy):
                 start == a or policy in ("transitive_source", "transitive_both")
             )
 
+    await graph_store.insert_document(_make_doc(_id("target_v2")))
+    await service._create_edge(
+        LinkRequest(source_id=_id("target_v2"), target_id=b, edge_type="supersedes")
+    )
+    for name in ("bills_for", None):
+        for direction in ("inbound", "both"):
+            found = await restart.traverse(
+                TraverseRequest(
+                    start_id=_id("target_v2"), direction=direction, edge_type=name, depth=1
+                )
+            )
+            assert (a in {n.document.id for n in found.nodes}) == (
+                policy in ("transitive_target", "transitive_both")
+            )
+
 
 async def test_protect_stored_relationship(graph_store, minimal_config):
     from sage.api.errors import VaultConfigValidationError
@@ -268,3 +283,153 @@ def test_non_string_relationship_filter():
     error = validation_error_envelope(exc.value)
     assert error.code == "invalid_filter_shape"
     assert error.detail["expected_type"] == "str"
+
+
+async def test_retracted_path_with_alternate_route(graph_store, minimal_config):
+    graph = GraphOpsService(graph_store, configured(minimal_config, declaration()))
+    a, b, c, d, e = map(_id, "abcde")
+    for doc in (a, b, c, d, e):
+        await graph_store.insert_document(_make_doc(doc))
+
+    async def create(source, target):
+        edge, _ = await graph._create_edge(
+            LinkRequest(source_id=source, target_id=target, edge_type="bills_for")
+        )
+        return edge
+
+    first = await create(a, b)
+    await create(b, c)
+    await create(c, e)
+    request = TraverseRequest(start_id=a, edge_type="bills_for", depth=3, direction="outbound")
+
+    async def reached():
+        return {n.document.id for n in (await graph.traverse(request)).nodes}
+
+    assert await reached() == {b, c, e}
+    await graph._create_edge(
+        LinkRequest(
+            source_id=a,
+            source_valid_from_version=a,
+            retracted_edge_id=first.id,
+            edge_type="retracts",
+        )
+    )
+    assert await reached() == set()
+    counterpart = await graph.traverse(
+        TraverseRequest(start_id=b, edge_type="bills_for", direction="inbound")
+    )
+    assert [n.document.id for n in counterpart.nodes] == [a]
+    await create(a, d)
+    await create(d, c)
+    assert await reached() == {d, c, e}
+
+
+async def test_legacy_adoption_preserves_unstamped_edges(graph_store, minimal_config):
+    from datetime import datetime, timezone
+    from uuid import uuid4
+
+    from sage.models.schemas import StagingEdge
+    from sage.services.staging_edges import StagingEdgesService
+
+    a, b, c = map(_id, "abc")
+    for doc in (a, b, c):
+        await graph_store.insert_document(_make_doc(doc))
+    staged = StagingEdge(
+        source_id=a,
+        target_id=b,
+        edge_type="covers",
+        id=str(uuid4()),
+        created_at=datetime.now(timezone.utc),
+        inference_evidence="review",
+    )
+    await graph_store.insert_staging_edge(staged)
+    await StagingEdgesService(graph_store, minimal_config).confirm_staging_edge(staged.id)
+    old = GraphOpsService(graph_store, minimal_config)
+    await old._create_edge(LinkRequest(source_id=c, target_id=a, edge_type="supersedes"))
+    adopted = GraphOpsService(
+        graph_store, configured(minimal_config, declaration("transitive_both", edge_type="covers"))
+    )
+    for graph in (old, adopted):
+        for source in (a, c):
+            found = await graph.traverse(
+                TraverseRequest(start_id=source, edge_type="covers", direction="outbound")
+            )
+            assert [(n.document.id, n.edge.resolution_policy) for n in found.nodes] == [(b, None)]
+
+
+@pytest.mark.parametrize("name", ["sync_target", "authoritative_for"])
+async def test_reserved_notice(graph_store, minimal_config, name):
+    graph = GraphOpsService(graph_store, minimal_config)
+    a, b = map(_id, "ab")
+    for doc in (a, b):
+        await graph_store.insert_document(_make_doc(doc))
+    result = await graph.create_edges(
+        BulkLinkRequest(items=[dict(source_id=a, target_id=b, edge_type=name)])
+    )
+    assert result.error_count == 1
+    assert result.warnings and name in result.warnings[0] and "2027-01-31" in result.warnings[0]
+    assert "Declare" not in result.warnings[0]
+
+
+def test_existing_lifecycle_warning(minimal_vault_config_dict, tmp_path, caplog):
+    import yaml
+
+    from sage.config import load_vault_config
+
+    raw = minimal_vault_config_dict
+    transition = next(t for t in raw["lifecycle"]["transitions"] if t["action"] == "complete")
+    transition["creates_edge"] = "references"
+    path = tmp_path / "existing.yaml"
+    path.write_text(yaml.safe_dump(raw))
+    loaded = load_vault_config(path)
+    assert any(t.creates_edge == "references" for t in loaded.lifecycle.transitions)
+    assert "references" in caplog.text and "creates_edge" in caplog.text
+    with pytest.raises(ValidationError, match="references"):
+        VaultConfig.model_validate(raw)
+
+
+async def test_reload_excludes_staging_and_releases_on_failure(
+    graph_store, minimal_config, monkeypatch, tmp_path
+):
+    from datetime import datetime, timezone
+    from types import SimpleNamespace
+    from uuid import uuid4
+
+    import yaml
+
+    from sage import mcp_init
+    from sage.adapters.interfaces import EdgeDefinitionBusy
+    from sage.api.errors import VaultConfigValidationError
+    from sage.models.schemas import StagingEdge
+    from sage.services.vault_registry import VaultRegistryService
+
+    old = configured(minimal_config, declaration())
+    path = tmp_path / "vault_config.yaml"
+    path.write_text(yaml.safe_dump(minimal_config.model_dump(mode="json")))
+    services = SimpleNamespace(
+        config=old, graph_store=graph_store, config_path=path, from_declaration=True
+    )
+    registry = VaultRegistryService({old.vault.id: services}, initialize_services=None)
+    a, b = map(_id, "ab")
+    for doc in (a, b):
+        await graph_store.insert_document(_make_doc(doc))
+    candidate = StagingEdge(
+        id=str(uuid4()),
+        source_id=a,
+        target_id=b,
+        edge_type="bills_for",
+        created_at=datetime.now(timezone.utc),
+        inference_evidence="review",
+    )
+
+    async def fail_swap(*args, **kwargs):
+        with pytest.raises(EdgeDefinitionBusy):
+            await graph_store.insert_staging_edge(candidate)
+        raise RuntimeError("failed swap")
+
+    monkeypatch.setattr(mcp_init, "reload_vault_in_registry", fail_swap)
+    with pytest.raises(RuntimeError, match="failed swap"):
+        await registry.reload_vault(old.vault.id)
+    await graph_store.insert_staging_edge(candidate)
+    with pytest.raises(VaultConfigValidationError):
+        await registry.reload_vault(old.vault.id)

@@ -635,9 +635,9 @@ class LifecycleTransition(BaseModel):
     creates_edge: str | None = Field(
         default=None,
         description=(
-            "If this transition automatically creates a graph edge, the "
-            "edge_type value. The supersede action creates a 'supersedes' "
-            "edge from the new version to the old."
+            "Only supersede supports creates_edge, with value 'supersedes' from the new "
+            "version to the old. Other stored uses load with a warning and require "
+            "reconciliation before update."
         ),
     )
     doc_types: DocTypeScope | None = Field(
@@ -1992,16 +1992,24 @@ class VaultConfig(BaseModel):
         return data
 
     @model_validator(mode="after")
-    def _validate_relationships(self) -> "VaultConfig":
+    def _validate_relationships(self, info: ValidationInfo) -> "VaultConfig":
+        def refuse_or_warn(problem: str) -> None:
+            if (info.context or {}).get("lifecycle_validation") == "warn":
+                logger.warning(
+                    "Vault %s: %s. Reconcile before the next update.", self.vault.id, problem
+                )
+                return
+            raise ValueError(problem)
+
         registry = EdgeTypeRegistry.from_entries(self.edge_type_registry.entries)
         for transition in self.lifecycle.transitions:
             name = transition.creates_edge
             if name is not None and (name != "supersedes" or transition.action != "supersede"):
-                raise ValueError(f"lifecycle creates_edge {name!r} is unsupported.")
+                refuse_or_warn(f"lifecycle creates_edge {name!r} is unsupported.")
         for rule in self.edge_inference.get("tier_assignments", []) or []:
             if isinstance(rule, dict) and (name := rule.get("edge_type")) is not None:
                 if not isinstance(name, str) or not registry.known(name):
-                    raise ValueError(f"Undeclared edge_inference edge type {name!r}")
+                    refuse_or_warn(f"Undeclared edge_inference edge type {name!r}")
         return self
 
     @model_validator(mode="after")

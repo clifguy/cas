@@ -7,7 +7,8 @@ place. Default-config generation lives on VaultRegistryService.
 
 import os
 import tempfile
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
@@ -143,6 +144,33 @@ def _validate_config(config_dict: dict) -> VaultConfig:
         raise config_refusal(exc) from exc
 
 
+@contextmanager
+def changing_edge_definitions(
+    previous: VaultConfig, current: VaultConfig, store: GraphStore
+) -> Iterator[None]:
+    """Keep old-generation writes out from the last reference check through swap.
+
+    A successful swap leaves the affected names fenced on the old service,
+    including callers that were queued before the configuration changed.
+    """
+    before = {e.edge_type: e for e in previous.edge_type_registry.entries}
+    after = {e.edge_type: e for e in current.edge_type_registry.entries}
+    names = frozenset(k for k in before.keys() | after.keys() if before.get(k) != after.get(k))
+    if not names:
+        yield
+        return
+    if store.changing_edge_types or store.edge_writes_in_flight:
+        raise VaultConfigValidationError(
+            ["Edge writes or configuration changes in progress. Retry."]
+        )
+    store.changing_edge_types = names
+    try:
+        yield
+    except BaseException:
+        store.changing_edge_types = frozenset()
+        raise
+
+
 async def protect_edge_definitions(
     previous: VaultConfig, current: VaultConfig, store: GraphStore
 ) -> None:
@@ -153,6 +181,12 @@ async def protect_edge_definitions(
     if not removed:
         return
     used = set(await store.get_edge_counts_by_type())
+    used.update(t.creates_edge for t in current.lifecycle.transitions if t.creates_edge)
+    used.update(
+        r["edge_type"]
+        for r in current.edge_inference.get("tier_assignments", []) or []
+        if isinstance(r, dict) and isinstance(r.get("edge_type"), str)
+    )
     used.update(e.edge_type for e in await store.list_staging_edges())
     if conflicts := sorted(removed & used):
         raise VaultConfigValidationError(

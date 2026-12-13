@@ -10,8 +10,8 @@ port depends only on the models leaf, never on a concrete store module.
 """
 
 from abc import ABC, abstractmethod
-from collections.abc import AsyncIterator, Sequence
-from contextlib import asynccontextmanager
+from collections.abc import AsyncIterator, Iterator, Sequence
+from contextlib import asynccontextmanager, contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import NamedTuple, TypedDict
@@ -1074,6 +1074,10 @@ class Tier3FacetSpec:
     doc_types: tuple[str, ...]
 
 
+class EdgeDefinitionBusy(Exception):
+    """The vault is replacing the declaration for this write."""
+
+
 class GraphStore(ABC):
     """Interface for the document/edge/user graph store (Postgres in production).
 
@@ -1081,6 +1085,21 @@ class GraphStore(ABC):
     introspection that has no cross-store meaning is intentionally omitted
     from the port and lives only on the concrete impl.
     """
+
+    # Registry services share one store per vault generation. Admission
+    # and counter changes cannot yield to another task on its event loop.
+    changing_edge_types: frozenset[str] = frozenset()
+    edge_writes_in_flight: int = 0
+
+    @contextmanager
+    def _edge_write(self, name: str) -> Iterator[None]:
+        if name in self.changing_edge_types:
+            raise EdgeDefinitionBusy(name)
+        self.edge_writes_in_flight += 1
+        try:
+            yield
+        finally:
+            self.edge_writes_in_flight -= 1
 
     # --- Lifecycle ---
     @abstractmethod
