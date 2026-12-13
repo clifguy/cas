@@ -1503,3 +1503,19 @@ async def test_document_store_update_interruption(isolated_vault_client, monkeyp
         assert current is not old and old.graph_store.configuration_changing
         assert current.config.edge_type_registry.entries[0].edge_type == "bills_for"
         assert b"bills_for" in fake.read_config_bytes(name)
+
+
+@pytest.mark.parametrize("preview", [True, False])
+async def test_update_bound_to_loaded_vault(isolated_vault_client, preview):
+    from sage.api.errors import VaultConfigValidationError
+    from sage.models.schemas import UpdateVaultConfigRequest
+
+    _, app, root = isolated_vault_client
+    original = app.state.vault_registry["test_vault"]
+    body = UpdateVaultConfigRequest(edge_type_registry={"entries": []}, dry_run=preview)
+    with pytest.raises(VaultConfigValidationError) as exc:
+        await original.vault_config_service.update_config("other_vault", body, force=True)
+    assert "loaded vault" in str(exc.value.detail)
+    assert app.state.vault_registry == {"test_vault": original}
+    assert not (root / "other_vault" / "vault_config.yaml").exists()
+    assert not (root / "test_vault" / "vault_config.yaml").exists()

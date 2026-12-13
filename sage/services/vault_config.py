@@ -262,6 +262,8 @@ class VaultConfigService:
             )
 
         old_config = self._config
+        if vault_id != old_config.vault.id:
+            raise VaultConfigValidationError(["Requested vault does not match the loaded vault"])
 
         merged = old_config.model_dump()
         # Exclude `dry_run` from the body dict — it's a request
@@ -285,11 +287,10 @@ class VaultConfigService:
 
         guard = nullcontext() if body.dry_run else replacing_vault_services(self._store)
         with guard:
-            return await self._apply_config(vault_id, body, force, new_config, body_dict, merged)
+            return await self._apply_config(body, force, new_config, body_dict, merged)
 
     async def _apply_config(
         self,
-        vault_id: str,
         body: UpdateVaultConfigRequest,
         force: bool,
         new_config: VaultConfig,
@@ -297,6 +298,8 @@ class VaultConfigService:
         merged: dict,
     ) -> UpdateVaultConfigResponse:
         old_config = self._config
+        # Storage and registry operations belong to this service's bound vault.
+        vault_id = old_config.vault.id
         await protect_edge_definitions(old_config, new_config, self._store)
         warnings = await _check_destructive_changes(old_config, new_config, self._store)
 
