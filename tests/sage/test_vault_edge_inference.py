@@ -349,13 +349,16 @@ async def test_legacy_invalid_rule_is_not_replaced_by_covers(graph_store, minima
     assert "filename_code_match cannot infer retracts" in caplog.text
 
 
+@pytest.mark.parametrize("manual", [3, 3.0])
 @pytest.mark.parametrize("other_method", [None, "identifier_mention"])
-def test_conflicting_assignments_withhold_only_the_ambiguous_type(other_method, caplog):
+def test_conflicting_assignments_withhold_only_the_ambiguous_type(other_method, caplog, manual):
     from sage.services.edge_inference_rules import InferenceVocabulary, effective_rules
 
-    other = {"edge_type": "covers", "tier": 3}
+    other = {"edge_type": "covers", "tier": manual}
     if other_method:
-        other.update(tier=2, inference_rules=[{"method": other_method}])
+        other.update(
+            tier=2.0 if isinstance(manual, float) else 2, inference_rules=[{"method": other_method}]
+        )
     config = {
         "tier_assignments": [
             {"edge_type": name, "tier": 1, "inference_rules": [{"method": "filename_code_match"}]}
@@ -811,3 +814,166 @@ async def test_force_admission(
     assert (await graph_store.get_document(docs["old"])).lifecycle_status == "active"
     (edge,) = await graph_store.get_edges_by_target(docs["old"])
     assert edge.source_id == docs["first"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("condition", ["reserved", "fork", "cycle", "reuse_fork"])
+async def test_reject_before_retention(
+    tmp_vault_dir,
+    tmp_path,
+    graph_store,
+    lock_manager,
+    stub_content_store,
+    stub_embedding_provider,
+    stub_abstraction_provider,
+    minimal_vault_config_dict,
+    condition,
+):
+    import copy
+
+    from pydantic import ValidationError
+
+    from sage.api.errors import InvalidParameterError, ReservedTransitionError
+    from sage.config import VaultConfig
+    from sage.models.schemas import IngestRequest
+    from sage.services.batch_inference import EdgePlan, PlannedEdge
+    from tests.sage.test_supersede_precondition_table_driven import _build_services, _seed_file
+
+    raw = copy.deepcopy(minimal_vault_config_dict)
+    if condition == "reserved":
+        row = next(
+            r
+            for r in raw["lifecycle"]["transitions"]
+            if r["action"] == "supersede" and r["from_state"] == "active"
+        )
+        row["to_state"] = "relocated"
+        with pytest.raises(ValidationError):
+            VaultConfig.model_validate(raw)
+    config = VaultConfig.model_validate(raw, context={"lifecycle_validation": "warn"})
+    lifecycle, ingestion = _build_services(
+        config,
+        graph_store,
+        lock_manager,
+        stub_content_store,
+        stub_embedding_provider,
+        stub_abstraction_provider,
+    )
+    ops = GraphOpsService(graph_store, config)
+    docs = {}
+    for name in ("old", "a", "b", "reuse"):
+        _seed_file(tmp_vault_dir, name + ".md", f"# {name}\n\n{name} body.")
+        docs[name] = (
+            await ingestion.ingest(IngestRequest(source=name + ".md", source_type="markdown"))
+        ).document.id
+    external = tmp_path / "external.md"
+    external.write_text("# External\n\nNew external bytes.")
+    links = {
+        "fork": [("old", "a"), ("old", "b")],
+        "cycle": [("old", "a"), ("a", "old")],
+        "reuse_fork": [("reuse", "a")],
+    }
+    for src, tgt in links.get(condition, []):
+        _, created = await ops._create_edge(
+            LinkRequest(
+                source_id=docs[src],
+                target_id=docs[tgt],
+                edge_type=EdgeType.SUPERSEDES,
+                rationale="existing",
+            )
+        )
+        assert created
+
+    async def snapshot():
+        return (
+            set(tmp_vault_dir.rglob("*")),
+            {d.id: d for d in await graph_store.list_all_documents()},
+            {d: await graph_store.get_edges_by_source(d) for d in docs.values()},
+        )
+
+    before = await snapshot()
+    if condition == "reserved":
+        with pytest.raises(ReservedTransitionError):
+            lifecycle.prepare_supersede(await graph_store.get_document(docs["old"]), docs["reuse"])
+        plan = EdgePlan(
+            edges=[
+                PlannedEdge(
+                    docs["reuse"], docs["old"], EdgeType.SUPERSEDES, 1, "version_chain", "v2"
+                )
+            ]
+        )
+        result = await resolve_and_execute(plan, {}, graph_store, ops, lifecycle, lock_manager)
+        assert result.edges_dropped == 1 and "relocated" in result.warnings[0].detail
+        assert await snapshot() == before
+    for force in [True] if condition == "reuse_fork" else [False, True]:
+        for dry in [True, False]:
+            request = IngestRequest(
+                source="reuse.md" if force else str(external),
+                force=force,
+                source_type="markdown",
+                predecessor_id=docs["old"],
+                dry_run=dry,
+            )
+            with pytest.raises(
+                ReservedTransitionError if condition == "reserved" else InvalidParameterError
+            ) as caught:
+                await ingestion.ingest(request)
+            if condition != "reserved":
+                assert caught.value.detail["parameter"] == "predecessor_id"
+            assert await snapshot() == before
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("manual", [None, 3, 3.0])
+async def test_numeric_tiers_control_automatic_storage(
+    graph_store, lock_manager, minimal_vault_config_dict, manual
+):
+    import json
+    from pathlib import Path
+
+    from jsonschema import validate
+
+    from sage.config import VaultConfig
+
+    await _seed(graph_store)
+    assignments = [
+        {
+            "edge_type": "bundles_with",
+            "tier": 1.0,
+            "inference_rules": [{"method": "filename_code_match"}],
+        }
+    ]
+    if manual is not None:
+        assignments.append({"edge_type": "bundles_with", "tier": manual})
+    rules = {"tier_assignments": assignments}
+    validate(rules, json.loads(Path("docs/fs/sage/edge_inference.schema.json").read_text()))
+    config = VaultConfig.model_validate(dict(minimal_vault_config_dict, edge_inference=rules))
+    ops = GraphOpsService(
+        graph_store, config, _registry((EdgeType.BUNDLES_WITH, ResolutionPolicy.TRANSITIVE_BOTH))
+    )
+    plan = await plan_batch_edges(
+        scan_items=[
+            InferenceItem(
+                SOURCE,
+                False,
+                ParsedMetadata(title="Checklist", doc_type="checklist", codes=["PV06"]),
+            )
+        ],
+        vault_services=SimpleNamespace(
+            config=config, graph_store=graph_store, graph_ops_service=ops
+        ),
+    )
+    result = await resolve_and_execute(
+        plan,
+        {},
+        graph_store,
+        ops,
+        LifecycleService(graph_store, lock_manager, config),
+        lock_manager,
+    )
+    rows = await graph_store.get_edges_by_source(SOURCE)
+    if manual is None:
+        assert result.edges_created == {"bundles_with": 1}
+        assert [(e.edge_type, e.target_id) for e in rows] == [(EdgeType.BUNDLES_WITH, TARGET)]
+    else:
+        assert result.edges_created == {} and rows == []
+    assert await graph_store.list_staging_edges() == []

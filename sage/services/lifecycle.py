@@ -55,6 +55,29 @@ from sage.services.deprecations import with_item_coverage_warnings
 from sage.storage.locks import DocumentLockManager
 
 
+def validate_transition_destination(current_state: str, action: str, to_state: str) -> None:
+    """Enforce the relocation reservation even on leniently loaded tables."""
+    lands_in_relocated = to_state == RELOCATED_STATE
+    if lands_in_relocated and action != RELOCATION_ACTION:
+        raise ReservedTransitionError(
+            current_state,
+            action,
+            to_state,
+            f"only '{RELOCATION_ACTION}' may land a document in "
+            f"'{RELOCATED_STATE}', because the relocation pointer is "
+            "required on that action alone",
+        )
+    if action == RELOCATION_ACTION and not lands_in_relocated:
+        raise ReservedTransitionError(
+            current_state,
+            action,
+            to_state,
+            f"'{RELOCATION_ACTION}' may land a document only in "
+            f"'{RELOCATED_STATE}'; landing it elsewhere would stamp a "
+            "relocation pointer onto a document that has not relocated",
+        )
+
+
 @dataclass
 class SupersedeTransition:
     """Pre-built supersede transition ready for atomic commit.
@@ -158,24 +181,7 @@ class LifecycleService:
             # the supersede branch, which builds its own update and never
             # writes a pointer, leaving exactly the document the state
             # exists to rule out and no action able to repair it.
-            if lands_in_relocated and request.action != RELOCATION_ACTION:
-                raise ReservedTransitionError(
-                    doc.lifecycle_status,
-                    request.action,
-                    to_state,
-                    f"only '{RELOCATION_ACTION}' may land a document in "
-                    f"'{RELOCATED_STATE}', because the relocation pointer is "
-                    "required on that action alone",
-                )
-            if request.action == RELOCATION_ACTION and not lands_in_relocated:
-                raise ReservedTransitionError(
-                    doc.lifecycle_status,
-                    request.action,
-                    to_state,
-                    f"'{RELOCATION_ACTION}' may land a document only in "
-                    f"'{RELOCATED_STATE}'; landing it elsewhere would stamp a "
-                    "relocation pointer onto a document that has not relocated",
-                )
+            validate_transition_destination(doc.lifecycle_status, request.action, to_state)
 
             # Checked before any write, so a relocation that cannot record
             # where the document went leaves the document exactly as it
@@ -276,7 +282,7 @@ class LifecycleService:
                 )
                 if request.dry_run:
                     try:
-                        await self._store.validate_supersession(edge)
+                        await self._store.validate_supersession(document_id, request.successor_id)
                     except LineageConflict as exc:
                         raise InvalidParameterError(
                             "successor_id", request.successor_id, str(exc)
@@ -570,6 +576,7 @@ class LifecycleService:
                 self._table.states_allowing("supersede", scope),
             )
         to_state, _ = result
+        validate_transition_destination(predecessor.lifecycle_status, "supersede", to_state)
         now = datetime.now(timezone.utc)
         predecessor_updates = {
             "lifecycle_status": to_state,

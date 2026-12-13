@@ -247,7 +247,8 @@ async def test_capture_reads_disposable_postgres_and_rehearses_promotion(
     assert await graph_store.get_staging_edge(staged.id) == staged
 
 
-def test_migration_preserves_legacy_version_inference_without_auxiliary_types():
+@pytest.mark.parametrize("explicit", [None, 1.0, 2.0])
+def test_migration_preserves_legacy_version_inference_without_auxiliary_types(explicit):
     from sage.models.edge_registry import EdgeTypeRegistry
     from sage.models.enums import EdgeType
     from sage.services.batch_inference import EdgeInferenceEngine, InferenceItem
@@ -256,6 +257,14 @@ def test_migration_preserves_legacy_version_inference_without_auxiliary_types():
     from scripts.migrate_edge_vocabulary import apply_plan, preview
 
     before = _snapshot("local", "versioned")
+    if explicit is not None:
+        before["config"]["edge_inference"]["tier_assignments"].append(
+            {
+                "edge_type": "supersedes",
+                "tier": explicit,
+                "inference_rules": [{"method": "version_chain"}],
+            }
+        )
     plan = preview(before)
     after = apply_plan(before, plan)
     assert "declarations" not in after
@@ -271,6 +280,7 @@ def test_migration_preserves_legacy_version_inference_without_auxiliary_types():
     )
     (edge,) = legacy.build_edge_plan(items, []).edges
     assert edge.edge_type == EdgeType.SUPERSEDES
+    assert type(edge.tier) is int and edge.tier == (explicit or 1)
     assert effective.build_edge_plan(items, []).edges == [edge]
     assert apply_plan(after, plan) == after
     assert apply_plan(after, plan, rollback=True) == before
@@ -319,3 +329,20 @@ def test_migration_refuses_incompatible_inference_methods(method, name):
     for command in (apply_plan, verify_readback):
         with pytest.raises(ValueError, match="conflict"):
             command(snapshot, plan)
+
+
+@pytest.mark.parametrize("tier", [True, False, 1.5, "1"])
+def test_invalid_tier_blocks_migration_and_execution(tier):
+    from sage.services.edge_inference_rules import InferenceVocabulary, effective_rules
+    from scripts.migrate_edge_vocabulary import apply_plan, preview
+
+    snapshot = _snapshot("hosted", "invalid-tier")
+    config = snapshot["config"]["edge_inference"]
+    config["tier_assignments"] = [
+        {"edge_type": "supersedes", "tier": tier, "inference_rules": [{"method": "version_chain"}]}
+    ]
+    assert effective_rules(config, "version_chain", InferenceVocabulary()) == []
+    plan = preview(snapshot)
+    assert plan["conflicts"] == ["supersedes"]
+    with pytest.raises(ValueError, match="conflict"):
+        apply_plan(snapshot, plan)

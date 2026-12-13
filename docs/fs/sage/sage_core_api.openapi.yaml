@@ -383,8 +383,8 @@ paths:
         `missing_successor_id`, `missing_relocated_to`,
         `unexpected_successor_id`, `unexpected_relocated_to`,
         `relocated_to_provenance_mismatch`, `reserved_transition`,
-        `invalid_parameter` for a `successor_id` that would fork or cycle a
-        version chain. A non-terminal `pipeline_status` is not a refusal, on `complete`
+        `invalid_parameter` for a `successor_id` that would duplicate a link,
+        fork a chain or create a cycle. A non-terminal `pipeline_status` is not a refusal, on `complete`
         or on any other action: the transition applies and the item's
         `warnings` carries the pipeline-still-in-progress advisory.
 

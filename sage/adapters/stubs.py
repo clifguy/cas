@@ -24,6 +24,7 @@ from sage.adapters.interfaces import (
     SearchResult,
     Tier3FacetSpec,
     check_linear_extension,
+    check_linear_join,
 )
 from sage.models.coverage import (
     AbstractionQuality,
@@ -1275,9 +1276,12 @@ class StubGraphStore(GraphStore):
                 return e
         return None
 
-    async def validate_supersession(self, edge: Edge) -> None:
-        check_linear_extension(
-            edge,
+    async def validate_supersession(
+        self, predecessor_id: str, successor_id: str | None = None
+    ) -> None:
+        check_linear_join(
+            predecessor_id,
+            successor_id,
             [
                 (e.source_id, e.target_id)
                 for e in self._edges.values()

@@ -46,6 +46,7 @@ from sage.adapters.interfaces import (
     Tier3FacetSpec,
     Tier3ListPredicate,
     check_linear_extension,
+    check_linear_join,
 )
 from sage.instrumentation.performance import observed_context
 from sage.instrumentation.timing import NULL_QUERY_TIMER, NullQueryTimer, QueryTimer
@@ -1261,6 +1262,13 @@ class PostgresGraphStore(GraphStore):
 
     @staticmethod
     async def _check_extension(conn: Any, edge: Edge, *, strict: bool = False) -> None:
+        pairs = await PostgresGraphStore._lineage_pairs(conn, edge.target_id, edge.source_id)
+        check_linear_extension(edge, pairs, strict=strict)
+
+    @staticmethod
+    async def _lineage_pairs(
+        conn: Any, predecessor_id: str, successor_id: str | None
+    ) -> list[tuple[str, str]]:
         async with conn.cursor(row_factory=dict_row) as cur:
             await cur.execute(
                 """WITH RECURSIVE members(id) AS (
@@ -1272,13 +1280,9 @@ class PostgresGraphStore(GraphStore):
                    )
                    SELECT source_id, target_id FROM edges
                    WHERE edge_type = 'supersedes' AND source_id IN (SELECT id FROM members)""",
-                (edge.source_id, edge.target_id),
+                (successor_id, predecessor_id),
             )
-            check_linear_extension(
-                edge,
-                [(r["source_id"], r["target_id"]) for r in await cur.fetchall()],
-                strict=strict,
-            )
+            return [(r["source_id"], r["target_id"]) for r in await cur.fetchall()]
 
     async def _exec_insert_edge(self, conn: Any, edge: Edge) -> None:
         """Issue the INSERT for an edge on ``conn`` without committing."""
@@ -1335,9 +1339,12 @@ class PostgresGraphStore(GraphStore):
 
     # --- Compound atomic operations ---
 
-    async def validate_supersession(self, edge: Edge) -> None:
+    async def validate_supersession(
+        self, predecessor_id: str, successor_id: str | None = None
+    ) -> None:
         async with self._pool.connection() as conn:
-            await self._check_extension(conn, edge, strict=True)
+            pairs = await self._lineage_pairs(conn, predecessor_id, successor_id)
+            check_linear_join(predecessor_id, successor_id, pairs)
 
     async def repair_chain_atomic(
         self, removals: list[tuple[str, str, str]], additions: list[tuple[Edge, dict]]

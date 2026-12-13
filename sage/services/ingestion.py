@@ -154,6 +154,7 @@ from sage.services.filename_parser import FilenameParser, ParsedMetadata
 from sage.services.graph_ops import supersedes_heads
 from sage.services.identifier_mention_inference import infer_identifier_mentions_for_document
 from sage.services.identity import generate_document_id
+from sage.services.lifecycle import validate_transition_destination
 from sage.services.passage_split import (
     MAX_TOKENIZATION_CHARACTERS,
     embedding_input,
@@ -1717,6 +1718,14 @@ class IngestionService:
                 )
             return result
 
+    async def _validate_ingest_lineage(
+        self, predecessor_id: str, successor_id: str | None = None
+    ) -> None:
+        try:
+            await self._store.validate_supersession(predecessor_id, successor_id)
+        except LineageConflict as exc:
+            raise InvalidParameterError("predecessor_id", predecessor_id, str(exc)) from exc
+
     async def _validate_without_bytes(
         self, request: IngestRequest
     ) -> tuple[IngestRequest, SourceAdapter, Document | None, list[DryRunValidator]]:
@@ -1762,12 +1771,10 @@ class IngestionService:
             predecessor = await self._store.get_document(request.predecessor_id)
             if predecessor is None:
                 raise DocumentNotFoundError(request.predecessor_id)
-            if (
-                self._transition_table.validate_transition(
-                    predecessor.lifecycle_status, "supersede", document_scope(predecessor.doc_type)
-                )
-                is None
-            ):
+            transition = self._transition_table.validate_transition(
+                predecessor.lifecycle_status, "supersede", document_scope(predecessor.doc_type)
+            )
+            if transition is None:
                 raise SupersedeTargetNotActiveError(
                     request.predecessor_id,
                     predecessor.lifecycle_status,
@@ -1775,10 +1782,12 @@ class IngestionService:
                         "supersede", document_scope(predecessor.doc_type)
                     ),
                 )
-            if await self._store.has_supersedes_successor(predecessor.id):
-                raise InvalidParameterError(
-                    "predecessor_id", predecessor.id, "the predecessor already has a successor"
-                )
+            validate_transition_destination(
+                predecessor.lifecycle_status, "supersede", transition[0]
+            )
+            # Check the full predecessor component before retaining any file.
+            # The final transaction also checks the actual successor under lock.
+            await self._validate_ingest_lineage(predecessor.id)
             ran.append(DryRunValidator.PREDECESSOR)
 
         # The doc_type vocabulary gate reads only the caller's metadata and
@@ -1833,6 +1842,8 @@ class IngestionService:
         force_target: Document | None = None
         if request.force and request.sha256 is not None:
             force_target = await self._resolve_force_target(request, request.sha256)
+            if predecessor is not None and force_target is not None:
+                await self._validate_ingest_lineage(predecessor.id, force_target.id)
             if request.document_id is not None:
                 ran.append(DryRunValidator.FORCE_PIN)
         if request.tier3_metadata is not None:
@@ -2047,6 +2058,8 @@ class IngestionService:
                 else None
             )
 
+            if predecessor is not None and force_target is not None:
+                await self._validate_ingest_lineage(predecessor.id, force_target.id)
             if resident:
                 # Nothing to retain: the bytes are already on the store and
                 # this call only re-projects them.
@@ -2700,12 +2713,8 @@ class IngestionService:
             )
         if reused is not None:
             self._refuse_retype_out_of_scope(reused, resolved_doc_type)
-            if predecessor is not None and self._lifecycle_service is not None:
-                proposed = self._lifecycle_service.prepare_supersede(predecessor, reused.id)
-                try:
-                    await self._store.validate_supersession(proposed.edge)
-                except LineageConflict as exc:
-                    raise InvalidParameterError("predecessor_id", predecessor.id, str(exc)) from exc
+            if predecessor is not None:
+                await self._validate_ingest_lineage(predecessor.id, reused.id)
 
         return IngestPreview(
             dry_run=True,

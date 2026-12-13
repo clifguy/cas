@@ -895,19 +895,34 @@ def check_linear_extension(
     source, target = edge.source_id, edge.target_id
     if target is None or edge.edge_type != "supersedes":
         raise LineageConflict("expected a supersedes link with a predecessor")
+    check_linear_join(target, source, pairs, strict=strict)
+
+
+def check_linear_join(
+    target: str, source: str | None, pairs: Sequence[tuple[str, str]], *, strict: bool = True
+) -> None:
+    """Check both components, or only the predecessor for an unallocated successor."""
     if (source, target) in pairs:
         if strict:
             raise LineageConflict("supersedes link already exists")
         return
     older: dict[str, list[str]] = {}
     newer: dict[str, list[str]] = {}
-    for a, b in [*pairs, (source, target)]:
+    for a, b in pairs:
         older.setdefault(a, []).append(b)
         newer.setdefault(b, []).append(a)
+    if source is None:
+        if target in newer:
+            raise LineageConflict("the predecessor already has a successor")
+        walks = [(target, older)]
+    else:
+        older.setdefault(source, []).append(target)
+        newer.setdefault(target, []).append(source)
+        walks = [(source, newer), (target, older)]
     # Walk outwards from the proposed join. A repeated vertex in either
     # direction is a cycle, including a join within the same chain.
     visited = set()
-    for start, direction in ((source, newer), (target, older)):
+    for start, direction in walks:
         node = start
         while True:
             if node in visited or len(older.get(node, ())) > 1 or len(newer.get(node, ())) > 1:
@@ -1392,8 +1407,10 @@ class GraphStore(ABC):
         """Look up an edge by its (source, target, type) natural key."""
 
     @abstractmethod
-    async def validate_supersession(self, edge: Edge) -> None:
-        """Preview a strict supersession against current lineage without writing."""
+    async def validate_supersession(
+        self, predecessor_id: str, successor_id: str | None = None
+    ) -> None:
+        """Preview a strict join. An absent successor means a new document."""
 
     @abstractmethod
     async def repair_chain_atomic(

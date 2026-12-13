@@ -88,6 +88,13 @@ def inference_rule_issue(
     return None
 
 
+def inference_tier(value: object) -> int | None:
+    """JSON Schema integers include 1.0, 2.0 and 3.0 and exclude booleans."""
+    if type(value) in (int, float) and value in (1, 2, 3):
+        return int(value)
+    return None
+
+
 def effective_rules(
     edge_inference: object, method: str, registry: InferenceVocabulary
 ) -> list[tuple[EdgeType, int, dict]]:
@@ -97,8 +104,8 @@ def effective_rules(
     # and assignments for a different method still govern the same type.
     for assignment in inference_assignments(edge_inference):
         value = assignment.get("edge_type")
-        tier = assignment.get("tier")
-        if isinstance(value, str) and value in EdgeType and type(tier) is int and tier in (1, 2, 3):
+        tier = inference_tier(assignment.get("tier"))
+        if isinstance(value, str) and value in EdgeType and tier is not None:
             by_type.setdefault(EdgeType(value), set()).add(tier)
     for assignment, rule in assigned_method(edge_inference, method):
         try:
@@ -106,7 +113,7 @@ def effective_rules(
         except ValueError:
             logger.warning("Unknown edge type %r for %s", assignment.get("edge_type"), method)
             continue
-        tier = assignment.get("tier")
+        tier = inference_tier(assignment.get("tier"))
         if (
             "tier" not in assignment
             and registry.legacy
@@ -114,9 +121,12 @@ def effective_rules(
             and edge_type == EdgeType.REFERENCES
         ):
             tier = 1
-        if type(tier) is not int or tier not in (1, 2, 3):
+        if tier is None:
             logger.warning(
-                "Skipping inference rule %s -> %s: invalid tier %r", method, edge_type, tier
+                "Skipping inference rule %s -> %s: invalid tier %r",
+                method,
+                edge_type,
+                assignment.get("tier"),
             )
             continue
         by_type.setdefault(edge_type, set()).add(tier)

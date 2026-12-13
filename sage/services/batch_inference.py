@@ -42,8 +42,8 @@ from datetime import datetime, timezone
 from typing import TYPE_CHECKING
 
 from sage.adapters.interfaces import ContentStore, GraphStore, NaturalKeyConflict
-from sage.api.errors import SupersedeTargetNotActiveError
-from sage.config import document_scope, render_state_set
+from sage.api.errors import ReservedTransitionError, SupersedeTargetNotActiveError
+from sage.config import RELOCATED_STATE, document_scope, render_state_set
 from sage.models.enums import EdgeType, RationaleKind
 from sage.models.schemas import Edge, EdgeWarning, LinkRequest, StagingEdge
 from sage.services.edge_inference_rules import (
@@ -721,7 +721,7 @@ async def resolve_and_execute(
     # predecessor. The set is the vault-wide union over doc_types; whether a
     # target may be superseded, and the states its refusal names, are read
     # for the target's own doc_type where it is validated below.
-    landing_states = transition_table.landing_states("supersede")
+    landing_states = transition_table.landing_states("supersede") - {RELOCATED_STATE}
 
     # Pass 1 -- settle every edge without writing anything. A Tier-1
     # supersedes whose target cannot be superseded has to be known before
@@ -967,7 +967,7 @@ async def resolve_and_execute(
                         target=members[0].target_id,
                         edge_type=EdgeType.SUPERSEDES.value,
                         reason="supersede_target_not_transitionable"
-                        if isinstance(exc, SupersedeTargetNotActiveError)
+                        if isinstance(exc, (ReservedTransitionError, SupersedeTargetNotActiveError))
                         else "edge_creation_failed",
                         detail=str(exc),
                     )
@@ -1059,7 +1059,7 @@ async def resolve_and_execute(
                         rationale=planned.evidence,
                         rationale_kind=rationale_kind,
                     )
-                except SupersedeTargetNotActiveError as exc:
+                except (ReservedTransitionError, SupersedeTargetNotActiveError) as exc:
                     # The fresh state no longer permits the transition the
                     # settlement approved: a racer moved the target in
                     # between. That includes a move into a landing state --
