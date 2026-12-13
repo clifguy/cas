@@ -1247,7 +1247,6 @@ class StubGraphStore(GraphStore):
         on_conflict: OnConflict = "raise",
         *,
         require_linear: bool = False,
-        replacing: tuple[str, ...] = (),
     ) -> tuple[Edge, bool]:
         existing = await self.find_edge_by_natural_key(
             edge.source_id, edge.target_id, edge.edge_type
@@ -1263,7 +1262,6 @@ class StubGraphStore(GraphStore):
                     (e.source_id, e.target_id)
                     for e in self._edges.values()
                     if e.edge_type == "supersedes"
-                    and not (e.id in replacing and e.rationale_kind == "version_chain")
                 ],
             )
         self._edges[edge.id] = edge
@@ -1277,13 +1275,27 @@ class StubGraphStore(GraphStore):
                 return e
         return None
 
+    async def validate_supersession(self, edge: Edge) -> None:
+        check_linear_extension(
+            edge,
+            [
+                (e.source_id, e.target_id)
+                for e in self._edges.values()
+                if e.edge_type == "supersedes"
+            ],
+            strict=True,
+        )
+
+    async def repair_chain_atomic(
+        self, removals: list[tuple[str, str, str]], additions: list[tuple[Edge, dict]]
+    ) -> None:
+        raise self._unsupported("repair_chain_atomic")
+
     async def supersede_atomic(
         self,
         predecessor_id: str,
         predecessor_updates: dict,
         edge: Edge,
-        *,
-        replacing: tuple[str, ...] = (),
     ) -> Document | None:
         raise self._unsupported("supersede_atomic")
 
@@ -1294,6 +1306,7 @@ class StubGraphStore(GraphStore):
         predecessor_updates: dict,
         edge: Edge,
         *,
+        reuse_updates: dict | None = None,
         processing_stage: str | None = None,
     ) -> tuple[Document, Document]:
         raise self._unsupported("insert_with_supersede_atomic")
@@ -1325,7 +1338,9 @@ class StubGraphStore(GraphStore):
         raise self._unsupported("get_supersedes_lineage")
 
     async def has_supersedes_successor(self, doc_id: str) -> bool:
-        raise self._unsupported("has_supersedes_successor")
+        return any(
+            e.edge_type == "supersedes" and e.target_id == doc_id for e in self._edges.values()
+        )
 
     async def has_supersedes_predecessor(self, doc_id: str) -> bool:
         raise self._unsupported("has_supersedes_predecessor")

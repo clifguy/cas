@@ -40,6 +40,7 @@ from sage.adapters.interfaces import (
     TIER3_FIELD_PREFIX,
     FacetFieldCounts,
     GraphStore,
+    LineageConflict,
     NaturalKeyConflict,
     StorageQueryError,
     Tier3FacetSpec,
@@ -1221,7 +1222,6 @@ class PostgresGraphStore(GraphStore):
         on_conflict: OnConflict = "raise",
         *,
         require_linear: bool = False,
-        replacing: tuple[str, ...] = (),
     ) -> tuple[Edge, bool]:
         with self._query_timer.measure("insert_edge"):
             try:
@@ -1232,7 +1232,7 @@ class PostgresGraphStore(GraphStore):
                         conn.transaction(), "graph.begin", "graph.commit", "graph.rollback"
                     ):
                         if require_linear:
-                            await self._lock_linear_extension(conn, edge, replacing)
+                            await self._lock_linear_extension(conn, edge)
                         await self._exec_insert_edge(conn, edge)
             except pg_errors.UniqueViolation as exc:
                 if exc.diag.constraint_name == _EDGES_UNIQ_INDEX:
@@ -1249,17 +1249,18 @@ class PostgresGraphStore(GraphStore):
             return edge, True
 
     @staticmethod
-    async def _lock_linear_extension(
-        conn: Any, edge: Edge, replacing: tuple[str, ...] = ()
-    ) -> None:
+    async def _lock_linear_extension(conn: Any, edge: Edge) -> None:
         """Serialize the chain check and write before taking document locks.
 
         The supersedes trigger updates the predecessor. Both compound
         writers must take the edge lock first as well, or their document
         updates can deadlock with that trigger. Read again after waiting.
-        A batch may add replacements before removing its own inferred links.
         """
         await conn.execute("LOCK TABLE edges IN SHARE ROW EXCLUSIVE MODE")
+        await PostgresGraphStore._check_extension(conn, edge)
+
+    @staticmethod
+    async def _check_extension(conn: Any, edge: Edge, *, strict: bool = False) -> None:
         async with conn.cursor(row_factory=dict_row) as cur:
             await cur.execute(
                 """WITH RECURSIVE members(id) AS (
@@ -1269,20 +1270,14 @@ class PostgresGraphStore(GraphStore):
                      FROM edges e JOIN members m ON e.source_id = m.id OR e.target_id = m.id
                      WHERE e.edge_type = 'supersedes'
                    )
-                   SELECT id, source_id, target_id, rationale_kind FROM edges
+                   SELECT source_id, target_id FROM edges
                    WHERE edge_type = 'supersedes' AND source_id IN (SELECT id FROM members)""",
                 (edge.source_id, edge.target_id),
             )
             check_linear_extension(
                 edge,
-                [
-                    (r["source_id"], r["target_id"])
-                    for r in await cur.fetchall()
-                    if not (
-                        str(r["id"]) in replacing
-                        and r["rationale_kind"] == RationaleKind.VERSION_CHAIN
-                    )
-                ],
+                [(r["source_id"], r["target_id"]) for r in await cur.fetchall()],
+                strict=strict,
             )
 
     async def _exec_insert_edge(self, conn: Any, edge: Edge) -> None:
@@ -1340,13 +1335,38 @@ class PostgresGraphStore(GraphStore):
 
     # --- Compound atomic operations ---
 
+    async def validate_supersession(self, edge: Edge) -> None:
+        async with self._pool.connection() as conn:
+            await self._check_extension(conn, edge, strict=True)
+
+    async def repair_chain_atomic(
+        self, removals: list[tuple[str, str, str]], additions: list[tuple[Edge, dict]]
+    ) -> None:
+        # No intermediate topology is visible. A stale plan, a curated
+        # link or a refusal on the last insertion rolls back every change.
+        async with self._pool.connection() as conn, conn.transaction():
+            await conn.execute("LOCK TABLE edges IN SHARE ROW EXCLUSIVE MODE")
+            for edge_id, source, target in removals:
+                deleted = await conn.execute(
+                    """DELETE FROM edges WHERE id=%s AND source_id=%s AND target_id=%s
+                    AND edge_type='supersedes' AND rationale_kind='version_chain'""",
+                    (edge_id, source, target),
+                )
+                if deleted.rowcount != 1:
+                    raise LineageConflict("replacement requires the original inferred version link")
+            for edge, updates in additions:
+                await self._check_extension(conn, edge, strict=True)
+                if updates:
+                    await self._exec_update_document(
+                        conn, edge.target_id, {**updates, "is_chain_head": False}
+                    )
+                await self._exec_insert_edge(conn, edge)
+
     async def supersede_atomic(
         self,
         predecessor_id: str,
         predecessor_updates: dict,
         edge: Edge,
-        *,
-        replacing: tuple[str, ...] = (),
     ) -> Document | None:
         updates_with_chain_head = {**predecessor_updates, "is_chain_head": False}
         try:
@@ -1356,7 +1376,7 @@ class PostgresGraphStore(GraphStore):
                 async with observed_context(
                     conn.transaction(), "graph.begin", "graph.commit", "graph.rollback"
                 ):
-                    await self._lock_linear_extension(conn, edge, replacing)
+                    await self._lock_linear_extension(conn, edge)
                     await self._exec_update_document(conn, predecessor_id, updates_with_chain_head)
                     await self._exec_insert_edge(conn, edge)
         except pg_errors.UniqueViolation as exc:
@@ -1374,6 +1394,7 @@ class PostgresGraphStore(GraphStore):
         predecessor_updates: dict,
         edge: Edge,
         *,
+        reuse_updates: dict | None = None,
         processing_stage: str | None = None,
     ) -> tuple[Document, Document]:
         updates_with_chain_head = {**predecessor_updates, "is_chain_head": False}
@@ -1384,11 +1405,17 @@ class PostgresGraphStore(GraphStore):
                 async with observed_context(
                     conn.transaction(), "graph.begin", "graph.commit", "graph.rollback"
                 ):
-                    await self._lock_linear_extension(conn, edge)
+                    await conn.execute("LOCK TABLE edges IN SHARE ROW EXCLUSIVE MODE")
+                    await self._check_extension(conn, edge, strict=True)
                     await self._exec_update_document(conn, predecessor_id, updates_with_chain_head)
-                    await self._exec_insert_document(
-                        conn, new_doc, processing_stage=processing_stage
-                    )
+                    if reuse_updates is None:
+                        await self._exec_insert_document(
+                            conn, new_doc, processing_stage=processing_stage
+                        )
+                    elif not await self._exec_update_document(
+                        conn, new_doc.id, dict(reuse_updates), processing_stage=processing_stage
+                    ):
+                        raise LineageConflict("successor no longer exists")
                     await self._exec_insert_edge(conn, edge)
                     # Return this admission's committed state, including edge
                     # effects, rather than hydrating a later owner's fence.

@@ -84,7 +84,7 @@ class _SupersedeOps:
         self.linked = []
         self.unlinked = []
 
-    async def _create_edge(self, request, *, replacing=None):
+    async def _create_edge(self, request, *, require_linear=False):
         self.linked.append(request)
         from unittest.mock import MagicMock
 
@@ -147,7 +147,7 @@ class _SupersedeStore:
             self._docs[doc_id] = updates["lifecycle_status"]
         return None
 
-    async def supersede_atomic(self, predecessor_id, predecessor_updates, edge, *, replacing=()):
+    async def supersede_atomic(self, predecessor_id, predecessor_updates, edge):
         key = (edge.source_id, edge.target_id, edge.edge_type.value)
         if key in self._edge_keys:
             raise NaturalKeyConflict(edge.source_id, edge.target_id, edge.edge_type.value)
@@ -1136,9 +1136,7 @@ class TestTwoPhaseOrchestration:
         )
 
         class _WriteFailingStore(_SupersedeStore):
-            async def supersede_atomic(
-                self, predecessor_id, predecessor_updates, edge, *, replacing=()
-            ):
+            async def supersede_atomic(self, predecessor_id, predecessor_updates, edge):
                 raise RuntimeError("settlement write failed")
 
         class _RecordingContentStore(StubContentStore):
@@ -1361,7 +1359,7 @@ class TestTwoPhaseOrchestration:
     async def test_ei_049_write_failing_replacement_withholds_its_removals(self):
         """A removal never commits ahead of a replacement that failed to land.
 
-        The adds run first; a repair group whose Tier-1 supersedes add
+        A repair group whose Tier-1 supersedes add
         fails on write keeps its removals, so the chain ends no shorter
         than it was found. Settlement-time withholding (the refused-add
         case) already held; this is the write-failure half of the same
@@ -1397,9 +1395,7 @@ class TestTwoPhaseOrchestration:
         )
 
         class _WriteFailingStore(_SupersedeStore):
-            async def supersede_atomic(
-                self, predecessor_id, predecessor_updates, edge, *, replacing=()
-            ):
+            async def repair_chain_atomic(self, removals, additions):
                 raise RuntimeError("settlement write failed")
 
         mock_ops = _SupersedeOps()

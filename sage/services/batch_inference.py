@@ -23,10 +23,9 @@ Public entry points:
   ``EdgePlan``. This is what ``BatchIngestService._build_edge_plan``
   invokes during Phase 1.
 * ``resolve_and_execute`` -- Phase 2 executor. Resolves file paths to
-  document IDs and writes Tier 1 edges via ``GraphOpsService._create_edge``
-  (or, for a supersession carrying a lifecycle transition,
-  ``GraphStore.supersede_atomic`` under the per-predecessor lock) and
-  Tier 2 edges via ``GraphStore.insert_staging_edge``.
+  document IDs. Tier 1 standalone links use GraphOpsService or the atomic
+  supersede operation. Groups with removals use GraphStore.repair_chain_atomic
+  under sorted predecessor locks. Tier 2 proposals go to staging.
 
 The provenance gate inside ``_chain_repair_plan`` (CAS-ADR-019) is the
 canonical implementation of that decision; relocations must preserve it
@@ -37,6 +36,7 @@ from __future__ import annotations
 
 import logging
 import uuid
+from contextlib import AsyncExitStack
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING
@@ -157,12 +157,8 @@ _REFUSED = "refused"
 class _SettledEdge:
     """A planned edge with its ids resolved and its disposition decided.
 
-    Settlement is separated from execution because chain repair's removals
-    must not commit while a replacement add is already known to be
-    refused; deciding every edge first is what lets the removal pass
-    consult that outcome. Settling an add does not make it creatable --
-    the write can still fail -- so this ordering closes the refusal case
-    only.
+    Settlement lets the executor withhold an entire replacement group
+    before writing. The group transaction handles failures during writes.
     """
 
     planned: PlannedEdge
@@ -635,23 +631,15 @@ async def resolve_and_execute(
     ``chunk_lifecycle_sync_failed`` with the document and chunk stores left
     disagreeing until the next reprojection.
 
-    Because the settlement runs first, it also constrains the removal pass.
+    Settlement determines which groups can attempt replacement.
     Chain repair emits removals and the adds that replace them; both carry
     the same ``repair_group``. If any Tier-1 ``supersedes`` add in a group
     is refused, that group's removals are withheld and its remaining adds
     are dropped -- committing the removal would sever a chain the refused
     add was meant to re-link, and creating the surviving adds alongside the
-    edge that was kept would branch it. The adds are written before the
-    removals they replace, and a group whose add fails at write time joins
-    the withheld set, so a removal never commits ahead of a replacement
-    that does not exist: an interrupted repair leaves extra edges, never a
-    severed chain.
-
-    The residuals, stated exactly: the chunk sync is best-effort; the
-    already-landed case links against the advisory settlement read with
-    no lock; the convergence write is a single unguarded call; and a
-    partially landed repair group keeps both its old and its new edges
-    until a rerun converges it.
+    edge that was kept would branch it. Each group with removals locks
+    its targets in sorted order and commits the exact inferred deletions,
+    lifecycle transitions and new links together. Chunk sync follows commit.
 
     Args:
         edge_plan: The pre-ingest edge plan.
@@ -659,7 +647,7 @@ async def resolve_and_execute(
             successfully ingested files.
         graph_store: For staging edge insertion and the atomic supersede
             commit.
-        graph_ops_service: For Tier 1 link() and unlink() calls.
+        graph_ops_service: For vocabulary checks and standalone Tier 1 links.
         lifecycle_service: The vault's lifecycle service. Supplies the
             transition table the settlement reads and builds each
             supersession's writes, so this path validates and commits
@@ -737,7 +725,7 @@ async def resolve_and_execute(
 
     # Pass 1 -- settle every edge without writing anything. A Tier-1
     # supersedes whose target cannot be superseded has to be known before
-    # the removal pass runs, so that chain repair does not commit a removal
+    # the replacement transaction starts, so that chain repair does not commit a removal
     # whose replacement has already been refused.
     registry = getattr(graph_ops_service, "inference_vocabulary", None) or InferenceVocabulary()
     settled: list[_SettledEdge] = []
@@ -903,26 +891,109 @@ async def resolve_and_execute(
                 )
             )
 
-    # Pass 2 -- a repair group with a refused Tier-1 supersedes add is
-    # withheld whole. Only groups that actually carry removals: elsewhere a
-    # refused add is simply dropped, which takes nothing away.
-    groups_with_removals = {r.repair_group for r in edge_plan.removals if r.repair_group}
-    withheld_groups = {
-        s.planned.repair_group
-        for s in settled
-        if s.disposition is _REFUSED
-        and s.planned.repair_group in groups_with_removals
-        and s.planned.tier == 1
-        and s.planned.edge_type == EdgeType.SUPERSEDES
-    }
+    # Pass 2 -- commit each replacement group as a unit. Disjoint groups
+    # and standalone links may still proceed if a repair cannot land.
+    groups: dict[str, list[PlannedEdgeRemoval]] = {}
+    for removal in edge_plan.removals:
+        if removal.repair_group:
+            groups.setdefault(removal.repair_group, []).append(removal)
+        else:
+            result.warnings.append(
+                EdgeWarning(
+                    source=removal.source_id,
+                    target=removal.target_id,
+                    edge_type=removal.edge_type.value,
+                    reason="chain_repair_withheld",
+                    detail="Missing replacement group",
+                )
+            )
+    for key, removals in groups.items():
+        members = [e for e in settled if e.planned.repair_group == key]
+        refused = [e for e in members if e.disposition is _REFUSED]
+        if refused:
+            result.warnings.extend(e.warning for e in refused if e.warning is not None)
+        elif members:
+            additions = []
+            try:
+                async with AsyncExitStack() as locks:
+                    for target in sorted({e.target_id for e in members}):
+                        await locks.enter_async_context(lock_manager.lock(target))
+                    for member in members:
+                        plan = member.planned
+                        if (
+                            plan.tier != 1
+                            or plan.method != "version_chain"
+                            or plan.edge_type != EdgeType.SUPERSEDES
+                        ):
+                            raise ValueError("expected an automatic version-chain replacement")
+                        fresh = await graph_store.get_document(member.target_id)
+                        if fresh is None:
+                            raise ValueError("missing replacement target")
+                        if member.supersede_to_state is not None:
+                            transition = lifecycle_service.prepare_supersede(
+                                fresh,
+                                member.source_id,
+                                rationale=plan.evidence,
+                                rationale_kind=RationaleKind.VERSION_CHAIN,
+                            )
+                            additions.append((transition.edge, transition.predecessor_updates))
+                        elif fresh.lifecycle_status in landing_states:
+                            link = lifecycle_service.supersession_edge(
+                                member.target_id,
+                                member.source_id,
+                                datetime.now(timezone.utc),
+                                plan.evidence,
+                                RationaleKind.VERSION_CHAIN,
+                            )
+                            additions.append((link, {}))
+                        else:
+                            raise ValueError("replacement target changed lifecycle state")
+                    await graph_store.repair_chain_atomic(
+                        [(r.edge_id, r.source_id, r.target_id) for r in removals], additions
+                    )
+                    for link, fields in additions:
+                        if fields:
+                            await _sync_chunk_lifecycle(
+                                link.source_id,
+                                link.target_id,
+                                link.edge_type.value,
+                                fields["lifecycle_status"],
+                            )
+            except Exception as exc:
+                logger.exception("Failed to repair supersedes group %s", key)
+                result.warnings.append(
+                    EdgeWarning(
+                        source=members[0].source_id,
+                        target=members[0].target_id,
+                        edge_type=EdgeType.SUPERSEDES.value,
+                        reason="supersede_target_not_transitionable"
+                        if isinstance(exc, SupersedeTargetNotActiveError)
+                        else "edge_creation_failed",
+                        detail=str(exc),
+                    )
+                )
+            else:
+                result.edges_removed += len(removals)
+                kind = EdgeType.SUPERSEDES.value
+                result.edges_created[kind] = result.edges_created.get(kind, 0) + len(additions)
+                continue
+        result.edges_dropped += len(members)
+        for r in removals:
+            result.warnings.append(
+                EdgeWarning(
+                    source=r.source_id,
+                    target=r.target_id,
+                    edge_type=r.edge_type.value,
+                    reason="chain_repair_withheld",
+                    detail="Existing link kept because the replacement failed",
+                )
+            )
 
-    # Pass 3 -- adds, written before the removals they replace. A repair
-    # group whose replacement fails at write time joins the withheld set
-    # below, so the removal pass never commits a removal whose
-    # replacement does not exist; an interruption between the passes
-    # leaves extra edges, never a severed chain.
+    # Pass 3 -- standalone adds and staged proposals.
     for entry in settled:
         planned = entry.planned
+        if planned.repair_group in groups:
+            continue
         source_id = entry.source_id
         target_id = entry.target_id
 
@@ -932,19 +1003,6 @@ async def resolve_and_execute(
                 result.warnings.append(entry.warning)
             continue
 
-        if planned.repair_group in withheld_groups:
-            # Sound on its own, but its repair group was withheld; creating
-            # it alongside the edge that was kept would branch the chain.
-            result.edges_dropped += 1
-            continue
-
-        # Only the replacement links from this exact repair may overlap
-        # a supersedes link scheduled for removal. The store checks provenance.
-        replacing = tuple(
-            r.edge_id
-            for r in edge_plan.removals
-            if planned.repair_group and r.repair_group == planned.repair_group
-        )
         # Every auto-inference method stamps its provenance prefix
         # on the evidence string above; derive the typed discriminator
         # from that prefix so the LinkRequest and StagingEdge land with
@@ -981,8 +1039,6 @@ async def resolve_and_execute(
                             detail=str(exc),
                         )
                     )
-                    if planned.repair_group in groups_with_removals:
-                        withheld_groups.add(planned.repair_group)
                     continue
                 if fresh_target is None:
                     result.edges_dropped += 1
@@ -995,8 +1051,6 @@ async def resolve_and_execute(
                             detail=f"Cannot supersede document {target_id}: no such document",
                         )
                     )
-                    if planned.repair_group in groups_with_removals:
-                        withheld_groups.add(planned.repair_group)
                     continue
                 try:
                     transition = lifecycle_service.prepare_supersede(
@@ -1029,8 +1083,6 @@ async def resolve_and_execute(
                             detail=exc.message,
                         )
                     )
-                    if planned.repair_group in groups_with_removals:
-                        withheld_groups.add(planned.repair_group)
                     continue
 
                 to_state = transition.predecessor_updates["lifecycle_status"]
@@ -1039,7 +1091,6 @@ async def resolve_and_execute(
                         target_id,
                         transition.predecessor_updates,
                         transition.edge,
-                        replacing=replacing,
                     )
                 except NaturalKeyConflict:
                     # The edge already exists but the target still needs
@@ -1095,8 +1146,6 @@ async def resolve_and_execute(
                             detail=str(exc),
                         )
                     )
-                    if planned.repair_group in groups_with_removals:
-                        withheld_groups.add(planned.repair_group)
                     continue
 
                 key = planned.edge_type.value
@@ -1124,7 +1173,7 @@ async def resolve_and_execute(
                         rationale=planned.evidence,
                         rationale_kind=rationale_kind,
                     ),
-                    replacing=replacing if planned.edge_type == EdgeType.SUPERSEDES else None,
+                    require_linear=planned.edge_type == EdgeType.SUPERSEDES,
                 )
                 key = planned.edge_type.value
                 if created:
@@ -1164,59 +1213,6 @@ async def resolve_and_execute(
                     target=target_id,
                     edge_type=planned.edge_type.value,
                     reason="edge_creation_failed",
-                    detail=str(exc),
-                )
-            )
-            if (
-                planned.tier == 1
-                and planned.edge_type == EdgeType.SUPERSEDES
-                and planned.repair_group in groups_with_removals
-            ):
-                withheld_groups.add(planned.repair_group)
-            continue
-
-    # Pass 4 -- removals, after every replacement add has landed. Chain
-    # repair drops superseded predecessor edges only once the edges that
-    # replace them exist, except where the replacement was refused or
-    # failed to land above.
-    for removal in edge_plan.removals:
-        if removal.repair_group in withheld_groups:
-            logger.warning(
-                "Chain-repair removal of edge %s (%s -> %s) withheld: a replacement "
-                "supersedes edge in the same repair could not be created",
-                removal.edge_id,
-                removal.source_id,
-                removal.target_id,
-            )
-            result.warnings.append(
-                EdgeWarning(
-                    source=removal.source_id,
-                    target=removal.target_id,
-                    edge_type=removal.edge_type.value,
-                    reason="chain_repair_withheld",
-                    detail=f"Existing edge {removal.source_id} -> {removal.target_id} kept: "
-                    "a replacement supersedes edge in the same repair was refused "
-                    "or failed to land, and removing this one would leave the "
-                    "chain shorter than it was found",
-                )
-            )
-            continue
-        try:
-            await graph_ops_service.unlink(removal.edge_id)
-            result.edges_removed += 1
-        except Exception as exc:
-            logger.exception(
-                "Failed to remove edge %s (%s -> %s)",
-                removal.edge_id,
-                removal.source_id,
-                removal.target_id,
-            )
-            result.warnings.append(
-                EdgeWarning(
-                    source=removal.source_id,
-                    target=removal.target_id,
-                    edge_type=removal.edge_type.value,
-                    reason="edge_removal_failed",
                     detail=str(exc),
                 )
             )

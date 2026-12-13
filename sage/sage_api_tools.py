@@ -1112,11 +1112,7 @@ def register_sage_tools(
         dry_run: model_param(bool, BulkLifecycleRequest, "dry_run") = False,
         agent: model_param(str | None, BulkLifecycleRequest, "agent") = None,
     ) -> dict:
-        """Apply one or more lifecycle state transitions to documents.
-
-        Accepts ``items`` as a list of N>=1 per-item transition requests;
-        ``items=[{...}]`` is the single-transition form. This is the sole
-        MCP entry point for lifecycle transitions.
+        """Apply lifecycle transitions. For one transition, pass a single entry in ``items``.
 
         The ``action`` vocabulary is vault-config-defined, not a fixed
         SAGE-wide set. Call with ``dry_run=true`` to learn it without

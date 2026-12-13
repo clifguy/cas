@@ -312,7 +312,7 @@ class GraphOpsService:
         return await self._create_edge_impl(request, on_conflict="raise")
 
     async def _create_edge(
-        self, request: LinkRequest, *, replacing: tuple[str, ...] | None = None
+        self, request: LinkRequest, *, require_linear: bool = False
     ) -> tuple[Edge, bool]:
         """Idempotent variant of ``_create_edge_strict``. Returns ``(edge, created)``.
 
@@ -342,7 +342,9 @@ class GraphOpsService:
         The would-be edge on the create path carries the nil-UUID
         sentinel id.
         """
-        response = await self._create_edge_impl(request, on_conflict="noop", replacing=replacing)
+        response = await self._create_edge_impl(
+            request, on_conflict="noop", require_linear=require_linear
+        )
         return response.edge, response.created
 
     async def create_edges(self, request: BulkLinkRequest) -> BulkLinkResponse:
@@ -468,7 +470,7 @@ class GraphOpsService:
         *,
         on_conflict: str,
         from_staging: bool = False,
-        replacing: tuple[str, ...] | None = None,
+        require_linear: bool = False,
     ) -> LinkResponse:
         """Shared implementation used by ``_create_edge_strict`` and ``_create_edge``.
 
@@ -668,13 +670,12 @@ class GraphOpsService:
                     dry_run=False,
                 )
 
-            if (from_staging or replacing is not None) and edge.edge_type == EdgeType.SUPERSEDES:
+            if (from_staging or require_linear) and edge.edge_type == EdgeType.SUPERSEDES:
                 try:
                     stored_edge, created = await self._store.insert_edge(
                         edge,
                         on_conflict=on_conflict,
                         require_linear=True,
-                        replacing=replacing or (),
                     )
                 except LineageConflict as exc:
                     raise InferenceRuleError(str(exc)) from exc

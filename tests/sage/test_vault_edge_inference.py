@@ -655,3 +655,159 @@ async def test_repair_can_replace_only_its_own_inferred_links(
         (newest,) = await graph_store.get_edges_by_source(SOURCE)
         (earlier,) = await graph_store.get_edges_by_source(middle.id)
         assert newest.target_id == middle.id and earlier.target_id == TARGET
+
+
+@pytest.mark.asyncio
+async def test_repair_rejects_partial_chain(graph_store, minimal_config, lock_manager):
+    ops = GraphOpsService(graph_store, minimal_config)
+    lifecycle = LifecycleService(graph_store, lock_manager, minimal_config)
+
+    def mk(v):
+        return "11223344_v" + str(v)
+
+    def item(v):
+        return InferenceItem(
+            mk(v),
+            v in [1, 3],
+            ParsedMetadata(title="Reports", doc_type="design_spec", version="v" + str(v)),
+        )
+
+    now = datetime.now(timezone.utc)
+
+    def doc(v):
+        return Document(
+            id=mk(v),
+            title="Reports" if v != 5 else "Renamed",
+            doc_type="design_spec",
+            lifecycle_status="active",
+            tags=[],
+            created_at=now,
+            updated_at=now,
+            source_type="markdown",
+            source_path=f"{mk(v)}.md",
+            source_content_hash="sha256:" + str(v) * 64,
+            adapter_version="1.0.0",
+            created_by="fixture",
+            last_modified_by="fixture",
+            version_label="v" + str(v),
+        )
+
+    for v in [1, 3, 5]:
+        await graph_store.insert_document(doc(v))
+    for a, b, kind in [(3, 1, RationaleKind.VERSION_CHAIN), (5, 3, RationaleKind.MANUAL)]:
+        await graph_store.supersede_atomic(
+            mk(b),
+            {"lifecycle_status": "archived"},
+            lifecycle.prepare_supersede(
+                await graph_store.get_document(mk(b)), mk(a), rationale_kind=kind
+            ).edge,
+        )
+    plan = await plan_batch_edges(
+        scan_items=[item(2), item(4)],
+        vault_services=SimpleNamespace(
+            graph_store=graph_store, graph_ops_service=ops, config=minimal_config
+        ),
+    )
+    assert len(plan.edges) == 3 and len(plan.removals) == 1
+    for v in [2, 4]:
+        await graph_store.insert_document(doc(v))
+
+    async def snapshot():
+        return [
+            (await graph_store.get_document(mk(v)), await graph_store.get_edges_by_source(mk(v)))
+            for v in range(1, 6)
+        ]
+
+    before = await snapshot()
+    result = await resolve_and_execute(plan, {}, graph_store, ops, lifecycle, lock_manager)
+    assert await snapshot() == before
+    assert result.edges_created == {} and result.edges_removed == 0 and result.edges_dropped == 3
+    assert any("fork" in w.detail for w in result.warnings)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("scenario", ["existing", "late", "valid"])
+async def test_force_admission(
+    tmp_vault_dir,
+    graph_store,
+    lock_manager,
+    stub_content_store,
+    stub_embedding_provider,
+    stub_abstraction_provider,
+    minimal_vault_config_dict,
+    monkeypatch,
+    scenario,
+):
+    from sage.api.errors import InvalidParameterError
+    from sage.config import VaultConfig
+    from sage.models.schemas import IngestRequest
+    from tests.sage.test_supersede_precondition_table_driven import _build_services, _seed_file
+
+    config = VaultConfig.model_validate(minimal_vault_config_dict)
+    _, ingestion = _build_services(
+        config,
+        graph_store,
+        lock_manager,
+        stub_content_store,
+        stub_embedding_provider,
+        stub_abstraction_provider,
+    )
+    docs = {}
+    for name in ["old", "first", "other", "new"]:
+        _seed_file(tmp_vault_dir, name + ".md", "# " + name + "\n\n" + name + " body.")
+        if name != "new":
+            docs[name] = (
+                await ingestion.ingest(IngestRequest(source=name + ".md", source_type="markdown"))
+            ).document.id
+
+    async def promote():
+        cand = StagingEdge(
+            id=str(uuid4()),
+            source_id=docs["first"],
+            target_id=docs["old"],
+            edge_type=EdgeType.SUPERSEDES,
+            inference_evidence="[version_chain] two",
+            created_at=datetime.now(timezone.utc),
+        )
+        await graph_store.insert_staging_edge(cand)
+        await StagingEdgesService(graph_store, config).confirm_staging_edge(cand.id)
+
+    before = await graph_store.get_document(docs["other"])
+    request = IngestRequest(
+        source="other.md",
+        source_type="markdown",
+        predecessor_id=docs["old"],
+        force=True,
+        metadata={"title": "Changed", "tags": ["updated"]},
+    )
+    if scenario == "valid":
+        result = await ingestion.ingest(request)
+        assert result.document.id == before.id and result.document.title == "Changed"
+        assert result.document.processing_coverage.attempt == before.processing_coverage.attempt + 1
+        assert (await graph_store.get_document(docs["old"])).lifecycle_status == "archived"
+        assert (await graph_store.get_edges_by_target(docs["old"]))[0].source_id == before.id
+        return
+    if scenario == "late":
+        admit = graph_store.insert_with_supersede_atomic
+
+        async def race(*args, **kwargs):
+            await promote()
+            return await admit(*args, **kwargs)
+
+        monkeypatch.setattr(graph_store, "insert_with_supersede_atomic", race)
+    else:
+        await promote()
+        for name in ["new", "other"]:
+            with pytest.raises(InvalidParameterError):
+                await ingestion.ingest(
+                    request.model_copy(
+                        update={"source": name + ".md", "force": name == "other", "dry_run": True}
+                    )
+                )
+    with pytest.raises(InvalidParameterError) as error:
+        await ingestion.ingest(request)
+    assert "predecessor_id" in str(error.value)
+    assert await graph_store.get_document(before.id) == before
+    assert (await graph_store.get_document(docs["old"])).lifecycle_status == "active"
+    (edge,) = await graph_store.get_edges_by_target(docs["old"])
+    assert edge.source_id == docs["first"]

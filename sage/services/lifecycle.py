@@ -9,7 +9,7 @@ import uuid
 from dataclasses import dataclass
 from datetime import datetime, timezone
 
-from sage.adapters.interfaces import ContentStore, GraphStore, LineageConflict
+from sage.adapters.interfaces import ContentStore, GraphStore, LineageConflict, NaturalKeyConflict
 from sage.api.errors import (
     DocumentNotFoundError,
     InvalidActionError,
@@ -275,6 +275,12 @@ class LifecycleService:
                     **edge_attribution(self._writer(modified_by)),
                 )
                 if request.dry_run:
+                    try:
+                        await self._store.validate_supersession(edge)
+                    except LineageConflict as exc:
+                        raise InvalidParameterError(
+                            "successor_id", request.successor_id, str(exc)
+                        ) from exc
                     # Compute the would-be predecessor without persisting.
                     # `model_copy` receives the raw `datetime` so Pydantic's
                     # serializer does not warn on a string `updated_at`; the
@@ -289,6 +295,10 @@ class LifecycleService:
                     except LineageConflict as exc:
                         raise InvalidParameterError(
                             "successor_id", request.successor_id, str(exc)
+                        ) from exc
+                    except NaturalKeyConflict as exc:
+                        raise InvalidParameterError(
+                            "successor_id", request.successor_id, "supersedes link already exists"
                         ) from exc
                     created_edge = edge
             else:
@@ -566,10 +576,25 @@ class LifecycleService:
             "updated_at": now.isoformat(),
             **modifier_fields(self._writer(modified_by)),
         }
-        edge = Edge(
+        edge = self.supersession_edge(
+            predecessor.id, successor_id, now, rationale, rationale_kind, modified_by
+        )
+        return SupersedeTransition(predecessor_updates=predecessor_updates, edge=edge)
+
+    def supersession_edge(
+        self,
+        predecessor_id: str,
+        successor_id: str,
+        now: datetime,
+        rationale: str | None,
+        rationale_kind: RationaleKind,
+        modified_by: str | None = None,
+    ) -> Edge:
+        """Build the same attributed link for active and already archived targets."""
+        return Edge(
             id=str(uuid.uuid4()),
             source_id=successor_id,
-            target_id=predecessor.id,
+            target_id=predecessor_id,
             edge_type=EdgeType.SUPERSEDES,
             resolution_policy=ResolutionPolicy.NONE,
             created_at=now,
@@ -577,4 +602,3 @@ class LifecycleService:
             rationale_kind=rationale_kind,
             **edge_attribution(self._writer(modified_by)),
         )
-        return SupersedeTransition(predecessor_updates=predecessor_updates, edge=edge)

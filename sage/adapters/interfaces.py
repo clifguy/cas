@@ -888,12 +888,16 @@ class LineageConflict(Exception):
     """An attempted version link would fork or cycle a chain."""
 
 
-def check_linear_extension(edge: Edge, pairs: Sequence[tuple[str, str]]) -> None:
+def check_linear_extension(
+    edge: Edge, pairs: Sequence[tuple[str, str]], *, strict: bool = False
+) -> None:
     """Accept a replay or a join between two disjoint linear chains."""
     source, target = edge.source_id, edge.target_id
     if target is None or edge.edge_type != "supersedes":
         raise LineageConflict("expected a supersedes link with a predecessor")
     if (source, target) in pairs:
+        if strict:
+            raise LineageConflict("supersedes link already exists")
         return
     older: dict[str, list[str]] = {}
     newer: dict[str, list[str]] = {}
@@ -1374,13 +1378,11 @@ class GraphStore(ABC):
         on_conflict: OnConflict = "raise",
         *,
         require_linear: bool = False,
-        replacing: tuple[str, ...] = (),
     ) -> tuple[Edge, bool]:
         """Insert an edge and return (edge, created).
 
         For inferred supersession, require_linear serializes the lineage
-        check with insertion. Only version-chain rows scheduled for replacement
-        in the same repair may be discounted. A replay still follows on_conflict.
+        check with insertion. A replay still follows on_conflict.
         """
 
     @abstractmethod
@@ -1390,13 +1392,21 @@ class GraphStore(ABC):
         """Look up an edge by its (source, target, type) natural key."""
 
     @abstractmethod
+    async def validate_supersession(self, edge: Edge) -> None:
+        """Preview a strict supersession against current lineage without writing."""
+
+    @abstractmethod
+    async def repair_chain_atomic(
+        self, removals: list[tuple[str, str, str]], additions: list[tuple[Edge, dict]]
+    ) -> None:
+        """Replace exact inferred links and apply all transitions or roll back the group."""
+
+    @abstractmethod
     async def supersede_atomic(
         self,
         predecessor_id: str,
         predecessor_updates: dict,
         edge: Edge,
-        *,
-        replacing: tuple[str, ...] = (),
     ) -> Document | None:
         """Atomically mark a predecessor superseded and insert the supersedes edge."""
 
@@ -1408,9 +1418,10 @@ class GraphStore(ABC):
         predecessor_updates: dict,
         edge: Edge,
         *,
+        reuse_updates: dict | None = None,
         processing_stage: str | None = None,
     ) -> tuple[Document, Document]:
-        """Insert and supersede atomically; return both rows from that transaction.
+        """Atomically supersede and admit the successor, updating it for reuse_updates.
 
         Snapshots include edge effects and this insertion's own admission fence.
         Return only after commit succeeds; later hydration must not substitute a

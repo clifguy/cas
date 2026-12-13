@@ -494,23 +494,7 @@ async def test_force_reingest_supersede_surfaces_the_ingest_surface_code(
     stub_abstraction_provider,
     minimal_vault_config_dict,
 ):
-    """The force-reingest branch reports the same code as the other two.
-
-    Force-reingest supersedes through `_set_lifecycle` rather than
-    `prepare_supersede`. `_set_lifecycle` is the `update_lifecycles`
-    surface and raises `invalid_lifecycle_transition`; on the ingest
-    surface that rejection must carry the ingest surface's code, or the
-    caller-visible error for one condition depends on which branch ran.
-
-    The rejection is injected rather than driven end to end. Reaching
-    this call requires a predecessor the fail-fast accepted, and for
-    such a predecessor `_set_lifecycle` would succeed — the branch is
-    reachable only when a racer flips the state in the window between
-    the two, which is not deterministically stageable. Injecting the
-    exception the racer would cause tests the translation seam itself;
-    an end-to-end variant would pass off the fail-fast and never
-    execute the code under test.
-    """
+    """An in-lock change must refuse reuse with the ingest surface code."""
     config = VaultConfig.model_validate(minimal_vault_config_dict)
     lifecycle, ingestion = _build_services(
         config,
@@ -531,13 +515,13 @@ async def test_force_reingest_supersede_surfaces_the_ingest_surface_code(
 
     calls: list[str] = []
 
-    async def _raise_as_racer(doc_id, request, **_kwargs):
-        calls.append(doc_id)
-        raise InvalidLifecycleTransitionError(
-            "archived", "supersede", ["reactivate"], pipeline_status=None
-        )
+    prepare = lifecycle.prepare_supersede
 
-    lifecycle._set_lifecycle = _raise_as_racer
+    def race(pred, *args, **kwargs):
+        calls.append(pred.id)
+        return prepare(pred.model_copy(update={"lifecycle_status": "archived"}), *args, **kwargs)
+
+    lifecycle.prepare_supersede = race
 
     # force=True plus a content hash already held by `other` selects the
     # force-reingest branch; the predecessor's hash differs, so the

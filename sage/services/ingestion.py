@@ -64,7 +64,6 @@ from sage.api.errors import (
     ForceReingestRetainedCopyError,
     IdenticalContentSupersedeError,
     InvalidDocTypeError,
-    InvalidLifecycleTransitionError,
     InvalidParameterError,
     LifecycleStateNotApplicableError,
     NoProjectionError,
@@ -122,7 +121,6 @@ from sage.models.schemas import (
     IngestPreview,
     IngestRequest,
     ParseFilenameResponse,
-    SetLifecycleRequest,
     UploadRecipe,
     canonicalize_sha256,
 )
@@ -1777,6 +1775,10 @@ class IngestionService:
                         "supersede", document_scope(predecessor.doc_type)
                     ),
                 )
+            if await self._store.has_supersedes_successor(predecessor.id):
+                raise InvalidParameterError(
+                    "predecessor_id", predecessor.id, "the predecessor already has a successor"
+                )
             ran.append(DryRunValidator.PREDECESSOR)
 
         # The doc_type vocabulary gate reads only the caller's metadata and
@@ -2346,59 +2348,10 @@ class IngestionService:
                 existing_doc.model_copy(update={"adapter_version": projection.adapter_version}),
                 merged_config,
             )
-            try:
-                doc = await self._store.update_document(
-                    existing_doc.id, updates, processing_stage="indexing"
-                )
-            except Tier3UniqueViolation as exc:
-                raise Tier3UniqueConstraintViolation(
-                    doc_type=exc.doc_type,
-                    field=exc.field,
-                    colliding_value=exc.colliding_value,
-                    existing_document_id=exc.existing_document_id,
-                ) from exc
+            doc = existing_doc.model_copy(
+                update={k: updates[k] for k in ("doc_type", "tier3_metadata") if k in updates}
+            )
             is_new = False
-
-            # Served passages remain available until conditional replacement publication.
-
-            # Force-reingest with a supersede target: apply the supersede
-            # transition on the predecessor. The doc record was reused
-            # (no new insert) so atomicity collapses to lifecycle._set_lifecycle's
-            # own atomic primitive (BH-135).
-            #
-            # CAS-ADR-038 Primitive C coverage gap: when force=True drives
-            # this branch, `request.expected_head_version` is currently
-            # ignored. The transition runs through
-            # `LifecycleService._set_lifecycle`, which acquires its own
-            # per-predecessor lock; layering the version check here without
-            # deadlocking would require threading the token through
-            # `SetLifecycleRequest` so the check runs inside that lock.
-            # The new-document branch below covers the primary supersede
-            # path; force-reingest is a rare back door whose caller has
-            # already opted into duplicate-content bypass, and the
-            # incremental safety cost is acceptable until a caller needs
-            # the contract here.
-            if predecessor is not None and self._lifecycle_service is not None:
-                try:
-                    await self._lifecycle_service._set_lifecycle(
-                        predecessor.id,
-                        SetLifecycleRequest(action="supersede", successor_id=doc.id),
-                        modified_by=writer,
-                    )
-                except InvalidLifecycleTransitionError as exc:
-                    # `_set_lifecycle` serves the explicit lifecycle-action
-                    # surface and reports its rejection in that surface's
-                    # vocabulary. Reached from here it is the same condition
-                    # the pre-validation above screens for -- a predecessor
-                    # whose state does not permit supersede, changed by a
-                    # racer since -- so it carries this surface's code.
-                    raise SupersedeTargetNotActiveError(
-                        predecessor.id,
-                        exc.detail["current_state"],
-                        self._transition_table.states_allowing(
-                            "supersede", document_scope(predecessor.doc_type)
-                        ),
-                    ) from exc
         else:
             # New document. When a predecessor is being superseded the
             # doc insert + predecessor lifecycle flip + supersedes edge
@@ -2445,75 +2398,56 @@ class IngestionService:
                     "processing_coverage": doc.processing_coverage.model_copy(update={"attempt": 1})
                 }
             )
-            if predecessor is not None and self._lifecycle_service is not None:
-                # CAS-ADR-038 Primitive C: serialize same-predecessor
-                # supersedes under a per-predecessor lock so the fresh
-                # re-read + expected_head_version check + atomic insert
-                # form one critical section. Without the lock, two
-                # parallel supersedes could each pass the pre-validation
-                # and both reach insert_with_supersede_atomic on the
-                # still-active predecessor, forking the supersedes chain
-                # into a tree and violating CAS-ADR-023's linear-chain
-                # invariant.
-                async with self._locks.lock(predecessor.id):
-                    # Re-read the predecessor inside the lock to catch a
-                    # concurrent archive (or version bump) that happened
-                    # after pre-validation. prepare_supersede consults
-                    # the transition table without writing.
-                    fresh_pred = await self._store.get_document(predecessor.id)
-                    if fresh_pred is None:
-                        raise DocumentNotFoundError(predecessor.id)
-                    # Optimistic-concurrency check (Primitive C). Only
-                    # fires when the caller opts in; omission preserves
-                    # the pre-Primitive-C contract (with the side-benefit
-                    # that the lock above still prevents silent forks).
-                    if request.expected_head_version is not None:
-                        token = request.expected_head_version
-                        if fresh_pred.version_token != token:
-                            head = await self._stale_chain_head(fresh_pred)
-                            raise StaleChainHeadError(
-                                predecessor_id=fresh_pred.id,
-                                expected_head_version=token,
-                                current_head_id=head.id,
-                                current_head_version=head.version_token,
-                            )
-                    transition = self._lifecycle_service.prepare_supersede(
-                        fresh_pred, doc.id, modified_by=writer
-                    )
-                    try:
-                        doc, _updated_pred = await self._store.insert_with_supersede_atomic(
-                            doc,
-                            fresh_pred.id,
-                            transition.predecessor_updates,
-                            transition.edge,
-                            processing_stage="indexing",
+            is_new = True
+
+        # Both fresh and force admissions commit their processing fence,
+        # metadata, predecessor transition and link in one transaction.
+        if predecessor is not None and self._lifecycle_service is not None:
+            # CAS-ADR-038 Primitive C: serialize same-predecessor
+            # supersedes under a per-predecessor lock so the fresh
+            # re-read + expected_head_version check + atomic insert
+            # form one critical section. Without the lock, two
+            # parallel supersedes could each pass the pre-validation
+            # and both reach insert_with_supersede_atomic on the
+            # still-active predecessor, forking the supersedes chain
+            # into a tree and violating CAS-ADR-023's linear-chain
+            # invariant.
+            async with self._locks.lock(predecessor.id):
+                # Re-read the predecessor inside the lock to catch a
+                # concurrent archive (or version bump) that happened
+                # after pre-validation. prepare_supersede consults
+                # the transition table without writing.
+                fresh_pred = await self._store.get_document(predecessor.id)
+                if fresh_pred is None:
+                    raise DocumentNotFoundError(predecessor.id)
+                # Optimistic-concurrency check (Primitive C). Only
+                # fires when the caller opts in; omission preserves
+                # the pre-Primitive-C contract (with the side-benefit
+                # that the lock above still prevents silent forks).
+                if request.expected_head_version is not None:
+                    token = request.expected_head_version
+                    if fresh_pred.version_token != token:
+                        head = await self._stale_chain_head(fresh_pred)
+                        raise StaleChainHeadError(
+                            predecessor_id=fresh_pred.id,
+                            expected_head_version=token,
+                            current_head_id=head.id,
+                            current_head_version=head.version_token,
                         )
-                    except LineageConflict as exc:
-                        raise InvalidParameterError(
-                            "predecessor_id", predecessor.id, str(exc)
-                        ) from exc
-                    except Tier3UniqueViolation as exc:
-                        raise Tier3UniqueConstraintViolation(
-                            doc_type=exc.doc_type,
-                            field=exc.field,
-                            colliding_value=exc.colliding_value,
-                            existing_document_id=exc.existing_document_id,
-                        ) from exc
-                    # Sync the predecessor's new lifecycle_status to its
-                    # chunks. insert_with_supersede_atomic commits the flip
-                    # directly in SQL (BH-136 atomicity), bypassing
-                    # LifecycleService._set_lifecycle's chunk-sync hook.
-                    # pre-filter pushdown requires the chunk-level
-                    # lifecycle_status column to stay aligned with the
-                    # document's current state.
-                    new_pred_lifecycle = transition.predecessor_updates.get("lifecycle_status")
-                    if new_pred_lifecycle is not None:
-                        await self._content_store.update_chunk_metadata(
-                            fresh_pred.id, {"lifecycle_status": new_pred_lifecycle}
-                        )
-            else:
+                transition = self._lifecycle_service.prepare_supersede(
+                    fresh_pred, doc.id, modified_by=writer
+                )
                 try:
-                    await self._store.insert_document(doc, processing_stage="indexing")
+                    doc, _updated_pred = await self._store.insert_with_supersede_atomic(
+                        doc,
+                        fresh_pred.id,
+                        transition.predecessor_updates,
+                        transition.edge,
+                        processing_stage="indexing",
+                        **({} if is_new else {"reuse_updates": updates}),
+                    )
+                except LineageConflict as exc:
+                    raise InvalidParameterError("predecessor_id", predecessor.id, str(exc)) from exc
                 except Tier3UniqueViolation as exc:
                     raise Tier3UniqueConstraintViolation(
                         doc_type=exc.doc_type,
@@ -2521,7 +2455,33 @@ class IngestionService:
                         colliding_value=exc.colliding_value,
                         existing_document_id=exc.existing_document_id,
                     ) from exc
-            is_new = True
+                # Sync the predecessor's new lifecycle_status to its
+                # chunks. insert_with_supersede_atomic commits the flip
+                # directly in SQL (BH-136 atomicity), bypassing
+                # LifecycleService._set_lifecycle's chunk-sync hook.
+                # pre-filter pushdown requires the chunk-level
+                # lifecycle_status column to stay aligned with the
+                # document's current state.
+                new_pred_lifecycle = transition.predecessor_updates.get("lifecycle_status")
+                if new_pred_lifecycle is not None:
+                    await self._content_store.update_chunk_metadata(
+                        fresh_pred.id, {"lifecycle_status": new_pred_lifecycle}
+                    )
+        else:
+            try:
+                if is_new:
+                    await self._store.insert_document(doc, processing_stage="indexing")
+                else:
+                    doc = await self._store.update_document(
+                        doc.id, updates, processing_stage="indexing"
+                    )
+            except Tier3UniqueViolation as exc:
+                raise Tier3UniqueConstraintViolation(
+                    doc_type=exc.doc_type,
+                    field=exc.field,
+                    colliding_value=exc.colliding_value,
+                    existing_document_id=exc.existing_document_id,
+                ) from exc
 
         admitted_attempt = doc.processing_coverage.attempt
         if retained or is_new:
@@ -2740,6 +2700,12 @@ class IngestionService:
             )
         if reused is not None:
             self._refuse_retype_out_of_scope(reused, resolved_doc_type)
+            if predecessor is not None and self._lifecycle_service is not None:
+                proposed = self._lifecycle_service.prepare_supersede(predecessor, reused.id)
+                try:
+                    await self._store.validate_supersession(proposed.edge)
+                except LineageConflict as exc:
+                    raise InvalidParameterError("predecessor_id", predecessor.id, str(exc)) from exc
 
         return IngestPreview(
             dry_run=True,

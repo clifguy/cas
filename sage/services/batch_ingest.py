@@ -328,11 +328,9 @@ class BatchIngestService:
         settled before anything is written, a chain repair whose
         replacement add is refused withholds its removals as well,
         under ``chain_repair_withheld``, rather than severing the
-        chain it was repairing. Replacement adds are written before
-        the removals they replace, and a replacement that fails on
-        write (``edge_creation_failed``) withholds its group's
-        removals the same way, so a repair never leaves the graph
-        holding fewer supersedes edges than it found.
+        chain it was repairing. Each replacement group commits its
+        inferred removals, new links and transitions together. A failed
+        write (``edge_creation_failed``) leaves the group unchanged.
 
         A transition-carrying supersession commits its edge and its
         lifecycle write as one database transaction, under the same

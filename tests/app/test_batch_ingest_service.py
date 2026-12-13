@@ -1584,7 +1584,7 @@ class _MockGraphState:
         )
         return {"edge_id": edge_id}
 
-    async def _create_edge(self, request: LinkRequest, *, replacing=None) -> tuple:
+    async def _create_edge(self, request: LinkRequest, *, require_linear=False) -> tuple:
         # Returns (edge, created). The mock semantics here are
         # always-created because the test scenarios never replay the
         # same natural-key triple.
@@ -1599,7 +1599,7 @@ class _MockGraphState:
         return UnlinkResponse(deleted=True, edge_id=edge_id)
 
     async def supersede_atomic(
-        self, predecessor_id: str, predecessor_updates: dict, edge: Edge, *, replacing=()
+        self, predecessor_id: str, predecessor_updates: dict, edge: Edge
     ) -> Document | None:
         # Mirrors the production contract the tests rely on:
         # all-or-nothing, and NaturalKeyConflict on a duplicate natural
@@ -1650,6 +1650,17 @@ def _make_chain_services(
     services.graph_store.get_edge = AsyncMock(side_effect=state.get_edge)
     services.graph_store.get_document = AsyncMock(side_effect=state.get_document)
     services.graph_store.update_document = AsyncMock(side_effect=state.update_document)
+
+    async def repair_chain_atomic(removals, additions):
+        for edge, updates in additions:
+            if updates:
+                await services.graph_store.supersede_atomic(edge.target_id, updates, edge)
+            else:
+                state.edges[edge.id] = edge
+        for edge_id, _, _ in removals:
+            await state.unlink(edge_id)
+
+    services.graph_store.repair_chain_atomic = AsyncMock(side_effect=repair_chain_atomic)
     services.graph_store.supersede_atomic = AsyncMock(side_effect=state.supersede_atomic)
     services.graph_store.insert_staging_edge = AsyncMock(side_effect=state.insert_staging_edge)
     services.graph_ops_service._create_edge_strict = AsyncMock(
@@ -1923,7 +1934,7 @@ class TestChainRepair:
     @pytest.mark.asyncio
     async def test_chain_repair_link_request_stamps_version_chain(self):
         """T5. Version-chain inference passes rationale_kind=VERSION_CHAIN
-        on the LinkRequest it submits to _create_edge. Without this,
+        on each committed replacement. Without this,
         the auto-inferred edge lands with the default 'manual' kind, the
         rationale-text prefix becomes load-bearing again, and the index
         added by cannot be used to identify version-chain edges.
@@ -1965,12 +1976,14 @@ class TestChainRepair:
         )
 
         supersedes_requests = [
-            r for r in state.added_link_requests if r.edge_type == EdgeType.SUPERSEDES
+            r
+            for r in state.edges.values()
+            if r.edge_type == EdgeType.SUPERSEDES and r.id != _E_V3_V1
         ]
         assert supersedes_requests, "chain repair should issue at least one supersedes link"
         for req in supersedes_requests:
             assert req.rationale_kind == RationaleKind.VERSION_CHAIN, (
-                f"chain-repair LinkRequest must carry rationale_kind=version_chain; "
+                f"chain-repair edge must carry rationale_kind=version_chain; "
                 f"got {req.rationale_kind!r} (rationale={req.rationale!r})"
             )
 
@@ -2176,8 +2189,7 @@ class TestChainRepair:
         The settlement-refusal half of this invariant is CR-005. This is
         the other half: an add that settles cleanly -- its target is
         active and supersedable -- and then fails when the commit runs.
-        The adds are written before the removals they replace, and the
-        failing group's removals are withheld, so the graph ends holding
+        The failing group rolls back, so the graph ends holding
         no fewer supersedes edges than it started with.
         """
         V1_ID = "cccccccc_v1"
@@ -2231,8 +2243,7 @@ class TestChainRepair:
 
         after = {(e.source_id, e.target_id) for e in state.edges.values()}
 
-        # The invariant: the repair took nothing away.
-        assert before <= after, f"repair severed edges: {before - after}"
+        assert before == after
         assert _E_V3_V1 in state.edges
         assert state.removed_edge_ids == []
         assert result.edges_removed == 0

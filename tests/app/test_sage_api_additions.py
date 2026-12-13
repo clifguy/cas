@@ -1636,3 +1636,41 @@ class TestHealthCardDrilldownCorrespondence:
             {"pipeline_status": "abstraction_skipped", "lifecycle_status": "archived"},
         )
         assert without_flag == {ids["both-gone"]}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("successor", ["first", "other"])
+@pytest.mark.parametrize("transport", ["REST", "MCP"])
+async def test_supersession_after_promotion(multi_vault_app, multi_client, successor, transport):
+    services = multi_vault_app.state.vault_registry["example_vault"]
+    store = services.graph_store
+    for name in ("old", "first", "other", "valid", "next"):
+        await store.insert_document(_make_document(name))
+    candidate = _make_staging_edge(
+        _STG_001, "first", "old", EdgeType.SUPERSEDES, "[version_chain] review"
+    )
+    await store.insert_staging_edge(candidate)
+    result = await services.staging_edges_service.confirm_staging_edge(candidate.id)
+    original = await store.get_edge(result.production_edge_id)
+    for dry in (True, False):
+        items = [
+            dict(document_id=_id("old"), action="supersede", successor_id=_id(successor)),
+            dict(document_id=_id("valid"), action="supersede", successor_id=_id("next")),
+        ]
+        if transport == "REST":
+            response = await multi_client.post(
+                "/sage_vaults/example_vault/lifecycles", json={"items": items, "dry_run": dry}
+            )
+            assert response.status_code == 200
+            ans = response.json()
+        else:
+            ans = await mcp.update_lifecycles("example_vault", items, dry_run=dry)
+        assert ans["error_count"] == ans["success_count"] == 1
+        error = ans["results"][0]["error"]
+        assert error["error"] == "invalid_parameter"
+        assert error["detail"]["parameter"] == "successor_id"
+        assert (await store.get_document(_id("valid"))).lifecycle_status == (
+            "active" if dry else "archived"
+        )
+        assert await store.get_edges_by_target(_id("old")) == [original]
+        assert (await store.get_document(_id("old"))).lifecycle_status == "active"

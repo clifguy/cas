@@ -590,7 +590,7 @@ UNENROLLED_PAIRS: Final[dict[tuple[str, str], Pin]] = {
     # Both counts fell again once the per-item and per-argument rules moved
     # into the published parameter descriptions, which the whole-docstring
     # side credits, in the wording the operation already used.
-    ("sage_core", "update_lifecycles"): Pin(5, 3),
+    ("sage_core", "update_lifecycles"): Pin(5, 2),
     # doc_only fell from 17 as the tool's batch-level list gained the per-item
     # document-id refusal its operation's 400 now declares: a claim the
     # docstring was making alone has a counterpart. A reconciliation, unlike
