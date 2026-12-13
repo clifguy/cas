@@ -225,8 +225,16 @@ function DocumentDetailContent() {
     };
     try {
       setCreating(true);
-      const newEdge = await createEdge(vaultId, payload);
-      setEdges(prev => [...prev, newEdge]);
+      const { edge, created } = await createEdge(vaultId, payload);
+      // A natural-key match returns the stored edge, possibly with an
+      // earlier policy. It may already be visible or absent from traversal.
+      setEdges(prev => prev.some(row => row.id === edge.id)
+        ? prev.map(row => row.id === edge.id ? edge : row)
+        : [...prev, edge]);
+      if (created === false) {
+        setEdgeError('This relationship already exists. Your changes were not saved.');
+        return;
+      }
       setNewEdgeType('');
       setShowEdgeDialog(false);
       setNewTargetId('');

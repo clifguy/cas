@@ -90,7 +90,7 @@ it.each(['none', 'transitive_source', 'transitive_target', 'transitive_both', 'r
       : { ...definition, resolution_policy: policy };
     const { writes } = server([entry, retired, { ...definition, edge_type: 'unknown', resolution_policy: null }]);
     writes.mockReturnValue(Response.json({ results: [{
-      status: 'success', edge: { ...candidate(entry.edge_type), id: 'created', notes: 'Created here' },
+      status: 'success', created: true, edge: { ...candidate(entry.edge_type), id: 'created', notes: 'Created here' },
     }] }));
     render(view());
     const select = await open();
@@ -111,6 +111,7 @@ it.each(['none', 'transitive_source', 'transitive_target', 'transitive_both', 'r
       ...(['transitive_target', 'transitive_both'].includes(policy) && { target_valid_from_version: 'b1' }),
     }] });
     await screen.findByText(/Created here/);
+    expect(screen.getAllByText(/Stored policy: none/)).toHaveLength(2);
     expect(screen.queryByText('Create')).toBeNull();
   },
 );
@@ -356,4 +357,32 @@ it('keeps a visible inherited edge when its version link is hidden', async () =>
   render(view('one', true));
   fireEvent.click(await screen.findByRole('checkbox', { name: /supersedes/ }));
   expect(drawn).toEqual(['pays']);
+});
+
+it.each([true, false])('preserves a draft when Core returns an existing edge, loaded=%s', async loaded => {
+  const { writes, traverse } = server([{ ...definition, resolution_policy: 'transitive_target' }]);
+  const existing = neighbor('pays', 'b');
+  traverse.mockReturnValue({ nodes: loaded ? [existing] : [] });
+  writes.mockReturnValue(Response.json({ results: [{
+    status: 'success', created: false, edge: { ...existing.edge, notes: 'Stored note' },
+  }] }));
+  render(view());
+  change(await open(), 'pays');
+  change(screen.getByPlaceholderText('Enter document ID'), 'b');
+  change(screen.getByPlaceholderText('document_id on target chain'), 'b1');
+  change(screen.getByPlaceholderText('Brief description'), 'Draft note');
+  change(screen.getByPlaceholderText('Why this edge exists'), 'Draft reason');
+  fireEvent.click(screen.getByText('Create'));
+  await screen.findByText(/already exists.*not saved/);
+  expect(writes).toHaveBeenCalledExactlyOnceWith('/sage_vaults/one/edges', { items: [{
+    source_id: 'a', target_id: 'b', edge_type: 'pays', target_valid_from_version: 'b1',
+    notes: 'Draft note', rationale: 'Draft reason',
+  }] });
+  expect(screen.getAllByText(/Stored policy: none/)).toHaveLength(1);
+  expect(screen.getByText(/Stored note/)).toBeInTheDocument();
+  expect(screen.getByRole('combobox')).toHaveValue('pays');
+  expect(screen.getByPlaceholderText('Enter document ID')).toHaveValue('b');
+  expect(screen.getByPlaceholderText('document_id on target chain')).toHaveValue('b1');
+  expect(screen.getByPlaceholderText('Brief description')).toHaveValue('Draft note');
+  expect(screen.getByPlaceholderText('Why this edge exists')).toHaveValue('Draft reason');
 });
