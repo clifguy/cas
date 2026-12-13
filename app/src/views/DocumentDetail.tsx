@@ -231,6 +231,14 @@ function DocumentDetailContent() {
       setEdges(prev => prev.some(row => row.id === edge.id)
         ? prev.map(row => row.id === edge.id ? edge : row)
         : [...prev, edge]);
+      // Only a previously unidentified match consumes a traversal count.
+      // Newly created edges were never in that snapshot.
+      if (created === false && !edges.some(row => row.id === edge.id)) {
+        setCounts(prev => prev.flatMap(row => {
+          if (row.document.id !== edge.target_id || row.type !== edge.edge_type) return [row];
+          return row.count === 1 ? [] : [{ ...row, count: row.count - 1 }];
+        }));
+      }
       if (created === false) {
         setEdgeError('This relationship already exists. Your changes were not saved.');
         return;

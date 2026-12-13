@@ -386,3 +386,41 @@ it.each([true, false])('preserves a draft when Core returns an existing edge, lo
   expect(screen.getByPlaceholderText('Brief description')).toHaveValue('Draft note');
   expect(screen.getByPlaceholderText('Why this edge exists')).toHaveValue('Draft reason');
 });
+
+it.each([
+  { total: 2, created: false, remaining: 0 },
+  { total: 3, created: false, remaining: 1 },
+  { total: 2, created: true, remaining: 1 },
+])('reconciles a counted match once, total=$total created=$created', async ({ total, created, remaining }) => {
+  const { writes, traverse } = server([definition]);
+  const prior = neighbor('pays', 'b', 'prior', 'b');
+  const other = neighbor('pays', 'c');
+  traverse.mockImplementation(type => {
+    if (type) throw new Error('unavailable');
+    return { nodes: [
+      { ...prior, edge_counts: { pays: total, historical: 1 } },
+      { ...other, edge: { ...other.edge, id: 'other' }, edge_counts: { pays: 2 } },
+    ] };
+  });
+  writes.mockImplementation(() => Response.json({ results: [{
+    status: 'success', created, edge: { ...candidate('pays'), id: 'current', notes: 'Current match' },
+  }] }));
+  render(view());
+  change(await open(), 'pays');
+  change(screen.getByPlaceholderText('Enter document ID'), 'b');
+  expect(screen.getByText('Neighbor b · pays × ' + (total - 1))).toBeInTheDocument();
+  fireEvent.click(screen.getByText('Create'));
+  await screen.findByText(/Current match/);
+  if (!created) {
+    await screen.findByText(/already exists/);
+    fireEvent.click(screen.getByText('Create'));
+    await screen.findByText(/already exists/);
+  }
+  expect(writes).toHaveBeenCalledTimes(created ? 1 : 2);
+  expect(screen.getAllByText('Neighbor b')).toHaveLength(2);
+  expect(screen.getByText(/via version prior/)).toBeInTheDocument();
+  expect(screen.getByText('Neighbor c · pays × 1')).toBeInTheDocument();
+  expect(screen.getByText('Neighbor b · historical × 1')).toBeInTheDocument();
+  if (remaining) expect(screen.getByText('Neighbor b · pays × 1')).toBeInTheDocument();
+  else expect(screen.queryByText(/Neighbor b · pays ×/)).toBeNull();
+});
