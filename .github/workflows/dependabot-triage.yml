@@ -1,7 +1,7 @@
 name: Dependabot triage
 
-# Surfaces actionable Dependabot alerts (a fix is published, advisory not on the
-# accepted-risk allowlist) as a single tracking issue. The built-in Actions
+# Surfaces fixable Dependabot alerts outside the exact dependency scope of
+# the accepted-risk allowlist as a single tracking issue. The built-in Actions
 # token cannot read the Dependabot alerts endpoint, so the read uses a
 # fine-grained PAT in the DEPENDABOT_ALERTS_TOKEN secret; the script skips
 # (exit 0) when that secret is absent, leaving this workflow dormant until it is

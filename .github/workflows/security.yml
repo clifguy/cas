@@ -184,12 +184,8 @@ jobs:
         with:
           version: ${{ needs.versions.outputs.uv }}
           python-version: ${{ needs.versions.outputs.python }}
-      - name: Compile the deployment template
-        run: |
-          set -euo pipefail
-          mkdir -p "${RUNNER_TEMP}/arm"
-          az bicep build --file infra/main.bicep --outfile "${RUNNER_TEMP}/arm/main.json"
       - name: Install checkov from its hash-locked uv project
+        id: checkov_env
         run: |
           set -euo pipefail
           uv export --locked --no-emit-project --project requirements/security/checkov \
@@ -197,11 +193,22 @@ jobs:
           uv venv "${RUNNER_TEMP}/checkov"
           uv pip install --python "${RUNNER_TEMP}/checkov/bin/python" --require-hashes \
             -r "${RUNNER_TEMP}/checkov-requirements.txt"
+      - name: Compile the deployment template
+        run: |
+          set -euo pipefail
+          mkdir -p "${RUNNER_TEMP}/arm"
+          az bicep build --file infra/main.bicep --outfile "${RUNNER_TEMP}/arm/main.json"
       - name: Run Checkov
         run: |
           set -euo pipefail
           "${RUNNER_TEMP}/checkov/bin/checkov" -d "${RUNNER_TEMP}/arm" --framework arm \
             --baseline infra/checkov-baseline.json --compact --quiet
+
+      - name: Review scanner exceptions
+        # Reuse the locked Checkov environment's PyYAML. Report review
+        # failures alongside the native scan even when the scan finds issues.
+        if: ${{ !cancelled() && steps.checkov_env.outcome == 'success' }}
+        run: '"${RUNNER_TEMP}/checkov/bin/python" -m scripts.check_scanner_exception_reviews'
 
   secret-history:
     # The CI gitleaks job scans only the commits each event introduces. This

@@ -1,6 +1,7 @@
 # Vulnerabilities the container-image scan (build-images.yml) accepts.
 #
-# Every entry carries the reason it is accepted and an expiry date. An expired
-# entry stops suppressing, so the scan fails again and the acceptance has to be
-# renewed or the vulnerability fixed.
+# Use native statement and expired_at fields for the rationale and deadline.
+# Record owner, reviewed_on and Git decision_ref on each entry. Trivy stops
+# suppressing expired entries. The offline scanner review gate also reads the
+# native expiry to surface overdue decisions on scheduled runs.
 vulnerabilities: []
