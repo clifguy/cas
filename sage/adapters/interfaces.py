@@ -1088,12 +1088,12 @@ class GraphStore(ABC):
 
     # Registry services share one store per vault generation. Admission
     # and counter changes cannot yield to another task on its event loop.
-    changing_edge_types: frozenset[str] = frozenset()
+    configuration_changing: bool = False
     edge_writes_in_flight: int = 0
 
     @contextmanager
     def _edge_write(self, name: str) -> Iterator[None]:
-        if name in self.changing_edge_types:
+        if self.configuration_changing:
             raise EdgeDefinitionBusy(name)
         self.edge_writes_in_flight += 1
         try:

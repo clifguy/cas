@@ -535,7 +535,7 @@ UNENROLLED_PAIRS: Final[dict[tuple[str, str], Pin]] = {
     # Both counts fell again once the per-item and per-argument rules moved
     # into the published parameter descriptions, which the whole-docstring
     # side credits, in the wording the operation already used.
-    ("sage_core", "create_edges"): Pin(4, 5),
+    ("sage_core", "create_edges"): Pin(4, 3),
     # Both counts fell as the prose was condensed to the description budget
     # and the config rules moved into the published parameter description.
     ("sage_core", "create_vault"): Pin(3, 9),

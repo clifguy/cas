@@ -52,9 +52,9 @@ from sage.vault_management import (
     _atomic_write_bytes,
     _check_destructive_changes,
     _validate_config,
-    changing_edge_definitions,
     config_path_for_vault,
     protect_edge_definitions,
+    replacing_vault_services,
 )
 
 if TYPE_CHECKING:
@@ -284,11 +284,7 @@ class VaultConfigService:
         _assert_roots_within_bound_root(new_config, previous=old_config)
         _assert_unique_index_names_storable(new_config, previous=old_config)
 
-        guard = (
-            nullcontext()
-            if body.dry_run
-            else changing_edge_definitions(old_config, new_config, self._store)
-        )
+        guard = nullcontext() if body.dry_run else replacing_vault_services(self._store)
         with guard:
             return await self._apply_config(vault_id, body, force, new_config, body_dict, merged)
 

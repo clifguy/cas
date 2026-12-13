@@ -2088,6 +2088,18 @@ class EdgeNotFoundError(SAGEError):
         )
 
 
+class EdgeDefinitionBusyError(SAGEError):
+    """409: confirmation conflicts with a vault configuration change."""
+
+    def __init__(self, edge_id: str) -> None:
+        super().__init__(
+            "edge_definition_busy",
+            "Vault configuration is changing. Retry confirmation after the change completes.",
+            409,
+            {"edge_id": edge_id},
+        )
+
+
 class StagingEdgeNotFoundError(SAGEError):
     """404: staging edge not found (already confirmed/dismissed or never existed)."""
 

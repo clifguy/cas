@@ -4689,7 +4689,7 @@
           "openWorldHint": false,
           "readOnlyHint": false
         },
-        "description": "Create one or more typed edges between documents in the graph.\n\n``items=[{...}]`` is the single-edge form; this is the sole MCP entry\npoint for edge creation. Dispatch is idempotent: a duplicate\nnatural-key triple (``source_id``, ``target_id``, ``edge_type``)\nreturns the existing edge with ``created=false``.\n\n**For ``supersedes`` edges, prefer ``update_lifecycles`` with\n``action=\"supersede\"``** (or ``ingest_document(..., predecessor_id=...)``):\nthose transition the predecessor too. Use this only to stitch a\nmissing edge into a chain whose lifecycle states are already correct.\n\n**A ``depends_on`` edge is evaluated later, not when it is\ncreated;** ``verify_preconditions`` evaluates it. With no\nconfiguration the dependency-satisfying set is the engine default,\n``active`` and ``completed``, so a target that is still open\nsatisfies the dependency: ``depends_on`` means the target exists and\nis live, not that it is finished. A vault opts a base state out by\ndeclaring ``satisfies_dependency: false`` on it in its lifecycle\nconfiguration, and opts a domain state in with\n``satisfies_dependency: true``. To make ``depends_on`` mean blocked\nuntil the target is complete, declare ``satisfies_dependency:\nfalse`` on ``active``; ``completed`` then remains the only\nsatisfying base state.\n\n**The batch is NOT atomic.** Inspect each\n``BulkLinkItemResult.status`` and ``success_count`` /\n``error_count``. Empty ``items`` is valid: empty ``results``, all\ncounts zero.\n\nPer-item error modes (inside the response envelope):\n``self_referential_edge`` (400), ``document_not_found`` (404),\n``tbd_policy_edge`` (400), ``edge_anchor_policy_violation`` (400),\n``retract_target_not_edge`` (400), ``merged_from_validation`` (400),\n``synced_from_inapplicable_edge_type`` (400),\n``synced_from_version_not_in_source_chain`` (404).\n\nError modes:\n- ``vault_not_found`` (404)\n- 400: ``invalid_vault_id``, ``undeclared_key``, ``invalid_sha256``,\n  ``invalid_document_id``, ``invalid_edge_id``\n- ``invalid_parameter`` (422): a malformed item or ``response_mode``\n",
+        "description": "Create one or more typed edges between documents in the graph.\n\nOne edge: ``items=[{...}]``.\n\nDispatch is idempotent: a duplicate\nnatural-key triple (``source_id``, ``target_id``, ``edge_type``)\nreturns the existing edge with ``created=false``.\n\n**For ``supersedes`` edges, prefer ``update_lifecycles`` with\n``action=\"supersede\"``** (or ``ingest_document(..., predecessor_id=...)``):\nthose transition the predecessor too. Use this only to stitch a\nmissing edge into a chain whose lifecycle states are already correct.\n\n**A ``depends_on`` edge is evaluated later, not when it is\ncreated;** ``verify_preconditions`` evaluates it. With no\nconfiguration the dependency-satisfying set is the engine default,\n``active`` and ``completed``, so a target that is still open\nsatisfies the dependency: ``depends_on`` means the target exists and\nis live, not that it is finished. A vault opts a base state out by\ndeclaring ``satisfies_dependency: false`` on it in its lifecycle\nconfiguration, and opts a domain state in with\n``satisfies_dependency: true``. To make ``depends_on`` mean blocked\nuntil the target is complete, declare ``satisfies_dependency:\nfalse`` on ``active``; ``completed`` then remains the only\nsatisfying base state.\n\n**The batch is NOT atomic.** Inspect each\n``BulkLinkItemResult.status`` and ``success_count`` /\n``error_count``. Empty ``items`` is valid: empty ``results``, all\ncounts zero.\n\nPer-item error modes:\n``invalid_parameter`` (422): undeclared, retired or busy name,\n``self_referential_edge`` (400), ``document_not_found`` (404),\n``tbd_policy_edge`` (400), ``edge_anchor_policy_violation`` (400),\n``retract_target_not_edge`` (400), ``merged_from_validation`` (400),\n``synced_from_inapplicable_edge_type`` (400),\n``synced_from_version_not_in_source_chain`` (404).\n\nError modes:\n- ``vault_not_found`` (404)\n- 400: ``invalid_vault_id``, ``undeclared_key``, ``invalid_sha256``,\n  ``invalid_document_id``, ``invalid_edge_id``\n- ``invalid_parameter`` (422): a malformed item or ``response_mode``\n",
         "inputSchema": {
           "additionalProperties": false,
           "properties": {
@@ -4705,7 +4705,7 @@
               "type": "boolean"
             },
             "items": {
-              "description": "Items processed in order. A failed item does not roll back earlier-or-later successful items. Shape validation runs up front: one malformed item refuses the whole batch before any per-item work. A per-item error surfaces in the response's per-item error envelope rather than as a batch-level 400. Use list_edge_types. Deprecated globally: declare covers, bundles_with and instantiated_from locally. Reconcile reserved authoritative_for and sync_target with the owner. No withdrawal before 2027-01-31. Per-item anchor fields: ``none`` (supersedes, retracts, merged_from) takes no anchor fields, except that ``retracts`` takes a one-sided ``source_valid_from_version`` and ``retracted_edge_id`` (no ``target_id``); ``transitive_source`` (derived_from) requires ``source_valid_from_version`` only; transitive_target takes only target_valid_from_version; ``transitive_both`` (covers, references, bundles_with, depends_on, instantiated_from) requires both ``source_valid_from_version`` and ``target_valid_from_version``. An anchor field takes a document id, not a version label: each anchor must name a document in its endpoint's ``supersedes`` lineage. To link whole documents, pass the endpoint's own id as its anchor. For example: edge_type=\"derived_from\", source_id=\"<deliverable_id>\", target_id=\"<template_id>\", source_valid_from_version=\"<deliverable_id>\"; and edge_type=\"references\", source_id=\"<source_id>\", target_id=\"<target_id>\", source_valid_from_version=\"<source_id>\", target_valid_from_version=\"<target_id>\". ``merged_from`` chain-head precondition: neither endpoint may have an outbound ``supersedes`` edge, or the item returns merged_from_validation; for content reuse from a mid-chain source, use ``derived_from``, whose anchor carries the chain visibility ``merged_from`` lacks.",
+              "description": "Items processed in order. A failed item does not roll back earlier-or-later successful items. Shape validation runs up front: one malformed item refuses the whole batch before any per-item work. A per-item error surfaces in the response's per-item error envelope rather than as a batch-level 400. Use list_edge_types policies. Deprecated globally: declare covers, bundles_with and instantiated_from locally. Reconcile reserved authoritative_for and sync_target with the owner. No withdrawal before 2027-01-31. Per-item anchor fields: ``none`` (supersedes, retracts, merged_from) takes no anchor fields, except that ``retracts`` takes a one-sided ``source_valid_from_version`` and ``retracted_edge_id`` (no ``target_id``); ``transitive_source`` (derived_from) requires ``source_valid_from_version`` only; transitive_target takes only target_valid_from_version; ``transitive_both`` requires both ``source_valid_from_version`` and ``target_valid_from_version``. An anchor field takes a document id, not a version label: each anchor must name a document in its endpoint's ``supersedes`` lineage. To link whole documents, pass the endpoint's own id as its anchor. For example: edge_type=\"derived_from\", source_id=\"<deliverable_id>\", target_id=\"<template_id>\", source_valid_from_version=\"<deliverable_id>\"; and edge_type=\"references\", source_id=\"<source_id>\", target_id=\"<target_id>\", source_valid_from_version=\"<source_id>\", target_valid_from_version=\"<target_id>\". ``merged_from`` chain-head precondition: neither endpoint may have an outbound ``supersedes`` edge, or the item returns merged_from_validation; for content reuse from a mid-chain source, use ``derived_from``, whose anchor carries the chain visibility ``merged_from`` lacks.",
               "items": {
                 "additionalProperties": true,
                 "properties": {
@@ -20614,6 +20614,44 @@
         "_meta": {
           "org.sage/errorSchema": {
             "$defs": {
+              "EdgeDefinitionBusyError": {
+                "additionalProperties": false,
+                "description": "The refusal envelope for this error code.",
+                "properties": {
+                  "detail": {
+                    "$ref": "#/$defs/EdgeDefinitionBusyErrorDetail"
+                  },
+                  "error": {
+                    "const": "edge_definition_busy",
+                    "description": "Machine-readable error code selecting this envelope.",
+                    "type": "string"
+                  },
+                  "message": {
+                    "description": "Human-readable error description.",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "error",
+                  "message",
+                  "detail"
+                ],
+                "type": "object"
+              },
+              "EdgeDefinitionBusyErrorDetail": {
+                "additionalProperties": false,
+                "description": "Additional context for this refusal.",
+                "properties": {
+                  "edge_id": {
+                    "description": "Edge id.",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "edge_id"
+                ],
+                "type": "object"
+              },
               "InternalErrorError": {
                 "additionalProperties": false,
                 "description": "The refusal envelope for this error code.",
@@ -20992,6 +21030,7 @@
             "$schema": "https://json-schema.org/draft/2020-12/schema",
             "discriminator": {
               "mapping": {
+                "edge_definition_busy": "#/$defs/EdgeDefinitionBusyError",
                 "internal_error": "#/$defs/InternalErrorError",
                 "invalid_action": "#/$defs/InvalidActionError",
                 "invalid_edge_id": "#/$defs/InvalidEdgeIdError",
@@ -21005,6 +21044,9 @@
               "propertyName": "error"
             },
             "oneOf": [
+              {
+                "$ref": "#/$defs/EdgeDefinitionBusyError"
+              },
               {
                 "$ref": "#/$defs/InternalErrorError"
               },
@@ -21040,7 +21082,7 @@
           "openWorldHint": false,
           "readOnlyHint": false
         },
-        "description": "Confirm or dismiss a staging edge.\n\n``action=\"confirm\"`` promotes the staging edge to production and\nreturns its ``production_edge_id``, distinct from the staging id\npassed in — staging and production tables do not share an id space.\nIts ``rationale_kind`` follows the evidence prefix (else ``manual``).\n``action=\"dismiss\"`` deletes the staging edge without creating a\nproduction edge; a future re-ingest that re-triggers the inference\nrule will re-stage the candidate.\n\nConfirm is idempotent on the natural-key triple ``(source_id,\ntarget_id, edge_type)``: if production already holds that edge,\nconfirm returns the existing production edge's id and consumes the\nstaging row either way. Treat confirm as at-least-once: a retry that\nfinds the staging row gone returns ``staging_edge_not_found``;\n``search`` with ``target=\"edges\"`` shows whether the production edge\nlanded.\n\nError modes:\n- ``invalid_vault_id`` (400)\n- ``vault_not_found`` (404)\n- ``invalid_edge_id`` (400)\n- ``staging_edge_not_found`` (404): already confirmed, already dismissed, or never existed\n- ``invalid_action`` (400): ``detail.known_actions`` names the accepted verbs\n",
+        "description": "Confirm or dismiss a staging edge.\n\n``action=\"confirm\"`` promotes the staging edge to production and\nreturns its ``production_edge_id``, distinct from the staging id\npassed in — staging and production tables do not share an id space.\nIts ``rationale_kind`` follows the evidence prefix (else ``manual``).\n``action=\"dismiss\"`` deletes the staging edge without creating a\nproduction edge; a future re-ingest that re-triggers the inference\nrule will re-stage the candidate.\n\nConfirm is idempotent on the natural-key triple ``(source_id,\ntarget_id, edge_type)``: if production already holds that edge,\nconfirm returns the existing production edge's id and consumes the\nstaging row either way. Treat confirm as at-least-once: a retry that\nfinds the staging row gone returns ``staging_edge_not_found``;\n``search`` with ``target=\"edges\"`` shows whether the production edge\nlanded.\n\nError modes:\n- ``invalid_vault_id`` (400)\n- ``vault_not_found`` (404)\n- ``invalid_edge_id`` (400)\n- ``staging_edge_not_found`` (404): already confirmed, already dismissed, or never existed\n- ``edge_definition_busy`` (409): retry confirmation after configuration changes\n- ``invalid_action`` (400): ``detail.known_actions`` names the accepted verbs\n",
         "inputSchema": {
           "additionalProperties": false,
           "properties": {

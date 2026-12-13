@@ -466,7 +466,7 @@ class GraphOpsService:
         policy = self._policy(request.edge_type, write=True)
 
         async with self._link_lock:
-            if request.edge_type in getattr(self._store, "changing_edge_types", ()):
+            if getattr(self._store, "configuration_changing", False) is True:
                 raise self._changing_definition(request.edge_type)
             ctx = await self._store.read_link_context(request, policy)
 
@@ -486,7 +486,35 @@ class GraphOpsService:
             if policy == ResolutionPolicy.TBD:
                 raise TBDPolicyEdgeError(request.edge_type)
 
-            self._validate_link_request_shape(request, policy)
+            try:
+                self._validate_link_request_shape(request, policy)
+            except EdgeAnchorPolicyViolationError:
+                # A policy edit must not invalidate a replay of a stored
+                # auxiliary edge. Never use an old policy for a new triple.
+                if (
+                    on_conflict != "noop"
+                    or request.target_id is None
+                    or not self._edge_type_registry.auxiliary(request.edge_type)
+                ):
+                    raise
+                existing = await self._store.find_edge_by_natural_key(
+                    request.source_id, request.target_id, request.edge_type
+                )
+                if (
+                    existing is None
+                    or existing.resolution_policy is None
+                    or existing.resolution_policy == policy
+                    or existing.source_valid_from_version != request.source_valid_from_version
+                    or existing.target_valid_from_version != request.target_valid_from_version
+                ):
+                    raise
+                self._validate_link_request_shape(request, existing.resolution_policy)
+                return LinkResponse(
+                    edge=existing,
+                    created=False,
+                    existing_rationale=existing.rationale,
+                    dry_run=request.dry_run,
+                )
 
             if request.edge_type == EdgeType.RETRACTS:
                 if ctx.retracted_edge is None:
@@ -663,7 +691,7 @@ class GraphOpsService:
         return InvalidParameterError(
             "edge_type",
             name,
-            "The declaration is changing",
+            "Vault configuration is changing",
             "Refresh list_edge_types and retry using the current definition.",
         )
 
@@ -1382,8 +1410,8 @@ class GraphOpsService:
         For direction=both we split into outbound and inbound phases so
         each side can use its own seed set (relevant for
         `transitive_source` inbound, where the target is frozen and the
-        seed must not expand). Rows are deduped across seeds by
-        edge_id, keeping the smallest observed depth.
+        seed must not expand). Keep all paths until visibility checks
+        finish. The resolver then chooses the shortest surviving path per edge.
 
         ``row_cap`` is one budget across every seed and phase. When a walk
         exhausts it, collection stops and the second element is True.
@@ -1489,7 +1517,8 @@ class GraphOpsService:
         """True iff the edge's anchors sit in the appropriate lineages.
 
         The stored `resolution_policy` column is authoritative (frozen at
-        creation). Legacy rows without a stored policy do not propagate.
+        creation). Unstamped legacy rows bypass anchor checks and remain
+        visible on the lineage seeds used before local adoption.
         Missing anchor documents yield WARN + suppress
         (conservative behavior, CAS-ADR-017 Chunk 4 open-question
         resolution).

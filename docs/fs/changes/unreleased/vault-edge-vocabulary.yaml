@@ -11,6 +11,7 @@ for_callers: >-
   availability ends. Reconcile authoritative_for and sync_target explicitly.
   Reconcile legacy lifecycle creates_edge settings before configuration updates.
   Only supersede creates supersedes. Stored unsupported uses load with a warning.
+  On edge_definition_busy retry staging confirmation after configuration changes.
   Withdrawal requires a later release on or after 2027-01-31 and at least
   30 days after the release publishing this notice.
 deprecates:

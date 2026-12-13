@@ -190,7 +190,7 @@ async def test_update_config_writes_under_bound_root(roots):
 
     loaded = VaultConfig.model_validate(config_dict)
     svc = VaultConfigService(
-        graph_store=object(),  # never touched by a non-destructive update
+        graph_store=StubGraphStore(),
         content_store=object(),
         config=loaded,
         registry_service=_FakeRegistryService(),

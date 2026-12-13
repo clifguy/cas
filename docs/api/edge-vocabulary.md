@@ -40,11 +40,14 @@ retired name fails just that item. Never substitute another name.
 Maintenance replaces the entire `edge_type_registry` section. Supply
 `entries` using the shape above without `origin`. Preview with `dry_run`,
 preserve every other entry, apply and read back discovery. A changed policy
-applies to future edges. To retire a relationship keep its entry and set
+applies to future edges. Replaying a successful request with its original
+anchors while the name is writable returns the stored edge. To retire a relationship keep its entry and set
 `writable` to false. Resolve staged work and configuration references before
 removing a definition. Changing meaning calls for a new name.
 
-During replacement the serving vault rejects conflicting writes. Refresh
+During replacement the serving vault rejects conflicting writes. A staging
+confirmation that returns `edge_definition_busy` (409) leaves its candidate
+in staging. Retry confirmation when the update completes. Refresh
 discovery before retrying. Quiesce other processes and replicas before
 changing definitions. The in-process guard does not coordinate independent
 servers. Reconcile warnings about old lifecycle and inference references

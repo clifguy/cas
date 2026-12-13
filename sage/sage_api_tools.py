@@ -160,7 +160,7 @@ _LINK_ITEMS = published_item_list(
         mcp=(
             f"{_BATCH_SHAPE_NOTE} A per-item error surfaces in the response's "
             "per-item error envelope rather than as a batch-level 400. "
-            "Use list_edge_types. Deprecated globally: declare covers, bundles_with and "
+            "Use list_edge_types policies. Deprecated globally: declare covers, bundles_with and "
             "instantiated_from locally. Reconcile reserved authoritative_for and sync_target "
             "with the owner. No withdrawal before 2027-01-31. "
             "Per-item anchor fields: ``none`` (supersedes, retracts, merged_from) takes no "
@@ -168,8 +168,7 @@ _LINK_ITEMS = published_item_list(
             "``source_valid_from_version`` and ``retracted_edge_id`` (no "
             "``target_id``); ``transitive_source`` (derived_from) requires "
             "``source_valid_from_version`` only; transitive_target takes only "
-            "target_valid_from_version; ``transitive_both`` (covers, "
-            "references, bundles_with, depends_on, instantiated_from) requires "
+            "target_valid_from_version; ``transitive_both`` requires "
             "both ``source_valid_from_version`` and "
             "``target_valid_from_version``. An anchor field takes a document "
             "id, not a version label: each anchor must name a document in its "
@@ -1192,8 +1191,9 @@ def register_sage_tools(
     ) -> dict:
         """Create one or more typed edges between documents in the graph.
 
-        ``items=[{...}]`` is the single-edge form; this is the sole MCP entry
-        point for edge creation. Dispatch is idempotent: a duplicate
+        One edge: ``items=[{...}]``.
+
+        Dispatch is idempotent: a duplicate
         natural-key triple (``source_id``, ``target_id``, ``edge_type``)
         returns the existing edge with ``created=false``.
 
@@ -1220,7 +1220,8 @@ def register_sage_tools(
         ``error_count``. Empty ``items`` is valid: empty ``results``, all
         counts zero.
 
-        Per-item error modes (inside the response envelope):
+        Per-item error modes:
+        ``invalid_parameter`` (422): undeclared, retired or busy name,
         ``self_referential_edge`` (400), ``document_not_found`` (404),
         ``tbd_policy_edge`` (400), ``edge_anchor_policy_violation`` (400),
         ``retract_target_not_edge`` (400), ``merged_from_validation`` (400),
@@ -2437,6 +2438,7 @@ def register_sage_tools(
         - ``vault_not_found`` (404)
         - ``invalid_edge_id`` (400)
         - ``staging_edge_not_found`` (404): already confirmed, already dismissed, or never existed
+        - ``edge_definition_busy`` (409): retry confirmation after configuration changes
         - ``invalid_action`` (400): ``detail.known_actions`` names the accepted verbs
         """
         try:

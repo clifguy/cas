@@ -15,6 +15,7 @@ import pytest
 import yaml
 
 import sage.mcp_server as mcp_server
+from sage.adapters.stubs import StubGraphStore
 from sage.config import VaultConfig
 
 # ---------------------------------------------------------------------------
@@ -39,8 +40,9 @@ def _materialize_vault(root: Path, vault_id: str, base_config: dict) -> Path:
     return config_path
 
 
-class _FakeGraphStore:
+class _FakeGraphStore(StubGraphStore):
     def __init__(self) -> None:
+        super().__init__()
         self.close_called = False
 
     async def close(self) -> None:

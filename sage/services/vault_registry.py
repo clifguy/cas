@@ -44,9 +44,9 @@ from sage.vault_management import (
     _atomic_write_bytes,
     _validate_config,
     bound_vault_root,
-    changing_edge_definitions,
     config_refusal,
     protect_edge_definitions,
+    replacing_vault_services,
 )
 
 logger = logging.getLogger(__name__)
@@ -497,16 +497,8 @@ class VaultRegistryService:
         else:
             config = old_services.config
 
-        from contextlib import nullcontext
-
-        changed = old_services.config.edge_type_registry != config.edge_type_registry
-        guard = (
-            changing_edge_definitions(old_services.config, config, old_services.graph_store)
-            if changed
-            else nullcontext()
-        )
-        with guard:
-            if changed:
+        with replacing_vault_services(old_services.graph_store):
+            if old_services.config.edge_type_registry != config.edge_type_registry:
                 await protect_edge_definitions(
                     old_services.config, config, old_services.graph_store
                 )

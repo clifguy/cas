@@ -50,6 +50,14 @@ async def list_staging_edges(
     return await service.list_staging_edges()
 
 
+_BUSY_409 = {
+    "model": ErrorResponse,
+    "description": (
+        "`edge_definition_busy`: retry confirmation after the vault configuration change."
+    ),
+}
+
+
 _STAGING_EDGE_NOT_FOUND_404 = {
     "model": ErrorResponse,
     "description": (
@@ -74,6 +82,7 @@ _STAGING_EDGE_NOT_FOUND_404 = {
             ),
         ),
         404: _STAGING_EDGE_NOT_FOUND_404,
+        409: _BUSY_409,
         422: invalid_parameter_422(),
     },
 )
@@ -104,6 +113,7 @@ async def update_staging_edge(
                 "lists the registered vaults."
             ),
         },
+        409: _BUSY_409,
         422: invalid_parameter_422(),
     },
 )

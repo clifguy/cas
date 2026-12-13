@@ -145,29 +145,22 @@ def _validate_config(config_dict: dict) -> VaultConfig:
 
 
 @contextmanager
-def changing_edge_definitions(
-    previous: VaultConfig, current: VaultConfig, store: GraphStore
-) -> Iterator[None]:
-    """Keep old-generation writes out from the last reference check through swap.
+def replacing_vault_services(store: GraphStore) -> Iterator[None]:
+    """Coordinate all replacements with writes on the serving store.
 
-    A successful swap leaves the affected names fenced on the old service,
-    including callers that were queued before the configuration changed.
+    Even a configuration edit unrelated to edges installs a new store.
+    Refuse overlapping swaps before checking references. Retain the guard
+    on a superseded store so queued requests cannot use stale declarations.
     """
-    before = {e.edge_type: e for e in previous.edge_type_registry.entries}
-    after = {e.edge_type: e for e in current.edge_type_registry.entries}
-    names = frozenset(k for k in before.keys() | after.keys() if before.get(k) != after.get(k))
-    if not names:
-        yield
-        return
-    if store.changing_edge_types or store.edge_writes_in_flight:
+    if store.configuration_changing or store.edge_writes_in_flight:
         raise VaultConfigValidationError(
             ["Edge writes or configuration changes in progress. Retry."]
         )
-    store.changing_edge_types = names
+    store.configuration_changing = True
     try:
         yield
     except BaseException:
-        store.changing_edge_types = frozenset()
+        store.configuration_changing = False
         raise
 
 

@@ -14,8 +14,8 @@ tool:
 import uuid
 from datetime import datetime, timezone
 
-from sage.adapters.interfaces import GraphStore
-from sage.api.errors import InvalidActionError, StagingEdgeNotFoundError
+from sage.adapters.interfaces import EdgeDefinitionBusy, GraphStore
+from sage.api.errors import EdgeDefinitionBusyError, InvalidActionError, StagingEdgeNotFoundError
 from sage.config import VaultConfig
 from sage.models.schemas import (
     Edge,
@@ -108,7 +108,10 @@ class StagingEdgesService:
         # already created the edge), confirm-staging is idempotent:
         # consume the staging row and surface the existing production
         # edge's id rather than raising NaturalKeyConflict to the caller.
-        stored, _created = await self._store.insert_edge(candidate, on_conflict="noop")
+        try:
+            stored, _created = await self._store.insert_edge(candidate, on_conflict="noop")
+        except EdgeDefinitionBusy as exc:
+            raise EdgeDefinitionBusyError(edge_id) from exc
         await self._store.delete_staging_edge(edge_id)
 
         return StagingEdgeConfirmResponse(

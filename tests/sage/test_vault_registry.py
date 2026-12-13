@@ -25,7 +25,7 @@ import psycopg
 import pytest
 from pydantic_core import PydanticUndefined
 
-from sage.adapters.stubs import StubAbstractionProvider
+from sage.adapters.stubs import StubAbstractionProvider, StubGraphStore
 from sage.config import (
     DocTypeEntry,
     DocumentTypesConfig,
@@ -678,8 +678,8 @@ async def test_graph_store_port_reports_storage_present_by_default() -> None:
 # ---------------------------------------------------------------------------
 
 
-class _CountingGraphStore:
-    """A store whose only affordance is the count the reload report carries."""
+class _CountingGraphStore(StubGraphStore):
+    """A fresh store generation with a predictable count for the reload report."""
 
     async def get_total_document_count(self) -> int:
         return 7
@@ -705,6 +705,7 @@ async def test_reload_vault_rereads_the_declaration_and_threads_its_path(
     config_path.write_text(yaml.safe_dump(edited, sort_keys=False))
 
     class _Old:
+        graph_store = _CountingGraphStore()
         config = VaultConfig.model_validate(minimal_vault_config_dict)
 
     _Old.config_path = config_path
@@ -783,6 +784,7 @@ async def test_reload_vault_reads_the_declaration_through_the_vault_source_store
             return VaultConfig.model_validate(from_store)
 
     class _Old:
+        graph_store = _CountingGraphStore()
         config = VaultConfig.model_validate(minimal_vault_config_dict)
 
     _Old.config_path = config_path
@@ -821,6 +823,7 @@ def _reload_service_over(config_path: Any, minimal_vault_config_dict: dict, monk
     from sage.services.vault_registry import VaultRegistryService
 
     class _Old:
+        graph_store = _CountingGraphStore()
         config = VaultConfig.model_validate(minimal_vault_config_dict)
 
     _Old.config_path = config_path
@@ -933,6 +936,7 @@ def _pathless_reload(
     from sage.services.vault_registry import VaultRegistryService
 
     class _Old:
+        graph_store = _CountingGraphStore()
         config = VaultConfig.model_validate(minimal_vault_config_dict)
         config_path = None
 

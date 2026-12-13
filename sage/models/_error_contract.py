@@ -966,6 +966,47 @@ SCHEMAS = json.loads(
     ],
     "type": "object"
   },
+  "EdgeDefinitionBusyError": {
+    "additionalProperties": false,
+    "description": "The refusal envelope for this error code.",
+    "properties": {
+      "code": {
+        "const": "edge_definition_busy",
+        "description": "Machine-readable error code selecting this envelope.",
+        "type": "string"
+      },
+      "detail": {
+        "$ref": "#/components/schemas/EdgeDefinitionBusyErrorDetail"
+      },
+      "message": {
+        "description": "Human-readable error description.",
+        "type": "string"
+      },
+      "read_meta": {
+        "$ref": "#/components/schemas/ReadMeta"
+      }
+    },
+    "required": [
+      "code",
+      "message",
+      "detail"
+    ],
+    "type": "object"
+  },
+  "EdgeDefinitionBusyErrorDetail": {
+    "additionalProperties": false,
+    "description": "Additional context for this refusal.",
+    "properties": {
+      "edge_id": {
+        "description": "Edge id.",
+        "type": "string"
+      }
+    },
+    "required": [
+      "edge_id"
+    ],
+    "type": "object"
+  },
   "EdgeNotFoundError": {
     "additionalProperties": false,
     "description": "The refusal envelope for this error code.",
@@ -1064,6 +1105,7 @@ SCHEMAS = json.loads(
         "download_url_unavailable": "#/components/schemas/DownloadUrlUnavailableError",
         "duplicate_content": "#/components/schemas/DuplicateContentError",
         "edge_anchor_policy_violation": "#/components/schemas/EdgeAnchorPolicyViolationError",
+        "edge_definition_busy": "#/components/schemas/EdgeDefinitionBusyError",
         "edge_not_found": "#/components/schemas/EdgeNotFoundError",
         "empty_file_list": "#/components/schemas/EmptyFileListError",
         "expected_head_version_requires_predecessor": "#/components/schemas/ExpectedHeadVersionRequiresPredecessorError",
@@ -1452,6 +1494,9 @@ SCHEMAS = json.loads(
       },
       {
         "$ref": "#/components/schemas/SourceUnreadableError"
+      },
+      {
+        "$ref": "#/components/schemas/EdgeDefinitionBusyError"
       },
       {
         "$ref": "#/components/schemas/StagingEdgeNotFoundError"
@@ -2168,6 +2213,7 @@ SCHEMAS = json.loads(
         "invalid_edge_id",
         "invalid_parameter",
         "invalid_vault_id",
+        "edge_definition_busy",
         "staging_edge_not_found",
         "statement_timeout",
         "unknown_parameter",
@@ -2370,6 +2416,7 @@ SCHEMAS = json.loads(
             "source_file_not_found",
             "source_type_unresolved",
             "source_unreadable",
+            "edge_definition_busy",
             "staging_edge_not_found",
             "stale_chain_head",
             "stale_read",

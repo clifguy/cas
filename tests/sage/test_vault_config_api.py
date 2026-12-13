@@ -1116,3 +1116,167 @@ async def test_removal_during_insert(app, client, monkeypatch):
     assert removals[0]["code"] == "vault_config_validation_error"
     assert "in progress" in str(removals[0])
     assert "bills_for" in (await client.get(url + "/edge-types")).text
+
+
+@pytest.mark.parametrize("inner", ["config", "reload"])
+async def test_replacement_during_removal(app, client, monkeypatch, inner):
+    from tests.sage.test_vault_edge_types import _id, _make_doc, declaration
+
+    url = "/sage_vaults/test_vault"
+    response = await client.put(
+        url + "/config", json={"edge_type_registry": {"entries": [declaration()]}}
+    )
+    assert response.status_code == 200, response.text
+    store = app.state.vault_registry["test_vault"].graph_store
+    a, b = map(_id, "ab")
+    for doc in (a, b):
+        await store.insert_document(_make_doc(doc))
+    original = store.list_staging_edges
+    attempts = []
+
+    async def interleave():
+        staged = await original()
+        if inner == "config":
+            nested = await client.put(
+                url + "/config", json={"edge_inference": {"tier_assignments": []}}
+            )
+        else:
+            nested = await client.post(url + "/maintenance/reload")
+        create = await client.post(
+            url + "/edges", json={"items": [dict(source_id=a, target_id=b, edge_type="bills_for")]}
+        )
+        attempts.append(
+            (nested.status_code, nested.json().get("code"), create.json()["success_count"])
+        )
+        return staged
+
+    monkeypatch.setattr(store, "list_staging_edges", interleave)
+    remove = await client.put(url + "/config", json={"edge_type_registry": {"entries": []}})
+    assert attempts == [(400, "vault_config_validation_error", 0)]
+    assert remove.status_code == 200, remove.text
+    assert not await app.state.vault_registry["test_vault"].graph_store.get_edge_counts_by_type()
+    assert "bills_for" not in (await client.get(url + "/edge-types")).text
+
+
+@pytest.mark.parametrize(
+    "initial,current", [("none", "transitive_source"), ("transitive_source", "none")]
+)
+async def test_policy_edit_retry(app, client, initial, current):
+    from sage import mcp_server
+    from tests.sage.test_vault_edge_types import _id, _make_doc, declaration
+
+    url = "/sage_vaults/test_vault"
+    a, b, c = map(_id, "abc")
+    for policy in (initial, current):
+        put = await client.put(
+            url + "/config", json={"edge_type_registry": {"entries": [declaration(policy)]}}
+        )
+        assert put.status_code == 200, put.text
+        if policy == initial:
+            for doc in (a, b, c):
+                await app.state.vault_registry["test_vault"].graph_store.insert_document(
+                    _make_doc(doc)
+                )
+            item = dict(source_id=a, target_id=b, edge_type="bills_for")
+            if initial == "transitive_source":
+                item["source_valid_from_version"] = a
+            original = (await client.post(url + "/edges", json={"items": [item]})).json()[
+                "results"
+            ][0]["edge"]
+    for preview in (True, False):
+        params = {"items": [item, dict(item, target_id=c)], "dry_run": preview}
+        rest = (await client.post(url + "/edges", json=params)).json()
+        mcp = await mcp_server.create_edges("test_vault", **params)
+        for response in (rest, mcp):
+            duplicate, new = response["results"]
+            assert duplicate["status"] == "success" and not duplicate["created"]
+            assert duplicate["edge"]["id"] == original["id"]
+            assert duplicate["edge"]["resolution_policy"] == initial
+            assert (
+                new["status"] == "error" and new["error"]["error"] == "edge_anchor_policy_violation"
+            )
+
+
+async def test_confirm_while_replacing(app, client, monkeypatch):
+    from datetime import datetime, timezone
+    from uuid import uuid4
+
+    from sage import mcp_server
+    from sage.models.schemas import StagingEdge
+    from sage.services import vault_config
+    from tests.sage.test_vault_edge_types import _id, _make_doc, declaration
+
+    url = "/sage_vaults/test_vault"
+    a, b = map(_id, "ab")
+    store = app.state.vault_registry["test_vault"].graph_store
+    for doc in (a, b):
+        await store.insert_document(_make_doc(doc))
+    staged = StagingEdge(
+        id=str(uuid4()),
+        edge_type="covers",
+        source_id=a,
+        target_id=b,
+        inference_evidence="review",
+        created_at=datetime.now(timezone.utc),
+    )
+    await store.insert_staging_edge(staged)
+    route = url + f"/staging-edges/{staged.id}"
+    original = vault_config._check_destructive_changes
+    calls = []
+
+    async def during(*args):
+        for path, body in [(route, {"action": "confirm"}), (route + "/confirm", {})]:
+            result = await client.post(path, json=body)
+            assert result.status_code == 409, result.text
+            calls.append(result.json()["code"])
+        result = await mcp_server.update_staging_edge("test_vault", staged.id, "confirm")
+        calls.append(result["error"])
+        assert await store.get_staging_edge(staged.id)
+        return await original(*args)
+
+    monkeypatch.setattr(vault_config, "_check_destructive_changes", during)
+    response = await client.put(
+        url + "/config",
+        json={
+            "edge_type_registry": {"entries": [declaration("transitive_both", edge_type="covers")]}
+        },
+    )
+    assert response.status_code == 200, response.text
+    assert calls == ["edge_definition_busy"] * 3
+    retry = await client.post(route, json={"action": "confirm"})
+    assert retry.status_code == 200 and retry.json()["confirmed"]
+    assert not await app.state.vault_registry["test_vault"].graph_store.get_staging_edge(staged.id)
+
+
+async def test_removal_during_unrelated_replacement(app, client, monkeypatch):
+    from sage.api.errors import VaultConfigValidationError
+    from sage.models.schemas import UpdateVaultConfigRequest
+    from sage.services import vault_config
+    from tests.sage.test_vault_edge_types import declaration
+
+    url = "/sage_vaults/test_vault"
+    put = await client.put(
+        url + "/config", json={"edge_type_registry": {"entries": [declaration()]}}
+    )
+    assert put.status_code == 200, put.text
+    stale = app.state.vault_registry["test_vault"].vault_config_service
+    original = vault_config._check_destructive_changes
+    removals = []
+
+    async def during(*args):
+        monkeypatch.setattr(vault_config, "_check_destructive_changes", original)
+        remove = await client.put(url + "/config", json={"edge_type_registry": {"entries": []}})
+        removals.append(remove.json().get("code"))
+        return await original(*args)
+
+    monkeypatch.setattr(vault_config, "_check_destructive_changes", during)
+    update = await client.put(url + "/config", json={"edge_inference": {"tier_assignments": []}})
+    assert update.status_code == 200, update.text
+    assert removals == ["vault_config_validation_error"]
+    with pytest.raises(VaultConfigValidationError):
+        await stale.update_config(
+            "test_vault", UpdateVaultConfigRequest(edge_type_registry={"entries": []}), force=True
+        )
+    assert "bills_for" in (await client.get(url + "/edge-types")).text
+    remove = await client.put(url + "/config", json={"edge_type_registry": {"entries": []}})
+    assert remove.status_code == 200, remove.text

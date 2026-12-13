@@ -1880,6 +1880,36 @@ components:
           $ref: '#/components/schemas/EdgeAnchorPolicyViolationErrorDetail'
       additionalProperties: false
       description: The refusal envelope for this error code.
+    EdgeDefinitionBusyErrorDetail:
+      type: object
+      additionalProperties: false
+      required:
+      - edge_id
+      properties:
+        edge_id:
+          type: string
+          description: Edge id.
+      description: Additional context for this refusal.
+    EdgeDefinitionBusyError:
+      type: object
+      required:
+      - code
+      - message
+      - detail
+      properties:
+        code:
+          type: string
+          const: edge_definition_busy
+          description: Machine-readable error code selecting this envelope.
+        message:
+          type: string
+          description: Human-readable error description.
+        read_meta:
+          $ref: '#/components/schemas/ReadMeta'
+        detail:
+          $ref: '#/components/schemas/EdgeDefinitionBusyErrorDetail'
+      additionalProperties: false
+      description: The refusal envelope for this error code.
     EdgeNotFoundErrorDetail:
       type: object
       additionalProperties: false
@@ -5724,6 +5754,7 @@ components:
             - source_file_not_found
             - source_type_unresolved
             - source_unreadable
+            - edge_definition_busy
             - staging_edge_not_found
             - stale_chain_head
             - stale_read
@@ -6314,6 +6345,7 @@ components:
         - invalid_edge_id
         - invalid_parameter
         - invalid_vault_id
+        - edge_definition_busy
         - staging_edge_not_found
         - statement_timeout
         - unknown_parameter
@@ -6471,6 +6503,7 @@ components:
       - $ref: '#/components/schemas/SourceFileNotFoundError'
       - $ref: '#/components/schemas/SourceTypeUnresolvedError'
       - $ref: '#/components/schemas/SourceUnreadableError'
+      - $ref: '#/components/schemas/EdgeDefinitionBusyError'
       - $ref: '#/components/schemas/StagingEdgeNotFoundError'
       - $ref: '#/components/schemas/StaleChainHeadError'
       - $ref: '#/components/schemas/StaleReadError'
@@ -6606,6 +6639,7 @@ components:
           source_file_not_found: '#/components/schemas/SourceFileNotFoundError'
           source_type_unresolved: '#/components/schemas/SourceTypeUnresolvedError'
           source_unreadable: '#/components/schemas/SourceUnreadableError'
+          edge_definition_busy: '#/components/schemas/EdgeDefinitionBusyError'
           staging_edge_not_found: '#/components/schemas/StagingEdgeNotFoundError'
           stale_chain_head: '#/components/schemas/StaleChainHeadError'
           stale_read: '#/components/schemas/StaleReadError'
