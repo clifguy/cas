@@ -373,9 +373,9 @@ class VaultRegistryService:
         for root in created_roots:
             root.mkdir(parents=True, exist_ok=True)
 
-        vault_source_store.write_config(vault_id, body.config)
-
         try:
+            # A failed remote acknowledgement may follow a successful write.
+            vault_source_store.write_config(vault_id, body.config)
             services = await self._initialize_services(
                 config,
                 config_path=config_path,
@@ -423,7 +423,7 @@ class VaultRegistryService:
             # The original exception propagates; rollback failures log and
             # are swallowed.
             try:
-                vault_source_store.restore_config(vault_id, old_yaml_bytes)
+                vault_source_store.restore_config(vault_id, old_yaml_bytes, body.config)
                 for root in created_roots:
                     shutil.rmtree(root, ignore_errors=True)
             except BaseException:
@@ -508,6 +508,10 @@ class VaultRegistryService:
                 # down at this point.
                 raise config_refusal(exc) from exc
         else:
+            if old_services.graph_store.configuration_uncertain:
+                raise VaultConfigValidationError(
+                    ["Reapply the vault configuration before writing edges."]
+                )
             config = old_services.config
 
         with replacing_vault_services(old_services.graph_store):

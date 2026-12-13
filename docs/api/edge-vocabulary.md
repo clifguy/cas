@@ -65,6 +65,14 @@ manifest date of the release that publishes this notice.
 
 ## Rollout and recovery
 
+If a configuration write times out, check the saved declaration and the
+serving configuration before retrying. A lost response can follow a
+successful write. SAGE attempts to restore the previous bytes before
+activation. If restoration cannot be confirmed, the old service blocks
+edge and staging inserts. Reconcile the saved declaration and reload it,
+or apply a corrected configuration. An in-memory vault requires a
+successful configuration update. Verify discovery before resuming writes.
+
 Keep `vault.id` aligned with the vault's directory or document-store key.
 Startup skips a mismatched declaration. Reload refuses an identity change
 and keeps the current services. Within one process, a second creation for

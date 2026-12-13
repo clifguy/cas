@@ -283,8 +283,10 @@ def _write_config_yaml(config_path: Path, config_dict: dict) -> None:
     config_path.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp_path = tempfile.mkstemp(dir=str(config_path.parent), suffix=".yaml.tmp")
     try:
-        with open(fd, "w") as f:
-            yaml.dump(config_dict, f, default_flow_style=False, sort_keys=False)
+        with open(fd, "wb") as f:
+            from sage.vault_source_binding import encode_config
+
+            f.write(encode_config(config_dict))
         Path(tmp_path).replace(config_path)
     except BaseException:
         Path(tmp_path).unlink(missing_ok=True)

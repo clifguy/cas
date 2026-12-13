@@ -378,12 +378,9 @@ class VaultConfigService:
             raise Tier3UniqueActivationBlockedError([c.model_dump(mode="json") for c in raced])
 
         try:
+            # A remote write can commit before its acknowledgement is lost.
+            # Keep the write itself inside the pre-publication rollback scope.
             vault_source_store.write_config(vault_id, merged)
-        except BaseException:
-            await _drop_unique_indexes(self._store, unbuilt_pairs)
-            raise
-
-        try:
             reloaded = await self._registry_service.reload(vault_id, new_config)
         except BaseException:
             # Publication commits the new configuration and indexes. Even
@@ -397,10 +394,13 @@ class VaultConfigService:
             # failures are logged and swallowed so they cannot mask the
             # cause.
             try:
-                vault_source_store.restore_config(vault_id, old_yaml_bytes)
+                vault_source_store.restore_config(vault_id, old_yaml_bytes, merged)
             except BaseException:
+                # The old vocabulary may no longer match durable storage.
+                # Refuse inserts until a successful replacement reconciles it.
+                self._store.configuration_uncertain = True
                 logger.exception(
-                    "rollback of vault_config.yaml failed after reload "
+                    "rollback of vault_config.yaml failed after update "
                     "failure for vault_id=%s; stored declaration may diverge "
                     "from in-memory state",
                     vault_id,

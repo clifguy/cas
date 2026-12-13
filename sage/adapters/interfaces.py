@@ -1090,11 +1090,12 @@ class GraphStore(ABC):
     # and counter changes cannot yield to another task on its event loop.
     configuration_changing: bool = False
     configuration_replaced: bool = False
+    configuration_uncertain: bool = False
     edge_writes_in_flight: int = 0
 
     @contextmanager
     def _edge_write(self, name: str) -> Iterator[None]:
-        if self.configuration_changing:
+        if self.configuration_changing or self.configuration_uncertain:
             raise EdgeDefinitionBusy(name)
         self.edge_writes_in_flight += 1
         try:

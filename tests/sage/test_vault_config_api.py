@@ -1655,3 +1655,169 @@ async def test_vault_eviction_keeps_stale_edge_writers_out(isolated_vault_client
     await registry._evict(name)
     assert attempts[0].results[0].error["error"] == "invalid_parameter"
     assert store.configuration_changing
+
+
+@pytest.mark.parametrize("operation", ["update", "create", "recreate"])
+@pytest.mark.parametrize("when", ["before", "after"])
+async def test_uncertain_declaration_write_restores_snapshot(
+    isolated_vault_client, monkeypatch, operation, when
+):
+    import httpx
+    import yaml
+
+    from tests.helpers.vault_source_selection import select_vault_source_binding
+    from tests.sage.test_vault_edge_types import declaration
+
+    client, app, root = isolated_vault_client
+    fake = select_vault_source_binding(monkeypatch, "document_store")
+    name = "new_vault"
+    url = f"/sage_vaults/{name}/config"
+    config = _new_vault(root, name)
+    if operation == "update":
+        config["edge_type_registry"] = {"entries": [declaration()]}
+        assert (await client.post("/sage_vaults", json={"config": config})).status_code == 201
+    elif operation == "recreate":
+        fake.write_config_bytes(name, b"# prior declaration\n" + yaml.safe_dump(config).encode())
+    snapshot = fake.read_config_bytes(name)
+    write = fake.write_config_bytes
+    calls = []
+
+    def lose_response(vault_id, data):
+        calls.append(data)
+        if len(calls) == 1:
+            if when == "after":
+                write(vault_id, data)
+            raise httpx.ReadTimeout("no acknowledgement")
+        write(vault_id, data)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(fake, "write_config_bytes", lose_response)
+        with pytest.raises(httpx.ReadTimeout, match="no acknowledgement"):
+            if operation == "update":
+                await client.put(url, json={"edge_type_registry": {"entries": []}})
+            else:
+                await client.post("/sage_vaults", json={"config": config})
+    assert calls[0] != snapshot
+    assert fake.read_config_bytes(name) == snapshot
+    if operation == "update":
+        assert b"bills_for" in snapshot
+        active = app.state.vault_registry[name]
+        assert not active.graph_store.configuration_changing
+        from tests.sage.test_graph_ops import _id, _make_doc
+
+        a, b = map(_id, "ab")
+        for doc in (a, b):
+            await active.graph_store.insert_document(_make_doc(doc))
+        item = dict(source_id=a, target_id=b, edge_type="bills_for")
+        result = await client.post(f"/sage_vaults/{name}/edges", json={"items": [item]})
+        assert result.json()["success_count"] == 1
+        await app.state.vault_registry_service._evict(name)
+        retry = await client.post("/sage_vaults", json={"config": yaml.safe_load(snapshot)})
+        assert retry.status_code == 201, retry.text
+        assert (await app.state.vault_registry[name].graph_store.get_edge_counts_by_type())[
+            "bills_for"
+        ] == 1
+    else:
+        assert name not in app.state.vault_registry
+        assert not (root / name / "sources").exists()
+        assert (await client.post("/sage_vaults", json={"config": config})).status_code == 201
+
+
+@pytest.mark.parametrize("failure", ["error", "ignored", "unreadable"])
+async def test_unrestored_declaration_blocks_writes_until_reconciled(
+    isolated_vault_client, monkeypatch, failure
+):
+    import httpx
+
+    from sage.adapters.interfaces import EdgeDefinitionBusy
+    from tests.helpers.vault_source_selection import select_vault_source_binding
+    from tests.sage.test_graph_ops import _id, _make_doc
+    from tests.sage.test_vault_edge_types import declaration
+
+    client, app, root = isolated_vault_client
+    fake = select_vault_source_binding(monkeypatch, "document_store")
+    name = "declared_vault"
+    config = _new_vault(root, name)
+    config["edge_type_registry"] = {"entries": [declaration()]}
+    assert (await client.post("/sage_vaults", json={"config": config})).status_code == 201
+    url = f"/sage_vaults/{name}"
+    original = app.state.vault_registry[name]
+    a, b = map(_id, "ab")
+    for doc in (a, b):
+        await original.graph_store.insert_document(_make_doc(doc))
+    write = fake.write_config_bytes
+
+    def fail_both(vault_id, data):
+        if b"bills_for" in data:
+            if failure == "ignored":
+                return
+            raise OSError("restore unavailable")
+        write(vault_id, data)
+        if failure == "unreadable":
+            patch.setattr(fake, "read_config_bytes", unreadable)
+        raise httpx.ReadTimeout("response lost")
+
+    def unreadable(vault_id):
+        raise OSError("configuration unavailable")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(fake, "write_config_bytes", fail_both)
+        with pytest.raises(httpx.ReadTimeout, match="response lost"):
+            await client.put(url + "/config", json={"edge_type_registry": {"entries": []}})
+    assert b"bills_for" not in fake.read_config_bytes(name)
+    item = dict(source_id=a, target_id=b, edge_type="bills_for")
+    result = await client.post(url + "/edges", json={"items": [item]})
+    assert result.json()["success_count"] == 0
+    assert "reconcile" in result.text
+    with pytest.raises(EdgeDefinitionBusy), original.graph_store._edge_write("bills_for"):
+        pytest.fail("unexpected write admission")
+    assert not await original.graph_store.get_edge_counts_by_type()
+    assert (await client.post(url + "/maintenance/reload")).status_code == 200
+    assert not app.state.vault_registry[name].config.edge_type_registry.entries
+    assert (
+        await client.put(url + "/config", json={"edge_type_registry": config["edge_type_registry"]})
+    ).status_code == 200
+    assert (await client.post(url + "/edges", json={"items": [item]})).json()["success_count"] == 1
+
+
+@pytest.mark.parametrize("operation", ["create", "update"])
+async def test_rollback_preserves_independent_declaration(
+    isolated_vault_client, monkeypatch, operation
+):
+    import httpx
+    import yaml
+
+    from tests.helpers.vault_source_selection import select_vault_source_binding
+    from tests.sage.test_vault_edge_types import declaration
+
+    client, app, root = isolated_vault_client
+    fake = select_vault_source_binding(monkeypatch, "document_store")
+    name = "test_vault" if operation == "update" else "fresh_vault"
+    config = _new_vault(root, name)
+    separate = b"# independent edit\n" + yaml.safe_dump(config).encode()
+    write = fake.write_config_bytes
+
+    def independent_change(vault_id, data):
+        write(vault_id, separate)
+        raise httpx.ReadTimeout("no acknowledgement")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(fake, "write_config_bytes", independent_change)
+        with pytest.raises(httpx.ReadTimeout, match="no acknowledgement"):
+            if operation == "create":
+                await client.post("/sage_vaults", json={"config": config})
+            else:
+                await client.put(
+                    f"/sage_vaults/{name}/config",
+                    json={"edge_type_registry": {"entries": [declaration()]}},
+                )
+    assert fake.read_config_bytes(name) == separate
+    assert fake.uploads == 1 and fake.deletes == 0
+    if operation == "update":
+        assert (await client.post(f"/sage_vaults/{name}/maintenance/reload")).status_code == 400
+        assert app.state.vault_registry[name].graph_store.configuration_uncertain
+        response = await client.put(
+            f"/sage_vaults/{name}/config", json={"edge_type_registry": {"entries": []}}
+        )
+        assert response.status_code == 200
+        assert not app.state.vault_registry[name].graph_store.configuration_uncertain

@@ -467,6 +467,13 @@ class GraphOpsService:
         policy = self._policy(request.edge_type, write=True)
 
         async with self._link_lock:
+            if getattr(self._store, "configuration_uncertain", False) is True:
+                raise InvalidParameterError(
+                    "edge_type",
+                    request.edge_type,
+                    "The saved vault configuration could not be restored",
+                    "Have an operator reconcile the configuration and reload before retrying.",
+                )
             if getattr(self._store, "configuration_changing", False) is True:
                 raise self._changing_definition(request.edge_type)
             ctx = await self._store.read_link_context(request, policy)

@@ -299,6 +299,13 @@ class DiscoveredVault:
     vault_id: str | None = None
 
 
+def encode_config(config_dict: dict) -> bytes:
+    """Use the same declaration bytes for persistence and rollback comparisons."""
+    import yaml
+
+    return yaml.safe_dump(config_dict, default_flow_style=False, sort_keys=False).encode("utf-8")
+
+
 class VaultSourceStore(ABC):
     """Port for the vault-source-store binding (CAS-ADR-043).
 
@@ -333,12 +340,21 @@ class VaultSourceStore(ABC):
     def write_config_bytes(self, vault_id: str, data: bytes) -> None:
         """Restore a captured declaration without parsing or normalizing it."""
 
-    def restore_config(self, vault_id: str, snapshot: bytes | None) -> None:
+    def restore_config(self, vault_id: str, snapshot: bytes | None, attempted: dict) -> None:
         """Undo an unpublished write, including creation of a new declaration."""
+        # A lost acknowledgement can mean either the old or new bytes are
+        # present. Avoid a second write when the original is already intact.
+        current = self.read_config_bytes(vault_id)
+        if current == snapshot:
+            return
+        if current != encode_config(attempted):
+            raise RuntimeError("The stored declaration changed independently. Refusing rollback.")
         if snapshot is None:
             self.delete_config(vault_id)
         else:
             self.write_config_bytes(vault_id, snapshot)
+        if self.read_config_bytes(vault_id) != snapshot:
+            raise RuntimeError("Could not verify the restored vault configuration")
 
     @abstractmethod
     def write_config(self, vault_id: str, config_dict: dict) -> None:
@@ -1138,14 +1154,7 @@ class DocumentStoreVaultSourceStore(VaultSourceStore):
         return None
 
     def write_config(self, vault_id: str, config_dict: dict) -> None:
-        import yaml
-
-        # Serialize with the same yaml options as the filesystem binding so the
-        # stored declaration round-trips identically. Validation is the caller's
-        # responsibility under both bindings (the weakest-binding rule); the
-        # service layer validates before persisting.
-        text = yaml.safe_dump(config_dict, default_flow_style=False, sort_keys=False)
-        self.write_config_bytes(vault_id, text.encode("utf-8"))
+        self.write_config_bytes(vault_id, encode_config(config_dict))
 
     def read_config_bytes(self, vault_id: str) -> bytes | None:
         return self._get_client().read_config_bytes(vault_id)  # type: ignore[attr-defined]

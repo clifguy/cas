@@ -210,7 +210,7 @@ def test_config_snapshot_refuses_redirected_declarations(tmp_path, target):
     with pytest.raises(VaultRootEscapeError):
         store.read_config_bytes("first")
     with pytest.raises(VaultRootEscapeError):
-        store.restore_config("first", b"replacement")
+        store.restore_config("first", b"replacement", {})
     assert other.read_bytes() == b"unchanged"
     assert expected.read_bytes() == b"unchanged"
 
