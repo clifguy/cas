@@ -6333,9 +6333,9 @@ class BatchIngestUploadMetadata(BaseModel):
     infer_edges: bool = Field(
         default=True,
         description=(
-            "When true, run two-phase edge inference across the batch after "
-            "ingestion (Tier 1 supersedes via version_chain; Tier 2 covers "
-            "via filename_code_match). When false, no edges are inferred."
+            "When true, run batch version and filename matching under the vault's "
+            "inference rules. False skips those matches. Per-document identifier "
+            "inference runs independently and can create or stage edges."
         ),
     )
     needs_review: bool = Field(

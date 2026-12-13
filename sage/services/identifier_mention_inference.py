@@ -13,9 +13,8 @@ Two public entry points:
   by the backfill script's dry-run mode and by tests that want to inspect
   the planner output.
 * ``infer_identifier_mentions_for_document`` -- runs the planner and
-  writes each resulting edge via ``GraphOpsService._create_edge`` so
-  re-ingest does not duplicate edges. Manual edges with the same natural
-  key are preserved by ``_create_edge``'s noop-on-conflict semantics.
+  writes each match through the graph service or the staging store
+  according to its tier. Replays preserve existing natural keys.
   This is what ``IngestionService._infer_identifier_mention_edges``
   invokes after Stage 2.
 """

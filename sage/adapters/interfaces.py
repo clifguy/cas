@@ -884,6 +884,38 @@ class AbstractionProvider(ABC):
         """
 
 
+class LineageConflict(Exception):
+    """An attempted version link would fork or cycle a chain."""
+
+
+def check_linear_extension(edge: Edge, pairs: Sequence[tuple[str, str]]) -> None:
+    """Accept a replay or a join between two disjoint linear chains."""
+    source, target = edge.source_id, edge.target_id
+    if target is None or edge.edge_type != "supersedes":
+        raise LineageConflict("expected a supersedes link with a predecessor")
+    if (source, target) in pairs:
+        return
+    older: dict[str, list[str]] = {}
+    newer: dict[str, list[str]] = {}
+    for a, b in [*pairs, (source, target)]:
+        older.setdefault(a, []).append(b)
+        newer.setdefault(b, []).append(a)
+    # Walk outwards from the proposed join. A repeated vertex in either
+    # direction is a cycle, including a join within the same chain.
+    visited = set()
+    for start, direction in ((source, newer), (target, older)):
+        node = start
+        while True:
+            if node in visited or len(older.get(node, ())) > 1 or len(newer.get(node, ())) > 1:
+                raise LineageConflict(
+                    "the proposed link would create a fork or cycle in version history"
+                )
+            visited.add(node)
+            if node not in direction:
+                break
+            node = direction[node][0]
+
+
 class NaturalKeyConflict(Exception):
     """Storage-layer signal that an edge or staging-edge natural-key triple
     ``(source_id, target_id, edge_type)`` already exists.
@@ -1336,8 +1368,14 @@ class GraphStore(ABC):
 
     # --- Edges ---
     @abstractmethod
-    async def insert_edge(self, edge: Edge, on_conflict: OnConflict = "raise") -> tuple[Edge, bool]:
-        """Insert an edge; return (edge, created). on_conflict picks raise vs no-op."""
+    async def insert_edge(
+        self, edge: Edge, on_conflict: OnConflict = "raise", *, require_linear: bool = False
+    ) -> tuple[Edge, bool]:
+        """Insert an edge and return (edge, created).
+
+        For staged supersession, require_linear serializes the lineage
+        check with insertion. A replay still follows on_conflict.
+        """
 
     @abstractmethod
     async def find_edge_by_natural_key(

@@ -122,6 +122,18 @@ def effective_rules(
         by_type.setdefault(edge_type, set()).add(tier)
         if tier == 3:
             continue
+        # The filename engine matches shared parsed codes or version identity.
+        # It cannot honor narrower segment selectors or a caller regex.
+        if method in ("filename_code_match", "version_chain"):
+            unsupported = sorted(rule.keys() - {"method"})
+            if unsupported:
+                logger.warning(
+                    "Skipping inference rule %s -> %s: unsupported settings %s",
+                    method,
+                    edge_type,
+                    ", ".join(unsupported),
+                )
+                continue
         issue = inference_rule_issue(method, edge_type, registry)
         if issue:
             logger.warning("Skipping inference rule %s -> %s: %s", method, edge_type, issue)

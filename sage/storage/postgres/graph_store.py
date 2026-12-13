@@ -44,6 +44,7 @@ from sage.adapters.interfaces import (
     StorageQueryError,
     Tier3FacetSpec,
     Tier3ListPredicate,
+    check_linear_extension,
 )
 from sage.instrumentation.performance import observed_context
 from sage.instrumentation.timing import NULL_QUERY_TIMER, NullQueryTimer, QueryTimer
@@ -1214,7 +1215,9 @@ class PostgresGraphStore(GraphStore):
     # Edge operations
     # ------------------------------------------------------------------
 
-    async def insert_edge(self, edge: Edge, on_conflict: OnConflict = "raise") -> tuple[Edge, bool]:
+    async def insert_edge(
+        self, edge: Edge, on_conflict: OnConflict = "raise", *, require_linear: bool = False
+    ) -> tuple[Edge, bool]:
         with self._query_timer.measure("insert_edge"):
             try:
                 async with observed_context(
@@ -1223,6 +1226,34 @@ class PostgresGraphStore(GraphStore):
                     async with observed_context(
                         conn.transaction(), "graph.begin", "graph.commit", "graph.rollback"
                     ):
+                        if require_linear:
+                            # Only human promotion of a version link needs this
+                            # fence. Ordinary inserts already take ROW EXCLUSIVE,
+                            # including lifecycle, ingest and batch supersession.
+                            await conn.execute("LOCK TABLE edges IN SHARE ROW EXCLUSIVE MODE")
+                            async with conn.cursor(row_factory=dict_row) as cur:
+                                await cur.execute(
+                                    """WITH RECURSIVE members(id) AS (
+                                         SELECT unnest(ARRAY[%s::text, %s::text])
+                                         UNION
+                                         SELECT CASE WHEN e.source_id = m.id
+                                                     THEN e.target_id ELSE e.source_id END
+                                         FROM edges e JOIN members m
+                                           ON e.source_id = m.id OR e.target_id = m.id
+                                         WHERE e.edge_type = 'supersedes'
+                                       )
+                                       SELECT source_id, target_id FROM edges
+                                       WHERE edge_type = 'supersedes'
+                                         AND source_id IN (SELECT id FROM members)""",
+                                    (edge.source_id, edge.target_id),
+                                )
+                                check_linear_extension(
+                                    edge,
+                                    [
+                                        (r["source_id"], r["target_id"])
+                                        for r in await cur.fetchall()
+                                    ],
+                                )
                         await self._exec_insert_edge(conn, edge)
             except pg_errors.UniqueViolation as exc:
                 if exc.diag.constraint_name == _EDGES_UNIQ_INDEX:

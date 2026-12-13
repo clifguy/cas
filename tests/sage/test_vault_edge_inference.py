@@ -366,3 +366,114 @@ def test_conflicting_assignments_withhold_only_the_ambiguous_type(other_method, 
     rules = effective_rules(config, "filename_code_match", InferenceVocabulary())
     assert [(name, tier) for name, tier, _ in rules] == [(EdgeType.BUNDLES_WITH, 1)]
     assert "conflicting tiers" in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_confirmation_rechecks_lineage_at_insertion(
+    graph_store, minimal_config, lock_manager, monkeypatch
+):
+    from sage.models.schemas import SetLifecycleRequest
+
+    await _seed(graph_store)
+    competing_id = "11223344_successor"
+    source = await graph_store.get_document(SOURCE)
+    await graph_store.insert_document(
+        source.model_copy(update={"id": competing_id, "source_path": "successor.md"})
+    )
+    candidate = StagingEdge(
+        id=str(uuid4()),
+        source_id=SOURCE,
+        target_id=TARGET,
+        edge_type=EdgeType.SUPERSEDES,
+        inference_evidence="[version_chain] review",
+        created_at=datetime.now(timezone.utc),
+    )
+    await graph_store.insert_staging_edge(candidate)
+    lifecycle = LifecycleService(graph_store, lock_manager, minimal_config)
+    insert = graph_store.insert_edge
+
+    async def interleaved(edge, **kwargs):
+        await lifecycle._set_lifecycle(
+            TARGET, SetLifecycleRequest(action="supersede", successor_id=competing_id)
+        )
+        return await insert(edge, **kwargs)
+
+    monkeypatch.setattr(graph_store, "insert_edge", interleaved)
+    service = StagingEdgesService(graph_store, minimal_config)
+    with pytest.raises(SAGEError, match="fork"):
+        await service.confirm_staging_edge(candidate.id)
+    assert await graph_store.list_staging_edges() == [candidate]
+    (stored,) = await graph_store.get_edges_by_target(TARGET)
+    assert stored.source_id == competing_id
+
+
+@pytest.mark.parametrize("selector", ["pattern", "source_segment", "target_segment"])
+def test_unsupported_filename_selector_never_broadens_a_match(selector, caplog):
+    from sage.services.batch_inference import EdgeInferenceEngine
+    from sage.services.edge_inference_rules import InferenceVocabulary
+
+    items = [
+        InferenceItem(
+            SOURCE, False, ParsedMetadata(title="Workflow", doc_type="checklist", codes=["PV06"])
+        ),
+        InferenceItem(
+            TARGET, False, ParsedMetadata(title="Content", doc_type="design_spec", codes=["PV06"])
+        ),
+    ]
+    rule = {"method": "filename_code_match"}
+    config = {
+        "tier_assignments": [{"edge_type": "bundles_with", "tier": 1, "inference_rules": [rule]}]
+    }
+    vocab = InferenceVocabulary(
+        _registry((EdgeType.BUNDLES_WITH, ResolutionPolicy.TRANSITIVE_BOTH))
+    )
+
+    def plan():
+        return EdgeInferenceEngine(config, vocab).build_edge_plan(items, []).edges
+
+    (valid,) = plan()
+    assert valid.edge_type == EdgeType.BUNDLES_WITH
+    rule[selector] = "^NEVER$" if selector == "pattern" else "project"
+    assert plan() == []
+    assert selector in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_staged_extension_excludes_competing_writes_until_commit(
+    graph_store, minimal_config, monkeypatch
+):
+    from psycopg.errors import LockNotAvailable
+
+    await _seed(graph_store)
+    candidate = StagingEdge(
+        id=str(uuid4()),
+        source_id=SOURCE,
+        target_id=TARGET,
+        edge_type=EdgeType.SUPERSEDES,
+        inference_evidence="[version_chain] review",
+        created_at=datetime.now(timezone.utc),
+    )
+    await graph_store.insert_staging_edge(candidate)
+    insert = graph_store._exec_insert_edge
+    contention = []
+
+    async def try_writer():
+        async with graph_store._pool.connection() as other:
+            async with other.transaction():
+                await other.execute("LOCK TABLE edges IN ROW EXCLUSIVE MODE NOWAIT")
+
+    async def during_promotion(conn, edge):
+        with pytest.raises(LockNotAvailable):
+            await try_writer()
+        contention.append(edge.id)
+        await insert(conn, edge)
+
+    await try_writer()
+    monkeypatch.setattr(graph_store, "_exec_insert_edge", during_promotion)
+    result = await StagingEdgesService(graph_store, minimal_config).confirm_staging_edge(
+        candidate.id
+    )
+    assert contention == [result.production_edge_id]
+    assert await graph_store.list_staging_edges() == []
+    assert (await graph_store.get_edge(result.production_edge_id)).target_id == TARGET
+    await try_writer()

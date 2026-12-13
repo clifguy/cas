@@ -23,6 +23,7 @@ from sage.adapters.interfaces import (
     KeywordQueryParse,
     SearchResult,
     Tier3FacetSpec,
+    check_linear_extension,
 )
 from sage.models.coverage import (
     AbstractionQuality,
@@ -1240,7 +1241,9 @@ class StubGraphStore(GraphStore):
         raise self._unsupported("find_chain_heads_with_tier3_value")
 
     # --- Edges ---
-    async def insert_edge(self, edge: Edge, on_conflict: OnConflict = "raise") -> tuple[Edge, bool]:
+    async def insert_edge(
+        self, edge: Edge, on_conflict: OnConflict = "raise", *, require_linear: bool = False
+    ) -> tuple[Edge, bool]:
         existing = await self.find_edge_by_natural_key(
             edge.source_id, edge.target_id, edge.edge_type
         )
@@ -1248,6 +1251,15 @@ class StubGraphStore(GraphStore):
             if on_conflict == "noop":
                 return existing, False
             raise ValueError("edge natural key already exists")
+        if require_linear:
+            check_linear_extension(
+                edge,
+                [
+                    (e.source_id, e.target_id)
+                    for e in self._edges.values()
+                    if e.edge_type == "supersedes"
+                ],
+            )
         self._edges[edge.id] = edge
         return edge, True
 

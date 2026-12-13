@@ -7,9 +7,9 @@ SAGE; the app layer's ``BatchIngestService`` retains only the file-scan
 and per-document ingest loop, then delegates to this module for the
 inference pass.
 
-Active inference methods:
-  - version_chain: Tier 1, supersedes edges. Linear chain only.
-  - filename_code_match: Tier 2, covers edges. Workflow -> content direction.
+The configured tiers route version-chain and workflow-to-content code
+matches to automatic creation or staged review. Curated chain history can
+require review even when the rule normally creates edges automatically.
 
 Public entry points:
 

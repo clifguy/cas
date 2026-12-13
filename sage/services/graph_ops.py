@@ -8,7 +8,7 @@ import logging
 import uuid
 from datetime import datetime, timezone
 
-from sage.adapters.interfaces import GraphStore, NaturalKeyConflict
+from sage.adapters.interfaces import GraphStore, LineageConflict, NaturalKeyConflict
 from sage.api.errors import (
     DocumentNotFoundError,
     EdgeAnchorPolicyViolationError,
@@ -460,30 +460,6 @@ class GraphOpsService:
             dry_run=request.dry_run,
         )
 
-    async def _validate_staged_lineage(self, request: LinkRequest) -> None:
-        """Allow only a replay or a linear extension under the link lock."""
-        if request.edge_type in (EdgeType.MERGED_FROM, EdgeType.RETRACTS):
-            raise InferenceRuleError("a merge or retraction requires an explicit graph operation")
-        if request.edge_type != EdgeType.SUPERSEDES:
-            return
-        source, target = request.source_id, request.target_id
-        if target is None:
-            raise InferenceRuleError("a staged version link needs a predecessor")
-        if await self._store.find_edge_by_natural_key(source, target, request.edge_type.value):
-            return
-        newer = await self.chain(ChainRequest(document_id=source))
-        older = await self.chain(ChainRequest(document_id=target))
-        if (
-            not newer.is_linear
-            or not older.is_linear
-            or newer.tail_id != source
-            or older.head_id != target
-            or newer.head_id == older.head_id
-        ):
-            raise InferenceRuleError(
-                "the proposed link would create a fork or cycle in version history"
-            )
-
     async def _create_edge_impl(
         self, request: LinkRequest, *, on_conflict: str, from_staging: bool = False
     ) -> LinkResponse:
@@ -502,8 +478,10 @@ class GraphOpsService:
         policy = self._edge_type_registry.policy_for(request.edge_type)
 
         async with self._link_lock:
-            if from_staging:
-                await self._validate_staged_lineage(request)
+            if from_staging and request.edge_type in (EdgeType.MERGED_FROM, EdgeType.RETRACTS):
+                raise InferenceRuleError(
+                    "a merge or retraction requires an explicit graph operation"
+                )
             ctx = await self._store.read_link_context(request, policy)
 
             # Error order preserves pre-batching behavior: document
@@ -683,7 +661,15 @@ class GraphOpsService:
                     dry_run=False,
                 )
 
-            stored_edge, created = await self._store.insert_edge(edge, on_conflict=on_conflict)
+            if from_staging and edge.edge_type == EdgeType.SUPERSEDES:
+                try:
+                    stored_edge, created = await self._store.insert_edge(
+                        edge, on_conflict=on_conflict, require_linear=True
+                    )
+                except LineageConflict as exc:
+                    raise InferenceRuleError(str(exc)) from exc
+            else:
+                stored_edge, created = await self._store.insert_edge(edge, on_conflict=on_conflict)
             return LinkResponse(
                 edge=stored_edge,
                 created=created,

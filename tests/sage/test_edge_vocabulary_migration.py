@@ -57,6 +57,9 @@ def test_apply_readback_and_rollback_preserve_every_stored_field():
     from scripts.migrate_edge_vocabulary import apply_plan, preview, verify_readback
 
     snapshot = _snapshot("local", "rehearsal")
+    snapshot["config"]["edge_inference"]["tier_assignments"] = [
+        {"edge_type": "supersedes", "tier": 3}
+    ]
     edge = {
         "id": "historical-id",
         "source_id": "workflow",
@@ -122,6 +125,9 @@ def test_conflicting_declaration_partial_coverage_and_no_op():
     from scripts.migrate_edge_vocabulary import apply_plan, preview
 
     snapshot = _snapshot("hosted", "no-auxiliary")
+    snapshot["config"]["edge_inference"]["tier_assignments"] = [
+        {"edge_type": "supersedes", "tier": 1, "inference_rules": [{"method": "version_chain"}]}
+    ]
     assert apply_plan(snapshot, preview(snapshot)) == snapshot
 
     snapshot["callers"] = {"instantiated_from": ["template action"]}
@@ -227,6 +233,7 @@ async def test_capture_reads_disposable_postgres_and_rehearses_promotion(
     plan = preview(baseline)
     applied = apply_plan(baseline, plan)
     assert applied["config"]["edge_inference"]["tier_assignments"] == [
+        {"edge_type": "supersedes", "tier": 1, "inference_rules": [{"method": "version_chain"}]},
         {"edge_type": "covers", "tier": 2, "inference_rules": [{"method": "filename_code_match"}]},
     ]
     readback = capture(applied, dsn=pg_dsn, schema=pg_schema)
@@ -238,3 +245,52 @@ async def test_capture_reads_disposable_postgres_and_rehearses_promotion(
         preview(readback)
     assert await graph_store.get_edge(edge.id) == edge
     assert await graph_store.get_staging_edge(staged.id) == staged
+
+
+def test_migration_preserves_legacy_version_inference_without_auxiliary_types():
+    from sage.models.edge_registry import EdgeTypeRegistry
+    from sage.models.enums import EdgeType
+    from sage.services.batch_inference import EdgeInferenceEngine, InferenceItem
+    from sage.services.edge_inference_rules import InferenceVocabulary
+    from sage.services.filename_parser import ParsedMetadata
+    from scripts.migrate_edge_vocabulary import apply_plan, preview
+
+    before = _snapshot("local", "versioned")
+    plan = preview(before)
+    after = apply_plan(before, plan)
+    assert "declarations" not in after
+    items = [
+        InferenceItem(
+            version, False, ParsedMetadata(title="Report", doc_type="design_spec", version=version)
+        )
+        for version in ("v1", "v2")
+    ]
+    legacy = EdgeInferenceEngine(before["config"]["edge_inference"])
+    effective = EdgeInferenceEngine(
+        after["config"]["edge_inference"], InferenceVocabulary(EdgeTypeRegistry.default())
+    )
+    (edge,) = legacy.build_edge_plan(items, []).edges
+    assert edge.edge_type == EdgeType.SUPERSEDES
+    assert effective.build_edge_plan(items, []).edges == [edge]
+    assert apply_plan(after, plan) == after
+    assert apply_plan(after, plan, rollback=True) == before
+
+
+@pytest.mark.parametrize("legacy, tiers", [(True, [3]), (False, [1, 3]), (True, [1])])
+def test_migration_blocks_ambiguous_filename_assignments(legacy, tiers):
+    from scripts.migrate_edge_vocabulary import apply_plan, preview
+
+    snapshot = _snapshot("local", "workflow")
+    snapshot["legacy_filename_code_match"] = legacy
+    snapshot["config"]["edge_inference"]["tier_assignments"] = [
+        {
+            "edge_type": "covers",
+            "tier": tier,
+            "inference_rules": [{"method": "filename_code_match"}] if tier != 3 else [],
+        }
+        for tier in tiers
+    ]
+    plan = preview(snapshot)
+    assert plan["conflicts"] == ["covers"]
+    with pytest.raises(ValueError, match="conflict"):
+        apply_plan(snapshot, plan)

@@ -255,22 +255,39 @@ def preview(snapshot: dict) -> dict:
     if any(counts["historical"] is None for counts in graph["edges"].values()):
         missing_coverage.add("historical")
 
-    rule = None
-    if legacy_filename and not any(
-        assignment["edge_type"] == "covers" for assignment in assignments
+    # Explicit tiers are authoritative. Preserve each implicit legacy method
+    # only when no assignment already owns that type or method.
+    rules = []
+    for name in {a["edge_type"] for a in assignments}:
+        tiers = {a["tier"] for a in assignments if a["edge_type"] == name}
+        if len(tiers) > 1:
+            conflicts.add(name)
+    for name, method, tier in (
+        ("supersedes", "version_chain", 1),
+        ("covers", "filename_code_match", 2),
     ):
-        if any(
-            item.get("method") == "filename_code_match"
-            for assignment in assignments
-            for item in assignment.get("inference_rules", [])
-        ):
-            conflicts.add("covers")
-        else:
-            rule = {
-                "edge_type": "covers",
-                "tier": 2,
-                "inference_rules": [{"method": "filename_code_match"}],
-            }
+        assigned = [a for a in assignments if a["edge_type"] == name]
+        owners = [
+            a
+            for a in assignments
+            if any(rule.get("method") == method for rule in a.get("inference_rules", []))
+        ]
+        for owner in owners:
+            if any(
+                rule.keys() - {"method"}
+                for rule in owner.get("inference_rules", [])
+                if rule["method"] == method
+            ):
+                conflicts.add(owner["edge_type"])
+
+        if name == "covers" and not legacy_filename:
+            continue
+        if not assigned and not owners:
+            rules.append({"edge_type": name, "tier": tier, "inference_rules": [{"method": method}]})
+        elif name == "covers" and not any(a in owners and a["tier"] == tier for a in assigned):
+            conflicts.add(name)
+        elif name == "supersedes" and any(a not in assigned for a in owners):
+            conflicts.add(name)
 
     # Freeze the evidence separately from the declarations that can change.
     # Endpoint lifecycle state is part of database captures and receives the
@@ -289,7 +306,7 @@ def preview(snapshot: dict) -> dict:
         "required_declarations": required,
         "declarations_before": existing,
         "declarations_after": (existing or []) + additions if additions else existing,
-        "append_inference_assignment": rule,
+        "append_inference_assignments": rules,
         "conflicts": sorted(conflicts),
         "unresolved": unresolved,
         "missing_coverage": sorted(missing_coverage),
@@ -305,13 +322,15 @@ def _sets(vault: dict, plan: dict, *, rollback: bool = False) -> dict:
         updated.pop("declarations", None)
     else:
         updated["declarations"] = copy.deepcopy(plan[key])
-    assignment = plan["append_inference_assignment"]
-    if assignment is not None:
+    rules = plan["append_inference_assignments"]
+    if rules:
         assignments = updated["config"]["edge_inference"]["tier_assignments"]
         if rollback:
-            assignments.remove(assignment)
+            if assignments[-len(rules) :] != rules:
+                raise ValueError("configuration conflict: expected appended assignments")
+            del assignments[-len(rules) :]
         else:
-            assignments.append(copy.deepcopy(assignment))
+            assignments.extend(copy.deepcopy(rules))
     return updated
 
 
@@ -326,15 +345,15 @@ def apply_plan(snapshot: dict, plan: dict, *, rollback: bool = False) -> dict:
     current = snapshot.get("declarations")
     if current not in (plan["declarations_before"], plan["declarations_after"]):
         raise ValueError("declaration conflict: create a fresh preview")
-    assignment = plan["append_inference_assignment"]
+    rules = plan["append_inference_assignments"]
     assignments = snapshot["config"]["edge_inference"]["tier_assignments"]
     baseline = (
         _sets(snapshot, plan, rollback=True)
-        if assignment is None or assignment in assignments
+        if not rules or assignments[-len(rules) :] == rules
         else snapshot
     )
     if baseline is snapshot and current != plan["declarations_before"]:
-        raise ValueError("declaration conflict: expected inference assignment is missing")
+        raise ValueError("declaration conflict: expected inference assignments are missing")
     refreshed = preview(baseline)
     if refreshed["evidence_sha256"] != plan["evidence_sha256"]:
         raise ValueError("inventory evidence changed: create a fresh preview")
