@@ -477,3 +477,181 @@ async def test_staged_extension_excludes_competing_writes_until_commit(
     assert await graph_store.list_staging_edges() == []
     assert (await graph_store.get_edge(result.production_edge_id)).target_id == TARGET
     await try_writer()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("writer", ["lifecycle", "ingest", "batch"])
+async def test_concurrent_supersession_loser_cannot_fork_promotion(
+    graph_store, minimal_config, lock_manager, monkeypatch, writer
+):
+    import asyncio
+
+    from sage.adapters.interfaces import LineageConflict
+    from sage.models.schemas import SetLifecycleRequest
+    from sage.services.batch_inference import EdgePlan, PlannedEdge
+
+    await _seed(graph_store)
+    source = await graph_store.get_document(SOURCE)
+    other = source.model_copy(update={"id": "11223344_other", "source_path": "other.md"})
+    if writer != "ingest":
+        await graph_store.insert_document(other)
+    candidate = StagingEdge(
+        id=str(uuid4()),
+        source_id=SOURCE,
+        target_id=TARGET,
+        edge_type=EdgeType.SUPERSEDES,
+        inference_evidence="[version_chain] review",
+        created_at=datetime.now(timezone.utc),
+    )
+    await graph_store.insert_staging_edge(candidate)
+    graph = GraphOpsService(graph_store, minimal_config)
+    lifecycle = LifecycleService(graph_store, lock_manager, minimal_config)
+    target = await graph_store.get_document(TARGET)
+    transition = lifecycle.prepare_supersede(target, other.id)
+    insert = graph_store._exec_insert_edge
+    started = asyncio.Event()
+    proceed = asyncio.Event()
+
+    async def pause_promotion(conn, edge):
+        if edge.source_id == SOURCE:
+            started.set()
+            await proceed.wait()
+        await insert(conn, edge)
+
+    async def compete():
+        if writer == "lifecycle":
+            with pytest.raises(SAGEError, match="fork"):
+                await lifecycle._set_lifecycle(
+                    TARGET, SetLifecycleRequest(action="supersede", successor_id=other.id)
+                )
+        elif writer == "ingest":
+            with pytest.raises(LineageConflict):
+                await graph_store.insert_with_supersede_atomic(
+                    other, TARGET, transition.predecessor_updates, transition.edge
+                )
+            assert await graph_store.get_document(other.id) is None
+        else:
+            plan = EdgePlan(
+                edges=[PlannedEdge(other.id, TARGET, EdgeType.SUPERSEDES, 1, "version_chain", "v2")]
+            )
+            result = await resolve_and_execute(
+                plan, {}, graph_store, graph, lifecycle, lock_manager
+            )
+            assert result.edges_dropped == 1
+            assert "fork" in result.warnings[0].detail
+
+    monkeypatch.setattr(graph_store, "_exec_insert_edge", pause_promotion)
+    service = StagingEdgesService(graph_store, minimal_config, graph)
+    async with asyncio.timeout(10), asyncio.TaskGroup() as tasks:
+        confirmation = tasks.create_task(service.confirm_staging_edge(candidate.id))
+        await started.wait()
+        loser = tasks.create_task(compete())
+        try:
+            for _ in range(200):
+                rows = await graph_store._fetch_rows(
+                    "SELECT 1 FROM pg_locks WHERE relation = 'edges'::regclass AND NOT granted"
+                )
+                if rows:
+                    break
+                await asyncio.sleep(0.01)
+            assert rows and not loser.done()
+        finally:
+            proceed.set()
+    (edge,) = await graph_store.get_edges_by_target(TARGET)
+    assert edge.id == confirmation.result().production_edge_id
+    assert await graph_store.list_staging_edges() == []
+    assert (await graph_store.get_document(TARGET)).lifecycle_status == target.lifecycle_status
+
+
+@pytest.mark.asyncio
+async def test_replay_counts_only_new_staging_rows(graph_store, minimal_config, lock_manager):
+    from sage.services.batch_inference import EdgePlan, PlannedEdge
+
+    await _seed(graph_store)
+    ops = GraphOpsService(graph_store, minimal_config)
+    lifecycle = LifecycleService(graph_store, lock_manager, minimal_config)
+    plan = EdgePlan(
+        edges=[
+            PlannedEdge(SOURCE, TARGET, EdgeType.BUNDLES_WITH, 2, "filename_code_match", "matched")
+        ]
+    )
+
+    async def execute():
+        return await resolve_and_execute(plan, {}, graph_store, ops, lifecycle, lock_manager)
+
+    assert (await execute()).edges_staged == {"bundles_with": 1}
+    (first,) = await graph_store.list_staging_edges()
+    replay = await execute()
+    assert replay.edges_staged == {}
+    assert replay.edges_dropped == 0
+    assert await graph_store.list_staging_edges() == [first]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", [RationaleKind.MANUAL, RationaleKind.VERSION_CHAIN])
+async def test_repair_can_replace_only_its_own_inferred_links(
+    graph_store, minimal_config, lock_manager, kind
+):
+    from sage.services.batch_inference import EdgePlan, PlannedEdge, PlannedEdgeRemoval
+
+    await _seed(graph_store)
+    source = await graph_store.get_document(SOURCE)
+    middle = source.model_copy(update={"id": "11223344_middle", "source_path": "middle.md"})
+    await graph_store.insert_document(middle)
+    ops = GraphOpsService(graph_store, minimal_config)
+    original, _ = await ops._create_edge(
+        LinkRequest(
+            source_id=SOURCE,
+            target_id=TARGET,
+            edge_type=EdgeType.SUPERSEDES,
+            rationale_kind=kind,
+            rationale="earlier link",
+        )
+    )
+    plan = EdgePlan(
+        edges=[
+            PlannedEdge(
+                SOURCE,
+                middle.id,
+                EdgeType.SUPERSEDES,
+                1,
+                "version_chain",
+                "v3",
+                repair_group="report",
+            ),
+            PlannedEdge(
+                middle.id,
+                TARGET,
+                EdgeType.SUPERSEDES,
+                1,
+                "version_chain",
+                "v2",
+                repair_group="report",
+            ),
+        ],
+        removals=[
+            PlannedEdgeRemoval(original.id, SOURCE, TARGET, EdgeType.SUPERSEDES, "repair", "report")
+        ],
+    )
+    result = await resolve_and_execute(
+        plan,
+        {},
+        graph_store,
+        ops,
+        LifecycleService(graph_store, lock_manager, minimal_config),
+        lock_manager,
+    )
+    if kind == RationaleKind.MANUAL:
+        assert result.edges_removed == 0
+        assert await graph_store.get_edge(original.id) == original
+        assert await graph_store.get_edges_by_source(middle.id) == []
+        assert (
+            await graph_store.get_document(middle.id)
+        ).lifecycle_status == middle.lifecycle_status
+    else:
+        assert result.edges_removed == 1
+        assert result.edges_created == {"supersedes": 2}
+        assert await graph_store.get_edge(original.id) is None
+        (newest,) = await graph_store.get_edges_by_source(SOURCE)
+        (earlier,) = await graph_store.get_edges_by_source(middle.id)
+        assert newest.target_id == middle.id and earlier.target_id == TARGET

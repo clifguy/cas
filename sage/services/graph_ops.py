@@ -311,7 +311,9 @@ class GraphOpsService:
         """
         return await self._create_edge_impl(request, on_conflict="raise")
 
-    async def _create_edge(self, request: LinkRequest) -> tuple[Edge, bool]:
+    async def _create_edge(
+        self, request: LinkRequest, *, replacing: tuple[str, ...] | None = None
+    ) -> tuple[Edge, bool]:
         """Idempotent variant of ``_create_edge_strict``. Returns ``(edge, created)``.
 
         The edges table carries a UNIQUE constraint on
@@ -340,7 +342,7 @@ class GraphOpsService:
         The would-be edge on the create path carries the nil-UUID
         sentinel id.
         """
-        response = await self._create_edge_impl(request, on_conflict="noop")
+        response = await self._create_edge_impl(request, on_conflict="noop", replacing=replacing)
         return response.edge, response.created
 
     async def create_edges(self, request: BulkLinkRequest) -> BulkLinkResponse:
@@ -461,7 +463,12 @@ class GraphOpsService:
         )
 
     async def _create_edge_impl(
-        self, request: LinkRequest, *, on_conflict: str, from_staging: bool = False
+        self,
+        request: LinkRequest,
+        *,
+        on_conflict: str,
+        from_staging: bool = False,
+        replacing: tuple[str, ...] | None = None,
     ) -> LinkResponse:
         """Shared implementation used by ``_create_edge_strict`` and ``_create_edge``.
 
@@ -661,10 +668,13 @@ class GraphOpsService:
                     dry_run=False,
                 )
 
-            if from_staging and edge.edge_type == EdgeType.SUPERSEDES:
+            if (from_staging or replacing is not None) and edge.edge_type == EdgeType.SUPERSEDES:
                 try:
                     stored_edge, created = await self._store.insert_edge(
-                        edge, on_conflict=on_conflict, require_linear=True
+                        edge,
+                        on_conflict=on_conflict,
+                        require_linear=True,
+                        replacing=replacing or (),
                     )
                 except LineageConflict as exc:
                     raise InferenceRuleError(str(exc)) from exc

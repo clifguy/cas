@@ -50,6 +50,7 @@ from sage.adapters.interfaces import (
     ContentStore,
     EmbeddingProvider,
     GraphStore,
+    LineageConflict,
     NonRetryableAbstractionError,
 )
 from sage.api.errors import (
@@ -64,6 +65,7 @@ from sage.api.errors import (
     IdenticalContentSupersedeError,
     InvalidDocTypeError,
     InvalidLifecycleTransitionError,
+    InvalidParameterError,
     LifecycleStateNotApplicableError,
     NoProjectionError,
     PipelineWorkInFlightError,
@@ -2486,6 +2488,10 @@ class IngestionService:
                             transition.edge,
                             processing_stage="indexing",
                         )
+                    except LineageConflict as exc:
+                        raise InvalidParameterError(
+                            "predecessor_id", predecessor.id, str(exc)
+                        ) from exc
                     except Tier3UniqueViolation as exc:
                         raise Tier3UniqueConstraintViolation(
                             doc_type=exc.doc_type,
@@ -2844,11 +2850,9 @@ class IngestionService:
     async def _infer_identifier_mention_edges(self, document_id: str) -> None:
         """Run identifier_mention inference for the just-indexed doc.
 
-        Reads chunks from the content store (Stage 2 must have completed),
-        invokes ``infer_identifier_mentions_for_document``, and lets it
-        write Tier-1 ``references`` edges directly via the graph_ops
-        service. Errors here are swallowed -- inference is an enrichment,
-        not a precondition for terminal pipeline status.
+        Read indexed chunks and apply the vault's identifier rules. Each
+        compatible rule creates or stages its assigned type. Inference
+        failures are logged and leave pipeline completion independent.
         """
         if self._graph_ops_service is None:
             return

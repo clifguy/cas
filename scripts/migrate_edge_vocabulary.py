@@ -16,6 +16,12 @@ from pathlib import Path
 import psycopg
 from psycopg import sql
 
+if __package__ in (None, ""):
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from sage.models.enums import EdgeType  # noqa: E402
+from sage.services.edge_inference_rules import InferenceVocabulary, inference_rule_issue  # noqa: E402
+
 _AUXILIARY = {
     "covers": "Workflow source addresses the content in the target.",
     "bundles_with": "Source groups the target into the same bundle.",
@@ -258,6 +264,20 @@ def preview(snapshot: dict) -> dict:
     # Explicit tiers are authoritative. Preserve each implicit legacy method
     # only when no assignment already owns that type or method.
     rules = []
+    vocabulary = InferenceVocabulary()
+    for assignment in assignments:
+        name = assignment["edge_type"]
+        if name in _RESERVED or assignment["tier"] == 3:
+            continue
+        for rule in assignment.get("inference_rules", []):
+            method = rule["method"]
+            if method not in ("version_chain", "filename_code_match", "identifier_mention"):
+                continue
+            if name not in EdgeType or inference_rule_issue(method, EdgeType(name), vocabulary):
+                conflicts.add(name)
+            entry = by_name.get(name)
+            if entry and entry.get("write_available") is not True:
+                conflicts.add(name)
     for name in {a["edge_type"] for a in assignments}:
         tiers = {a["tier"] for a in assignments if a["edge_type"] == name}
         if len(tiers) > 1:
@@ -285,8 +305,6 @@ def preview(snapshot: dict) -> dict:
         if not assigned and not owners:
             rules.append({"edge_type": name, "tier": tier, "inference_rules": [{"method": method}]})
         elif name == "covers" and not any(a in owners and a["tier"] == tier for a in assigned):
-            conflicts.add(name)
-        elif name == "supersedes" and any(a not in assigned for a in owners):
             conflicts.add(name)
 
     # Freeze the evidence separately from the declarations that can change.

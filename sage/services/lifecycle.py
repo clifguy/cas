@@ -9,11 +9,12 @@ import uuid
 from dataclasses import dataclass
 from datetime import datetime, timezone
 
-from sage.adapters.interfaces import ContentStore, GraphStore
+from sage.adapters.interfaces import ContentStore, GraphStore, LineageConflict
 from sage.api.errors import (
     DocumentNotFoundError,
     InvalidActionError,
     InvalidLifecycleTransitionError,
+    InvalidParameterError,
     MissingFieldError,
     RelocationProvenanceMismatchError,
     ReservedTransitionError,
@@ -281,9 +282,14 @@ class LifecycleService:
                     updated_doc = doc.model_copy(update={**predecessor_updates, "updated_at": now})
                     created_edge = edge
                 else:
-                    updated_doc = await self._store.supersede_atomic(
-                        document_id, predecessor_updates, edge
-                    )
+                    try:
+                        updated_doc = await self._store.supersede_atomic(
+                            document_id, predecessor_updates, edge
+                        )
+                    except LineageConflict as exc:
+                        raise InvalidParameterError(
+                            "successor_id", request.successor_id, str(exc)
+                        ) from exc
                     created_edge = edge
             else:
                 # Non-supersede actions: single-row update is naturally atomic.

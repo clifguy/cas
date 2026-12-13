@@ -1369,12 +1369,18 @@ class GraphStore(ABC):
     # --- Edges ---
     @abstractmethod
     async def insert_edge(
-        self, edge: Edge, on_conflict: OnConflict = "raise", *, require_linear: bool = False
+        self,
+        edge: Edge,
+        on_conflict: OnConflict = "raise",
+        *,
+        require_linear: bool = False,
+        replacing: tuple[str, ...] = (),
     ) -> tuple[Edge, bool]:
         """Insert an edge and return (edge, created).
 
-        For staged supersession, require_linear serializes the lineage
-        check with insertion. A replay still follows on_conflict.
+        For inferred supersession, require_linear serializes the lineage
+        check with insertion. Only version-chain rows scheduled for replacement
+        in the same repair may be discounted. A replay still follows on_conflict.
         """
 
     @abstractmethod
@@ -1385,7 +1391,12 @@ class GraphStore(ABC):
 
     @abstractmethod
     async def supersede_atomic(
-        self, predecessor_id: str, predecessor_updates: dict, edge: Edge
+        self,
+        predecessor_id: str,
+        predecessor_updates: dict,
+        edge: Edge,
+        *,
+        replacing: tuple[str, ...] = (),
     ) -> Document | None:
         """Atomically mark a predecessor superseded and insert the supersedes edge."""
 

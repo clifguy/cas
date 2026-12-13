@@ -1216,7 +1216,12 @@ class PostgresGraphStore(GraphStore):
     # ------------------------------------------------------------------
 
     async def insert_edge(
-        self, edge: Edge, on_conflict: OnConflict = "raise", *, require_linear: bool = False
+        self,
+        edge: Edge,
+        on_conflict: OnConflict = "raise",
+        *,
+        require_linear: bool = False,
+        replacing: tuple[str, ...] = (),
     ) -> tuple[Edge, bool]:
         with self._query_timer.measure("insert_edge"):
             try:
@@ -1227,33 +1232,7 @@ class PostgresGraphStore(GraphStore):
                         conn.transaction(), "graph.begin", "graph.commit", "graph.rollback"
                     ):
                         if require_linear:
-                            # Only human promotion of a version link needs this
-                            # fence. Ordinary inserts already take ROW EXCLUSIVE,
-                            # including lifecycle, ingest and batch supersession.
-                            await conn.execute("LOCK TABLE edges IN SHARE ROW EXCLUSIVE MODE")
-                            async with conn.cursor(row_factory=dict_row) as cur:
-                                await cur.execute(
-                                    """WITH RECURSIVE members(id) AS (
-                                         SELECT unnest(ARRAY[%s::text, %s::text])
-                                         UNION
-                                         SELECT CASE WHEN e.source_id = m.id
-                                                     THEN e.target_id ELSE e.source_id END
-                                         FROM edges e JOIN members m
-                                           ON e.source_id = m.id OR e.target_id = m.id
-                                         WHERE e.edge_type = 'supersedes'
-                                       )
-                                       SELECT source_id, target_id FROM edges
-                                       WHERE edge_type = 'supersedes'
-                                         AND source_id IN (SELECT id FROM members)""",
-                                    (edge.source_id, edge.target_id),
-                                )
-                                check_linear_extension(
-                                    edge,
-                                    [
-                                        (r["source_id"], r["target_id"])
-                                        for r in await cur.fetchall()
-                                    ],
-                                )
+                            await self._lock_linear_extension(conn, edge, replacing)
                         await self._exec_insert_edge(conn, edge)
             except pg_errors.UniqueViolation as exc:
                 if exc.diag.constraint_name == _EDGES_UNIQ_INDEX:
@@ -1268,6 +1247,43 @@ class PostgresGraphStore(GraphStore):
                     ) from exc
                 raise
             return edge, True
+
+    @staticmethod
+    async def _lock_linear_extension(
+        conn: Any, edge: Edge, replacing: tuple[str, ...] = ()
+    ) -> None:
+        """Serialize the chain check and write before taking document locks.
+
+        The supersedes trigger updates the predecessor. Both compound
+        writers must take the edge lock first as well, or their document
+        updates can deadlock with that trigger. Read again after waiting.
+        A batch may add replacements before removing its own inferred links.
+        """
+        await conn.execute("LOCK TABLE edges IN SHARE ROW EXCLUSIVE MODE")
+        async with conn.cursor(row_factory=dict_row) as cur:
+            await cur.execute(
+                """WITH RECURSIVE members(id) AS (
+                     SELECT unnest(ARRAY[%s::text, %s::text])
+                     UNION
+                     SELECT CASE WHEN e.source_id = m.id THEN e.target_id ELSE e.source_id END
+                     FROM edges e JOIN members m ON e.source_id = m.id OR e.target_id = m.id
+                     WHERE e.edge_type = 'supersedes'
+                   )
+                   SELECT id, source_id, target_id, rationale_kind FROM edges
+                   WHERE edge_type = 'supersedes' AND source_id IN (SELECT id FROM members)""",
+                (edge.source_id, edge.target_id),
+            )
+            check_linear_extension(
+                edge,
+                [
+                    (r["source_id"], r["target_id"])
+                    for r in await cur.fetchall()
+                    if not (
+                        str(r["id"]) in replacing
+                        and r["rationale_kind"] == RationaleKind.VERSION_CHAIN
+                    )
+                ],
+            )
 
     async def _exec_insert_edge(self, conn: Any, edge: Edge) -> None:
         """Issue the INSERT for an edge on ``conn`` without committing."""
@@ -1325,7 +1341,12 @@ class PostgresGraphStore(GraphStore):
     # --- Compound atomic operations ---
 
     async def supersede_atomic(
-        self, predecessor_id: str, predecessor_updates: dict, edge: Edge
+        self,
+        predecessor_id: str,
+        predecessor_updates: dict,
+        edge: Edge,
+        *,
+        replacing: tuple[str, ...] = (),
     ) -> Document | None:
         updates_with_chain_head = {**predecessor_updates, "is_chain_head": False}
         try:
@@ -1335,6 +1356,7 @@ class PostgresGraphStore(GraphStore):
                 async with observed_context(
                     conn.transaction(), "graph.begin", "graph.commit", "graph.rollback"
                 ):
+                    await self._lock_linear_extension(conn, edge, replacing)
                     await self._exec_update_document(conn, predecessor_id, updates_with_chain_head)
                     await self._exec_insert_edge(conn, edge)
         except pg_errors.UniqueViolation as exc:
@@ -1362,6 +1384,7 @@ class PostgresGraphStore(GraphStore):
                 async with observed_context(
                     conn.transaction(), "graph.begin", "graph.commit", "graph.rollback"
                 ):
+                    await self._lock_linear_extension(conn, edge)
                     await self._exec_update_document(conn, predecessor_id, updates_with_chain_head)
                     await self._exec_insert_document(
                         conn, new_doc, processing_stage=processing_stage

@@ -115,10 +115,9 @@ def _identifier_mention_rules(edge_inference_config: object) -> list[dict]:
     ``identifier_mention`` method. Empty list when the vault doesn't
     configure the rule.
 
-    Delegates to ``sage.config``, which the config-load warning passes read
-    through as well, so which patterns are live is decided in one place. The
-    alias is retained because this is the name the ingest path and the suite
-    already call.
+    This helper exposes the configuration warning view. The runtime planner
+    first validates assignments against the vault and then uses the same
+    per-pattern enabled filter.
     """
     return enabled_identifier_mention_patterns(edge_inference_config)
 

@@ -294,3 +294,28 @@ def test_migration_blocks_ambiguous_filename_assignments(legacy, tiers):
     assert plan["conflicts"] == ["covers"]
     with pytest.raises(ValueError, match="conflict"):
         apply_plan(snapshot, plan)
+
+
+@pytest.mark.parametrize(
+    "method,name",
+    [
+        ("filename_code_match", "supersedes"),
+        ("identifier_mention", "merged_from"),
+        ("version_chain", "covers"),
+    ],
+)
+def test_migration_refuses_incompatible_inference_methods(method, name):
+    from scripts.migrate_edge_vocabulary import apply_plan, preview, verify_readback
+
+    snapshot = _snapshot("hosted", "invalid-method")
+    rule = {"method": method}
+    if method == "identifier_mention":
+        rule["patterns"] = [{"regex": "ID[0-9]+", "target_tags": ["id:{id}"]}]
+    snapshot["config"]["edge_inference"]["tier_assignments"] = [
+        {"edge_type": name, "tier": 1, "inference_rules": [rule]}
+    ]
+    plan = preview(snapshot)
+    assert name in plan["conflicts"]
+    for command in (apply_plan, verify_readback):
+        with pytest.raises(ValueError, match="conflict"):
+            command(snapshot, plan)

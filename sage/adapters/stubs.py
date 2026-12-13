@@ -1242,7 +1242,12 @@ class StubGraphStore(GraphStore):
 
     # --- Edges ---
     async def insert_edge(
-        self, edge: Edge, on_conflict: OnConflict = "raise", *, require_linear: bool = False
+        self,
+        edge: Edge,
+        on_conflict: OnConflict = "raise",
+        *,
+        require_linear: bool = False,
+        replacing: tuple[str, ...] = (),
     ) -> tuple[Edge, bool]:
         existing = await self.find_edge_by_natural_key(
             edge.source_id, edge.target_id, edge.edge_type
@@ -1258,6 +1263,7 @@ class StubGraphStore(GraphStore):
                     (e.source_id, e.target_id)
                     for e in self._edges.values()
                     if e.edge_type == "supersedes"
+                    and not (e.id in replacing and e.rationale_kind == "version_chain")
                 ],
             )
         self._edges[edge.id] = edge
@@ -1272,7 +1278,12 @@ class StubGraphStore(GraphStore):
         return None
 
     async def supersede_atomic(
-        self, predecessor_id: str, predecessor_updates: dict, edge: Edge
+        self,
+        predecessor_id: str,
+        predecessor_updates: dict,
+        edge: Edge,
+        *,
+        replacing: tuple[str, ...] = (),
     ) -> Document | None:
         raise self._unsupported("supersede_atomic")
 

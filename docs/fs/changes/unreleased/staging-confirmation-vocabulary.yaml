@@ -10,4 +10,7 @@ for_callers: >-
   Check your assigned inference types and tiers to see which edges are written
   automatically and which await review. If confirmation returns invalid_parameter
   for edge_id, inspect detail.constraint before retrying
-  or dismissing the candidate, which remains in staging.
+  or dismissing the candidate, which remains in staging. A conflicting
+  supersession can also report invalid_parameter for successor_id or
+  predecessor_id. Refresh the chain before retrying. Batch staging counts
+  exclude suggestions already present.

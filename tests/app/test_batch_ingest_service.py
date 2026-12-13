@@ -1584,7 +1584,7 @@ class _MockGraphState:
         )
         return {"edge_id": edge_id}
 
-    async def _create_edge(self, request: LinkRequest) -> tuple:
+    async def _create_edge(self, request: LinkRequest, *, replacing=None) -> tuple:
         # Returns (edge, created). The mock semantics here are
         # always-created because the test scenarios never replay the
         # same natural-key triple.
@@ -1599,7 +1599,7 @@ class _MockGraphState:
         return UnlinkResponse(deleted=True, edge_id=edge_id)
 
     async def supersede_atomic(
-        self, predecessor_id: str, predecessor_updates: dict, edge: Edge
+        self, predecessor_id: str, predecessor_updates: dict, edge: Edge, *, replacing=()
     ) -> Document | None:
         # Mirrors the production contract the tests rely on:
         # all-or-nothing, and NaturalKeyConflict on a duplicate natural

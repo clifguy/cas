@@ -79,15 +79,11 @@ def pattern_is_discriminating(pattern: dict) -> bool:
 
 
 def enabled_identifier_mention_patterns(edge_inference: object) -> list[dict]:
-    """The identifier_mention patterns a vault's config actually applies.
+    """Collect enabled identifier patterns for configuration diagnostics.
 
-    One walk of ``tier_assignments`` -> ``identifier_mention``
-    -> ``patterns``, honoring the per-pattern ``enabled`` flag. Every consumer
-    reads through here -- the resolver that applies the patterns and both
-    config-load warning passes -- so which patterns are live is answered once
-    rather than transcribed per caller. Transcription is what let the warning
-    passes and the resolver disagree about ``enabled``: a per-pattern flag
-    added to one walk and not the others is invisible until a vault sets it.
+    The warning passes inspect configured automatic and staged assignments.
+    The runtime checks rule compatibility against the effective vocabulary
+    separately. Both use enabled_patterns for per-pattern filtering.
 
     Accepts the parsed ``edge_inference`` block or any non-mapping (an absent
     or malformed section yields no patterns rather than raising).

@@ -272,7 +272,7 @@ class EdgeInferenceEngine:
         items: list[InferenceItem],
         existing_edges: list[Edge],
     ) -> tuple[list[PlannedEdge], list[PlannedEdgeRemoval]]:
-        """Version chain inference with chain repair (Tier 1, supersedes).
+        """Plan supersedes at the configured tier and protect curated links.
 
         Groups items by title, project, and doc_type. For each group with
         at least one new arrival and one versioned item, computes the
@@ -938,6 +938,13 @@ async def resolve_and_execute(
             result.edges_dropped += 1
             continue
 
+        # Only the replacement links from this exact repair may overlap
+        # a supersedes link scheduled for removal. The store checks provenance.
+        replacing = tuple(
+            r.edge_id
+            for r in edge_plan.removals
+            if planned.repair_group and r.repair_group == planned.repair_group
+        )
         # Every auto-inference method stamps its provenance prefix
         # on the evidence string above; derive the typed discriminator
         # from that prefix so the LinkRequest and StagingEdge land with
@@ -1029,7 +1036,10 @@ async def resolve_and_execute(
                 to_state = transition.predecessor_updates["lifecycle_status"]
                 try:
                     await graph_store.supersede_atomic(
-                        target_id, transition.predecessor_updates, transition.edge
+                        target_id,
+                        transition.predecessor_updates,
+                        transition.edge,
+                        replacing=replacing,
                     )
                 except NaturalKeyConflict:
                     # The edge already exists but the target still needs
@@ -1096,12 +1106,7 @@ async def resolve_and_execute(
 
         try:
             if planned.tier == 1:
-                # Link_idempotent makes auto-inferred edges
-                # idempotent under re-ingest. A duplicate natural-key
-                # triple returns the existing edge with created=False;
-                # we still count it as edges_created when newly minted,
-                # otherwise as edges_kept so the IngestSummary surfaces
-                # the no-op path.
+                # Count only newly created edges. Natural-key replays are no-ops.
                 source_anchor, target_anchor = endpoint_anchors(
                     registry.policy_for(planned.edge_type),
                     source_id,
@@ -1118,7 +1123,8 @@ async def resolve_and_execute(
                         or target_anchor,
                         rationale=planned.evidence,
                         rationale_kind=rationale_kind,
-                    )
+                    ),
+                    replacing=replacing if planned.edge_type == EdgeType.SUPERSEDES else None,
                 )
                 key = planned.edge_type.value
                 if created:
@@ -1140,13 +1146,10 @@ async def resolve_and_execute(
                     confidence_tier=planned.tier,
                     created_at=datetime.now(timezone.utc),
                 )
-                # Insert_staging_edge returns (edge, created); we
-                # discard the result here since the planning layer
-                # already accounts for staging edges by their planned
-                # status, not by post-write created/skipped state.
-                await graph_store.insert_staging_edge(staging, on_conflict="noop")
-                key = planned.edge_type.value
-                result.edges_staged[key] = result.edges_staged.get(key, 0) + 1
+                _, created = await graph_store.insert_staging_edge(staging, on_conflict="noop")
+                if created:
+                    key = planned.edge_type.value
+                    result.edges_staged[key] = result.edges_staged.get(key, 0) + 1
         except Exception as exc:
             logger.exception(
                 "Failed to create edge %s -> %s (%s)",
