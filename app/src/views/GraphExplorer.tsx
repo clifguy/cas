@@ -1,3 +1,5 @@
+import { EdgeRefresh } from '../components/EdgeRefresh';
+import { edgeHint, useEdgeVocabulary } from '../useEdgeVocabulary';
 import { useEffect, useRef, useState, useCallback, useMemo } from 'react';
 import { useParams, useNavigate, useOutletContext } from 'react-router';
 import { Network } from 'vis-network';
@@ -36,6 +38,10 @@ const edgeStyles: Record<string, { dashes: boolean | number[]; color: string }> 
   merged_from: { dashes: [12, 6], color: '#4527a0' },
 };
 
+function styleFor(name: string) {
+  return Object.hasOwn(edgeStyles, name) ? edgeStyles[name] : { dashes: false, color: '#666' };
+}
+
 const lifecycleOpacity: Record<string, number> = {
   active: 1.0,
   draft: 0.8,
@@ -43,6 +49,12 @@ const lifecycleOpacity: Record<string, number> = {
 };
 
 export default function GraphExplorer() {
+  const { vaultId } = useOutletContext<VaultContext>();
+  const { id } = useParams<{ id: string }>();
+  return <GraphExplorerContent key={JSON.stringify([vaultId, id])} />;
+}
+
+function GraphExplorerContent() {
   const { id } = useParams<{ id: string }>();
   const { vaultId, vault } = useOutletContext<VaultContext>();
   const navigate = useNavigate();
@@ -51,11 +63,8 @@ export default function GraphExplorer() {
 
   const [depth, setDepth] = useState(2);
   const [layout, setLayout] = useState<'hierarchical' | 'force'>('hierarchical');
-  const [edgeTypeFilters, setEdgeTypeFilters] = useState<Record<string, boolean>>(() => {
-    const filters: Record<string, boolean> = {};
-    for (const t of Object.keys(edgeStyles)) filters[t] = true;
-    return filters;
-  });
+  const vocabulary = useEdgeVocabulary(vaultId);
+  const [hiddenTypes, setHiddenTypes] = useState(new Set<string>());
   const [lifecycleFilterOverrides, setLifecycleFilterOverrides] =
     useState<Record<string, boolean> | null>(null);
   // Default every lifecycle state to visible once the vault is known; a user
@@ -130,7 +139,7 @@ export default function GraphExplorer() {
     }
 
     const filteredEdges = traversalData.filter(n => {
-      if (!edgeTypeFilters[n.edge.edge_type]) return false;
+      if (hiddenTypes.has(n.edge.edge_type)) return false;
       if (!lifecycleFilters[n.document.lifecycle_status]) return false;
       return true;
     });
@@ -166,7 +175,7 @@ export default function GraphExplorer() {
         return nodeMap.has(n.edge.source_id) && nodeMap.has(n.edge.target_id);
       })
       .map(n => {
-        const style = edgeStyles[n.edge.edge_type] ?? { dashes: false, color: '#999' };
+        const style = styleFor(n.edge.edge_type);
         const tombstoned = n.edge.valid_until_version != null;
         return {
           id: n.edge.id,
@@ -228,12 +237,15 @@ export default function GraphExplorer() {
     });
 
     return () => network.destroy();
-  }, [traversalData, centerDoc, centerNodeId, layout, edgeTypeFilters, lifecycleFilters, navigate, loading]);
+  }, [traversalData, centerDoc, centerNodeId, layout, hiddenTypes, lifecycleFilters, navigate, loading]);
 
   useEffect(() => {
     const cleanup = renderGraph();
     return () => cleanup?.();
   }, [renderGraph]);
+
+  const names = new Set(vocabulary.entries.keys());
+  for (const node of traversalData) names.add(node.edge.edge_type);
 
   if (!vault) return <div>Vault not found.</div>;
   if (loading) return <div>Loading graph...</div>;
@@ -265,11 +277,17 @@ export default function GraphExplorer() {
 
         <div>
           <label style={controlLabelStyle}>Edge types</label>
+          <EdgeRefresh vocabulary={vocabulary} onRefresh={() => setHiddenTypes(new Set())} />
           <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-            {Object.keys(edgeStyles).map(et => (
+            {Array.from(names, et => (
               <label key={et} style={{ fontSize: 11, display: 'flex', alignItems: 'center', gap: 2 }}>
-                <input type="checkbox" checked={edgeTypeFilters[et]} onChange={e => setEdgeTypeFilters({ ...edgeTypeFilters, [et]: e.target.checked })} />
-                <span style={{ color: edgeStyles[et].color }}>{et.replace(/_/g, ' ')}</span>
+                <input type="checkbox" checked={!hiddenTypes.has(et)} onChange={e => {
+                  const next = new Set(hiddenTypes);
+                  if (e.target.checked) next.delete(et);
+                  else next.add(et);
+                  setHiddenTypes(next);
+                }} />
+                <span style={{ color: styleFor(et).color }}>{et} · {edgeHint(vocabulary.entries.get(et))}</span>
               </label>
             ))}
           </div>

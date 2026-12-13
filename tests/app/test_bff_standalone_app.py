@@ -169,6 +169,46 @@ async def test_app_006_proxy_forwards_with_delegated_token():
     assert recorder[0].url.path == "/sage_vaults/cas/stats"
 
 
+@pytest.mark.asyncio
+async def test_proxy_preserves_vault_edge_vocabulary():
+    vocabulary = {
+        "entries": [
+            {
+                "edge_type": "pays",
+                "origin": "auxiliary",
+                "description": "Purchase pays invoice",
+                "resolution_policy": "none",
+                "writable": True,
+            }
+        ]
+    }
+    app = create_bff_app(stack_config=SageCoreConfig(profile="cloud"))
+    recorder: list[httpx.Request] = []
+    oidc = _StubOidc("tok-xyz")
+    settings = _settings()
+    store = InMemorySessionStore()
+    await store.create_session(_session())
+    app.state.bff_auth = BffAuthContext(settings=settings, oidc=oidc, store=store)
+    app.state.sage_transport = HttpSageTransport(
+        DelegatedSageClient(
+            "http://sage.test", oidc, client=_mock_sage(recorder, json_body=vocabulary)
+        )
+    )
+
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app),
+        base_url="http://bff.test",
+        cookies={settings.session_cookie_name: "sid-1"},
+    ) as client:
+        response = await client.get("/sage_vaults/purchases/edge-types")
+
+    assert response.status_code == 200
+    assert response.json() == vocabulary
+    assert len(recorder) == 1
+    assert recorder[0].headers["authorization"] == "Bearer tok-xyz"
+    assert recorder[0].url.path == "/sage_vaults/purchases/edge-types"
+
+
 async def test_app_007_proxy_rejects_without_a_session():
     """An unauthenticated `/sage_vaults/*` request is refused and SAGE is never
     reached.

@@ -1,9 +1,11 @@
+import { EdgeRefresh } from '../components/EdgeRefresh';
+import { edgeHint, useEdgeVocabulary } from '../useEdgeVocabulary';
+import { canCreate } from '../api/edgeVocabulary';
 import { ProcessingCoverage } from '../components/ProcessingCoverage';
 import { useState, useEffect } from 'react';
 import { Link, useParams, useOutletContext, useNavigate } from 'react-router';
 import type { VaultContext } from '../App';
-import type { Document, Edge, EdgeType, LinkRequest, ResolutionPolicy } from '../api/types';
-import { DEFAULT_EDGE_POLICIES } from '../api/types';
+import type { Document, Edge, LinkRequest, ResolutionPolicy } from '../api/types';
 import {
   getDocument,
   openDocument,
@@ -20,25 +22,9 @@ import { ApiError } from '../api/client';
 const REABSTRACT_POLL_INTERVAL_MS = 1000;
 const REABSTRACT_MAX_POLLS = 120;
 
-// Edge types in the order we render them in the form dropdown and edge list.
-// Mirrors the SAGE EdgeType enum and the registry order.
-const EDGE_TYPES_ORDERED: EdgeType[] = [
-  'supersedes',
-  'derived_from',
-  'instantiated_from',
-  'covers',
-  'references',
-  'bundles_with',
-  'depends_on',
-  'authoritative_for',
-  'sync_target',
-  'retracts',
-  'merged_from',
-];
-
 // Anchor-field requirements derived from resolution_policy (CAS-ADR-017).
 // `retracts` is policy=none but carries a one-sided source anchor.
-function anchorRequirements(edgeType: EdgeType, policy: ResolutionPolicy): {
+function anchorRequirements(edgeType: string, policy: ResolutionPolicy): {
   needsSourceAnchor: boolean;
   needsTargetAnchor: boolean;
   needsTarget: boolean;
@@ -55,12 +41,18 @@ function anchorRequirements(edgeType: EdgeType, policy: ResolutionPolicy): {
     case 'transitive_both':
       return { needsSourceAnchor: true, needsTargetAnchor: true, needsTarget: true, needsRetractedEdge: false };
     default:
-      // 'none' (non-retracts) and 'TBD' (form rejects submission separately)
+      // Only a validated non-retraction with policy 'none' reaches here.
       return { needsSourceAnchor: false, needsTargetAnchor: false, needsTarget: true, needsRetractedEdge: false };
   }
 }
 
 export default function DocumentDetail() {
+  const { vaultId } = useOutletContext<VaultContext>();
+  const { id } = useParams<{ id: string }>();
+  return <DocumentDetailContent key={JSON.stringify([vaultId, id])} />;
+}
+
+function DocumentDetailContent() {
   const { id } = useParams<{ id: string }>();
   const { vaultId } = useOutletContext<VaultContext>();
   const navigate = useNavigate();
@@ -69,7 +61,10 @@ export default function DocumentDetail() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [showEdgeDialog, setShowEdgeDialog] = useState(false);
-  const [newEdgeType, setNewEdgeType] = useState<EdgeType>('covers');
+  const [newEdgeType, setNewEdgeType] = useState('');
+  const vocabulary = useEdgeVocabulary(vaultId);
+  const selected = vocabulary.entries.get(newEdgeType);
+  const [creating, setCreating] = useState(false);
   const [newTargetId, setNewTargetId] = useState('');
   const [newEdgeNotes, setNewEdgeNotes] = useState('');
   const [newEdgeRationale, setNewEdgeRationale] = useState('');
@@ -180,7 +175,7 @@ export default function DocumentDetail() {
   if (!doc) return <div>Document not found.</div>;
 
   // Group edges by type
-  const edgeGroups: Record<string, Edge[]> = {};
+  const edgeGroups: Record<string, Edge[]> = Object.create(null);
   for (const e of edges) {
     if (!edgeGroups[e.edge_type]) edgeGroups[e.edge_type] = [];
     edgeGroups[e.edge_type].push(e);
@@ -193,14 +188,8 @@ export default function DocumentDetail() {
 
   async function handleCreateEdge() {
     if (!id) return;
-    const policy = DEFAULT_EDGE_POLICIES[newEdgeType] ?? 'none';
-    if (policy === 'TBD') {
-      setEdgeError(
-        `Edge type '${newEdgeType}' has resolution_policy=TBD; freeze the policy in the registry before use.`,
-      );
-      return;
-    }
-    const reqs = anchorRequirements(newEdgeType, policy);
+    if (creating || !canCreate(selected)) return;
+    const reqs = anchorRequirements(newEdgeType, selected.resolution_policy);
     if (reqs.needsTarget && !newTargetId.trim()) {
       setEdgeError('Target document ID is required for this edge type.');
       return;
@@ -230,8 +219,10 @@ export default function DocumentDetail() {
       ...(newEdgeRationale.trim() && { rationale: newEdgeRationale.trim() }),
     };
     try {
+      setCreating(true);
       const newEdge = await createEdge(vaultId, payload);
       setEdges(prev => [...prev, newEdge]);
+      setNewEdgeType('');
       setShowEdgeDialog(false);
       setNewTargetId('');
       setNewEdgeNotes('');
@@ -242,12 +233,16 @@ export default function DocumentDetail() {
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Failed to create edge';
       setEdgeError(msg);
+      setNewEdgeType('');
+      vocabulary.refresh();
+    } finally {
+      setCreating(false);
     }
   }
 
   // Pre-fill anchor defaults to the current source/target ids when the user
   // changes edge type or target. This makes "attach at current heads" one click.
-  function onChangeEdgeType(t: EdgeType) {
+  function onChangeEdgeType(t: string) {
     setNewEdgeType(t);
     setEdgeError('');
     if (id) setNewSourceAnchor(prev => (prev ? prev : id));
@@ -357,14 +352,16 @@ export default function DocumentDetail() {
       </Section>
 
       <Section title="Edges">
+        <EdgeRefresh vocabulary={vocabulary} onRefresh={() => setNewEdgeType('')} />
         {Object.keys(edgeGroups).length === 0 ? (
           <div style={{ color: '#666' }}>No edges for this document.</div>
         ) : (
           Object.entries(edgeGroups).map(([edgeType, group]) => (
             <div key={edgeType} style={{ marginBottom: 12 }}>
               <h4 style={{ margin: '0 0 4px', fontSize: 13, textTransform: 'capitalize', color: '#666' }}>
-                {edgeType.replace(/_/g, ' ')}
+                {edgeType}
               </h4>
+              <small>{edgeHint(vocabulary.entries.get(edgeType))}</small>
               {group.map(e => {
                 const tombstoned = e.valid_until_version != null;
                 const isRetracts = e.edge_type === 'retracts';
@@ -395,6 +392,7 @@ export default function DocumentDetail() {
                         )}
                       </>
                     )}
+                    {e.resolution_policy && <small>Stored policy: {e.resolution_policy}</small>}
                     <AnchorBadges edge={e} />
                     {tombstoned && (
                       <span style={tombstoneBadgeStyle} title={`Tombstoned at ${e.valid_until_version}`}>
@@ -420,9 +418,8 @@ export default function DocumentDetail() {
       </Section>
 
       {showEdgeDialog && (() => {
-        const policy = DEFAULT_EDGE_POLICIES[newEdgeType] ?? 'none';
-        const reqs = anchorRequirements(newEdgeType, policy);
-        const isTBD = policy === 'TBD';
+        const enabled = canCreate(selected);
+        const reqs = enabled ? anchorRequirements(newEdgeType, selected.resolution_policy) : null;
         return (
           <div style={{ border: '1px solid #ddd', borderRadius: 4, padding: 16, marginTop: 8, background: '#fafafa' }}>
             <h4 style={{ margin: '0 0 12px', fontSize: 14 }}>Create Edge</h4>
@@ -430,19 +427,24 @@ export default function DocumentDetail() {
               <div>
                 <label style={filterLabelStyle}>Edge type</label>
                 <select
+                  aria-label="Edge type"
+                  disabled={creating || vocabulary.loading}
                   value={newEdgeType}
-                  onChange={e => onChangeEdgeType(e.target.value as EdgeType)}
+                  onChange={e => onChangeEdgeType(e.target.value)}
                   style={{ padding: '4px 8px' }}
                 >
-                  {EDGE_TYPES_ORDERED.map(t => (
-                    <option key={t} value={t}>{t}</option>
+                  <option value="">Choose a relationship</option>
+                  {Array.from(vocabulary.entries.values(), entry => (
+                    <option key={entry.edge_type} value={entry.edge_type} disabled={!canCreate(entry)}>
+                      {entry.edge_type} — {edgeHint(entry)}
+                    </option>
                   ))}
                 </select>
-                <div style={policyHintStyle}>
-                  resolution_policy: <code>{policy}</code>
-                </div>
+                {enabled && <div style={policyHintStyle}>
+                  resolution_policy: <code>{selected.resolution_policy}</code>
+                </div>}
               </div>
-              {reqs.needsTarget && (
+              {!reqs?.needsRetractedEdge && (
                 <div>
                   <label style={filterLabelStyle}>Target document ID</label>
                   <input
@@ -454,7 +456,7 @@ export default function DocumentDetail() {
                   />
                 </div>
               )}
-              {reqs.needsRetractedEdge && (
+              {reqs?.needsRetractedEdge && (
                 <div>
                   <label style={filterLabelStyle}>Retracted edge ID</label>
                   <input
@@ -466,7 +468,7 @@ export default function DocumentDetail() {
                   />
                 </div>
               )}
-              {reqs.needsSourceAnchor && (
+              {reqs?.needsSourceAnchor && (
                 <div>
                   <label style={filterLabelStyle}>
                     Source anchor (chain member)
@@ -480,7 +482,7 @@ export default function DocumentDetail() {
                   />
                 </div>
               )}
-              {reqs.needsTargetAnchor && (
+              {reqs?.needsTargetAnchor && (
                 <div>
                   <label style={filterLabelStyle}>
                     Target anchor (chain member)
@@ -515,21 +517,14 @@ export default function DocumentDetail() {
                 />
               </div>
               <button
-                style={{ ...btnStyle, ...(isTBD ? { background: '#aaa', cursor: 'not-allowed' } : {}) }}
+                style={{ ...btnStyle, ...(!enabled || creating ? { background: '#aaa', cursor: 'not-allowed' } : {}) }}
                 onClick={handleCreateEdge}
-                disabled={isTBD}
-                title={isTBD ? 'Resolution policy is TBD; freeze it in the registry first.' : undefined}
+                disabled={!enabled || creating}
               >
                 Create
               </button>
               <button style={{ ...btnStyle, background: '#eee', color: '#333' }} onClick={() => { setShowEdgeDialog(false); setEdgeError(''); }}>Cancel</button>
             </div>
-            {isTBD && (
-              <div style={{ color: '#bf360c', fontSize: 12, marginTop: 8 }}>
-                Edge type <code>{newEdgeType}</code> has resolution_policy=TBD.
-                The SAGE registry rejects creation until the policy is frozen.
-              </div>
-            )}
             {edgeError && <div style={{ color: '#c62828', fontSize: 12, marginTop: 8 }}>{edgeError}</div>}
           </div>
         );
