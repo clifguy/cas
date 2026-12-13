@@ -1,0 +1,13 @@
+classification: minor
+category: [capability, caller-adaptation]
+summary: >-
+  Filename and identifier inference can route compatible relationships to automatic
+  creation or staging according to the vault's rules. Confirmation freezes the
+  resolution policy and applicable anchors on new edges. The Core API specification
+  and MCP catalog describe the new refusal for invalid candidates. The old unchecked
+  write cannot coexist with validation because it would bypass the same protection.
+for_callers: >-
+  Check your assigned inference types and tiers to see which edges are written
+  automatically and which await review. If confirmation returns invalid_parameter
+  for edge_id, inspect detail.constraint before retrying
+  or dismissing the candidate, which remains in staging.

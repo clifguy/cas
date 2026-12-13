@@ -2661,29 +2661,14 @@ paths:
       operationId: list_staging_edges
       summary: List Tier 2 inferred edges awaiting review.
       description: >-
-        SAGE's edge-inference subsystem runs edges through tiers
-        defined in `edge_inference.tier_assignments` of the vault
-        config:
+        The vault's `edge_inference.tier_assignments` control which compatible
+        inference rules create production edges directly (Tier 1) or suggest
+        candidates for review (Tier 2). Tier 3 is manual only. For example,
+        `filename_code_match` can suggest `covers` when the vault permits it.
 
-        - **Tier 1** (e.g. `supersedes` via version_chain,
-          `sync_target` via re_ingestion): high-confidence inferences.
-          Created directly as production edges; do not appear here.
-
-        - **Tier 2** (e.g. `references` via identifier_mention or the
-          superseded content_reference placeholder, `covers` via
-          filename_code_match): inferred edges that require human
-          review. Land in the staging-edge table; surfaced by this
-          operation until confirmed or dismissed.
-
-        - **Tier 3**: agent-supplied edges (`derived_from`,
-          `depends_on`); not inferred, so do not pass through staging.
-
-
-        Each staging edge carries the source/target ids, edge_type,
-        and the inference rule + evidence that produced it. The result
-        list groups by source document
-        (`staging_review_grouping=by_source_document`) so a reviewer
-        can sweep all candidate edges from one document together.
+        Each candidate includes the source, target, edge type and evidence.
+        Candidates remain visible after configuration changes. Confirmation
+        checks the current vocabulary and dismissal removes the suggestion.
       tags: [Staging Edges]
       parameters:
         - $ref: "#/components/parameters/VaultId"
@@ -2727,7 +2712,9 @@ paths:
         inference rule will re-stage the candidate.
 
 
-        Confirm is idempotent on the natural-key triple `(source_id,
+        Confirmation checks the current vault rules and freezes the resolution
+        policy and applicable version anchors on a newly created edge.
+        For a valid candidate, confirm is idempotent on the natural-key triple `(source_id,
         target_id, edge_type)`: if production already holds that edge,
         confirm returns the existing production edge's id and consumes the
         staging row either way. Treat confirm as at-least-once: a retry that
@@ -2790,6 +2777,11 @@ paths:
                 $ref: "#/components/schemas/ErrorResponse"
         "422":
           description: >-
+            On confirmation, `invalid_parameter` for `edge_id` can mean the candidate
+            violates the vault's current edge rules. The candidate stays in staging.
+            Review `detail.constraint` before retrying or dismissing it.
+
+
             `invalid_parameter`: a value in the request failed validation -- a
             wrong type, a bound, a malformed value -- and no more specific
             code reports it. `detail.parameter` locates the value as a dotted
@@ -2811,7 +2803,10 @@ paths:
         operation may be removed from 2027-02-01.
 
 
-        Inserts a production `Edge` with a fresh id mirroring the
+        Checks the current vault rules. If a matching production edge exists,
+        returns its id without changing the edge and consumes the candidate.
+        Otherwise freezes the resolution policy and applicable version anchors
+        and inserts a production `Edge` with a fresh id mirroring the
         staging edge's `source_id`, `target_id`, and `edge_type`,
         copies `inference_evidence` into the new edge's `rationale`
         and derives its `rationale_kind` from that text's prefix
@@ -2869,6 +2864,11 @@ paths:
                 $ref: "#/components/schemas/ErrorResponse"
         "422":
           description: >-
+            On confirmation, `invalid_parameter` for `edge_id` can mean the candidate
+            violates the vault's current edge rules. The candidate stays in staging.
+            Review `detail.constraint` before retrying or dismissing it.
+
+
             `invalid_parameter`: a value in the request failed validation -- a
             wrong type, a bound, a malformed value -- and no more specific
             code reports it. `detail.parameter` locates the value as a dotted

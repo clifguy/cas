@@ -57,6 +57,11 @@ from sage.request_identity import asserted_agent, edge_attribution
 from sage.services._bulk_envelope import sage_error_to_envelope
 from sage.services._dry_run import DRY_RUN_SENTINEL_EDGE_ID as _DRY_RUN_SENTINEL_EDGE_ID
 from sage.services.deprecations import with_coverage_warnings
+from sage.services.edge_inference_rules import (
+    InferenceRuleError,
+    InferenceVocabulary,
+    endpoint_anchors,
+)
 from sage.storage.edge_provenance import derive_rationale_kind
 
 logger = logging.getLogger(__name__)
@@ -187,10 +192,13 @@ class GraphOpsService:
         graph_store: GraphStore,
         config: VaultConfig,
         edge_type_registry: EdgeTypeRegistry | None = None,
+        *,
+        inference_vocabulary: InferenceVocabulary | None = None,
     ) -> None:
         self._store = graph_store
         self._config = config
-        self._edge_type_registry = edge_type_registry or EdgeTypeRegistry.default()
+        self.inference_vocabulary = inference_vocabulary or InferenceVocabulary(edge_type_registry)
+        self._edge_type_registry = self.inference_vocabulary.registry
         # Serializes link() across concurrent callers: a read-then-write
         # sequence (read_link_context, then insert_edge) that must not
         # interleave with another call's, else the two race on the same
@@ -201,6 +209,30 @@ class GraphOpsService:
     # ------------------------------------------------------------------
     # Link (BH-031, BH-032, CAS-ADR-017)
     # ------------------------------------------------------------------
+
+    def inferred_link_request(
+        self,
+        source_id: str,
+        target_id: str,
+        edge_type: EdgeType,
+        *,
+        rationale: str,
+        rationale_kind: RationaleKind | None = None,
+        notes: str | None = None,
+    ) -> LinkRequest:
+        """Anchor a newly inferred relationship at the two observed versions."""
+        policy = self.inference_vocabulary.policy_for(edge_type)
+        source_anchor, target_anchor = endpoint_anchors(policy, source_id, target_id)
+        return LinkRequest(
+            source_id=source_id,
+            target_id=target_id,
+            edge_type=edge_type,
+            source_valid_from_version=source_anchor,
+            target_valid_from_version=target_anchor,
+            rationale=rationale,
+            rationale_kind=rationale_kind,
+            notes=notes,
+        )
 
     async def _create_edge_strict(self, request: LinkRequest) -> LinkResponse:
         """Create a typed edge between two documents.
@@ -428,7 +460,33 @@ class GraphOpsService:
             dry_run=request.dry_run,
         )
 
-    async def _create_edge_impl(self, request: LinkRequest, *, on_conflict: str) -> LinkResponse:
+    async def _validate_staged_lineage(self, request: LinkRequest) -> None:
+        """Allow only a replay or a linear extension under the link lock."""
+        if request.edge_type in (EdgeType.MERGED_FROM, EdgeType.RETRACTS):
+            raise InferenceRuleError("a merge or retraction requires an explicit graph operation")
+        if request.edge_type != EdgeType.SUPERSEDES:
+            return
+        source, target = request.source_id, request.target_id
+        if target is None:
+            raise InferenceRuleError("a staged version link needs a predecessor")
+        if await self._store.find_edge_by_natural_key(source, target, request.edge_type.value):
+            return
+        newer = await self.chain(ChainRequest(document_id=source))
+        older = await self.chain(ChainRequest(document_id=target))
+        if (
+            not newer.is_linear
+            or not older.is_linear
+            or newer.tail_id != source
+            or older.head_id != target
+            or newer.head_id == older.head_id
+        ):
+            raise InferenceRuleError(
+                "the proposed link would create a fork or cycle in version history"
+            )
+
+    async def _create_edge_impl(
+        self, request: LinkRequest, *, on_conflict: str, from_staging: bool = False
+    ) -> LinkResponse:
         """Shared implementation used by ``_create_edge_strict`` and ``_create_edge``.
 
         ``on_conflict="raise"`` lets the storage-layer NaturalKeyConflict
@@ -444,6 +502,8 @@ class GraphOpsService:
         policy = self._edge_type_registry.policy_for(request.edge_type)
 
         async with self._link_lock:
+            if from_staging:
+                await self._validate_staged_lineage(request)
             ctx = await self._store.read_link_context(request, policy)
 
             # Error order preserves pre-batching behavior: document

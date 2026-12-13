@@ -38,6 +38,7 @@ import argparse
 import asyncio
 import json
 import os
+import re
 import sys
 from collections import Counter
 from dataclasses import asdict, dataclass, field
@@ -53,13 +54,14 @@ from sage.adapters.stubs import (  # noqa: E402
     StubAbstractionProvider,
     StubEmbeddingProvider,
 )
-from sage.config import VaultConfig, load_vault_config  # noqa: E402
+from sage.config import VaultConfig, enabled_patterns, load_vault_config, pattern_is_discriminating  # noqa: E402
 from sage.mcp_init import initialize_services  # noqa: E402
 from sage.models.enums import EdgeType, RationaleKind  # noqa: E402
-from sage.models.schemas import LinkRequest  # noqa: E402
+from sage.services.edge_inference_rules import effective_rules  # noqa: E402
 from sage.services.identifier_mention_inference import (  # noqa: E402
     plan_identifier_mention_edges,
     plan_reference_reconcile,
+    write_identifier_mention,
 )
 from sage.services.passage_split import join_passages  # noqa: E402
 from sage.vault_management import config_path_for_vault  # noqa: E402
@@ -105,20 +107,6 @@ async def _enumerate_active_documents(services, *, doc_type: str | None, limit: 
         offset += page_size
 
 
-async def _create_planned_edge(services, plan) -> None:
-    await services.graph_ops_service._create_edge(
-        LinkRequest(
-            source_id=plan.source_doc_id,
-            target_id=plan.target_doc_id,
-            edge_type=EdgeType.REFERENCES,
-            source_valid_from_version=plan.source_doc_id,
-            target_valid_from_version=plan.target_doc_id,
-            rationale=plan.evidence,
-            rationale_kind=RationaleKind.REFERENCES_MENTION,
-        )
-    )
-
-
 async def _process_document(
     services,
     doc,
@@ -138,7 +126,9 @@ async def _process_document(
         graph_store=services.graph_store,
         resolution_states=resolution_states,
         resolution_cache=cache,
+        inference_vocabulary=services.graph_ops_service.inference_vocabulary,
     )
+    planned = [candidate for candidate in planned if candidate.edge_type == EdgeType.REFERENCES]
     report = DocReport(
         document_id=doc.id,
         title=doc.title,
@@ -148,12 +138,34 @@ async def _process_document(
     )
 
     if reconcile:
+        # A refused or retired rule cannot authorize deleting existing edges.
+        rules = effective_rules(
+            edge_inference_cfg,
+            "identifier_mention",
+            services.graph_ops_service.inference_vocabulary,
+        )
+        patterns = [
+            pattern
+            for edge_type, tier, rule in rules
+            if edge_type == EdgeType.REFERENCES and tier == 1
+            for pattern in enabled_patterns(rule)
+        ]
+        if not patterns:
+            raise ValueError("Reconciliation requires an enabled Tier 1 references rule")
+        for pattern in patterns:
+            if not pattern.get("regex") or not pattern_is_discriminating(pattern):
+                raise ValueError("Reconciliation requires discriminating references patterns")
+            re.compile(pattern["regex"])
         # Repair sweep: the create-only path leaves a stale wrong-target edge
         # in place, so reconcile against the freshly planned target set --
         # delete inferred edges the plan dropped, create the ones it added.
         # Manual edges are never touched (CAS-ADR-019 provenance gate).
         existing = await services.graph_store.get_edges_by_source(doc.id, "references")
-        plan_by_target = {p.target_doc_id: p for p in planned}
+        plan_by_target = {
+            p.target_doc_id: p
+            for p in planned
+            if p.edge_type == EdgeType.REFERENCES and p.tier == 1
+        }
         inferred_edge_by_target = {
             e.target_id: e for e in existing if e.rationale_kind == RationaleKind.REFERENCES_MENTION
         }
@@ -161,17 +173,19 @@ async def _process_document(
         report.targets_deleted = sorted(to_delete)
         report.targets_created = sorted(to_create)
         if execute:
+            for tgt in to_create:
+                await write_identifier_mention(
+                    plan_by_target[tgt], services.graph_store, services.graph_ops_service
+                )
             for tgt in to_delete:
                 edge = inferred_edge_by_target.get(tgt)
                 if edge is not None:
                     await services.graph_store.delete_edge(edge.id)
-            for tgt in to_create:
-                await _create_planned_edge(services, plan_by_target[tgt])
         return report
 
     if execute and planned:
         for p in planned:
-            await _create_planned_edge(services, p)
+            await write_identifier_mention(p, services.graph_store, services.graph_ops_service)
     return report
 
 

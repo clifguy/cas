@@ -46,6 +46,14 @@ from sage.api.errors import SupersedeTargetNotActiveError
 from sage.config import document_scope, render_state_set
 from sage.models.enums import EdgeType, RationaleKind
 from sage.models.schemas import Edge, EdgeWarning, LinkRequest, StagingEdge
+from sage.services.edge_inference_rules import (
+    InferenceVocabulary,
+    assigned_method,
+    effective_rules,
+    endpoint_anchors,
+    inference_assignments,
+    inference_rule_issue,
+)
 from sage.services.filename_parser import ParsedMetadata, normalize_version
 from sage.services.graph_ops import GraphOpsService
 from sage.storage.locks import DocumentLockManager
@@ -190,6 +198,43 @@ def _is_content(doc_type: str | None) -> bool:
 class EdgeInferenceEngine:
     """Builds and executes edge plans from parsed filename metadata."""
 
+    def __init__(
+        self,
+        edge_inference: object = None,
+        registry: InferenceVocabulary | None = None,
+    ) -> None:
+        registry = registry or InferenceVocabulary()
+        explicitly_assigned = {
+            value
+            for assignment in inference_assignments(edge_inference)
+            if isinstance(value := assignment.get("edge_type"), str)
+        }
+        chain_rules = effective_rules(edge_inference, "version_chain", registry)
+        self._chain_tier = chain_rules[0][1] if chain_rules else None
+        if (
+            registry.legacy
+            and EdgeType.SUPERSEDES not in explicitly_assigned
+            and not any(assigned_method(edge_inference, "version_chain"))
+        ):
+            self._chain_tier = 1
+
+        self._filename_assignments = list(
+            dict.fromkeys(
+                (name, tier)
+                for name, tier, _ in effective_rules(
+                    edge_inference, "filename_code_match", registry
+                )
+            )
+        )
+        # Old vaults have a built-in covers rule even without a tier entry.
+        # An explicit covers assignment owns its own behavior.
+        if (
+            registry.legacy
+            and EdgeType.COVERS not in explicitly_assigned
+            and not any(assigned_method(edge_inference, "filename_code_match"))
+        ):
+            self._filename_assignments.append((EdgeType.COVERS, 2))
+
     def build_edge_plan(
         self,
         scan_items: list[InferenceItem],
@@ -211,12 +256,14 @@ class EdgeInferenceEngine:
         all_items = scan_items + existing_items
         plan = EdgePlan()
 
-        chain_edges, chain_removals = self._chain_repair_plan(
-            all_items, existing_supersedes_edges or []
-        )
-        plan.edges.extend(chain_edges)
-        plan.removals.extend(chain_removals)
-        plan.edges.extend(self._filename_code_match(all_items))
+        if self._chain_tier is not None:
+            chain_edges, chain_removals = self._chain_repair_plan(
+                all_items, existing_supersedes_edges or []
+            )
+            plan.edges.extend(chain_edges)
+            plan.removals.extend(chain_removals)
+        if self._filename_assignments:
+            plan.edges.extend(self._filename_code_match(all_items))
 
         return plan
 
@@ -327,7 +374,7 @@ class EdgeInferenceEngine:
                         source_ref=newer.ref,
                         target_ref=older.ref,
                         edge_type=EdgeType.SUPERSEDES,
-                        tier=1,
+                        tier=self._chain_tier,
                         method="version_chain",
                         evidence=(
                             f"{VERSION_CHAIN_RATIONALE_PREFIX} "
@@ -341,9 +388,13 @@ class EdgeInferenceEngine:
 
             # Provenance gate: if any to-be-removed edge isn't version_chain,
             # downgrade the entire group's plan (adds + removals) to Tier 2.
-            if group_removals and not all(
-                _is_version_chain_edge(existing_by_pair[(r.source_id, r.target_id)])
-                for r in group_removals
+            if (
+                self._chain_tier == 2
+                or group_removals
+                and not all(
+                    _is_version_chain_edge(existing_by_pair[(r.source_id, r.target_id)])
+                    for r in group_removals
+                )
             ):
                 for add in group_adds:
                     add.tier = 2
@@ -358,7 +409,7 @@ class EdgeInferenceEngine:
         return added, removed
 
     def _filename_code_match(self, items: list[InferenceItem]) -> list[PlannedEdge]:
-        """Filename code match inference (Tier 2, covers).
+        """Match a workflow file to content using the configured edge assignments.
 
         Fires between workflow artifacts and content artifacts sharing
         at least one code. Direction: workflow -> content. Workflow-to-
@@ -387,12 +438,12 @@ class EdgeInferenceEngine:
                     if pair in seen:
                         continue
                     seen.add(pair)
-                    edges.append(
+                    edges.extend(
                         PlannedEdge(
                             source_ref=wf_item.ref,
                             target_ref=ct_item.ref,
-                            edge_type=EdgeType.COVERS,
-                            tier=2,
+                            edge_type=edge_type,
+                            tier=tier,
                             method="filename_code_match",
                             evidence=(
                                 f"{FILENAME_CODE_MATCH_RATIONALE_PREFIX} "
@@ -400,6 +451,7 @@ class EdgeInferenceEngine:
                                 f"code {code} with '{ct_item.parsed.title}'"
                             ),
                         )
+                        for edge_type, tier in self._filename_assignments
                     )
 
         return edges
@@ -430,7 +482,12 @@ async def plan_batch_edges(
     runs through the FileDescriptor -> InferenceItem conversion in the
     app layer and everything below it in SAGE.
     """
-    engine = EdgeInferenceEngine()
+    config = getattr(vault_services, "config", None)
+    graph_ops = getattr(vault_services, "graph_ops_service", None)
+    engine = EdgeInferenceEngine(
+        getattr(config, "edge_inference", None),
+        getattr(graph_ops, "inference_vocabulary", None),
+    )
 
     # Chain identities present in this batch (only versioned items
     # participate in chain repair).
@@ -682,6 +739,7 @@ async def resolve_and_execute(
     # supersedes whose target cannot be superseded has to be known before
     # the removal pass runs, so that chain repair does not commit a removal
     # whose replacement has already been refused.
+    registry = getattr(graph_ops_service, "inference_vocabulary", None) or InferenceVocabulary()
     settled: list[_SettledEdge] = []
     for planned in edge_plan.edges:
         source_id = path_to_id.get(planned.source_ref, planned.source_ref)
@@ -718,6 +776,25 @@ async def resolve_and_execute(
                         edge_type=planned.edge_type.value,
                         reason="ingestion_failed",
                         detail=f"Target file failed ingestion: {_declared(planned.target_ref)}",
+                    ),
+                )
+            )
+            continue
+
+        issue = inference_rule_issue(planned.method, planned.edge_type, registry)
+        if issue:
+            settled.append(
+                _SettledEdge(
+                    planned,
+                    source_id,
+                    target_id,
+                    _REFUSED,
+                    warning=EdgeWarning(
+                        source=source_id,
+                        target=target_id,
+                        edge_type=planned.edge_type.value,
+                        reason="edge_creation_failed",
+                        detail=issue,
                     ),
                 )
             )
@@ -1025,13 +1102,20 @@ async def resolve_and_execute(
                 # we still count it as edges_created when newly minted,
                 # otherwise as edges_kept so the IngestSummary surfaces
                 # the no-op path.
+                source_anchor, target_anchor = endpoint_anchors(
+                    registry.policy_for(planned.edge_type),
+                    source_id,
+                    target_id,
+                )
                 _edge, created = await graph_ops_service._create_edge(
                     LinkRequest(
                         source_id=source_id,
                         target_id=target_id,
                         edge_type=planned.edge_type,
-                        source_valid_from_version=planned.source_valid_from_version,
-                        target_valid_from_version=planned.target_valid_from_version,
+                        source_valid_from_version=planned.source_valid_from_version
+                        or source_anchor,
+                        target_valid_from_version=planned.target_valid_from_version
+                        or target_anchor,
                         rationale=planned.evidence,
                         rationale_kind=rationale_kind,
                     )

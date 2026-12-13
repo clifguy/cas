@@ -2340,25 +2340,14 @@ def register_sage_tools(
     async def list_staging_edges(vault_id: VaultIdParam) -> dict:
         """List Tier 2 suggested edges awaiting review.
 
-        SAGE's edge-inference subsystem runs edges through tiers
-        defined in ``edge_inference.tier_assignments``:
+        The vault's ``edge_inference.tier_assignments`` control which compatible
+        inference rules create production edges directly (Tier 1) or suggest
+        candidates for review (Tier 2). Tier 3 is manual only. For example,
+        ``filename_code_match`` can suggest ``covers`` when the vault permits it.
 
-        - **Tier 1** (e.g. ``supersedes`` via version_chain, ``sync_target``
-          via re_ingestion): high-confidence inferences. Created
-          directly as production edges; do not appear here.
-        - **Tier 2** (e.g. ``references`` via identifier_mention or the
-          superseded content_reference placeholder, ``covers`` via
-          filename_code_match): inferred edges that require human review.
-          Land in the staging-edge table; surfaced by this tool until
-          confirmed or dismissed.
-        - **Tier 3**: agent-supplied edges (``derived_from``,
-          ``depends_on``); not inferred, so do not pass through staging.
-
-        Each staging edge carries the source/target ids, edge_type,
-        and the inference rule + evidence that produced it. The result
-        list groups by source document
-        (``staging_review_grouping=by_source_document``) so a reviewer
-        can sweep all candidate edges from one document together.
+        Each candidate includes the source, target, edge type and evidence.
+        Candidates remain visible after configuration changes. Confirmation
+        checks the current vocabulary and dismissal removes the suggestion.
 
         Error modes:
         - ``invalid_vault_id`` (400)
@@ -2411,7 +2400,9 @@ def register_sage_tools(
         production edge; a future re-ingest that re-triggers the inference
         rule will re-stage the candidate.
 
-        Confirm is idempotent on the natural-key triple ``(source_id,
+        Confirmation checks current vault rules and freezes the resolution
+        policy and applicable version anchors on a newly created edge.
+        For a valid candidate, confirm is idempotent on the natural-key triple ``(source_id,
         target_id, edge_type)``: if production already holds that edge,
         confirm returns the existing production edge's id and consumes the
         staging row either way. Treat confirm as at-least-once: a retry that
@@ -2425,6 +2416,9 @@ def register_sage_tools(
         - ``invalid_edge_id`` (400)
         - ``staging_edge_not_found`` (404): already confirmed, already dismissed, or never existed
         - ``invalid_action`` (400): ``detail.known_actions`` names the accepted verbs
+        - ``invalid_parameter`` (422): on confirmation, ``edge_id`` can identify
+          a candidate that violates current vault rules. It stays in staging.
+          Review ``detail.constraint`` before retrying or dismissing it.
         """
         try:
             vault_id = _VAULT_ID_ADAPTER.validate_python(vault_id)

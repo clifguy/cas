@@ -50,6 +50,13 @@ async def list_staging_edges(
     return await service.list_staging_edges()
 
 
+_CONFIRM_422 = invalid_parameter_422(
+    "On confirmation, `invalid_parameter` for `edge_id` can mean the candidate "
+    "violates the vault's current edge rules. The candidate stays in staging. "
+    "Review `detail.constraint` before retrying or dismissing it."
+)
+
+
 _STAGING_EDGE_NOT_FOUND_404 = {
     "model": ErrorResponse,
     "description": (
@@ -74,7 +81,7 @@ _STAGING_EDGE_NOT_FOUND_404 = {
             ),
         ),
         404: _STAGING_EDGE_NOT_FOUND_404,
-        422: invalid_parameter_422(),
+        422: _CONFIRM_422,
     },
 )
 async def update_staging_edge(
@@ -104,7 +111,7 @@ async def update_staging_edge(
                 "lists the registered vaults."
             ),
         },
-        422: invalid_parameter_422(),
+        422: _CONFIRM_422,
     },
 )
 async def confirm_staging_edge(

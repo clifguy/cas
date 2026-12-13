@@ -1,0 +1,368 @@
+"""Behavior at the inference/staging boundary of an effective vocabulary."""
+
+from datetime import datetime, timezone
+from types import SimpleNamespace
+from uuid import uuid4
+
+import pytest
+
+from sage.api.errors import SAGEError
+from sage.models.edge_registry import EdgeTypeRegistry
+from sage.models.enums import EdgeType, RationaleKind, ResolutionPolicy
+from sage.models.schemas import Document, LinkRequest, StagingEdge
+from sage.services.batch_inference import InferenceItem, plan_batch_edges, resolve_and_execute
+from sage.services.filename_parser import ParsedMetadata
+from sage.services.graph_ops import GraphOpsService
+from sage.services.identifier_mention_inference import infer_identifier_mentions_for_document
+from sage.services.lifecycle import LifecycleService
+from sage.services.staging_edges import StagingEdgesService
+
+SOURCE = "11223344_workflow"
+TARGET = "11223344_content"
+
+
+async def _seed(graph_store):
+    for doc_id, doc_type in [(SOURCE, "checklist"), (TARGET, "design_spec")]:
+        now = datetime.now(timezone.utc)
+        await graph_store.insert_document(
+            Document(
+                id=doc_id,
+                title=doc_id,
+                doc_type=doc_type,
+                lifecycle_status="active",
+                tags=["PV06"],
+                created_at=now,
+                updated_at=now,
+                source_type="markdown",
+                source_path=f"{doc_id}.md",
+                source_content_hash="sha256:" + "0" * 64,
+                adapter_version="1.0.0",
+                created_by="fixture",
+                last_modified_by="fixture",
+            )
+        )
+
+
+def _registry(*entries):
+    return EdgeTypeRegistry(
+        {
+            EdgeType.SUPERSEDES: ResolutionPolicy.NONE,
+            EdgeType.REFERENCES: ResolutionPolicy.TRANSITIVE_BOTH,
+            **dict(entries),
+        }
+    )
+
+
+def _assign(config, edge_type, tier, method, **rule_settings):
+    return config.model_copy(
+        update={
+            "edge_inference": {
+                "tier_assignments": [
+                    {
+                        "edge_type": edge_type,
+                        "tier": tier,
+                        "inference_rules": [{"method": method, **rule_settings}],
+                    }
+                ]
+            }
+        }
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("edge_type", "declared", "assigned", "tier"),
+    [
+        (EdgeType.COVERS, False, True, 2),
+        (EdgeType.COVERS, True, False, 2),
+        (EdgeType.COVERS, True, True, 2),
+        (EdgeType.BUNDLES_WITH, True, True, 1),
+        (EdgeType.RETRACTS, True, True, 2),
+    ],
+    ids=[
+        "missing",
+        "declaration-only",
+        "declared-covers",
+        "automatic-auxiliary",
+        "incompatible-lineage",
+    ],
+)
+async def test_filename_rule_respects_effective_vocabulary(
+    graph_store, minimal_config, lock_manager, edge_type, declared, assigned, tier
+):
+    await _seed(graph_store)
+    config = (
+        _assign(minimal_config, edge_type, tier, "filename_code_match")
+        if assigned
+        else minimal_config
+    )
+    entries = [(edge_type, ResolutionPolicy.TRANSITIVE_TARGET)] if declared else []
+    ops = GraphOpsService(graph_store, config, _registry(*entries))
+    plan = await plan_batch_edges(
+        scan_items=[
+            InferenceItem(
+                SOURCE,
+                False,
+                ParsedMetadata(
+                    title="Checklist",
+                    doc_type="checklist",
+                    codes=["PV06"],
+                ),
+            )
+        ],
+        vault_services=SimpleNamespace(
+            config=config,
+            graph_store=graph_store,
+            graph_ops_service=ops,
+        ),
+    )
+    lifecycle = LifecycleService(graph_store, lock_manager, config)
+    for _ in range(2):
+        await resolve_and_execute(
+            plan,
+            {},
+            graph_store,
+            ops,
+            lifecycle,
+            lock_manager,
+        )
+
+    staging = await graph_store.list_staging_edges()
+    production = await graph_store.get_edges_by_source(SOURCE)
+    if not declared or not assigned or edge_type == EdgeType.RETRACTS:
+        assert plan.edges == []
+        assert staging == production == []
+    elif tier == 2:
+        (candidate,) = staging
+        assert (candidate.source_id, candidate.target_id, candidate.edge_type) == (
+            SOURCE,
+            TARGET,
+            edge_type,
+        )
+        assert production == []
+    else:
+        (edge,) = production
+        assert (edge.source_id, edge.target_id, edge.edge_type) == (SOURCE, TARGET, edge_type)
+        assert edge.rationale_kind == RationaleKind.FILENAME_CODE_MATCH
+        assert edge.resolution_policy == ResolutionPolicy.TRANSITIVE_TARGET
+        assert edge.source_valid_from_version is None
+        assert edge.target_valid_from_version == TARGET
+        assert staging == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("tier", [1, 2])
+async def test_identifier_rule_emits_assigned_auxiliary_type(graph_store, minimal_config, tier):
+    await _seed(graph_store)
+    config = _assign(
+        minimal_config,
+        EdgeType.INSTANTIATED_FROM,
+        tier,
+        "identifier_mention",
+        patterns=[
+            {"regex": r"\bPV\d+\b", "target_tags": ["{id}"], "target_doc_type": "design_spec"}
+        ],
+    )
+    ops = GraphOpsService(
+        graph_store,
+        config,
+        _registry(
+            (EdgeType.INSTANTIATED_FROM, ResolutionPolicy.TRANSITIVE_SOURCE),
+        ),
+    )
+    result = await infer_identifier_mentions_for_document(
+        source_doc_id=SOURCE,
+        body_text="Data for PV06",
+        edge_inference_config=config.edge_inference,
+        graph_store=graph_store,
+        graph_ops_service=ops,
+        resolution_states=frozenset({"active"}),
+    )
+    if tier == 1:
+        assert result.edges_created == 1
+        (edge,) = await graph_store.get_edges_by_source(SOURCE)
+        assert (edge.edge_type, edge.rationale_kind, edge.resolution_policy) == (
+            EdgeType.INSTANTIATED_FROM,
+            RationaleKind.REFERENCES_MENTION,
+            ResolutionPolicy.TRANSITIVE_SOURCE,
+        )
+        assert edge.source_valid_from_version == SOURCE
+        assert edge.target_valid_from_version is None
+    else:
+        (staged,) = await graph_store.list_staging_edges()
+        assert (staged.edge_type, staged.source_id, staged.target_id) == (
+            EdgeType.INSTANTIATED_FROM,
+            SOURCE,
+            TARGET,
+        )
+        assert await graph_store.get_edges_by_source(SOURCE) == []
+
+
+@pytest.mark.asyncio
+async def test_legacy_confirmation_freezes_policy_and_preserves_manual_replay(
+    graph_store, minimal_config
+):
+    await _seed(graph_store)
+    service = StagingEdgesService(graph_store, minimal_config)
+    staging = StagingEdge(
+        id=str(uuid4()),
+        source_id=SOURCE,
+        target_id=TARGET,
+        edge_type=EdgeType.COVERS,
+        inference_evidence="[filename_code_match] PV06",
+        created_at=datetime.now(timezone.utc),
+    )
+    await graph_store.insert_staging_edge(staging)
+    first = await service.confirm_staging_edge(staging.id)
+    edge = await graph_store.get_edge(first.production_edge_id)
+    assert edge.resolution_policy == ResolutionPolicy.TRANSITIVE_BOTH
+    assert (edge.source_valid_from_version, edge.target_valid_from_version) == (SOURCE, TARGET)
+    assert edge.rationale_kind == RationaleKind.FILENAME_CODE_MATCH
+    await graph_store.delete_edge(edge.id)
+
+    ops = GraphOpsService(graph_store, minimal_config)
+    manual, _ = await ops._create_edge(
+        LinkRequest(
+            source_id=SOURCE,
+            target_id=TARGET,
+            edge_type=EdgeType.COVERS,
+            source_valid_from_version=SOURCE,
+            target_valid_from_version=TARGET,
+            rationale="Curated",
+        )
+    )
+    await graph_store.insert_staging_edge(staging)
+    replay = await service.confirm_staging_edge(staging.id)
+    assert replay.production_edge_id == manual.id
+    assert await graph_store.get_edge(manual.id) == manual
+    assert (await service.list_staging_edges()).items == []
+
+
+@pytest.mark.asyncio
+async def test_unwritable_confirmation_keeps_candidate_for_dismissal(graph_store, minimal_config):
+    await _seed(graph_store)
+    service = StagingEdgesService(graph_store, minimal_config)
+    candidate = StagingEdge(
+        id=str(uuid4()),
+        source_id=SOURCE,
+        target_id=TARGET,
+        edge_type=EdgeType.SYNC_TARGET,
+        inference_evidence="Pending disposition",
+        created_at=datetime.now(timezone.utc),
+    )
+    await graph_store.insert_staging_edge(candidate)
+
+    with pytest.raises(SAGEError, match="sync_target"):
+        await service.update_staging_edge(candidate.id, "confirm")
+    assert (await service.list_staging_edges()).items == [candidate]
+    assert await graph_store.get_edges_by_source(SOURCE) == []
+    result = await service.update_staging_edge(candidate.id, "dismiss")
+    assert result.dismissed
+    assert await graph_store.list_staging_edges() == []
+
+
+@pytest.mark.asyncio
+async def test_stale_plan_and_confirmation_revalidate_live_availability(
+    graph_store, minimal_config, lock_manager
+):
+    from sage.services.edge_inference_rules import InferenceVocabulary
+
+    await _seed(graph_store)
+    config = _assign(minimal_config, EdgeType.COVERS, 2, "filename_code_match")
+    registry = _registry((EdgeType.COVERS, ResolutionPolicy.TRANSITIVE_TARGET))
+    writer = GraphOpsService(graph_store, config, registry)
+    plan = await plan_batch_edges(
+        scan_items=[
+            InferenceItem(
+                SOURCE,
+                False,
+                ParsedMetadata(
+                    title="Checklist",
+                    doc_type="checklist",
+                    codes=["PV06"],
+                ),
+            )
+        ],
+        vault_services=SimpleNamespace(
+            config=config,
+            graph_store=graph_store,
+            graph_ops_service=writer,
+        ),
+    )
+    lifecycle = LifecycleService(graph_store, lock_manager, config)
+    await resolve_and_execute(
+        plan,
+        {},
+        graph_store,
+        writer,
+        lifecycle,
+        lock_manager,
+    )
+    (candidate,) = await graph_store.list_staging_edges()
+
+    readonly = GraphOpsService(
+        graph_store,
+        config,
+        inference_vocabulary=InferenceVocabulary(
+            registry,
+            unavailable=frozenset({EdgeType.COVERS}),
+        ),
+    )
+    service = StagingEdgesService(graph_store, config, readonly)
+    with pytest.raises(SAGEError, match="covers is unavailable for writes") as refusal:
+        await service.confirm_staging_edge(candidate.id)
+    assert refusal.value.code == "invalid_parameter"
+    assert (await service.list_staging_edges()).items == [candidate]
+    assert await graph_store.get_edges_by_source(SOURCE) == []
+
+    await service.dismiss_staging_edge(candidate.id)
+    result = await resolve_and_execute(plan, {}, graph_store, readonly, lifecycle, lock_manager)
+    assert result.edges_dropped == 1
+    assert "covers is unavailable for writes" in result.warnings[0].detail
+    assert await graph_store.list_staging_edges() == []
+
+
+@pytest.mark.asyncio
+async def test_legacy_invalid_rule_is_not_replaced_by_covers(graph_store, minimal_config, caplog):
+    await _seed(graph_store)
+    config = _assign(minimal_config, EdgeType.RETRACTS, 2, "filename_code_match")
+    ops = GraphOpsService(graph_store, config)
+    plan = await plan_batch_edges(
+        scan_items=[
+            InferenceItem(
+                SOURCE,
+                False,
+                ParsedMetadata(
+                    title="Checklist",
+                    doc_type="checklist",
+                    codes=["PV06"],
+                ),
+            )
+        ],
+        vault_services=SimpleNamespace(
+            config=config,
+            graph_store=graph_store,
+            graph_ops_service=ops,
+        ),
+    )
+    assert plan.edges == []
+    assert "filename_code_match cannot infer retracts" in caplog.text
+
+
+@pytest.mark.parametrize("other_method", [None, "identifier_mention"])
+def test_conflicting_assignments_withhold_only_the_ambiguous_type(other_method, caplog):
+    from sage.services.edge_inference_rules import InferenceVocabulary, effective_rules
+
+    other = {"edge_type": "covers", "tier": 3}
+    if other_method:
+        other.update(tier=2, inference_rules=[{"method": other_method}])
+    config = {
+        "tier_assignments": [
+            {"edge_type": name, "tier": 1, "inference_rules": [{"method": "filename_code_match"}]}
+            for name in ("covers", "bundles_with")
+        ]
+        + [other]
+    }
+    rules = effective_rules(config, "filename_code_match", InferenceVocabulary())
+    assert [(name, tier) for name, tier, _ in rules] == [(EdgeType.BUNDLES_WITH, 1)]
+    assert "conflicting tiers" in caplog.text

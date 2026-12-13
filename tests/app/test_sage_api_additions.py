@@ -19,15 +19,19 @@ from pathlib import Path
 import pytest
 from httpx import ASGITransport, AsyncClient
 
+import sage.mcp_server as mcp
 from sage.adapters.stubs import (
     StubAbstractionProvider,
     StubContentStore,
     StubEmbeddingProvider,
 )
+from sage.api.errors import InvalidParameterError
 from sage.app import _initialize_services, create_app
 from sage.config import VaultConfig
-from sage.models.enums import EdgeType, PipelineStatus, RationaleKind, SourceType
-from sage.models.schemas import Document, StagingEdge
+from sage.models.edge_registry import EdgeTypeRegistry
+from sage.models.enums import EdgeType, PipelineStatus, RationaleKind, ResolutionPolicy, SourceType
+from sage.models.schemas import Document, LinkRequest, StagingEdge
+from sage.services.edge_inference_rules import InferenceVocabulary
 from sage.storage.edge_provenance import RATIONALE_PREFIX_TO_KIND
 from tests.helpers.pipeline_wait import drain_vaults
 from tests.sage.conftest import initialize_services_for_test
@@ -811,6 +815,116 @@ class TestHashCheck:
 
 
 class TestStagingEdges:
+    @pytest.mark.parametrize(
+        ("source", "target", "edge_type", "allowed"),
+        [
+            ("new", "middle", EdgeType.SUPERSEDES, True),
+            ("middle", "old", EdgeType.SUPERSEDES, True),
+            ("middle", "new", EdgeType.SUPERSEDES, False),
+            ("new", "old", EdgeType.SUPERSEDES, False),
+            ("old", "middle", EdgeType.SUPERSEDES, False),
+            ("new", "middle", EdgeType.MERGED_FROM, False),
+        ],
+        ids=["extension", "replay", "second-parent", "second-child", "cycle", "merge"],
+    )
+    async def test_staged_lineage_preserves_curated_history(
+        self, multi_vault_app, source, target, edge_type, allowed
+    ):
+        services = multi_vault_app.state.vault_registry["example_vault"]
+        store = services.graph_store
+        for name in ("old", "middle", "new"):
+            await store.insert_document(_make_document(name))
+        curated, _ = await services.graph_ops_service._create_edge(
+            LinkRequest(
+                source_id=_id("middle"),
+                target_id=_id("old"),
+                edge_type=EdgeType.SUPERSEDES,
+                rationale="Curated",
+            )
+        )
+        candidate = _make_staging_edge(
+            _STG_001, source, target, edge_type, "[version_chain] review"
+        )
+        await store.insert_staging_edge(candidate)
+        confirm = services.staging_edges_service.confirm_staging_edge
+        if allowed:
+            result = await confirm(candidate.id)
+            stored = await store.get_edge(result.production_edge_id)
+            assert (stored.source_id, stored.target_id) == (
+                candidate.source_id,
+                candidate.target_id,
+            )
+            assert await store.list_staging_edges() == []
+        else:
+            with pytest.raises(InvalidParameterError, match=edge_type.value):
+                await confirm(candidate.id)
+            assert await store.list_staging_edges() == [candidate]
+            assert (
+                await store.find_edge_by_natural_key(
+                    candidate.source_id, candidate.target_id, edge_type.value
+                )
+                is None
+            )
+        assert await store.get_edge(curated.id) == curated
+
+    async def test_confirmation_uses_each_initialized_vault_policy(self, tmp_path):
+        candidate = _make_staging_edge(_STG_001, "source", "target")
+        async with contextlib.AsyncExitStack() as stack:
+            vaults = {}
+            for name, policies in (
+                ("declared", {EdgeType.COVERS: ResolutionPolicy.TRANSITIVE_SOURCE}),
+                ("undeclared", {}),
+            ):
+                config = VaultConfig.model_validate(_make_vault_config_dict(tmp_path, name, name))
+                services = await stack.enter_async_context(
+                    initialize_services_for_test(
+                        config,
+                        inference_vocabulary=InferenceVocabulary(EdgeTypeRegistry(policies)),
+                    )
+                )
+                for endpoint in ("source", "target"):
+                    await services.graph_store.insert_document(_make_document(endpoint))
+                await services.graph_store.insert_staging_edge(candidate)
+                vaults[name] = services
+
+            allowed = vaults["declared"]
+            denied = vaults["undeclared"]
+            with pytest.raises(InvalidParameterError, match="covers"):
+                await denied.staging_edges_service.confirm_staging_edge(candidate.id)
+            result = await allowed.staging_edges_service.confirm_staging_edge(candidate.id)
+            edge = await allowed.graph_store.get_edge(result.production_edge_id)
+            assert edge.resolution_policy == ResolutionPolicy.TRANSITIVE_SOURCE
+            assert edge.source_valid_from_version == candidate.source_id
+            assert edge.target_valid_from_version is None
+            assert await allowed.graph_store.list_staging_edges() == []
+            assert await denied.graph_store.list_staging_edges() == [candidate]
+            assert await denied.graph_store.get_edges_by_source(candidate.source_id) == []
+
+    async def test_unwritable_candidate_survives_rest_and_mcp_confirmation(
+        self, multi_vault_app, multi_client
+    ):
+        services = multi_vault_app.state.vault_registry["example_vault"]
+        store = services.graph_store
+        for name in ("source", "target"):
+            await store.insert_document(_make_document(name))
+        candidate = _make_staging_edge(_STG_001, "source", "target", EdgeType.SYNC_TARGET)
+        await store.insert_staging_edge(candidate)
+
+        path = f"/sage_vaults/example_vault/staging-edges/{candidate.id}"
+        current = await multi_client.post(path, json={"action": "confirm"})
+        legacy = await multi_client.post(f"{path}/confirm")
+        tool = await mcp.update_staging_edge("example_vault", candidate.id, "confirm")
+        assert current.status_code == legacy.status_code == 422
+        assert (
+            current.json()["code"] == legacy.json()["code"] == tool["error"] == "invalid_parameter"
+        )
+        for refusal in (current.json(), legacy.json(), tool):
+            assert refusal["detail"]["parameter"] == "edge_id"
+            assert refusal["detail"]["value"] == candidate.id
+            assert "sync_target" in refusal["detail"]["constraint"]
+        assert await store.get_staging_edge(candidate.id) == candidate
+        assert await store.get_edges_by_source(candidate.source_id) == []
+
     async def test_be_010_list_staging_edges(self, multi_vault_app, multi_client):
         """GET staging-edges lists Tier 2 staging edges."""
         services = multi_vault_app.state.vault_registry["example_vault"]

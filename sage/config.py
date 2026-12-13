@@ -81,7 +81,7 @@ def pattern_is_discriminating(pattern: dict) -> bool:
 def enabled_identifier_mention_patterns(edge_inference: object) -> list[dict]:
     """The identifier_mention patterns a vault's config actually applies.
 
-    One walk of ``tier_assignments`` -> ``references`` -> ``identifier_mention``
+    One walk of ``tier_assignments`` -> ``identifier_mention``
     -> ``patterns``, honoring the per-pattern ``enabled`` flag. Every consumer
     reads through here -- the resolver that applies the patterns and both
     config-load warning passes -- so which patterns are live is answered once
@@ -95,16 +95,31 @@ def enabled_identifier_mention_patterns(edge_inference: object) -> list[dict]:
     if not isinstance(edge_inference, dict):
         return []
     patterns: list[dict] = []
-    for assignment in edge_inference.get("tier_assignments", []) or []:
-        if assignment.get("edge_type") != "references":
+    assignments = edge_inference.get("tier_assignments")
+    if not isinstance(assignments, list):
+        return patterns
+    for assignment in assignments:
+        if not isinstance(assignment, dict) or assignment.get("tier", 1) not in (1, 2):
             continue
-        for rule in assignment.get("inference_rules", []) or []:
-            if rule.get("method") != "identifier_mention":
+        rules = assignment.get("inference_rules")
+        if not isinstance(rules, list):
+            continue
+        for rule in rules:
+            if not isinstance(rule, dict) or rule.get("method") != "identifier_mention":
                 continue
-            for pattern in rule.get("patterns", []) or []:
-                if pattern.get("enabled", True):
-                    patterns.append(pattern)
+            patterns.extend(enabled_patterns(rule))
     return patterns
+
+
+def enabled_patterns(identifier_mention_rule: dict) -> list[dict]:
+    patterns = identifier_mention_rule.get("patterns")
+    if not isinstance(patterns, list):
+        return []
+    return [
+        pattern
+        for pattern in patterns
+        if isinstance(pattern, dict) and pattern.get("enabled", True)
+    ]
 
 
 def identifier_mention_pattern_warnings(edge_inference: dict) -> list[str]:

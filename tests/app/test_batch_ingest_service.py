@@ -44,6 +44,7 @@ from sage.services.batch_ingest import (
     ParsedMetadataInput,
 )
 from sage.services.batch_ingest_stream import _summary_event_from
+from sage.services.edge_inference_rules import InferenceVocabulary
 from sage.services.ingestion import IngestResult
 from sage.services.lifecycle import LifecycleService
 from sage.storage.locks import DocumentLockManager
@@ -145,6 +146,7 @@ def _make_services(
 ):
     """Create a mock SAGEServices bundle."""
     services = MagicMock()
+    services.graph_ops_service.inference_vocabulary = InferenceVocabulary()
     # A real lifecycle double and lock manager rather than MagicMock
     # attributes: edge execution validates and builds each supersession
     # through ``prepare_supersede`` and serializes on the lock manager,
@@ -1624,6 +1626,7 @@ def _make_chain_services(
     """Build a SAGEServices mock backed by a _MockGraphState."""
     state = _MockGraphState(docs, edges)
     services = MagicMock()
+    services.graph_ops_service.inference_vocabulary = InferenceVocabulary()
     # A real in-memory content store rather than the auto-created MagicMock
     # attribute: edge execution awaits ``update_chunk_metadata`` on it after
     # a supersede lifecycle write, and awaiting a plain MagicMock raises --

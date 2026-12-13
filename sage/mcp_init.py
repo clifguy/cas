@@ -37,6 +37,7 @@ from sage.services._tier3_uniqueness import (
     drop_undeclared_unique_indexes,
 )
 from sage.services.documents import DocumentsService
+from sage.services.edge_inference_rules import InferenceVocabulary
 from sage.services.graph_ops import GraphOpsService
 from sage.services.ingestion import IngestionService
 from sage.services.lifecycle import LifecycleService
@@ -920,6 +921,7 @@ async def initialize_services(
     config_path: Path | None = None,
     from_declaration: bool = False,
     registry_service: "VaultRegistryService | None" = None,
+    inference_vocabulary: InferenceVocabulary | None = None,
 ) -> SAGEServices:
     """Initialize all SAGE services for a vault configuration.
 
@@ -933,6 +935,8 @@ async def initialize_services(
 
     Args:
         config: Loaded and validated vault configuration.
+        inference_vocabulary: Effective registry from the vocabulary loader.
+            Omission retains the legacy inference vocabulary.
         graph_store: Optional override (default: built by the active
             profile's storage provisioner per the stack config's
             storage_backend key). When supplied, the caller owns the
@@ -1086,7 +1090,9 @@ async def initialize_services(
         # GraphOpsService is constructed before IngestionService so the
         # ingestion pipeline can run identifier_mention inference (which writes
         # edges via _create_edge) inside its Stage-2 → Stage-3 transition.
-        graph_ops_service = GraphOpsService(graph_store, config)
+        graph_ops_service = GraphOpsService(
+            graph_store, config, inference_vocabulary=inference_vocabulary
+        )
         ingestion_service = IngestionService(
             graph_store=graph_store,
             lock_manager=lock_manager,
@@ -1111,7 +1117,7 @@ async def initialize_services(
             embedding_provider=embedding_provider,
             config=config,
         )
-        staging_edges_service = StagingEdgesService(graph_store, config)
+        staging_edges_service = StagingEdgesService(graph_store, config, graph_ops_service)
         vault_config_service = VaultConfigService(
             graph_store,
             content_store,
