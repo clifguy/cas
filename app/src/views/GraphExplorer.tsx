@@ -6,7 +6,8 @@ import { Network } from 'vis-network';
 import { DataSet } from 'vis-data';
 import type { VaultContext } from '../App';
 import type { DocumentSummary, TraversalNode, ResolutionPathEntry } from '../api/types';
-import { traverse } from '../api/graph';
+import { AdditionalRelationships } from '../components/AdditionalRelationships';
+import { relationships, type AdditionalCount } from '../api/relationships';
 import { getDocument as fetchDocument } from '../api/documents';
 import { pickEdgeEndpoint } from '../utils/graph';
 
@@ -81,6 +82,7 @@ function GraphExplorerContent() {
   const [centerNodeId, setCenterNodeId] = useState(id);
   const [traversalData, setTraversalData] = useState<TraversalNode[]>([]);
   const [centerDoc, setCenterDoc] = useState<DocumentSummary | null>(null);
+  const [counts, setCounts] = useState<AdditionalCount[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   // Chain-scoped resolution debug trace (CAS-ADR-017). Off by default.
@@ -89,16 +91,19 @@ function GraphExplorerContent() {
 
   // Fetch traversal data from API
   useEffect(() => {
+    let current = true;
     async function load() {
       if (!centerNodeId) return;
       setLoading(true);
       setError('');
       try {
         const [resp, doc] = await Promise.all([
-          traverse(vaultId, { start_id: centerNodeId, direction: 'both', depth, debug: debugMode }),
+          relationships(vaultId, { start_id: centerNodeId, direction: 'both', depth, debug: debugMode }),
           fetchDocument(vaultId, centerNodeId),
         ]);
+        if (!current) return;
         setTraversalData(resp.nodes);
+        setCounts(resp.counts);
         setResolutionPath(resp.resolution_path ?? []);
         setCenterDoc({
           id: doc.id,
@@ -119,6 +124,7 @@ function GraphExplorerContent() {
         });
         setLoading(false);
       } catch (err) {
+        if (!current) return;
         setError(err instanceof Error ? err.message : 'Failed to load graph');
         setTraversalData([]);
         setResolutionPath([]);
@@ -126,6 +132,7 @@ function GraphExplorerContent() {
       }
     }
     load();
+    return () => { current = false; };
   }, [vaultId, centerNodeId, depth, debugMode]);
 
   // Build and render vis-network from traversal data
@@ -148,7 +155,21 @@ function GraphExplorerContent() {
       nodeMap.set(n.document.id, n.document);
     }
 
-    const visNodes = new DataSet(Array.from(nodeMap.values()).map(doc => {
+    // A chain-scoped walk can return an edge anchored on a version
+    // outside the visible documents. Keep that literal endpoint distinct
+    // from the center and respect lifecycle filters on known documents.
+    const known = new Map(traversalData.map(n => [n.document.id, n.document]));
+    if (centerDoc) known.set(centerDoc.id, centerDoc);
+    const anchors = new Set<string>();
+    for (const { edge } of filteredEdges) {
+      if (edge.target_id == null) continue;
+      for (const endpoint of [edge.source_id, edge.target_id]) {
+        const doc = known.get(endpoint);
+        if (!doc) anchors.add(endpoint);
+        else if (lifecycleFilters[doc.lifecycle_status]) nodeMap.set(endpoint, doc);
+      }
+    }
+    const documents = Array.from(nodeMap.values()).map(doc => {
       const versionSuffix = doc.version_label ? ` (${doc.version_label})` : '';
       const fullLabel = doc.title + versionSuffix;
       return {
@@ -161,7 +182,12 @@ function GraphExplorerContent() {
         title: `${doc.title}${versionSuffix}\nType: ${doc.doc_type ?? 'unset'}\nStatus: ${doc.lifecycle_status}`,
         borderWidth: doc.id === centerNodeId ? 3 : 1,
       };
-    }));
+    });
+    const visNodes = new DataSet([
+      ...documents,
+      ...Array.from(anchors, id => ({ id, label: 'Version ' + id, shape: 'box', color: '#eee' })),
+    ]);
+    const visible = (id: string) => nodeMap.has(id) || anchors.has(id);
 
     // Deduplicate edges and filter to edges where both endpoints are in nodeMap.
     // `retracts` edges have null target_id (target is an edge, not a doc); they
@@ -172,7 +198,7 @@ function GraphExplorerContent() {
         if (seenEdges.has(n.edge.id)) return false;
         seenEdges.add(n.edge.id);
         if (n.edge.target_id == null) return false;
-        return nodeMap.has(n.edge.source_id) && nodeMap.has(n.edge.target_id);
+        return visible(n.edge.source_id) && visible(n.edge.target_id);
       })
       .map(n => {
         const style = styleFor(n.edge.edge_type);
@@ -246,6 +272,7 @@ function GraphExplorerContent() {
 
   const names = new Set(vocabulary.entries.keys());
   for (const node of traversalData) names.add(node.edge.edge_type);
+  for (const row of counts) names.add(row.type);
 
   if (!vault) return <div>Vault not found.</div>;
   if (loading) return <div>Loading graph...</div>;
@@ -331,6 +358,9 @@ function GraphExplorerContent() {
         </div>
       </div>
 
+      <AdditionalRelationships counts={counts.filter(row =>
+        !hiddenTypes.has(row.type) && lifecycleFilters[row.document.lifecycle_status],
+      )} />
       <div style={{ display: 'flex', gap: 16 }}>
         <div ref={containerRef} style={{ flex: 1, height: 500, border: '1px solid #ddd', borderRadius: 4, background: '#fff' }} />
 

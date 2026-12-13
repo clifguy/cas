@@ -3,12 +3,14 @@ import { MemoryRouter, Outlet, Route, Routes } from 'react-router';
 import { afterEach, expect, it, vi } from 'vitest';
 import DocumentDetail from '../DocumentDetail';
 import GraphExplorer from '../GraphExplorer';
-import { EdgeReview } from '../Review';
+import Review, { EdgeReview } from '../Review';
 
 let drawn: string[];
+let arrows: { from: string; to: string }[];
 vi.mock('vis-network', () => ({
   Network: class {
-    constructor(_: unknown, data: { edges: { getIds(): string[] } }) {
+    constructor(_: unknown, data: { edges: { getIds(): string[]; get(): typeof arrows } }) {
+      arrows = data.edges.get();
       drawn = data.edges.getIds();
     }
     on() {}
@@ -29,20 +31,30 @@ function candidate(edge_type: string) {
   };
 }
 
+function neighbor(name: string, id: string, source = 'a', target = id) {
+  return {
+    edge: { ...candidate(name), source_id: source, target_id: target, resolution_policy: 'none' },
+    document: { ...doc, id, title: 'Neighbor ' + id }, depth: 1, edge_counts: { [name]: 1 },
+  };
+}
+
 function server(entries: unknown[]) {
+  const traverse = vi.fn<(type?: string) => unknown>(() => ({
+    nodes: [neighbor('pays', 'b'), neighbor('historical', 'c')],
+  }));
   const discover = vi.fn<(path: string) => Promise<Response>>(() => Promise.resolve(Response.json({ entries })));
   const writes = vi.fn<(path: string, body: unknown) => Response>(() => Response.json({}));
   vi.stubGlobal('fetch', async (path: string, init?: RequestInit) => {
     if (path.endsWith('/edge-types')) return discover(path);
     if (path.endsWith('/documents/a')) return Response.json(doc);
-    if (path.endsWith('/traverse')) return Response.json({
-      nodes: ['pays', 'historical'].map(name => ({
-        edge: { ...candidate(name), resolution_policy: name === 'pays' ? 'none' : undefined }, document: { ...doc, id: 'b' },
-      })),
+    if (path.endsWith('/traverse')) return Response.json(traverse(JSON.parse(String(init?.body)).edge_type));
+    if (path.includes('/pending-metadata?')) return Response.json({ items: [], total_available: 0 });
+    if (path.endsWith('/staging-edges')) return Response.json({
+      items: [{ ...candidate('pays'), source_id: path.split('/')[2] }],
     });
     return writes(path, JSON.parse(String(init?.body)));
   });
-  return { discover, writes };
+  return { discover, writes, traverse };
 }
 afterEach(() => vi.unstubAllGlobals());
 
@@ -107,6 +119,7 @@ it('keeps the draft through discovery failure, policy change and server retireme
   const { discover, writes } = server([definition]);
   render(view());
   change(await open(), 'pays');
+  expect(screen.getByText('Create')).toBeEnabled();
   change(screen.getByPlaceholderText('Enter document ID'), 'invoice');
   discover.mockRejectedValueOnce(new Error('offline'));
   refresh();
@@ -115,6 +128,8 @@ it('keeps the draft through discovery failure, policy change and server retireme
   discover.mockResolvedValueOnce(Response.json({ entries: [{ ...definition, resolution_policy: 'transitive_target' }] }));
   refresh();
   await screen.findByRole('option', { name: /pays/ });
+  expect(screen.getByRole('combobox')).toHaveValue('');
+  expect(screen.getByText('Create')).toBeDisabled();
   change(screen.getByRole('combobox'), 'pays');
   change(screen.getByPlaceholderText('document_id on target chain'), 'invoice');
   discover.mockResolvedValue(Response.json({ entries: [] }));
@@ -155,14 +170,22 @@ it('ignores a late reply when a second vault uses another policy and roster', as
 });
 
 it.each(['single', 'group', 'all'])('limits %s confirmation to writable candidates', async mode => {
-  const { writes } = server([definition, retired]);
-  render(<MemoryRouter><EdgeReview vaultId="one" edges={['pays', 'old', 'constructor'].map(candidate)} /></MemoryRouter>);
-  await screen.findByText(/Purchase pays invoice/);
-  expect(screen.getAllByText('Confirm')[1]).toBeDisabled();
-  expect(screen.getAllByText('Confirm')[2]).toBeDisabled();
-  fireEvent.click(mode === 'single' ? screen.getAllByText('Confirm')[0] : screen.getAllByText('Confirm All')[mode === 'group' ? 1 : 0]);
-  await waitFor(() => expect(screen.getAllByText('Confirm')).toHaveLength(2));
-  expect(writes).toHaveBeenCalledExactlyOnceWith('/sage_vaults/one/staging-edges/pays/confirm', {});
+  const { writes } = server([definition, retired, { ...definition, edge_type: 'references', origin: 'standard', description: 'Source refers to target.' }]);
+  const rows = ['pays', 'pays', 'references', 'old', 'constructor'].map((name, i) => ({
+    ...candidate(name), id: 'row-' + i,
+  }));
+  render(<MemoryRouter><EdgeReview vaultId="one" edges={rows} /></MemoryRouter>);
+  await screen.findByText('auxiliary · Purchase pays invoice');
+  expect(screen.getByText('standard · Source refers to target.')).toBeInTheDocument();
+  const groups = screen.getAllByText('Confirm All');
+  expect(groups[3]).toBeDisabled();
+  expect(groups[4]).toBeDisabled();
+  expect(screen.getAllByText('Confirm')[3]).toBeDisabled();
+  expect(screen.getAllByText('Confirm')[4]).toBeDisabled();
+  fireEvent.click(mode === 'single' ? screen.getAllByText('Confirm')[0] : groups[mode === 'group' ? 1 : 0]);
+  const ids = mode === 'single' ? [0] : mode === 'group' ? [0, 1] : [0, 1, 2];
+  await waitFor(() => expect(screen.getAllByText('Confirm')).toHaveLength(5 - ids.length));
+  expect(writes.mock.calls).toEqual(ids.map(id => ['/sage_vaults/one/staging-edges/row-' + id + '/confirm', {}]));
 });
 
 it('shows a rejected staged candidate, refreshes its availability and still allows dismissal', async () => {
@@ -185,7 +208,8 @@ it('shows a rejected staged candidate, refreshes its availability and still allo
 it('displays stored policy separately from the definition for future writes', async () => {
   server([{ ...definition, resolution_policy: 'transitive_both' }]);
   render(view());
-  await screen.findByText(/Stored policy: none/);
+  expect(await screen.findAllByText(/Stored policy: none/)).toHaveLength(2);
+  expect(screen.getByText('auxiliary · Purchase pays invoice')).toBeInTheDocument();
   expect(screen.getByText('historical')).toBeInTheDocument();
 });
 
@@ -203,4 +227,125 @@ it('never exposes another vault’s open draft or choices while discovery is pen
   expect(select).toBeDisabled();
   expect(screen.queryByRole('option', { name: /pays/ })).toBeNull();
   expect(writes).not.toHaveBeenCalled();
+});
+
+it('resets a retained same-name choice on successful refresh', async () => {
+  server([definition]);
+  render(view());
+  change(await open(), 'pays');
+  expect(screen.getByText('Create')).toBeEnabled();
+  refresh();
+  await screen.findByRole('option', { name: /pays/ });
+  expect(screen.getByRole('combobox')).toHaveValue('');
+  expect(screen.getByText('Create')).toBeDisabled();
+});
+
+it('refuses conflicting declarations', async () => {
+  const { writes } = server([definition, { ...definition, writable: false }]);
+  render(view());
+  await open();
+  expect(await screen.findByRole('alert')).toHaveTextContent(/duplicate/);
+  expect(screen.getByText('Create')).toBeDisabled();
+  expect(writes).not.toHaveBeenCalled();
+});
+
+it('resets graph filters across vaults', async () => {
+  server([definition]);
+  const { rerender } = render(view('one', true));
+  fireEvent.click(await screen.findByRole('checkbox', { name: /pays/ }));
+  expect(drawn).toEqual(['historical']);
+  rerender(view('two', true));
+  expect(await screen.findByRole('checkbox', { name: /Purchase pays invoice/ })).toBeChecked();
+  expect(drawn).toEqual(['pays', 'historical']);
+});
+
+it('keeps old staging rows out of a new vault while discovery is pending', async () => {
+  const { discover, writes } = server([definition]);
+  function queue(vaultId: string) {
+    return (
+      <MemoryRouter initialEntries={['/review?tab=edges']}>
+        <Routes>
+          <Route element={<Outlet context={{ vaultId, vault: {} }} />}>
+            <Route path="review" element={<Review />} />
+          </Route>
+        </Routes>
+      </MemoryRouter>
+    );
+  }
+  const { rerender } = render(queue('one'));
+  await screen.findByText('auxiliary · Purchase pays invoice');
+  expect(screen.getByText('one')).toBeInTheDocument();
+  discover.mockReturnValueOnce(new Promise<Response>(() => {}));
+  rerender(queue('two'));
+  expect(screen.queryByText('one')).toBeNull();
+  await screen.findByText('two');
+  expect(screen.getByText('Confirm')).toBeDisabled();
+  expect(writes).not.toHaveBeenCalled();
+});
+
+it.each([false, true])('resolves a counted sibling to its own edge, graph=%s', async graph => {
+  const { traverse } = server([definition]);
+  const primary = neighbor('pays', 'b');
+  traverse.mockImplementation(type => ({ nodes: type === 'historical'
+    ? [neighbor('historical', 'b', 'b', 'a')]
+    : [{ ...primary, edge_counts: { pays: 1, historical: 1 } }] }));
+  render(view('one', graph));
+  if (graph) {
+    const toggle = await screen.findByRole('checkbox', { name: /historical/ });
+    expect(toggle).toBeChecked();
+    fireEvent.click(screen.getByRole('checkbox', { name: /Purchase pays invoice/ }));
+    expect(drawn).toEqual(['historical']);
+    expect(arrows[0]).toMatchObject({ from: 'b', to: 'a' });
+  } else {
+    await screen.findByText('historical');
+    expect(screen.getAllByText('Neighbor b')).toHaveLength(2);
+  }
+  expect(traverse).toHaveBeenCalledWith('historical');
+});
+
+it.each([false, true])('keeps the effective neighbor and literal endpoints, graph=%s', async graph => {
+  const { traverse } = server([definition]);
+  traverse.mockReturnValue({ nodes: [
+    neighbor('pays', 'b', 'prior', 'b'), neighbor('historical', 'c', 'c', 'prior'),
+  ] });
+  render(view('one', graph));
+  if (graph) {
+    await screen.findByRole('checkbox', { name: /Purchase pays invoice/ });
+    expect(drawn).toEqual(['pays', 'historical']);
+    expect(arrows[0]).toMatchObject({ from: 'prior', to: 'b' });
+    expect(arrows[1]).toMatchObject({ from: 'c', to: 'prior' });
+  } else {
+    const outgoing = await screen.findByText('Neighbor b');
+    expect(outgoing.parentElement).toHaveTextContent(/to Neighbor b/);
+    expect(screen.getByText('Neighbor c').parentElement).toHaveTextContent(/from Neighbor c/);
+    expect(screen.getAllByText(/prior/)).toHaveLength(2);
+  }
+});
+
+it.each([false, true])('keeps unresolved counts without inventing an edge, graph=%s', async graph => {
+  const { traverse } = server([definition]);
+  traverse.mockImplementation(type => {
+    if (type) throw new Error('type no longer known');
+    return { nodes: [{ ...neighbor('pays', 'b'), edge_counts: { pays: 2, missing: 1 } }] };
+  });
+  render(view('one', graph));
+  await screen.findByText(/missing × 1/);
+  expect(screen.getByText(/pays × 1/)).toBeInTheDocument();
+  if (graph) {
+    expect(drawn).toEqual(['pays']);
+    fireEvent.click(screen.getByRole('checkbox', { name: /missing/ }));
+    expect(screen.queryByText(/missing × 1/)).toBeNull();
+  } else {
+    expect(screen.getAllByText(/Stored policy/)).toHaveLength(1);
+  }
+});
+
+it('keeps a visible inherited edge when its version link is hidden', async () => {
+  const { traverse } = server([definition]);
+  traverse.mockReturnValue({ nodes: [
+    neighbor('pays', 'b', 'prior', 'b'), neighbor('supersedes', 'prior'),
+  ] });
+  render(view('one', true));
+  fireEvent.click(await screen.findByRole('checkbox', { name: /supersedes/ }));
+  expect(drawn).toEqual(['pays']);
 });

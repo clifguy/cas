@@ -14,7 +14,8 @@ import {
   reabstractDocument,
 } from '../api/documents';
 import { detectIngestProfile } from '../api/ingest';
-import { traverse } from '../api/graph';
+import { AdditionalRelationships } from '../components/AdditionalRelationships';
+import { neighborIds, relationships, type AdditionalCount } from '../api/relationships';
 import { createEdge } from '../api/graph';
 import { ApiError } from '../api/client';
 
@@ -57,7 +58,9 @@ function DocumentDetailContent() {
   const { vaultId } = useOutletContext<VaultContext>();
   const navigate = useNavigate();
   const [doc, setDoc] = useState<Document | null>(null);
+  const [neighbors, setNeighbors] = useState(new Map<string, string>());
   const [edges, setEdges] = useState<Edge[]>([]);
+  const [counts, setCounts] = useState<AdditionalCount[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [showEdgeDialog, setShowEdgeDialog] = useState(false);
@@ -150,9 +153,11 @@ function DocumentDetailContent() {
       try {
         const [document, traverseResp] = await Promise.all([
           getDocument(vaultId, id),
-          traverse(vaultId, { start_id: id, direction: 'both', depth: 1 }),
+          relationships(vaultId, { start_id: id, direction: 'both', depth: 1 }),
         ]);
         setDoc(document);
+        setNeighbors(neighborIds(traverseResp.nodes));
+        setCounts(traverseResp.counts);
         const edgeList = traverseResp.nodes.map(n => n.edge);
         setEdges(edgeList);
         // Build a title map from traversal results
@@ -353,6 +358,7 @@ function DocumentDetailContent() {
 
       <Section title="Edges">
         <EdgeRefresh vocabulary={vocabulary} onRefresh={() => setNewEdgeType('')} />
+        <AdditionalRelationships counts={counts} />
         {Object.keys(edgeGroups).length === 0 ? (
           <div style={{ color: '#666' }}>No edges for this document.</div>
         ) : (
@@ -366,10 +372,11 @@ function DocumentDetailContent() {
                 const tombstoned = e.valid_until_version != null;
                 const isRetracts = e.edge_type === 'retracts';
                 // `retracts` has a null target_id; surface the retracted edge id instead.
-                const relatedId = isRetracts
-                  ? null
-                  : e.source_id === id ? e.target_id : e.source_id;
-                const direction = e.source_id === id ? 'to' : 'from';
+                const neighbor = neighbors.get(e.id);
+                const outgoing = neighbor ? neighbor === e.target_id : e.source_id === id;
+                const relatedId = outgoing ? e.target_id : e.source_id;
+                const literal = outgoing ? e.source_id : e.target_id;
+                const direction = outgoing ? 'to' : 'from';
                 const rowStyle: React.CSSProperties = {
                   fontSize: 13,
                   marginBottom: 4,
@@ -392,7 +399,8 @@ function DocumentDetailContent() {
                         )}
                       </>
                     )}
-                    {e.resolution_policy && <small>Stored policy: {e.resolution_policy}</small>}
+                    {!isRetracts && literal !== id && <small> · via version {literal}</small>}
+                    {e.resolution_policy && <small> · Stored policy: {e.resolution_policy}</small>}
                     <AnchorBadges edge={e} />
                     {tombstoned && (
                       <span style={tombstoneBadgeStyle} title={`Tombstoned at ${e.valid_until_version}`}>
