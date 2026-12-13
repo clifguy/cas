@@ -81,6 +81,29 @@ def _digest(value: object) -> str:
     return "sha256:" + hashlib.sha256(payload.encode()).hexdigest()
 
 
+def _same_json(left: object, right: object) -> bool:
+    """Compare JSON values without equating booleans with numbers like 1 or 1.0."""
+    if left is right:
+        return True
+    if isinstance(left, dict) and isinstance(right, dict):
+        return left.keys() == right.keys() and all(
+            _same_json(value, right[key]) for key, value in left.items()
+        )
+    if isinstance(left, list) and isinstance(right, list):
+        return len(left) == len(right) and all(
+            _same_json(a, b) for a, b in zip(left, right, strict=True)
+        )
+    if isinstance(left, bool) or isinstance(right, bool):
+        return False
+    return left == right
+
+
+def _assignments(config: dict) -> list | None:
+    section = config.get("edge_inference")
+    values = section.get("tier_assignments") if isinstance(section, dict) else None
+    return values if isinstance(values, list) else None
+
+
 def _identity(snapshot: dict) -> dict:
     deployment, vault_id = snapshot["deployment"], snapshot["vault_id"]
     if (
@@ -186,7 +209,8 @@ def preview(snapshot: dict) -> dict:
     config = snapshot.get("config") or {}
     graph = _graph_evidence(snapshot)
     callers = snapshot.get("callers", {})
-    assignments = config.get("edge_inference", {}).get("tier_assignments", [])
+    declared = _assignments(config)
+    assignments = declared or []
     transitions = config.get("lifecycle", {}).get("transitions", [])
     existing = snapshot.get("declarations")
     by_name = {}
@@ -243,7 +267,7 @@ def preview(snapshot: dict) -> dict:
                 additions.append(proposed)
             elif (
                 any(
-                    current.get(key) != proposed[key]
+                    not _same_json(current.get(key), proposed[key])
                     for key in ("origin", "resolution_policy", "write_available")
                 )
                 or not isinstance(current.get("description"), str)
@@ -252,6 +276,8 @@ def preview(snapshot: dict) -> dict:
                 conflicts.add(name)
 
     missing_coverage = {field for field in _COVERAGE if coverage.get(field) is not True}
+    if declared is None:
+        missing_coverage.add("configuration")
     for claim, evidence_field in (
         ("configuration", "config"),
         ("stored", "edges"),
@@ -354,7 +380,7 @@ def _sets(vault: dict, plan: dict, *, rollback: bool = False) -> dict:
     if rules:
         assignments = updated["config"]["edge_inference"]["tier_assignments"]
         if rollback:
-            if assignments[-len(rules) :] != rules:
+            if not _same_json(assignments[-len(rules) :], rules):
                 raise ValueError("configuration conflict: expected appended assignments")
             del assignments[-len(rules) :]
         else:
@@ -371,30 +397,34 @@ def apply_plan(snapshot: dict, plan: dict, *, rollback: bool = False) -> dict:
             raise ValueError(f"{key}: {', '.join(plan[key])}")
 
     current = snapshot.get("declarations")
-    if current not in (plan["declarations_before"], plan["declarations_after"]):
+    if not any(
+        _same_json(current, plan[key]) for key in ("declarations_before", "declarations_after")
+    ):
         raise ValueError("declaration conflict: create a fresh preview")
     rules = plan["append_inference_assignments"]
-    assignments = snapshot["config"]["edge_inference"]["tier_assignments"]
+    assignments = _assignments(snapshot["config"])
+    if assignments is None:
+        raise ValueError("configuration conflict: missing tier_assignments list")
     baseline = (
         _sets(snapshot, plan, rollback=True)
-        if not rules or assignments[-len(rules) :] == rules
+        if not rules or _same_json(assignments[-len(rules) :], rules)
         else snapshot
     )
-    if baseline is snapshot and current != plan["declarations_before"]:
+    if baseline is snapshot and not _same_json(current, plan["declarations_before"]):
         raise ValueError("declaration conflict: expected inference assignments are missing")
     refreshed = preview(baseline)
     if refreshed["evidence_sha256"] != plan["evidence_sha256"]:
         raise ValueError("inventory evidence changed: create a fresh preview")
-    if refreshed != plan:
+    if not _same_json(refreshed, plan):
         raise ValueError("plan conflict: preview no longer matches")
     intended = _sets(baseline, plan)
-    if snapshot not in (baseline, intended):
+    if not _same_json(snapshot, baseline) and not _same_json(snapshot, intended):
         raise ValueError("configuration conflict: expected the full before or after configuration")
     return baseline if rollback else intended
 
 
 def verify_readback(snapshot: dict, plan: dict) -> dict:
-    if apply_plan(snapshot, plan) != snapshot:
+    if not _same_json(apply_plan(snapshot, plan), snapshot):
         raise ValueError(
             "readback does not contain the planned vocabulary and inference configuration"
         )

@@ -346,3 +346,50 @@ def test_invalid_tier_blocks_migration_and_execution(tier):
     assert plan["conflicts"] == ["supersedes"]
     with pytest.raises(ValueError, match="conflict"):
         apply_plan(snapshot, plan)
+
+
+@pytest.mark.parametrize("field", ["tier", "write_available"])
+@pytest.mark.parametrize("operation", ["plan", "apply", "verify", "rollback", "preview"])
+def test_migration_json_types(field, operation):
+    from scripts.migrate_edge_vocabulary import apply_plan, preview, verify_readback
+
+    original = _snapshot("local", "typed")
+    if field == "write_available":
+        original["callers"] = {"instantiated_from": ["template action"]}
+    plan = preview(original)
+    applied = apply_plan(original, plan)
+    assignments = applied["config"]["edge_inference"]["tier_assignments"]
+    assignments[-1]["tier"] = 1.0
+    assert verify_readback(applied, plan)["rows_preserved"]
+    assert apply_plan(applied, plan, rollback=True) == original
+
+    if field == "tier":
+        target = plan["append_inference_assignments"] if operation == "plan" else assignments
+        target[-1]["tier"] = True
+        conflict = "supersedes"
+    else:
+        target = plan["declarations_after"] if operation == "plan" else applied["declarations"]
+        target[-1]["write_available"] = 1
+        conflict = "instantiated_from"
+    if operation == "preview":
+        assert conflict in preview(applied)["conflicts"]
+        return
+    with pytest.raises(ValueError):
+        if operation == "plan":
+            apply_plan(original, plan)
+        elif operation == "verify":
+            verify_readback(applied, plan)
+        else:
+            apply_plan(applied, plan, rollback=operation == "rollback")
+
+
+@pytest.mark.parametrize("section", [{}, {"tier_assignments": None}])
+def test_migration_missing_assignments(section):
+    from scripts.migrate_edge_vocabulary import apply_plan, preview
+
+    snapshot = _snapshot("local", "legacy")
+    snapshot["config"]["edge_inference"] = section
+    plan = preview(snapshot)
+    assert "configuration" in plan["missing_coverage"]
+    with pytest.raises(ValueError, match="configuration"):
+        apply_plan(snapshot, plan)

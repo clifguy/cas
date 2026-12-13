@@ -977,3 +977,84 @@ async def test_numeric_tiers_control_automatic_storage(
     else:
         assert result.edges_created == {} and rows == []
     assert await graph_store.list_staging_edges() == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "first,second",
+    [
+        (("Report|Part", "P"), ("Report", "part|P")),
+        (("Report", None), ("Report", "")),
+    ],
+)
+async def test_independent_chain_repairs(graph_store, minimal_config, lock_manager, first, second):
+    """A curated chain stages both links even when the other chain repairs automatically."""
+    # Both fixtures must exercise a collision under the former encoding.
+    assert first != second
+    assert f"{first[0].lower()}|{first[1] or ''}" == f"{second[0].lower()}|{second[1] or ''}"
+    ops = GraphOpsService(graph_store, minimal_config)
+    lifecycle = LifecycleService(graph_store, lock_manager, minimal_config)
+    now = datetime.now(timezone.utc)
+    incoming = []
+    for prefix, (title, project), kind in [
+        ("a", first, RationaleKind.VERSION_CHAIN),
+        ("b", second, RationaleKind.MANUAL),
+    ]:
+        versions = {}
+        for version in (1, 2, 3):
+            name = f"11223344_{prefix}{version}"
+            doc = Document(
+                id=name,
+                title=title,
+                project=project,
+                doc_type="design_spec",
+                lifecycle_status="active",
+                tags=[],
+                created_at=now,
+                updated_at=now,
+                source_type="markdown",
+                source_path=f"{name}.md",
+                source_content_hash="sha256:" + prefix * 63 + str(version),
+                adapter_version="1.0.0",
+                created_by="fixture",
+                last_modified_by="fixture",
+                version_label=f"v{version}",
+            )
+            versions[version] = doc
+            if version == 2:
+                incoming.append(doc)
+            else:
+                await graph_store.insert_document(doc)
+        await graph_store.supersede_atomic(
+            versions[1].id,
+            {"lifecycle_status": "archived"},
+            lifecycle.prepare_supersede(versions[1], versions[3].id, rationale_kind=kind).edge,
+        )
+    plan = await plan_batch_edges(
+        scan_items=[
+            InferenceItem(
+                doc.id,
+                False,
+                ParsedMetadata(
+                    title=doc.title, project=doc.project, doc_type=doc.doc_type, version="v2"
+                ),
+            )
+            for doc in incoming
+        ],
+        vault_services=SimpleNamespace(
+            graph_store=graph_store, graph_ops_service=ops, config=minimal_config
+        ),
+    )
+    for doc in incoming:
+        await graph_store.insert_document(doc)
+    result = await resolve_and_execute(plan, {}, graph_store, ops, lifecycle, lock_manager)
+    assert result.edges_dropped == 0
+    assert result.edges_created == {"supersedes": 2}
+    assert result.edges_removed == 1
+    assert result.edges_staged == {"supersedes": 2}
+    assert {(row.source_id, row.target_id) for row in await graph_store.list_staging_edges()} == {
+        ("11223344_b3", "11223344_b2"),
+        ("11223344_b2", "11223344_b1"),
+    }
+    (manual,) = await graph_store.get_edges_by_source("11223344_b3")
+    assert manual.target_id == "11223344_b1"

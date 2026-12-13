@@ -22,6 +22,8 @@ For a rehearsal, include a `copy_binding` object with `scope: isolated_copy`, `d
 
 ## Rehearsal and reconciliation
 
+Check that `config.edge_inference.tier_assignments` is a list. An explicit empty list preserves the legacy default. If the list is missing or malformed, preview reports incomplete configuration coverage. Preserve the original export, verify the intended assignments with the vault owner and preview a corrected copy. Use JSON booleans for `write_available` and numbers for tiers. The script treats `1` and `1.0` as equivalent tiers and rejects `true` in their place.
+
 Inspect counts, source evidence, proposed declarations and inference assignments. For legacy vaults with no supersedes assignment or version_chain rule, the preview makes the implicit Tier 1 version_chain rule explicit. Keep explicit manual assignments intact. Resolve conflicting tiers, unsupported filename settings and any conflict between the legacy matcher claim and configured covers behavior before applying. Compare actual version and workflow plans before and after switching registries, even where no auxiliary declarations are needed. The three legacy auxiliary types start with `transitive_both` when they require declarations. Resolve conflicting declarations with the vault owner. Reserved `sync_target` and `authoritative_for` references require an explicit disposition. Preserve the original configuration and the owner's resolution in the evidence record, refresh the observations after disposition, and create a fresh preview. The script refuses to apply while those references remain unresolved.
 
 ```sh

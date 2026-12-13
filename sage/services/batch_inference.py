@@ -34,6 +34,7 @@ verbatim.
 
 from __future__ import annotations
 
+import json
 import logging
 import uuid
 from contextlib import AsyncExitStack
@@ -301,9 +302,9 @@ class EdgeInferenceEngine:
         removed: list[PlannedEdgeRemoval] = []
 
         for _key, group in groups.items():
-            # Stable identity for this chain's repair unit, carried on both
-            # the removals and the adds that replace them.
-            group_key = "|".join("" if part is None else str(part) for part in _key)
+            # Preserve field boundaries and distinguish absent and empty
+            # fields in the string key shared by removals and replacements.
+            group_key = json.dumps(_key)
             if not any(not it.is_existing for it in group):
                 continue  # nothing new -- skip
             versioned = [it for it in group if it.parsed.version is not None]
