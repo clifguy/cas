@@ -351,7 +351,7 @@ class BatchIngestService:
         If a proposed repair would remove any edge whose rationale is
         not ``version_chain``, the group keeps all existing links and
         stages its Tier-1 additions for review. Curated links that the
-        repair keeps do not trigger this downgrade. Configured Tier-2
+        repair keeps do not trigger this provenance downgrade. Configured Tier-2
         additions always stage. Neither case auto-transitions a predecessor.
 
         Args:
