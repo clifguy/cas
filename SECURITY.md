@@ -48,11 +48,15 @@ owner explicitly renews or retires them. Trivy applies its native expiry.
   When retiring an exception, remove both entries and run the ARM scan again.
 - **Dependabot.** Update [the triage allowlist](.github/dependabot-triage-allowlist.yml)
   for the exact advisory, ecosystem, package and manifest path. Retire the
-  entry when the package no longer needs the deferral. Triage automatically
+  entry when the package no longer needs the deferral. A changed identity
+  needs a new decision reference. Triage automatically
   excludes alerts without a published fix.
 - **Trivy.** Use the [native ignore file](.trivyignore.yaml) for the
   vulnerability ID, `statement` and `expired_at`, with the `owner`,
-  `reviewed_on` and Git `decision_ref`. Retire the entry once the image scan can pass without it.
+  `reviewed_on` and Git `decision_ref`. Write the expiry as an unquoted
+  YAML date, for example `expired_at: 2027-03-12`. Trivy can stop suppressing
+  on that date even though the review remains timely through the UTC day.
+  Retire the entry once the image scan can pass without it.
 
 To renew a Checkov or Dependabot decision, reassess the exact scope and current
 exposure, record the rationale, owner and next revisit condition, update the

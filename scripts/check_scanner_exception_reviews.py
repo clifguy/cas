@@ -22,6 +22,10 @@ CHECKOV_REVIEW_PATH = "infra/checkov-exception-reviews.yml"
 DEPENDABOT_PATH = ".github/dependabot-triage-allowlist.yml"
 TRIVY_PATH = ".trivyignore.yaml"
 CHECKOV_FIELDS = ("file", "resource", "check_id")
+# The original approval covered just these advisories. The Checkov lock
+# moved into its own uv project without changing the accepted exposure.
+ASTEVAL_DECISION = "9355521701490e8f51172898a5866480527b85c3"
+ASTEVAL_ADVISORIES = frozenset({"GHSA-89v8-rhwq-hf77", "GHSA-9w56-46f6-3qhx"})
 MAX_REVIEW_DAYS = 90
 REVIEW_OWNER = "CAS repository owner"
 
@@ -81,6 +85,9 @@ def _checkov_baseline(root: Path) -> Counter[tuple[str, str, str]]:
     keys: Counter[tuple[str, str, str]] = Counter()
     for entry in _entries(data, "failed_checks"):
         file = _text(entry, "file")
+        # Checkov matches resource/check alone, regardless of the baseline file name.
+        if file != "/main.json":
+            raise ValueError(f"{BASELINE_PATH}: expected compiled template /main.json, got {file}")
         for finding in _entries(entry, "findings"):
             resource = _text(finding, "resource")
             checks = finding.get("check_ids")
@@ -157,6 +164,14 @@ def _dependabot(root: Path, today: date, errors: list[str]) -> int:
                     "orphaned Dependabot review: `package` is absent from the manifest"
                 )
             _review(record, today)
+            if ASTEVAL_DECISION.startswith(record["decision_ref"]) and (
+                ghsa not in ASTEVAL_ADVISORIES
+                or package != "asteval"
+                or manifest != "requirements/security/checkov/uv.lock"
+            ):
+                raise ValueError(
+                    "original asteval decision_ref does not cover this scope; review separately"
+                )
         except ValueError as exc:
             errors.append(f"{context}: {exc}")
     return len(entries)
@@ -178,6 +193,9 @@ def _trivy(root: Path, today: date, errors: list[str]) -> int:
             _decision(record)
             if "review_due" in record:
                 raise ValueError("use native `expired_at` as the review deadline")
+            # Trivy decodes a quoted date as a timestamp and expects a time component.
+            if type(record.get("expired_at")) is not date:
+                raise ValueError("`expired_at` must be an unquoted YYYY-MM-DD date")
             _review_window(record, today, "expired_at")
         except ValueError as exc:
             errors.append(f"{context}: {exc}")

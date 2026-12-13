@@ -3,6 +3,7 @@
 import json
 import subprocess
 import sys
+from datetime import date
 from pathlib import Path
 from typing import Any
 
@@ -220,7 +221,7 @@ def test_trivy_uses_native_expiry(
     entry = {
         "id": "CVE-2026-0001",
         "statement": "Example rationale.",
-        "expired_at": "2027-03-12",
+        "expired_at": date(2027, 3, 12),
         "reviewed_on": "2026-12-12",
         "owner": "CAS repository owner",
         "decision_ref": "abcdef12",
@@ -243,14 +244,15 @@ def test_trivy_uses_native_expiry(
     ("expiry", "owner", "diagnostic"),
     [
         ("2027-02-30", "CAS repository owner", "expired_at"),
-        ("2027-03-11", "CAS repository owner", "overdue on 2027-03-11"),
-        ("2027-03-13", "CAS repository owner", "90 days"),
-        ("2027-03-12", "Some team", "CAS repository owner"),
+        ("2027-03-12", "CAS repository owner", "unquoted"),
+        (date(2027, 3, 11), "CAS repository owner", "overdue on 2027-03-11"),
+        (date(2027, 3, 13), "CAS repository owner", "90 days"),
+        (date(2027, 3, 12), "Some team", "CAS repository owner"),
     ],
 )
 def test_rejects_invalid_or_overdue_native_trivy_expiry(
     files: dict[str, Any],
-    expiry: str,
+    expiry: date | str,
     owner: str,
     diagnostic: str,
 ) -> None:
@@ -318,3 +320,37 @@ def test_required_ci_and_scheduled_security_invoke_the_gate() -> None:
         job["steps"][review]["if"]
         == "${{ !cancelled() && steps.checkov_env.outcome == 'success' }}"
     )
+
+
+def test_paired_baseline_rename_cannot_retarget_the_compiled_template(
+    files: dict[str, Any],
+) -> None:
+    files["baseline"][0]["file"] = files["checkov"][0]["file"] = "/retired.json"
+    result = _run(files)
+    assert result.returncode == 1
+    assert "/retired.json" in result.stderr and "/main.json" in result.stderr
+
+
+@pytest.mark.parametrize(
+    "reference", ["9355521", "93555217", "9355521701490e8f51172898a5866480527b85c3"]
+)
+@pytest.mark.parametrize("change", ["ghsa_id", "package", "manifest_path", "both"])
+def test_original_decision_cannot_transfer(
+    files: dict[str, Any], reference: str, change: str
+) -> None:
+    entry = files["dependabot"][0]
+    entry["decision_ref"] = reference
+    files["lock"] += '[[package]]\nname = "ecdsa"\n'
+    assert _run(files).returncode == 0
+    if change in ("ghsa_id", "both"):
+        entry["ghsa_id"] = "GHSA-wj6h-64fc-37mp"
+    if change in ("package", "both"):
+        entry["package"] = "ecdsa"
+    if change == "manifest_path":
+        entry["manifest_path"] = "uv.lock"
+        (files["root"] / "uv.lock").write_text(files["lock"], encoding="utf-8")
+    result = _run(files)
+    assert result.returncode == 1
+    assert "decision_ref" in result.stderr and entry["ghsa_id"] in result.stderr
+    entry.update(decision_ref="abcdef12", reason="Separate review for this dependency scope.")
+    assert _run(files).returncode == 0
