@@ -226,23 +226,20 @@ function DocumentDetailContent() {
     try {
       setCreating(true);
       const { edge, created } = await createEdge(vaultId, payload);
-      // A natural-key match returns the stored edge, possibly with an
-      // earlier policy. It may already be visible or absent from traversal.
-      setEdges(prev => prev.some(row => row.id === edge.id)
-        ? prev.map(row => row.id === edge.id ? edge : row)
-        : [...prev, edge]);
-      // Only a previously unidentified match consumes a traversal count.
-      // Newly created edges were never in that snapshot.
-      if (created === false && !edges.some(row => row.id === edge.id)) {
-        setCounts(prev => prev.flatMap(row => {
-          if (row.document.id !== edge.target_id || row.type !== edge.edge_type) return [row];
-          return row.count === 1 ? [] : [{ ...row, count: row.count - 1 }];
-        }));
-      }
       if (created === false) {
-        setEdgeError('This relationship already exists. Your changes were not saved.');
+        // The rows and counts describe one traversal. A match carries no sign of
+        // whether that walk counted it, omitted it or ran before it was written,
+        // so report it here and leave the snapshot alone.
+        const stored = [
+          `${edge.edge_type} to ${resolveTitle(edge.target_id ?? edge.retracted_edge_id ?? '?')}`,
+          edge.resolution_policy && `Stored policy: ${edge.resolution_policy}`,
+          edge.valid_until_version != null && 'tombstoned',
+          edge.notes,
+        ].filter(Boolean).join(' · ');
+        setEdgeError(`This relationship already exists (${stored}). Your changes were not saved.`);
         return;
       }
+      setEdges(prev => [...prev, edge]);
       setNewEdgeType('');
       setShowEdgeDialog(false);
       setNewTargetId('');
