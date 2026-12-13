@@ -136,6 +136,8 @@ it('keeps the draft through discovery failure, policy change and server retireme
   writes.mockReturnValue(Response.json({ results: [{ status: 'error', error: { error: 'retired', message: 'No longer allowed' } }] }));
   fireEvent.click(screen.getByText('Create'));
   await screen.findByText(/No longer allowed/);
+  await screen.findByText(/No edge types available/);
+  expect(screen.queryByRole('option', { name: /pays/ })).toBeNull();
   expect(screen.getByPlaceholderText('Enter document ID')).toHaveValue('invoice');
   expect(screen.getByText('Create')).toBeDisabled();
   expect(writes).toHaveBeenCalledTimes(1);
@@ -148,9 +150,11 @@ it('filters actual graph edges, including historical names, and resets on refres
   expect(drawn).toEqual(['pays', 'historical']);
   fireEvent.click(toggle);
   expect(drawn).toEqual(['historical']);
-  discover.mockResolvedValueOnce(Response.json({ entries: [definition] }));
+  expect(screen.getByRole('checkbox', { name: /Old relation/ })).toBeChecked();
+  discover.mockResolvedValueOnce(Response.json({ entries: [{ ...definition, description: 'Updated relation' }] }));
   refresh();
-  await waitFor(() => expect(screen.queryByText(/old/)).toBeNull());
+  expect(await screen.findByRole('checkbox', { name: /Updated relation/ })).toBeChecked();
+  expect(screen.queryByRole('checkbox', { name: /Old relation/ })).toBeNull();
   expect(drawn).toEqual(['pays', 'historical']);
 });
 

@@ -217,7 +217,32 @@ function GraphExplorerContent() {
         };
       });
 
-    const visEdges = new DataSet(visEdgeData);
+    // Distribute edges around a canonical endpoint order. Reversing an
+    // arrow also reverses which side a clockwise curve occupies.
+    const pairs = new Map<string, typeof visEdgeData>();
+    for (const edge of visEdgeData) {
+      const key = JSON.stringify([edge.from, edge.to].sort());
+      if (!pairs.has(key)) pairs.set(key, []);
+      pairs.get(key)!.push(edge);
+    }
+    const visEdges = new DataSet(Array.from(pairs.values()).flatMap(group =>
+      group.map((edge, index) => {
+        if (group.length === 1) return edge;
+        if (edge.from === edge.to) {
+          return { ...edge, selfReference: { size: 35, angle: 2 * Math.PI * index / group.length } };
+        }
+        const offset = (2 * index - group.length + 1) / (group.length - 1);
+        const clockwise = (offset > 0) === (edge.from < edge.to);
+        return {
+          ...edge,
+          smooth: {
+            enabled: offset !== 0,
+            type: clockwise ? 'curvedCW' : 'curvedCCW',
+            roundness: Math.abs(offset) * 0.65,
+          },
+        };
+      }),
+    ));
 
     const options: Record<string, unknown> = {
       interaction: { hover: true, tooltipDelay: 200 },
