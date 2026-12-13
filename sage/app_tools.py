@@ -99,10 +99,11 @@ _INFER_EDGES = model_param(
         "(``edge_creation_failed``) withholds its removals under "
         "``chain_repair_withheld``. Also reported rather than raised: "
         "``lifecycle_transition_failed``, with the edge standing, and "
-        "``chunk_lifecycle_sync_failed``. If any existing edge in a candidate "
-        "version chain has a non-``version_chain`` rationale, the group's "
-        "Tier-1 adds are downgraded to staged Tier-2 and no auto-transition "
-        "fires, so the outcome depends on the vault's prior edge graph."
+        "``chunk_lifecycle_sync_failed``. If a repair would remove "
+        "an edge whose rationale is not ``version_chain``, the group keeps "
+        "its existing links and stages its Tier-1 additions for review. "
+        "A retained curated link alone does not trigger this downgrade. "
+        "Configured Tier-2 additions always stage. Staging skips auto-transition."
     ),
 )
 

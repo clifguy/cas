@@ -757,6 +757,45 @@ async def test_dry_run_refuses_an_identical_content_supersede(tmp_vault_dir, dry
         )
 
 
+@pytest.mark.parametrize(
+    "mode,force,pinned",
+    [
+        ("execute", False, False),
+        ("declared", False, False),
+        ("preview", True, False),
+        ("execute", True, False),
+        ("declared", True, False),
+        ("preview", True, True),
+        ("execute", True, True),
+        ("declared", True, True),
+    ],
+)
+async def test_identical_supersede_precedes_force_lineage_check(
+    tmp_vault_dir, dry_ingestion_service, mode, force, pinned
+):
+    """Reusing the predecessor itself would look like a cycle if checked first."""
+    source = _write(tmp_vault_dir, "same.md", "# Same\n\nUnchanged body.")
+    pred = await dry_ingestion_service.ingest(
+        IngestRequest(
+            source=str(source), source_type=SourceType.MARKDOWN, metadata={"doc_type": "misc"}
+        )
+    )
+    request = IngestRequest(
+        source=str(source),
+        source_type=SourceType.MARKDOWN,
+        predecessor_id=pred.document.id,
+        force=force,
+        document_id=pred.document.id if pinned else None,
+        dry_run=mode != "execute",
+        sha256=pred.document.source_content_hash if mode == "declared" else None,
+    )
+    with pytest.raises(IdenticalContentSupersedeError):
+        if mode == "declared":
+            await dry_ingestion_service.validate_without_bytes(request)
+        else:
+            await dry_ingestion_service.ingest(request)
+
+
 async def test_dry_run_refuses_superseding_a_document_with_its_own_retained_copy(
     tmp_vault_dir, graph_store, dry_ingestion_service
 ):

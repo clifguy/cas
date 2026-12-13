@@ -608,6 +608,12 @@ def _carries_hash(doc: Document, content_hash: str) -> bool:
     return content_hash in (doc.source_content_hash, doc.stored_content_hash)
 
 
+def _refuse_identical_supersession(predecessor: Document | None, digest: str | None) -> None:
+    """A no-op edit takes precedence over duplicate and force-target checks."""
+    if predecessor is not None and digest is not None and _carries_hash(predecessor, digest):
+        raise IdenticalContentSupersedeError(predecessor.id, digest)
+
+
 def _is_momentary_read_fault(exc: BaseException) -> bool:
     """Whether a failed source read may succeed on a later attempt.
 
@@ -1756,8 +1762,8 @@ class IngestionService:
 
         # Pre-validate the supersede predecessor BEFORE running projection
         # (BH-121, BH-122, BH-124). Fail-fast keeps pipeline work behind
-        # cheap validity checks. The identical-content check happens
-        # post-projection, once the new file's hash is known.
+        # cheap validity checks. The identical-content check runs
+        # as soon as the incoming digest is known.
         #
         # The predicate is the transition table's, not a literal: the
         # authoritative check under the predecessor lock below asks the
@@ -1840,6 +1846,7 @@ class IngestionService:
         # refusal waits for the bytes: it reports the hash the pin failed to
         # match.
         force_target: Document | None = None
+        _refuse_identical_supersession(predecessor, request.sha256)
         if request.force and request.sha256 is not None:
             force_target = await self._resolve_force_target(request, request.sha256)
             if predecessor is not None and force_target is not None:
@@ -2052,11 +2059,11 @@ class IngestionService:
             # with no row. Retention then reuses that record's own file. With
             # nothing delivered there is no digest yet and nothing to retain,
             # so the resolution waits for the projection's.
-            force_target = (
-                await self._resolve_force_target(request, canonicalize_sha256(delivered_hash))
-                if delivered_hash is not None
-                else None
-            )
+            force_target = None
+            if delivered_hash is not None:
+                digest = canonicalize_sha256(delivered_hash)
+                _refuse_identical_supersession(predecessor, digest)
+                force_target = await self._resolve_force_target(request, digest)
 
             if predecessor is not None and force_target is not None:
                 await self._validate_ingest_lineage(predecessor.id, force_target.id)
@@ -2184,8 +2191,7 @@ class IngestionService:
         # error code signalling "no-op edit" rather than "already ingested
         # somewhere in the vault". Only applies when a supersede target
         # was provided and its hash matches the new file's hash.
-        if predecessor is not None and _carries_hash(predecessor, provenance_hash):
-            raise IdenticalContentSupersedeError(predecessor.id, provenance_hash)
+        _refuse_identical_supersession(predecessor, provenance_hash)
 
         # Duplicate detection (BH-018, BH-019, BH-066, BH-067). Several
         # documents may carry the hash, so the lookup states which one
@@ -2685,8 +2691,7 @@ class IngestionService:
         duplicate_of: str | None = None
         reused: Document | None = None
         if provenance_hash is not None:
-            if predecessor is not None and _carries_hash(predecessor, provenance_hash):
-                raise IdenticalContentSupersedeError(predecessor.id, provenance_hash)
+            _refuse_identical_supersession(predecessor, provenance_hash)
             # The same rule the refusal asks under, so a preview and the run
             # it previews name the same document.
             hash_matches = await self._store.find_documents_by_hashes(

@@ -348,18 +348,11 @@ class BatchIngestService:
         surface as warnings in ``IngestSummary.edge_warnings``; no case
         raises, and none appears in ``IngestSummary.errors``.
 
-        Tier-1 provenance-gate downgrade:
-        Tier-1 ``supersedes`` adds are gated on provenance: if any
-        existing edge in a candidate version chain has a
-        non-``version_chain`` rationale (e.g., a human-curated
-        ``manual_review`` edge in the same chain), the entire
-        group's Tier-1 adds are silently downgraded to Tier-2
-        (deposited in the staging-edge table for review rather than
-        landing as production edges; the predecessor auto-transition
-        above does NOT fire on a downgraded group). The
-        production-vs-staging outcome of a batch is therefore
-        rule-dependent on the vault's prior edge graph, not
-        deterministic from the input ``FileDescriptor`` list alone.
+        If a proposed repair would remove any edge whose rationale is
+        not ``version_chain``, the group keeps all existing links and
+        stages its Tier-1 additions for review. Curated links that the
+        repair keeps do not trigger this downgrade. Configured Tier-2
+        additions always stage. Neither case auto-transitions a predecessor.
 
         Args:
             files: Neutral file descriptors to ingest.

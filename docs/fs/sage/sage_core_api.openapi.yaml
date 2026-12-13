@@ -957,15 +957,14 @@ paths:
             distinct content per step.
 
 
-            `reserved_transition`: the vault's lifecycle lands a fresh
-            ingest in the terminal `relocated` state, which the engine
-            reserves to the one action carrying a relocation pointer. An
-            ingest carries none, so landing one there would rest a
-            document in the state naming nowhere, and no transition
-            leaves the state to repair it. Detail carries `from_state`,
-            `attempted_action`, `to_state` and `reason`. Possible only
-            on a configuration that loaded leniently; repair the `(new)`
-            row via `PATCH /sage_vaults/{vault_id}/config`.
+            `reserved_transition`: the lifecycle sends a new document
+            or its predecessor to `relocated` without a relocation
+            pointer. Only relocation may enter that terminal state.
+            Detail carries `from_state`, `attempted_action`, `to_state`
+            and `reason`. In a leniently loaded configuration, repair
+            the ingest or supersede row identified by `detail.from_state`
+            and `detail.attempted_action` via
+            `PATCH /sage_vaults/{vault_id}/config`.
 
 
             `stale_chain_head`: `expected_head_version` was supplied
