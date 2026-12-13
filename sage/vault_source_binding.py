@@ -52,6 +52,7 @@ from sage.config import (
     VaultConfig,
     warn_on_retired_sections,
 )
+from sage.models.schemas import VAULT_ID_PATTERN
 
 logger = logging.getLogger(__name__)
 
@@ -829,7 +830,15 @@ class FilesystemVaultSourceStore(VaultSourceStore):
         return load_vault_config(discovered.config_path)
 
     def config_locator(self, vault_id: str) -> Path:
-        return self._vault_root / vault_id / "vault_config.yaml"
+        # Accept a single canonical slug, never a caller-selected path.
+        if not re.fullmatch(VAULT_ID_PATTERN, vault_id):
+            raise ValueError("Invalid vault id for configuration storage")
+        name = os.path.basename(vault_id)
+        path = self._vault_root / name / "vault_config.yaml"
+        # A symlink can redirect one vault to another even within the root.
+        if path.resolve() != self._vault_root.resolve() / name / "vault_config.yaml":
+            raise VaultRootEscapeError("Configuration must stay in its own vault directory")
+        return path
 
     def write_config(self, vault_id: str, config_dict: dict) -> None:
         from sage.vault_management import _write_config_yaml

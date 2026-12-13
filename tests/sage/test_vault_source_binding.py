@@ -195,6 +195,33 @@ def test_vsb_004_filesystem_store_write_load_delete_round_trip(tmp_path, minimal
     store.delete_config(vault_id)  # idempotent: a second delete does not raise
 
 
+@pytest.mark.parametrize("target", ["directory", "file"])
+def test_config_snapshot_refuses_redirected_declarations(tmp_path, target):
+    store = FilesystemVaultSourceStore(tmp_path)
+    other = tmp_path / "other" / "vault_config.yaml"
+    other.parent.mkdir()
+    other.write_bytes(b"unchanged")
+    expected = tmp_path / "first" / "vault_config.yaml"
+    if target == "directory":
+        expected.parent.symlink_to(other.parent, target_is_directory=True)
+    else:
+        expected.parent.mkdir()
+        expected.symlink_to(other)
+    with pytest.raises(VaultRootEscapeError):
+        store.read_config_bytes("first")
+    with pytest.raises(VaultRootEscapeError):
+        store.restore_config("first", b"replacement")
+    assert other.read_bytes() == b"unchanged"
+    assert expected.read_bytes() == b"unchanged"
+
+
+def test_config_snapshot_requires_a_single_vault_id(tmp_path):
+    store = FilesystemVaultSourceStore(tmp_path)
+    with pytest.raises(ValueError, match="Invalid vault id"):
+        store.read_config_bytes("nested/name")
+    assert store.read_config_bytes("valid_slug") is None
+
+
 def test_vsb_005_filesystem_store_rejects_pathless_discovered_vault(tmp_path):
     """``load_config`` on a ``DiscoveredVault`` with no ``config_path`` raises a
     clear ``ValueError`` rather than silently mis-resolving.
