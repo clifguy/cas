@@ -3625,7 +3625,7 @@
             },
             "edge_type": {
               "default": "supersedes",
-              "description": "Edge type to follow. Defaults to `supersedes`, the version history of the document. The chain walk follows only this edge type in both directions. One of \"supersedes\", \"derived_from\", \"instantiated_from\", \"covers\", \"references\", \"bundles_with\", \"authoritative_for\", \"depends_on\", \"sync_target\", \"retracts\", \"merged_from\".",
+              "description": "Edge type to follow. Defaults to `supersedes`, the version history of the document. The chain walk follows only this edge type in both directions. Use list_edge_types for the addressed vault.",
               "type": "string"
             },
             "limit": {
@@ -4705,25 +4705,12 @@
               "type": "boolean"
             },
             "items": {
-              "description": "Items processed in order. A failed item does not roll back earlier-or-later successful items. Shape validation runs up front: one malformed item refuses the whole batch before any per-item work. A per-item error surfaces in the response's per-item error envelope rather than as a batch-level 400. Per-item anchor fields by edge_type policy bucket: ``none`` (supersedes, retracts, merged_from) takes no anchor fields, except that ``retracts`` takes a one-sided ``source_valid_from_version`` and ``retracted_edge_id`` (no ``target_id``); ``transitive_source`` (derived_from) requires ``source_valid_from_version`` only; ``transitive_both`` (covers, references, bundles_with, depends_on, instantiated_from) requires both ``source_valid_from_version`` and ``target_valid_from_version``. An anchor field takes a document id, not a version label: each anchor must name a document in its endpoint's ``supersedes`` lineage. To link whole documents, pass the endpoint's own id as its anchor. For example: edge_type=\"derived_from\", source_id=\"<deliverable_id>\", target_id=\"<template_id>\", source_valid_from_version=\"<deliverable_id>\"; and edge_type=\"references\", source_id=\"<source_id>\", target_id=\"<target_id>\", source_valid_from_version=\"<source_id>\", target_valid_from_version=\"<target_id>\". ``merged_from`` chain-head precondition: neither endpoint may have an outbound ``supersedes`` edge, or the item returns merged_from_validation; for content reuse from a mid-chain source, use ``derived_from``, whose anchor carries the chain visibility ``merged_from`` lacks.",
+              "description": "Items processed in order. A failed item does not roll back earlier-or-later successful items. Shape validation runs up front: one malformed item refuses the whole batch before any per-item work. A per-item error surfaces in the response's per-item error envelope rather than as a batch-level 400. Use list_edge_types before writing. Global availability of covers, bundles_with and instantiated_from is deprecated. Declare them locally before withdrawal (no earlier than 2027-01-31). Per-item anchor fields by edge_type policy bucket: ``none`` (supersedes, retracts, merged_from) takes no anchor fields, except that ``retracts`` takes a one-sided ``source_valid_from_version`` and ``retracted_edge_id`` (no ``target_id``); ``transitive_source`` (derived_from) requires ``source_valid_from_version`` only; transitive_target takes only target_valid_from_version; ``transitive_both`` (covers, references, bundles_with, depends_on, instantiated_from) requires both ``source_valid_from_version`` and ``target_valid_from_version``. An anchor field takes a document id, not a version label: each anchor must name a document in its endpoint's ``supersedes`` lineage. To link whole documents, pass the endpoint's own id as its anchor. For example: edge_type=\"derived_from\", source_id=\"<deliverable_id>\", target_id=\"<template_id>\", source_valid_from_version=\"<deliverable_id>\"; and edge_type=\"references\", source_id=\"<source_id>\", target_id=\"<target_id>\", source_valid_from_version=\"<source_id>\", target_valid_from_version=\"<target_id>\". ``merged_from`` chain-head precondition: neither endpoint may have an outbound ``supersedes`` edge, or the item returns merged_from_validation; for content reuse from a mid-chain source, use ``derived_from``, whose anchor carries the chain visibility ``merged_from`` lacks.",
               "items": {
                 "additionalProperties": true,
                 "properties": {
                   "edge_type": {
                     "description": "Typed relationship between source and target.",
-                    "enum": [
-                      "supersedes",
-                      "derived_from",
-                      "instantiated_from",
-                      "covers",
-                      "references",
-                      "bundles_with",
-                      "authoritative_for",
-                      "depends_on",
-                      "sync_target",
-                      "retracts",
-                      "merged_from"
-                    ],
                     "type": "string"
                   },
                   "notes": {
@@ -10121,6 +10108,318 @@
           "type": "object"
         },
         "name": "list_directory",
+        "outputSchema": null,
+        "title": null
+      },
+      {
+        "_meta": {
+          "org.sage/errorSchema": {
+            "$defs": {
+              "InternalErrorError": {
+                "additionalProperties": false,
+                "description": "The refusal envelope for this error code.",
+                "properties": {
+                  "detail": {
+                    "description": "No additional context is emitted for this error.",
+                    "maxProperties": 0,
+                    "type": [
+                      "object",
+                      "null"
+                    ]
+                  },
+                  "error": {
+                    "const": "internal_error",
+                    "description": "Machine-readable error code selecting this envelope.",
+                    "type": "string"
+                  },
+                  "message": {
+                    "description": "Human-readable error description.",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "error",
+                  "message"
+                ],
+                "type": "object"
+              },
+              "InvalidParameterError": {
+                "additionalProperties": false,
+                "description": "The refusal envelope for this error code.",
+                "properties": {
+                  "detail": {
+                    "$ref": "#/$defs/InvalidParameterErrorDetail"
+                  },
+                  "error": {
+                    "const": "invalid_parameter",
+                    "description": "Machine-readable error code selecting this envelope.",
+                    "type": "string"
+                  },
+                  "message": {
+                    "description": "Human-readable error description.",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "error",
+                  "message",
+                  "detail"
+                ],
+                "type": "object"
+              },
+              "InvalidParameterErrorDetail": {
+                "additionalProperties": false,
+                "description": "Additional context for this refusal.",
+                "properties": {
+                  "constraint": {
+                    "description": "Constraint.",
+                    "type": "string"
+                  },
+                  "hint": {
+                    "description": "Hint.",
+                    "type": "string"
+                  },
+                  "parameter": {
+                    "description": "Parameter.",
+                    "type": "string"
+                  },
+                  "value": {
+                    "description": "The rejected JSON value, echoed without successful-input constraints."
+                  }
+                },
+                "required": [
+                  "parameter",
+                  "value",
+                  "constraint"
+                ],
+                "type": "object"
+              },
+              "InvalidVaultIdError": {
+                "additionalProperties": false,
+                "description": "The refusal envelope for this error code.",
+                "properties": {
+                  "detail": {
+                    "$ref": "#/$defs/InvalidVaultIdErrorDetail"
+                  },
+                  "error": {
+                    "const": "invalid_vault_id",
+                    "description": "Machine-readable error code selecting this envelope.",
+                    "type": "string"
+                  },
+                  "message": {
+                    "description": "Human-readable error description.",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "error",
+                  "message",
+                  "detail"
+                ],
+                "type": "object"
+              },
+              "InvalidVaultIdErrorDetail": {
+                "additionalProperties": false,
+                "description": "Additional context for this refusal.",
+                "properties": {
+                  "expected": {
+                    "description": "Expected.",
+                    "type": "string"
+                  },
+                  "vault_id": {
+                    "description": "Vault id."
+                  }
+                },
+                "required": [
+                  "vault_id",
+                  "expected"
+                ],
+                "type": "object"
+              },
+              "StatementTimeoutError": {
+                "additionalProperties": false,
+                "description": "The refusal envelope for this error code.",
+                "properties": {
+                  "detail": {
+                    "description": "No additional context is emitted for this error.",
+                    "maxProperties": 0,
+                    "type": [
+                      "object",
+                      "null"
+                    ]
+                  },
+                  "error": {
+                    "const": "statement_timeout",
+                    "description": "Machine-readable error code selecting this envelope.",
+                    "type": "string"
+                  },
+                  "message": {
+                    "description": "Human-readable error description.",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "error",
+                  "message"
+                ],
+                "type": "object"
+              },
+              "UnknownParameterError": {
+                "additionalProperties": false,
+                "description": "The refusal envelope for this error code.",
+                "properties": {
+                  "detail": {
+                    "$ref": "#/$defs/UnknownParameterErrorDetail"
+                  },
+                  "error": {
+                    "const": "unknown_parameter",
+                    "description": "Machine-readable error code selecting this envelope.",
+                    "type": "string"
+                  },
+                  "message": {
+                    "description": "Human-readable error description.",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "error",
+                  "message",
+                  "detail"
+                ],
+                "type": "object"
+              },
+              "UnknownParameterErrorDetail": {
+                "additionalProperties": false,
+                "description": "Additional context for this refusal.",
+                "properties": {
+                  "rejected_params": {
+                    "description": "Rejected params.",
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  "tool": {
+                    "description": "Tool.",
+                    "type": "string"
+                  },
+                  "valid_params": {
+                    "description": "Valid params.",
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  }
+                },
+                "required": [
+                  "tool",
+                  "rejected_params",
+                  "valid_params"
+                ],
+                "type": "object"
+              },
+              "VaultNotFoundError": {
+                "additionalProperties": false,
+                "description": "The refusal envelope for this error code.",
+                "properties": {
+                  "detail": {
+                    "$ref": "#/$defs/VaultNotFoundErrorDetail"
+                  },
+                  "error": {
+                    "const": "vault_not_found",
+                    "description": "Machine-readable error code selecting this envelope.",
+                    "type": "string"
+                  },
+                  "message": {
+                    "description": "Human-readable error description.",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "error",
+                  "message",
+                  "detail"
+                ],
+                "type": "object"
+              },
+              "VaultNotFoundErrorDetail": {
+                "additionalProperties": false,
+                "description": "Additional context for this refusal.",
+                "properties": {
+                  "available_vaults": {
+                    "description": "Available vaults.",
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  "vault_id": {
+                    "description": "Vault id.",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "vault_id",
+                  "available_vaults"
+                ],
+                "type": "object"
+              }
+            },
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "discriminator": {
+              "mapping": {
+                "internal_error": "#/$defs/InternalErrorError",
+                "invalid_parameter": "#/$defs/InvalidParameterError",
+                "invalid_vault_id": "#/$defs/InvalidVaultIdError",
+                "statement_timeout": "#/$defs/StatementTimeoutError",
+                "unknown_parameter": "#/$defs/UnknownParameterError",
+                "vault_not_found": "#/$defs/VaultNotFoundError"
+              },
+              "propertyName": "error"
+            },
+            "oneOf": [
+              {
+                "$ref": "#/$defs/InternalErrorError"
+              },
+              {
+                "$ref": "#/$defs/InvalidParameterError"
+              },
+              {
+                "$ref": "#/$defs/InvalidVaultIdError"
+              },
+              {
+                "$ref": "#/$defs/StatementTimeoutError"
+              },
+              {
+                "$ref": "#/$defs/UnknownParameterError"
+              },
+              {
+                "$ref": "#/$defs/VaultNotFoundError"
+              }
+            ]
+          }
+        },
+        "annotations": {
+          "destructiveHint": false,
+          "openWorldHint": false,
+          "readOnlyHint": true
+        },
+        "description": "Discover all relationships available in this vault, including unused and read-only names.\n\nEach entry carries edge_type, origin, description, resolution_policy and writable.\n\nError modes:\n- ``invalid_vault_id`` (400)\n- ``vault_not_found`` (404)\n",
+        "inputSchema": {
+          "additionalProperties": false,
+          "properties": {
+            "vault_id": {
+              "description": "Target vault identifier. `list_vaults` names the registered vaults.",
+              "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$",
+              "type": "string"
+            }
+          },
+          "required": [
+            "vault_id"
+          ],
+          "type": "object"
+        },
+        "name": "list_edge_types",
         "outputSchema": null,
         "title": null
       },
@@ -17221,7 +17520,7 @@
             },
             "edge_type": {
               "default": null,
-              "description": "Edge type to follow. If omitted, all edge types are traversed. One of \"supersedes\", \"derived_from\", \"instantiated_from\", \"covers\", \"references\", \"bundles_with\", \"authoritative_for\", \"depends_on\", \"sync_target\", \"retracts\", \"merged_from\".",
+              "description": "Edge type to follow. If omitted, all edge types are traversed. Use list_edge_types for the addressed vault.",
               "type": "string"
             },
             "start_id": {
@@ -23337,7 +23636,7 @@
           "openWorldHint": false,
           "readOnlyHint": true
         },
-        "description": "Return the full vault configuration as a dict.\n\nSection structure follows the schema: ``vault``, ``document_types``,\n``lifecycle``, ``metadata_extraction``, ``edge_inference``,\n``adapter_defaults``, ``abstraction``, ``retrieval_health``,\n``timing``.\n\nThis is the authoritative source for vault-config-defined\nvocabulary that other tools depend on. Read this when you need:\n\n- The valid ``action`` vocabulary for ``update_lifecycles``\n  (under ``lifecycle.transitions``; each entry includes\n  ``from_state``, ``action``, ``to_state``, ``creates_edge``, and\n  ``doc_types`` when the entry applies only to those doc_types).\n- The valid ``doc_type`` values for ``update_metadata``\n  or for filtering ``search`` (under\n  ``document_types.doc_types``).\n- The per-adapter projection parameters this vault sets (under\n  ``adapter_defaults``, keyed by source type). Which adapters\n  exist is not vault configuration; read ``adapters`` on the\n  vault summary for the process-wide set.\n- The filename-parsing pattern and segment fields used by\n  ``get_filename_metadata`` (under\n  ``metadata_extraction.filename_extraction``).\n- The edge inference tier assignments and inference rules\n  relevant to ``list_staging_edges`` (under\n  ``edge_inference.tier_assignments``).\n\nThe returned dict is the live in-memory config; on-disk edits\nto ``vault_config.yaml`` are not picked up until\n``reload_vault`` is called.\n\nError modes:\n- ``invalid_vault_id`` (400)\n- ``vault_not_found`` (404)\n",
+        "description": "Return the full vault configuration as a dict.\n\nSection structure follows the schema: ``vault``, ``document_types``,\n``lifecycle``, ``metadata_extraction``, ``edge_type_registry``, ``edge_inference``,\n``adapter_defaults``, ``abstraction``, ``retrieval_health``,\n``timing``.\n\nThis is the authoritative source for vault-config-defined\nvocabulary that other tools depend on. Read this when you need:\n\n- The valid ``action`` vocabulary for ``update_lifecycles``\n  (under ``lifecycle.transitions``; each entry includes\n  ``from_state``, ``action``, ``to_state``, ``creates_edge``, and\n  ``doc_types`` when the entry applies only to those doc_types).\n- The valid ``doc_type`` values for ``update_metadata``\n  or for filtering ``search`` (under\n  ``document_types.doc_types``).\n- The per-adapter projection parameters this vault sets (under\n  ``adapter_defaults``, keyed by source type). Which adapters\n  exist is not vault configuration; read ``adapters`` on the\n  vault summary for the process-wide set.\n- The filename-parsing pattern and segment fields used by\n  ``get_filename_metadata`` (under\n  ``metadata_extraction.filename_extraction``).\n- The edge inference tier assignments and inference rules\n  relevant to ``list_staging_edges`` (under\n  ``edge_inference.tier_assignments``).\n\nThe returned dict is the live in-memory config; on-disk edits\nto ``vault_config.yaml`` are not picked up until\n``reload_vault`` is called.\n\nError modes:\n- ``invalid_vault_id`` (400)\n- ``vault_not_found`` (404)\n",
         "inputSchema": {
           "additionalProperties": false,
           "properties": {
@@ -27918,7 +28217,7 @@
           "openWorldHint": false,
           "readOnlyHint": false
         },
-        "description": "Update vault configuration at the section level.\n\nEach non-null section argument replaces that top-level section\nwholesale, so include every key you want to keep; sections left None\nare preserved.\n\nIf the merged config would remove a doc_type or lifecycle state that\nstill has documents attached, the update is rejected with\n``destructive_config_change`` and the affected counts in the detail.\nPass ``force=True`` to proceed anyway; the warnings then appear in\nthe success response. Changing ``vault.id`` is never permitted\nregardless of force — use ``create_vault`` for a new vault.\n\nThe update writes to disk and takes effect at once; if any step\nfails, the yaml is rolled back and the previous config keeps\nserving.\n\n``unique_keys`` changes take effect before the call returns;\n``tier3_uniqueness_collisions`` names entries still unenforced.\n\nError modes:\n- ``invalid_vault_id`` (400)\n- ``vault_not_found`` (404)\n- ``destructive_config_change`` (409): see above\n- ``vault_config_validation_error`` (400): the merged config fails\n  validation, changes ``vault.id``, or its ``vault`` section declares\n  a retired field\n- ``tier3_unique_activation_blocked`` (409): an added ``unique_keys``\n  entry collides; nothing is written\n- ``vault_migration_in_flight`` (409): ``migrate_vault`` is running;\n  ``dry_run`` still answers\n",
+        "description": "Update vault configuration at the section level.\n\nEach top-level section provided in the request body replaces\nthe current section wholesale; omitted sections are preserved unchanged.\nPartial-section merges are not supported -- callers must supply the complete section.\nForce cannot change vault.id or remove a referenced edge type.\n\nThe update writes to disk and takes effect at once; if any step\nfails, the yaml is rolled back and the previous config keeps serving.\n\n``unique_keys`` changes take effect before the call returns;\n``tier3_uniqueness_collisions`` names entries still unenforced.\n\nError modes:\n- ``invalid_vault_id`` (400)\n- ``vault_not_found`` (404)\n- ``destructive_config_change`` (409): see above\n- ``vault_config_validation_error`` (400): the merged config fails\n  validation, changes ``vault.id``, or its ``vault`` section declares\n  a retired field\n- ``tier3_unique_activation_blocked`` (409): an added ``unique_keys``\n  entry collides; nothing is written\n- ``vault_migration_in_flight`` (409): ``migrate_vault`` is running;\n  ``dry_run`` still answers\n",
         "inputSchema": {
           "additionalProperties": false,
           "properties": {
@@ -27949,6 +28248,12 @@
               "additionalProperties": true,
               "default": null,
               "description": "Replacement for the edge_inference section; structure per edge_inference.schema.json. Omit to leave unchanged.",
+              "type": "object"
+            },
+            "edge_type_registry": {
+              "additionalProperties": true,
+              "default": null,
+              "description": "Replace auxiliary declarations per edge_type_registry.schema.json. Retire a name with writable=false.",
               "type": "object"
             },
             "force": {

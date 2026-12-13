@@ -1028,3 +1028,21 @@ async def test_the_served_scaffold_creates_a_vault_verbatim(client):
     assert len(stored_rows) == len(served_rows)
     for served_row, stored_row in zip(served_rows, stored_rows, strict=True):
         assert {key: stored_row[key] for key in served_row} == served_row
+
+
+async def test_edge_declaration_preview_and_discovery(client):
+    from sage import mcp_server
+    from tests.sage.test_vault_edge_types import declaration
+
+    url = "/sage_vaults/test_vault"
+    body = {"edge_type_registry": {"entries": [declaration()]}}
+    preview = await client.put(url + "/config", json={**body, "dry_run": True})
+    assert preview.status_code == 200, preview.text
+    assert preview.json()["preview"]["changed_sections"] == ["edge_type_registry"]
+    assert "bills_for" not in (await client.get(url + "/edge-types")).text
+    applied = await client.put(url + "/config", json=body)
+    assert applied.status_code == 200, applied.text
+    response = await client.get(url + "/edge-types")
+    assert response.status_code == 200
+    assert dict(declaration(), writable=True, origin="auxiliary") in response.json()["entries"]
+    assert await mcp_server.list_edge_types("test_vault") == response.json()

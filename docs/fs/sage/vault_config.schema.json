@@ -79,6 +79,7 @@
       "$ref": "metadata_extraction.schema.json",
       "description": "Metadata extraction pipeline configuration."
     },
+    "edge_type_registry": {"$ref": "edge_type_registry.schema.json", "description": "Auxiliary edge declarations for this vault."},
     "edge_inference": {
       "$ref": "edge_inference.schema.json",
       "description": "Edge inference tier assignments and rules."

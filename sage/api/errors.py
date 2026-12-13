@@ -22,7 +22,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from sage._tool_naming import SERVER_ASSIGNMENT
 from sage.config import render_state_set
-from sage.models.enums import EdgeType, SourceType
+from sage.models.enums import SourceType
 from sage.models.schemas import (
     BATCH_ITEM_MODELS,
     ErrorResponse,
@@ -2676,7 +2676,7 @@ class TBDPolicyEdgeError(SAGEError):
             "tbd_policy_edge",
             (
                 f"Cannot create edge of type '{edge_type}': its resolution_policy "
-                "is TBD. Freeze the policy in the edge_type_registry before use."
+                "is TBD. This reserved name cannot be enabled by a vault. Use list_edge_types."
             ),
             400,
             {"edge_type": edge_type},
@@ -2846,7 +2846,6 @@ class MissingDocumentIdentifierError(SAGEError):
 # their accepted set is not knowable at validation time.
 _ENUM_TYPED_FILTER_FIELDS: dict[str, type[StrEnum]] = {
     "source_type": SourceType,
-    "edge_type": EdgeType,
 }
 
 # Field-annotation strings used in InvalidFilterShapeError detail.
@@ -2861,6 +2860,7 @@ _ENUM_TYPED_FILTER_FIELDS: dict[str, type[StrEnum]] = {
 # unreachable: a caller told to supply ``list[str]`` who then supplies one
 # with an off-shape entry gets a second, different 400 from the alias.
 _FILTER_FIELD_TYPE_NAMES: dict[str, str] = {
+    "edge_type": "str",
     "doc_type": "str",
     "project": "str",
     "lifecycle_status": "str",

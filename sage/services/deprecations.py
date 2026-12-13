@@ -40,6 +40,7 @@ from typing import Any, Final
 from pydantic import BaseModel
 
 from sage.models.coverage import DIMENSIONS, ProcessingCoverage, ProcessingIdentity
+from sage.models.edge_registry import OPTIONAL, EdgeTypeRegistry
 from sage.models.schemas import (
     LIGHT_ROW_COVERAGE_ADAPTATION,
     BulkMetadataItem,
@@ -47,6 +48,24 @@ from sage.models.schemas import (
     DocumentSummaryLight,
     IngestRequest,
 )
+
+
+def edge_warnings(registry: EdgeTypeRegistry, *names: str | None) -> list[str] | None:
+    """A vault declaration replaces reliance on a global compatibility name."""
+    return [
+        legacy_edge_warning(name)
+        for name in sorted(set(names) & OPTIONAL)
+        if not registry.auxiliary(name)
+    ] or None
+
+
+def legacy_edge_warning(name: str) -> str:
+    """Only global reliance is deprecated. Local declarations keep the name."""
+    return (
+        f"Deprecated: global availability of {name}. Declare it in this vault. "
+        "Withdrawal requires a later release, no earlier than 2027-01-31 "
+        "and at least 30 days after the deprecation release."
+    )
 
 
 class DeprecatedForm(StrEnum):

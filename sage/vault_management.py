@@ -27,6 +27,7 @@ _REQUIRED_SECTIONS = (
     "edge_inference",
 )
 _OPTIONAL_SECTIONS = (
+    "edge_type_registry",
     "adapter_defaults",
     "abstraction",
     "retrieval_health",
@@ -140,6 +141,26 @@ def _validate_config(config_dict: dict) -> VaultConfig:
         return VaultConfig.model_validate(config_dict)
     except (ValidationError, jsonschema.SchemaError) as exc:
         raise config_refusal(exc) from exc
+
+
+async def protect_edge_definitions(
+    previous: VaultConfig, current: VaultConfig, store: GraphStore
+) -> None:
+    """Never strand a production or staged edge, including on a forced update."""
+    removed = {e.edge_type for e in previous.edge_type_registry.entries} - {
+        e.edge_type for e in current.edge_type_registry.entries
+    }
+    if not removed:
+        return
+    used = set(await store.get_edge_counts_by_type())
+    used.update(e.edge_type for e in await store.list_staging_edges())
+    if conflicts := sorted(removed & used):
+        raise VaultConfigValidationError(
+            [
+                f"Cannot remove referenced edge types {conflicts}. "
+                "Retain the definition with writable=false."
+            ]
+        )
 
 
 def _assert_unique_index_names_storable(

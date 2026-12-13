@@ -1,0 +1,73 @@
+# Discovering relationships in a SAGE vault
+
+Use `GET /sage_vaults/{vault_id}/edge-types` or the ordinary MCP tool
+`list_edge_types(vault_id)`. Read `entries` on the response. A catalog of
+stored edges cannot tell you about names with no instances. Cache by
+deployment, vault and configuration fingerprint. Refresh on a vault switch,
+configuration change or refusal.
+
+For example, one entry in a purchasing vault might be
+
+```json
+{
+  "edge_type": "bills_for",
+  "origin": "auxiliary",
+  "description": "Source bills for the target purchase.",
+  "resolution_policy": "transitive_source",
+  "writable": true
+}
+```
+
+In this example the invoice is the source. Supply its document ID in
+`source_valid_from_version` and leave the target anchor unset. Another
+vault could use the same name with another policy or omit it altogether.
+
+| Policy | Source anchor | Target anchor |
+| --- | --- | --- |
+| none | absent | absent |
+| transitive_source | required | absent |
+| transitive_target | absent | required |
+| transitive_both | required | required |
+
+The structural exception is `retracts`. Give it the source anchor and
+`retracted_edge_id` instead of a target document. Only standard types have
+engine behavior. An auxiliary type cannot change lineage or satisfy a
+dependency check. Inspect each creation result, since an undeclared or
+retired name fails just that item. Never substitute another name.
+
+## Maintenance and compatibility
+
+Maintenance replaces the entire `edge_type_registry` section. Supply
+`entries` using the shape above without `origin`. Preview with `dry_run`,
+preserve every other entry, apply and read back discovery. A changed policy
+applies to future edges. To retire a relationship keep its entry and set
+`writable` to false. Resolve staged work and configuration references before
+removing a definition. Changing meaning calls for a new name.
+
+The six standards are `supersedes`, `merged_from`, `retracts`, `references`,
+`depends_on` and `derived_from`. During transition, legacy `covers`,
+`bundles_with` and `instantiated_from` remain globally available with both
+anchors. Global availability is deprecated. Declare each needed name in
+its vault, retaining its meaning and initial policy. The reserved names
+`sync_target` and `authoritative_for` remain unavailable for creation.
+Reconcile their assignments explicitly. Withdrawal requires a later
+release, no earlier than January 31, 2027 and at least 30 days after the
+manifest date of the release that publishes this notice.
+
+## Rollout and recovery
+
+Inventory stored and staged rows, inference assignments, lifecycle rules
+and dependent clients even for empty vaults. Rehearse migration on copies.
+Deploy compatible readers first. Verify inference, staging promotion and
+the application against discovery on both deployments before allowing new
+names. Leave declarations absent until those checks pass. Then exercise
+create, filter, traverse, retract, restart, isolation and rollback in the
+designated test vaults. Record the manifest release date and per-vault
+evidence before wider use.
+
+Before novel rows exist, reverse unused declarations and verify the old
+inventory before reverting readers. Once any novel production or staged
+row exists, retain compatible readers and definitions. Stop producers,
+retire affected names and roll forward, or recover a coordinated snapshot
+of data and configuration after reconciling intervening writes. An old
+reader can reject a row it cannot decode.

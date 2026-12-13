@@ -2312,6 +2312,40 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
+  /sage_vaults/{vault_id}/edge-types:
+    get:
+      operationId: list_edge_types
+      description: Each entry carries edge_type, origin, description, resolution_policy and writable.
+      summary: Discover all relationships available in this vault, including unused and read-only names.
+      tags: [Vault Management]
+      parameters:
+        - $ref: "#/components/parameters/VaultId"
+      responses:
+        "200":
+          description: Effective vocabulary for this vault.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/EdgeVocabulary"
+        "400":
+          description: >-
+            `invalid_vault_id`: `vault_id` is not a well-formed vault id.
+
+            `unknown_parameter`: the request carries a body field or query
+            parameter the operation does not declare.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          description: >-
+            `vault_not_found`: no vault registered with that id;
+            `detail.available_vaults` lists the registered vaults.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
   /sage_vaults/{vault_id}/stats:
     get:
       operationId: get_vault_stats
@@ -2389,7 +2423,7 @@ paths:
         Returns the configuration as a JSON object conforming to
         `docs/fs/sage/vault_config.schema.json`. Section structure
         follows the schema: `vault`, `document_types`, `lifecycle`,
-        `metadata_extraction`, `edge_inference`, `adapter_defaults`,
+        `metadata_extraction`, `edge_type_registry`, `edge_inference`, `adapter_defaults`,
         `abstraction`, `retrieval_health`, `timing`.
 
 
@@ -4794,33 +4828,37 @@ components:
         Source artifact format. Determines which source adapter processes
         the file during ingestion.
 
+    EdgeVocabulary:
+      description: Effective vocabulary for one vault.
+      type: object
+      required: [entries]
+      properties:
+        read_meta:
+          $ref: "#/components/schemas/ReadMeta"
+        entries:
+          type: array
+          description: All relationships in this vault including unused and read-only names.
+          items:
+            $ref: "#/components/schemas/EdgeDefinition"
+    EdgeDefinition:
+      description: A standard, auxiliary or legacy relationship.
+      type: object
+      required: [edge_type, origin, description, resolution_policy, writable]
+      properties:
+        edge_type: {type: string, description: Relationship name.}
+        origin: {type: string, enum: [standard, auxiliary, legacy], description: Source of the definition.}
+        description: {type: string, description: Meaning from source to target.}
+        resolution_policy: {type: string, description: Policy for future edges or TBD for reserved names.}
+        writable: {type: boolean, description: Whether new relationships of this type are allowed.}
     EdgeType:
       type: string
-      enum:
-        - supersedes
-        - derived_from
-        - instantiated_from
-        - covers
-        - references
-        - bundles_with
-        - authoritative_for
-        - depends_on
-        - sync_target
-        - retracts
-        - merged_from
       description: >-
-        Typed, directed relationship between documents. See SAGE
-        Architecture Reference Section 4.6 for semantics and traversal
-        use cases. Each edge type has a resolution_policy declared in
-        the vault's edge_type_registry controlling how chain-scoped
-        resolution treats it during traversal (CAS-ADR-017).
-
-        `instantiated_from` models live-tracking derivation (e.g., a
-        checklist instantiated from a template that should propagate
-        template updates). `retracts` is a meta-edge pointing at an
-        earlier edge instance that the retracting chain now disclaims.
-        `merged_from` is a meta-edge recording that a successor chain
-        absorbs predecessor chains, tombstoning their downstream edges.
+        Relationship name from GET /sage_vaults/{vault_id}/edge-types.
+        Validate membership in the addressed vault. Global use of covers,
+        bundles_with and instantiated_from is deprecated. Declare them in
+        each vault before withdrawal. authoritative_for and sync_target
+        are reserved and unavailable for creation. Withdrawal of global names requires
+        a later release, no earlier than 2027-01-31 and at least 30 days after publication.
 
     RationaleKind:
       type: string
@@ -6217,9 +6255,7 @@ components:
           description: >-
             Edge-only filter. Filter edges by edge_type (e.g.,
             "references", "depends_on"). Valid only when target="edges".
-            Typed against the SAGE EdgeType enum so a typo like
-            "refrences" is rejected at validation time rather than
-            silently returning zero rows.
+            Use list_edge_types for this vault. An undeclared name is refused.
 
     SetLifecycleRequest:
       type: object
@@ -7738,6 +7774,10 @@ components:
         redundant with iterating `results` and exist for caller
         ergonomics.
       properties:
+        warnings:
+          type: [array, "null"]
+          items: {type: string}
+          description: Warnings about legacy global edge types.
         results:
           type: array
           items:
@@ -8546,6 +8586,10 @@ components:
       required: [chain, head_id, tail_id, query_position, length, total_length, is_linear]
       description: Response body for the chain walk endpoint; carries the ordered chain with head/tail anchors and a fork-detection flag.
       properties:
+        warnings:
+          type: [array, "null"]
+          items: {type: string}
+          description: Warnings about legacy global edge types.
         chain:
           type: array
           items:
@@ -9050,6 +9094,10 @@ components:
           type: [object, "null"]
           additionalProperties: true
           description: Replacement for the adapter_defaults section; structure per vault_config.schema.json. Omit to leave unchanged.
+        edge_type_registry:
+          type: [object, "null"]
+          additionalProperties: true
+          description: Replace auxiliary declarations per edge_type_registry.schema.json. Retire a name with writable=false.
         edge_inference:
           type: [object, "null"]
           additionalProperties: true
@@ -16178,6 +16226,13 @@ components:
         - unknown_parameter
         - vault_not_found
         list_staging_edges:
+        - internal_error
+        - invalid_parameter
+        - invalid_vault_id
+        - statement_timeout
+        - unknown_parameter
+        - vault_not_found
+        list_edge_types:
         - internal_error
         - invalid_parameter
         - invalid_vault_id

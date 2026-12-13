@@ -27,6 +27,7 @@ from pydantic import (
 )
 
 from sage.instrumentation.timing import TimingConfig
+from sage.models.edge_registry import AuxiliaryRegistry, EdgeTypeRegistry
 from sage.models.enums import SourceType
 from sage.models.schemas import VaultIdStr
 from sage.source_adapters.base import AdapterConfigError, SourceAdapter
@@ -1942,6 +1943,10 @@ class VaultConfig(BaseModel):
         ),
     )
     metadata_extraction: dict = Field(description="Metadata extraction pipeline configuration.")
+    edge_type_registry: AuxiliaryRegistry = Field(
+        default_factory=lambda: AuxiliaryRegistry(entries=[]),
+        description="Auxiliary edge declarations for this vault.",
+    )
     edge_inference: dict = Field(description="Edge inference tier assignments and rules.")
     abstraction: VaultAbstractionConfig = Field(
         default_factory=VaultAbstractionConfig,
@@ -1985,6 +1990,19 @@ class VaultConfig(BaseModel):
                 "; ".join(f"'{path}' is retired: {_RETIRED_SECTIONS[path]}" for path in present)
             )
         return data
+
+    @model_validator(mode="after")
+    def _validate_relationships(self) -> "VaultConfig":
+        registry = EdgeTypeRegistry.from_entries(self.edge_type_registry.entries)
+        for transition in self.lifecycle.transitions:
+            name = transition.creates_edge
+            if name is not None and (name != "supersedes" or transition.action != "supersede"):
+                raise ValueError(f"lifecycle creates_edge {name!r} is unsupported.")
+        for rule in self.edge_inference.get("tier_assignments", []) or []:
+            if isinstance(rule, dict) and (name := rule.get("edge_type")) is not None:
+                if not isinstance(name, str) or not registry.known(name):
+                    raise ValueError(f"Undeclared edge_inference edge type {name!r}")
+        return self
 
     @model_validator(mode="after")
     def _validate_adapter_defaults(self, info: ValidationInfo) -> "VaultConfig":

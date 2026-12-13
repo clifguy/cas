@@ -1,0 +1,54 @@
+classification: minor
+category: [capability, caller-adaptation]
+summary: >-
+  Adds per-vault edge declarations and ordinary vocabulary discovery.
+  Deprecates reliance on global optional names and reserves the two
+  unresolved relationships pending withdrawal.
+for_callers: >-
+  Use list_edge_types or GET /sage_vaults/{vault_id}/edge-types. Accept
+  relationship names as strings and check write availability in each vault.
+  Declare covers, bundles_with and instantiated_from locally before global
+  availability ends. Reconcile authoritative_for and sync_target explicitly.
+  Withdrawal requires a later release on or after 2027-01-31 and at least
+  30 days after the release publishing this notice.
+deprecates:
+  - surface: sage_core_api
+    pointer: components/schemas/EdgeType/enum/covers
+    replacement: Declare the name in the vault.
+    earliest_adaptation: "2027-01-31"
+  - surface: sage_core_api
+    pointer: components/schemas/EdgeType/enum/bundles_with
+    replacement: Declare the name in the vault.
+    earliest_adaptation: "2027-01-31"
+  - surface: sage_core_api
+    pointer: components/schemas/EdgeType/enum/instantiated_from
+    replacement: Declare the name in the vault.
+    earliest_adaptation: "2027-01-31"
+  - surface: sage_core_api
+    pointer: components/schemas/EdgeType/enum/authoritative_for
+    replacement: Reconcile the reserved name with the vault owner.
+    earliest_adaptation: "2027-01-31"
+  - surface: sage_core_api
+    pointer: components/schemas/EdgeType/enum/sync_target
+    replacement: Reconcile the reserved name with the vault owner.
+    earliest_adaptation: "2027-01-31"
+  - surface: mcp
+    pointer: sage/create_edges/inputSchema/properties/items/items/properties/edge_type/enum/covers
+    replacement: Declare the name in the vault.
+    earliest_adaptation: "2027-01-31"
+  - surface: mcp
+    pointer: sage/create_edges/inputSchema/properties/items/items/properties/edge_type/enum/bundles_with
+    replacement: Declare the name in the vault.
+    earliest_adaptation: "2027-01-31"
+  - surface: mcp
+    pointer: sage/create_edges/inputSchema/properties/items/items/properties/edge_type/enum/instantiated_from
+    replacement: Declare the name in the vault.
+    earliest_adaptation: "2027-01-31"
+  - surface: mcp
+    pointer: sage/create_edges/inputSchema/properties/items/items/properties/edge_type/enum/authoritative_for
+    replacement: Reconcile the reserved name with the vault owner.
+    earliest_adaptation: "2027-01-31"
+  - surface: mcp
+    pointer: sage/create_edges/inputSchema/properties/items/items/properties/edge_type/enum/sync_target
+    replacement: Reconcile the reserved name with the vault owner.
+    earliest_adaptation: "2027-01-31"

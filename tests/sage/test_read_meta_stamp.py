@@ -223,6 +223,7 @@ _READ_CALLS: dict[str, list[tuple[str, str, str, dict | None]]] = {
             {"filename": "sample.md", "source_type": "markdown"},
         ),
     ],
+    "EdgeVocabulary": [("list_edge_types", "GET", "/sage_vaults/test_vault/edge-types", None)],
     "StagingEdgeListResponse": [
         ("list_staging_edges", "GET", "/sage_vaults/test_vault/staging-edges", None),
     ],
@@ -430,6 +431,7 @@ _MCP_READ_CALLS: dict[str, dict] = {
     "list_headings": {"document_id": "{doc}"},
     "traverse": {"start_id": "{doc}"},
     "chain": {"document_id": "{doc}"},
+    "list_edge_types": {},
     "list_staging_edges": {},
     "verify_preconditions": {"document_id": "{doc}"},
     "verify_hashes": {"hashes": ["sha256:" + "0" * 64]},

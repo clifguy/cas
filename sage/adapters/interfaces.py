@@ -1752,8 +1752,13 @@ class GraphStore(ABC):
         direction: str,
         depth: int,
         row_limit: int | None = None,
+        inherited_types: tuple[str, ...] = (),
     ) -> list[dict]:
         """Walk the edge graph from a start document.
+
+        On a walk seeded at a predecessor, a first hop of a type in
+        inherited_types must propagate on the near side under its stored
+        policy. Filter before recursion so rejected paths cannot extend.
 
         A document already on a row's path ends that path rather than
         extending it. With ``row_limit``, at most ``row_limit + 1`` rows are

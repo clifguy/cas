@@ -38,7 +38,6 @@ from sage.mcp_server import (
 from sage.models.enums import (
     TERMINAL_PIPELINE_STATUSES,
     CatalogSortBy,
-    EdgeType,
     PipelineStatus,
     RationaleKind,
     ResponseMode,
@@ -128,26 +127,14 @@ def _docstring(fn: Any) -> str:
 
 
 def test_link_edge_type_per_item_field_is_enum():
-    """T1.1 — ``BulkLinkItem.edge_type`` must carry the ``EdgeType`` StrEnum.
-
-    Per CAS-ADR-029 v4 the ``create_edges`` MCP tool takes
-    ``items: list[dict]``, with the per-item ``edge_type`` shape
-    enforced by ``BulkLinkItem`` rather than by a flat parameter on
-    the tool signature. The enum-typing guard moves with the field:
-    a per-item ``edge_type: str`` regression would let callers pass
-    arbitrary strings through to the service layer.
-
-    Anti-coincidental-pass: identity equality with ``EdgeType``, not
-    isinstance/issubclass; replacing with a sibling enum fails the
-    test, and reverting to ``str`` fails it.
-    """
+    """The former enum must now admit a vault-specific name."""
     from sage.models.schemas import BulkLinkItem
 
-    ann = BulkLinkItem.model_fields["edge_type"].annotation
-    assert ann is EdgeType, (
-        f"BulkLinkItem.edge_type annotation is {ann!r}; expected EdgeType. "
-        "Without the enum at the per-item schema, callers receive a "
-        "free-form string at the MCP boundary."
+    schema = BulkLinkItem.model_json_schema()["properties"]["edge_type"]
+    assert schema["type"] == "string" and "enum" not in schema
+    assert (
+        "list_edge_types"
+        in parameter_descriptions(published_tool("create_edges").parameters)["items"]
     )
 
 
@@ -896,19 +883,10 @@ def test_traverse_publishes_the_direction_vocabulary():
 
 @pytest.mark.parametrize("tool_name", ["chain", "traverse"])
 def test_edge_walking_tools_publish_the_edge_type_vocabulary(tool_name: str):
-    """``edge_type`` names every ``EdgeType`` value, on its own description.
-
-    Published as a bare string, so the schema cannot carry the closed set, and
-    several values (``supersedes``, ``depends_on``) recur in the prose: the pin
-    reads the parameter's own description. Enum-driven, so an edge type added
-    to ``EdgeType`` that never reaches the tool fails here.
-    """
-    params = parameter_descriptions(published_tool(tool_name).parameters)
-    description = params.get("edge_type", "")
-    for member in EdgeType:
-        assert f'"{member.value}"' in description, (
-            f"{tool_name}.edge_type must publish {member.value!r}; got: {description!r}"
-        )
+    """An open vocabulary needs the discovery operation on the parameter."""
+    tool = published_tool(tool_name)
+    assert "list_edge_types" in parameter_descriptions(tool.parameters)["edge_type"]
+    assert "enum" not in tool.parameters["properties"]["edge_type"]
 
 
 def test_update_staging_edge_publishes_the_action_vocabulary():
@@ -1704,6 +1682,7 @@ _CONFIG_SECTIONS: Final[tuple[str, ...]] = (
     "lifecycle",
     "adapter_defaults",
     "metadata_extraction",
+    "edge_type_registry",
     "edge_inference",
     "abstraction",
     "retrieval_health",

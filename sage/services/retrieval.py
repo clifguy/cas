@@ -46,6 +46,7 @@ from sage.adapters.tokenization import TokenizerInputTooLargeError
 from sage.api.errors import (
     DocumentNotFoundError,
     HeadingNotFoundError,
+    InvalidFilterValueError,
     MissingFieldError,
     PipelineIncompleteError,
     SemanticQueryTooLongError,
@@ -62,6 +63,7 @@ from sage.instrumentation.timing import (
     _NullPhaseCollector,
 )
 from sage.models.coverage import ProcessingCoverage
+from sage.models.edge_registry import EdgeTypeRegistry
 from sage.models.enums import (
     LIGHT_DEFAULT_THRESHOLD,
     FacetField,
@@ -91,6 +93,7 @@ from sage.services._tier3_query import (
 )
 from sage.services.deprecations import (
     carried_components,
+    edge_warnings,
     response_field_warnings,
     warnings_for,
 )
@@ -691,6 +694,10 @@ class RetrievalService:
         self._config = config
         self._query_timer = query_timer
 
+    @property
+    def _edge_types(self) -> EdgeTypeRegistry:
+        return EdgeTypeRegistry.from_entries(self._config.edge_type_registry.entries)
+
     @staticmethod
     def _fetch_limit(request: DiscoverRequest) -> int:
         """Compute content store fetch limit.
@@ -1263,6 +1270,8 @@ class RetrievalService:
             )
             raise StorageQueryFailedError(exc.operation) from exc
         deprecated = warnings_for("search", request)
+        if request.filters and request.filters.edge_type:
+            deprecated.extend(edge_warnings(self._edge_types, request.filters.edge_type) or [])
         if deprecated:
             self._merge_hints(response, {"warnings": deprecated})
         hints = response.hints if response.hints is None else {**response.hints}
@@ -1660,10 +1669,15 @@ class RetrievalService:
                 edge_filters["source_id"] = request.filters.source_id
             if request.filters.target_id:
                 edge_filters["target_id"] = request.filters.target_id
-            if request.filters.edge_type:
-                # EdgeType enum -> SQL string (storage table stores the
-                # string value, not the Python enum object).
-                edge_filters["edge_type"] = request.filters.edge_type.value
+            if request.filters.edge_type is not None:
+                registry = self._edge_types
+                if not registry.known(request.filters.edge_type):
+                    raise InvalidFilterValueError(
+                        "edge_type",
+                        request.filters.edge_type,
+                        [e["edge_type"] for e in registry.entries()],
+                    )
+                edge_filters["edge_type"] = request.filters.edge_type
 
         with phases.phase("query_edges"):
             rows, total_count = await self._graph.query_edges(

@@ -44,7 +44,6 @@ from sage.api.errors import (
 from sage.mcp_init import SAGEServices
 from sage.models.enums import (
     CatalogSortBy,
-    EdgeType,
     ResponseMode,
     RetrievalMode,
     SortOrder,
@@ -161,12 +160,16 @@ _LINK_ITEMS = published_item_list(
         mcp=(
             f"{_BATCH_SHAPE_NOTE} A per-item error surfaces in the response's "
             "per-item error envelope rather than as a batch-level 400. "
+            "Use list_edge_types before writing. Global availability of covers, "
+            "bundles_with and instantiated_from is deprecated. Declare them locally "
+            "before withdrawal (no earlier than 2027-01-31). "
             "Per-item anchor fields by edge_type policy "
             "bucket: ``none`` (supersedes, retracts, merged_from) takes no "
             "anchor fields, except that ``retracts`` takes a one-sided "
             "``source_valid_from_version`` and ``retracted_edge_id`` (no "
             "``target_id``); ``transitive_source`` (derived_from) requires "
-            "``source_valid_from_version`` only; ``transitive_both`` (covers, "
+            "``source_valid_from_version`` only; transitive_target takes only "
+            "target_valid_from_version; ``transitive_both`` (covers, "
             "references, bundles_with, depends_on, instantiated_from) requires "
             "both ``source_valid_from_version`` and "
             "``target_valid_from_version``. An anchor field takes a document "
@@ -262,7 +265,7 @@ _RESPONSE_MODE_NOTE = "One of " + " or ".join(f'"{m.value}"' for m in ResponseMo
 
 #: The edge-walking tools take ``edge_type`` as a bare string; its closed set is
 #: named from the enum their request models validate.
-_EDGE_TYPE_NOTE = "One of " + ", ".join(f'"{e.value}"' for e in EdgeType) + "."
+_EDGE_TYPE_NOTE = "Use list_edge_types for the addressed vault."
 
 # Collection parameters carry the alias on the element type, so the adapter
 # wraps the sequence rather than the alias. Validation is whole-argument: one
@@ -2053,6 +2056,22 @@ def register_sage_tools(
     # SAGE API tools for CAS Application (MCP-001 through MCP-014)
     # -------------------------------------------------------------------
 
+    @mcp.tool(name="list_edge_types", annotations=READ_ONLY)
+    async def list_edge_types(vault_id: VaultIdParam) -> dict:
+        """Discover all relationships available in this vault, including unused and read-only names.
+
+        Each entry carries edge_type, origin, description, resolution_policy and writable.
+
+        Error modes:
+        - ``invalid_vault_id`` (400)
+        - ``vault_not_found`` (404)
+        """
+        try:
+            vault_id = _VAULT_ID_ADAPTER.validate_python(vault_id)
+            return serialize(get_vault(vault_id).graph_ops_service.edge_types())
+        except (SAGEError, ValueError) as e:
+            return error_response(e)
+
     @mcp.tool(name="list_vaults", annotations=READ_ONLY)
     async def list_vaults() -> dict:
         """Enumerate all configured vaults. No vault_id parameter -- operates
@@ -2132,7 +2151,7 @@ def register_sage_tools(
         """Return the full vault configuration as a dict.
 
         Section structure follows the schema: ``vault``, ``document_types``,
-        ``lifecycle``, ``metadata_extraction``, ``edge_inference``,
+        ``lifecycle``, ``metadata_extraction``, ``edge_type_registry``, ``edge_inference``,
         ``adapter_defaults``, ``abstraction``, ``retrieval_health``,
         ``timing``.
 
@@ -2180,6 +2199,7 @@ def register_sage_tools(
         lifecycle: _config_section("lifecycle") = None,
         adapter_defaults: _config_section("adapter_defaults") = None,
         metadata_extraction: _config_section("metadata_extraction") = None,
+        edge_type_registry: _config_section("edge_type_registry") = None,
         edge_inference: _config_section("edge_inference") = None,
         abstraction: _config_section("abstraction") = None,
         retrieval_health: _config_section("retrieval_health") = None,
@@ -2188,20 +2208,13 @@ def register_sage_tools(
     ) -> dict:
         """Update vault configuration at the section level.
 
-        Each non-null section argument replaces that top-level section
-        wholesale, so include every key you want to keep; sections left None
-        are preserved.
-
-        If the merged config would remove a doc_type or lifecycle state that
-        still has documents attached, the update is rejected with
-        ``destructive_config_change`` and the affected counts in the detail.
-        Pass ``force=True`` to proceed anyway; the warnings then appear in
-        the success response. Changing ``vault.id`` is never permitted
-        regardless of force — use ``create_vault`` for a new vault.
+        Each top-level section provided in the request body replaces
+        the current section wholesale; omitted sections are preserved unchanged.
+        Partial-section merges are not supported -- callers must supply the complete section.
+        Force cannot change vault.id or remove a referenced edge type.
 
         The update writes to disk and takes effect at once; if any step
-        fails, the yaml is rolled back and the previous config keeps
-        serving.
+        fails, the yaml is rolled back and the previous config keeps serving.
 
         ``unique_keys`` changes take effect before the call returns;
         ``tier3_uniqueness_collisions`` names entries still unenforced.
@@ -2227,6 +2240,7 @@ def register_sage_tools(
                 lifecycle=lifecycle,
                 adapter_defaults=adapter_defaults,
                 metadata_extraction=metadata_extraction,
+                edge_type_registry=edge_type_registry,
                 edge_inference=edge_inference,
                 abstraction=abstraction,
                 retrieval_health=retrieval_health,
@@ -3207,6 +3221,7 @@ def register_sage_tools(
         "read_section": read_section,
         "list_headings": list_headings,
         "recompute_views": recompute_views,
+        "list_edge_types": list_edge_types,
         "list_vaults": list_vaults,
         "create_vault": create_vault,
         "get_vault_config": get_vault_config,

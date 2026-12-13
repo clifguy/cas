@@ -52,6 +52,7 @@ from sage.vault_management import (
     _check_destructive_changes,
     _validate_config,
     config_path_for_vault,
+    protect_edge_definitions,
 )
 
 if TYPE_CHECKING:
@@ -281,6 +282,7 @@ class VaultConfigService:
         _assert_roots_within_bound_root(new_config, previous=old_config)
         _assert_unique_index_names_storable(new_config, previous=old_config)
 
+        await protect_edge_definitions(old_config, new_config, self._store)
         warnings = await _check_destructive_changes(old_config, new_config, self._store)
 
         # A newly declared unique_keys entry is refused, on a preview as on

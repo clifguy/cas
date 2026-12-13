@@ -480,6 +480,10 @@ def contract_vocabulary() -> frozenset[str]:
     names |= set(_all_registered_tools())
     names |= _vault_config_names()
     names |= _error_codes()
+    # Built-in names remain documented when the input vocabulary opens.
+    from sage.models.enums import EdgeType
+
+    names |= {member.value for member in EdgeType}
     names |= set(BASE_LIFECYCLE_STATES) | set(BASE_LIFECYCLE_ACTIONS)
     return frozenset(names)
 

@@ -22,6 +22,7 @@ from pydantic import (
     PrivateAttr,
     SerializeAsAny,
     TypeAdapter,
+    field_validator,
     model_validator,
 )
 from pydantic.json_schema import JsonSchemaValue
@@ -1262,6 +1263,12 @@ class DocumentSummaryLight(BaseModel):
 
 
 class Edge(BaseModel):
+    @field_validator("edge_type")
+    @classmethod
+    def _builtin_symbol(cls, value: str) -> str:
+        """Preserve Python enum access on built-in rows without closing the wire type."""
+        return EdgeType._value2member_map_.get(value, value)
+
     id: EdgeIdStr = Field(
         description=(
             "Unique edge identifier, auto-generated at creation. The "
@@ -1279,7 +1286,7 @@ class Edge(BaseModel):
             "edge instance rather than a document (see retracted_edge_id)."
         ),
     )
-    edge_type: EdgeType = Field(description="Typed relationship between source and target.")
+    edge_type: str = Field(description="Typed relationship between source and target.")
     resolution_policy: ResolutionPolicy | None = Field(
         default=None,
         description=(
@@ -3137,7 +3144,7 @@ class LinkRequest(BaseModel):
             "for every other edge type."
         ),
     )
-    edge_type: EdgeType = Field(description="Typed relationship between source and target.")
+    edge_type: str = Field(description="Typed relationship between source and target.")
     source_valid_from_version: DocumentIdStr | None = Field(
         default=None,
         description=(
@@ -3293,7 +3300,7 @@ class BulkLinkItem(BaseModel):
             "for every other edge type."
         ),
     )
-    edge_type: EdgeType = Field(description="Typed relationship between source and target.")
+    edge_type: str = Field(description="Typed relationship between source and target.")
     source_valid_from_version: DocumentIdStr | None = Field(
         default=None,
         description=(
@@ -3436,7 +3443,7 @@ class BulkLinkItemResult(BaseModel):
             "`retracts` items (where the request also carries null)."
         ),
     )
-    edge_type: EdgeType = Field(description="Echoed from the request item for caller correlation.")
+    edge_type: str = Field(description="Echoed from the request item for caller correlation.")
     status: Literal["success", "error"] = Field(
         description=(
             "`success` if the per-item link committed (real-run) or would "
@@ -3494,6 +3501,9 @@ class BulkLinkResponse(BaseModel):
     redundant with iterating ``results`` and exist for caller ergonomics.
     """
 
+    warnings: list[str] | None = Field(
+        default=None, description="Warnings about legacy global edge types."
+    )
     results: list[BulkLinkItemResult] = Field(description="Per-item outcomes in request order.")
     success_count: int = Field(
         ge=0,
@@ -3593,7 +3603,7 @@ class TraverseRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     start_id: DocumentIdStr = Field(description="Document ID to start traversal from.")
-    edge_type: EdgeType | None = Field(
+    edge_type: str | None = Field(
         default=None,
         description=("Edge type to follow. If omitted, all edge types are traversed."),
     )
@@ -3711,7 +3721,7 @@ class ChainRequest(BaseModel):
             "both directions from this document."
         )
     )
-    edge_type: EdgeType = Field(
+    edge_type: str = Field(
         default=EdgeType.SUPERSEDES,
         description=(
             "Edge type to follow. Defaults to `supersedes`, the version "
@@ -3785,6 +3795,9 @@ class ChainEntry(BaseModel):
 
 
 class ChainResponse(BaseModel):
+    warnings: list[str] | None = Field(
+        default=None, description="Warnings about legacy global edge types."
+    )
     chain: list[ChainEntry] = Field(
         description=(
             "Ordered list of documents in the chain, from tail (position 0) "
@@ -4089,14 +4102,12 @@ class RetrievalFilters(BaseModel):
             "filter."
         ),
     )
-    edge_type: EdgeType | None = Field(
+    edge_type: str | None = Field(
         default=None,
         description=(
             "Edge-only filter. Filter edges by edge_type (e.g., "
             '"references", "depends_on"). Valid only when target="edges". '
-            "Typed against the SAGE EdgeType enum so a typo like "
-            '"refrences" is rejected at validation time rather than '
-            "silently returning zero rows."
+            "Use list_edge_types for this vault. An undeclared name is refused."
         ),
     )
 
@@ -4860,7 +4871,7 @@ class EdgeHit(BaseModel):
         default=None,
         description=("Target document id. Null for retracts-type edges (CAS-ADR-017)."),
     )
-    edge_type: EdgeType = Field(description='Edge type (e.g., "references", "retracts").')
+    edge_type: str = Field(description='Edge type (e.g., "references", "retracts").')
     source_valid_from_version: str | None = Field(
         default=None,
         description="Source-chain anchor version (CAS-ADR-017). Omitted in light mode.",
@@ -5741,7 +5752,7 @@ class DriftEntry(BaseModel):
     """
 
     edge_id: EdgeIdStr = Field(description="Identifier of the drifted edge.")
-    edge_type: EdgeType = Field(
+    edge_type: str = Field(
         description="`sync_target` or `derived_from` (the two provenance-bearing edge types)."
     )
     source_id: DocumentIdStr = Field(description="Edge source document id (the dependent).")
@@ -6772,6 +6783,25 @@ class LastOptimizeSummary(BaseModel):
     fragments_merged: int = Field(description="Fragments merged by the most recent optimize.")
 
 
+class EdgeDefinition(BaseModel):
+    edge_type: str = Field(description="Relationship name.")
+    origin: Literal["standard", "auxiliary", "legacy"] = Field(
+        description="Source of the definition."
+    )
+    description: str = Field(description="Meaning from source to target.")
+    resolution_policy: str = Field(description="Policy for future edges or TBD for reserved names.")
+    writable: bool = Field(description="Whether new relationships of this type are allowed.")
+
+
+class EdgeVocabulary(BaseModel):
+    read_meta: ReadMeta = Field(
+        default_factory=ReadMeta.bodiless, description=_STAMPED_READ_META_DESCRIPTION
+    )
+    entries: list[EdgeDefinition] = Field(
+        description="All relationships in this vault including unused and read-only names."
+    )
+
+
 class VaultStatsResponse(BaseModel):
     total_documents: int = Field(description="Total number of documents in the vault.")
     by_lifecycle_status: dict[str, int] = Field(description="Document count per lifecycle status.")
@@ -6926,6 +6956,11 @@ class UpdateVaultConfigRequest(BaseModel):
             "vault_config.schema.json. Omit to leave unchanged."
         ),
     )
+    edge_type_registry: dict | None = Field(
+        default=None,
+        description="Replace auxiliary declarations per edge_type_registry.schema.json. "
+        "Retire a name with writable=false.",
+    )
     edge_inference: dict | None = Field(
         default=None,
         description=(
@@ -7075,7 +7110,7 @@ class StagingEdge(BaseModel):
     id: EdgeIdStr = Field(description="Unique identifier for this staging edge.")
     source_id: DocumentIdStr = Field(description="Origin document id for the proposed edge.")
     target_id: DocumentIdStr = Field(description="Target document id for the proposed edge.")
-    edge_type: EdgeType = Field(description="Proposed edge type.")
+    edge_type: str = Field(description="Proposed edge type.")
     inference_evidence: str = Field(
         description=(
             "Free-text rationale produced by the inference strategy that "

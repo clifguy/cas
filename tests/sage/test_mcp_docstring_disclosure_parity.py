@@ -482,6 +482,7 @@ ENROLLED_PAIRS: Final[frozenset[tuple[str, str]]] = frozenset(
         ("sage_core", "get_default_vault_config"),
         ("sage_core", "get_stack_config"),
         ("sage_core", "list_headings"),
+        ("sage_core", "list_edge_types"),
         ("sage_core", "list_staging_edges"),
         ("sage_core", "update_staging_edge"),
         ("sage_core", "recompute_pipeline"),
@@ -602,7 +603,7 @@ UNENROLLED_PAIRS: Final[dict[tuple[str, str], Pin]] = {
     # into the published parameter descriptions, which the whole-docstring
     # side credits, in the wording the operation already used.
     ("sage_core", "update_metadata"): Pin(6, 4),
-    ("sage_core", "update_vault_config"): Pin(6, 3),
+    ("sage_core", "update_vault_config"): Pin(4, 1),
     ("sage_core", "verify_hashes"): Pin(2, 2),
     # doc_only fell from 7 as the operation's 400 gained the boundary-refusal
     # sentence every vault-scoped operation now declares. The claim that came

@@ -496,6 +496,7 @@ export interface ChainEntry {
 }
 
 export interface ChainResponse {
+  warnings?: string[] | null;
   chain: ChainEntry[];
   head_id: string;
   tail_id: string;
@@ -891,6 +892,7 @@ export interface UpdateVaultConfigRequest {
   lifecycle?: LifecycleConfig;
   adapter_defaults?: Record<string, unknown>;
   metadata_extraction?: Record<string, unknown>;
+  edge_type_registry?: Record<string, unknown>;
   edge_inference?: Record<string, unknown>;
   abstraction?: VaultAbstractionConfig;
   retrieval_health?: Record<string, unknown> | null;
@@ -1107,6 +1109,7 @@ export interface BulkLinkRequest {
 }
 
 export interface BulkLinkResponse {
+  warnings?: string[] | null;
   results: BulkLinkItemResult[];
   success_count: number;
   error_count: number;

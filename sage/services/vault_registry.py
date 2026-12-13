@@ -45,6 +45,7 @@ from sage.vault_management import (
     _validate_config,
     bound_vault_root,
     config_refusal,
+    protect_edge_definitions,
 )
 
 logger = logging.getLogger(__name__)
@@ -495,6 +496,8 @@ class VaultRegistryService:
         else:
             config = old_services.config
 
+        if old_services.config.edge_type_registry != config.edge_type_registry:
+            await protect_edge_definitions(old_services.config, config, old_services.graph_store)
         new_services = await reload_vault_in_registry(
             self._registry,
             vault_id,
