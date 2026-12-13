@@ -14,7 +14,11 @@ from typing import Any
 
 import yaml
 
-from scripts.triage_dependabot_alerts import ALLOWLIST_IDENTITY_FIELDS
+from scripts.triage_dependabot_alerts import (
+    ALLOWLIST_IDENTITY_FIELDS,
+    load_scanner_yaml,
+    unique_mapping,
+)
 
 REPO = Path(__file__).resolve().parents[1]
 BASELINE_PATH = "infra/checkov-baseline.json"
@@ -26,6 +30,27 @@ CHECKOV_FIELDS = ("file", "resource", "check_id")
 # moved into its own uv project without changing the accepted exposure.
 ASTEVAL_DECISION = "9355521701490e8f51172898a5866480527b85c3"
 ASTEVAL_ADVISORIES = frozenset({"GHSA-89v8-rhwq-hf77", "GHSA-9w56-46f6-3qhx"})
+# Historical decision boundaries, independent of the mutable accepted lists.
+# Subsets allow retirement without extending a decision to a different target.
+VAULT = "Microsoft.KeyVault/vaults.[variables('kvName')]"
+CHECKOV_BASELINE_DECISION = "5b7416058d3df0431d14580f80b16fa4879d7be3"
+PURGE_DECISION = "54d8e15d275d0c13f302bc964128de75f2463559"
+DECISION_SCOPES = {
+    CHECKOV_BASELINE_DECISION: {
+        (resource, f"CKV_AZURE_{number}")
+        for resource, numbers in (
+            ("Microsoft.ApiManagement/service.[variables('apimName')]", (107, 174)),
+            ("Microsoft.ContainerRegistry/registries.[variables('acrName')]", (139, 163, 166)),
+            (VAULT, (109, 189, 42)),
+        )
+        for number in numbers
+    },
+    PURGE_DECISION: {(VAULT, "CKV_AZURE_110")},
+    ASTEVAL_DECISION: {
+        (ghsa, "pip", "asteval", "requirements/security/checkov/uv.lock")
+        for ghsa in ASTEVAL_ADVISORIES
+    },
+}
 MAX_REVIEW_DAYS = 90
 REVIEW_OWNER = "CAS repository owner"
 
@@ -55,11 +80,15 @@ def _date(value: Any, field: str) -> date:
     raise ValueError(f"`{field}` must be a valid YYYY-MM-DD date")
 
 
-def _decision(record: dict[str, Any]) -> None:
+def _decision(record: dict[str, Any], identity: tuple[str, ...]) -> None:
     if _text(record, "owner") != REVIEW_OWNER:
         raise ValueError(f"`owner` must be {REVIEW_OWNER}")
     if not re.fullmatch(r"[0-9a-f]{7,40}", _text(record, "decision_ref")):
         raise ValueError("`decision_ref` must identify the Git decision commit")
+
+    for commit, scopes in DECISION_SCOPES.items():
+        if commit.startswith(record["decision_ref"]) and identity not in scopes:
+            raise ValueError("decision_ref does not cover this scope; review separately")
 
 
 def _review_window(record: dict[str, Any], today: date, due_field: str) -> None:
@@ -73,15 +102,20 @@ def _review_window(record: dict[str, Any], today: date, due_field: str) -> None:
         raise ValueError(f"review overdue on {due}; renew or retire the exception")
 
 
-def _review(record: dict[str, Any], today: date) -> None:
+def _review(record: dict[str, Any], today: date, identity: tuple[str, ...]) -> None:
     _text(record, "reason")
     _text(record, "revisit_when")
-    _decision(record)
+    _decision(record, identity)
     _review_window(record, today, "review_due")
 
 
 def _checkov_baseline(root: Path) -> Counter[tuple[str, str, str]]:
-    data = json.loads((root / BASELINE_PATH).read_text(encoding="utf-8"))
+    try:
+        data = json.loads(
+            (root / BASELINE_PATH).read_text(encoding="utf-8"), object_pairs_hook=unique_mapping
+        )
+    except ValueError as exc:
+        raise ValueError(f"{BASELINE_PATH}: {exc}") from exc
     keys: Counter[tuple[str, str, str]] = Counter()
     for entry in _entries(data, "failed_checks"):
         file = _text(entry, "file")
@@ -101,7 +135,7 @@ def _checkov_baseline(root: Path) -> Counter[tuple[str, str, str]]:
 
 def _checkov(root: Path, today: date, errors: list[str]) -> int:
     baseline = _checkov_baseline(root)
-    data = yaml.safe_load((root / CHECKOV_REVIEW_PATH).read_text(encoding="utf-8"))
+    data = load_scanner_yaml(root / CHECKOV_REVIEW_PATH)
     reviews: Counter[tuple[str, ...]] = Counter()
     for index, record in enumerate(_entries(data, "accepted"), start=1):
         context = f"{CHECKOV_REVIEW_PATH} entry {index}"
@@ -109,7 +143,7 @@ def _checkov(root: Path, today: date, errors: list[str]) -> int:
             key = tuple(_text(record, field) for field in CHECKOV_FIELDS)
             reviews[key] += 1
             context += f" ({' / '.join(key)})"
-            _review(record, today)
+            _review(record, today, key[1:])
         except ValueError as exc:
             errors.append(f"{context}: {exc}")
 
@@ -142,7 +176,7 @@ def _manifest_packages(root: Path, manifest_path: str) -> set[str]:
 
 
 def _dependabot(root: Path, today: date, errors: list[str]) -> int:
-    data = yaml.safe_load((root / DEPENDABOT_PATH).read_text(encoding="utf-8"))
+    data = load_scanner_yaml(root / DEPENDABOT_PATH)
     entries = _entries(data, "accepted")
     seen: set[str] = set()
     for index, record in enumerate(entries, start=1):
@@ -163,22 +197,14 @@ def _dependabot(root: Path, today: date, errors: list[str]) -> int:
                 raise ValueError(
                     "orphaned Dependabot review: `package` is absent from the manifest"
                 )
-            _review(record, today)
-            if ASTEVAL_DECISION.startswith(record["decision_ref"]) and (
-                ghsa not in ASTEVAL_ADVISORIES
-                or package != "asteval"
-                or manifest != "requirements/security/checkov/uv.lock"
-            ):
-                raise ValueError(
-                    "original asteval decision_ref does not cover this scope; review separately"
-                )
+            _review(record, today, (ghsa, ecosystem, package, manifest))
         except ValueError as exc:
             errors.append(f"{context}: {exc}")
     return len(entries)
 
 
 def _trivy(root: Path, today: date, errors: list[str]) -> int:
-    data = yaml.safe_load((root / TRIVY_PATH).read_text(encoding="utf-8"))
+    data = load_scanner_yaml(root / TRIVY_PATH)
     entries = _entries(data, "vulnerabilities")
     seen: set[str] = set()
     for index, record in enumerate(entries, start=1):
@@ -190,7 +216,7 @@ def _trivy(root: Path, today: date, errors: list[str]) -> int:
                 raise ValueError("duplicate Trivy vulnerability review")
             seen.add(vulnerability)
             _text(record, "statement")
-            _decision(record)
+            _decision(record, (vulnerability,))
             if "review_due" in record:
                 raise ValueError("use native `expired_at` as the review deadline")
             # Trivy decodes a quoted date as a timestamp and expects a time component.

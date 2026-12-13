@@ -456,3 +456,10 @@ def test_no_published_fix_remains_nonactionable_outside_accepted_scope() -> None
     assert actionable_alerts([alert], set()) == []
     alert["security_vulnerability"]["first_patched_version"] = {"identifier": "2.0.0"}
     assert actionable_alerts([alert], set()) == [alert]
+
+
+def test_duplicate_allowlist_keys_do_not_erase_decisions(tmp_path: Path) -> None:
+    p = tmp_path / "allowlist.yml"
+    p.write_text("accepted: [{ghsa_id: GHSA-1}]\naccepted: []\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="duplicate.*accepted"):
+        load_allowlist(p)

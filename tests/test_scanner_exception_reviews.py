@@ -23,7 +23,7 @@ DECISION = {
     "owner": "CAS repository owner",
     "reviewed_on": "2026-12-12",
     "review_due": "2027-03-12",
-    "decision_ref": "5b741605",
+    "decision_ref": "abcd7890",
     "reason": "Test acceptance rationale.",
     "revisit_when": "When the underlying change becomes possible.",
 }
@@ -70,6 +70,10 @@ def _run(files: dict[str, Any], today: str = "2027-03-12") -> subprocess.Complet
         path = root / relative
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(content, encoding="utf-8")
+    return _invoke(root, today)
+
+
+def _invoke(root: Path, today: str) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
         [
             sys.executable,
@@ -354,3 +358,79 @@ def test_original_decision_cannot_transfer(
     assert "decision_ref" in result.stderr and entry["ghsa_id"] in result.stderr
     entry.update(decision_ref="abcdef12", reason="Separate review for this dependency scope.")
     assert _run(files).returncode == 0
+
+
+@pytest.mark.parametrize(
+    ("resource", "check", "reference"),
+    [
+        (
+            "Microsoft.ContainerRegistry/registries.[variables('acrName')]",
+            "CKV_AZURE_139",
+            "5b741605",
+        ),
+        ("Microsoft.KeyVault/vaults.[variables('kvName')]", "CKV_AZURE_110", "54d8e15d"),
+    ],
+)
+@pytest.mark.parametrize("field", ["resource", "check_id"])
+def test_checkov_decision_is_scoped(
+    files: dict[str, Any], resource: str, check: str, reference: str, field: str
+) -> None:
+    decision = files["checkov"][0]
+    finding = files["baseline"][0]["findings"][0]
+    decision.update(resource=resource, check_id=check, decision_ref=reference)
+    finding.update(resource=resource, check_ids=[check])
+    assert _run(files).returncode == 0
+    decision[field] += "-replacement"
+    finding.update(resource=decision["resource"], check_ids=[decision["check_id"]])
+    result = _run(files)
+    assert result.returncode == 1 and "decision_ref" in result.stderr
+    decision.update(decision_ref="abcd0123", reason="Review for the replacement.")
+    assert _run(files).returncode == 0
+
+
+@pytest.mark.parametrize(
+    ("path", "key"),
+    [
+        ("infra/checkov-baseline.json", "failed_checks"),
+        ("infra/checkov-exception-reviews.yml", "accepted"),
+        (".github/dependabot-triage-allowlist.yml", "accepted"),
+        (".trivyignore.yaml", "vulnerabilities"),
+    ],
+)
+def test_duplicate_keys_do_not_overwrite_scanner_inputs(
+    files: dict[str, Any], path: str, key: str
+) -> None:
+    assert _run(files).returncode == 0
+    source = files["root"] / path
+    # Put the valid list last so a last-key-wins loader would pass.
+    raw = source.read_text(encoding="utf-8")
+    if path.endswith(".json"):
+        raw = '{"failed_checks": [], ' + raw[1:]
+    else:
+        raw = f"{key}: []\n" + raw
+    source.write_text(raw, encoding="utf-8")
+    result = _invoke(files["root"], "2027-03-12")
+    assert result.returncode == 1
+    assert "duplicate" in result.stderr and key in result.stderr
+    assert source.name in result.stderr
+
+
+def test_nested_trivy_expiry_cannot_be_redefined(files: dict[str, Any]) -> None:
+    files["trivy"] = [
+        dict(
+            id="CVE-2026-0001",
+            statement="Example.",
+            owner=DECISION["owner"],
+            reviewed_on="2026-12-12",
+            expired_at=date(2027, 3, 12),
+            decision_ref="abcdef12",
+        )
+    ]
+    assert _run(files).returncode == 0
+    path = files["root"] / ".trivyignore.yaml"
+    raw = path.read_text(encoding="utf-8").replace(
+        "expired_at:", "expired_at: 2027-03-01\n  expired_at:"
+    )
+    path.write_text(raw, encoding="utf-8")
+    result = _invoke(files["root"], "2027-03-12")
+    assert result.returncode == 1 and "duplicate" in result.stderr and "expired_at" in result.stderr

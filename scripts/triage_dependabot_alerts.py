@@ -29,6 +29,7 @@ import json
 import os
 import subprocess
 import sys
+from collections.abc import Iterable
 from pathlib import Path
 from typing import Any
 
@@ -124,12 +125,41 @@ def decide_action(actionable: list[dict[str, Any]], existing_open_issue: int | N
     return "close" if existing_open_issue is not None else "noop"
 
 
+def unique_mapping(pairs: Iterable[tuple[object, Any]]) -> dict[str, Any]:
+    """Reject ambiguous scanner configuration before one value hides another."""
+    result: dict[str, Any] = {}
+    for key, value in pairs:
+        if not isinstance(key, str):
+            raise ValueError("expected a text key")
+        if key in result:
+            raise ValueError(f"duplicate mapping key {key!r}")
+        result[key] = value
+    return result
+
+
+class _ScannerLoader(yaml.SafeLoader):
+    def construct_mapping(self, node: yaml.MappingNode, deep: bool = False) -> dict[str, Any]:
+        self.flatten_mapping(node)
+        return unique_mapping(self.construct_pairs(node, deep=deep))
+
+
+def load_scanner_yaml(path: Path) -> Any:
+    try:
+        loader = _ScannerLoader(path.read_text(encoding="utf-8"))
+        try:
+            return loader.get_single_data()
+        finally:
+            loader.dispose()
+    except (ValueError, yaml.YAMLError) as exc:
+        raise ValueError(f"{path.name}: {exc}") from exc
+
+
 def load_allowlist(path: str | Path) -> set[AlertIdentity]:
     """Load exact identities. Review dates are enforced by the CI gate."""
     p = Path(path)
     if not p.is_file():
         return set()
-    data = yaml.safe_load(p.read_text(encoding="utf-8")) or {}
+    data = load_scanner_yaml(p) or {}
     accepted: set[AlertIdentity] = set()
     for entry in data.get("accepted") or []:
         if not isinstance(entry, dict):
