@@ -61,12 +61,11 @@ MEDIA_SOURCE_TYPES: frozenset[SourceType] = frozenset(
 
 
 class EdgeType(StrEnum):
-    """Typed, directed relationship between documents.
+    """Built-in relationship symbols, including compatibility names.
 
-    See the SAGE Architecture Reference Section 4.6 for semantics and
-    traversal use cases. Each edge type has a `resolution_policy` declared
-    in the vault's `edge_type_registry` controlling how chain-scoped
-    resolution treats it during traversal (CAS-ADR-017).
+    Use list_edge_types for the effective vocabulary. Each new edge
+    retains the resolution_policy selected for it by the vault at creation
+    (CAS-ADR-017).
 
     `instantiated_from` models live-tracking derivation (e.g., a checklist
     instantiated from a template that should propagate template updates).
@@ -114,8 +113,9 @@ class RationaleKind(StrEnum):
 class ResolutionPolicy(StrEnum):
     """How the chain-scoped edge resolver treats an edge type during traversal (CAS-ADR-017).
 
-    `none`: the edge is a lineage fact, not a propagating relationship
-    (meta-edges: supersedes, retracts, merged_from).
+    `none`: no propagation. Standard structural edges and ordinary
+    auxiliary relationships can use this policy. Only `retracts`
+    requires a source anchor under this policy.
 
     `transitive_source`: the edge's source anchor must lie in the queried
     document's supersedes lineage; target endpoint is frozen at derivation
@@ -129,8 +129,8 @@ class ResolutionPolicy(StrEnum):
 
     `transitive_both`: both source and target anchors must lie in their
     respective chains' lineages relative to the query document (e.g.,
-    `covers`, `references`, `bundles_with`, `depends_on`,
-    `instantiated_from`).
+    `references` and `depends_on`). Use list_edge_types to discover
+    the vault's policy for each auxiliary name.
 
     `TBD`: policy not yet frozen. Any attempt to create or migrate an edge
     with a TBD policy raises a write-time error.

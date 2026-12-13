@@ -261,8 +261,7 @@ _DEPTH_NOTE = f"Range {_DEPTH_BOUNDS['Ge'].ge}-{_DEPTH_BOUNDS['Le'].le}."
 #: A bare-string ``response_mode`` names its closed set from ``ResponseMode``.
 _RESPONSE_MODE_NOTE = "One of " + " or ".join(f'"{m.value}"' for m in ResponseMode) + "."
 
-#: The edge-walking tools take ``edge_type`` as a bare string; its closed set is
-#: named from the enum their request models validate.
+#: Edge names are validated in the addressed vault after request parsing.
 _EDGE_TYPE_NOTE = "Use list_edge_types for the addressed vault."
 
 # Collection parameters carry the alias on the element type, so the adapter
@@ -1491,8 +1490,7 @@ def register_sage_tools(
         termination point.
 
         **Outbound dedup on ``transitive_both`` edges.** For
-        ``transitive_both`` edge types (``covers``, ``references``,
-        ``bundles_with``, ``depends_on``, ``instantiated_from``), outbound
+        ``transitive_both`` edges (including ``references`` and ``depends_on``), outbound
         traversal deduplicates by target document: at most one
         representative edge per (source-chain, target) pair is returned,
         chain-scoped resolution selecting the winner from the query

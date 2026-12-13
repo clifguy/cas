@@ -433,3 +433,66 @@ async def test_reload_excludes_staging_and_releases_on_failure(
     await graph_store.insert_staging_edge(candidate)
     with pytest.raises(VaultConfigValidationError):
         await registry.reload_vault(old.vault.id)
+
+
+@pytest.mark.parametrize("staged", [False, True])
+@pytest.mark.parametrize("retired", [False, True])
+async def test_cold_start_missing_declaration(
+    graph_store, pg_dsn, pg_schema, minimal_config, tmp_path, staged, retired
+):
+    from datetime import datetime, timezone
+    from uuid import uuid4
+
+    import yaml
+
+    from sage.adapters.stubs import StubContentStore
+    from sage.api.errors import VaultConfigValidationError
+    from sage.config import load_vault_config
+    from sage.models.schemas import StagingEdge
+    from sage.storage.postgres.graph_store import PostgresGraphStore
+    from sage.storage.postgres.pool import pool_from_conninfo
+    from tests.sage.conftest import initialize_services_for_test
+
+    a, b = map(_id, "ab")
+    for doc in (a, b):
+        await graph_store.insert_document(_make_doc(doc))
+    config = configured(minimal_config, declaration())
+    if staged:
+        await graph_store.insert_staging_edge(
+            StagingEdge(
+                id=str(uuid4()),
+                source_id=a,
+                target_id=b,
+                edge_type="bills_for",
+                inference_evidence="review",
+                created_at=datetime.now(timezone.utc),
+            )
+        )
+    else:
+        await GraphOpsService(graph_store, config)._create_edge(
+            LinkRequest(source_id=a, target_id=b, edge_type="bills_for")
+        )
+    await graph_store.close()
+    path = tmp_path / "vault_config.yaml"
+    path.write_text(yaml.safe_dump(minimal_config.model_dump(mode="json")))
+    async with pool_from_conninfo(pg_dsn, search_path=f"{pg_schema},public") as pool:
+        reopened = PostgresGraphStore(pool)
+        await reopened.initialize()
+        with pytest.raises(VaultConfigValidationError) as exc:
+            async with initialize_services_for_test(
+                load_vault_config(path), graph_store=reopened, content_store=StubContentStore()
+            ):
+                pytest.fail("startup accepted a missing relationship declaration")
+        assert "bills_for" in str(exc.value.detail)
+        restored = configured(minimal_config, declaration(writable=not retired))
+        path.write_text(yaml.safe_dump(restored.model_dump(mode="json")))
+        async with initialize_services_for_test(
+            load_vault_config(path), graph_store=reopened, content_store=StubContentStore()
+        ) as services:
+            if staged:
+                assert (await reopened.list_staging_edges())[0].edge_type == "bills_for"
+            else:
+                found = await services.graph_ops_service.traverse(
+                    TraverseRequest(start_id=a, edge_type="bills_for")
+                )
+                assert [n.document.id for n in found.nodes] == [b]

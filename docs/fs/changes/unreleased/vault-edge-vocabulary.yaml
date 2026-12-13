@@ -1,5 +1,5 @@
 classification: minor
-category: [capability, caller-adaptation]
+category: [capability, caller-adaptation, operator-adaptation]
 summary: >-
   Adds per-vault edge declarations and ordinary vocabulary discovery.
   Deprecates reliance on global optional names and reserves the two
@@ -9,8 +9,13 @@ for_callers: >-
   relationship names as strings and check write availability in each vault.
   Declare covers, bundles_with and instantiated_from locally before global
   availability ends. Reconcile authoritative_for and sync_target explicitly.
-  Reconcile legacy lifecycle creates_edge settings before configuration updates.
-  Only supersede creates supersedes. Stored unsupported uses load with a warning.
+  Operators must reconcile lifecycle creates_edge settings and inference names
+  before previewing or applying even unrelated configuration changes.
+  Only supersede creates supersedes. Stored unsupported uses load with a
+  warning. New requests immediately refuse invalid merged configurations
+  because accepting them would promise unsupported behavior. No formerly
+  working lifecycle edge creation is withdrawn. Restore any missing stored
+  or staged relationship definitions before startup, retiring them if needed.
   On edge_definition_busy retry staging confirmation after configuration changes.
   Withdrawal requires a later release on or after 2027-01-31 and at least
   30 days after the release publishing this notice.

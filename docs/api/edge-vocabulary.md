@@ -65,6 +65,12 @@ manifest date of the release that publishes this notice.
 
 ## Rollout and recovery
 
+Startup checks stored and staged names before serving a vault. If an
+external edit removed a required definition, restore it from the last
+compatible configuration, using `writable: false` for retired names.
+Reconcile old lifecycle and inference settings before previewing or
+applying any configuration update. Validation covers the whole result.
+
 Inventory stored and staged rows, inference assignments, lifecycle rules
 and dependent clients even for empty vaults. Rehearse migration on copies.
 Deploy compatible readers first. Verify inference, staging promotion and

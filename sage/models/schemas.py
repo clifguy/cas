@@ -1293,28 +1293,24 @@ class Edge(BaseModel):
             "Effective resolution policy, copied from the vault's "
             "edge_type_registry at edge creation time. Frozen on the "
             "row so later registry edits do not retroactively change "
-            "resolution behavior for existing edges. Null when an Edge "
-            "is constructed without policy resolution (e.g., the "
-            "traversal-node Edge views returned by traverse)."
+            "resolution behavior for existing edges. Null for historical "
+            "rows created without a recorded policy."
         ),
     )
     source_valid_from_version: str | None = Field(
         default=None,
         description=(
-            "Document ID of the version on the source chain where this edge "
-            "becomes applicable. Required for policies `transitive_source` "
-            "and `transitive_both`; must be null for policy `none` (except "
-            "`retracts`, which carries a one-sided anchor on the retracting "
-            "chain)."
+            "Document ID in the supersedes lineage of source_id. Required for "
+            "`transitive_source`, `transitive_both` and the retracting chain of "
+            "`retracts`. Null for `transitive_target` and all other uses of `none`."
         ),
     )
     target_valid_from_version: str | None = Field(
         default=None,
         description=(
-            "Document ID of the version on the target chain where this edge "
-            "becomes applicable. Required for policy `transitive_both`; "
-            "frozen at edge creation for policy `transitive_source` and "
-            "copied from target_id; must be null for policy `none`."
+            "Document ID in the supersedes lineage of target_id. Required for "
+            "`transitive_target` and `transitive_both`. Null for `transitive_source` and "
+            "`none`, including `retracts`."
         ),
     )
     valid_until_version: str | None = Field(
@@ -3148,22 +3144,17 @@ class LinkRequest(BaseModel):
     source_valid_from_version: DocumentIdStr | None = Field(
         default=None,
         description=(
-            "Document ID on the source chain where this edge becomes "
-            "applicable. Required for policies `transitive_source` and "
-            "`transitive_both`; also required (one-sided) for `retracts`. "
-            "Must be null for policy `none` on non-retracts edges. Must lie "
-            "in the supersedes lineage of source_id (or of the retracting "
-            "chain head for `retracts`)."
+            "Document ID in the supersedes lineage of source_id. Required for "
+            "`transitive_source`, `transitive_both` and the retracting chain of "
+            "`retracts`. Null for `transitive_target` and all other uses of `none`."
         ),
     )
     target_valid_from_version: DocumentIdStr | None = Field(
         default=None,
         description=(
-            "Document ID on the target chain where this edge becomes "
-            "applicable. Required for policy `transitive_both`; must be null "
-            "for policies `transitive_source`, `none`, and for `retracts` "
-            "edges. Must lie in the supersedes lineage of target_id when "
-            "supplied."
+            "Document ID in the supersedes lineage of target_id. Required for "
+            "`transitive_target` and `transitive_both`. Null for `transitive_source` and "
+            "`none`, including `retracts`."
         ),
     )
     retracted_edge_id: EdgeIdStr | None = Field(
@@ -3304,20 +3295,17 @@ class BulkLinkItem(BaseModel):
     source_valid_from_version: DocumentIdStr | None = Field(
         default=None,
         description=(
-            "Document ID on the source chain where this edge becomes applicable. "
-            "Required for policies `transitive_source` and `transitive_both`; also "
-            "required (one-sided) for `retracts`. Must be null for policy `none` on "
-            "non-retracts edges. Must lie in the supersedes lineage of source_id (or "
-            "of the retracting chain head for `retracts`)."
+            "Document ID in the supersedes lineage of source_id. Required for "
+            "`transitive_source`, `transitive_both` and the retracting chain of "
+            "`retracts`. Null for `transitive_target` and all other uses of `none`."
         ),
     )
     target_valid_from_version: DocumentIdStr | None = Field(
         default=None,
         description=(
-            "Document ID on the target chain where this edge becomes applicable. "
-            "Required for policy `transitive_both`; must be null for policies "
-            "`transitive_source`, `none`, and for `retracts` edges. Must lie in the "
-            "supersedes lineage of target_id when supplied."
+            "Document ID in the supersedes lineage of target_id. Required for "
+            "`transitive_target` and `transitive_both`. Null for `transitive_source` and "
+            "`none`, including `retracts`."
         ),
     )
     retracted_edge_id: EdgeIdStr | None = Field(

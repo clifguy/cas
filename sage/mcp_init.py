@@ -29,6 +29,7 @@ from sage.instrumentation.timing import (
     TimingConfig,
     VaultTimingThread,
 )
+from sage.models.edge_registry import EdgeTypeRegistry
 from sage.models.schemas import Tier3UniquenessActivation, Tier3UniquenessCollision
 from sage.services._tier3_uniqueness import (
     Activation,
@@ -1033,6 +1034,22 @@ async def initialize_services(
             raise RuntimeError(
                 "storage provisioner returned no store for a requested slot "
                 f"(graph={graph_store!r}, content={content_store!r})"
+            )
+
+        # A cold start has no previous declaration to compare. Check both
+        # tables before installing readers that would hide unknown names.
+        from sage.api.errors import VaultConfigValidationError
+
+        vocabulary = EdgeTypeRegistry.from_entries(config.edge_type_registry.entries)
+        stored_names = await graph_store.referenced_edge_types()
+        missing = sorted(name for name in stored_names if not vocabulary.known(name))
+        if missing:
+            raise VaultConfigValidationError(
+                [
+                    f"Vault {config.vault.id}: restore missing edge definitions {missing} "
+                    "from the last compatible configuration before starting. "
+                    "Retain retired definitions with writable=false."
+                ]
             )
 
         lock_manager = DocumentLockManager()

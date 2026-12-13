@@ -2106,6 +2106,13 @@ class PostgresGraphStore(GraphStore):
             )
             return {row[0]: row[1] for row in rows}
 
+    async def referenced_edge_types(self) -> set[str]:
+        with self._query_timer.measure("referenced_edge_types"):
+            rows = await self._fetch_tuples(
+                "SELECT edge_type FROM edges UNION SELECT edge_type FROM staging_edges"
+            )
+            return {row[0] for row in rows}
+
     async def get_edge_counts_by_type(self) -> dict[str, int]:
         with self._query_timer.measure("get_edge_counts_by_type"):
             rows = await self._fetch_tuples(

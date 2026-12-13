@@ -1666,6 +1666,12 @@ class GraphStore(ABC):
     async def get_document_counts_by_field(self, field: str) -> dict[str, int]:
         """Return document counts grouped by a metadata field's value."""
 
+    async def referenced_edge_types(self) -> set[str]:
+        """Names required by stored edges or staging, including untouched history."""
+        names = set(await self.get_edge_counts_by_type())
+        names.update(edge.edge_type for edge in await self.list_staging_edges())
+        return names
+
     @abstractmethod
     async def get_edge_counts_by_type(self) -> dict[str, int]:
         """Return edge counts grouped by edge type."""
