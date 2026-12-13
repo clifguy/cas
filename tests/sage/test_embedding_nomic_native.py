@@ -17,7 +17,7 @@ _SNAPSHOT_FILES = (
 )
 
 
-def test_native_model_and_configuration_load_cleanly(monkeypatch, caplog, capsys):
+def test_native_model_and_configuration_load_cleanly(monkeypatch):
     """Capture loading info from the provider's real model construction."""
     from transformers import NomicBertConfig, NomicBertModel
 
@@ -41,10 +41,6 @@ def test_native_model_and_configuration_load_cleanly(monkeypatch, caplog, capsys
     assert not info["unexpected_keys"]
     assert not info["mismatched_keys"]
     assert model.device.type == "cpu"
-    captured = capsys.readouterr()
-    messages = "\n".join((caplog.text, captured.out, captured.err))
-    assert "get_extended_attention_mask" not in messages
-    assert "All keys matched successfully" not in messages
 
 
 def test_provider_never_resolves_remote_code(monkeypatch):
@@ -128,4 +124,8 @@ def test_model_only_cache_starts_offline(tmp_path):
         timeout=60,
         check=False,
     )
-    assert child.returncode == 0, child.stdout + child.stderr
+    output = child.stdout + child.stderr
+    assert child.returncode == 0, output
+    # Transformers deduplicates warnings per process. Inspect a fresh load.
+    assert "get_extended_attention_mask" not in output
+    assert "All keys matched successfully" not in output

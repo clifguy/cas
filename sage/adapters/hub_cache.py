@@ -99,9 +99,9 @@ def prefer_offline_when_pinned_models_cached(stack_config: SageCoreConfig) -> bo
 def pinned_cache_key() -> str:
     """A cache key naming every pinned embedding snapshot.
 
-    A build cache keyed on it is reused only while the pins are unchanged; a
-    new pin misses and fetches the new commit rather than restoring a cache
-    built for an older one.
+    A revision change produces a different exact cache key. CI can restore
+    older cached files through its fallback key, then pre-cache the requested
+    revision through the provider.
     """
     return "-".join(
         f"{name.replace('/', '--')}-{revision}"

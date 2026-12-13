@@ -27,9 +27,8 @@
 # rebuilt when it does not. The image workflow passes the date as the
 # APT_REFRESH build arg, so its same-day builds can share that layer and none
 # serves it more than a day stale.
-# The embedder layer is fetched at pinned commits, its remote code checked
-# against pinned digests before it is imported. A moving tag would break even
-# the weaker guarantee, and break it silently.
+# The embedder uses a model snapshot pinned to a commit and the installed
+# Transformers implementation selected by the Python lockfile.
 # Keep the readable tag ahead of the digest when bumping.
 #
 # Every pin below sits on a FROM line, and has to stay on one. Dependabot's

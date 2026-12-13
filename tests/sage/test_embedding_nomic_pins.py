@@ -35,8 +35,11 @@ def test_pooling_matches_the_pinned_snapshot(provider):
 def test_unavailable_model_revision_refuses_the_load(monkeypatch):
     """A valid repository at an absent revision must fail through the loader."""
     monkeypatch.setitem(MODEL_REVISIONS, NOMIC_MODEL_NAME, "0" * 40)
-    with pytest.raises(RuntimeError, match=f"Failed to load embedding model '{NOMIC_MODEL_NAME}'"):
+    with pytest.raises(
+        RuntimeError, match=f"Failed to load embedding model '{NOMIC_MODEL_NAME}'"
+    ) as error:
         NomicEmbeddingProvider()
+    assert isinstance(error.value.__cause__, OSError)
 
 
 def test_unpinned_model_name_refuses_before_any_hub_access(monkeypatch):

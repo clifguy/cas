@@ -1,9 +1,7 @@
 """The CI model cache is keyed on the pinned embedding model revisions.
 
-A static key restores whatever an earlier run cached, whichever commit that
-was. Keyed on the pins, a cache is reused only while the pins are unchanged,
-and a new pin fetches its own commit. The key is emitted by running the
-step's own command, so this exercises what CI runs rather than its text.
+A new revision changes the exact key even when CI restores older cached
+files through its fallback key. The step's own command emits the key.
 """
 
 from __future__ import annotations

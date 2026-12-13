@@ -218,8 +218,9 @@ class TestNomicEmbeddingProvider:
         monkeypatch.setitem(
             MODEL_REVISIONS, "nonexistent-model-xyz", MODEL_REVISIONS[NOMIC_MODEL_NAME]
         )
-        with pytest.raises(RuntimeError, match="nonexistent-model-xyz"):
+        with pytest.raises(RuntimeError, match="nonexistent-model-xyz") as error:
             NomicEmbeddingProvider(model_name="nonexistent-model-xyz")
+        assert isinstance(error.value.__cause__, OSError)
 
 
 async def test_stub_content_store_reports_zero_retained_versions():
