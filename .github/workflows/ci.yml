@@ -222,6 +222,9 @@ jobs:
         # pinned in pyproject; mlx-lm is excluded (Apple-Silicon-only).
         run: uv sync --locked --extra test
 
+      - name: Review scanner exceptions
+        run: .venv/bin/python -m scripts.check_scanner_exception_reviews
+
       - name: Resolve the pinned model revisions
         # The embedding model and its remote code are pinned to commits in the
         # embedding adapter. The model cache is keyed on those pins, so a cache

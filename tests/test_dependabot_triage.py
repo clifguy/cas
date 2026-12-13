@@ -42,6 +42,7 @@ def _alert(
     name: str = "examplepkg",
     ecosystem: str = "pip",
     number: int = 1,
+    manifest_path: str = "uv.lock",
 ) -> dict[str, Any]:
     """Build a Dependabot alert dict in the shape the REST API returns.
 
@@ -53,7 +54,10 @@ def _alert(
         "number": number,
         "state": state,
         "html_url": f"https://github.com/o/r/security/dependabot/{number}",
-        "dependency": {"package": {"ecosystem": ecosystem, "name": name}},
+        "dependency": {
+            "package": {"ecosystem": ecosystem, "name": name},
+            "manifest_path": manifest_path,
+        },
         "security_advisory": {"ghsa_id": ghsa, "severity": severity},
         "security_vulnerability": {
             "severity": severity,
@@ -79,9 +83,9 @@ def test_actionable_excludes_no_fix() -> None:
 
 
 def test_actionable_excludes_allowlisted() -> None:
-    """A3: an otherwise-actionable alert whose ghsa is allowlisted is dropped."""
+    """A3: an otherwise-actionable alert with the accepted identity is dropped."""
     alerts = [_alert(ghsa="GHSA-skip", fixed="2.0.0")]
-    assert actionable_alerts(alerts, {"GHSA-skip"}) == []
+    assert actionable_alerts(alerts, {("GHSA-skip", "pip", "examplepkg", "uv.lock")}) == []
 
 
 def test_actionable_excludes_non_open() -> None:
@@ -146,13 +150,35 @@ def test_decide_action(n_actionable: int, existing_issue: int | None, expected: 
 
 
 def test_load_allowlist_parses_ghsa_ids(tmp_path: Path) -> None:
-    """L1: the accepted list reduces to a set of ghsa ids."""
+    """L1: the accepted list reduces to exact alert identities."""
     p = tmp_path / "allow.yml"
     p.write_text(
-        "accepted:\n  - ghsa_id: GHSA-1\n    reason: r1\n  - ghsa_id: GHSA-2\n    reason: r2\n",
+        yaml.safe_dump(
+            {
+                "accepted": [
+                    {
+                        "ghsa_id": "GHSA-1",
+                        "reason": "r1",
+                        "ecosystem": "pip",
+                        "package": "pkg1",
+                        "manifest_path": "uv.lock",
+                    },
+                    {
+                        "ghsa_id": "GHSA-2",
+                        "reason": "r2",
+                        "ecosystem": "pip",
+                        "package": "pkg2",
+                        "manifest_path": "requirements/example/uv.lock",
+                    },
+                ],
+            }
+        ),
         encoding="utf-8",
     )
-    assert load_allowlist(p) == {"GHSA-1", "GHSA-2"}
+    assert load_allowlist(p) == {
+        ("GHSA-1", "pip", "pkg1", "uv.lock"),
+        ("GHSA-2", "pip", "pkg2", "requirements/example/uv.lock"),
+    }
 
 
 def test_load_allowlist_missing_file_is_empty(tmp_path: Path) -> None:
@@ -247,13 +273,10 @@ def _entry_violations(entry: Any) -> list[str]:
     An empty list means the entry is well formed. Two failure modes matter,
     and both fail *open* rather than loudly:
 
-    - A malformed or misspelled ``ghsa_id`` is carried into the accepted set
-      by ``load_allowlist``, where it silently matches nothing -- the real
-      alert stays flagged with no signal that the entry is inert.
-    - ``load_allowlist`` keys only on ``ghsa_id`` and never reads ``reason``,
-      so a bare ``- ghsa_id: ...`` entry would suppress an alert with no
-      justification on record. Requiring the reason is what forces the *why*
-      to be written down.
+    - A malformed or misspelled ``ghsa_id`` can leave the real alert actionable
+      while giving the impression that the advisory has been accepted.
+    - The triage filter reads identity fields. The review checks require a
+      recorded rationale for that suppression.
     """
     if not isinstance(entry, dict):
         return [f"accepted entry is not a mapping: {entry!r}"]
@@ -320,10 +343,9 @@ def test_allowlist_entry_validator_rejects_malformed(entry: Any, expect_valid: b
 # --- scope premise of the asteval acceptance ---------------------------------
 
 # The accepted asteval advisories are justified by asteval reaching the repo
-# only through the hash-locked checkov install used by the CI IaC scan. The
-# allowlist suppresses by advisory id alone, whatever manifest an alert names,
-# so if asteval entered the runtime closure the same entries would silently
-# suppress an exposure their reasons do not cover.
+# only through the hash-locked Checkov install used by the CI IaC scan.
+# A different dependency declaration changes the premises for that review,
+# even though triage matches only the accepted manifest.
 ASTEVAL_ADVISORIES: Final[frozenset[str]] = frozenset(
     {"GHSA-89v8-rhwq-hf77", "GHSA-9w56-46f6-3qhx"}
 )
@@ -348,13 +370,19 @@ def test_asteval_acceptance_premise_holds() -> None:
     """W7: while the asteval advisories are accepted, asteval is declared by
     the checkov lock and by no other Python dependency manifest.
 
-    Both halves matter. A runtime manifest naming asteval means the accepted
-    entries now hide an alert they were never justified for. The checkov
-    lock no longer naming it means the entries are stale and should be
-    removed rather than left to suppress a future, unrelated alert.
+    A runtime manifest naming asteval changes the exposure and calls for a
+    new review. If the Checkov lock no longer declares asteval, retire the
+    stale allowlist entries.
     """
-    if not ASTEVAL_ADVISORIES & load_allowlist(ALLOWLIST):
+    scopes = {
+        identity for identity in load_allowlist(ALLOWLIST) if identity[0] in ASTEVAL_ADVISORIES
+    }
+    if not scopes:
         pytest.skip("no asteval advisory is accepted")
+    assert all(
+        identity[1:] == ("pip", "asteval", CHECKOV_REQUIREMENTS.relative_to(REPO_ROOT).as_posix())
+        for identity in scopes
+    ), f"The original asteval decisions cover the Checkov lock only: {scopes}."
     manifests = _python_dependency_manifests()
     assert REPO_ROOT / "uv.lock" in manifests and CHECKOV_REQUIREMENTS in manifests
     assert _names_asteval(CHECKOV_REQUIREMENTS), (
@@ -370,3 +398,61 @@ def test_asteval_acceptance_premise_holds() -> None:
         f"asteval is declared outside the checkov install ({elsewhere}); the accepted "
         "asteval advisories in the triage allowlist no longer cover that exposure."
     )
+
+
+@pytest.mark.parametrize(
+    "changed",
+    [
+        {},
+        {"name": "second-package"},
+        {"ecosystem": "npm"},
+        {"manifest_path": "requirements/security/pip-audit/uv.lock"},
+        {"manifest_path": "uv.lock"},
+        {"manifest_path": ""},
+        {"ghsa": "GHSA-1111-2222-3333"},
+    ],
+    ids=[
+        "exact",
+        "package",
+        "ecosystem",
+        "second-manifest",
+        "project-lock",
+        "no-manifest",
+        "new-advisory",
+    ],
+)
+def test_allowlist_matches_exact_alert_scope(tmp_path: Path, changed: dict[str, str]) -> None:
+    args = {
+        "ghsa": "GHSA-89v8-rhwq-hf77",
+        "name": "asteval",
+        "manifest_path": CHECKOV_REQUIREMENTS.relative_to(REPO_ROOT).as_posix(),
+    }
+    allowlist = tmp_path / "allowlist.yml"
+    allowlist.write_text(
+        yaml.safe_dump(
+            {
+                "accepted": [
+                    {
+                        "ghsa_id": args["ghsa"],
+                        "ecosystem": "pip",
+                        "package": args["name"],
+                        "manifest_path": args["manifest_path"],
+                    }
+                ]
+            }
+        ),
+        encoding="utf-8",
+    )
+    accepted = load_allowlist(allowlist)
+    exact = _alert(**args)
+    assert actionable_alerts([exact], accepted) == []
+    if changed:
+        alert = _alert(**(args | changed))
+        assert actionable_alerts([alert], accepted) == [alert]
+
+
+def test_no_published_fix_remains_nonactionable_outside_accepted_scope() -> None:
+    alert = _alert(ghsa="GHSA-wj6h-64fc-37mp", name="ecdsa", fixed=None)
+    assert actionable_alerts([alert], set()) == []
+    alert["security_vulnerability"]["first_patched_version"] = {"identifier": "2.0.0"}
+    assert actionable_alerts([alert], set()) == [alert]

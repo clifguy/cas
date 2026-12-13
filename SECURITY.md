@@ -33,3 +33,32 @@ Out of scope: vulnerabilities in third-party dependencies that are already
 publicly disclosed (report those upstream; this repository tracks them through
 Dependabot and the dependency audits in CI), and findings that require an
 already-compromised host or administrator credentials.
+
+## Reviewing scanner exceptions
+
+The CAS repository owner reviews each recorded exception by its UTC due date
+or when its stated revisit condition occurs, whichever comes first. The
+offline review gate rejects overdue records starting the following UTC day.
+It runs in required CI and the weekly Security workflow. Checkov and
+Dependabot continue to use their committed acceptances until the repository
+owner explicitly renews or retires them. Trivy applies its native expiry.
+
+- **Checkov.** Match each entry in [the review file](infra/checkov-exception-reviews.yml)
+  to the exact file, resource and check ID in [the native baseline](infra/checkov-baseline.json).
+  When retiring an exception, remove both entries and run the ARM scan again.
+- **Dependabot.** Update [the triage allowlist](.github/dependabot-triage-allowlist.yml)
+  for the exact advisory, ecosystem, package and manifest path. Retire the
+  entry when the package no longer needs the deferral. Triage automatically
+  excludes alerts without a published fix.
+- **Trivy.** Use the [native ignore file](.trivyignore.yaml) for the
+  vulnerability ID, `statement` and `expired_at`, with the `owner`,
+  `reviewed_on` and Git `decision_ref`. Retire the entry once the image scan can pass without it.
+
+To renew a Checkov or Dependabot decision, reassess the exact scope and current
+exposure, record the rationale, owner and next revisit condition, update the
+Git decision reference, and set `reviewed_on` and a new `review_due` within
+90 days. Renew Trivy entries by updating the native rationale and setting
+`expired_at` within 90 days of the new `reviewed_on`, along with the owner
+and decision reference. For an offline check, run
+`.venv/bin/python -m scripts.check_scanner_exception_reviews`. Pass
+`--today YYYY-MM-DD` to test a specific UTC date.

@@ -41,6 +41,9 @@ DEFAULT_ALLOWLIST_PATH = (
     Path(__file__).resolve().parent.parent / ".github" / "dependabot-triage-allowlist.yml"
 )
 
+type AlertIdentity = tuple[str, str, str, str]
+ALLOWLIST_IDENTITY_FIELDS = ("ghsa_id", "ecosystem", "package", "manifest_path")
+
 # GitHub reports severity as critical/high/medium/low on the vulnerability and
 # critical/high/moderate/low on the advisory; rank both spellings together.
 _SEVERITY_RANK = {"critical": 0, "high": 1, "medium": 2, "moderate": 2, "low": 3}
@@ -49,14 +52,11 @@ _SEVERITY_RANK = {"critical": 0, "high": 1, "medium": 2, "moderate": 2, "low": 3
 # --- pure logic -------------------------------------------------------------
 
 
-def actionable_alerts(alerts: list[dict[str, Any]], allowlist: set[str]) -> list[dict[str, Any]]:
-    """Keep open alerts that have a published fix and are not allowlisted.
-
-    An alert is actionable iff it is ``open``, carries a non-null
-    ``first_patched_version`` (an upstream fix exists), and its advisory id is
-    not in ``allowlist``. Filtering on fix-availability is what makes the
-    downstream issue track actionable work rather than raw alert count.
-    """
+def actionable_alerts(
+    alerts: list[dict[str, Any]],
+    allowlist: set[AlertIdentity],
+) -> list[dict[str, Any]]:
+    """Keep fixable open alerts outside the exact accepted dependency scope."""
     result: list[dict[str, Any]] = []
     for alert in alerts:
         if alert.get("state") != "open":
@@ -64,8 +64,15 @@ def actionable_alerts(alerts: list[dict[str, Any]], allowlist: set[str]) -> list
         vuln = alert.get("security_vulnerability") or {}
         if not (vuln.get("first_patched_version") or {}).get("identifier"):
             continue
-        ghsa = (alert.get("security_advisory") or {}).get("ghsa_id")
-        if ghsa in allowlist:
+        dependency = alert.get("dependency") or {}
+        package = dependency.get("package") or {}
+        identity = (
+            (alert.get("security_advisory") or {}).get("ghsa_id"),
+            package.get("ecosystem"),
+            package.get("name"),
+            dependency.get("manifest_path"),
+        )
+        if identity in allowlist:
             continue
         result.append(alert)
     return result
@@ -117,20 +124,20 @@ def decide_action(actionable: list[dict[str, Any]], existing_open_issue: int | N
     return "close" if existing_open_issue is not None else "noop"
 
 
-def load_allowlist(path: str | Path) -> set[str]:
-    """Read accepted-risk advisory ids from the allowlist file.
-
-    The file is a mapping with an ``accepted`` list of ``{ghsa_id, reason}``
-    entries. A missing file is an empty allowlist, not an error.
-    """
+def load_allowlist(path: str | Path) -> set[AlertIdentity]:
+    """Load exact identities. Review dates are enforced by the CI gate."""
     p = Path(path)
     if not p.is_file():
         return set()
     data = yaml.safe_load(p.read_text(encoding="utf-8")) or {}
-    accepted = data.get("accepted") or []
-    return {
-        entry["ghsa_id"] for entry in accepted if isinstance(entry, dict) and entry.get("ghsa_id")
-    }
+    accepted: set[AlertIdentity] = set()
+    for entry in data.get("accepted") or []:
+        if not isinstance(entry, dict):
+            continue
+        identity = tuple(entry.get(key) for key in ALLOWLIST_IDENTITY_FIELDS)
+        if all(isinstance(value, str) and value.strip() for value in identity):
+            accepted.add(identity)
+    return accepted
 
 
 # --- I/O edge ---------------------------------------------------------------
