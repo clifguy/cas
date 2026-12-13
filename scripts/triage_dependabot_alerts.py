@@ -1,12 +1,10 @@
 #!/usr/bin/env python3
 """Triage open Dependabot alerts into a single tracking issue.
 
-Polls the repository's open Dependabot alerts, keeps only the *actionable*
-ones (an upstream fix is published and the advisory is not on the accepted-risk
-allowlist), and reconciles one tracking issue: opened when actionable alerts
-appear, updated in place while they persist, closed once they clear. Advisories
-with no published fix are excluded automatically, so the issue reflects work
-that can actually be done rather than raw alert volume.
+Track open alerts with a published fix unless the advisory, ecosystem,
+package and manifest path all match an accepted decision. Open one issue
+when actionable alerts appear, update it while they persist and close it
+when they clear.
 
 The alerts read needs a token with Dependabot-alerts read access — the built-in
 Actions token cannot read that endpoint — supplied via ``GH_DEPENDABOT_TOKEN``.

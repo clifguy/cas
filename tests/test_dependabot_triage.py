@@ -1,10 +1,9 @@
 """Tests for the Dependabot alert triage script and its workflow.
 
-The triage script polls open Dependabot alerts, keeps only the *actionable*
-ones (a fix is published and the advisory is not on an accepted-risk
-allowlist), and opens / updates / closes a single tracking issue. These tests
-exercise the pure filter / format / decide logic directly and assert the
-structural shape of the scheduled workflow and the allowlist file.
+The script tracks fixable open alerts in one issue. It excludes an alert
+only when its advisory, ecosystem, package and manifest path match an
+accepted decision. These tests exercise filtering, formatting and issue
+decisions and check the scheduled workflow and allowlist.
 
 The I/O edge (GitHub API read, issue mutation) is intentionally thin and is
 verified out-of-band via the workflow's manual dispatch; only the pure logic
