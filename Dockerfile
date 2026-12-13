@@ -27,9 +27,8 @@
 # rebuilt when it does not. The image workflow passes the date as the
 # APT_REFRESH build arg, so its same-day builds can share that layer and none
 # serves it more than a day stale.
-# The embedder layer is fetched at pinned commits, its remote code checked
-# against pinned digests before it is imported. A moving tag would break even
-# the weaker guarantee, and break it silently.
+# The embedder uses a model snapshot pinned to a commit and the installed
+# Transformers implementation selected by the Python lockfile.
 # Keep the readable tag ahead of the digest when bumping.
 #
 # Every pin below sits on a FROM line, and has to stay on one. Dependabot's
@@ -75,9 +74,8 @@ COPY sage/ ./sage/
 COPY app/backend/ ./app/backend/
 RUN uv sync --locked --no-dev --extra ocr
 
-# Pre-bake the Nomic embedder weights and remote code, at their pinned
-# commits, so the runtime loads them with no HuggingFace egress at first vault
-# init.
+# Pre-bake the pinned Nomic model snapshot via the native loader so the
+# runtime needs no Hugging Face egress at first vault init.
 RUN .venv/bin/python -c "from sage.adapters.embedding_nomic import NomicEmbeddingProvider; NomicEmbeddingProvider()"
 
 # --------------------------------------------------------------------------

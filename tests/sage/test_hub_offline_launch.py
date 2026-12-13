@@ -1,6 +1,6 @@
 """The local launcher runs the Hugging Face client offline once pinned models are cached.
 
-Every pinned model and remote-code snapshot the stack will load is looked up
+Every pinned model snapshot the stack will load is looked up
 in the local Hub cache. When all are present the launcher sets
 ``HF_HUB_OFFLINE`` before any Hub client is imported, so an established
 installation makes no network request at startup; a first run, with something
@@ -12,10 +12,10 @@ import sys
 import pytest
 
 from sage.adapters import hub_cache
-from sage.adapters.embedding_nomic import MODEL_PINS, NOMIC_MODEL_NAME
+from sage.adapters.embedding_nomic import MODEL_REVISIONS, NOMIC_MODEL_NAME
 from sage.config import SageCoreConfig, StackAbstractionConfig
 
-PIN = MODEL_PINS[NOMIC_MODEL_NAME]
+NOMIC_REVISION = MODEL_REVISIONS[NOMIC_MODEL_NAME]
 MLX_MODEL = "mlx-community/Example-4bit"
 MLX_REVISION = "8b2b98c00a6b4d291155e4890773ca8f769aee53"
 
@@ -23,7 +23,7 @@ _NOMIC_FILES = (
     "config.json",
     "model.safetensors",
     "tokenizer.json",
-    "modules.json",
+    "tokenizer_config.json",
     "1_Pooling/config.json",
 )
 _MLX_FILES = ("config.json", "model.safetensors", "tokenizer.json")
@@ -37,11 +37,9 @@ def _snapshot(cache, repo: str, revision: str, files) -> None:
         path.write_text("x")
 
 
-def _populate(cache, *, mlx: bool = True, code: bool = True, nomic: bool = True) -> None:
+def _populate(cache, *, mlx: bool = True, nomic: bool = True) -> None:
     if nomic:
-        _snapshot(cache, NOMIC_MODEL_NAME, PIN.revision, _NOMIC_FILES)
-    if code:
-        _snapshot(cache, PIN.code_repo, PIN.code_revision, tuple(PIN.code_sha256))
+        _snapshot(cache, NOMIC_MODEL_NAME, NOMIC_REVISION, _NOMIC_FILES)
     if mlx:
         _snapshot(cache, MLX_MODEL, MLX_REVISION, _MLX_FILES)
 
@@ -85,7 +83,6 @@ def test_all_pinned_snapshots_cached_sets_offline(monkeypatch, cache):
     "missing",
     [
         pytest.param({"nomic": False}, id="embedding-weights"),
-        pytest.param({"code": False}, id="remote-code"),
         pytest.param({"mlx": False}, id="abstraction-weights"),
     ],
 )

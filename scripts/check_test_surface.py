@@ -158,6 +158,64 @@ _CONFORMANCE_STREAMS: Final[str] = (
 )
 
 KNOWN_TEST_REMOVALS: Final[dict[str, str]] = {
+    (
+        "tests/sage/test_embedding_nomic_pins.py::"
+        "test_every_remote_code_resolution_uses_the_pinned_code_revision"
+    ): ("Native NomicBert has no downloaded Python code to pin, hash or import"),
+    ("tests/sage/test_embedding_nomic_pins.py::test_loaded_modeling_code_is_the_pinned_commit"): (
+        "Native NomicBert has no downloaded Python code to pin, hash or import"
+    ),
+    ("tests/sage/test_embedding_nomic_pins.py::test_missing_code_file_refuses_before_import"): (
+        "Native NomicBert has no downloaded Python code to pin, hash or import"
+    ),
+    (
+        "tests/sage/test_embedding_nomic_pins.py::"
+        "test_post_load_check_refuses_a_pinned_file_name_with_other_bytes"
+    ): ("Native NomicBert has no downloaded Python code to pin, hash or import"),
+    (
+        "tests/sage/test_embedding_nomic_pins.py::"
+        "test_post_load_check_refuses_an_unpinned_file_under_the_pinned_commit"
+    ): ("Native NomicBert has no downloaded Python code to pin, hash or import"),
+    (
+        "tests/sage/test_embedding_nomic_pins.py::"
+        "test_post_load_check_refuses_genuine_code_imported_under_another_commit"
+    ): ("Native NomicBert has no downloaded Python code to pin, hash or import"),
+    ("tests/sage/test_embedding_nomic_pins.py::test_tampered_code_digest_refuses_before_import"): (
+        "Native NomicBert has no downloaded Python code to pin, hash or import"
+    ),
+    (
+        "tests/sage/test_embedding_nomic_pins.py::test_tampered_imported_copy_refuses_before_import"
+    ): ("Native NomicBert has no downloaded Python code to pin, hash or import"),
+    ("tests/sage/test_embedding_nomic_pins.py::test_unavailable_code_revision_refuses_the_load"): (
+        "Native NomicBert has no downloaded Python code to pin, hash or import"
+    ),
+    ("tests/sage/test_embedding_nomic_log_filter.py::test_filter_swallows_keys_matched_warning"): (
+        "Native NomicBert no longer emits the remote-code weight-load log warning"
+    ),
+    (
+        "tests/sage/test_embedding_nomic_log_filter.py::"
+        "test_filter_passes_scaled_dot_product_warning"
+    ): ("Native NomicBert no longer emits the remote-code weight-load log warning"),
+    ("tests/sage/test_embedding_nomic_log_filter.py::test_filter_passes_partial_match"): (
+        "Native NomicBert no longer emits the remote-code weight-load log warning"
+    ),
+    ("tests/sage/test_embedding_nomic_log_filter.py::test_filter_passes_non_warning_records"): (
+        "Native NomicBert no longer emits the remote-code weight-load log warning"
+    ),
+    (
+        "tests/sage/test_embedding_nomic_log_filter.py::"
+        "test_install_suppresses_named_child_logger_at_root_handler"
+    ): ("Native NomicBert no longer emits the remote-code weight-load log warning"),
+    ("tests/sage/test_embedding_nomic_log_filter.py::test_install_is_idempotent"): (
+        "Native NomicBert no longer emits the remote-code weight-load log warning"
+    ),
+    (
+        "tests/sage/test_embedding_nomic_log_filter.py::test_install_falls_back_to_lastResort_when_root_unconfigured"
+    ): ("Native NomicBert no longer emits the remote-code weight-load log warning"),
+    (
+        "tests/sage/test_hub_offline_launch.py::"
+        "test_any_pinned_snapshot_missing_stays_online[remote-code]"
+    ): ("The embedding cache no longer requires a remote-code snapshot"),
     ("tests/infra/test_security_lockfile_regeneration.py::test_compile_failure_is_not_a_pass"): (
         "renamed test_resolve_failure_is_not_a_pass: the security-tool locks are uv "
         "projects checked by `uv lock --check`, so the failure is a resolve, not a "

@@ -213,11 +213,14 @@ class TestNomicEmbeddingProvider:
         model lookup itself rather than from the missing pin, which
         test_embedding_nomic_pins covers separately.
         """
-        from sage.adapters.embedding_nomic import MODEL_PINS, NOMIC_MODEL_NAME
+        from sage.adapters.embedding_nomic import MODEL_REVISIONS, NOMIC_MODEL_NAME
 
-        monkeypatch.setitem(MODEL_PINS, "nonexistent-model-xyz", MODEL_PINS[NOMIC_MODEL_NAME])
-        with pytest.raises(RuntimeError, match="nonexistent-model-xyz"):
+        monkeypatch.setitem(
+            MODEL_REVISIONS, "nonexistent-model-xyz", MODEL_REVISIONS[NOMIC_MODEL_NAME]
+        )
+        with pytest.raises(RuntimeError, match="nonexistent-model-xyz") as error:
             NomicEmbeddingProvider(model_name="nonexistent-model-xyz")
+        assert isinstance(error.value.__cause__, OSError)
 
 
 async def test_stub_content_store_reports_zero_retained_versions():

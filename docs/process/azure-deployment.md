@@ -433,10 +433,9 @@ possibly differently, once it does not. The build also keys that layer to the
 UTC date (the `APT_REFRESH` build arg), so the cache serves it only to builds on
 the same day: a deploy on a later day than its commit's `main` run re-resolves
 it even when every cache entry survives, picking up whatever Debian security
-fixes have been published since. The embedder weights and remote code are
-fetched at pinned commits and checked against pinned digests, so they do not
-float. What the pins guarantee is the stronger half of the recipe; the cache
-supplies the rest, for as long as it survives and the day has not turned.
+fixes have been published since. The embedder weights come from a pinned model
+revision, and the implementation comes from the locked Transformers package.
+The cache preserves the apt layer while it survives on the same UTC day.
 
 Which makes it worth knowing who fills that cache. It is written from two places
 only — the daily `image-cache` build of `main`, and the deploy dispatch itself —
