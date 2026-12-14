@@ -356,3 +356,16 @@ def test_vss_b2_load_config_loads_refused_adapter_defaults_with_a_warning(
     matching = [r.getMessage() for r in caplog.records if "loaded leniently" in r.getMessage()]
     assert len(matching) == 1
     assert "adapter_defaults.pdf.max_pages" in matching[0]
+
+
+def test_has_local_tree_is_true_for_filesystem_and_false_for_document_store(tmp_path):
+    local = FilesystemVaultSourceStore(tmp_path)
+    remote = DocumentStoreVaultSourceStore(StackDocumentStoreConfig())
+
+    assert isinstance(VaultSourceStore.has_local_tree, property)
+    assert VaultSourceStore.has_local_tree.fset is None
+    assert local.has_local_tree is True
+    assert remote.has_local_tree is False
+    assert _TranslatingVaultSourceStore(local).has_local_tree is True
+    assert _TranslatingVaultSourceStore(remote).has_local_tree is False
+    assert "has_local_tree" not in SOURCE_BYTE_METHOD_NAMES

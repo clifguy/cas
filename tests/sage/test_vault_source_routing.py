@@ -1407,3 +1407,36 @@ async def test_vsbb_073_projection_failure_that_is_not_a_valueerror_is_respelled
     message = str(excinfo.value)
     assert message == "library could not read unwrapped.md", message
     assert str(tmp_vault_dir / "sources") not in message, message
+
+
+def test_source_lookup_and_projection_follow_has_local_tree(ingestion_service, tmp_path):
+    from sage.config import StackDocumentStoreConfig
+    from sage.services.vault_source_errors import wrap_vault_source_store
+    from sage.vault_source_binding import DocumentStoreVaultSourceStore
+    from tests.helpers.fake_graph_client import FakeGraphClient
+
+    vault_id = "test_vault"
+    source = "report.md"
+    storage_root = tmp_path / "sources"
+    local_file = storage_root / source
+    local_file.write_bytes(b"# Local copy")
+    delivered = tmp_path / "delivered.md"
+    delivered.write_bytes(b"# Store copy")
+    remote = wrap_vault_source_store(
+        DocumentStoreVaultSourceStore(StackDocumentStoreConfig(), client=FakeGraphClient())
+    )
+    remote.write_source(vault_id, storage_root, source, delivered)
+
+    assert ingestion_service._contained_local_source(remote, storage_root, source, source) is None
+    with ingestion_service._project_source(remote, storage_root, source) as projected:
+        assert projected != local_file
+        assert projected.name == source
+        assert projected.read_bytes() == b"# Store copy"
+
+    local = wrap_vault_source_store(_RaisingReadStore(tmp_path))
+    assert ingestion_service._contained_local_source(local, storage_root, source, source) == (
+        local_file.resolve()
+    )
+    with ingestion_service._project_source(local, storage_root, source) as projected:
+        assert projected == local_file
+        assert projected.read_bytes() == b"# Local copy"

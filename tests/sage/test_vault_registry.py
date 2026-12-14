@@ -1062,3 +1062,27 @@ def json_roundtrip(value: dict) -> dict:
     import json
 
     return json.loads(json.dumps(value))
+
+
+async def test_reload_rereads_a_declaration_from_a_store_with_no_local_tree(
+    minimal_vault_config_dict, monkeypatch
+):
+    from sage.config import StackDocumentStoreConfig
+    from sage.services.vault_source_errors import wrap_vault_source_store
+    from sage.vault_source_binding import DocumentStoreVaultSourceStore
+    from tests.helpers.fake_graph_client import FakeGraphClient
+
+    binding = DocumentStoreVaultSourceStore(StackDocumentStoreConfig(), client=FakeGraphClient())
+    store = wrap_vault_source_store(binding)
+    vault_id = "test_vault"
+    service, _, captured = _pathless_reload(
+        minimal_vault_config_dict, monkeypatch, from_declaration=True, store=store
+    )
+    edited = json_roundtrip(minimal_vault_config_dict)
+    edited["vault"]["name"] = "Edited In Document Store"
+    store.write_config(vault_id, edited)
+
+    report = await service.reload_vault(vault_id)
+
+    assert report.reloaded is True
+    assert captured["config"].vault.name == "Edited In Document Store"

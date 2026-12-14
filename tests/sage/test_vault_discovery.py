@@ -412,7 +412,7 @@ async def test_create_app_with_in_memory_configs_list_still_works(
         assert set(app.state.vault_registry.keys()) == {"vault_one", "vault_two"}
 
 
-async def test_f10_reload_round_trips_on_disk_yaml_edit_through_lifespan(
+async def test_reload_rereads_an_edited_declaration_under_the_bound_root(
     vault_root, minimal_vault_config_dict, monkeypatch
 ):
     """#16: F10 invariant — the documented contract for ``reload_vault``
@@ -431,7 +431,12 @@ async def test_f10_reload_round_trips_on_disk_yaml_edit_through_lifespan(
 
     monkeypatch.setenv("SAGE_TEST_STUB_PROVIDERS", "1")
 
+    # Give the default root a valid declaration for the same vault so
+    # reading it accidentally produces a stale name, rather than a missing file.
+    unbound_root = vault_root.with_name("unbound")
+    monkeypatch.setenv("SAGE_VAULT_ROOT", str(unbound_root))
     vault_id = "f10_vault"
+    _materialize_vault(unbound_root, vault_id, minimal_vault_config_dict)
     config_path = _materialize_vault(vault_root, vault_id, minimal_vault_config_dict)
 
     app = create_app(
@@ -471,3 +476,21 @@ async def test_f10_reload_round_trips_on_disk_yaml_edit_through_lifespan(
         rebuilt = app.state.vault_registry[vault_id]
         assert isinstance(rebuilt.content_store, StubContentStore)
         assert rebuilt.content_store_factory is not None
+
+
+async def test_load_vault_config_by_id_returns_none_without_a_declaration(
+    vault_root, minimal_vault_config_dict, monkeypatch
+):
+    import sage.mcp_init as sage_mcp_init
+    import sage.vault_management as vault_management
+
+    monkeypatch.setattr(sage_mcp_init, "_vault_root", vault_root)
+    vault_id = "test_vault"
+    config_path = _materialize_vault(vault_root, vault_id, minimal_vault_config_dict)
+    expected = yaml.safe_load(config_path.read_text())
+
+    assert hasattr(vault_management, "load_vault_config_by_id"), "vault-id loader is missing"
+    loaded = await vault_management.load_vault_config_by_id(vault_id)
+    assert loaded.vault.id == expected["vault"]["id"]
+    assert loaded.vault.name == expected["vault"]["name"]
+    assert await vault_management.load_vault_config_by_id("absent") is None

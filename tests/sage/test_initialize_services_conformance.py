@@ -510,3 +510,16 @@ def test_transport_surface_is_complete():
         f"Missing: {expected_labels - actual_labels!r}, "
         f"Extra: {actual_labels - expected_labels!r}."
     )
+
+
+def test_services_and_initializers_carry_no_config_path():
+    from dataclasses import fields
+
+    assert "config_path" not in {field.name for field in fields(sage_mcp_init.SAGEServices)}
+    for initialize in (
+        initialize_services,
+        sage_mcp_init.reload_vault_in_registry,
+        sage_app._initialize_vault,
+    ):
+        assert "config_path" not in inspect.signature(initialize).parameters
+    assert "config_path" not in REQUIRED_TRANSPORT_KWARGS
