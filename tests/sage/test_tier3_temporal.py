@@ -75,6 +75,8 @@ def _doc_types() -> list[dict]:
                     "label": {"type": "string"},
                     "count": {"type": "integer"},
                     "link": {"type": "string", "format": "uri"},
+                    "mixed": {"type": ["string", "integer"], "format": "date-time"},
+                    "untyped": {"format": "date-time"},
                     "times": {
                         "type": "array",
                         "items": {"type": "string", "format": "date-time"},
@@ -471,6 +473,24 @@ async def test_sort_on_a_plain_string_stays_textual(corpus, retrieval):
     assert corpus.names(ids) == ["local", "utc"]
 
 
+@pytest.mark.parametrize("field", ["mixed", "untyped", "link"])
+async def test_only_a_string_declared_a_date_is_temporal(corpus, retrieval, field):
+    """A field admitting another type, or declaring none, keeps text semantics.
+
+    So does one declaring another format. Text order puts the later moment
+    first, so reading the field as a date would reverse the sort.
+    """
+    await corpus.add_legacy("earlier", "event", {field: "2026-12-11T21:02:14Z"})
+    await corpus.add_legacy("later", "event", {field: "2026-12-11T15:02:15-06:00"})
+    ids = await _catalog(retrieval, sort_by=f"tier3:{field}", sort_order="asc")
+    assert corpus.names(ids) == ["later", "earlier"]
+
+    assert await _catalog(retrieval, tier3={field: "2026-12-11T21:02:15Z"}) == []
+    with pytest.raises(SAGEError) as excinfo:
+        await _catalog(retrieval, tier3={field: {"gte": "2026-01-01T00:00:00Z"}})
+    assert excinfo.value.code == "invalid_filter_shape"
+
+
 # ---------------------------------------------------------------------------
 # Exact match
 # ---------------------------------------------------------------------------
@@ -506,6 +526,24 @@ async def test_unnarrowed_exact_filter_keeps_text_equality_elsewhere(corpus, ret
     await corpus.add("other_text", "note", {"at": "2026-12-11T21:02:15Z"})
     ids = await _catalog(retrieval, doc_type=None, tier3={"at": "2026-12-11T15:02:15-06:00"})
     assert set(corpus.names(ids)) == {"event", "same_text"}
+
+
+@pytest.mark.parametrize("stored", ["2026-12-11", "2026-12-11T21:02:15"])
+async def test_near_miss_legacy_value_is_found_by_its_text(corpus, retrieval, stored):
+    """A date alone, or a date-time without a timezone, in a date-time field."""
+    await corpus.add("sound", "event", {"at": "2026-12-11T21:02:15Z"})
+    await corpus.add_legacy("near_miss", "event", {"at": stored})
+    assert corpus.names(await _catalog(retrieval, tier3={"at": stored})) == ["near_miss"]
+
+
+async def test_date_time_literal_reads_a_date_field_as_text(corpus, retrieval):
+    """Unnarrowed, only the doc_type declaring a date-time matches by instant."""
+    await corpus.add("milestone", "milestone", {"due": "2026-12-11T21:02:15Z"})
+    await corpus.add_legacy("legacy", "event", {"due": "2026-12-11T21:02:15Z"})
+    same = await _catalog(retrieval, doc_type=None, tier3={"due": "2026-12-11T21:02:15Z"})
+    other = await _catalog(retrieval, doc_type=None, tier3={"due": "2026-12-11T15:02:15-06:00"})
+    assert set(corpus.names(same)) == {"milestone", "legacy"}
+    assert corpus.names(other) == ["milestone"]
 
 
 async def test_malformed_literal_finds_the_legacy_value_by_text(corpus, retrieval):

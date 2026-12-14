@@ -429,8 +429,8 @@ _SEARCH_FILTERS = _discover_param(
         "must all match; null matches a null or absent field. A field "
         'declared as a list of scalars also takes {"contains": v} or {"any"|"all"|"none": '
         "[...]}, operands checked against its schema. One declared format: date or "
-        'date-time also takes {"gt"|"gte"|"lt"|"lte": bound}, combinable; date-time '
-        "literals match by instant. "
+        'date-time also takes {"gt"|"gte"|"lt"|"lte": bound}, combinable; '
+        "a scalar date-time literal matches by instant. "
         "``provenance`` matches created_/last_modified_ by, client or agent "
         "likewise; agents by name."
     ),

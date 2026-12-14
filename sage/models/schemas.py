@@ -4287,9 +4287,7 @@ class DiscoverRequest(BaseModel):
         description=(
             "When true, include the `semantic_abstract` field on each "
             "returned chunk's document record. Off by default because "
-            "abstracts are large strings and inflate the response "
-            "payload; turn on when the caller needs to inspect or "
-            "display abstracts. Applies to semantic and keyword modes."
+            "abstracts are large and inflate the response. Applies to semantic and keyword modes."
         ),
     )
     min_relevance: float | None = Field(
@@ -4297,10 +4295,8 @@ class DiscoverRequest(BaseModel):
         description=(
             "Minimum relevance score (0.0-1.0) required for a chunk to "
             "appear in results. Null (default) applies no threshold. "
-            "Used to suppress weak matches when the caller wants tight "
-            "precision; the filter is applied after ranking and before "
-            "limit is applied, so weak-match suppression may reduce the "
-            "returned result count below the requested limit."
+            "Suppresses weak matches after ranking and before limit is "
+            "applied, so fewer results than the limit may return."
         ),
     )
     sort_by: CatalogSortKey | None = Field(
@@ -4311,8 +4307,11 @@ class DiscoverRequest(BaseModel):
             "Ignored by other retrieval modes. Ties are broken by document "
             "id, so the order is total and paging a filtered set returns each "
             "document exactly once. tier3:<field> sorts on a scalar "
-            "typed-metadata field, documents lacking it last; a field "
-            "declared format: date or date-time sorts chronologically."
+            "typed-metadata field, documents lacking it last; a string "
+            "field declared format: date or date-time sorts chronologically, "
+            "a value outside the format last; the sort is refused "
+            "(invalid_parameter) where doc_types in scope declare it in "
+            "different formats."
         ),
     )
     sort_order: SortOrder | None = Field(

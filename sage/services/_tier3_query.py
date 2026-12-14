@@ -244,13 +244,12 @@ def field_kind(schema: object) -> FieldKind:
 def temporal_format(schema: dict) -> TemporalFormat | None:
     """The temporal format a resolved property declares, or None.
 
-    The format of a string: a property admitting another non-null type is
-    not read as temporal, since its values need not name a moment.
+    The format of a string: a property declaring no type, or admitting
+    another non-null one, is not read as temporal, since its values need not
+    name a moment.
     """
     fmt = schema.get("format")
-    if fmt not in EXPECTATIONS or field_kind(schema) != "scalar":
-        return None
-    return fmt if _declared_types(schema) <= {"string"} else None
+    return fmt if fmt in EXPECTATIONS and _declared_types(schema) == {"string"} else None
 
 
 def _item_candidates(items: dict) -> list[object]:

@@ -23,7 +23,10 @@ for_callers: >-
   fields now sort chronologically, an exact date-time filter matches every spelling
   of the same instant, and both formats accept range filters, for example
   {"gte": "2026-01-01", "lt": "2026-02-01"}. Sorting by a field that document
-  types declare in different formats now needs a doc_type filter.
+  types declare in different formats, or that only some declare with a date format,
+  now needs a doc_type filter. On a list of dates, the contains, any, all and none
+  operators still compare text, but refuse an operand outside the declared format
+  with invalid_filter_shape. Leap seconds are refused.
 exemption:
   kind: data-integrity
   reason: >-
