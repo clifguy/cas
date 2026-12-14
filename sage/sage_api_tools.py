@@ -437,11 +437,7 @@ _SEARCH_FILTERS = _discover_param(
 _SEARCH_LIMIT = _discover_param(
     int,
     "limit",
-    mcp=(
-        "Range 0-100; default 10. Catalog mode supports pagination via limit + "
-        "offset. Pass limit=0 to receive total_available alone, with no "
-        "results, as an existence or count check."
-    ),
+    mcp=("Range 0-100; default 10. Catalog mode supports pagination via limit + offset."),
 )
 
 _SEARCH_SCOPE = _discover_param(
@@ -2493,7 +2489,8 @@ def register_sage_tools(
         The queue is paged in document-id order with ``limit`` and
         ``offset``, and ``total_available`` counts the whole queue. Under
         ``response_mode=light`` each row is a ``DocumentSummaryLight``
-        rather than a ``PendingMetadataItem``.
+        rather than a ``PendingMetadataItem``; both carry the document's
+        ``version_token``.
 
         Error modes:
         - ``invalid_vault_id`` (400)

@@ -2336,6 +2336,7 @@ class PostgresGraphStore(GraphStore):
                 f")\n"
                 f"SELECT t.*, "
                 f"d.id AS d_id, d.title, d.lifecycle_status, d.source_type, "
+                f"d.version_token::text AS d_version_token, "
                 f"d.source_path, d.version_label, d.project, d.doc_type, "
                 f"d.tags::text AS tags, "
                 f"d.document_date AS d_document_date, "
@@ -2375,6 +2376,7 @@ class PostgresGraphStore(GraphStore):
                     "d_media_properties": row.get("d_media_properties"),
                     "d_title": row["title"],
                     "d_lifecycle_status": row["lifecycle_status"],
+                    "d_version_token": row["d_version_token"],
                     "d_source_type": row["source_type"],
                     "d_source_path": row["source_path"],
                     "d_version_label": row["version_label"],

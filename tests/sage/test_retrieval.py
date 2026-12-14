@@ -121,6 +121,7 @@ def _make_doc(
     relocated_from: RelocationPointer | None = None,
     relocated_to: RelocationPointer | None = None,
     media_properties: dict | None = None,
+    version_token: str = "1",  # noqa: S107 -- document version, not a secret
 ) -> Document:
     now = datetime.now(timezone.utc)
     return Document(
@@ -149,6 +150,7 @@ def _make_doc(
         relocated_from=relocated_from,
         relocated_to=relocated_to,
         media_properties=media_properties,
+        version_token=version_token,
     )
 
 
@@ -6082,6 +6084,8 @@ def _doc_with_every_summary_field() -> Document:
             relocated_at=datetime(2026, 5, 19, 9, 0, tzinfo=timezone.utc),
         ),
         media_properties={"media_type": "image/webp", "width": 640, "height": 480},
+        # Not ``Document``'s default, which a projection could report unread.
+        version_token="4",
     )
 
 

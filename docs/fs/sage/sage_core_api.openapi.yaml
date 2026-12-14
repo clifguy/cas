@@ -223,11 +223,9 @@ paths:
         - **catalog**: Filter-only document enumeration via SQL. No vector
           search, no chunk content. A query is refused, since catalog
           enumerates by filter. Supports pagination via limit +
-          offset. Pass `limit=0` to receive `total_available` alone, with no
-          results, as an existence or count check. It is also the only mode
-          the `edges` and `facets` targets accept, so a request naming one of
-          those and no mode resolves to catalog; naming another mode
-          explicitly is still refused.
+          offset. It is also the only mode the `edges` and `facets` targets
+          accept, so a request naming one of those and no mode resolves to
+          catalog; naming another mode explicitly is still refused.
 
         - **deterministic**: Exact content extraction by document ID and heading
           path. Bypasses vector search entirely. Used for governed content
@@ -2988,9 +2986,9 @@ paths:
         The queue is paged in document-id order with `limit` and
         `offset`, and `total_available` counts the whole queue. Under
         `response_mode=light` each row is a `DocumentSummaryLight`
-        rather than a `PendingMetadataItem`; when `response_mode` is
-        omitted, a page of more than five rows is light and a smaller
-        one is full.
+        rather than a `PendingMetadataItem`; both carry the document's
+        `version_token`. When `response_mode` is omitted, a page of more
+        than five rows is light and a smaller one is full.
       tags: [Pending Metadata]
       parameters:
         - $ref: "#/components/parameters/VaultId"
@@ -5627,6 +5625,15 @@ components:
         lifecycle_status:
           type: string
           description: Current lifecycle state of the document (active, archived, etc.).
+        version_token:
+          type: string
+          description: >-
+            The document's version, an opaque string equal to the
+            `version_token` `get_document` returns. Compare two reads for
+            equality, never order: a different value means the document
+            changed. Pass it as `expected_version` to a metadata patch or
+            as `expected_head_version` to a supersede. Pipeline work does
+            not advance it.
         source_type:
           $ref: "#/components/schemas/SourceType"
         version_label:
@@ -5708,8 +5715,9 @@ components:
         Stripped DocumentSummary returned by `search` with
         `target="documents", mode="catalog", response_mode="light"`,
         and by `list_pending_metadata` under `response_mode="light"`.
-        Carries only the identity columns plus the two fields
-        most callers need for triage (doc_type and tier3_metadata).
+        Carries only the identity columns, the version_token that shows
+        whether a document changed between two listings, and the two
+        fields most callers need for triage (doc_type and tier3_metadata).
         Other DocumentSummary fields (source_type, source_path,
         version_label, project, tags, document_date, source_modified_at,
         semantic_abstract) are intentionally absent to keep bulk catalog
@@ -5743,6 +5751,15 @@ components:
         lifecycle_status:
           type: string
           description: Current lifecycle state of the document (active, archived, etc.).
+        version_token:
+          type: string
+          description: >-
+            The document's version, an opaque string equal to the
+            `version_token` `get_document` returns. Compare two reads for
+            equality, never order: a different value means the document
+            changed. Pass it as `expected_version` to a metadata patch or
+            as `expected_head_version` to a supersede. Pipeline work does
+            not advance it.
         doc_type:
           type: [string, "null"]
           description: Vault-domain document type from the doc_types vocabulary; null when not classified.
@@ -6072,7 +6089,9 @@ components:
             default is full-equivalent. (documents+semantic/keyword)
             `light` suppresses chunk_content; `full` includes it.
             (documents+deterministic) ignored; deterministic always
-            returns chunk content.
+            returns chunk content. Document rows carry an opaque
+            `version_token`: compare for equality, not order, to find
+            changes.
         facet_fields:
           type: [array, "null"]
           items:

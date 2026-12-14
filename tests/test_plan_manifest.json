@@ -52,7 +52,7 @@
         "docs/fs/sage/lifecycle.schema.json",
         "docs/fs/sage/vault_config.schema.json"
       ],
-      "test_count": 200,
+      "test_count": 201,
       "decision_date": "2026-04-06"
     },
     {
