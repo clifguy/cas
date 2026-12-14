@@ -574,14 +574,14 @@ async def test_snapshot_runs_when_the_schema_is_present(built_vault):
 
 # ---------------------------------------------------------------------------
 # D.26 -- document-store binding: the retained-source tree is removed as a store
-# op even though config_locator returns None (no filesystem locator, so nothing
-# enters the per-target guard). Guards the cloud teardown path (CAS-ADR-043).
+# op even without a local tree (CAS-ADR-043).
 # ---------------------------------------------------------------------------
 
 
 class _FakeDocStoreSourceStore:
-    """A document-store-like source store: no filesystem locator (``config_locator``
-    returns ``None``), recording the teardown store ops the core issues."""
+    """Record teardown operations for a binding with no local tree."""
+
+    has_local_tree = False
 
     def __init__(self):
         self.deleted_trees = []
@@ -597,17 +597,8 @@ class _FakeDocStoreSourceStore:
         self.deleted_configs.append(vault_id)
 
 
-async def test_delete_source_tree_called_when_config_locator_returns_none(tmp_path):
-    """A binding with no filesystem locator (``config_locator`` -> ``None``, the
-    cloud document store) still has its retained-source tree removed via the port,
-    like ``delete_config`` -- otherwise the external source tree is orphaned while
-    the schema and config are removed.
-
-    Anti-coincidental-pass: fails under the per-target guard alone, where the
-    source-tree removal is gated on ``"storage_root" in guarded``; with
-    ``config_locator`` returning ``None`` that key is never present, so
-    ``delete_source_tree`` is skipped.
-    """
+async def test_delete_source_tree_called_when_the_binding_has_no_local_tree(tmp_path):
+    """Remove retained sources even when there is no local tree to guard."""
     store = _FakeDocStoreSourceStore()
     prov = _SpyProvisioner()
     rc = await delete_vault(

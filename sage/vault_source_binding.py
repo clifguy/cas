@@ -307,6 +307,11 @@ class VaultSourceStore(ABC):
     is persisted. SAGE is the sole writer under every binding.
     """
 
+    @property
+    def has_local_tree(self) -> bool:
+        """Whether retained sources are kept in the local filesystem tree."""
+        return False
+
     @abstractmethod
     def discover(self) -> list[DiscoveredVault]:
         """Enumerate the vaults the store holds, without loading their configs."""
@@ -319,9 +324,7 @@ class VaultSourceStore(ABC):
     def config_locator(self, vault_id: str) -> Path | None:
         """Return the filesystem path of a vault's config, or ``None``.
 
-        ``None`` for a binding with no filesystem path. The transport lifespans
-        thread the returned path into ``initialize_services`` as ``config_path``;
-        a ``None`` value is itself a conformant thread (an explicit ``None``).
+        ``None`` for a binding with no filesystem path.
         """
 
     @abstractmethod
@@ -794,6 +797,10 @@ class FilesystemVaultSourceStore(VaultSourceStore):
 
     def __init__(self, vault_root: Path) -> None:
         self._vault_root = vault_root
+
+    @property
+    def has_local_tree(self) -> bool:
+        return True
 
     def discover(self) -> list[DiscoveredVault]:
         from sage.vault_discovery import discover_vault_configs

@@ -53,7 +53,7 @@ from sage.adapters.stubs import (  # noqa: E402
     StubAbstractionProvider,
     StubEmbeddingProvider,
 )
-from sage.config import VaultConfig, load_vault_config  # noqa: E402
+from sage.config import VaultConfig  # noqa: E402
 from sage.mcp_init import initialize_services  # noqa: E402
 from sage.models.enums import EdgeType, RationaleKind  # noqa: E402
 from sage.models.schemas import LinkRequest  # noqa: E402
@@ -62,7 +62,7 @@ from sage.services.identifier_mention_inference import (  # noqa: E402
     plan_reference_reconcile,
 )
 from sage.services.passage_split import join_passages  # noqa: E402
-from sage.vault_management import config_path_for_vault  # noqa: E402
+from sage.vault_management import load_vault_config_by_id  # noqa: E402
 
 
 @dataclass
@@ -79,11 +79,11 @@ class DocReport:
     targets_created: list[str] = field(default_factory=list)
 
 
-def _load_vault_config(vault_id: str) -> VaultConfig:
-    config_path = config_path_for_vault(vault_id)
-    if not config_path.exists():
-        raise FileNotFoundError(f"Vault config not found: {config_path}")
-    return load_vault_config(config_path)
+async def _load_vault_config(vault_id: str) -> VaultConfig:
+    config = await load_vault_config_by_id(vault_id)
+    if config is None:
+        raise FileNotFoundError(f"Vault config not found: vault {vault_id!r}")
+    return config
 
 
 async def _enumerate_active_documents(services, *, doc_type: str | None, limit: int | None) -> list:
@@ -177,7 +177,7 @@ async def _process_document(
 
 async def run(args: argparse.Namespace) -> int:
     os.environ.setdefault("SAGE_TEST_STUB_PROVIDERS", "1")
-    config = _load_vault_config(args.vault)
+    config = await _load_vault_config(args.vault)
     services = await initialize_services(
         config,
         embedding_provider=StubEmbeddingProvider(),

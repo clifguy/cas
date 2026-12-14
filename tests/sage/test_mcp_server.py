@@ -2512,7 +2512,7 @@ async def test_reload_vault_preserves_content_store_factory_across_two_reloads(
             _mcp._vaults.pop("factory_vault", None)
 
 
-async def test_reload_vault_picks_up_yaml_edits(minimal_vault_config_dict, tmp_vault_dir, tmp_path):
+async def test_reload_vault_picks_up_yaml_edits(minimal_vault_config_dict, tmp_path, monkeypatch):
     """Reload re-reads vault_config.yaml from disk and reflects edits.
 
     Documents the contract: when a vault was loaded from a YAML file and
@@ -2523,8 +2523,11 @@ async def test_reload_vault_picks_up_yaml_edits(minimal_vault_config_dict, tmp_v
 
     from sage.config import load_vault_config
 
-    config_path = tmp_path / "vault_config.yaml"
+    monkeypatch.setattr("sage.mcp_init._vault_root", tmp_path)
+    config_path = tmp_path / "yaml_reload_vault" / "vault_config.yaml"
+    config_path.parent.mkdir()
     initial_config_dict = _copy_dict(minimal_vault_config_dict)
+    initial_config_dict["vault"]["id"] = "yaml_reload_vault"
     initial_config_dict["abstraction"] = {"enabled": True}
     config_path.write_text(_yaml.safe_dump(initial_config_dict))
 
@@ -2534,7 +2537,6 @@ async def test_reload_vault_picks_up_yaml_edits(minimal_vault_config_dict, tmp_v
         content_store=StubContentStore(),
         embedding_provider=StubEmbeddingProvider(),
         abstraction_provider=StubAbstractionProvider(),
-        config_path=config_path,
         from_declaration=True,
     ) as services:
         _mcp._vaults["yaml_reload_vault"] = services

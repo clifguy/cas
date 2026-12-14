@@ -43,7 +43,7 @@ from sage.models.schemas import (
     VaultSummary,
 )
 from sage.services.vault_registry import VaultRegistryService
-from sage.vault_source_binding import DiscoveredVault
+from sage.vault_source_binding import DiscoveredVault, VaultSourceStore
 
 
 class _SentinelAdapter:
@@ -685,21 +685,22 @@ class _CountingGraphStore:
         return 7
 
 
-async def test_reload_vault_rereads_the_declaration_and_threads_its_path(
+async def test_reload_vault_rereads_the_declaration(
     minimal_vault_config_dict: dict, tmp_path: Any, monkeypatch: Any
 ) -> None:
     """The reload rebuilds from the on-disk declaration, not the loaded config.
 
-    The old bundle carries the pre-edit config in memory, so a reload that
-    reused it would hand the rebuild the old name. The path is threaded
-    forward too, so the next reload can re-read it again.
+    The old bundle carries the pre-edit config in memory, so reusing it
+    would hand the rebuild the old name.
     """
     import yaml
 
     import sage.mcp_init as sage_mcp_init
     from sage.services.vault_registry import VaultRegistryService
 
-    config_path = tmp_path / "vault_config.yaml"
+    monkeypatch.setattr("sage.mcp_init._vault_root", tmp_path)
+    config_path = tmp_path / "test_vault" / "vault_config.yaml"
+    config_path.parent.mkdir()
     edited = json_roundtrip(minimal_vault_config_dict)
     edited["vault"]["name"] = "Edited On Disk"
     config_path.write_text(yaml.safe_dump(edited, sort_keys=False))
@@ -707,7 +708,6 @@ async def test_reload_vault_rereads_the_declaration_and_threads_its_path(
     class _Old:
         config = VaultConfig.model_validate(minimal_vault_config_dict)
 
-    _Old.config_path = config_path
     _Old.from_declaration = True
 
     class _New:
@@ -715,13 +715,10 @@ async def test_reload_vault_rereads_the_declaration_and_threads_its_path(
 
     captured: dict[str, Any] = {}
 
-    async def fake_reload(
-        registry, vault_id, config, config_path=None, registry_service=None, **_: Any
-    ):
+    async def fake_reload(registry, vault_id, config, registry_service=None, **_: Any):
         captured.update(
             vault_id=vault_id,
             name=config.vault.name,
-            config_path=config_path,
             registry_service=registry_service,
         )
         return _New()
@@ -734,7 +731,6 @@ async def test_reload_vault_rereads_the_declaration_and_threads_its_path(
     assert captured == {
         "vault_id": "test_vault",
         "name": "Edited On Disk",
-        "config_path": config_path,
         "registry_service": service,
     }
     assert (report.vault_id, report.reloaded, report.document_count) == ("test_vault", True, 7)
@@ -769,7 +765,9 @@ async def test_reload_vault_reads_the_declaration_through_the_vault_source_store
     import sage.mcp_init as sage_mcp_init
     from sage.services.vault_registry import VaultRegistryService
 
-    config_path = tmp_path / "vault_config.yaml"
+    monkeypatch.setattr("sage.mcp_init._vault_root", tmp_path)
+    config_path = tmp_path / "test_vault" / "vault_config.yaml"
+    config_path.parent.mkdir()
     on_disk = json_roundtrip(minimal_vault_config_dict)
     on_disk["vault"]["name"] = "What The File Says"
     config_path.write_text(yaml.safe_dump(on_disk, sort_keys=False))
@@ -778,6 +776,10 @@ async def test_reload_vault_reads_the_declaration_through_the_vault_source_store
     from_store["vault"]["name"] = "What The Store Says"
 
     class _FakeStore:
+        def config_locator(self, vault_id: str):
+            assert vault_id == "test_vault"
+            return config_path
+
         def load_config(self, discovered: Any) -> VaultConfig:
             assert discovered.config_path == config_path
             return VaultConfig.model_validate(from_store)
@@ -785,7 +787,6 @@ async def test_reload_vault_reads_the_declaration_through_the_vault_source_store
     class _Old:
         config = VaultConfig.model_validate(minimal_vault_config_dict)
 
-    _Old.config_path = config_path
     _Old.from_declaration = True
 
     class _New:
@@ -793,14 +794,12 @@ async def test_reload_vault_reads_the_declaration_through_the_vault_source_store
 
     captured: dict[str, Any] = {}
 
-    async def fake_reload(
-        registry, vault_id, config, config_path=None, registry_service=None, **_: Any
-    ):
+    async def fake_reload(registry, vault_id, config, registry_service=None, **_: Any):
         captured["name"] = config.vault.name
         return _New()
 
     monkeypatch.setattr(
-        sage_mcp_init, "resolve_stack_vault_source_store", lambda _cfg: _FakeStore()
+        sage_mcp_init, "resolve_stack_vault_source_store", lambda _cfg, *, vault_root: _FakeStore()
     )
     monkeypatch.setattr(sage_mcp_init, "reload_vault_in_registry", fake_reload)
     service = VaultRegistryService({"test_vault": _Old()}, initialize_services=None)  # type: ignore[arg-type]
@@ -810,8 +809,8 @@ async def test_reload_vault_reads_the_declaration_through_the_vault_source_store
     assert captured["name"] == "What The Store Says"
 
 
-def _reload_service_over(config_path: Any, minimal_vault_config_dict: dict, monkeypatch: Any):
-    """A registry service whose one vault was declared at ``config_path``.
+def _reload_service_over(vault_root: Any, minimal_vault_config_dict: dict, monkeypatch: Any):
+    """A registry service with one vault declared under the bound root.
 
     The rebuild is replaced by a callable that fails the test if it runs, so a
     refusal is observed as a refusal rather than as whatever the rebuild would
@@ -823,12 +822,12 @@ def _reload_service_over(config_path: Any, minimal_vault_config_dict: dict, monk
     class _Old:
         config = VaultConfig.model_validate(minimal_vault_config_dict)
 
-    _Old.config_path = config_path
     _Old.from_declaration = True
 
     async def unreachable_reload(*args: Any, **kwargs: Any) -> Any:
         raise AssertionError("the rebuild must not start on an unusable declaration")
 
+    monkeypatch.setattr(sage_mcp_init, "_vault_root", vault_root)
     monkeypatch.setattr(sage_mcp_init, "reload_vault_in_registry", unreachable_reload)
     return VaultRegistryService({"test_vault": _Old()}, initialize_services=None)  # type: ignore[arg-type]
 
@@ -861,7 +860,9 @@ async def test_reload_vault_refuses_a_declaration_it_cannot_use(
 
     from sage.api.errors import VaultConfigValidationError
 
-    config_path = tmp_path / "vault_config.yaml"
+    monkeypatch.setattr("sage.mcp_init._vault_root", tmp_path)
+    config_path = tmp_path / "test_vault" / "vault_config.yaml"
+    config_path.parent.mkdir()
     if declaration == "BAD_ID":
         malformed = json_roundtrip(minimal_vault_config_dict)
         malformed["vault"]["id"] = "Not A Valid Id!!"
@@ -869,7 +870,7 @@ async def test_reload_vault_refuses_a_declaration_it_cannot_use(
     else:
         config_path.write_text(declaration)
 
-    service = _reload_service_over(config_path, minimal_vault_config_dict, monkeypatch)
+    service = _reload_service_over(tmp_path, minimal_vault_config_dict, monkeypatch)
 
     with pytest.raises(VaultConfigValidationError) as excinfo:
         await service.reload_vault("test_vault")
@@ -890,9 +891,7 @@ async def test_reload_vault_lets_an_absent_declaration_propagate(
     ``CONFIG_FAILURES``, and a translator widened to ``except Exception``
     passes every other test in this module.
     """
-    service = _reload_service_over(
-        tmp_path / "vault_config.yaml", minimal_vault_config_dict, monkeypatch
-    )
+    service = _reload_service_over(tmp_path, minimal_vault_config_dict, monkeypatch)
 
     with pytest.raises(FileNotFoundError):
         await service.reload_vault("test_vault")
@@ -909,6 +908,9 @@ class _RecordingStore:
         self.returns = returns
         self.loads: list[DiscoveredVault] = []
 
+    def config_locator(self, vault_id: str) -> None:
+        return None
+
     def load_config(self, discovered: DiscoveredVault) -> VaultConfig:
         self.loads.append(discovered)
         if isinstance(self.returns, Exception):
@@ -921,9 +923,9 @@ def _pathless_reload(
     monkeypatch: Any,
     *,
     from_declaration: bool,
-    store: _RecordingStore,
+    store: _RecordingStore | VaultSourceStore,
 ) -> tuple[Any, dict[str, Any], dict[str, Any]]:
-    """A registry service over one vault carrying no ``config_path``.
+    """A registry service over one vault from a pathless declaration.
 
     The document-store binding gives every discovered vault that shape. The
     rebuild is faked to install a bundle carrying the config and provenance it
@@ -934,26 +936,24 @@ def _pathless_reload(
 
     class _Old:
         config = VaultConfig.model_validate(minimal_vault_config_dict)
-        config_path = None
 
     _Old.from_declaration = from_declaration
     registry: dict[str, Any] = {"test_vault": _Old()}
     captured: dict[str, Any] = {}
 
-    async def fake_reload(
-        registry, vault_id, config, config_path=None, registry_service=None, **kwargs: Any
-    ):
+    async def fake_reload(registry, vault_id, config, registry_service=None, **kwargs: Any):
         class _New:
             graph_store = _CountingGraphStore()
 
         _New.config = config
-        _New.config_path = config_path
         _New.from_declaration = kwargs.get("from_declaration")
-        captured.update(config=config, config_path=config_path, **kwargs)
+        captured.update(config=config, **kwargs)
         registry[vault_id] = _New()
         return registry[vault_id]
 
-    monkeypatch.setattr(sage_mcp_init, "resolve_stack_vault_source_store", lambda _cfg: store)
+    monkeypatch.setattr(
+        sage_mcp_init, "resolve_stack_vault_source_store", lambda _cfg, *, vault_root: store
+    )
     monkeypatch.setattr(sage_mcp_init, "reload_vault_in_registry", fake_reload)
     service = VaultRegistryService(registry, initialize_services=None)  # type: ignore[arg-type]
     return service, registry, captured

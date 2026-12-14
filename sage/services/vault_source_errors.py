@@ -227,6 +227,10 @@ class _TranslatingVaultSourceStore(VaultSourceStore):
     def __init__(self, binding: VaultSourceStore) -> None:
         self.binding = binding
 
+    @property
+    def has_local_tree(self) -> bool:
+        return self.binding.has_local_tree
+
     # -- Config half: delegated, deliberately untranslated -------------------
 
     def discover(self) -> list[DiscoveredVault]:

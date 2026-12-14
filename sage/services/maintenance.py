@@ -69,7 +69,7 @@ from sage.services.document_surface import compose_document_surface
 from sage.services.maintenance_log import MAINTENANCE_LOG_FILENAME
 from sage.services.passage_structure import indexed_structure
 from sage.services.transfer import DeliveryDeclaration, caller_local_delivery
-from sage.vault_management import config_path_for_vault
+from sage.vault_management import vault_dir_for_vault
 
 # Union type for events yielded by reabstract_deferred_events.
 ReabstractEvent = ReabstractProgressEvent | ReabstractSummaryEvent
@@ -347,7 +347,7 @@ class MaintenanceService:
         self._ingestion = ingestion_service
         # vault_dir resolves where the audit log lives. Production
         # invocations through mcp_init don't pass it -- the directory is
-        # derived on demand from vault_management.config_path_for_vault,
+        # derived on demand from vault_management.vault_dir_for_vault,
         # which resolves against the root this process is bound to
         # (CAS-ADR-043). Tests with ephemeral vaults outside that root
         # pass the path explicitly.
@@ -1356,7 +1356,7 @@ class MaintenanceService:
         timestamp and operation tag; maintenance operations share the
         one log file, discriminated by that tag.
         """
-        vault_dir = self._vault_dir or config_path_for_vault(self._vault_id).parent
+        vault_dir = self._vault_dir or vault_dir_for_vault(self._vault_id)
         audit_path = vault_dir / MAINTENANCE_LOG_FILENAME
         audit_path.parent.mkdir(parents=True, exist_ok=True)
         record = {

@@ -158,6 +158,30 @@ _CONFORMANCE_STREAMS: Final[str] = (
 )
 
 KNOWN_TEST_REMOVALS: Final[dict[str, str]] = {
+    (
+        "tests/app/test_mcp_vault_management.py::"
+        "TestSageCreateVault::test_create_vault_populates_config_path_on_services"
+    ): ("Verify create followed by reload through the stored declaration"),
+    (
+        "tests/sage/maintenance/test_delete_vault.py::"
+        "test_delete_source_tree_called_when_config_locator_returns_none"
+    ): ("The source tree predicate is independent of config locator"),
+    (
+        "tests/sage/test_vault_discovery.py::"
+        "test_f10_reload_round_trips_on_disk_yaml_edit_through_lifespan"
+    ): ("The bound-root reload characterization names the behavior it verifies"),
+    (
+        "tests/sage/test_vault_discovery.py::"
+        "test_lifespan_forwards_config_path_to_initialize_services"
+    ): ("Pin declaration provenance carried from discovery"),
+    (
+        "tests/sage/test_vault_discovery.py::"
+        "test_lifespan_in_memory_config_branches_omit_config_path"
+    ): ("Pin in-memory configuration provenance"),
+    (
+        "tests/sage/test_vault_registry.py::"
+        "test_reload_vault_rereads_the_declaration_and_threads_its_path"
+    ): ("Keep the reread assertion after removing the transported path"),
     ("tests/sage/test_dependency_pins.py::test_transformers_upper_bound_pinned"): (
         "The native NomicBert loader no longer needs the legacy Transformers ceiling"
     ),

@@ -240,21 +240,21 @@ class TestSageCreateVault:
         # No vault directory created
         assert not (vaults_root / "bad").exists()
 
-    async def test_create_vault_populates_config_path_on_services(
+    async def test_create_vault_can_reload_its_edited_declaration(
         self, vaults_root, empty_registry
     ):
-        """F10 regression — create_vault must populate
-        ``SAGEServices.config_path`` so a subsequent ``reload_vault`` after
-        an on-disk YAML edit re-reads from disk instead of silently no-op'ing
-        on the in-memory ``VaultConfig``.
-        """
+        """A newly created vault rereads changes to its stored declaration."""
         cfg = _make_full_config_dict(vaults_root, "cp_vault", "CP Vault", "testuser")
         result = await create_vault(config=cfg)
         assert "vault_id" in result, f"setup failed: {result}"
 
-        services = _mcp._vaults["cp_vault"]
-        expected_path = vaults_root / "cp_vault" / "vault_config.yaml"
-        assert services.config_path == expected_path
+        declaration = vaults_root / "cp_vault" / "vault_config.yaml"
+        edited = yaml.safe_load(declaration.read_text())
+        edited["vault"]["name"] = "Edited After Create"
+        declaration.write_text(yaml.safe_dump(edited))
+
+        assert _parse(await reload_vault("cp_vault"))["reloaded"] is True
+        assert _parse(await get_vault_config("cp_vault"))["vault"]["name"] == "Edited After Create"
 
     async def test_create_drops_null_retired_fields_instead_of_persisting_them(
         self, vaults_root, empty_registry

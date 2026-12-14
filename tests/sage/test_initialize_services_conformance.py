@@ -22,15 +22,8 @@ One ``TRANSPORT_SURFACES`` tuple declares the surface; one parametrized
 test walks it. Closure-pair pattern per the *CAS Projection-Point Audit
 Conventions*, applied to a non-projection-point surface.
 
-Exclusion: ``sage/app.py:_initialize_services`` (the test-only backcompat
-helper, ~10 callers across ``tests/app/`` and ``tests/sage/``) is
-intentionally NOT in the surface. It already silently omits ``config_path``
-because its callers pass pre-loaded ``VaultConfig`` instances and never
-exercise on-disk reload. Treating it as conformant would require either
-weakening the contract or rewriting every fixture; treating it as
-non-conformant would flag a deliberate test-helper omission as a bug. The
-helper is a documented test-bypass path, not a transport-reachable
-production caller, and is excluded on that basis.
+The test-only ``sage/app.py:_initialize_services`` helper is outside the
+transport surface.
 
 This file is **additive** to ``tests/sage/test_mcp_server_lifespan.py``;
 the F13 tests there assert the stricter MCP-specific identity invariant
@@ -113,7 +106,7 @@ class _FakeIngestionService:
 
 class _FakeServices:
     """Minimal SAGEServices stand-in covering every attribute touched by
-    the six drivers below: graph_store (close + list), config_path /
+    the drivers below: graph_store (close + list),
     from_declaration / content_store_factory / graph_store_factory / timing_thread
     (reload_vault_in_registry's close-and-reuse branch), close_timing and
     close_storage (every teardown path calls them), ingestion_service
@@ -128,7 +121,6 @@ class _FakeServices:
         self.tier3_uniqueness_collisions: list = []
         self.tier3_uniqueness_activations: list = []
         self.timing_thread = None
-        self.config_path: Path | None = None
         self.from_declaration = False
         self.content_store_factory: Any = None
         self.graph_store_factory: Any = None
@@ -195,7 +187,6 @@ async def _drive_mcp_reload(
 
     config = load_vault_config(config_path)
     old_services = _FakeServices(config)
-    old_services.config_path = config_path
     mcp_server._vaults["vault_a"] = old_services
 
     captured: list[dict] = []
@@ -243,7 +234,7 @@ async def _drive_fastapi_lifespan(
     monkeypatch.setattr("sage.app.initialize_services", capturing_init)
 
     app = FastAPI()
-    await sage_app._initialize_vault(app, config, config_path=config_path)
+    await sage_app._initialize_vault(app, config)
     return captured
 
 
@@ -291,7 +282,6 @@ async def _drive_reload_vault_in_registry(
     # Seed the registry so reload_vault_in_registry's close-and-reuse
     # branch runs (exercises the realistic FastAPI reload path).
     old = _FakeServices(config)
-    old.config_path = config_path
     old.from_declaration = old_declared
     registry: dict = {"vault_a": old}
 
@@ -303,9 +293,7 @@ async def _drive_reload_vault_in_registry(
 
     monkeypatch.setattr("sage.mcp_init.initialize_services", capturing_init)
 
-    await sage_mcp_init.reload_vault_in_registry(
-        registry, "vault_a", config, config_path=config_path
-    )
+    await sage_mcp_init.reload_vault_in_registry(registry, "vault_a", config)
     return captured
 
 

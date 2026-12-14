@@ -249,7 +249,6 @@ class SAGEServices:
     # was called without a registry_service (test paths that bypass the
     # lifespan); the production lifespan always supplies one.
     maintenance_service: MaintenanceService | None = None
-    config_path: Path | None = None
     # Declared ``unique_keys`` values the load found already shared by more
     # than one chain head, so their indexes were not built (CAS-ADR-031 §5).
     # Writes those declarations govern are refused until they are resolved.
@@ -260,9 +259,7 @@ class SAGEServices:
     # The (doc_type, field) pairs whose index this load built rather than found.
     tier3_uniqueness_built: list[tuple[str, str]] = field(default_factory=list)
     # Whether the configuration was loaded from a declaration in the
-    # vault-source store, which a reload re-reads. Recorded rather than read
-    # off ``config_path``: a binding with no filesystem path declares vaults
-    # too, and carries ``config_path=None`` for every one of them.
+    # vault-source store, which a reload re-reads under any binding.
     from_declaration: bool = False
     # Test-only hook: when set, reload paths (reload_vault,
     # reload_vault_in_registry) re-invoke this factory with the vault's
@@ -902,9 +899,7 @@ def resolve_stack_auth_validator(stack_config: SageCoreConfig) -> TokenValidator
 # test-injection defaults that no transport-reachable code must override.
 # Presence is the contract: an explicit ``registry_service=None`` satisfies
 # the gate because the key is present; silent omission does not.
-REQUIRED_TRANSPORT_KWARGS: frozenset[str] = frozenset(
-    {"config_path", "from_declaration", "registry_service"}
-)
+REQUIRED_TRANSPORT_KWARGS: frozenset[str] = frozenset({"from_declaration", "registry_service"})
 
 
 async def initialize_services(
@@ -917,7 +912,6 @@ async def initialize_services(
     embedding_provider: EmbeddingProvider | None = None,
     abstraction_provider: AbstractionProvider | None = None,
     migrate: bool = False,
-    config_path: Path | None = None,
     from_declaration: bool = False,
     registry_service: "VaultRegistryService | None" = None,
 ) -> SAGEServices:
@@ -963,14 +957,10 @@ async def initialize_services(
             port symmetry; the Postgres bindings provision their schema
             externally and treat every initialization statement as
             replace-or-create, so the flag does not change behavior.
-        config_path: Source path of the vault_config.yaml file. Stored on
-            the returned ``SAGEServices`` so that ``reload_vault`` can
-            re-read the file from disk to pick up edits made externally.
         from_declaration: Whether ``config`` was loaded from a declaration
             in the vault-source store. Stored on the returned
             ``SAGEServices`` so that ``reload_vault`` re-reads the
-            declaration under every binding, including one with no
-            ``config_path`` to thread.
+            declaration under every binding.
         registry_service: Singleton VaultRegistryService used by
             VaultConfigService.update_config to perform the registry-mutation
             step of a config reload. Optional in test fixtures that never
@@ -1188,7 +1178,6 @@ async def initialize_services(
             staging_edges_service=staging_edges_service,
             vault_config_service=vault_config_service,
             maintenance_service=maintenance_service,
-            config_path=config_path,
             from_declaration=from_declaration,
             content_store_factory=content_store_factory,
             graph_store_factory=graph_store_factory,
@@ -1240,7 +1229,6 @@ async def reload_vault_in_registry(
     registry: dict[str, SAGEServices],
     vault_id: str,
     config: VaultConfig,
-    config_path: Path | None = None,
     registry_service: "VaultRegistryService | None" = None,
     from_declaration: bool | None = None,
 ) -> SAGEServices:
@@ -1258,9 +1246,8 @@ async def reload_vault_in_registry(
     (see ``initialize_services``'s transactional cleanup block).
 
     Carries the predecessor's ``content_store_factory`` / ``graph_store_factory``
-    and (when the caller does not supply them) ``config_path`` and
-    ``from_declaration`` forward so hermetic-lifespan-test setups survive
-    reload and a declared vault stays declared, re-read by the next reload.
+    and (when the caller does not supply it) ``from_declaration`` forward.
+    The test factories survive reload and a declared vault stays declared.
 
     A vault on which ``migrate_vault`` is running is not reloaded: the call
     raises ``VaultMigrationInFlightError`` and the old services keep serving.
@@ -1274,8 +1261,6 @@ async def reload_vault_in_registry(
     content_store_factory = None
     graph_store_factory = None
     if old is not None:
-        if config_path is None:
-            config_path = old.config_path
         if from_declaration is None:
             from_declaration = old.from_declaration
         old.ingestion_service.refuse_during_migration()
@@ -1296,7 +1281,6 @@ async def reload_vault_in_registry(
     # internally-constructed content_store on the failed path.
     new_services = await initialize_services(
         config,
-        config_path=config_path,
         from_declaration=bool(from_declaration),
         registry_service=registry_service,
         graph_store_factory=graph_store_factory,

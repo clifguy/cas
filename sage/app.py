@@ -117,7 +117,6 @@ def _ensure_registry_service(app: FastAPI) -> VaultRegistryService:
 async def _initialize_vault(
     app: FastAPI,
     config: VaultConfig,
-    config_path: Path | None = None,
     from_declaration: bool = False,
     **overrides,
 ) -> None:
@@ -131,7 +130,6 @@ async def _initialize_vault(
     registry_service = _ensure_registry_service(app)
     services = await initialize_services(
         config,
-        config_path=config_path,
         from_declaration=from_declaration,
         registry_service=registry_service,
         **overrides,
@@ -753,7 +751,6 @@ def create_app(
                         await _initialize_vault(
                             app,
                             vc,
-                            config_path=discovered.config_path,
                             from_declaration=True,
                             **init_overrides,
                         )

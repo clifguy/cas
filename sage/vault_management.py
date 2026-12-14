@@ -17,7 +17,7 @@ from pydantic import ValidationError
 
 from sage.adapters.interfaces import GraphStore
 from sage.api.errors import VaultConfigValidationError
-from sage.config import VaultConfig
+from sage.config import VaultConfig, load_vault_config
 
 _REQUIRED_SECTIONS = (
     "vault",
@@ -316,14 +316,19 @@ async def _check_destructive_changes(
     return warnings
 
 
-def config_path_for_vault(vault_id: str) -> Path:
-    """Return the canonical config file path for a vault, under the root this
-    process is bound to.
+def vault_dir_for_vault(vault_id: str) -> Path:
+    """Return the vault's directory under the bound root."""
+    return bound_vault_root() / vault_id
 
-    Resolves through :func:`bound_vault_root`, so the path tracks the same root
-    authority discovery and the vault-source binding use rather than a fixed
-    location. Callers that want the vault *directory* rather than the config
-    file take ``.parent`` of this result and inherit the same resolution -- the
-    maintenance audit log's writer and reader both do, and must agree.
-    """
-    return bound_vault_root() / vault_id / "vault_config.yaml"
+
+def config_path_for_vault(vault_id: str) -> Path:
+    """Return the canonical declaration path under the bound root."""
+    return vault_dir_for_vault(vault_id) / "vault_config.yaml"
+
+
+async def load_vault_config_by_id(vault_id: str) -> VaultConfig | None:
+    """Return the stored configuration of a vault, or None when it has none."""
+    try:
+        return load_vault_config(config_path_for_vault(vault_id))
+    except FileNotFoundError:
+        return None

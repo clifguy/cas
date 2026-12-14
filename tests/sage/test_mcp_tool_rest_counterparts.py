@@ -38,16 +38,18 @@ from tests.helpers.pipeline_wait import await_pipeline_idle, drain_vaults
 
 @pytest.fixture
 async def yaml_app(
-    minimal_vault_config_dict: dict, tmp_vault_dir: Path
+    minimal_vault_config_dict: dict, tmp_vault_dir: Path, monkeypatch: pytest.MonkeyPatch
 ) -> AsyncIterator[tuple[FastAPI, str, Path]]:
     """An app whose vault was loaded from a ``vault_config.yaml`` on disk.
 
-    The config path is threaded into initialization, as the production
-    lifespan does, so a reload re-reads the declaration rather than reusing
-    the in-memory config. Teardown closes whatever bundle occupies each slot
+    The vault is marked as loaded from a declaration under the bound root.
+    Teardown closes whatever bundle occupies each slot
     this fixture added, including a post-reload replacement.
     """
-    config_path = tmp_vault_dir / "vault_config.yaml"
+    monkeypatch.setattr("sage.mcp_init._vault_root", tmp_vault_dir)
+    vault_id = minimal_vault_config_dict["vault"]["id"]
+    config_path = tmp_vault_dir / vault_id / "vault_config.yaml"
+    config_path.parent.mkdir()
     config_path.write_text(yaml.safe_dump(minimal_vault_config_dict, sort_keys=False))
     config = VaultConfig.model_validate(minimal_vault_config_dict)
 
@@ -59,7 +61,6 @@ async def yaml_app(
     await _initialize_services(
         app,
         config,
-        config_path=config_path,
         from_declaration=True,
         content_store_factory=lambda _brain: StubContentStore(),
     )

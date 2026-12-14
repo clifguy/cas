@@ -303,16 +303,12 @@ async def test_create_app_with_in_memory_config_still_works(minimal_config, monk
         assert minimal_config.vault.id in app.state.vault_registry
 
 
-async def test_lifespan_forwards_config_path_to_initialize_services(
+async def test_lifespan_forwards_declaration_provenance_to_initialize_services(
     vault_root, minimal_vault_config_dict, monkeypatch
 ):
-    """#14:/F10 regression — the vault_root= lifespan branch must forward
-    each discovered config path to ``_initialize_vault`` so it lands on
-    ``SAGEServices.config_path``. Without it, ``reload_vault`` falls into
-    the in-memory-config branch and silently no-ops on on-disk YAML edits.
-    """
-    cp_a = _materialize_vault(vault_root, "vault_a", minimal_vault_config_dict)
-    cp_b = _materialize_vault(vault_root, "vault_b", minimal_vault_config_dict)
+    """Discovery marks each vault as declared so a later reload reads its declaration."""
+    _materialize_vault(vault_root, "vault_a", minimal_vault_config_dict)
+    _materialize_vault(vault_root, "vault_b", minimal_vault_config_dict)
 
     captured: dict[str, dict] = {}
 
@@ -326,8 +322,8 @@ async def test_lifespan_forwards_config_path_to_initialize_services(
     async with app.router.lifespan_context(app):
         pass
 
-    assert captured["vault_a"].get("config_path") == cp_a
-    assert captured["vault_b"].get("config_path") == cp_b
+    assert captured["vault_a"]["from_declaration"] is True
+    assert captured["vault_b"]["from_declaration"] is True
 
 
 async def test_lifespan_discovers_document_store_vault_without_local_tree(
@@ -361,18 +357,13 @@ async def test_lifespan_discovers_document_store_vault_without_local_tree(
     async with app.router.lifespan_context(app):
         assert set(app.state.vault_registry.keys()) == {"store_vault"}
 
-    # The pathless binding threads config_path=None through to init.
-    assert captured["store_vault"].get("config_path") is None
+    assert captured["store_vault"]["from_declaration"] is True
     # The local vault root was never required: nothing was created under it.
     assert list(vault_root.iterdir()) == []
 
 
-async def test_lifespan_in_memory_config_branches_omit_config_path(minimal_config, monkeypatch):
-    """#15: The pre-loaded ``config=`` and ``configs=`` branches intentionally
-    have no on-disk config path to forward — confirm they continue to call
-    ``_initialize_vault`` without a ``config_path`` kwarg, so a future refactor
-    that conflates the branches would surface here.
-    """
+async def test_lifespan_in_memory_config_is_not_declared(minimal_config, monkeypatch):
+    """A supplied config stays in memory on reload."""
     captured: dict[str, dict] = {}
 
     async def recording_init(app: FastAPI, config, **kwargs) -> None:
@@ -385,7 +376,7 @@ async def test_lifespan_in_memory_config_branches_omit_config_path(minimal_confi
     async with app.router.lifespan_context(app):
         pass
 
-    assert "config_path" not in captured[minimal_config.vault.id]
+    assert captured[minimal_config.vault.id].get("from_declaration", False) is False
 
 
 async def test_create_app_with_in_memory_configs_list_still_works(
@@ -415,17 +406,7 @@ async def test_create_app_with_in_memory_configs_list_still_works(
 async def test_reload_rereads_an_edited_declaration_under_the_bound_root(
     vault_root, minimal_vault_config_dict, monkeypatch
 ):
-    """#16: F10 invariant — the documented contract for ``reload_vault``
-    is "after returning ``reloaded: true``, the caller's next read sees the
-    on-disk state." wired ``config_path`` through the FastAPI lifespan
-    so the reload tool can re-read the YAML; added the
-    ``content_store_factory`` hook so this test can drive that path end-to-end
-    without LanceDB / Nomic / Qwen3 initialization.
-
-    Flow: boot real lifespan with a stub content store; mutate
-    ``vault_config.yaml`` on disk; call ``reload_vault``; call
-    ``get_vault_config``; assert the on-disk edit is reflected.
-    """
+    """Reload serves the edited declaration under the lifespan's explicit root."""
     from sage.adapters.stubs import StubContentStore
     from sage.mcp_server import get_vault_config, reload_vault
 
@@ -449,7 +430,6 @@ async def test_reload_rereads_an_edited_declaration_under_the_bound_root(
         services = app.state.vault_registry[vault_id]
         assert isinstance(services.content_store, StubContentStore)
         assert services.content_store_factory is not None
-        assert services.config_path == config_path
 
         # Mutate vault_config.yaml on disk. ``vault.name`` is a free-form
         # string field that VaultConfig.model_dump() round-trips verbatim,

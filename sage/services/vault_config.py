@@ -51,7 +51,7 @@ from sage.vault_management import (
     _atomic_write_bytes,
     _check_destructive_changes,
     _validate_config,
-    config_path_for_vault,
+    vault_dir_for_vault,
 )
 
 if TYPE_CHECKING:
@@ -129,7 +129,7 @@ class VaultConfigService:
         content_store_version_count = await self._content_store.count_retained_versions()
         content_store_small_fragment_count = await self._content_store.count_small_fragments()
 
-        vault_dir = config_path_for_vault(config.vault.id).parent
+        vault_dir = vault_dir_for_vault(config.vault.id)
         last_optimize = read_last_optimize_summary(vault_dir)
 
         return VaultStatsResponse(

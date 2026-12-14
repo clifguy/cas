@@ -60,7 +60,6 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from sage.adapters.stubs import StubAbstractionProvider
-from sage.config import load_vault_config
 from sage.mcp_init import initialize_services, load_stack_config_or_default
 from sage.utils.abstraction_benchmark import (
     CatalogEntry,
@@ -71,7 +70,7 @@ from sage.utils.abstraction_benchmark import (
     select_corpus,
     select_named_corpus,
 )
-from sage.vault_management import config_path_for_vault
+from sage.vault_management import load_vault_config_by_id
 from scripts.abstraction_prompt_arms import (
     DEFAULT_CONSTRUCTION,
     PROMPT_CONSTRUCTIONS,
@@ -315,12 +314,11 @@ def _print_summary(result) -> None:
 
 
 async def run(args: argparse.Namespace) -> int:
-    config_path = config_path_for_vault(args.vault_id)
-    if not config_path.exists():
-        print(f"vault config not found: {config_path}", file=sys.stderr)
+    config = await load_vault_config_by_id(args.vault_id)
+    if config is None:
+        print(f"vault config not found: vault {args.vault_id!r}", file=sys.stderr)
         return 2
 
-    config = load_vault_config(config_path)
     output_dir = args.output_dir.expanduser()
     output_dir.mkdir(parents=True, exist_ok=True)
 
@@ -329,7 +327,6 @@ async def run(args: argparse.Namespace) -> int:
     print(f"Loading SAGE services for vault {args.vault_id!r}...", flush=True)
     services = await initialize_services(
         config,
-        config_path=config_path,
         abstraction_provider=StubAbstractionProvider(),
     )
 

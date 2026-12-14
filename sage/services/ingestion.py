@@ -4052,7 +4052,7 @@ class IngestionService:
         required to land strictly under ``storage_root``; one that does not
         is refused with :class:`VaultRootEscapeError` whether or not anything
         exists there, so the refusal says nothing about the host's files.
-        A binding with no local tree (no config locator) keeps every source
+        A binding with no local tree keeps every source
         in its store, so the local disk is not consulted at all: the path is
         held to the plain vault-relative shape the store addresses, refusing
         a walk out of the tree before any lookup, and ``None`` sends the
@@ -4064,7 +4064,7 @@ class IngestionService:
             resolve_and_assert_within_root,
         )
 
-        if store.config_locator(self._config.vault.id) is None:
+        if not store.has_local_tree:
             normalize_vault_relative(source)
             return None
         resolved = resolve_and_assert_within_root(
@@ -4078,8 +4078,7 @@ class IngestionService:
     ) -> Iterator[Path]:
         """Yield a local filesystem path to project a retained source from.
 
-        A retained source the active binding keeps on the local tree (the
-        filesystem binding, or a same-request local copy) is projected in place.
+        A retained source in the filesystem binding's local tree is projected in place.
         Under a non-filesystem binding -- where no local copy survives a restart
         -- the bytes are pulled back through the vault-source port and staged to a
         temporary file carrying the source's original basename, so the adapter's
@@ -4089,7 +4088,7 @@ class IngestionService:
         """
         vault_id = self._config.vault.id
         local = storage_root / source_path
-        if store.config_locator(vault_id) is not None and local.exists():
+        if store.has_local_tree and local.exists():
             yield local
             return
         if not store.source_exists(vault_id, storage_root, source_path):

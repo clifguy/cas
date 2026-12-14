@@ -79,9 +79,8 @@ if str(_REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(_REPO_ROOT))
 
 from sage.adapters.stubs import StubAbstractionProvider, StubEmbeddingProvider  # noqa: E402
-from sage.config import load_vault_config  # noqa: E402
 from sage.mcp_init import initialize_services  # noqa: E402
-from sage.vault_management import config_path_for_vault  # noqa: E402
+from sage.vault_management import load_vault_config_by_id  # noqa: E402
 
 DEFAULT_VAULT_ID = "cas"
 FAILURE_DOC_TYPE = "failure_record"
@@ -1440,9 +1439,9 @@ async def load_catalog(services: object) -> tuple[list[FailureRow], list[tuple[s
 
 
 async def run(args: argparse.Namespace) -> int:
-    config_path = config_path_for_vault(args.vault_id)
-    if not config_path.exists():
-        print(f"vault config not found: {config_path}", file=sys.stderr)
+    config = await load_vault_config_by_id(args.vault_id)
+    if config is None:
+        print(f"vault config not found: vault {args.vault_id!r}", file=sys.stderr)
         return 2
 
     repo = SubprocessGitRepo(_REPO_ROOT)
@@ -1456,14 +1455,11 @@ async def run(args: argparse.Namespace) -> int:
         )
         return 2
 
-    config = load_vault_config(config_path)
-
     # Stub both providers so services initialization loads no model: this run
     # reads stored rows and regenerates nothing.
     print(f"Loading SAGE services for vault {args.vault_id!r}...", flush=True)
     services = await initialize_services(
         config,
-        config_path=config_path,
         abstraction_provider=StubAbstractionProvider(),
         embedding_provider=StubEmbeddingProvider(),
     )

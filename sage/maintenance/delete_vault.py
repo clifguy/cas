@@ -376,10 +376,8 @@ async def delete_vault(
                 "status": "skipped (outside bound root)",
                 "detail": skipped[name],
             }
-    # A binding with no filesystem locator (config_locator -> None, the document
-    # store) contributes no filesystem target; record its store-level source-tree
-    # removal so a cloud teardown's receipt is not misleadingly empty.
-    if config_path is None:
+    # Record the source-tree removal for a binding without local filesystem targets.
+    if not source_store.has_local_tree:
         targets["source_tree"] = {
             "path": vault_id,
             "status": "removed",
@@ -416,11 +414,9 @@ async def delete_vault(
         # tolerates a concurrent writer repopulating a directory mid-removal.
         #
         # The retained-source tree is removed via the port when its filesystem
-        # target is in-root (filesystem binding) or when the store has no
-        # filesystem locator at all (document-store binding: config_locator returns
-        # None, so storage_root never entered the per-target guard). In the latter
-        # case the store addresses the tree by vault id, like delete_config below.
-        if "storage_root" in guarded or config_path is None:
+        # target is in-root or the store has no local tree. The document-store
+        # binding addresses the tree by vault id, like delete_config below.
+        if "storage_root" in guarded or not source_store.has_local_tree:
             source_store.delete_source_tree(vault_id, storage_root)
         if "brain_root" in guarded and guarded["brain_root"].exists():
             remove_tree_tolerating_concurrent_writer(guarded["brain_root"])

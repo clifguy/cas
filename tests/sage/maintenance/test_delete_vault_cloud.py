@@ -28,7 +28,9 @@ _FAKE_STACK = SimpleNamespace(
 
 
 class _FakeSourceStore:
-    """A document-store-like source store: no filesystem locator, recording ops."""
+    """Record teardown operations for a binding with no local tree."""
+
+    has_local_tree = False
 
     def __init__(self):
         self.deleted_trees = []

@@ -360,7 +360,6 @@ class VaultRegistryService:
         try:
             services = await self._initialize_services(
                 config,
-                config_path=config_path,
                 from_declaration=True,
                 registry_service=self,
                 abstraction_provider=stack_provider,
@@ -448,8 +447,7 @@ class VaultRegistryService:
         A vault loaded from a declaration re-reads it through the active
         profile's vault-source store (CAS-ADR-043), so an edit SAGE did not
         make takes effect; a vault built from an in-memory config reuses it.
-        Which of the two a vault is was recorded when it was loaded, since a
-        binding with no filesystem path carries no ``config_path`` to tell by.
+        The services record whether the vault was loaded from a declaration.
         The rebuild is build-new-first: on failure the error propagates and
         the registry slot keeps the old, still-serving services.
 
@@ -469,6 +467,7 @@ class VaultRegistryService:
         """
         from sage.mcp_init import (
             get_stack_config,
+            get_vault_root,
             reload_vault_in_registry,
             resolve_stack_vault_source_store,
         )
@@ -477,12 +476,13 @@ class VaultRegistryService:
         old_services = self._registry.get(vault_id)
         if old_services is None:
             raise VaultNotFoundError(vault_id, available_vaults=self._registry)
-        config_path = old_services.config_path
         if old_services.from_declaration:
-            store = resolve_stack_vault_source_store(get_stack_config())
+            store = resolve_stack_vault_source_store(
+                get_stack_config(), vault_root=get_vault_root()
+            )
             try:
                 config = store.load_config(
-                    DiscoveredVault(config_path=config_path, vault_id=vault_id)
+                    DiscoveredVault(config_path=store.config_locator(vault_id), vault_id=vault_id)
                 )
             except CONFIG_FAILURES as exc:
                 # The declaration this reload exists to pick up is the one a
@@ -499,7 +499,6 @@ class VaultRegistryService:
             self._registry,
             vault_id,
             config,
-            config_path=config_path,
             registry_service=self,
             from_declaration=old_services.from_declaration,
         )
