@@ -35,6 +35,7 @@ from sage.models.discovery import EvidencePackage
 from sage.models.enums import ResolutionPolicy
 from sage.models.graph_rows import EdgeQueryRow, LinkReadContext, OnConflict
 from sage.models.schemas import Document, Edge, LinkRequest, StagingEdge
+from sage.temporal import TemporalFormat
 
 
 class StubContentStore(ContentStore):
@@ -1181,6 +1182,7 @@ class StubGraphStore(GraphStore):
         sort_by: str | None = None,
         sort_order: str | None = None,
         *,
+        sort_format: TemporalFormat | None = None,
         default_exclude_failed: bool = True,
     ) -> tuple[list[Document], int]:
         raise self._unsupported("query_documents")

@@ -12,7 +12,12 @@ declaring a ``metadata_schema`` when none is filtered. A field may be declared
 differently by different doc_types; a list operator, a facet or a sort applies
 only to the doc_types whose declaration admits it, and documents of any other
 doc_type never match the operator or enter the facet. A literal filter value
-keeps exact equality over every document, as it always has.
+keeps exact equality over every document, except that a ``date-time`` literal
+equals every spelling of its instant where the field is declared one.
+
+A field declared ``format: date`` or ``format: date-time`` orders by the
+moment its values name and takes range operators. Both need one reading of
+the field, so declarations in scope that disagree on the format are refused.
 """
 
 from __future__ import annotations
@@ -27,8 +32,11 @@ from referencing.jsonschema import DRAFT202012
 from sage.adapters.interfaces import (
     TIER3_FIELD_PREFIX,
     TIER3_LIST_OPERATORS,
+    TIER3_RANGE_OPERATORS,
     Tier3FacetSpec,
+    Tier3InstantMatch,
     Tier3ListPredicate,
+    Tier3RangePredicate,
 )
 from sage.api.errors import (
     InvalidFilterShapeError,
@@ -36,6 +44,7 @@ from sage.api.errors import (
     InvalidParameterError,
 )
 from sage.config import VaultConfig
+from sage.temporal import EXPECTATIONS, TemporalFormat, conforms
 
 if TYPE_CHECKING:
     from referencing._core import Resolver
@@ -232,6 +241,18 @@ def field_kind(schema: object) -> FieldKind:
     return "scalar"
 
 
+def temporal_format(schema: dict) -> TemporalFormat | None:
+    """The temporal format a resolved property declares, or None.
+
+    The format of a string: a property admitting another non-null type is
+    not read as temporal, since its values need not name a moment.
+    """
+    fmt = schema.get("format")
+    if fmt not in EXPECTATIONS or field_kind(schema) != "scalar":
+        return None
+    return fmt if _declared_types(schema) <= {"string"} else None
+
+
 def _item_candidates(items: dict) -> list[object]:
     """Every value an items schema enumerates, through its branches too."""
     values = list(items.get("enum") or [])
@@ -355,10 +376,12 @@ class Tier3Declarations:
 def normalize_tier3_filter(
     config: VaultConfig, tier3: dict, doc_type: str | None
 ) -> dict[str, object]:
-    """Replace each operator object with resolved ``Tier3ListPredicate`` terms.
+    """Replace each operator object with resolved predicate terms.
 
-    A literal value passes through untouched, keeping exact equality. A dict
-    is an operator object where its keys are operators and an in-scope
+    A literal value passes through untouched, keeping exact equality, unless
+    it is a ``date-time`` on a field declared one (see ``_literal``). A dict
+    of range operators becomes a ``Tier3RangePredicate`` (see ``_range``). Any
+    other dict is a list-operator object where its keys are operators and an in-scope
     doc_type declares the field as a list of scalars. Where none declares
     it as an object, any other dict on such a field is refused, and so is
     an operator object on a field declared nowhere as a list of scalars:
@@ -371,18 +394,25 @@ def normalize_tier3_filter(
     out: dict[str, object] = {}
     for key, value in tier3.items():
         if not isinstance(value, dict):
-            out[key] = value
+            out[key] = _literal(declarations, key, value)
             continue
         declaring = declarations.declaring(key)
+        formats = {temporal_format(s) for s in declaring.values()}
         arrays = {dt: s for dt, s in declaring.items() if field_kind(s) == "array"}
         has_objects = any(field_kind(s) == "object" for s in declaring.values())
         operator_shaped = bool(value) and set(value) <= set(TIER3_LIST_OPERATORS)
+        range_shaped = bool(value) and set(value) <= set(TIER3_RANGE_OPERATORS)
+        is_temporal = bool(formats - {None})
         if arrays and operator_shaped:
             out[key] = tuple(
                 _predicate(declarations, key, op, value[op], arrays)
                 for op in TIER3_LIST_OPERATORS
                 if op in value
             )
+        elif (is_temporal and (range_shaped or not has_objects)) or (
+            range_shaped and not has_objects and not arrays
+        ):
+            out[key] = _range(key, value, declaring, formats)
         elif has_objects:
             out[key] = value
         elif arrays:
@@ -402,6 +432,69 @@ def normalize_tier3_filter(
         else:
             out[key] = value
     return out
+
+
+def _literal(declarations: Tier3Declarations, key: str, value: object) -> object:
+    """A ``date-time`` literal as an instant match, any other literal unchanged.
+
+    A string that is no ``date-time`` keeps text equality, so a value stored
+    before the format was enforced can still be found by its text.
+    """
+    if not isinstance(value, str) or not conforms("date-time", value):
+        return value
+    doc_types = sorted(
+        doc_type
+        for doc_type, schema in declarations.declaring(key).items()
+        if temporal_format(schema) == "date-time"
+    )
+    return Tier3InstantMatch(value=value, doc_types=tuple(doc_types)) if doc_types else value
+
+
+def _range(
+    key: str,
+    operand: dict,
+    declaring: dict[str, dict],
+    formats: set[TemporalFormat | None],
+) -> Tier3RangePredicate:
+    """Resolve a range operator object, refusing one that cannot be answered."""
+    field = f"tier3_metadata.{key}"
+    received = f"object with keys {sorted(operand)}"
+    if not formats - {None}:
+        raise InvalidFilterShapeError(
+            field=field,
+            expected_type=(
+                "a literal value: no doc_type in scope declares this field as a date or date-time"
+            ),
+            received_type=received,
+        )
+    if len(formats) > 1:
+        raise InvalidFilterShapeError(
+            field=field,
+            expected_type=(
+                "a doc_type filter: the doc_types in scope declare this field in different formats"
+            ),
+            received_type=received,
+        )
+    if not operand or not set(operand) <= set(TIER3_RANGE_OPERATORS):
+        raise InvalidFilterShapeError(
+            field=field,
+            expected_type="a literal value or a range object with gt, gte, lt or lte",
+            received_type=received,
+        )
+    (fmt,) = formats
+    for bound in operand.values():
+        if not isinstance(bound, str) or not conforms(fmt, bound):
+            received = _json_type(bound)
+            raise InvalidFilterShapeError(
+                field=field,
+                expected_type=EXPECTATIONS[fmt],
+                received_type=f"{received} {bound!r}" if isinstance(bound, str) else received,
+            )
+    return Tier3RangePredicate(
+        format=fmt,
+        bounds=tuple((op, operand[op]) for op in TIER3_RANGE_OPERATORS if op in operand),
+        doc_types=tuple(sorted(declaring)),
+    )
 
 
 def _predicate(
@@ -504,8 +597,15 @@ def resolve_tier3_facets(
     return specs
 
 
-def validate_tier3_sort(config: VaultConfig, sort_by: str, doc_type: str | None) -> None:
-    """Refuse a ``tier3:<field>`` sort key that no in-scope doc_type declares as a scalar."""
+def resolve_tier3_sort(
+    config: VaultConfig, sort_by: str, doc_type: str | None
+) -> TemporalFormat | None:
+    """The temporal format a ``tier3:<field>`` sort key orders by, or None for its JSON type.
+
+    Refuses a key that no in-scope doc_type declares as a scalar, and one the
+    in-scope doc_types declare in different formats: their values have no
+    common order.
+    """
     field = _tier3_field_name(sort_by)
     declaring = Tier3Declarations(config, doc_type).declaring(field)
     if not declaring or any(field_kind(s) != "scalar" for s in declaring.values()):
@@ -517,3 +617,14 @@ def validate_tier3_sort(config: VaultConfig, sort_by: str, doc_type: str | None)
                 "doc_type in scope that declares it"
             ),
         )
+    formats = {temporal_format(s) for s in declaring.values()}
+    if len(formats) > 1:
+        raise InvalidParameterError(
+            parameter="sort_by",
+            value=sort_by,
+            constraint=(
+                "must name a typed-metadata field declared in one date format by every "
+                "doc_type in scope that declares it; filter by doc_type to choose one"
+            ),
+        )
+    return formats.pop()

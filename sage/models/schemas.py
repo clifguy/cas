@@ -1603,7 +1603,9 @@ class IngestRequest(BaseModel):
             "doc_type's `metadata_schema` declared in vault config "
             "(`document_types.{doc_type}.metadata_schema`); if the "
             "doc_type has no schema declared, the ingest fails with "
-            "400 `tier3_schema_violation`. Bare-dict form: the entire "
+            "400 `tier3_schema_violation`. A field declared `format: date` "
+            "takes a full RFC 3339 date, and one declared `format: date-time` "
+            "an RFC 3339 date-time with a timezone. Bare-dict form: the entire "
             "object is the tier-3 metadata for the new document, "
             "whereas `update_metadata` takes a `set`/`unset` ops-object."
         ),
@@ -4054,7 +4056,16 @@ class RetrievalFilters(BaseModel):
             "operator on a field no doc_type in scope declares as a list of "
             "scalars, "
             "or a malformed operand, with invalid_filter_shape. A bare "
-            "list keeps exact equality."
+            "list keeps exact equality. Where the field is declared format: "
+            "date-time, a date-time literal matches every spelling of the "
+            "same instant. A field declared format: date or date-time also "
+            'accepts a range object: {"gt"|"gte"|"lt"|"lte": bound}, one '
+            "or more, all of which must hold, applied only to documents whose "
+            "doc_type declares the field so. A bound takes the field's own "
+            "format; a malformed bound, a range on any other field, or one on "
+            "a field the doc_types in scope declare in different formats is "
+            "refused with invalid_filter_shape. A stored value that does not "
+            "satisfy the format matches no range."
         ),
     )
     provenance: ProvenanceFilter | None = Field(
@@ -4300,7 +4311,8 @@ class DiscoverRequest(BaseModel):
             "Ignored by other retrieval modes. Ties are broken by document "
             "id, so the order is total and paging a filtered set returns each "
             "document exactly once. tier3:<field> sorts on a scalar "
-            "typed-metadata field, documents lacking it last."
+            "typed-metadata field, documents lacking it last; a field "
+            "declared format: date or date-time sorts chronologically."
         ),
     )
     sort_order: SortOrder | None = Field(

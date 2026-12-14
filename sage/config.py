@@ -30,6 +30,7 @@ from sage.instrumentation.timing import TimingConfig
 from sage.models.enums import SourceType
 from sage.models.schemas import VaultIdStr
 from sage.source_adapters.base import AdapterConfigError, SourceAdapter
+from sage.temporal import FORMAT_CHECKER
 
 logger = logging.getLogger(__name__)
 
@@ -1861,7 +1862,11 @@ class DocTypeEntry(BaseModel):
             "`tier3_metadata` (ingest/update with non-null payload returns "
             "400 `tier3_schema_violation`). When present, payloads are "
             "validated at the SAGE API boundary on `ingest_document` and "
-            "`update_metadata`. The fragment is not recursively "
+            "`update_metadata`. Two formats are enforced: `format: date` "
+            "takes a full RFC 3339 calendar date, and `format: date-time` an "
+            "RFC 3339 date-time with a timezone; values are stored as "
+            "written. Any other `format` is an annotation. "
+            "The fragment is not recursively "
             "validated by SAGE; SAGE assumes the author supplied valid "
             "JSON Schema. Tier 3 is per-doc_type structured metadata, "
             "distinct from Tier 2 (the doc_type vocabulary itself)."
@@ -2128,7 +2133,8 @@ class VaultConfig(BaseModel):
         """Construct and cache a jsonschema Validator per doc_type that
         declared a metadata_schema. Called via ``model_post_init`` so a
         malformed metadata_schema surfaces at construction time rather
-        than at the first ingest call.
+        than at the first ingest call. Each enforces the ``date`` and
+        ``date-time`` formats; any other declared format is an annotation.
 
         Raises jsonschema.SchemaError if any declared metadata_schema is not
         itself valid JSON Schema. ``load_vault_config`` and
@@ -2143,7 +2149,9 @@ class VaultConfig(BaseModel):
             # the SchemaError would not surface until the first validate()
             # call at ingest time.
             jsonschema.Draft202012Validator.check_schema(dt.metadata_schema)
-            self._tier3_validators[dt.value] = jsonschema.Draft202012Validator(dt.metadata_schema)
+            self._tier3_validators[dt.value] = jsonschema.Draft202012Validator(
+                dt.metadata_schema, format_checker=FORMAT_CHECKER
+            )
 
     def tier3_validator(self, doc_type: str) -> jsonschema.protocols.Validator | None:
         """Return the validator for a doc_type, or None if the doc_type has

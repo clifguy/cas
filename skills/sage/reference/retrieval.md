@@ -15,6 +15,14 @@ authenticated REST client can execute one bounded scripted pagination pass; use 
 live OpenAPI schema, configured endpoint and existing authentication. REST access is
 not implied by MCP access. Avoid reconstructing full documents from search chunks.
 
+A typed field declared `format: date` or `date-time` sorts chronologically and
+takes a range such as `{"gte": "2026-01-01", "lt": "2026-02-01"}`, each bound in
+the field's own format, so a date-time bound needs a timezone. An exact date-time
+filter matches every spelling of the same instant, while facets count each stored
+spelling separately. A stored value that breaks its declared format matches no
+range and sorts with the documents lacking one; an exact filter on its text still
+finds it.
+
 A repeated tier-3 identifier can identify several revisions. Resolve every candidate
 through the complete configured version chain, accounting for all pages and its
 linearity. Divergent titles do not split a chain. Distinct disconnected chains under
