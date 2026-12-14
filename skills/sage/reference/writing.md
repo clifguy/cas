@@ -90,6 +90,12 @@ submitter fields where applicable; prefer the host's automatic agent identity
 unless intentionally asserting a role. Filename inference does not replace this
 readback. See [diagnosis](diagnosis.md).
 
+A typed field declared `format: date` takes `YYYY-MM-DD`, and one declared
+`date-time` an RFC 3339 value with a timezone (`Z` or an offset). Take the
+timezone from the source. If the source gives none, ask or leave the field out
+rather than assuming one. A leap second
+(`:60`) is refused. The value is stored as written.
+
 ## After an ingest
 
 Ingestion continues in the background after the call returns, but the document

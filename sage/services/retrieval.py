@@ -87,7 +87,7 @@ from sage.models.wire import to_wire
 from sage.services._tier3_query import (
     normalize_tier3_filter,
     resolve_tier3_facets,
-    validate_tier3_sort,
+    resolve_tier3_sort,
 )
 from sage.services.deprecations import (
     carried_components,
@@ -1461,7 +1461,8 @@ class RetrievalService:
         since the text accessor cannot be compared against a natively
         typed parameter and rendering the value to text would not survive
         numeric formatting. ``None`` matches a stored null or an absent
-        key.
+        key. A ``date-time`` literal on a field declared one compares by
+        instant.
 
         When the request also names a ``doc_type`` that declares a
         ``metadata_schema``, tier3 keys are validated against that
@@ -1470,8 +1471,9 @@ class RetrievalService:
         matching zero rows.
         """
         sql_filters = self._build_catalog_sql_filters(request)
+        sort_format = None
         if isinstance(request.sort_by, str) and request.sort_by.startswith(TIER3_FIELD_PREFIX):
-            validate_tier3_sort(
+            sort_format = resolve_tier3_sort(
                 self._config,
                 request.sort_by,
                 request.filters.doc_type if request.filters else None,
@@ -1487,6 +1489,7 @@ class RetrievalService:
                 offset=request.offset,
                 sort_by=request.sort_by,
                 sort_order=request.sort_order,
+                sort_format=sort_format,
                 default_exclude_failed=False,
             )
 
@@ -1619,10 +1622,11 @@ class RetrievalService:
         """Project a Document to DocumentSummary or DocumentSummaryLight.
 
         ``response_mode="light"`` returns the stripped variant carrying
-        only id, title, doc_type, lifecycle_status, and tier3_metadata;
-        every other value (including unset) returns the full
-        DocumentSummary. The default-threshold rule that applies to
-        edges (>5 results -> light) is intentionally NOT applied here:
+        only id, title, lifecycle_status, version_token, doc_type,
+        tier3_metadata and processing_coverage; every other value
+        (including unset) returns the full DocumentSummary. The
+        default-threshold rule that applies to edges (>5 results ->
+        light) is intentionally NOT applied here:
         document-target callers retain full-equivalent defaults unless
         they explicitly pass ``response_mode="light"``.
         """

@@ -956,6 +956,16 @@ class Document(BaseModel):
     )
 
 
+#: Shared by the two summary shapes, which must tell a caller the same thing.
+_SUMMARY_VERSION_DESCRIPTION = (
+    "The document's version, an opaque string equal to the `version_token` "
+    "`get_document` returns. Compare two reads for equality, never order: a "
+    "different value means the document changed. Pass it as `expected_version` "
+    "to a metadata patch or as `expected_head_version` to a supersede. Pipeline "
+    "work does not advance it."
+)
+
+
 class DocumentSummary(BaseModel):
     """Compact document representation for list and search results."""
 
@@ -974,6 +984,9 @@ class DocumentSummary(BaseModel):
     lifecycle_status: str = Field(
         description="Current lifecycle state of the document (active, archived, etc.)."
     )
+    # Required, with no default: a projection that dropped the token must fail
+    # rather than report the first version.
+    version_token: str = Field(description=_SUMMARY_VERSION_DESCRIPTION)
     source_type: SourceType = Field(description="Source artifact format.")
     source_path: str | None = Field(
         default=None, description="Location of the original artifact, when present."
@@ -1087,6 +1100,7 @@ class DocumentSummary(BaseModel):
             id=doc.id,
             title=doc.title,
             lifecycle_status=doc.lifecycle_status,
+            version_token=doc.version_token,
             source_type=doc.source_type,
             source_path=doc.source_path,
             version_label=doc.version_label,
@@ -1145,6 +1159,7 @@ class DocumentSummary(BaseModel):
             id=row["doc_id"],
             title=row["d_title"],
             lifecycle_status=row["d_lifecycle_status"],
+            version_token=row["d_version_token"],
             source_type=SourceType(row["d_source_type"]),
             source_path=row.get("d_source_path"),
             version_label=row["d_version_label"],
@@ -1179,8 +1194,9 @@ class DocumentSummaryLight(BaseModel):
     are these rows, and a caller that must not receive them says
     ``response_mode="full"``.
 
-    Carries only the identity columns plus the two fields most callers
-    need for triage (``doc_type`` and ``tier3_metadata``). Other
+    Carries only the identity columns, the ``version_token`` that shows
+    whether a document changed between two listings, and the two fields
+    most callers need for triage (``doc_type`` and ``tier3_metadata``). Other
     DocumentSummary fields (source_type, source_path, version_label,
     project, tags, document_date, source_modified_at, semantic_abstract)
     are intentionally absent to keep bulk catalog enumerations inside
@@ -1212,6 +1228,9 @@ class DocumentSummaryLight(BaseModel):
     lifecycle_status: str = Field(
         description="Current lifecycle state of the document (active, archived, etc.)."
     )
+    # Required, with no default: a projection that dropped the token must fail
+    # rather than report the first version.
+    version_token: str = Field(description=_SUMMARY_VERSION_DESCRIPTION)
     doc_type: str | None = Field(
         default=None,
         description=(
@@ -1234,6 +1253,7 @@ class DocumentSummaryLight(BaseModel):
             id=doc.id,
             title=doc.title,
             lifecycle_status=doc.lifecycle_status,
+            version_token=doc.version_token,
             doc_type=doc.doc_type,
             tier3_metadata=doc.tier3_metadata,
         )
@@ -1256,6 +1276,7 @@ class DocumentSummaryLight(BaseModel):
             id=summary.id,
             title=summary.title,
             lifecycle_status=summary.lifecycle_status,
+            version_token=summary.version_token,
             doc_type=summary.doc_type,
             tier3_metadata=summary.tier3_metadata,
         )
@@ -1603,7 +1624,9 @@ class IngestRequest(BaseModel):
             "doc_type's `metadata_schema` declared in vault config "
             "(`document_types.{doc_type}.metadata_schema`); if the "
             "doc_type has no schema declared, the ingest fails with "
-            "400 `tier3_schema_violation`. Bare-dict form: the entire "
+            "400 `tier3_schema_violation`. A field declared `format: date` "
+            "takes a full RFC 3339 date, and one declared `format: date-time` "
+            "an RFC 3339 date-time with a timezone. Bare-dict form: the entire "
             "object is the tier-3 metadata for the new document, "
             "whereas `update_metadata` takes a `set`/`unset` ops-object."
         ),
@@ -4054,7 +4077,16 @@ class RetrievalFilters(BaseModel):
             "operator on a field no doc_type in scope declares as a list of "
             "scalars, "
             "or a malformed operand, with invalid_filter_shape. A bare "
-            "list keeps exact equality."
+            "list keeps exact equality. Where the field is declared format: "
+            "date-time, a date-time literal matches every spelling of the "
+            "same instant. A field declared format: date or date-time also "
+            'accepts a range object: {"gt"|"gte"|"lt"|"lte": bound}, one '
+            "or more, all of which must hold, applied only to documents whose "
+            "doc_type declares the field so. A bound takes the field's own "
+            "format; a malformed bound, a range on any other field, or one on "
+            "a field the doc_types in scope declare in different formats is "
+            "refused with invalid_filter_shape. A stored value that does not "
+            "satisfy the format matches no range."
         ),
     )
     provenance: ProvenanceFilter | None = Field(
@@ -4276,9 +4308,7 @@ class DiscoverRequest(BaseModel):
         description=(
             "When true, include the `semantic_abstract` field on each "
             "returned chunk's document record. Off by default because "
-            "abstracts are large strings and inflate the response "
-            "payload; turn on when the caller needs to inspect or "
-            "display abstracts. Applies to semantic and keyword modes."
+            "abstracts are large and inflate the response. Applies to semantic and keyword modes."
         ),
     )
     min_relevance: float | None = Field(
@@ -4286,10 +4316,8 @@ class DiscoverRequest(BaseModel):
         description=(
             "Minimum relevance score (0.0-1.0) required for a chunk to "
             "appear in results. Null (default) applies no threshold. "
-            "Used to suppress weak matches when the caller wants tight "
-            "precision; the filter is applied after ranking and before "
-            "limit is applied, so weak-match suppression may reduce the "
-            "returned result count below the requested limit."
+            "Suppresses weak matches after ranking and before limit is "
+            "applied, so fewer results than the limit may return."
         ),
     )
     sort_by: CatalogSortKey | None = Field(
@@ -4300,7 +4328,11 @@ class DiscoverRequest(BaseModel):
             "Ignored by other retrieval modes. Ties are broken by document "
             "id, so the order is total and paging a filtered set returns each "
             "document exactly once. tier3:<field> sorts on a scalar "
-            "typed-metadata field, documents lacking it last."
+            "typed-metadata field, documents lacking it last; a string "
+            "field declared format: date or date-time sorts chronologically, "
+            "a value outside the format last; the sort is refused "
+            "(invalid_parameter) where doc_types in scope declare it in "
+            "different formats."
         ),
     )
     sort_order: SortOrder | None = Field(
@@ -4337,7 +4369,9 @@ class DiscoverRequest(BaseModel):
             "default is full-equivalent. (documents+semantic/keyword) "
             "`light` suppresses chunk_content; `full` includes it. "
             "(documents+deterministic) ignored; deterministic always "
-            "returns chunk content."
+            "returns chunk content. Document rows carry an opaque "
+            "`version_token`: compare for equality, not order, to find "
+            "changes."
         ),
     )
     facet_fields: list[FacetFieldRef] | None = Field(
@@ -6770,6 +6804,39 @@ class LastOptimizeSummary(BaseModel):
         description="Dataset versions pruned by the most recent optimize."
     )
     fragments_merged: int = Field(description="Fragments merged by the most recent optimize.")
+
+
+class EdgeDefinition(BaseModel):
+    edge_type: str = Field(description="Edge type name, unique within the response.")
+    description: str = Field(
+        pattern=r"\S",
+        description="What the relationship means, read from source to target. Never blank.",
+    )
+    origin: Literal["standard", "auxiliary", "reserved"] = Field(
+        description=(
+            "standard (the same in every vault), auxiliary (defined by this vault) or reserved "
+            "(a held name that cannot be written). For display: do not reject a response over "
+            "a value you do not know."
+        )
+    )
+    resolution_policy: ResolutionPolicy = Field(
+        description="Resolution policy of the type; TBD for a reserved name."
+    )
+    writable: bool = Field(
+        description="Whether a new edge or staged candidate of this type is accepted."
+    )
+
+
+class EdgeVocabulary(BaseModel):
+    read_meta: ReadMeta = Field(
+        default_factory=ReadMeta.bodiless, description=_STAMPED_READ_META_DESCRIPTION
+    )
+    entries: list[EdgeDefinition] = Field(
+        description=(
+            "Every edge type the vault defines: standard, then auxiliary, then reserved, "
+            "each group ordered by edge_type."
+        )
+    )
 
 
 class VaultStatsResponse(BaseModel):

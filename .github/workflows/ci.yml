@@ -72,6 +72,7 @@ jobs:
               - 'app/**'
               - '.github/workflows/ci.yml'
               - 'tests/fixtures/ci_cas_vault_config.yaml'
+              - 'docs/fs/sage/examples/edge_vocabulary.example.json'
             image:
               - 'Dockerfile*'
               - '.dockerignore'

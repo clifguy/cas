@@ -1157,11 +1157,12 @@ class TestPendingMetadata:
             "id",
             "title",
             "lifecycle_status",
+            "version_token",
             "doc_type",
             "tier3_metadata",
             "processing_coverage",
         }
-        required = {"id", "title", "lifecycle_status"}
+        required = {"id", "title", "lifecycle_status", "version_token"}
         assert all(required <= set(i) <= light_keys for i in body["items"]), body["items"][0]
         assert all(
             i["processing_coverage"]["projection"]["scope"] == "unknown" for i in body["items"]

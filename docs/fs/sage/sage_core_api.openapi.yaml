@@ -222,9 +222,8 @@ paths:
 
         - **catalog**: Filter-only document enumeration via SQL. No vector
           search, no chunk content. A query is refused, since catalog
-          enumerates by filter. Supports pagination via limit +
-          offset. Pass `limit=0` to receive `total_available` alone, with no
-          results, as an existence or count check. It is also the only mode
+          enumerates by filter. Metadata only, paged by limit + offset;
+          `limit=0` returns `total_available` alone. It is also the only mode
           the `edges` and `facets` targets accept, so a request naming one of
           those and no mode resolves to catalog; naming another mode
           explicitly is still refused.
@@ -234,16 +233,10 @@ paths:
           transfer between documents or agents.
 
 
-        Results can be scoped (all, authoritative, specific, filtered) and
-        filtered by metadata criteria.
-
-
-        The facets value cap is denominated in values rather than bytes,
-        so a facets response whose serialized size exceeds the MCP
-        inline ceiling carries a `facets_response_exceeds_inline_budget`
-        hint, naming the `recommended_facet_value_limit` to re-call at
-        whenever a smaller cap would fit and omitting it when none
-        would.
+        An oversize facets response carries a
+        `facets_response_exceeds_inline_budget` hint, naming the
+        `recommended_facet_value_limit` to re-call at, or omitting it when
+        no smaller cap would fit.
 
 
         `created_by`/`last_modified_by` take a display name and are
@@ -2312,6 +2305,40 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
+  /sage_vaults/{vault_id}/edge-types:
+    get:
+      operationId: list_edge_types
+      description: Each entry carries edge_type, origin, description, resolution_policy and writable.
+      summary: Discover all relationships available in this vault, including unused and read-only names.
+      tags: [Vault Management]
+      parameters:
+        - $ref: "#/components/parameters/VaultId"
+      responses:
+        "200":
+          description: Effective vocabulary for this vault.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/EdgeVocabulary"
+        "400":
+          description: >-
+            `invalid_vault_id`: `vault_id` is not a well-formed vault id.
+
+            `unknown_parameter`: the request carries a body field or query
+            parameter the operation does not declare.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          description: >-
+            `vault_not_found`: no vault registered with that id;
+            `detail.available_vaults` lists the registered vaults.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
   /sage_vaults/{vault_id}/stats:
     get:
       operationId: get_vault_stats
@@ -2988,9 +3015,9 @@ paths:
         The queue is paged in document-id order with `limit` and
         `offset`, and `total_available` counts the whole queue. Under
         `response_mode=light` each row is a `DocumentSummaryLight`
-        rather than a `PendingMetadataItem`; when `response_mode` is
-        omitted, a page of more than five rows is light and a smaller
-        one is full.
+        rather than a `PendingMetadataItem`; both carry
+        `version_token`. When `response_mode` is omitted, a page of more
+        than five rows is light and a smaller one is full.
       tags: [Pending Metadata]
       parameters:
         - $ref: "#/components/parameters/VaultId"
@@ -4794,6 +4821,46 @@ components:
         Source artifact format. Determines which source adapter processes
         the file during ingestion.
 
+    EdgeVocabulary:
+      description: Effective vocabulary for one vault.
+      type: object
+      required: [entries]
+      properties:
+        read_meta:
+          $ref: "#/components/schemas/ReadMeta"
+        entries:
+          type: array
+          description: >-
+            Every edge type the vault defines: standard, then auxiliary, then reserved,
+            each group ordered by edge_type.
+          items:
+            $ref: "#/components/schemas/EdgeDefinition"
+    EdgeDefinition:
+      description: A standard, auxiliary or reserved relationship.
+      type: object
+      required: [edge_type, description, origin, resolution_policy, writable]
+      properties:
+        edge_type:
+          type: string
+          description: Edge type name, unique within the response.
+        description:
+          type: string
+          pattern: '\S'
+          description: What the relationship means, read from source to target. Never blank.
+        origin:
+          type: string
+          enum: [standard, auxiliary, reserved]
+          description: >-
+            standard (the same in every vault), auxiliary (defined by this vault) or reserved
+            (a held name that cannot be written). For display: do not reject a response over
+            a value you do not know.
+        resolution_policy:
+          $ref: "#/components/schemas/ResolutionPolicy"
+          description: Resolution policy of the type; TBD for a reserved name.
+        writable:
+          type: boolean
+          description: Whether a new edge or staged candidate of this type is accepted.
+
     EdgeType:
       type: string
       enum:
@@ -5627,6 +5694,15 @@ components:
         lifecycle_status:
           type: string
           description: Current lifecycle state of the document (active, archived, etc.).
+        version_token:
+          type: string
+          description: >-
+            The document's version, an opaque string equal to the
+            `version_token` `get_document` returns. Compare two reads for
+            equality, never order: a different value means the document
+            changed. Pass it as `expected_version` to a metadata patch or
+            as `expected_head_version` to a supersede. Pipeline work does
+            not advance it.
         source_type:
           $ref: "#/components/schemas/SourceType"
         version_label:
@@ -5708,8 +5784,9 @@ components:
         Stripped DocumentSummary returned by `search` with
         `target="documents", mode="catalog", response_mode="light"`,
         and by `list_pending_metadata` under `response_mode="light"`.
-        Carries only the identity columns plus the two fields
-        most callers need for triage (doc_type and tier3_metadata).
+        Carries only the identity columns, the version_token that shows
+        whether a document changed between two listings, and the two
+        fields most callers need for triage (doc_type and tier3_metadata).
         Other DocumentSummary fields (source_type, source_path,
         version_label, project, tags, document_date, source_modified_at,
         semantic_abstract) are intentionally absent to keep bulk catalog
@@ -5743,6 +5820,15 @@ components:
         lifecycle_status:
           type: string
           description: Current lifecycle state of the document (active, archived, etc.).
+        version_token:
+          type: string
+          description: >-
+            The document's version, an opaque string equal to the
+            `version_token` `get_document` returns. Compare two reads for
+            equality, never order: a different value means the document
+            changed. Pass it as `expected_version` to a metadata patch or
+            as `expected_head_version` to a supersede. Pipeline work does
+            not advance it.
         doc_type:
           type: [string, "null"]
           description: Vault-domain document type from the doc_types vocabulary; null when not classified.
@@ -6012,18 +6098,14 @@ components:
           description: >-
             When true, include the `semantic_abstract` field on each
             returned chunk's document record. Off by default because
-            abstracts are large strings and inflate the response
-            payload; turn on when the caller needs to inspect or
-            display abstracts. Applies to semantic and keyword modes.
+            abstracts are large and inflate the response. Applies to semantic and keyword modes.
         min_relevance:
           type: [number, "null"]
           description: >-
             Minimum relevance score (0.0-1.0) required for a chunk to
             appear in results. Null (default) applies no threshold.
-            Used to suppress weak matches when the caller wants tight
-            precision; the filter is applied after ranking and before
-            limit is applied, so weak-match suppression may reduce the
-            returned result count below the requested limit.
+            Suppresses weak matches after ranking and before limit is
+            applied, so fewer results than the limit may return.
         sort_by:
           anyOf:
             - $ref: "#/components/schemas/CatalogSortBy"
@@ -6036,7 +6118,10 @@ components:
             retrieval modes. Ties are broken by document id, so the order is total
             and paging a filtered set returns each document exactly once.
             tier3:<field> sorts on a scalar typed-metadata field, documents lacking
-            it last.
+            it last; a string field declared format: date or date-time sorts
+            chronologically, a value outside the format last; the sort is refused
+            (invalid_parameter) where doc_types in scope declare it in different
+            formats.
         sort_order:
           anyOf:
             - $ref: "#/components/schemas/SortOrder"
@@ -6072,7 +6157,9 @@ components:
             default is full-equivalent. (documents+semantic/keyword)
             `light` suppresses chunk_content; `full` includes it.
             (documents+deterministic) ignored; deterministic always
-            returns chunk content.
+            returns chunk content. Document rows carry an opaque
+            `version_token`: compare for equality, not order, to find
+            changes.
         facet_fields:
           type: [array, "null"]
           items:
@@ -6184,7 +6271,15 @@ components:
             scalars. An operand outside the declared enum is refused with
             invalid_filter_value listing the valid values; an operator on a field no
             doc_type in scope declares as a list of scalars, or a malformed operand,
-            with invalid_filter_shape. A bare list keeps exact equality.
+            with invalid_filter_shape. A bare list keeps exact equality. Where the
+            field is declared format: date-time, a date-time literal matches every
+            spelling of the same instant. A field declared format: date or date-time
+            also accepts a range object: {"gt"|"gte"|"lt"|"lte": bound}, one or more,
+            all of which must hold, applied only to documents whose doc_type declares
+            the field so. A bound takes the field's own format; a malformed bound, a
+            range on any other field, or one on a field the doc_types in scope declare
+            in different formats is refused with invalid_filter_shape. A stored value
+            that does not satisfy the format matches no range.
         provenance:
           anyOf:
             - $ref: "#/components/schemas/ProvenanceFilter"
@@ -6585,7 +6680,9 @@ components:
             doc_type's `metadata_schema` declared in vault config
             (`document_types.{doc_type}.metadata_schema`); if the
             doc_type has no schema declared, the ingest fails with
-            400 `tier3_schema_violation`. Bare-dict form: the entire
+            400 `tier3_schema_violation`. A field declared `format: date` takes a
+            full RFC 3339 date, and one declared `format: date-time` an RFC 3339
+            date-time with a timezone. Bare-dict form: the entire
             object is the tier-3 metadata for the new document, whereas `update_metadata` takes a `set`/`unset` ops-object.
         relocated_from:
           anyOf:
@@ -16178,6 +16275,13 @@ components:
         - unknown_parameter
         - vault_not_found
         list_staging_edges:
+        - internal_error
+        - invalid_parameter
+        - invalid_vault_id
+        - statement_timeout
+        - unknown_parameter
+        - vault_not_found
+        list_edge_types:
         - internal_error
         - invalid_parameter
         - invalid_vault_id

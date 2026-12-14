@@ -158,6 +158,9 @@ _CONFORMANCE_STREAMS: Final[str] = (
 )
 
 KNOWN_TEST_REMOVALS: Final[dict[str, str]] = {
+    ("tests/sage/test_dependency_pins.py::test_transformers_upper_bound_pinned"): (
+        "The native NomicBert loader no longer needs the legacy Transformers ceiling"
+    ),
     (
         "tests/sage/test_embedding_nomic_pins.py::"
         "test_every_remote_code_resolution_uses_the_pinned_code_revision"

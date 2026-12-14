@@ -270,6 +270,8 @@ export interface DocumentSummary {
   id: string;
   title: string;
   lifecycle_status: string;
+  // Opaque: compare for equality to detect a changed document.
+  version_token?: string;
   source_type: string;
   source_path?: string | null;
   version_label?: string | null;

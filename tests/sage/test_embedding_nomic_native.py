@@ -21,6 +21,7 @@ def test_native_model_and_configuration_load_cleanly(monkeypatch):
     """Capture loading info from the provider's real model construction."""
     from transformers import NomicBertConfig, NomicBertModel
 
+    monkeypatch.setenv("USE_HUB_KERNELS", "YES")
     real_load = NomicBertModel.from_pretrained
     loads = []
 
@@ -41,6 +42,7 @@ def test_native_model_and_configuration_load_cleanly(monkeypatch):
     assert not info["unexpected_keys"]
     assert not info["mismatched_keys"]
     assert model.device.type == "cpu"
+    assert model.use_kernels is False
 
 
 def test_provider_never_resolves_remote_code(monkeypatch):

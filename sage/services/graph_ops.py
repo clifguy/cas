@@ -43,6 +43,7 @@ from sage.models.schemas import (
     ChainResponse,
     DocumentSummary,
     Edge,
+    EdgeVocabulary,
     LinkRequest,
     LinkResponse,
     PreconditionCheck,
@@ -197,6 +198,11 @@ class GraphOpsService:
         # natural-key slot. Queueing at the asyncio layer is cheap and
         # bounds concurrent fan-out to one in-flight link's worth of work.
         self._link_lock = asyncio.Lock()
+
+    def edge_types(self) -> EdgeVocabulary:
+        result = EdgeVocabulary(entries=self._edge_type_registry.entries())
+        result.read_meta = result.read_meta.stamped(self._config.fingerprint())
+        return result
 
     # ------------------------------------------------------------------
     # Link (BH-031, BH-032, CAS-ADR-017)

@@ -2102,6 +2102,7 @@ def _document_summary_with_every_field() -> DocumentSummary:
         id=_id("traversal_doc"),
         title="Traversal Doc Title",
         lifecycle_status="active",
+        version_token="4",
         source_type=SourceType.MARKDOWN,
         source_path="imports/traversal-doc.md",
         version_label="v1.0",
@@ -2213,6 +2214,7 @@ def _traversal_row_with_every_document_summary_field() -> dict:
         "doc_id": _id("t0118_doc_traversal_sentinel"),
         "d_title": "T-0118 Traversal Sentinel Title",
         "d_lifecycle_status": "active",
+        "d_version_token": "4",
         "d_source_type": SourceType.MARKDOWN.value,
         "d_source_path": "imports/t0118-traversal-sentinel.md",
         "d_version_label": "v1.0",
@@ -2288,3 +2290,5 @@ def test_from_traversal_row_populates_every_document_summary_field():
             assert value is not None, (
                 f"DocumentSummary.{field_name} not populated by from_traversal_row"
             )
+    # A required field has no default for the loop to compare against.
+    assert summary.version_token == row["d_version_token"]

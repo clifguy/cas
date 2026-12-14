@@ -34,6 +34,7 @@ from typing import Final
 #: ``sage_maint`` (maintenance, the ``/mcp_maint`` mount).
 EXPECTED_SURFACE: Final[dict[str, str]] = {
     # sage (ordinary surface)
+    "list_edge_types": "sage",
     "list_vaults": "sage",
     "search": "sage",
     "get_document": "sage",

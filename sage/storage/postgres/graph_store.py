@@ -43,7 +43,9 @@ from sage.adapters.interfaces import (
     NaturalKeyConflict,
     StorageQueryError,
     Tier3FacetSpec,
+    Tier3InstantMatch,
     Tier3ListPredicate,
+    Tier3RangePredicate,
 )
 from sage.instrumentation.performance import observed_context
 from sage.instrumentation.timing import NULL_QUERY_TIMER, NullQueryTimer, QueryTimer
@@ -73,6 +75,7 @@ from sage.storage.tier3_uniqueness import (
     stored_index_name,
     tier3_unique_index_name,
 )
+from sage.temporal import PATTERNS, TemporalFormat
 from sage.utils.sql_patterns import escape_like
 
 # Names of the natural-key UNIQUE indexes (provisioned by the schema module).
@@ -308,6 +311,73 @@ def _tier3_list_predicate(key: str, predicate: Tier3ListPredicate) -> tuple[str,
             [*params, *any_params],
         )
     raise ValueError(f"Unknown tier3 list operator: {predicate.operator!r}")
+
+
+def tier3_temporal_key_sql(value_sql: str, fmt: str) -> str:
+    """SQL ordering a declared temporal value by the moment it names, else NULL.
+
+    ``value_sql`` is a trusted text expression, read several times. A
+    ``date`` yields a ``date``; a ``date-time`` yields its instant as numeric
+    seconds since the epoch, exact at any admitted fraction -- ``timestamptz``
+    would round to microseconds and refuse offsets the grammar admits.
+
+    Text outside the grammar yields NULL rather than an error, so a value
+    stored before the format was enforced cannot fail a query. The casts sit
+    in the ``THEN`` arm, which is evaluated only for rows its guard admits.
+    """
+    if fmt not in PATTERNS:
+        raise ValueError(f"Unknown temporal format: {fmt!r}")
+    day = f"substr({value_sql}, 1, 10)"
+    guard = f"{value_sql} ~ '^{PATTERNS[fmt]}$' AND pg_input_is_valid({day}, 'date')"
+    if fmt == "date":
+        return f"CASE WHEN {guard} THEN {day}::date END"
+    local = f"extract(epoch FROM ({day} || ' ' || substr({value_sql}, 12, 8))::timestamp)"
+    fraction = f"COALESCE(substring({value_sql} FROM '[.][0-9]+')::numeric, 0)"
+    offset = (
+        f"CASE WHEN upper(right({value_sql}, 1)) = 'Z' THEN 0 "
+        f"ELSE substr(right({value_sql}, 6), 1, 3)::int * 3600 "
+        f"+ (substr(right({value_sql}, 6), 1, 1) || right({value_sql}, 2))::int * 60 END"
+    )
+    return f"CASE WHEN {guard} THEN {local} + {fraction} - ({offset}) END"
+
+
+def _tier3_instant_predicate(key: str, match: Tier3InstantMatch) -> tuple[str, list[object]]:
+    """Build the equality a ``date-time`` literal has: by instant where declared so.
+
+    ``key`` must already have passed ``_TIER3_KEY_FORMAT``.
+    """
+    accessor = f"tier3_metadata->>'{key}'"
+    stored = tier3_temporal_key_sql(f"({accessor})", "date-time")
+    return (
+        f"CASE WHEN doc_type = ANY(%s) THEN {stored} = {_temporal_operand('date-time')} "
+        f"ELSE {accessor} = %s END",
+        [list(match.doc_types), match.value, match.value],
+    )
+
+
+_RANGE_SQL_OPERATORS: Final = {"gt": ">", "gte": ">=", "lt": "<", "lte": "<="}
+
+
+def _tier3_range_predicate(key: str, predicate: Tier3RangePredicate) -> tuple[str, list[object]]:
+    """Build the bounds test on a field declared as a date or date-time.
+
+    ``key`` must already have passed ``_TIER3_KEY_FORMAT``.
+    """
+    stored = tier3_temporal_key_sql(f"(tier3_metadata->>'{key}')", predicate.format)
+    operand = _temporal_operand(predicate.format)
+    tests = [
+        f"({stored}) {_RANGE_SQL_OPERATORS[operator]} {operand}" for operator, _ in predicate.bounds
+    ]
+    return (
+        f"({' AND '.join(['doc_type = ANY(%s)', *tests])})",
+        [list(predicate.doc_types), *(bound for _, bound in predicate.bounds)],
+    )
+
+
+def _temporal_operand(fmt: str) -> str:
+    """A subquery binding one parameter and yielding its temporal key."""
+    key_sql = tier3_temporal_key_sql("operand.v", fmt)
+    return f"(SELECT {key_sql} FROM (SELECT %s::text AS v) operand)"  # noqa: S608 -- builder-trusted
 
 
 def _tier3_sort_key(sort_by: str) -> str | None:
@@ -790,6 +860,7 @@ class PostgresGraphStore(GraphStore):
         sort_by: str | None = None,
         sort_order: str | None = None,
         *,
+        sort_format: TemporalFormat | None = None,
         default_exclude_failed: bool = True,
     ) -> tuple[list[Document], int]:
         with self._query_timer.measure("query_documents"):
@@ -809,7 +880,7 @@ class PostgresGraphStore(GraphStore):
                     f"SELECT COUNT(*) FROM documents WHERE {where_sql}",  # noqa: S608 -- builder-trusted; values are %s
                     params,
                 )
-                order_sql = self._build_order_clause(sort_by, sort_order)
+                order_sql = self._build_order_clause(sort_by, sort_order, sort_format)
                 rows = await self._fetch_rows(
                     f"SELECT * FROM documents WHERE {where_sql} {order_sql} "  # noqa: S608 -- builder-trusted; values are %s
                     f"LIMIT %s OFFSET %s",
@@ -911,7 +982,12 @@ class PostgresGraphStore(GraphStore):
                             where_clauses.append(clause)
                             params.extend(clause_params)
                         continue
-                    clause, clause_params = _tier3_equality_predicate(key, value)
+                    if isinstance(value, Tier3InstantMatch):
+                        clause, clause_params = _tier3_instant_predicate(key, value)
+                    elif isinstance(value, Tier3RangePredicate):
+                        clause, clause_params = _tier3_range_predicate(key, value)
+                    else:
+                        clause, clause_params = _tier3_equality_predicate(key, value)
                     where_clauses.append(clause)
                     params.extend(clause_params)
 
@@ -931,7 +1007,12 @@ class PostgresGraphStore(GraphStore):
         return where_sql, params
 
     @classmethod
-    def _build_order_clause(cls, sort_by: str | None, sort_order: str | None) -> str:
+    def _build_order_clause(
+        cls,
+        sort_by: str | None,
+        sort_order: str | None,
+        sort_format: TemporalFormat | None = None,
+    ) -> str:
         """Build a safe, total ORDER BY clause (active first, document_date desc default).
 
         Every branch orders on a column that admits ties -- hundreds of
@@ -952,10 +1033,14 @@ class PostgresGraphStore(GraphStore):
         tier3_key = _tier3_sort_key(sort_by) if sort_by is not None else None
         if sort_by is None:
             primary = _SALIENCE_ORDER
+        elif tier3_key is not None and sort_format is not None:
+            direction = "DESC" if sort_order == "desc" else "ASC"
+            moment = tier3_temporal_key_sql(f"(tier3_metadata->>'{tier3_key}')", sort_format)
+            primary = f"{moment} {direction} NULLS LAST"
         elif tier3_key is not None:
             # Absent and JSON-null values sort last in both directions; the
             # rest order as jsonb, which is numeric for numbers and lexical
-            # for strings (so ISO dates order chronologically).
+            # for strings.
             # A JSON null is folded into SQL NULL in the value term, so an
             # absent field and a null one tie there and fall through to the
             # id tiebreak in the same order whichever direction is asked.
@@ -2336,6 +2421,7 @@ class PostgresGraphStore(GraphStore):
                 f")\n"
                 f"SELECT t.*, "
                 f"d.id AS d_id, d.title, d.lifecycle_status, d.source_type, "
+                f"d.version_token::text AS d_version_token, "
                 f"d.source_path, d.version_label, d.project, d.doc_type, "
                 f"d.tags::text AS tags, "
                 f"d.document_date AS d_document_date, "
@@ -2375,6 +2461,7 @@ class PostgresGraphStore(GraphStore):
                     "d_media_properties": row.get("d_media_properties"),
                     "d_title": row["title"],
                     "d_lifecycle_status": row["lifecycle_status"],
+                    "d_version_token": row["d_version_token"],
                     "d_source_type": row["source_type"],
                     "d_source_path": row["source_path"],
                     "d_version_label": row["version_label"],
