@@ -26,6 +26,7 @@ from sage.models.discovery import EvidencePackage
 from sage.models.enums import ResolutionPolicy
 from sage.models.graph_rows import EdgeQueryRow, LinkReadContext, OnConflict
 from sage.models.schemas import Document, Edge, LinkRequest, StagingEdge
+from sage.temporal import TemporalFormat
 
 # The legacy document-level marker, in both the spellings a stored row carries
 # it in. It identified a per-document synthetic header row on the passage
@@ -1059,6 +1060,39 @@ class Tier3ListPredicate:
     doc_types: tuple[str, ...]
 
 
+# The operators a tier3 field declared as a date or date-time accepts.
+TIER3_RANGE_OPERATORS: tuple[str, ...] = ("gt", "gte", "lt", "lte")
+
+
+@dataclass(frozen=True)
+class Tier3InstantMatch:
+    """Equality with a tier3 ``date-time`` literal, by instant (CAS-ADR-028).
+
+    A document of one of ``doc_types``, which declare the field as a
+    ``date-time``, matches when its value names the same instant as
+    ``value`` however it is spelled. Any other document matches on equal
+    text, the comparison a literal has where no such declaration applies.
+    """
+
+    value: str
+    doc_types: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class Tier3RangePredicate:
+    """Bounds on a tier3 field declared as a date or date-time (CAS-ADR-028).
+
+    Every ``(operator, bound)`` pair must hold, comparing the moments the
+    values name. The bounds are already checked against ``format``, and only
+    documents of ``doc_types``, which declare the field in that format, can
+    match. A stored value that does not satisfy the format matches no range.
+    """
+
+    format: TemporalFormat
+    bounds: tuple[tuple[str, str], ...]
+    doc_types: tuple[str, ...]
+
+
 @dataclass(frozen=True)
 class Tier3FacetSpec:
     """A tier3 field to aggregate as a facet, resolved by the service.
@@ -1157,6 +1191,7 @@ class GraphStore(ABC):
         sort_by: str | None = None,
         sort_order: str | None = None,
         *,
+        sort_format: TemporalFormat | None = None,
         default_exclude_failed: bool = True,
     ) -> tuple[list[Document], int]:
         """Filtered, paginated, optionally-sorted document query.
@@ -1175,10 +1210,13 @@ class GraphStore(ABC):
         ``sort_by`` may name a scalar tier3 field as ``tier3:<field>``; the
         caller has resolved it against the vault's declarations. Its values
         order by their JSON type -- numbers numerically, strings lexically --
-        and documents lacking it sort last in either direction.
+        and documents lacking it sort last in either direction. With
+        ``sort_format`` the values order by the moment they name instead, and
+        a value outside that format sorts with the documents lacking one.
 
         A ``tier3_metadata`` filter value may be a ``Tier3ListPredicate`` in
-        place of a literal, or a tuple of them, all of which must hold.
+        place of a literal, or a tuple of them, all of which must hold; or a
+        ``Tier3InstantMatch`` or ``Tier3RangePredicate``.
         """
 
     @abstractmethod

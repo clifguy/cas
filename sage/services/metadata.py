@@ -51,6 +51,7 @@ from sage.services.deprecations import (
 from sage.services.document_surface import refresh_derived_retrieval_text
 from sage.storage.locks import DocumentLockManager
 from sage.storage.tier3_uniqueness import Tier3UniqueViolation
+from sage.temporal import describe_violation
 
 
 def _compute_metadata_changes(pre_doc: Document, updates: dict) -> list[FieldChange]:
@@ -641,7 +642,7 @@ class MetadataService:
             raise Tier3SchemaViolationError(
                 doc_type=dt_key,
                 path=exc.json_path,
-                message=exc.message,
+                message=describe_violation(exc),
                 instance=tier3,
                 requirements=requirements,
             ) from exc

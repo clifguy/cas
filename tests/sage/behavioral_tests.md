@@ -4148,6 +4148,46 @@ would pass whatever the default was.
 
 **Expected:** Both responses carry `X-Content-Type-Options: nosniff` and `Content-Security-Policy: sandbox`, alongside the `attachment` disposition. Control: the bytes still equal the recipe's promise.
 
+### TEST-SAGE-BH-196: Declared date formats are enforced on every write
+
+**Artifact:** `ingest_document`, `bulk_ingest_document`, `update_metadata` (both surfaces)
+**Category:** typed metadata validation
+**Precondition:** A doc_type declaring one nullable field `format: date-time`, one `format: date`, and one `format: uri`.
+
+**Expected:** `yesterday`, a date-time without a timezone, and `2026-02-30` are refused with `tier3_schema_violation`, naming the field's path and what the format requires, on ingest, dry run, bulk ingest (that file only) and a metadata patch. Conforming values and null are accepted and read back exactly as written. The `uri` field takes any string. The refusal holds in an interpreter where no format library can be imported.
+
+### TEST-SAGE-BH-197: One grammar decides in Python and in SQL
+
+**Artifact:** `sage.temporal.conforms`, `tier3_temporal_key_sql`
+**Category:** typed metadata validation
+**Precondition:** A table of conforming and nonconforming dates and date-times, including the longest admitted fraction and a trailing newline.
+
+**Expected:** The store yields a comparison key for exactly the values the grammar admits and NULL, never an error, for the rest. Date-time verdicts agree with the reference validator.
+
+### TEST-SAGE-BH-198: Sorting on a date field is chronological
+
+**Artifact:** `search` (catalog)
+**Category:** typed metadata ordering
+**Precondition:** Date-times mixing `Z`, offsets, whole seconds, milliseconds and microseconds, so text order differs from time order; documents lacking the field, holding null, and holding legacy values outside the format.
+
+**Expected:** Values order by instant in both directions. Equal instants tie by document id, and paging returns each document once. Absent, null and legacy values sort last in both directions. A sort over doc_types declaring the field in different formats is refused with `invalid_parameter`. Control: a plain string field keeps text order.
+
+### TEST-SAGE-BH-199: A date-time literal matches its instant
+
+**Artifact:** `search` (typed metadata filter)
+**Category:** typed metadata filtering
+**Precondition:** One instant stored as `Z`, and another doc_type declaring the same field as a plain string.
+
+**Expected:** Every spelling of the instant matches the document whose doc_type declares the format; the plain string matches only its identical text. A literal outside the format finds a legacy value by its text. Null and facets are unchanged.
+
+### TEST-SAGE-BH-200: Range filters bound a declared date field
+
+**Artifact:** `search` (typed metadata filter, every mode taking one)
+**Category:** typed metadata filtering
+**Precondition:** The BH-198 timeline, plus a doc_type storing the field without declaring it.
+
+**Expected:** `gt`, `gte`, `lt` and `lte`, alone or combined, select by moment. Documents of a non-declaring doc_type and legacy values match no range. Catalog, keyword, semantic and facet slices agree. A malformed bound, an empty or mixed operator object, a range on a field not declared a date, and a range over differing declarations are each refused with `invalid_filter_shape`. Control: a dict on an object-typed field stays a literal.
+
 ### TEST-SAGE-BH-201: Document summaries carry the stored version token
 
 **Artifact:** `DocumentSummary`, `DocumentSummaryLight`, `GraphStore.traverse`

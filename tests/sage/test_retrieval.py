@@ -6111,6 +6111,8 @@ def test_from_document_populates_every_summary_field():
             )
         else:
             assert value is not None, f"DocumentSummary.{field_name} not populated by from_document"
+    # A required field has no default for the loop to compare against.
+    assert summary.version_token == doc.version_token == "4"
 
 
 # T2: document_date passes through as a bare calendar-date string — the
@@ -6351,6 +6353,8 @@ def test_from_summary_populates_every_document_summary_light_field():
             assert value is not None, (
                 f"DocumentSummaryLight.{field_name} not populated by from_summary"
             )
+    # A required field has no default for the loop to compare against.
+    assert light.version_token == "4"
 
 
 def test_from_summary_agrees_with_from_document():

@@ -1,0 +1,34 @@
+classification: minor
+category: [capability, caller-adaptation]
+summary: >-
+  A typed metadata field declared format date or date-time in a doc_type's
+  metadata_schema now has date semantics (CAS-ADR-028). Writes are checked
+  against the format and refused with the existing tier3_schema_violation. A
+  catalog sort on such a field is chronological. A date-time filter literal
+  matches by instant, and the tier3_metadata filter accepts a range object with
+  gt, gte, lt and lte. A sort or range over doc_types declaring one field in
+  different formats is refused. Descriptions change in sage_core_api.openapi.yaml,
+  document_types.schema.json and the MCP tool catalog; no operation, parameter or
+  schema shape changes. Claims the data-integrity exemption from the deprecation
+  window, because accepting malformed dates stores wrong data.
+for_callers: >-
+  Writes formerly accepted may now be refused. Where a vault declares a typed
+  metadata field as format date, its value must be a full RFC 3339 date
+  (2026-02-28); where it declares date-time, an RFC 3339 date-time with a timezone
+  (2026-02-28T21:02:15Z or with an offset). Anything else is refused with
+  tier3_schema_violation, on ingest, bulk ingest, dry run and metadata updates.
+  This takes effect without a deprecation window under the data-integrity
+  exemption. Values already stored are unchanged and stay readable, but a typed
+  metadata update to a document holding a malformed one must also correct it. Those
+  fields now sort chronologically, an exact date-time filter matches every spelling
+  of the same instant, and both formats accept range filters, for example
+  {"gte": "2026-01-01", "lt": "2026-02-01"}. Sorting by a field that document
+  types declare in different formats, or that only some declare with a date format,
+  now needs a doc_type filter. On a list of dates, the contains, any, all and none
+  operators still compare text, but refuse an operand outside the declared format
+  with invalid_filter_shape. Leap seconds are refused.
+exemption:
+  kind: data-integrity
+  reason: >-
+    Serving the old form lets callers store malformed dates and times that no
+    reader can order or compare correctly.

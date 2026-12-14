@@ -6,8 +6,8 @@ summary: >-
   Document already carries. The response_mode description on search and the
   list_pending_metadata description in the MCP tool catalog say so. Each light
   row grows by the one short field; the inline budget and its degrade rule are
-  unchanged. The search limit description and the catalog mode description each
-  drop a repeated sentence about limit=0, which the limit field still states.
+  unchanged. The search tool's limit and mode descriptions drop wording that
+  its schema and its other descriptions already state.
   No parameter, operation or required list changes.
 for_callers: >-
   Document rows from search, traverse and list_pending_metadata now carry

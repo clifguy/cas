@@ -1624,7 +1624,9 @@ class IngestRequest(BaseModel):
             "doc_type's `metadata_schema` declared in vault config "
             "(`document_types.{doc_type}.metadata_schema`); if the "
             "doc_type has no schema declared, the ingest fails with "
-            "400 `tier3_schema_violation`. Bare-dict form: the entire "
+            "400 `tier3_schema_violation`. A field declared `format: date` "
+            "takes a full RFC 3339 date, and one declared `format: date-time` "
+            "an RFC 3339 date-time with a timezone. Bare-dict form: the entire "
             "object is the tier-3 metadata for the new document, "
             "whereas `update_metadata` takes a `set`/`unset` ops-object."
         ),
@@ -4075,7 +4077,16 @@ class RetrievalFilters(BaseModel):
             "operator on a field no doc_type in scope declares as a list of "
             "scalars, "
             "or a malformed operand, with invalid_filter_shape. A bare "
-            "list keeps exact equality."
+            "list keeps exact equality. Where the field is declared format: "
+            "date-time, a date-time literal matches every spelling of the "
+            "same instant. A field declared format: date or date-time also "
+            'accepts a range object: {"gt"|"gte"|"lt"|"lte": bound}, one '
+            "or more, all of which must hold, applied only to documents whose "
+            "doc_type declares the field so. A bound takes the field's own "
+            "format; a malformed bound, a range on any other field, or one on "
+            "a field the doc_types in scope declare in different formats is "
+            "refused with invalid_filter_shape. A stored value that does not "
+            "satisfy the format matches no range."
         ),
     )
     provenance: ProvenanceFilter | None = Field(
@@ -4297,9 +4308,7 @@ class DiscoverRequest(BaseModel):
         description=(
             "When true, include the `semantic_abstract` field on each "
             "returned chunk's document record. Off by default because "
-            "abstracts are large strings and inflate the response "
-            "payload; turn on when the caller needs to inspect or "
-            "display abstracts. Applies to semantic and keyword modes."
+            "abstracts are large and inflate the response. Applies to semantic and keyword modes."
         ),
     )
     min_relevance: float | None = Field(
@@ -4307,10 +4316,8 @@ class DiscoverRequest(BaseModel):
         description=(
             "Minimum relevance score (0.0-1.0) required for a chunk to "
             "appear in results. Null (default) applies no threshold. "
-            "Used to suppress weak matches when the caller wants tight "
-            "precision; the filter is applied after ranking and before "
-            "limit is applied, so weak-match suppression may reduce the "
-            "returned result count below the requested limit."
+            "Suppresses weak matches after ranking and before limit is "
+            "applied, so fewer results than the limit may return."
         ),
     )
     sort_by: CatalogSortKey | None = Field(
@@ -4321,7 +4328,11 @@ class DiscoverRequest(BaseModel):
             "Ignored by other retrieval modes. Ties are broken by document "
             "id, so the order is total and paging a filtered set returns each "
             "document exactly once. tier3:<field> sorts on a scalar "
-            "typed-metadata field, documents lacking it last."
+            "typed-metadata field, documents lacking it last; a string "
+            "field declared format: date or date-time sorts chronologically, "
+            "a value outside the format last; the sort is refused "
+            "(invalid_parameter) where doc_types in scope declare it in "
+            "different formats."
         ),
     )
     sort_order: SortOrder | None = Field(
