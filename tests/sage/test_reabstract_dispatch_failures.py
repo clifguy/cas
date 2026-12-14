@@ -43,7 +43,6 @@ async def test_dispatch_failure_classification_and_continuation(
     dispatch_error,
     minimal_config,
     monkeypatch,
-    request,
     capsys,
 ) -> None:
     rejected = _make_skipped_doc(_id("dispatch_rejected"))
@@ -60,10 +59,9 @@ async def test_dispatch_failure_classification_and_continuation(
         graph.list_all_documents = AsyncMock(return_value=[rejected, accepted])
     if surface == "script":
         graph.close = AsyncMock()
-        config_path = request.getfixturevalue("tmp_path") / "config.yaml"
-        config_path.touch()
-        monkeypatch.setattr(script, "config_path_for_vault", lambda _vault: config_path)
-        monkeypatch.setattr(script, "load_vault_config", lambda _path: minimal_config)
+        monkeypatch.setattr(
+            script, "load_vault_config_by_id", AsyncMock(return_value=minimal_config)
+        )
         monkeypatch.setattr(
             script,
             "initialize_services",

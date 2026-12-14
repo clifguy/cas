@@ -222,7 +222,7 @@ def test_register_agent_declares_no_dual_write_response() -> None:
     assert "500" not in responses
 
 
-def test_backfill_script_loads_a_stored_config_with_retired_keys(
+async def test_backfill_script_loads_a_stored_config_with_retired_keys(
     minimal_vault_config_dict: dict, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A repository script reading a stored config tolerates it as the server does."""
@@ -231,11 +231,13 @@ def test_backfill_script_loads_a_stored_config_with_retired_keys(
     stale = minimal_vault_config_dict
     for key in _EDITOR_MODEL_KEYS:
         stale = _with_retired(stale, key)
-    path = tmp_path / "vault_config.yaml"
+    vault_id = stale["vault"]["id"]
+    path = tmp_path / vault_id / "vault_config.yaml"
+    path.parent.mkdir()
     path.write_text(yaml.dump(stale, sort_keys=False))
-    monkeypatch.setattr(script, "config_path_for_vault", lambda vault_id: path)
+    monkeypatch.setattr("sage.mcp_init._vault_root", tmp_path)
 
-    config = script._load_vault_config(stale["vault"]["id"])
+    config = await script._load_vault_config(vault_id)
 
     assert config.vault.id == stale["vault"]["id"]
 
