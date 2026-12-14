@@ -121,6 +121,7 @@ def _make_doc(
     relocated_from: RelocationPointer | None = None,
     relocated_to: RelocationPointer | None = None,
     media_properties: dict | None = None,
+    version_token: str = "1",  # noqa: S107 -- document version, not a secret
 ) -> Document:
     now = datetime.now(timezone.utc)
     return Document(
@@ -149,6 +150,7 @@ def _make_doc(
         relocated_from=relocated_from,
         relocated_to=relocated_to,
         media_properties=media_properties,
+        version_token=version_token,
     )
 
 
@@ -6082,6 +6084,8 @@ def _doc_with_every_summary_field() -> Document:
             relocated_at=datetime(2026, 5, 19, 9, 0, tzinfo=timezone.utc),
         ),
         media_properties={"media_type": "image/webp", "width": 640, "height": 480},
+        # Not ``Document``'s default, which a projection could report unread.
+        version_token="4",
     )
 
 
@@ -6107,6 +6111,8 @@ def test_from_document_populates_every_summary_field():
             )
         else:
             assert value is not None, f"DocumentSummary.{field_name} not populated by from_document"
+    # A required field has no default for the loop to compare against.
+    assert summary.version_token == doc.version_token == "4"
 
 
 # T2: document_date passes through as a bare calendar-date string — the
@@ -6347,6 +6353,8 @@ def test_from_summary_populates_every_document_summary_light_field():
             assert value is not None, (
                 f"DocumentSummaryLight.{field_name} not populated by from_summary"
             )
+    # A required field has no default for the loop to compare against.
+    assert light.version_token == "4"
 
 
 def test_from_summary_agrees_with_from_document():

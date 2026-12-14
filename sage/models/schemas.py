@@ -956,6 +956,16 @@ class Document(BaseModel):
     )
 
 
+#: Shared by the two summary shapes, which must tell a caller the same thing.
+_SUMMARY_VERSION_DESCRIPTION = (
+    "The document's version, an opaque string equal to the `version_token` "
+    "`get_document` returns. Compare two reads for equality, never order: a "
+    "different value means the document changed. Pass it as `expected_version` "
+    "to a metadata patch or as `expected_head_version` to a supersede. Pipeline "
+    "work does not advance it."
+)
+
+
 class DocumentSummary(BaseModel):
     """Compact document representation for list and search results."""
 
@@ -974,6 +984,9 @@ class DocumentSummary(BaseModel):
     lifecycle_status: str = Field(
         description="Current lifecycle state of the document (active, archived, etc.)."
     )
+    # Required, with no default: a projection that dropped the token must fail
+    # rather than report the first version.
+    version_token: str = Field(description=_SUMMARY_VERSION_DESCRIPTION)
     source_type: SourceType = Field(description="Source artifact format.")
     source_path: str | None = Field(
         default=None, description="Location of the original artifact, when present."
@@ -1087,6 +1100,7 @@ class DocumentSummary(BaseModel):
             id=doc.id,
             title=doc.title,
             lifecycle_status=doc.lifecycle_status,
+            version_token=doc.version_token,
             source_type=doc.source_type,
             source_path=doc.source_path,
             version_label=doc.version_label,
@@ -1145,6 +1159,7 @@ class DocumentSummary(BaseModel):
             id=row["doc_id"],
             title=row["d_title"],
             lifecycle_status=row["d_lifecycle_status"],
+            version_token=row["d_version_token"],
             source_type=SourceType(row["d_source_type"]),
             source_path=row.get("d_source_path"),
             version_label=row["d_version_label"],
@@ -1179,8 +1194,9 @@ class DocumentSummaryLight(BaseModel):
     are these rows, and a caller that must not receive them says
     ``response_mode="full"``.
 
-    Carries only the identity columns plus the two fields most callers
-    need for triage (``doc_type`` and ``tier3_metadata``). Other
+    Carries only the identity columns, the ``version_token`` that shows
+    whether a document changed between two listings, and the two fields
+    most callers need for triage (``doc_type`` and ``tier3_metadata``). Other
     DocumentSummary fields (source_type, source_path, version_label,
     project, tags, document_date, source_modified_at, semantic_abstract)
     are intentionally absent to keep bulk catalog enumerations inside
@@ -1212,6 +1228,9 @@ class DocumentSummaryLight(BaseModel):
     lifecycle_status: str = Field(
         description="Current lifecycle state of the document (active, archived, etc.)."
     )
+    # Required, with no default: a projection that dropped the token must fail
+    # rather than report the first version.
+    version_token: str = Field(description=_SUMMARY_VERSION_DESCRIPTION)
     doc_type: str | None = Field(
         default=None,
         description=(
@@ -1234,6 +1253,7 @@ class DocumentSummaryLight(BaseModel):
             id=doc.id,
             title=doc.title,
             lifecycle_status=doc.lifecycle_status,
+            version_token=doc.version_token,
             doc_type=doc.doc_type,
             tier3_metadata=doc.tier3_metadata,
         )
@@ -1256,6 +1276,7 @@ class DocumentSummaryLight(BaseModel):
             id=summary.id,
             title=summary.title,
             lifecycle_status=summary.lifecycle_status,
+            version_token=summary.version_token,
             doc_type=summary.doc_type,
             tier3_metadata=summary.tier3_metadata,
         )
@@ -4348,7 +4369,9 @@ class DiscoverRequest(BaseModel):
             "default is full-equivalent. (documents+semantic/keyword) "
             "`light` suppresses chunk_content; `full` includes it. "
             "(documents+deterministic) ignored; deterministic always "
-            "returns chunk content."
+            "returns chunk content. Document rows carry an opaque "
+            "`version_token`: compare for equality, not order, to find "
+            "changes."
         ),
     )
     facet_fields: list[FacetFieldRef] | None = Field(

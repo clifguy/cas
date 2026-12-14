@@ -2192,7 +2192,7 @@ class TestSageDiscoverCatalog:
 
         from sage.services.retrieval import DEFAULT_MCP_INLINE_BUDGET_BYTES
 
-        row_count = DEFAULT_MCP_INLINE_BUDGET_BYTES // 900
+        row_count = DEFAULT_MCP_INLINE_BUDGET_BYTES // 950
         services, _ = single_vault
         await self._seed_portfolio(services, row_count)
 
@@ -2231,6 +2231,7 @@ class TestSageDiscoverCatalog:
             "id",
             "title",
             "lifecycle_status",
+            "version_token",
             "doc_type",
             "tier3_metadata",
             "processing_coverage",

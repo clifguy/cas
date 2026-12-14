@@ -380,7 +380,7 @@ _SEARCH_MODE = _discover_param(
     RetrievalMode | None,
     "mode",
     mcp=(
-        "Supports four modes: semantic is vector similarity search, optionally "
+        "Semantic is vector similarity search, optionally "
         "fused with BM25 keyword matching, and returns ranked chunks with "
         "relevance scores; keyword is BM25 only; catalog enumerates by filter; "
         "deterministic is exact content extraction by document ID and heading "
@@ -439,7 +439,7 @@ _SEARCH_FILTERS = _discover_param(
 _SEARCH_LIMIT = _discover_param(
     int,
     "limit",
-    mcp="Range 0-100; default 10. Catalog mode supports pagination via limit + offset.",
+    mcp="Range 0-100.",
 )
 
 _SEARCH_SCOPE = _discover_param(
@@ -2487,7 +2487,8 @@ def register_sage_tools(
         The queue is paged in document-id order with ``limit`` and
         ``offset``, and ``total_available`` counts the whole queue. Under
         ``response_mode=light`` each row is a ``DocumentSummaryLight``
-        rather than a ``PendingMetadataItem``.
+        rather than a ``PendingMetadataItem``; both carry
+        ``version_token``.
 
         Error modes:
         - ``invalid_vault_id`` (400)

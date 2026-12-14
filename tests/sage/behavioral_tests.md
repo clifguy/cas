@@ -4187,3 +4187,11 @@ would pass whatever the default was.
 **Precondition:** The BH-198 timeline, plus a doc_type storing the field without declaring it.
 
 **Expected:** `gt`, `gte`, `lt` and `lte`, alone or combined, select by moment. Documents of a non-declaring doc_type and legacy values match no range. Catalog, keyword, semantic and facet slices agree. A malformed bound, an empty or mixed operator object, a range on a field not declared a date, and a range over differing declarations are each refused with `invalid_filter_shape`. Control: a dict on an object-typed field stays a literal.
+
+### TEST-SAGE-BH-201: Document summaries carry the stored version token
+
+**Artifact:** `DocumentSummary`, `DocumentSummaryLight`, `GraphStore.traverse`
+**Category:** optimistic concurrency, catalog
+**Precondition:** Documents whose token has advanced past the first version by different counts, so neither a default nor another document's token can match.
+
+**Expected:** Full and light catalog rows equal `get_document` over MCP and REST. Scored, section, traversal and pending-metadata results, and a page degraded to light, equal it too. Two listings differ for exactly the document a metadata patch, lifecycle transition, supersession or content replacement touched, and are equal after pipeline work alone. A row's token is accepted as `expected_version` and `expected_head_version`, and refused as stale after an intervening change. A summary built without a token is refused. A page of three costs the store the same queries as a page of one.

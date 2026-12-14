@@ -1622,10 +1622,11 @@ class RetrievalService:
         """Project a Document to DocumentSummary or DocumentSummaryLight.
 
         ``response_mode="light"`` returns the stripped variant carrying
-        only id, title, doc_type, lifecycle_status, and tier3_metadata;
-        every other value (including unset) returns the full
-        DocumentSummary. The default-threshold rule that applies to
-        edges (>5 results -> light) is intentionally NOT applied here:
+        only id, title, lifecycle_status, version_token, doc_type,
+        tier3_metadata and processing_coverage; every other value
+        (including unset) returns the full DocumentSummary. The
+        default-threshold rule that applies to edges (>5 results ->
+        light) is intentionally NOT applied here:
         document-target callers retain full-equivalent defaults unless
         they explicitly pass ``response_mode="light"``.
         """
