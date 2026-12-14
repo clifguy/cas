@@ -426,9 +426,11 @@ _SEARCH_FILTERS = _discover_param(
         "``edge_type`` is closed the same way; anything else is refused with "
         "invalid_filter_value. ``exclude_terminal_lifecycle`` drops documents "
         "in a vault-declared terminal state. ``tier3_metadata`` takes field-to-value pairs that "
-        "must all match exactly; null matches a null or absent field. A field "
+        "must all match; null matches a null or absent field. A field "
         'declared as a list of scalars also takes {"contains": v} or {"any"|"all"|"none": '
-        "[...]}, operands checked against its schema. "
+        "[...]}, operands checked against its schema. One declared format: date or "
+        'date-time also takes {"gt"|"gte"|"lt"|"lte": bound}, combinable; '
+        "a scalar date-time literal matches by instant. "
         "``provenance`` matches created_/last_modified_ by, client or agent "
         "likewise; agents by name."
     ),
@@ -437,20 +439,13 @@ _SEARCH_FILTERS = _discover_param(
 _SEARCH_LIMIT = _discover_param(
     int,
     "limit",
-    mcp=(
-        "Range 0-100; default 10. Catalog mode supports pagination via limit + "
-        "offset. Pass limit=0 to receive total_available alone, with no "
-        "results, as an existence or count check."
-    ),
+    mcp="Range 0-100; default 10. Catalog mode supports pagination via limit + offset.",
 )
 
 _SEARCH_SCOPE = _discover_param(
     str,
     "scope",
-    mcp=(
-        "Results can be scoped (all, authoritative, specific, filtered) and "
-        "filtered by metadata criteria."
-    ),
+    mcp="One of: all, authoritative, specific, filtered.",
 )
 
 _SEARCH_SORT_BY = _discover_param(
@@ -469,11 +464,10 @@ _SEARCH_FACET_VALUE_LIMIT = _discover_param(
     int | None,
     "facet_value_limit",
     mcp=(
-        "The facets value cap is denominated in values rather than bytes, so a "
-        "facets response whose serialized size exceeds the MCP inline ceiling "
-        "carries a facets_response_exceeds_inline_budget hint, naming the "
-        "recommended_facet_value_limit to re-call at whenever a smaller cap "
-        "would fit and omitting it when none would."
+        "An oversize facets response carries a "
+        "facets_response_exceeds_inline_budget hint, naming the "
+        "recommended_facet_value_limit to re-call at, or omitting it when no "
+        "smaller cap would fit."
     ),
 )
 

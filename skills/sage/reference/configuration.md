@@ -29,3 +29,15 @@ complete while incompatible values remain.
 explicit, schema-valid `doc_type` can bypass that filename inference constraint;
 a new source format alone is not a reason to edit vault configuration. Confirm the
 served adapter/source-type support separately.
+
+## Declaring dates
+
+In a `metadata_schema`, declare a calendar day as `"type": "string", "format":
+"date"` and a moment as `"format": "date-time"`; add `"null"` to the type to let
+the value be absent. These two formats are enforced on every write, and they
+are what makes a field sort chronologically and accept range filters. Any other
+`format` is an annotation. Declare one field name in the same format across
+document types: where they differ, a sort or range is refused until the request
+names a `doc_type`. Before declaring a format on a field that already holds
+values, check those values: a nonconforming one stays readable, but any later
+change to its document's typed metadata is refused until that value is corrected.

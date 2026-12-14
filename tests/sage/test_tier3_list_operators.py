@@ -1209,7 +1209,7 @@ def test_boolean_items_in_a_union_branch_is_refused_not_raised(idiom_config):
     from sage.services._tier3_query import (
         normalize_tier3_filter,
         resolve_tier3_facets,
-        validate_tier3_sort,
+        resolve_tier3_sort,
     )
 
     with pytest.raises(InvalidFilterShapeError):
@@ -1218,7 +1218,7 @@ def test_boolean_items_in_a_union_branch_is_refused_not_raised(idiom_config):
     with pytest.raises(InvalidParameterError):
         resolve_tier3_facets(idiom_config, ["tier3:pair_or_text"], "refd")
     with pytest.raises(InvalidParameterError):
-        validate_tier3_sort(idiom_config, "tier3:pair_or_text", "refd")
+        resolve_tier3_sort(idiom_config, "tier3:pair_or_text", "refd")
 
 
 def test_definitions_references_inside_items_resolve(idiom_config):

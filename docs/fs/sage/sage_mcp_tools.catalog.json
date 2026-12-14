@@ -9679,7 +9679,7 @@
             "tier3_metadata": {
               "additionalProperties": true,
               "default": null,
-              "description": "Caller-authoritative tier-3 typed metadata applied at create time. Validated against the doc_type's `metadata_schema` declared in vault config (`document_types.{doc_type}.metadata_schema`); if the doc_type has no schema declared, the ingest fails with 400 `tier3_schema_violation`. Bare-dict form: the entire object is the tier-3 metadata for the new document, whereas `update_metadata` takes a `set`/`unset` ops-object. Tier3 uniqueness: a field the doc_type declares unique is unique within it; force does not override it. Archived chain heads keep their values; only a superseded predecessor's is free. A declared field not yet enforced refuses the write with tier3_unique_constraint_inactive. dry_run=true lists unique, enforced and required fields under requirements. Queryable via ``search`` as filters={\"tier3_metadata\": {...}}.",
+              "description": "Caller-authoritative tier-3 typed metadata applied at create time. Validated against the doc_type's `metadata_schema` declared in vault config (`document_types.{doc_type}.metadata_schema`); if the doc_type has no schema declared, the ingest fails with 400 `tier3_schema_violation`. A field declared `format: date` takes a full RFC 3339 date, and one declared `format: date-time` an RFC 3339 date-time with a timezone. Bare-dict form: the entire object is the tier-3 metadata for the new document, whereas `update_metadata` takes a `set`/`unset` ops-object. Tier3 uniqueness: a field the doc_type declares unique is unique within it; force does not override it. Archived chain heads keep their values; only a superseded predecessor's is free. A declared field not yet enforced refuses the write with tier3_unique_constraint_inactive. dry_run=true lists unique, enforced and required fields under requirements. Queryable via ``search`` as filters={\"tier3_metadata\": {...}}.",
               "type": "object"
             },
             "title": {
@@ -16508,13 +16508,13 @@
             },
             "facet_value_limit": {
               "default": null,
-              "description": "Per-field cap on the number of facet values returned for the facets target, keeping the top values by descending count then value. Minimum 1. Null (default) applies the built-in cap of 50. Each row's total_distinct reports the true distinct-value count regardless of the cap, so truncation is always detectable; to read a full vocabulary, re-call with facet_value_limit set to the reported total_distinct. This is the parameter the facets budget hint recommends lowering when the serialized response exceeds the MCP inline ceiling. Not valid for other targets. The facets value cap is denominated in values rather than bytes, so a facets response whose serialized size exceeds the MCP inline ceiling carries a facets_response_exceeds_inline_budget hint, naming the recommended_facet_value_limit to re-call at whenever a smaller cap would fit and omitting it when none would.",
+              "description": "Per-field cap on the number of facet values returned for the facets target, keeping the top values by descending count then value. Minimum 1. Null (default) applies the built-in cap of 50. Each row's total_distinct reports the true distinct-value count regardless of the cap, so truncation is always detectable; to read a full vocabulary, re-call with facet_value_limit set to the reported total_distinct. This is the parameter the facets budget hint recommends lowering when the serialized response exceeds the MCP inline ceiling. Not valid for other targets. An oversize facets response carries a facets_response_exceeds_inline_budget hint, naming the recommended_facet_value_limit to re-call at, or omitting it when no smaller cap would fit.",
               "type": "integer"
             },
             "filters": {
               "additionalProperties": true,
               "default": null,
-              "description": "Metadata filters applied before retrieval. Document-target keys: ``doc_type``, ``project``, ``lifecycle_status``, ``exclude_terminal_lifecycle``, ``tags``, ``document_ids``, ``pipeline_status``, ``source_type``, ``tier3_metadata``, ``provenance`` (these also narrow the faceted slice). Edge-target keys (target=\"edges\"): ``source_id``, ``target_id``, ``edge_type``; mixing the two sets is refused. Every key belongs nested here, e.g. filters={\"doc_type\": \"adr\", \"lifecycle_status\": \"active\"}; a top-level key is refused with misplaced_filters, not dropped. ``source_type`` takes one of markdown, docx, pdf, email, onenote, teams_chat, xlsx, pptx, structured_data, image, audio, video, and ``edge_type`` is closed the same way; anything else is refused with invalid_filter_value. ``exclude_terminal_lifecycle`` drops documents in a vault-declared terminal state. ``tier3_metadata`` takes field-to-value pairs that must all match exactly; null matches a null or absent field. A field declared as a list of scalars also takes {\"contains\": v} or {\"any\"|\"all\"|\"none\": [...]}, operands checked against its schema. ``provenance`` matches created_/last_modified_ by, client or agent likewise; agents by name.",
+              "description": "Metadata filters applied before retrieval. Document-target keys: ``doc_type``, ``project``, ``lifecycle_status``, ``exclude_terminal_lifecycle``, ``tags``, ``document_ids``, ``pipeline_status``, ``source_type``, ``tier3_metadata``, ``provenance`` (these also narrow the faceted slice). Edge-target keys (target=\"edges\"): ``source_id``, ``target_id``, ``edge_type``; mixing the two sets is refused. Every key belongs nested here, e.g. filters={\"doc_type\": \"adr\", \"lifecycle_status\": \"active\"}; a top-level key is refused with misplaced_filters, not dropped. ``source_type`` takes one of markdown, docx, pdf, email, onenote, teams_chat, xlsx, pptx, structured_data, image, audio, video, and ``edge_type`` is closed the same way; anything else is refused with invalid_filter_value. ``exclude_terminal_lifecycle`` drops documents in a vault-declared terminal state. ``tier3_metadata`` takes field-to-value pairs that must all match; null matches a null or absent field. A field declared as a list of scalars also takes {\"contains\": v} or {\"any\"|\"all\"|\"none\": [...]}, operands checked against its schema. One declared format: date or date-time also takes {\"gt\"|\"gte\"|\"lt\"|\"lte\": bound}, combinable; a scalar date-time literal matches by instant. ``provenance`` matches created_/last_modified_ by, client or agent likewise; agents by name.",
               "type": "object"
             },
             "heading_path": {
@@ -16524,7 +16524,7 @@
             },
             "include_abstracts": {
               "default": false,
-              "description": "When true, include the `semantic_abstract` field on each returned chunk's document record. Off by default because abstracts are large strings and inflate the response payload; turn on when the caller needs to inspect or display abstracts. Applies to semantic and keyword modes.",
+              "description": "When true, include the `semantic_abstract` field on each returned chunk's document record. Off by default because abstracts are large and inflate the response. Applies to semantic and keyword modes.",
               "type": "boolean"
             },
             "lifecycle_status": {
@@ -16533,12 +16533,12 @@
             },
             "limit": {
               "default": 10,
-              "description": "Maximum number of results to return. In catalog mode, 0 asks for the count alone: the response carries total_available and no results. Other modes, and the facets target, refuse 0. Range 0-100; default 10. Catalog mode supports pagination via limit + offset. Pass limit=0 to receive total_available alone, with no results, as an existence or count check.",
+              "description": "Maximum number of results to return. In catalog mode, 0 asks for the count alone: the response carries total_available and no results. Other modes, and the facets target, refuse 0. Range 0-100; default 10. Catalog mode supports pagination via limit + offset.",
               "type": "integer"
             },
             "min_relevance": {
               "default": null,
-              "description": "Minimum relevance score (0.0-1.0) required for a chunk to appear in results. Null (default) applies no threshold. Used to suppress weak matches when the caller wants tight precision; the filter is applied after ranking and before limit is applied, so weak-match suppression may reduce the returned result count below the requested limit.",
+              "description": "Minimum relevance score (0.0-1.0) required for a chunk to appear in results. Null (default) applies no threshold. Suppresses weak matches after ranking and before limit is applied, so fewer results than the limit may return.",
               "type": "number"
             },
             "mode": {
@@ -16581,12 +16581,12 @@
             },
             "scope": {
               "default": "all",
-              "description": "Retrieval scope that narrows the candidate set before relevance ranking. Default \"all\" applies no scope filter. Results can be scoped (all, authoritative, specific, filtered) and filtered by metadata criteria.",
+              "description": "Retrieval scope that narrows the candidate set before relevance ranking. Default \"all\" applies no scope filter. One of: all, authoritative, specific, filtered.",
               "type": "string"
             },
             "sort_by": {
               "default": null,
-              "description": "Sort key for catalog mode results. Optional. Default when omitted: active lifecycle first, then document_date descending. Ignored by other retrieval modes. Ties are broken by document id, so the order is total and paging a filtered set returns each document exactly once. tier3:<field> sorts on a scalar typed-metadata field, documents lacking it last. One of: title, doc_type, document_date, lifecycle_status, or tier3:<field>.",
+              "description": "Sort key for catalog mode results. Optional. Default when omitted: active lifecycle first, then document_date descending. Ignored by other retrieval modes. Ties are broken by document id, so the order is total and paging a filtered set returns each document exactly once. tier3:<field> sorts on a scalar typed-metadata field, documents lacking it last; a string field declared format: date or date-time sorts chronologically, a value outside the format last; the sort is refused (invalid_parameter) where doc_types in scope declare it in different formats. One of: title, doc_type, document_date, lifecycle_status, or tier3:<field>.",
               "type": "string"
             },
             "sort_order": {
