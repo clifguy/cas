@@ -158,6 +158,19 @@ _CONFORMANCE_STREAMS: Final[str] = (
 )
 
 KNOWN_TEST_REMOVALS: Final[dict[str, str]] = {
+    **{
+        "tests/sage/test_probe_filter_construction.py::"
+        f"test_a_scripts_retrieval_filter_call_names_only_real_fields[{site}]": (
+            "Config loader consolidation moved the line-identified case for the same probe"
+        )
+        for site in (
+            "scripts/probe_catalog_index_latency.py-151-doc_type",
+            "scripts/probe_catalog_index_latency.py-166-doc_type-lifecycle_status",
+            "scripts/probe_catalog_index_latency.py-180-doc_type-tier3_metadata",
+            "scripts/probe_semantic_tier3_latency.py-145-doc_type-tier3_metadata",
+            "scripts/probe_tag_filter_latency.py-91-tags",
+        )
+    },
     (
         "tests/app/test_mcp_vault_management.py::"
         "TestSageCreateVault::test_create_vault_populates_config_path_on_services"
