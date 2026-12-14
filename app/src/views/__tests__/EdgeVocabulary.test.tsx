@@ -427,7 +427,10 @@ it('keeps a visible inherited edge when its version link is hidden', async () =>
 it.each([true, false])('preserves a draft when Core returns an existing edge, loaded=%s', async loaded => {
   const { writes, traverse } = server([{ ...definition, resolution_policy: 'transitive_target' }]);
   const existing = neighbor('pays', 'b');
-  traverse.mockReturnValue({ nodes: loaded ? [existing] : [] });
+  const originalNote = 'Original traversal note';
+  const loadedRow = { ...existing, edge: { ...existing.edge, notes: originalNote } };
+  const snapshotText = loaded ? `- ${originalNote}` : 'No edges for this document.';
+  traverse.mockReturnValue({ nodes: loaded ? [loadedRow] : [] });
   writes.mockReturnValue(Response.json({ results: [{
     status: 'success', created: false, edge: { ...existing.edge, notes: 'Stored note' },
   }] }));
@@ -437,6 +440,7 @@ it.each([true, false])('preserves a draft when Core returns an existing edge, lo
   change(screen.getByPlaceholderText('document_id on target chain'), 'b1');
   change(screen.getByPlaceholderText('Brief description'), 'Draft note');
   change(screen.getByPlaceholderText('Why this edge exists'), 'Draft reason');
+  expect(screen.getByText(snapshotText)).toBeVisible();
   fireEvent.click(screen.getByText('Create'));
   expect(await screen.findByText(/already exists.*not saved/)).toHaveTextContent(
     `pays to ${loaded ? 'Neighbor b' : 'b'} · Stored policy: none · Stored note`,
@@ -446,6 +450,7 @@ it.each([true, false])('preserves a draft when Core returns an existing edge, lo
     notes: 'Draft note', rationale: 'Draft reason',
   }] });
   expect(screen.queryAllByRole('link', { name: 'Neighbor b' })).toHaveLength(loaded ? 1 : 0);
+  expect(screen.getByText(snapshotText)).toBeVisible();
   expect(screen.getByRole('combobox')).toHaveValue('pays');
   expect(screen.getByPlaceholderText('Enter document ID')).toHaveValue('b');
   expect(screen.getByPlaceholderText('document_id on target chain')).toHaveValue('b1');
