@@ -178,14 +178,18 @@ async def test_startup_serves_exactly_the_schemas_holding_a_row(
     )
 
 
-async def test_startup_with_an_unreachable_database_serves_no_vaults(tmp_path, monkeypatch, caplog):
-    forbid_legacy_reads(monkeypatch)
+async def test_startup_with_an_unreachable_database_serves_no_vaults(
+    config, tmp_path, monkeypatch, caplog
+):
+    legacy_file(tmp_path, config)
+    reads = forbid_legacy_reads(monkeypatch)
     stack = SageCoreConfig(postgres=StackPostgresConfig(host="127.0.0.1", port=1))
     async with serving(tmp_path, stack):
         assert not await get_vault_registry_service().list_vaults()
     diagnostics = [entry.message for entry in caplog.records if entry.levelname == "ERROR"]
     assert len(diagnostics) == 1
     assert "vault" in diagnostics[0].lower()
+    assert reads == []
 
 
 async def test_bootstrap_refuses_an_unmigrated_schema(connection):
@@ -391,9 +395,45 @@ async def test_dry_run_reports_a_stale_expected_config_version_as_a_warning(conf
         assert output["status"] == "previewed"
         assert output.get("config_version") == "1"
         (warning,) = output["warnings"]
-        assert (
-            "12" in warning and "1" in warning and warning.endswith("force does not override this")
+        assert warning == (
+            "Expected vault configuration version 12; current version is 1; "
+            "force does not override this"
         )
+
+
+async def test_malformed_supplied_config_versions_are_refused_on_both_wire_surfaces(
+    config, connection, tmp_path
+):
+    from mcp.types import TextContent
+
+    from sage.mcp_server import mcp
+
+    async with serving(tmp_path) as client:
+        await create(client, config)
+        before = await row(connection)
+        for dry_run in (True, False):
+            for malformed in (None, 1, True, {}, [], "", "0", "01", "1\n", "-1"):
+                parameters = {
+                    "expected_config_version": malformed,
+                    "dry_run": dry_run,
+                    "timing": {"enabled": False},
+                }
+                rest = await update(client, parameters)
+                assert rest.status_code == 400, rest.text
+                assert rest.json()["code"] == "vault_config_validation_error"
+                (reply,) = await mcp.call_tool(
+                    "update_vault_config", {"vault_id": VAULT, **parameters}
+                )
+                assert isinstance(reply, TextContent), reply
+                payload = json.loads(reply.text)
+                assert payload["error"] == "vault_config_validation_error", payload
+                assert await row(connection) == before
+
+        (preview,) = await mcp.call_tool(
+            "update_vault_config", {"vault_id": VAULT, "dry_run": True}
+        )
+        assert json.loads(preview.text)["status"] == "previewed"
+        assert await row(connection) == before
 
 
 async def test_commit_then_failed_install_leaves_row_and_reload_serves_it(
@@ -753,10 +793,11 @@ async def test_hosted_config_import_reads_the_config_item_and_leaves_it(
     class Graph:
         def __init__(self):
             self.reads = []
+            self.items = {VAULT: (legacy, 1)}
 
         def read_config_bytes(self, vault_id):
             self.reads.append(vault_id)
-            return legacy
+            return self.items[vault_id][0]
 
     graph = Graph()
     env = {"SAGE_CONVERT_VAULT_ID": VAULT}
@@ -780,4 +821,10 @@ async def test_hosted_config_import_reads_the_config_item_and_leaves_it(
     assert await run() == 0
     assert "stored" in capsys.readouterr().out
     assert graph.reads == [VAULT, VAULT]
-    assert (await row(connection))[1] == 1
+    stored = await row(connection)
+    assert stored[1] == 1
+    assert await run() == 0
+    assert json.loads(capsys.readouterr().out)["config_action"] == "already stored"
+    assert await row(connection) == stored
+    assert graph.reads == [VAULT, VAULT]
+    assert graph.items == {VAULT: (legacy, 1)}

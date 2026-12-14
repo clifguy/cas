@@ -14,10 +14,11 @@ installs replacement services around the configuration transaction.
 from __future__ import annotations
 
 import logging
-import re
 from collections.abc import Callable
 from datetime import datetime
 from typing import TYPE_CHECKING
+
+from pydantic import MISSING
 
 from sage.adapters.interfaces import ContentStore, GraphStore
 from sage.api.errors import (
@@ -57,6 +58,17 @@ if TYPE_CHECKING:
     from sage.services.vault_registry import VaultRegistryService
 
 logger = logging.getLogger(__name__)
+
+
+def expected_config_version_refusal(
+    errors: list[dict], *, path: tuple[str, ...] = ()
+) -> VaultConfigValidationError | None:
+    """Translate this update field's model errors consistently on both surfaces."""
+    if any(tuple(error["loc"]) == (*path, "expected_config_version") for error in errors):
+        return VaultConfigValidationError(
+            ["expected_config_version must be a positive decimal string"]
+        )
+    return None
 
 
 class VaultConfigService:
@@ -241,11 +253,8 @@ class VaultConfigService:
         if registry is None:
             raise RuntimeError("Updating a vault configuration requires a bound registry")
 
-        expected = body.expected_config_version
-        if expected is not None and re.fullmatch(r"[1-9][0-9]*", expected) is None:
-            raise VaultConfigValidationError(
-                ["expected_config_version must be a positive decimal string"]
-            )
+        supplied_version = body.expected_config_version
+        expected = None if supplied_version is MISSING else supplied_version
 
         provisioner = registry._provisioner()
         row = await provisioner.read_vault_config(vault_id)
@@ -341,28 +350,37 @@ class VaultConfigService:
             committed, current = await provisioner.update_vault_config(
                 vault_id, new_config, generation
             )
+            if not committed:
+                if current is None:
+                    await registry.refuse_missing_config(vault_id)
+                raise StaleVaultConfigError(expected or stored_version, str(current))
         except BaseException:
-            if replacement is not None:
-                await close_vault_services(replacement)
-            await _drop_unique_indexes(self._store, unbuilt_pairs)
+            try:
+                if unbuilt_pairs:
+                    current_row = await provisioner.read_vault_config(vault_id)
+                    if current_row is not None or await provisioner.schema_exists(vault_id):
+                        surviving_pairs = (
+                            declared_unique_pairs(
+                                VaultConfig.model_validate(
+                                    current_row[0], context=STORED_CONFIG_CONTEXT
+                                )
+                            )
+                            if current_row is not None
+                            else ()
+                        )
+                        # A winning update may have closed this service's store.
+                        # Keep the replacement open until its index cleanup is done.
+                        live = replacement or registry.installed_services(vault_id)
+                        await _drop_unique_indexes(
+                            live.graph_store,
+                            [pair for pair in unbuilt_pairs if pair not in surviving_pairs],
+                        )
+            except Exception:
+                logger.exception("could not reconcile indexes after an unsuccessful config update")
+            finally:
+                if replacement is not None:
+                    await close_vault_services(replacement)
             raise
-
-        if not committed:
-            await close_vault_services(replacement)
-            current_row = await provisioner.read_vault_config(vault_id)
-            surviving_pairs = (
-                declared_unique_pairs(
-                    VaultConfig.model_validate(current_row[0], context=STORED_CONFIG_CONTEXT)
-                )
-                if current_row is not None
-                else ()
-            )
-            await _drop_unique_indexes(
-                self._store, [pair for pair in unbuilt_pairs if pair not in surviving_pairs]
-            )
-            if current is None:
-                await registry.refuse_missing_config(vault_id)
-            raise StaleVaultConfigError(expected or stored_version, str(current))
 
         try:
             await registry.install_config_replacement(vault_id, replacement, current)

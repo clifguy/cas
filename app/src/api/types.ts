@@ -833,6 +833,7 @@ export interface VaultAbstractionConfig {
 
 
 export interface VaultConfig {
+  config_version?: string;
   vault: VaultIdentityConfig;
   document_types: { doc_types: DocTypeConfig[] };
   lifecycle: LifecycleConfig;
@@ -864,7 +865,7 @@ export interface UpdateVaultConfigRequest {
   abstraction?: VaultAbstractionConfig;
   retrieval_health?: Record<string, unknown> | null;
   timing?: Record<string, unknown> | null;
-  expected_config_version?: string | null;
+  expected_config_version?: string;
   dry_run?: boolean;
 }
 

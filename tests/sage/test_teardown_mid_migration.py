@@ -134,14 +134,23 @@ def _delete_kwargs(declared, vaults: dict, provisioner: _Provisioner) -> dict:
     )
 
 
-async def test_delete_refused_mid_migration_then_admitted(registry, declared, capsys):
+async def test_delete_refused_mid_migration_then_admitted(
+    registry, declared, declare_vault, capsys, monkeypatch
+):
     """Rival: an eviction that stops the worker and closes the storage the
     migration is writing through, then drops the schema under it."""
     _, vaults = registry
     services = vaults[VAULT]
-    _, vault_root, snapshot_dir, _ = declared
-    task, backfill, _ = await hold_migration(services)
+    from sage.mcp_init import get_stack_config, resolve_stack_storage_provisioner
+
+    _, vault_root, snapshot_dir, config = declared
+    await declare_vault(config)
+    storage = resolve_stack_storage_provisioner(get_stack_config())
     provisioner = _Provisioner()
+    monkeypatch.setattr(provisioner, "read_vault_config", storage.read_vault_config)
+    before = await provisioner.read_vault_config(VAULT)
+    assert before is not None
+    task, backfill, _ = await hold_migration(services)
 
     rc = await delete_vault(**_delete_kwargs(declared, vaults, provisioner))
 
@@ -151,6 +160,7 @@ async def test_delete_refused_mid_migration_then_admitted(registry, declared, ca
     # Refused before the snapshot and the audit record: nothing was written.
     assert not snapshot_dir.exists()
     assert (vault_root / VAULT / "vault_config.yaml").exists()
+    assert await provisioner.read_vault_config(VAULT) == before
     await _assert_serving_the_migration(services, vaults)
 
     await release_migration(task, backfill)

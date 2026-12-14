@@ -12,6 +12,7 @@ from datetime import date, datetime
 from typing import Annotated, Any, Literal, Union
 
 from pydantic import (
+    MISSING,
     AfterValidator,
     AwareDatetime,
     BaseModel,
@@ -7018,8 +7019,10 @@ class UpdateVaultConfigRequest(BaseModel):
         default=None,
         description="Replacement for the timing section. Omit to leave unchanged.",
     )
-    expected_config_version: str | None = Field(
-        default=None,
+    expected_config_version: str = Field(
+        default=MISSING,
+        strict=True,
+        pattern=r"^[1-9][0-9]*$",
         description=(
             "Version returned by get_vault_config, as a positive decimal string. "
             "Omit to skip the caller's version check."

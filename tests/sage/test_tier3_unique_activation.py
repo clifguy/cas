@@ -19,6 +19,7 @@ Coverage for CAS-ADR-031 activation:
 
 from __future__ import annotations
 
+import asyncio
 import copy
 from pathlib import Path
 
@@ -566,6 +567,45 @@ async def test_colliding_force_reingest_reports_typed_violation(app, client, tmp
 # ---------------------------------------------------------------------------
 # Nothing is left behind when a config write fails
 # ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("winner_declares_unique", [False, True])
+async def test_stale_config_update_leaves_only_the_winners_unique_indexes(
+    app, client, tmp_vault_dir, monkeypatch, winner_declares_unique
+):
+    registry = app.state.vault_registry_service
+    build = registry.build_config_replacement
+    started = asyncio.Event()
+    resume = asyncio.Event()
+
+    async def pause_first_build(vault_id, config):
+        if not started.is_set():
+            started.set()
+            await resume.wait()
+        return await build(vault_id, config)
+
+    monkeypatch.setattr(registry, "build_config_replacement", pause_first_build)
+    loser = asyncio.create_task(_put_doc_types(client, _doc_types(unique=True)))
+    try:
+        await asyncio.wait_for(started.wait(), timeout=5)
+        assert await _index_exists(app)
+        payload = {"timing": {"enabled": False}}
+        if winner_declares_unique:
+            payload["document_types"] = _doc_types(unique=True)
+        winner = await client.put(f"/sage_vaults/{VAULT}/config", json=payload)
+        assert winner.status_code == 200, winner.text
+        assert winner.json()["config_version"] == "2"
+        assert await _index_exists(app) is winner_declares_unique
+    finally:
+        resume.set()
+        refused = await asyncio.wait_for(loser, timeout=10)
+    assert refused.status_code == 409, refused.text
+    assert refused.json()["code"] == "stale_vault_config"
+    assert await _index_exists(app) is winner_declares_unique
+
+    await _ingest_ok(client, tmp_vault_dir, "a.md", "T-0001")
+    duplicate = await _ingest(client, tmp_vault_dir, "b.md", "T-0001")
+    assert duplicate.status_code == (409 if winner_declares_unique else 201), duplicate.text
 
 
 async def test_failed_config_persist_leaves_no_index(app, client, monkeypatch):

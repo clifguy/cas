@@ -2448,9 +2448,9 @@ paths:
           `edge_inference.tier_assignments`).
 
 
-        The response includes `config_version`, the stored version from
-        which the serving configuration was built. Call `reload_vault` to
-        pick up a version another process committed.
+        Stored vaults include `config_version`, the version the serving
+        configuration was built from. Injected configurations omit it.
+        Call `reload_vault` to pick up a version another process committed.
       tags: [Vault Management]
       parameters:
         - $ref: "#/components/parameters/VaultId"
@@ -2493,16 +2493,12 @@ paths:
       operationId: update_vault_config
       summary: Update vault configuration at the section level.
       description: >-
-        Each top-level section provided in the request body replaces
-        the current section wholesale; omitted sections are preserved
-        unchanged. Partial-section merges are not supported -- callers
-        must supply the complete section.
+        Supply complete replacement sections. Omitted or null sections stay unchanged.
 
 
-        The candidate is built before it is stored. A stale configuration
-        version is refused regardless of force. The response carries
-        `config_version`, the committed version on update or the stored
-        version on preview.
+        The candidate is built before storage. A stale version refuses a write
+        even with force. A preview warns instead.
+        `config_version` reports the committed version, or the stored version for a preview.
 
 
         `unique_keys` changes take effect before the call returns;
@@ -2544,7 +2540,8 @@ paths:
           description: >-
             `vault_config_validation_error`: the merged config failed
             schema validation, the request attempts to change `vault.id`,
-            or its `vault` section declares a retired field.
+            its `vault` section declares a retired field,
+            or `expected_config_version` is invalid.
 
             `invalid_vault_id`: `vault_id` is not a well-formed vault id.
 
@@ -9185,7 +9182,8 @@ components:
           additionalProperties: true
           description: Replacement for the timing section. Omit to leave unchanged.
         expected_config_version:
-          type: [string, "null"]
+          type: string
+          pattern: "^[1-9][0-9]*$"
           description: Version returned by get_vault_config, as a positive decimal string. Omit to skip the caller's version check.
         dry_run:
           type: boolean

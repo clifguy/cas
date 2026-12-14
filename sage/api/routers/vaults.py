@@ -10,7 +10,10 @@ PUT  /sage_vaults/{vault_id}/config   -- update vault configuration (section-lev
 POST /sage_vaults                     -- create a new vault with config
 """
 
-from fastapi import APIRouter, Depends
+from collections.abc import Awaitable, Callable
+
+from fastapi import APIRouter, Depends, Request, Response
+from fastapi.exceptions import RequestValidationError
 
 from sage.api.dependencies import (
     get_graph_ops_service,
@@ -18,6 +21,7 @@ from sage.api.dependencies import (
     get_vault_id,
     get_vault_registry_service,
 )
+from sage.api.errors import unknown_parameter_names
 from sage.api.response_docs import boundary_400, invalid_parameter_422
 from sage.api.wire_route import WireRoute
 from sage.models.schemas import (
@@ -35,10 +39,29 @@ from sage.models.schemas import (
 )
 from sage.services.graph_ops import GraphOpsService
 from sage.services.stack_config import get_stack_config_report
-from sage.services.vault_config import VaultConfigService
+from sage.services.vault_config import VaultConfigService, expected_config_version_refusal
 from sage.services.vault_registry import VaultRegistryService
 
-router = APIRouter(route_class=WireRoute, tags=["vaults"])
+
+class _VaultWireRoute(WireRoute):
+    def get_route_handler(self) -> Callable[[Request], Awaitable[Response]]:
+        handle = super().get_route_handler()
+        if self.name != "update_vault_config":
+            return handle
+
+        async def update(request: Request) -> Response:
+            try:
+                return await handle(request)
+            except RequestValidationError as exc:
+                refusal = expected_config_version_refusal(exc.errors(), path=("body",))
+                if refusal is not None and not unknown_parameter_names(exc):
+                    raise refusal from exc
+                raise
+
+        return update
+
+
+router = APIRouter(route_class=_VaultWireRoute, tags=["vaults"])
 
 
 @router.get(
@@ -192,7 +215,8 @@ async def get_vault_config(
             request=("unknown_parameter",),
             extra="`vault_config_validation_error`: the merged config failed "
             "schema validation, the request attempts to change `vault.id`, "
-            "or its `vault` section declares a retired field.",
+            "its `vault` section declares a retired field, "
+            "or `expected_config_version` is invalid.",
         ),
         404: {
             "model": ErrorResponse,

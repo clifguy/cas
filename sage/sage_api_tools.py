@@ -17,7 +17,7 @@ from collections.abc import Callable
 from typing import Annotated, Any, Literal
 
 from mcp.server.fastmcp import FastMCP
-from pydantic import BaseModel, Field, TypeAdapter, ValidationError
+from pydantic import MISSING, BaseModel, Field, TypeAdapter, ValidationError, WithJsonSchema
 
 from sage._mcp_item_schema import published_item_list
 from sage._mcp_param import (
@@ -685,7 +685,9 @@ def _config_section(field: str) -> object:
 
 _UPDATE_CONFIG_DRY_RUN = model_param(bool, UpdateVaultConfigRequest, "dry_run")
 _EXPECTED_CONFIG_VERSION = model_param(
-    str | None, UpdateVaultConfigRequest, "expected_config_version"
+    Annotated[object, WithJsonSchema({"type": "string"})],
+    UpdateVaultConfigRequest,
+    "expected_config_version",
 )
 _UPDATE_CONFIG_FORCE = Annotated[
     bool,
@@ -2162,9 +2164,9 @@ def register_sage_tools(
           relevant to ``list_staging_edges`` (under
           ``edge_inference.tier_assignments``).
 
-        The response includes ``config_version``, the stored version from
-        which the serving configuration was built. Call ``reload_vault`` to
-        pick up a version another process committed.
+        Stored vaults include ``config_version``, the version the serving
+        configuration was built from. Injected configurations omit it.
+        Call ``reload_vault`` to pick up a version another process committed.
 
         Error modes:
         - ``invalid_vault_id`` (400)
@@ -2189,27 +2191,21 @@ def register_sage_tools(
         abstraction: _config_section("abstraction") = None,
         retrieval_health: _config_section("retrieval_health") = None,
         timing: _config_section("timing") = None,
-        expected_config_version: _EXPECTED_CONFIG_VERSION = None,
+        expected_config_version: _EXPECTED_CONFIG_VERSION = MISSING,
         force: _UPDATE_CONFIG_FORCE = False,
         dry_run: _UPDATE_CONFIG_DRY_RUN = False,
     ) -> dict:
         """Update vault configuration at the section level.
 
-        Each non-null section argument replaces that top-level section
-        wholesale, so include every key you want to keep; sections left None
-        are preserved.
+        Supply complete replacement sections. Omitted or null sections stay unchanged.
 
-        If the merged config would remove a doc_type or lifecycle state that
-        still has documents attached, the update is rejected with
-        ``destructive_config_change`` and the affected counts in the detail.
-        Pass ``force=True`` to proceed anyway; the warnings then appear in
-        the success response. Changing ``vault.id`` is never permitted
-        regardless of force — use ``create_vault`` for a new vault.
+        Removing an in-use ``doc_type`` or lifecycle state returns
+        ``destructive_config_change`` with affected counts. With ``force=True``,
+        the update proceeds and returns its warnings. Set ``vault.id`` only at creation.
 
-        The candidate is built before it is stored. A stale configuration
-        version is refused regardless of force. The response carries
-        ``config_version``, the committed version on update or the stored
-        version on preview.
+        The candidate is built before storage. A stale version refuses a write
+        even with force. A preview warns instead.
+        ``config_version`` reports the committed version, or the stored version for a preview.
 
         ``unique_keys`` changes take effect before the call returns;
         ``tier3_uniqueness_collisions`` names entries still unenforced.
@@ -2220,13 +2216,15 @@ def register_sage_tools(
         - ``stale_vault_config`` (409): the configuration version changed
         - ``destructive_config_change`` (409): see above
         - ``vault_config_validation_error`` (400): the merged config fails
-          validation, changes ``vault.id``, or its ``vault`` section declares
-          a retired field
+          validation, changes ``vault.id``, declares a retired field,
+          or provides a malformed ``expected_config_version``
         - ``tier3_unique_activation_blocked`` (409): an added ``unique_keys``
           entry collides; nothing is written
         - ``vault_migration_in_flight`` (409): ``migrate_vault`` is running;
           ``dry_run`` still answers
         """
+        from sage.services.vault_config import expected_config_version_refusal
+
         try:
             vault_id = _VAULT_ID_ADAPTER.validate_python(vault_id)
             services = get_vault(vault_id)
@@ -2240,12 +2238,18 @@ def register_sage_tools(
                 abstraction=abstraction,
                 retrieval_health=retrieval_health,
                 timing=timing,
-                expected_config_version=expected_config_version,
                 dry_run=dry_run,
+                **(
+                    {"expected_config_version": expected_config_version}
+                    if expected_config_version is not MISSING
+                    else {}
+                ),
             )
             return serialize(
                 await services.vault_config_service.update_config(vault_id, body, force)
             )
+        except ValidationError as e:
+            return error_response(expected_config_version_refusal(e.errors()) or e)
         except (SAGEError, ValueError) as e:
             return error_response(e)
 
