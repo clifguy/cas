@@ -328,7 +328,7 @@ def config_path_for_vault(vault_id: str) -> Path:
 
 async def load_vault_config_by_id(vault_id: str) -> VaultConfig | None:
     """Return the stored configuration of a vault, or None when it has none."""
-    try:
-        return load_vault_config(config_path_for_vault(vault_id))
-    except FileNotFoundError:
+    path = config_path_for_vault(vault_id)
+    if not path.exists():
         return None
+    return load_vault_config(path)

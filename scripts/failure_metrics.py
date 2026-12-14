@@ -80,7 +80,7 @@ if str(_REPO_ROOT) not in sys.path:
 
 from sage.adapters.stubs import StubAbstractionProvider, StubEmbeddingProvider  # noqa: E402
 from sage.mcp_init import initialize_services  # noqa: E402
-from sage.vault_management import CONFIG_FAILURES, load_vault_config_by_id  # noqa: E402
+from sage.vault_management import load_vault_config_by_id  # noqa: E402
 
 DEFAULT_VAULT_ID = "cas"
 FAILURE_DOC_TYPE = "failure_record"
@@ -1441,7 +1441,7 @@ async def load_catalog(services: object) -> tuple[list[FailureRow], list[tuple[s
 async def run(args: argparse.Namespace) -> int:
     try:
         config = await load_vault_config_by_id(args.vault_id)
-    except (*CONFIG_FAILURES, OSError, UnicodeError) as exc:
+    except Exception as exc:  # noqa: BLE001 -- defer config errors until window validation
         # A vault with a declaration reports an invalid Git window before a config error.
         config = exc
     if config is None:

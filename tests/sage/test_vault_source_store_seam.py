@@ -358,9 +358,15 @@ def test_vss_b2_load_config_loads_refused_adapter_defaults_with_a_warning(
     assert "adapter_defaults.pdf.max_pages" in matching[0]
 
 
-def test_has_local_tree_is_true_for_filesystem_and_false_for_document_store(tmp_path):
+def test_has_local_tree_is_true_for_filesystem_and_false_for_document_store(tmp_path, monkeypatch):
     local = FilesystemVaultSourceStore(tmp_path)
     remote = DocumentStoreVaultSourceStore(StackDocumentStoreConfig())
+
+    def refuse_locator(*_args):
+        raise AssertionError("local-tree capability consulted the config locator")
+
+    monkeypatch.setattr(FilesystemVaultSourceStore, "config_locator", refuse_locator)
+    monkeypatch.setattr(DocumentStoreVaultSourceStore, "config_locator", refuse_locator)
 
     assert isinstance(VaultSourceStore.has_local_tree, property)
     assert VaultSourceStore.has_local_tree.fset is None

@@ -619,6 +619,15 @@ async def test_delete_source_tree_called_when_the_binding_has_no_local_tree(tmp_
     assert store.deleted_configs == ["cas_smoke"]
     assert prov.dropped == ["cas_smoke"]
 
+    (receipt,) = (tmp_path / "deletions").glob("cas_smoke-*/receipt.json")
+    audit = receipt.with_name("deletion_audit.jsonl")
+    for record_path in (audit, receipt):
+        record = json.loads(record_path.read_text())
+        assert record["vault_id"] == "cas_smoke"
+        target = record["targets"]["source_tree"]
+        assert target["path"] == "cas_smoke"
+        assert target["status"] == "removed"
+
 
 # ---------------------------------------------------------------------------
 # D.27 -- injectable snapshot sink: runs inside the snapshot's fail-closed block,

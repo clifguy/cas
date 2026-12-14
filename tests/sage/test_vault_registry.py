@@ -798,9 +798,11 @@ async def test_reload_vault_reads_the_declaration_through_the_vault_source_store
         captured["name"] = config.vault.name
         return _New()
 
-    monkeypatch.setattr(
-        sage_mcp_init, "resolve_stack_vault_source_store", lambda _cfg, *, vault_root: _FakeStore()
-    )
+    def resolve_store(_cfg, *, vault_root):
+        assert vault_root == tmp_path
+        return _FakeStore()
+
+    monkeypatch.setattr(sage_mcp_init, "resolve_stack_vault_source_store", resolve_store)
     monkeypatch.setattr(sage_mcp_init, "reload_vault_in_registry", fake_reload)
     service = VaultRegistryService({"test_vault": _Old()}, initialize_services=None)  # type: ignore[arg-type]
 

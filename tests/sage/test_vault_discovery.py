@@ -474,3 +474,10 @@ async def test_load_vault_config_by_id_returns_none_without_a_declaration(
     assert loaded.vault.id == expected["vault"]["id"]
     assert loaded.vault.name == expected["vault"]["name"]
     assert await vault_management.load_vault_config_by_id("absent") is None
+
+    (vault_root / "blocked").write_text("a file occupies the vault directory")
+    assert await vault_management.load_vault_config_by_id("blocked") is None
+
+    (vault_root / "unreadable" / "vault_config.yaml").mkdir(parents=True)
+    with pytest.raises(IsADirectoryError):
+        await vault_management.load_vault_config_by_id("unreadable")

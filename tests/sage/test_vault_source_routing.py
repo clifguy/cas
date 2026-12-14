@@ -14,6 +14,7 @@ Test IDs follow VSBB-NNN (Vault-Source Binding Bytes), routing slice.
 
 import base64
 import hashlib
+import os
 import shutil
 from pathlib import Path
 
@@ -1409,7 +1410,9 @@ async def test_vsbb_073_projection_failure_that_is_not_a_valueerror_is_respelled
     assert str(tmp_vault_dir / "sources") not in message, message
 
 
-def test_source_lookup_and_projection_follow_has_local_tree(ingestion_service, tmp_path):
+def test_source_lookup_and_projection_follow_has_local_tree(
+    ingestion_service, tmp_path, monkeypatch
+):
     from sage.config import StackDocumentStoreConfig
     from sage.services.vault_source_errors import wrap_vault_source_store
     from sage.vault_source_binding import DocumentStoreVaultSourceStore
@@ -1427,11 +1430,22 @@ def test_source_lookup_and_projection_follow_has_local_tree(ingestion_service, t
     )
     remote.write_source(vault_id, storage_root, source, delivered)
 
-    assert ingestion_service._contained_local_source(remote, storage_root, source, source) is None
-    with ingestion_service._project_source(remote, storage_root, source) as projected:
-        assert projected != local_file
-        assert projected.name == source
-        assert projected.read_bytes() == b"# Store copy"
+    real_stat = os.stat
+
+    def stat_without_local_source(path, *args, **kwargs):
+        if path == local_file or path == str(local_file):
+            raise AssertionError("document-store source lookup consulted the local file")
+        return real_stat(path, *args, **kwargs)
+
+    with monkeypatch.context() as remote_lookup:
+        remote_lookup.setattr(os, "stat", stat_without_local_source)
+        assert (
+            ingestion_service._contained_local_source(remote, storage_root, source, source) is None
+        )
+        with ingestion_service._project_source(remote, storage_root, source) as projected:
+            assert projected != local_file
+            assert projected.name == source
+            assert projected.read_bytes() == b"# Store copy"
 
     local = wrap_vault_source_store(_RaisingReadStore(tmp_path))
     assert ingestion_service._contained_local_source(local, storage_root, source, source) == (
