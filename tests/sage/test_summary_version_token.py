@@ -276,6 +276,27 @@ async def test_scored_and_section_hits_carry_the_stored_token(vault_services, mo
     assert _tokens(body["results"]) == {doc["id"]: "3"}
 
 
+async def test_a_filter_only_keyword_listing_carries_the_stored_token(vault_services):
+    """``query="*"`` lists documents without a term search, on its own path."""
+    services, test_dir = vault_services
+    doc = await _seed_at(services, test_dir, "listed", 2)
+
+    body = await _search(mode="keyword", query="*")
+
+    assert _tokens(body["results"]) == {doc["id"]: "3"}
+
+
+async def test_a_hit_admitted_by_its_metadata_carries_the_stored_token(vault_services):
+    """Part of a title word matches the metadata search and no search term."""
+    services, test_dir = vault_services
+    doc = await _seed_at(services, test_dir, "admitted", 1)
+    assert (await _patch(doc["id"], title="Zanzibar"))["status"] == "success"
+
+    body = await _search(mode="keyword", query="anziba")
+
+    assert _tokens(body["results"]) == {doc["id"]: "3"}
+
+
 @pytest.mark.parametrize("response_mode", ["light", "full"])
 async def test_pending_metadata_rows_carry_the_stored_token(vault_services, response_mode):
     """Confirming clears the queue, so the token is advanced by a lifecycle move."""
