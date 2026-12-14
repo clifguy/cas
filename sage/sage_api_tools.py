@@ -2435,6 +2435,8 @@ def register_sage_tools(
         - ``invalid_edge_id`` (400)
         - ``staging_edge_not_found`` (404): already confirmed, already dismissed, or never existed
         - ``invalid_action`` (400): ``detail.known_actions`` names the accepted verbs
+        - ``tbd_policy_edge`` (400): the candidate's edge type has a TBD policy
+        - ``invalid_parameter`` (422): a staged ``merged_from`` or ``retracts`` cannot be confirmed
         """
         try:
             vault_id = _VAULT_ID_ADAPTER.validate_python(vault_id)

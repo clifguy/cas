@@ -61,6 +61,10 @@ _STAGING_EDGE_NOT_FOUND_404 = {
 }
 
 
+_TBD_POLICY_EDGE_400 = "`tbd_policy_edge`: the candidate's edge type has a TBD policy."
+_STAGING_CONFIRM_422 = "A staged `merged_from` or `retracts` candidate cannot be confirmed."
+
+
 @router.post(
     "/staging-edges/{edge_id}",
     response_model=StagingEdgeConfirmResponse | StagingEdgeDismissResponse,
@@ -70,11 +74,12 @@ _STAGING_EDGE_NOT_FOUND_404 = {
             request=("unknown_parameter",),
             extra=(
                 "`invalid_action`: the action is neither confirm nor dismiss; "
-                "`detail.known_actions` names the accepted actions."
+                "`detail.known_actions` names the accepted actions.\n\n"
+                f"{_TBD_POLICY_EDGE_400}"
             ),
         ),
         404: _STAGING_EDGE_NOT_FOUND_404,
-        422: invalid_parameter_422(),
+        422: invalid_parameter_422(_STAGING_CONFIRM_422),
     },
 )
 async def update_staging_edge(
@@ -93,7 +98,9 @@ async def update_staging_edge(
     response_model=StagingEdgeConfirmResponse,
     responses={
         400: boundary_400(
-            path=("invalid_edge_id", "invalid_vault_id"), request=("unknown_parameter",)
+            path=("invalid_edge_id", "invalid_vault_id"),
+            request=("unknown_parameter",),
+            extra=_TBD_POLICY_EDGE_400,
         ),
         404: {
             "model": ErrorResponse,
@@ -104,7 +111,7 @@ async def update_staging_edge(
                 "lists the registered vaults."
             ),
         },
-        422: invalid_parameter_422(),
+        422: invalid_parameter_422(_STAGING_CONFIRM_422),
     },
 )
 async def confirm_staging_edge(

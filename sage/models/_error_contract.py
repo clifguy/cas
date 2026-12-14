@@ -2170,6 +2170,7 @@ SCHEMAS = json.loads(
         "invalid_vault_id",
         "staging_edge_not_found",
         "statement_timeout",
+        "tbd_policy_edge",
         "unknown_parameter",
         "vault_not_found"
       ],

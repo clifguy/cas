@@ -68,6 +68,19 @@ logger = logging.getLogger(__name__)
 TRAVERSE_ROW_CAP = 10_000
 
 
+def endpoint_anchors(
+    policy: ResolutionPolicy, source_id: str, target_id: str
+) -> tuple[str | None, str | None]:
+    return (
+        source_id
+        if policy in (ResolutionPolicy.TRANSITIVE_SOURCE, ResolutionPolicy.TRANSITIVE_BOTH)
+        else None,
+        target_id
+        if policy in (ResolutionPolicy.TRANSITIVE_TARGET, ResolutionPolicy.TRANSITIVE_BOTH)
+        else None,
+    )
+
+
 class _ResolutionPathRecorder:
     """Per-request collector for CAS-ADR-017 resolution_path debug events.
 

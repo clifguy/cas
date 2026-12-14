@@ -2793,9 +2793,15 @@ paths:
             `invalid_action`: the action is neither confirm nor dismiss;
             `detail.known_actions` names the accepted actions.
 
+
+            `tbd_policy_edge`: the candidate's edge type has a TBD policy.
+
+
             `invalid_vault_id`: `vault_id` is not a well-formed vault id.
 
+
             `invalid_edge_id`: `edge_id` is not a well-formed edge id.
+
 
             `unknown_parameter`: the request carries a body field or query
             parameter the operation does not declare.
@@ -2817,6 +2823,9 @@ paths:
                 $ref: "#/components/schemas/ErrorResponse"
         "422":
           description: >-
+            A staged `merged_from` or `retracts` candidate cannot be confirmed.
+
+
             `invalid_parameter`: a value in the request failed validation -- a
             wrong type, a bound, a malformed value -- and no more specific
             code reports it. `detail.parameter` locates the value as a dotted
@@ -2872,9 +2881,14 @@ paths:
                 $ref: "#/components/schemas/StagingEdgeConfirmResponse"
         "400":
           description: >-
+            `tbd_policy_edge`: the candidate's edge type has a TBD policy.
+
+
             `invalid_vault_id`: `vault_id` is not a well-formed vault id.
 
+
             `invalid_edge_id`: `edge_id` is not a well-formed edge id.
+
 
             `unknown_parameter`: the request carries a body field or query
             parameter the operation does not declare.
@@ -2896,6 +2910,9 @@ paths:
                 $ref: "#/components/schemas/ErrorResponse"
         "422":
           description: >-
+            A staged `merged_from` or `retracts` candidate cannot be confirmed.
+
+
             `invalid_parameter`: a value in the request failed validation -- a
             wrong type, a bound, a malformed value -- and no more specific
             code reports it. `detail.parameter` locates the value as a dotted
@@ -16548,6 +16565,7 @@ components:
         - invalid_vault_id
         - staging_edge_not_found
         - statement_timeout
+        - tbd_policy_edge
         - unknown_parameter
         - vault_not_found
         update_vault_config:
