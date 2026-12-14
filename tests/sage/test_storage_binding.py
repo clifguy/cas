@@ -155,15 +155,19 @@ class _RecordingBootstrapConn:
 
     def __init__(self) -> None:
         self.statements: list[str] = []
+        self.params: list[tuple] = []
+        self.transaction_start = -1
 
-    async def execute(self, statement: str) -> "_RecordingBootstrapConn":
+    async def execute(self, statement: str, params: tuple = ()) -> "_RecordingBootstrapConn":
         self.statements.append(statement)
+        self.params.append(params)
         return self
 
     async def fetchone(self) -> tuple[str]:
         return ("0.8.0",)
 
     def transaction(self) -> "_RecordingBootstrapConn":
+        self.transaction_start = len(self.statements)
         return self
 
     async def __aenter__(self) -> "_RecordingBootstrapConn":
@@ -371,3 +375,43 @@ async def test_sto_023_schema_exists_reflects_open_and_drop(pg_dsn, tmp_vault_di
     finally:
         async with await psycopg.AsyncConnection.connect(pg_dsn, autocommit=True) as conn:
             await conn.execute(f'DROP SCHEMA IF EXISTS "{vault_id}" CASCADE')
+
+
+async def test_bootstrap_takes_the_schema_advisory_lock_first():
+    from sage.config import StackPostgresConfig
+
+    conn_class = _recording_conn_class()
+    provisioner = PostgresVaultStorageProvisioner(
+        StackPostgresConfig(host="db.example", user="svc"),
+        connection_class=conn_class,
+    )
+    await provisioner._bootstrap("sage_test_lock")
+
+    conn = conn_class.connections[0]
+    assert conn.statements[conn.transaction_start] == ("SELECT pg_advisory_xact_lock(hashtext(%s))")
+    assert conn.params[conn.transaction_start] == ("sage.schema_bootstrap:sage_test_lock",)
+    assert conn.statements[conn.transaction_start + 1] == (
+        'CREATE SCHEMA IF NOT EXISTS "sage_test_lock"'
+    )
+    assert not any("pg_advisory_unlock" in statement for statement in conn.statements)
+
+
+async def test_graph_store_initialize_takes_the_schema_advisory_lock_first():
+    from sage.storage.postgres.graph_store import PostgresGraphStore
+
+    conn = _RecordingBootstrapConn()
+
+    class RecordingPool:
+        def connection(self):
+            return conn
+
+    await PostgresGraphStore(RecordingPool()).initialize()
+    assert conn.statements[conn.transaction_start] == (
+        "SELECT pg_advisory_xact_lock(hashtext('sage.schema_bootstrap:' || current_schema()))"
+    )
+    assert (
+        conn.statements[conn.transaction_start + 1]
+        .lstrip()
+        .startswith("CREATE OR REPLACE FUNCTION")
+    )
+    assert not any("pg_advisory_unlock" in statement for statement in conn.statements)
