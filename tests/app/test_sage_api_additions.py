@@ -30,6 +30,7 @@ from sage.models.enums import EdgeType, PipelineStatus, RationaleKind, SourceTyp
 from sage.models.schemas import Document, StagingEdge
 from sage.storage.edge_provenance import RATIONALE_PREFIX_TO_KIND
 from tests.helpers.pipeline_wait import drain_vaults
+from tests.helpers.write_attribution import mcp_call, mcp_running
 from tests.sage.conftest import initialize_services_for_test
 
 _DOC_ID_RE = re.compile(r"^[0-9a-f]{8}_[a-z0-9_]+$")
@@ -811,6 +812,47 @@ class TestHashCheck:
 
 
 class TestStagingEdges:
+    @pytest.mark.parametrize(
+        ("edge_type", "status", "code"),
+        [
+            (EdgeType.AUTHORITATIVE_FOR, 400, "tbd_policy_edge"),
+            (EdgeType.MERGED_FROM, 422, "invalid_parameter"),
+        ],
+    )
+    async def test_refused_confirmation_keeps_candidate_on_both_surfaces_and_dismissal_works(
+        self, multi_vault_app, multi_client, edge_type, status, code
+    ):
+        vault_id = "example_vault"
+        store = multi_vault_app.state.vault_registry[vault_id].graph_store
+        await store.insert_document(_make_document("refused-source"))
+        await store.insert_document(_make_document("refused-target"))
+        candidate = _make_staging_edge(_STG_001, "refused-source", "refused-target", edge_type)
+        await store.insert_staging_edge(candidate)
+
+        listing_url = f"/sage_vaults/{vault_id}/staging-edges"
+        candidate_url = f"{listing_url}/{candidate.id}"
+        route = await multi_client.post(candidate_url, json={"action": "confirm"})
+        assert route.status_code == status, route.text
+        legacy_route = await multi_client.post(f"{candidate_url}/confirm")
+        assert legacy_route.status_code == status, legacy_route.text
+        async with mcp_running(multi_vault_app):
+            tool = await mcp_call(
+                multi_vault_app,
+                None,
+                "update_staging_edge",
+                {"vault_id": vault_id, "edge_id": candidate.id, "action": "confirm"},
+            )
+        assert route.json()["code"] == legacy_route.json()["code"] == tool["error"] == code
+        assert route.json()["detail"] == legacy_route.json()["detail"] == tool["detail"]
+        listed = await multi_client.get(listing_url)
+        assert candidate.id in {edge["id"] for edge in listed.json()["items"]}
+
+        dismissed = await multi_client.post(candidate_url, json={"action": "dismiss"})
+        assert dismissed.status_code == 200, dismissed.text
+        assert dismissed.json()["dismissed"]
+        assert await store.get_staging_edge(candidate.id) is None
+        assert await store.get_edges_by_source(candidate.source_id) == []
+
     async def test_be_010_list_staging_edges(self, multi_vault_app, multi_client):
         """GET staging-edges lists Tier 2 staging edges."""
         services = multi_vault_app.state.vault_registry["example_vault"]
