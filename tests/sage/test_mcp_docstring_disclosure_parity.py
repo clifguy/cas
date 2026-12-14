@@ -481,6 +481,7 @@ ENROLLED_PAIRS: Final[frozenset[tuple[str, str]]] = frozenset(
         ("sage_core", "export_projection"),
         ("sage_core", "get_default_vault_config"),
         ("sage_core", "get_stack_config"),
+        ("sage_core", "list_edge_types"),
         ("sage_core", "list_headings"),
         ("sage_core", "list_staging_edges"),
         ("sage_core", "update_staging_edge"),
