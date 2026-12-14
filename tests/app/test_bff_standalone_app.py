@@ -16,6 +16,7 @@ from __future__ import annotations
 import asyncio
 import json
 import time
+from pathlib import Path
 
 import httpx
 import pytest
@@ -171,17 +172,10 @@ async def test_app_006_proxy_forwards_with_delegated_token():
 
 @pytest.mark.asyncio
 async def test_proxy_preserves_vault_edge_vocabulary():
-    vocabulary = {
-        "entries": [
-            {
-                "edge_type": "pays",
-                "origin": "auxiliary",
-                "description": "Purchase pays invoice",
-                "resolution_policy": "none",
-                "writable": True,
-            }
-        ]
-    }
+    example = (
+        Path(__file__).resolve().parents[2] / "docs/fs/sage/examples/edge_vocabulary.example.json"
+    )
+    vocabulary = json.loads(example.read_text(encoding="utf-8"))
     app = create_bff_app(stack_config=SageCoreConfig(profile="cloud"))
     recorder: list[httpx.Request] = []
     oidc = _StubOidc("tok-xyz")

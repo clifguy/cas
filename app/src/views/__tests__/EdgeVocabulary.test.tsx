@@ -1,4 +1,7 @@
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { readFileSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { StrictMode } from 'react';
 import { MemoryRouter, Outlet, Route, Routes } from 'react-router';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
@@ -254,9 +257,52 @@ it('resets a retained same-name choice on successful refresh', async () => {
   expect(screen.getByText('Create')).toBeDisabled();
 });
 
+it('enables exactly the writable entries of the shared example', async () => {
+  const example = resolve(
+    dirname(fileURLToPath(import.meta.url)),
+    '../../../../docs/fs/sage/examples/edge_vocabulary.example.json',
+  );
+  const { entries } = JSON.parse(readFileSync(example, 'utf-8')) as {
+    entries: { edge_type: string; writable: boolean }[];
+  };
+  server(entries);
+  render(view());
+
+  const select = await open();
+  await waitFor(() => expect(select).toBeEnabled());
+  expect(screen.queryByRole('alert')).toBeNull();
+  const options = Array.from((select as HTMLSelectElement).options).filter(option => option.value);
+  expect(options).toHaveLength(11);
+  expect(options.filter(option => !option.disabled).map(option => option.value))
+    .toEqual(entries.filter(entry => entry.writable).map(entry => entry.edge_type));
+  expect(options.filter(option => option.disabled).map(option => option.value))
+    .toEqual(['authoritative_for', 'sync_target']);
+});
+
+it('shows an entry with an unknown origin and keeps creation enabled', async () => {
+  const { writes } = server([{ ...definition, origin: 'imported' }]);
+  writes.mockReturnValue(Response.json({ results: [{
+    status: 'success', created: true, edge: { ...candidate('pays'), id: 'created', notes: 'Created here' },
+  }] }));
+  render(view());
+
+  const select = await open();
+  await waitFor(() => expect(select).toBeEnabled());
+  expect(screen.queryByRole('alert')).toBeNull();
+  const option = within(select).getByRole('option', { name: /^pays — imported · Purchase pays invoice$/ });
+  expect(option).toBeEnabled();
+  change(select, 'pays');
+  change(screen.getByPlaceholderText('Enter document ID'), 'b');
+  expect(screen.getByText('Create')).toBeEnabled();
+  fireEvent.click(screen.getByText('Create'));
+  expect(writes).toHaveBeenCalledExactlyOnceWith('/sage_vaults/one/edges', {
+    items: [{ edge_type: 'pays', source_id: 'a', target_id: 'b' }],
+  });
+  await screen.findByText(/Created here/);
+});
+
 it.each([
   ['duplicate name', [definition, { ...definition, writable: false }]],
-  ['unknown origin', [{ ...definition, origin: 'imported' }]],
   ['blank description', [{ ...definition, description: ' ' }]],
   ['missing description', [{ ...definition, description: undefined }]],
   ['blank name', [{ ...definition, edge_type: ' ' }]],
