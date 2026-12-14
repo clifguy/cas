@@ -622,6 +622,39 @@ def ddl_statements() -> list[str]:
     ]
 
 
+def vault_config_table_ddl(schema: str) -> str:
+    """Create the per-schema configuration row's table (CAS-ADR-063)."""
+    refuse_reserved_schema(schema)
+    return f"""
+CREATE TABLE IF NOT EXISTS "{schema}".vault_config (
+    singleton boolean PRIMARY KEY DEFAULT true,
+    config jsonb NOT NULL,
+    generation bigint NOT NULL DEFAULT 1,
+    updated_at timestamptz NOT NULL DEFAULT now(),
+    CONSTRAINT vault_config_singleton CHECK (singleton),
+    CONSTRAINT vault_config_generation_positive CHECK (generation >= 1),
+    CONSTRAINT vault_config_is_object CHECK (jsonb_typeof(config) = 'object'),
+    CONSTRAINT vault_config_id_matches_schema
+        CHECK ((config #>> '{{vault,id}}') IS NOT DISTINCT FROM '{schema}'),
+    CONSTRAINT vault_config_no_edge_definitions CHECK (NOT (config ? 'edge_type_registry'))
+)
+"""
+
+
+def _require_vault_config_ddl(schema: str) -> str:
+    return f"""
+DO $guard$
+BEGIN
+    IF to_regclass('"{schema}".documents') IS NOT NULL
+       AND to_regclass('"{schema}".vault_config') IS NULL THEN
+        RAISE EXCEPTION 'schema "{schema}" holds a vault that has not been migrated'
+            USING ERRCODE = 'object_not_in_prerequisite_state';
+    END IF;
+END
+$guard$;
+"""
+
+
 def schema_statements(
     schema: str,
     extensions: Iterable[str] = DEFAULT_EXTENSIONS,
@@ -663,6 +696,8 @@ def schema_statements(
             for ext in _ordered_extensions(extensions)
         ]
     statements.append(f'SET search_path TO "{schema}", public')  # noqa: S608
+    statements.append(_require_vault_config_ddl(schema))
+    statements.append(vault_config_table_ddl(schema))
     statements += ddl_statements()
     return statements
 
@@ -694,6 +729,10 @@ async def bootstrap_schema(
     statements = schema_statements(schema, extensions, create_extensions=create_extensions)
     await _assert_vector_library_floor(conn)
     async with conn.transaction():
+        await conn.execute(
+            "SELECT pg_advisory_xact_lock(hashtext(%s))",
+            (f"sage.schema_bootstrap:{schema}",),
+        )
         for stmt in statements:
             await conn.execute(stmt)
 

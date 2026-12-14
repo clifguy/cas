@@ -65,22 +65,19 @@ def _vault_section(tmp_vault_dir, name: str) -> dict:
 
 @pytest.fixture
 def config_writes(monkeypatch) -> list[str]:
-    """Record every vault-config write that reaches the vault-source store."""
+    """Record every committed configuration update."""
     writes: list[str] = []
-    resolve = _mcp_init.resolve_stack_vault_source_store
+    from sage.storage_binding import PostgresVaultStorageProvisioner
 
-    def spying_resolve(*args, **kwargs):
-        store = resolve(*args, **kwargs)
-        write = store.write_config
+    update = PostgresVaultStorageProvisioner.update_vault_config
 
-        def recording_write(vault_id, config):
+    async def record(self, vault_id, config, expected_generation):
+        result = await update(self, vault_id, config, expected_generation)
+        if result[0]:
             writes.append(vault_id)
-            return write(vault_id, config)
+        return result
 
-        store.write_config = recording_write
-        return store
-
-    monkeypatch.setattr(_mcp_init, "resolve_stack_vault_source_store", spying_resolve)
+    monkeypatch.setattr(PostgresVaultStorageProvisioner, "update_vault_config", record)
     return writes
 
 
@@ -90,16 +87,19 @@ def config_writes(monkeypatch) -> list[str]:
 
 
 @pytest.fixture
-async def registry(minimal_vault_config_dict, tmp_vault_dir, monkeypatch):
+async def registry(minimal_vault_config_dict, tmp_vault_dir, monkeypatch, declare_vault):
     monkeypatch.setenv("SAGE_TEST_STUB_PROVIDERS", "1")
     config = VaultConfig.model_validate(minimal_vault_config_dict)
+    generation = await declare_vault(minimal_vault_config_dict)
     vaults: dict = {}
     registry_service = VaultRegistryService(vaults, initialize_services)
     async with initialize_services_for_test(
         config,
         registry_service=registry_service,
+        from_declaration=True,
         content_store_factory=lambda _brain: StubContentStore(),
     ) as services:
+        services.config_generation = generation
         vaults["test_vault"] = services
         try:
             yield registry_service, vaults
@@ -243,10 +243,12 @@ async def test_service_update_config_dry_run_admitted_mid_migration(
 
 
 @pytest.fixture
-async def app(minimal_vault_config_dict, tmp_vault_dir):
+async def app(minimal_vault_config_dict, tmp_vault_dir, declare_vault):
     config = VaultConfig.model_validate(minimal_vault_config_dict)
+    generation = await declare_vault(minimal_vault_config_dict)
     app = create_app(config=config)
-    await _initialize_services(app, config)
+    await _initialize_services(app, config, from_declaration=True)
+    app.state.vault_registry[config.vault.id].config_generation = generation
     yield app
     try:
         await drain_vaults(app.state.vault_registry)
@@ -308,15 +310,18 @@ async def test_rest_update_config_refused_mid_migration_then_admitted(
 
 
 @pytest.fixture
-async def mcp_vault(minimal_vault_config_dict, tmp_vault_dir, monkeypatch):
+async def mcp_vault(minimal_vault_config_dict, tmp_vault_dir, monkeypatch, declare_vault):
     monkeypatch.setenv("SAGE_TEST_STUB_PROVIDERS", "1")
     config = VaultConfig.model_validate(minimal_vault_config_dict)
+    generation = await declare_vault(minimal_vault_config_dict)
     registry_service = VaultRegistryService(_mcp._vaults, initialize_services)
     async with initialize_services_for_test(
         config,
         registry_service=registry_service,
+        from_declaration=True,
         content_store_factory=lambda _brain: StubContentStore(),
     ) as services:
+        services.config_generation = generation
         _mcp._vaults["test_vault"] = services
         try:
             yield services

@@ -245,6 +245,22 @@ def minimal_vault_config_dict(tmp_vault_dir):
 
 
 @pytest.fixture
+def declare_vault():
+    """Bootstrap and insert a test vault's stored configuration."""
+
+    async def declare(config_dict):
+        from sage.config import STORED_CONFIG_CONTEXT
+        from sage.mcp_init import get_stack_config, resolve_stack_storage_provisioner
+
+        config = VaultConfig.model_validate(config_dict, context=STORED_CONFIG_CONTEXT)
+        provisioner = resolve_stack_storage_provisioner(get_stack_config())
+        await provisioner._bootstrap(config.vault.id)
+        return await provisioner.insert_vault_config(config.vault.id, config)
+
+    return declare
+
+
+@pytest.fixture
 def minimal_config(minimal_vault_config_dict):
     """Parsed VaultConfig from minimal dict."""
     return VaultConfig.model_validate(minimal_vault_config_dict)
@@ -511,6 +527,7 @@ _PG_TABLES = (
     "document_tags",
     "chunks",
     "document_surface",
+    "vault_config",
 )
 
 

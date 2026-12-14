@@ -2128,7 +2128,11 @@ async def test_reload_vault_count_comes_from_the_store_total(vault_services, mon
 
     # The shared reload entry point imports ``reload_vault_in_registry`` from
     # sage.mcp_init at call time, so the patch lands on that module.
-    monkeypatch.setattr(_mcp_init, "reload_vault_in_registry", fake_reload)
+    async def fake_install(*args, **kwargs):
+        pass
+
+    monkeypatch.setattr(_mcp_init, "build_vault_for_registry", fake_reload)
+    monkeypatch.setattr(_mcp_init, "install_vault_in_registry", fake_install)
 
     result = _parse(await reload_vault("test_vault"))
 
@@ -2201,7 +2205,11 @@ async def test_reload_vault_reports_success_when_the_count_read_fails(
     async def fake_reload(*args, **kwargs):
         return _FakeServices()
 
-    monkeypatch.setattr(_mcp_init, "reload_vault_in_registry", fake_reload)
+    async def fake_install(*args, **kwargs):
+        pass
+
+    monkeypatch.setattr(_mcp_init, "build_vault_for_registry", fake_reload)
+    monkeypatch.setattr(_mcp_init, "install_vault_in_registry", fake_install)
 
     with caplog.at_level(logging.ERROR):
         result = _parse(await reload_vault("test_vault"))
@@ -2512,26 +2520,18 @@ async def test_reload_vault_preserves_content_store_factory_across_two_reloads(
             _mcp._vaults.pop("factory_vault", None)
 
 
-async def test_reload_vault_picks_up_yaml_edits(minimal_vault_config_dict, tmp_path, monkeypatch):
-    """Reload re-reads vault_config.yaml from disk and reflects edits.
+async def test_reload_vault_picks_up_stored_edits(
+    minimal_vault_config_dict, tmp_path, declare_vault
+):
+    """Reload re-reads the currently stored configuration and reflects edits."""
+    from sage.mcp_init import get_stack_config, resolve_stack_storage_provisioner
 
-    Documents the contract: when a vault was loaded from a YAML file and
-    the file is later edited, reload_vault must pick up the new
-    values, not silently reuse the in-memory config.
-    """
-    import yaml as _yaml
-
-    from sage.config import load_vault_config
-
-    monkeypatch.setattr("sage.mcp_init._vault_root", tmp_path)
-    config_path = tmp_path / "yaml_reload_vault" / "vault_config.yaml"
-    config_path.parent.mkdir()
     initial_config_dict = _copy_dict(minimal_vault_config_dict)
-    initial_config_dict["vault"]["id"] = "yaml_reload_vault"
+    initial_config_dict["vault"]["id"] = "row_reload_vault"
     initial_config_dict["abstraction"] = {"enabled": True}
-    config_path.write_text(_yaml.safe_dump(initial_config_dict))
-
-    config = load_vault_config(config_path)
+    generation = await declare_vault(initial_config_dict)
+    config = VaultConfig.model_validate(initial_config_dict)
+    provisioner = resolve_stack_storage_provisioner(get_stack_config())
     async with initialize_services_for_test(
         config,
         content_store=StubContentStore(),
@@ -2539,33 +2539,36 @@ async def test_reload_vault_picks_up_yaml_edits(minimal_vault_config_dict, tmp_p
         abstraction_provider=StubAbstractionProvider(),
         from_declaration=True,
     ) as services:
-        _mcp._vaults["yaml_reload_vault"] = services
+        services.config_generation = generation
+        _mcp._vaults["row_reload_vault"] = services
         try:
             # Sanity check: starting state matches what we wrote
-            assert _mcp._vaults["yaml_reload_vault"].config.abstraction.enabled is True
+            assert _mcp._vaults["row_reload_vault"].config.abstraction.enabled is True
 
-            # Edit the YAML on disk
+            # Edit the row on another connection.
             edited = _copy_dict(initial_config_dict)
             edited["abstraction"]["enabled"] = False
-            config_path.write_text(_yaml.safe_dump(edited))
+            assert await provisioner.update_vault_config(
+                "row_reload_vault", VaultConfig.model_validate(edited), generation
+            ) == (True, 2)
 
             # Reload
-            result = _parse(await reload_vault("yaml_reload_vault"))
+            result = _parse(await reload_vault("row_reload_vault"))
             assert result["reloaded"] is True
 
             # In-memory config now reflects the edit
-            assert _mcp._vaults["yaml_reload_vault"].config.abstraction.enabled is False, (
-                "reload_vault did not re-read the YAML from disk"
+            assert _mcp._vaults["row_reload_vault"].config.abstraction.enabled is False, (
+                "reload_vault did not re-read the persisted configuration"
             )
         finally:
             # Post-reload registry slot may be a fresh bundle; close it
             # before the helper exits. The helper only closes the
             # original ``services`` (idempotent if reload already did).
-            current = _mcp._vaults.get("yaml_reload_vault")
+            current = _mcp._vaults.get("row_reload_vault")
             if current is not None and current is not services:
                 current.close_timing()
                 await current.close_storage()
-            _mcp._vaults.pop("yaml_reload_vault", None)
+            _mcp._vaults.pop("row_reload_vault", None)
 
 
 def _copy_dict(d: dict) -> dict:
@@ -2622,30 +2625,19 @@ async def vault_services_with_registry(minimal_vault_config_dict, tmp_vault_dir,
 
 
 async def test_sage_update_vault_config_atomicity_via_mcp_surface(
-    vault_services_with_registry, monkeypatch, tmp_path, tmp_vault_dir
+    vault_services_with_registry,
+    monkeypatch,
+    tmp_vault_dir,
+    minimal_vault_config_dict,
+    declare_vault,
 ):
-    """C1: an MCP ``update_vault_config`` call that fails at the
-    inner reload step rolls back the on-disk yaml and leaves the registry
-    slot identity unchanged.
-
-    Trap (anti-coincidental): the registry-preservation half of this
-    assertion is already guaranteed by the inner-reload build-new-first
-    contract. The trap that *only* the outer-sequence rollback satisfies
-    is the yaml-rollback half -- a write-first, reload-second
-    implementation persists the new yaml on disk even when the reload
-    raises.
-    """
-    import yaml as _yaml
-
+    """A failed build leaves the stored generation and serving registry slot unchanged."""
     import sage.mcp_init as _mcp_init
 
-    # Isolate yaml writes to a tmp dir; otherwise the MCP path touches
-    # ``~/sage_vaults/test_vault/vault_config.yaml`` on the live host.
-    monkeypatch.setattr("sage.vault_management._VAULTS_ROOT", tmp_path / "sage_vaults")
-
-    # First, seed the on-disk yaml with a known state via a successful
-    # MCP call. After this call the registry slot is freshly swapped by
-    # the reload step, so ``old`` below captures the post-seed services.
+    generation = await declare_vault(minimal_vault_config_dict)
+    _mcp._vaults["test_vault"].from_declaration = True
+    _mcp._vaults["test_vault"].config_generation = generation
+    provisioner = _mcp_init.resolve_stack_storage_provisioner(_mcp_init.get_stack_config())
     seed_result = _parse(
         await update_vault_config(
             vault_id="test_vault",
@@ -2661,8 +2653,7 @@ async def test_sage_update_vault_config_atomicity_via_mcp_surface(
     )
     assert "error" not in seed_result, seed_result
 
-    config_path = tmp_path / "sage_vaults" / "test_vault" / "vault_config.yaml"
-    pre_call_dict = _yaml.safe_load(config_path.read_text())
+    pre_call_dict, pre_generation = await provisioner.read_vault_config("test_vault")
     assert pre_call_dict["vault"]["name"] == "MCP Pre Failure"
 
     old = _mcp._vaults["test_vault"]
@@ -2698,8 +2689,9 @@ async def test_sage_update_vault_config_atomicity_via_mcp_surface(
     # contract).
     assert _mcp._vaults["test_vault"] is old
 
-    # Yaml rolled back (outer-sequence atomicity at the MCP surface).
-    post_call_dict = _yaml.safe_load(config_path.read_text())
+    # The failed build did not commit a configuration.
+    post_call_dict, post_generation = await provisioner.read_vault_config("test_vault")
+    assert post_generation == pre_generation
     assert post_call_dict == pre_call_dict, (
         "MCP-path yaml-rollback failed: on-disk yaml carries the failed call's body. "
         f"Expected name={pre_call_dict['vault']['name']!r}, "

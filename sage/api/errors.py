@@ -2076,6 +2076,23 @@ class DestructiveConfigChangeError(SAGEError):
         )
 
 
+class StaleVaultConfigError(SAGEError):
+    """409: the configuration version changed before an update committed."""
+
+    def __init__(self, expected_config_version: str, current_config_version: str) -> None:
+        super().__init__(
+            "stale_vault_config",
+            f"Vault configuration version {expected_config_version} is stale "
+            f"(current version {current_config_version}); read the configuration again and retry; "
+            "if the read still returns the old version, call reload_vault first",
+            409,
+            {
+                "expected_config_version": expected_config_version,
+                "current_config_version": current_config_version,
+            },
+        )
+
+
 class EdgeNotFoundError(SAGEError):
     """404: production edge not found."""
 

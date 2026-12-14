@@ -6,7 +6,6 @@ place. Default-config generation lives on VaultRegistryService.
 """
 
 import os
-import tempfile
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
@@ -17,7 +16,7 @@ from pydantic import ValidationError
 
 from sage.adapters.interfaces import GraphStore
 from sage.api.errors import VaultConfigValidationError
-from sage.config import VaultConfig, load_vault_config
+from sage.config import STORED_CONFIG_CONTEXT, VaultConfig
 
 _REQUIRED_SECTIONS = (
     "vault",
@@ -30,6 +29,7 @@ _OPTIONAL_SECTIONS = (
     "adapter_defaults",
     "abstraction",
     "retrieval_health",
+    "timing",
 )
 _ALL_SECTIONS = _REQUIRED_SECTIONS + _OPTIONAL_SECTIONS
 
@@ -229,37 +229,6 @@ def _assert_roots_within_bound_root(
         raise VaultConfigValidationError(errors)
 
 
-def _write_config_yaml(config_path: Path, config_dict: dict) -> None:
-    """Atomically write a config dict to YAML (temp file + rename)."""
-    config_path.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp_path = tempfile.mkstemp(dir=str(config_path.parent), suffix=".yaml.tmp")
-    try:
-        with open(fd, "w") as f:
-            yaml.dump(config_dict, f, default_flow_style=False, sort_keys=False)
-        Path(tmp_path).replace(config_path)
-    except BaseException:
-        Path(tmp_path).unlink(missing_ok=True)
-        raise
-
-
-def _atomic_write_bytes(path: Path, data: bytes) -> None:
-    """Write ``data`` to ``path`` via temp-file + rename so a crash
-    mid-write leaves either the prior file or the new file on disk,
-    never a truncated intermediate. Mirrors ``_write_config_yaml``'s
-    atomicity at the byte level so yaml-rollback uses the same shape of
-    operation as the original write.
-    """
-    path.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp = tempfile.mkstemp(dir=str(path.parent), suffix=".yaml.tmp")
-    try:
-        os.write(fd, data)
-        os.close(fd)
-        Path(tmp).replace(path)
-    except BaseException:
-        Path(tmp).unlink(missing_ok=True)
-        raise
-
-
 async def _check_destructive_changes(
     old_config: VaultConfig,
     new_config: VaultConfig,
@@ -321,14 +290,12 @@ def vault_dir_for_vault(vault_id: str) -> Path:
     return bound_vault_root() / vault_id
 
 
-def config_path_for_vault(vault_id: str) -> Path:
-    """Return the canonical declaration path under the bound root."""
-    return vault_dir_for_vault(vault_id) / "vault_config.yaml"
-
-
 async def load_vault_config_by_id(vault_id: str) -> VaultConfig | None:
-    """Return the stored configuration of a vault, or None when it has none."""
-    path = config_path_for_vault(vault_id)
-    if not path.exists():
+    """Load a vault's configuration using the maintenance process's stack config."""
+    from sage.mcp_init import load_stack_config_or_default, resolve_stack_storage_provisioner
+
+    provisioner = resolve_stack_storage_provisioner(load_stack_config_or_default())
+    row = await provisioner.read_vault_config(vault_id)
+    if row is None:
         return None
-    return load_vault_config(path)
+    return VaultConfig.model_validate(row[0], context=STORED_CONFIG_CONTEXT)

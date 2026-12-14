@@ -22336,7 +22336,7 @@
           "openWorldHint": false,
           "readOnlyHint": false
         },
-        "description": "Create a new vault and register it with the running SAGE instance.\n\nThe config is validated against the vault config schema, directories\nare created, ``vault_config.yaml`` is written under the vault root\n(default ``~/sage_vaults/<vault_id>/``), services are initialized,\nand the vault is registered immediately (no restart). The full\nwritten config is echoed back so the caller can follow up with\n``update_vault_config`` without a separate read.\n\nThe new vault inherits the running process's abstraction provider;\nthe config's ``abstraction`` section governs only enable/disable and\nper-vault parameters. A different provider requires a stack-config\nedit and process restart.\n\nA doc_type's ``metadata_schema`` is compiled at create time, not\nfirst ingest, so a malformed schema is refused here.\n\nCreation is not atomic: a mid-sequence failure can leave\n``~/sage_vaults/{vault_id}/`` present with a partial yaml while the\nregistry has no entry; recovery is to remove the directory and\nre-call.\n\nError modes:\n- ``vault_already_exists`` (409)\n- ``vault_config_validation_error`` (400): the config, or a doc_type's\n  ``metadata_schema``, fails validation, or the config declares a\n  retired section\n- ``tier3_unique_activation_blocked`` (409)\n",
+        "description": "Create a new vault and register it with the running SAGE instance.\n\nThe config is validated, its directories and services are built, and\nthe configuration is stored in PostgreSQL. The vault is registered\nimmediately, and the supplied configuration is echoed in the response.\n\nThe new vault inherits the running process's abstraction provider;\nthe config's ``abstraction`` section governs only enable/disable and\nper-vault parameters. A different provider requires a stack-config\nedit and process restart.\n\nA doc_type's ``metadata_schema`` is compiled at create time, not\nfirst ingest, so a malformed schema is refused here.\n\nError modes:\n- ``vault_already_exists`` (409)\n- ``vault_config_validation_error`` (400): the config, or a doc_type's\n  ``metadata_schema``, fails validation, or the config declares a\n  retired section\n- ``tier3_unique_activation_blocked`` (409)\n",
         "inputSchema": {
           "additionalProperties": false,
           "properties": {
@@ -23733,7 +23733,7 @@
           "openWorldHint": false,
           "readOnlyHint": true
         },
-        "description": "Return the full vault configuration as a dict.\n\nSection structure follows the schema: ``vault``, ``document_types``,\n``lifecycle``, ``metadata_extraction``, ``edge_inference``,\n``adapter_defaults``, ``abstraction``, ``retrieval_health``,\n``timing``.\n\nThis is the authoritative source for vault-config-defined\nvocabulary that other tools depend on. Read this when you need:\n\n- The valid ``action`` vocabulary for ``update_lifecycles``\n  (under ``lifecycle.transitions``; each entry includes\n  ``from_state``, ``action``, ``to_state``, ``creates_edge``, and\n  ``doc_types`` when the entry applies only to those doc_types).\n- The valid ``doc_type`` values for ``update_metadata``\n  or for filtering ``search`` (under\n  ``document_types.doc_types``).\n- The per-adapter projection parameters this vault sets (under\n  ``adapter_defaults``, keyed by source type). Which adapters\n  exist is not vault configuration; read ``adapters`` on the\n  vault summary for the process-wide set.\n- The filename-parsing pattern and segment fields used by\n  ``get_filename_metadata`` (under\n  ``metadata_extraction.filename_extraction``).\n- The edge inference tier assignments and inference rules\n  relevant to ``list_staging_edges`` (under\n  ``edge_inference.tier_assignments``).\n\nThe returned dict is the live in-memory config; on-disk edits\nto ``vault_config.yaml`` are not picked up until\n``reload_vault`` is called.\n\nError modes:\n- ``invalid_vault_id`` (400)\n- ``vault_not_found`` (404)\n",
+        "description": "Return the full vault configuration as a dict.\n\nSection structure follows the schema: ``vault``, ``document_types``,\n``lifecycle``, ``metadata_extraction``, ``edge_inference``,\n``adapter_defaults``, ``abstraction``, ``retrieval_health``,\n``timing``.\n\nThis is the authoritative source for vault-config-defined\nvocabulary that other tools depend on. Read this when you need:\n\n- The valid ``action`` vocabulary for ``update_lifecycles``\n  (under ``lifecycle.transitions``; each entry includes\n  ``from_state``, ``action``, ``to_state``, ``creates_edge``, and\n  ``doc_types`` when the entry applies only to those doc_types).\n- The valid ``doc_type`` values for ``update_metadata``\n  or for filtering ``search`` (under\n  ``document_types.doc_types``).\n- The per-adapter projection parameters this vault sets (under\n  ``adapter_defaults``, keyed by source type). Which adapters\n  exist is not vault configuration; read ``adapters`` on the\n  vault summary for the process-wide set.\n- The filename-parsing pattern and segment fields used by\n  ``get_filename_metadata`` (under\n  ``metadata_extraction.filename_extraction``).\n- The edge inference tier assignments and inference rules\n  relevant to ``list_staging_edges`` (under\n  ``edge_inference.tier_assignments``).\n\nThe response includes ``config_version``, the stored version from\nwhich the serving configuration was built. Call ``reload_vault`` to\npick up a version another process committed.\n\nError modes:\n- ``invalid_vault_id`` (400)\n- ``vault_not_found`` (404)\n",
         "inputSchema": {
           "additionalProperties": false,
           "properties": {
@@ -26707,7 +26707,7 @@
           "openWorldHint": false,
           "readOnlyHint": false
         },
-        "description": "Reload a vault by closing its current services and reinitializing.\n\nWhen the vault was loaded from its ``vault_config.yaml`` declaration,\nthe declaration is re-read through the vault-source store, so edits\nmade outside SAGE take effect; a vault built from an in-memory\nconfiguration reuses it. Use this after editing the declaration, or\nwhen changes SAGE did not make -- another process, direct database\nwrites -- have left the running services with stale data.\n\nScope is per-vault, not stack-wide: only the target vault's\ndeclaration is re-read. The stack-wide configuration is captured at\nprocess start and changes only with a restart; read it with\n``get_stack_config`` if you suspect drift.\n\nThe reload builds the new services before tearing down the old ones.\nIf construction fails, the error is returned and the vault keeps\nserving from its existing services, so the call can be retried once\nthe cause is addressed. Abstraction work in flight does not survive a\nsuccessful reload: a document being abstracted or waiting to be\nsettles at ``abstraction_interrupted``, and nothing re-runs it until\nthe next server start.\n\n``document_count`` spans every lifecycle state, including archived\npredecessors -- it says how much a vault holds, not how much of it is\ncurrent; ``get_vault_stats`` gives the per-state breakdown. It is\nnull, never zero, when the count could not be read after the reload\nsucceeded: the reload is still reported, and the null says the count\nis unknown rather than the vault empty.\n\nError modes:\n- ``invalid_vault_id`` (400)\n- ``vault_not_found`` (404)\n- ``vault_config_validation_error`` (400): the declaration is not valid\n  YAML or not a valid vault configuration; ``detail.errors`` names each\n  problem\n- ``vault_migration_in_flight`` (409): ``migrate_vault`` is running\n",
+        "description": "Reload a vault by closing its current services and reinitializing.\n\nReload reads the vault's stored PostgreSQL configuration. Use it\nwhen another process has committed a configuration that the current\nservices have yet to load. An injected configuration is reused, and\nstack-wide configuration is read only at process start.\n\nThe reload builds the new services before tearing down the old ones.\nIf construction fails, the error is returned and the vault keeps\nserving from its existing services, so the call can be retried once\nthe cause is addressed. Abstraction work in flight does not survive a\nsuccessful reload: a document being abstracted or waiting to be\nsettles at ``abstraction_interrupted``, and nothing re-runs it until\nthe next server start.\n\n``document_count`` spans every lifecycle state, including archived\npredecessors -- it says how much a vault holds, not how much of it is\ncurrent; ``get_vault_stats`` gives the per-state breakdown. It is\nnull, never zero, when the count could not be read after the reload\nsucceeded: the reload is still reported, and the null says the count\nis unknown rather than the vault empty.\n\nError modes:\n- ``invalid_vault_id`` (400)\n- ``vault_not_found`` (404)\n- ``vault_config_validation_error`` (400): the declaration is not valid\n  YAML or not a valid vault configuration; ``detail.errors`` names each\n  problem\n- ``vault_migration_in_flight`` (409): ``migrate_vault`` is running\n",
         "inputSchema": {
           "additionalProperties": false,
           "properties": {
@@ -27977,6 +27977,49 @@
                 ],
                 "type": "object"
               },
+              "StaleVaultConfigError": {
+                "additionalProperties": false,
+                "description": "The refusal envelope for this error code.",
+                "properties": {
+                  "detail": {
+                    "$ref": "#/$defs/StaleVaultConfigErrorDetail"
+                  },
+                  "error": {
+                    "const": "stale_vault_config",
+                    "description": "Machine-readable error code selecting this envelope.",
+                    "type": "string"
+                  },
+                  "message": {
+                    "description": "Human-readable error description.",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "error",
+                  "message",
+                  "detail"
+                ],
+                "type": "object"
+              },
+              "StaleVaultConfigErrorDetail": {
+                "additionalProperties": false,
+                "description": "Additional context for this refusal.",
+                "properties": {
+                  "current_config_version": {
+                    "description": "Current stored configuration version as a positive decimal string.",
+                    "type": "string"
+                  },
+                  "expected_config_version": {
+                    "description": "Positive decimal configuration version the update expected.",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "expected_config_version",
+                  "current_config_version"
+                ],
+                "type": "object"
+              },
               "StatementTimeoutError": {
                 "additionalProperties": false,
                 "description": "The refusal envelope for this error code.",
@@ -28266,6 +28309,7 @@
                 "internal_error": "#/$defs/InternalErrorError",
                 "invalid_parameter": "#/$defs/InvalidParameterError",
                 "invalid_vault_id": "#/$defs/InvalidVaultIdError",
+                "stale_vault_config": "#/$defs/StaleVaultConfigError",
                 "statement_timeout": "#/$defs/StatementTimeoutError",
                 "tier3_unique_activation_blocked": "#/$defs/Tier3UniqueActivationBlockedError",
                 "unknown_parameter": "#/$defs/UnknownParameterError",
@@ -28287,6 +28331,9 @@
               },
               {
                 "$ref": "#/$defs/InvalidVaultIdError"
+              },
+              {
+                "$ref": "#/$defs/StaleVaultConfigError"
               },
               {
                 "$ref": "#/$defs/StatementTimeoutError"
@@ -28314,14 +28361,14 @@
           "openWorldHint": false,
           "readOnlyHint": false
         },
-        "description": "Update vault configuration at the section level.\n\nEach non-null section argument replaces that top-level section\nwholesale, so include every key you want to keep; sections left None\nare preserved.\n\nIf the merged config would remove a doc_type or lifecycle state that\nstill has documents attached, the update is rejected with\n``destructive_config_change`` and the affected counts in the detail.\nPass ``force=True`` to proceed anyway; the warnings then appear in\nthe success response. Changing ``vault.id`` is never permitted\nregardless of force — use ``create_vault`` for a new vault.\n\nThe update writes to disk and takes effect at once; if any step\nfails, the yaml is rolled back and the previous config keeps\nserving.\n\n``unique_keys`` changes take effect before the call returns;\n``tier3_uniqueness_collisions`` names entries still unenforced.\n\nError modes:\n- ``invalid_vault_id`` (400)\n- ``vault_not_found`` (404)\n- ``destructive_config_change`` (409): see above\n- ``vault_config_validation_error`` (400): the merged config fails\n  validation, changes ``vault.id``, or its ``vault`` section declares\n  a retired field\n- ``tier3_unique_activation_blocked`` (409): an added ``unique_keys``\n  entry collides; nothing is written\n- ``vault_migration_in_flight`` (409): ``migrate_vault`` is running;\n  ``dry_run`` still answers\n",
+        "description": "Update vault configuration at the section level.\n\nEach non-null section argument replaces that top-level section\nwholesale, so include every key you want to keep; sections left None\nare preserved.\n\nIf the merged config would remove a doc_type or lifecycle state that\nstill has documents attached, the update is rejected with\n``destructive_config_change`` and the affected counts in the detail.\nPass ``force=True`` to proceed anyway; the warnings then appear in\nthe success response. Changing ``vault.id`` is never permitted\nregardless of force — use ``create_vault`` for a new vault.\n\nThe candidate is built before it is stored. A stale configuration\nversion is refused regardless of force. The response carries\n``config_version``, the committed version on update or the stored\nversion on preview.\n\n``unique_keys`` changes take effect before the call returns;\n``tier3_uniqueness_collisions`` names entries still unenforced.\n\nError modes:\n- ``invalid_vault_id`` (400)\n- ``vault_not_found`` (404)\n- ``stale_vault_config`` (409): the configuration version changed\n- ``destructive_config_change`` (409): see above\n- ``vault_config_validation_error`` (400): the merged config fails\n  validation, changes ``vault.id``, or its ``vault`` section declares\n  a retired field\n- ``tier3_unique_activation_blocked`` (409): an added ``unique_keys``\n  entry collides; nothing is written\n- ``vault_migration_in_flight`` (409): ``migrate_vault`` is running;\n  ``dry_run`` still answers\n",
         "inputSchema": {
           "additionalProperties": false,
           "properties": {
             "abstraction": {
               "additionalProperties": true,
               "default": null,
-              "description": "Replacement for the abstraction section of vault_config.yaml. Omit to leave unchanged.",
+              "description": "Replacement for the abstraction section of the vault configuration. Omit to leave unchanged.",
               "type": "object"
             },
             "adapter_defaults": {
@@ -28338,7 +28385,7 @@
             },
             "dry_run": {
               "default": false,
-              "description": "When true, validate the merged config and compute the would-be projection of which sections would change plus destructive-change warnings, but do NOT write the yaml or reload the registry. The response carries `status='previewed'`, `dry_run=true`, `warnings` (always populated when present), and a `preview` listing which top-level sections would change. Note: vault-config updates are a config mutation, not a document field mutation, so the change surface is the existing `preview.changed_sections` field rather than a separate `changes` block. **On dry-run, `force` is a no-op**: dry-run never raises `destructive_config_change`; warnings are always returned in the response body so the caller can plan a follow-up real-run with `force=true` if appropriate.",
+              "description": "When true, validate the merged config and compute the would-be projection of which sections would change plus destructive-change warnings, without storing the configuration or reloading the registry. The response carries `status='previewed'`, `dry_run=true`, `warnings` (always populated when present), and a `preview` listing which top-level sections would change. Note: vault-config updates are a config mutation, not a document field mutation, so the change surface is the existing `preview.changed_sections` field rather than a separate `changes` block. **On dry-run, `force` is a no-op**: dry-run never raises `destructive_config_change`; warnings are always returned in the response body so the caller can plan a follow-up real-run with `force=true` if appropriate.",
               "type": "boolean"
             },
             "edge_inference": {
@@ -28346,6 +28393,11 @@
               "default": null,
               "description": "Replacement for the edge_inference section; structure per edge_inference.schema.json. Omit to leave unchanged.",
               "type": "object"
+            },
+            "expected_config_version": {
+              "default": null,
+              "description": "Version returned by get_vault_config, as a positive decimal string. Omit to skip the caller's version check.",
+              "type": "string"
             },
             "force": {
               "default": false,
@@ -28367,13 +28419,19 @@
             "retrieval_health": {
               "additionalProperties": true,
               "default": null,
-              "description": "Replacement for the retrieval_health section of vault_config.yaml. Omit to leave unchanged.",
+              "description": "Replacement for the retrieval_health section of the vault configuration. Omit to leave unchanged.",
+              "type": "object"
+            },
+            "timing": {
+              "additionalProperties": true,
+              "default": null,
+              "description": "Replacement for the timing section. Omit to leave unchanged.",
               "type": "object"
             },
             "vault": {
               "additionalProperties": true,
               "default": null,
-              "description": "Replacement for the vault section of vault_config.yaml; structure per vault_config.schema.json. Omit to leave unchanged.",
+              "description": "Replacement for the vault section of the vault configuration; structure per vault_config.schema.json. Omit to leave unchanged.",
               "type": "object"
             },
             "vault_id": {

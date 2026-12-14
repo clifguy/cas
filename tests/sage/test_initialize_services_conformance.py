@@ -122,6 +122,7 @@ class _FakeServices:
         self.tier3_uniqueness_activations: list = []
         self.timing_thread = None
         self.from_declaration = False
+        self.config_generation: int | None = None
         self.content_store_factory: Any = None
         self.graph_store_factory: Any = None
         self.storage: Any = None
@@ -247,7 +248,20 @@ async def _drive_fastapi_discovery(
     """Drive the FastAPI lifespan's discovery loop over a one-vault store."""
     vault_root = tmp_path / "vault_root"
     vault_root.mkdir()
-    _materialize_vault(vault_root, "vault_a", minimal_vault_config_dict)
+    config_path = _materialize_vault(vault_root, "vault_a", minimal_vault_config_dict)
+    document = yaml.safe_load(config_path.read_text())
+
+    class DiscoveryProvisioner:
+        async def list_vault_schemas(self):
+            return {"vault_a": True}
+
+        async def read_vault_config(self, vault_id):
+            assert vault_id == "vault_a"
+            return document, 1
+
+    monkeypatch.setattr(
+        sage_mcp_init, "resolve_stack_storage_provisioner", lambda _: DiscoveryProvisioner()
+    )
     mcp_server._vaults.clear()
 
     captured: list[dict] = []
@@ -328,6 +342,19 @@ async def _drive_vault_registry_create_vault(
         captured.append(kwargs)
         return _FakeServices(config)
 
+    class CreateProvisioner:
+        async def list_vault_schemas(self):
+            return {}
+
+        async def read_vault_config(self, vault_id):
+            return None
+
+        async def insert_vault_config(self, vault_id, config):
+            return 1
+
+    monkeypatch.setattr(
+        sage_mcp_init, "resolve_stack_storage_provisioner", lambda _: CreateProvisioner()
+    )
     registry: dict = {}
     vrs = VaultRegistryService(registry=registry, initialize_services=capturing_init)
     body = CreateVaultRequest(config=cfg)

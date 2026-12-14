@@ -204,6 +204,8 @@ async def get_vault_config(
         409: {
             "model": ErrorResponse,
             "description": (
+                "`stale_vault_config`: the expected configuration version is stale; "
+                "detail carries the expected and current versions.\n\n"
                 "`destructive_config_change`: the update would orphan "
                 "documents (removed `doc_type` or lifecycle state still has "
                 "documents attached). Pass `force=true` to proceed; the "
@@ -273,7 +275,7 @@ async def create_vault(
 ) -> VaultSummary:
     """Create a new vault from a full config dict.
 
-    Creates the vault directory, writes vault_config.yaml, initializes
-    services, and registers the vault in the running instance.
+    Builds the vault and its services, stores the configuration in PostgreSQL,
+    and registers the vault in the running instance.
     """
     return await service.create_vault(body)

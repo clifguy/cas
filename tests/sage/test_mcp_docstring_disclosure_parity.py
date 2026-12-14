@@ -538,7 +538,7 @@ UNENROLLED_PAIRS: Final[dict[tuple[str, str], Pin]] = {
     ("sage_core", "create_edges"): Pin(4, 5),
     # Both counts fell as the prose was condensed to the description budget
     # and the config rules moved into the published parameter description.
-    ("sage_core", "create_vault"): Pin(3, 9),
+    ("sage_core", "create_vault"): Pin(3, 7),
     ("sage_core", "delete_edge"): Pin(6, 3),
     # doc_only fell from 2 as the 200 response declared the download recipe
     # the docstring already described.
@@ -549,7 +549,7 @@ UNENROLLED_PAIRS: Final[dict[tuple[str, str], Pin]] = {
     # reconciliation of the pair.
     ("sage_core", "get_filename_metadata"): Pin(6, 4),
     # The complete section enumeration now has a counterpart in the docstring.
-    ("sage_core", "get_vault_config"): Pin(5, 3),
+    ("sage_core", "get_vault_config"): Pin(4, 2),
     ("sage_core", "get_vault_stats"): Pin(6, 1),
     # doc_only fell from 13 as the operation gained the source-type
     # precedence its tool docstring already stated.
@@ -603,7 +603,7 @@ UNENROLLED_PAIRS: Final[dict[tuple[str, str], Pin]] = {
     # into the published parameter descriptions, which the whole-docstring
     # side credits, in the wording the operation already used.
     ("sage_core", "update_metadata"): Pin(6, 4),
-    ("sage_core", "update_vault_config"): Pin(6, 3),
+    ("sage_core", "update_vault_config"): Pin(5, 3),
     ("sage_core", "verify_hashes"): Pin(2, 2),
     # doc_only fell from 7 as the operation's 400 gained the boundary-refusal
     # sentence every vault-scoped operation now declares. The claim that came

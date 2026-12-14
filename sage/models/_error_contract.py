@@ -1137,6 +1137,7 @@ SCHEMAS = json.loads(
         "staging_edge_not_found": "#/components/schemas/StagingEdgeNotFoundError",
         "stale_chain_head": "#/components/schemas/StaleChainHeadError",
         "stale_read": "#/components/schemas/StaleReadError",
+        "stale_vault_config": "#/components/schemas/StaleVaultConfigError",
         "statement_timeout": "#/components/schemas/StatementTimeoutError",
         "storage_query_failed": "#/components/schemas/StorageQueryFailedError",
         "supersede_target_not_active": "#/components/schemas/SupersedeTargetNotActiveError",
@@ -1461,6 +1462,9 @@ SCHEMAS = json.loads(
       },
       {
         "$ref": "#/components/schemas/StaleReadError"
+      },
+      {
+        "$ref": "#/components/schemas/StaleVaultConfigError"
       },
       {
         "$ref": "#/components/schemas/SemanticQueryTooLongError"
@@ -2180,6 +2184,7 @@ SCHEMAS = json.loads(
         "internal_error",
         "invalid_parameter",
         "invalid_vault_id",
+        "stale_vault_config",
         "statement_timeout",
         "tier3_unique_activation_blocked",
         "unknown_parameter",
@@ -2375,6 +2380,7 @@ SCHEMAS = json.loads(
             "staging_edge_not_found",
             "stale_chain_head",
             "stale_read",
+            "stale_vault_config",
             "statement_timeout",
             "semantic_query_too_long",
             "storage_query_failed",
@@ -5690,6 +5696,52 @@ SCHEMAS = json.loads(
       "document_id",
       "expected_version",
       "current_version"
+    ],
+    "type": "object"
+  },
+  "StaleVaultConfigError": {
+    "additionalProperties": false,
+    "description": "The refusal envelope for this error code.",
+    "properties": {
+      "code": {
+        "const": "stale_vault_config",
+        "description": "Machine-readable error code selecting this envelope.",
+        "type": "string"
+      },
+      "detail": {
+        "$ref": "#/components/schemas/StaleVaultConfigErrorDetail"
+      },
+      "message": {
+        "description": "Human-readable error description.",
+        "type": "string"
+      },
+      "read_meta": {
+        "$ref": "#/components/schemas/ReadMeta"
+      }
+    },
+    "required": [
+      "code",
+      "message",
+      "detail"
+    ],
+    "type": "object"
+  },
+  "StaleVaultConfigErrorDetail": {
+    "additionalProperties": false,
+    "description": "Additional context for this refusal.",
+    "properties": {
+      "current_config_version": {
+        "description": "Current stored configuration version as a positive decimal string.",
+        "type": "string"
+      },
+      "expected_config_version": {
+        "description": "Positive decimal configuration version the update expected.",
+        "type": "string"
+      }
+    },
+    "required": [
+      "expected_config_version",
+      "current_config_version"
     ],
     "type": "object"
   },

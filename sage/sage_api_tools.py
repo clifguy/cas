@@ -684,6 +684,9 @@ def _config_section(field: str) -> object:
 
 
 _UPDATE_CONFIG_DRY_RUN = model_param(bool, UpdateVaultConfigRequest, "dry_run")
+_EXPECTED_CONFIG_VERSION = model_param(
+    str | None, UpdateVaultConfigRequest, "expected_config_version"
+)
 _UPDATE_CONFIG_FORCE = Annotated[
     bool,
     Field(
@@ -2098,12 +2101,9 @@ def register_sage_tools(
     async def create_vault(config: _CREATE_VAULT_CONFIG) -> dict:
         """Create a new vault and register it with the running SAGE instance.
 
-        The config is validated against the vault config schema, directories
-        are created, ``vault_config.yaml`` is written under the vault root
-        (default ``~/sage_vaults/<vault_id>/``), services are initialized,
-        and the vault is registered immediately (no restart). The full
-        written config is echoed back so the caller can follow up with
-        ``update_vault_config`` without a separate read.
+        The config is validated, its directories and services are built, and
+        the configuration is stored in PostgreSQL. The vault is registered
+        immediately, and the supplied configuration is echoed in the response.
 
         The new vault inherits the running process's abstraction provider;
         the config's ``abstraction`` section governs only enable/disable and
@@ -2112,11 +2112,6 @@ def register_sage_tools(
 
         A doc_type's ``metadata_schema`` is compiled at create time, not
         first ingest, so a malformed schema is refused here.
-
-        Creation is not atomic: a mid-sequence failure can leave
-        ``~/sage_vaults/{vault_id}/`` present with a partial yaml while the
-        registry has no entry; recovery is to remove the directory and
-        re-call.
 
         Error modes:
         - ``vault_already_exists`` (409)
@@ -2167,9 +2162,9 @@ def register_sage_tools(
           relevant to ``list_staging_edges`` (under
           ``edge_inference.tier_assignments``).
 
-        The returned dict is the live in-memory config; on-disk edits
-        to ``vault_config.yaml`` are not picked up until
-        ``reload_vault`` is called.
+        The response includes ``config_version``, the stored version from
+        which the serving configuration was built. Call ``reload_vault`` to
+        pick up a version another process committed.
 
         Error modes:
         - ``invalid_vault_id`` (400)
@@ -2193,6 +2188,8 @@ def register_sage_tools(
         edge_inference: _config_section("edge_inference") = None,
         abstraction: _config_section("abstraction") = None,
         retrieval_health: _config_section("retrieval_health") = None,
+        timing: _config_section("timing") = None,
+        expected_config_version: _EXPECTED_CONFIG_VERSION = None,
         force: _UPDATE_CONFIG_FORCE = False,
         dry_run: _UPDATE_CONFIG_DRY_RUN = False,
     ) -> dict:
@@ -2209,9 +2206,10 @@ def register_sage_tools(
         the success response. Changing ``vault.id`` is never permitted
         regardless of force — use ``create_vault`` for a new vault.
 
-        The update writes to disk and takes effect at once; if any step
-        fails, the yaml is rolled back and the previous config keeps
-        serving.
+        The candidate is built before it is stored. A stale configuration
+        version is refused regardless of force. The response carries
+        ``config_version``, the committed version on update or the stored
+        version on preview.
 
         ``unique_keys`` changes take effect before the call returns;
         ``tier3_uniqueness_collisions`` names entries still unenforced.
@@ -2219,6 +2217,7 @@ def register_sage_tools(
         Error modes:
         - ``invalid_vault_id`` (400)
         - ``vault_not_found`` (404)
+        - ``stale_vault_config`` (409): the configuration version changed
         - ``destructive_config_change`` (409): see above
         - ``vault_config_validation_error`` (400): the merged config fails
           validation, changes ``vault.id``, or its ``vault`` section declares
@@ -2240,6 +2239,8 @@ def register_sage_tools(
                 edge_inference=edge_inference,
                 abstraction=abstraction,
                 retrieval_health=retrieval_health,
+                timing=timing,
+                expected_config_version=expected_config_version,
                 dry_run=dry_run,
             )
             return serialize(
@@ -3009,17 +3010,10 @@ def register_sage_tools(
     async def reload_vault(vault_id: VaultIdParam) -> dict:
         """Reload a vault by closing its current services and reinitializing.
 
-        When the vault was loaded from its ``vault_config.yaml`` declaration,
-        the declaration is re-read through the vault-source store, so edits
-        made outside SAGE take effect; a vault built from an in-memory
-        configuration reuses it. Use this after editing the declaration, or
-        when changes SAGE did not make -- another process, direct database
-        writes -- have left the running services with stale data.
-
-        Scope is per-vault, not stack-wide: only the target vault's
-        declaration is re-read. The stack-wide configuration is captured at
-        process start and changes only with a restart; read it with
-        ``get_stack_config`` if you suspect drift.
+        Reload reads the vault's stored PostgreSQL configuration. Use it
+        when another process has committed a configuration that the current
+        services have yet to load. An injected configuration is reused, and
+        stack-wide configuration is read only at process start.
 
         The reload builds the new services before tearing down the old ones.
         If construction fails, the error is returned and the vault keeps

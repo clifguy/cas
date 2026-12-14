@@ -14,6 +14,7 @@ import json
 from types import SimpleNamespace
 
 import pytest
+import yaml
 
 import sage.vault_source_binding as vsb
 from sage.maintenance.delete_vault import delete_vault
@@ -46,14 +47,17 @@ def _materialize(vault_root, vault_id, base_cfg, *, storage_outside=None, brain_
     cfg["vault"]["brain_root"] = str(brain_root)
 
     store = FilesystemVaultSourceStore(vault_root)
-    store.write_config(vault_id, cfg)
+    vault_dir.mkdir(exist_ok=True, parents=True)
+    config_path = vault_dir / "vault_config.yaml"
+    config_path.write_text(yaml.safe_dump(cfg))
     return SimpleNamespace(
         vault_root=vault_root,
         vault_id=vault_id,
         vault_dir=vault_dir,
         storage_root=storage_root,
         brain_root=brain_root,
-        config_path=store.config_locator(vault_id),
+        config_path=config_path,
+        config=cfg,
         store=store,
     )
 
@@ -66,11 +70,15 @@ class _SpyProvisioner:
     ``False`` reflects a resume after the schema was already dropped (dump skipped).
     """
 
-    def __init__(self, *, raises=None, log=None, schema_present=True):
+    def __init__(self, *, raises=None, log=None, schema_present=True, config=None):
         self.dropped = []
         self._raises = raises
         self._log = log
         self._schema_present = schema_present
+        self.config = config
+
+    async def read_vault_config(self, vault_id):
+        return (self.config, 1) if self.config is not None else None
 
     async def drop_vault_schema(self, vault_id):
         if self._log is not None:
@@ -146,6 +154,7 @@ def _common(built, **overrides):
         input_fn=lambda _p: built.vault_id,
     )
     kw.update(overrides)
+    kw["provisioner"].config = built.config
     return kw
 
 
@@ -235,7 +244,7 @@ async def test_auto_confirm_only_for_literal_test(tmp_path, minimal_vault_config
     rc = await delete_vault(
         vault_id="test",
         source_store=tv.store,
-        provisioner=_SpyProvisioner(),
+        provisioner=_SpyProvisioner(config=tv.config),
         vault_root=tv.vault_root,
         snapshot_dir=tmp_path / "del",
         reason="r",
@@ -408,8 +417,9 @@ async def test_audit_written_before_a_failed_drop(built_vault):
     assert rec["vault_id"] == built_vault.vault_id
     # No receipt: the teardown did not complete.
     assert list(snapshot_dir.glob(f"{built_vault.vault_id}-*/receipt.json")) == []
-    # The graph drop raised before any filesystem removal ran.
-    assert built_vault.storage_root.exists()
+    # The graph drop was attempted only after the trees were removed.
+    assert not built_vault.storage_root.exists()
+    assert not built_vault.brain_root.exists()
 
 
 # ---------------------------------------------------------------------------
@@ -597,10 +607,14 @@ class _FakeDocStoreSourceStore:
         self.deleted_configs.append(vault_id)
 
 
-async def test_delete_source_tree_called_when_the_binding_has_no_local_tree(tmp_path):
+async def test_delete_source_tree_called_when_the_binding_has_no_local_tree(
+    tmp_path, minimal_vault_config_dict
+):
     """Remove retained sources even when there is no local tree to guard."""
     store = _FakeDocStoreSourceStore()
     prov = _SpyProvisioner()
+    prov.config = copy.deepcopy(minimal_vault_config_dict)
+    prov.config["vault"]["id"] = "cas_smoke"
     rc = await delete_vault(
         vault_id="cas_smoke",
         source_store=store,
@@ -616,7 +630,7 @@ async def test_delete_source_tree_called_when_the_binding_has_no_local_tree(tmp_
 
     assert rc == 0
     assert store.deleted_trees == [("cas_smoke", None)]
-    assert store.deleted_configs == ["cas_smoke"]
+    assert store.deleted_configs == []
     assert prov.dropped == ["cas_smoke"]
 
     (receipt,) = (tmp_path / "deletions").glob("cas_smoke-*/receipt.json")

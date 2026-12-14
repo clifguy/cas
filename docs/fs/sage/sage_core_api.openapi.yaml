@@ -2121,9 +2121,8 @@ paths:
       description: >-
         Validates the supplied configuration against the vault config
         schema (`docs/fs/sage/vault_config.schema.json`), creates the
-        vault directory hierarchy, writes the YAML config to disk,
-        initializes services, registers the vault in the running
-        instance, and bootstraps the owner user. The new vault is
+        vault directory hierarchy and initializes services before
+        storing the configuration in PostgreSQL and registering the vault. The new vault is
         usable immediately; no server restart is required.
       tags: [Vault Management]
       requestBody:
@@ -2413,7 +2412,7 @@ paths:
       operationId: get_vault_config
       summary: Return the full vault configuration.
       description: >-
-        Returns the configuration as a JSON object conforming to
+        Returns the serving configuration. Its sections conform to
         `docs/fs/sage/vault_config.schema.json`. Section structure
         follows the schema: `vault`, `document_types`, `lifecycle`,
         `metadata_extraction`, `edge_inference`, `adapter_defaults`,
@@ -2449,9 +2448,9 @@ paths:
           `edge_inference.tier_assignments`).
 
 
-        The returned dict is the live in-memory config; on-disk edits
-        to `vault_config.yaml` made outside the running server are not
-        reflected until the vault is reloaded.
+        The response includes `config_version`, the stored version from
+        which the serving configuration was built. Call `reload_vault` to
+        pick up a version another process committed.
       tags: [Vault Management]
       parameters:
         - $ref: "#/components/parameters/VaultId"
@@ -2463,8 +2462,13 @@ paths:
               schema:
                 type: object
                 description: >-
-                  Vault configuration object. Structure defined by
-                  docs/fs/sage/vault_config.schema.json.
+                  Vault configuration sections defined by
+                  docs/fs/sage/vault_config.schema.json, with their version.
+                properties:
+                  config_version:
+                    type: string
+                    pattern: '^[1-9][0-9]*$'
+                    description: Version of the stored configuration currently served.
                 additionalProperties: true
         "400":
           description: >-
@@ -2495,10 +2499,10 @@ paths:
         must supply the complete section.
 
 
-        The update writes to disk and takes effect at once; if any step
-        fails, the yaml is rolled back and the previous config keeps
-        serving. A separate vault reload is only required when external
-        processes edited `vault_config.yaml` outside the running server.
+        The candidate is built before it is stored. A stale configuration
+        version is refused regardless of force. The response carries
+        `config_version`, the committed version on update or the stored
+        version on preview.
 
 
         `unique_keys` changes take effect before the call returns;
@@ -2560,6 +2564,9 @@ paths:
                 $ref: "#/components/schemas/ErrorResponse"
         "409":
           description: >-
+            `stale_vault_config`: the expected configuration version is stale;
+            detail carries the expected and current versions.
+
             `destructive_config_change`: the update would orphan
             documents (removed `doc_type` or lifecycle state still has
             documents attached). Pass `force=true` to proceed; the
@@ -3909,18 +3916,10 @@ paths:
       operationId: reload_vault
       summary: Reload a vault by closing its current services and reinitializing.
       description: >-
-        When the vault was loaded from its `vault_config.yaml` declaration,
-        the declaration is re-read through the vault-source store, so edits
-        made outside SAGE take effect; a vault built from an in-memory
-        configuration reuses it. Use this after editing the declaration, or
-        when changes SAGE did not make -- another process, direct database
-        writes -- have left the running services with stale data.
-
-
-        Scope is per-vault, not stack-wide: only the target vault's
-        declaration is re-read. The stack-wide configuration is captured at
-        process start and changes only with a restart; read it with
-        `get_stack_config` if you suspect drift.
+        Reload reads the vault's stored PostgreSQL configuration. Use it
+        when another process has committed a configuration that the current
+        services have yet to load. An injected configuration is reused, and
+        stack-wide configuration is read only at process start.
 
 
         The reload builds the new services before tearing down the old ones.
@@ -3950,9 +3949,8 @@ paths:
                 $ref: "#/components/schemas/ReloadVaultResponse"
         "400":
           description: >-
-            `vault_config_validation_error`: the vault's declaration on the
-            store is not valid YAML, or does not validate as a vault
-            configuration. `detail.errors` names each problem to correct.
+            `vault_config_validation_error`: the stored vault configuration
+            failed validation. `detail.errors` names each problem to correct.
 
             `invalid_vault_id`: `vault_id` is not a well-formed vault id.
 
@@ -9153,7 +9151,7 @@ components:
         vault:
           type: [object, "null"]
           additionalProperties: true
-          description: Replacement for the vault section of vault_config.yaml; structure per vault_config.schema.json. Omit to leave unchanged.
+          description: Replacement for the vault section of the vault configuration; structure per vault_config.schema.json. Omit to leave unchanged.
         document_types:
           type: [object, "null"]
           additionalProperties: true
@@ -9177,19 +9175,26 @@ components:
         abstraction:
           type: [object, "null"]
           additionalProperties: true
-          description: Replacement for the abstraction section of vault_config.yaml. Omit to leave unchanged.
+          description: Replacement for the abstraction section of the vault configuration. Omit to leave unchanged.
         retrieval_health:
           type: [object, "null"]
           additionalProperties: true
-          description: Replacement for the retrieval_health section of vault_config.yaml. Omit to leave unchanged.
+          description: Replacement for the retrieval_health section of the vault configuration. Omit to leave unchanged.
+        timing:
+          type: [object, "null"]
+          additionalProperties: true
+          description: Replacement for the timing section. Omit to leave unchanged.
+        expected_config_version:
+          type: [string, "null"]
+          description: Version returned by get_vault_config, as a positive decimal string. Omit to skip the caller's version check.
         dry_run:
           type: boolean
           default: false
           description: >-
             When true, validate the merged config and
             compute the would-be projection of which sections would
-            change plus destructive-change warnings, but do NOT write
-            the yaml or reload the registry. The response carries
+            change plus destructive-change warnings, without storing the configuration
+            or reloading the registry. The response carries
             `status='previewed'`, `dry_run=true`, `warnings` (always
             populated when present), and a `preview` listing which
             top-level sections would change. Note: vault-config updates
@@ -9211,8 +9216,11 @@ components:
           enum: [updated, previewed]
           description: >-
             `updated` on a successful real-run write. `previewed` on a
-            dry-run preview; no yaml or registry state was
+            dry-run preview; no configuration or registry state was
             modified.
+        config_version:
+          type: [string, "null"]
+          description: Committed configuration version, or the stored version for a preview.
         vault_id:
           type: string
           pattern: "^[a-z0-9][a-z0-9_-]{0,63}$"
@@ -9222,7 +9230,9 @@ components:
           items:
             type: string
           description: >-
-            Destructive-change warnings. Populated when `force=true` was
+            Configuration update warnings, including a stale version on a preview
+            or a committed update awaiting reload. Destructive-change warnings are
+            populated when `force=true` was
             used on a real-run to override the 409 rejection, OR when
             `dry_run=true` returned a preview that would trip
             destructive-change detection (dry-run always
@@ -9232,7 +9242,7 @@ components:
           default: false
           description: >-
             True when the request set `dry_run=true`; in that
-            case no yaml or registry state was modified and `preview`
+            case no configuration or registry state was modified and `preview`
             carries the would-be projection of the config sections that
             would change. Note: vault-config updates are a config
             mutation, not a document field mutation, so the change
@@ -14579,6 +14589,40 @@ components:
           $ref: '#/components/schemas/StaleChainHeadErrorDetail'
       additionalProperties: false
       description: The refusal envelope for this error code.
+    StaleVaultConfigErrorDetail:
+      type: object
+      additionalProperties: false
+      required:
+      - expected_config_version
+      - current_config_version
+      properties:
+        expected_config_version:
+          type: string
+          description: Positive decimal configuration version the update expected.
+        current_config_version:
+          type: string
+          description: Current stored configuration version as a positive decimal string.
+      description: Additional context for this refusal.
+    StaleVaultConfigError:
+      type: object
+      required:
+      - code
+      - message
+      - detail
+      properties:
+        code:
+          type: string
+          const: stale_vault_config
+          description: Machine-readable error code selecting this envelope.
+        message:
+          type: string
+          description: Human-readable error description.
+        read_meta:
+          $ref: '#/components/schemas/ReadMeta'
+        detail:
+          $ref: '#/components/schemas/StaleVaultConfigErrorDetail'
+      additionalProperties: false
+      description: The refusal envelope for this error code.
     StaleReadErrorDetail:
       type: object
       additionalProperties: false
@@ -15982,6 +16026,7 @@ components:
             - staging_edge_not_found
             - stale_chain_head
             - stale_read
+            - stale_vault_config
             - statement_timeout
             - semantic_query_too_long
             - storage_query_failed
@@ -16580,6 +16625,7 @@ components:
         - internal_error
         - invalid_parameter
         - invalid_vault_id
+        - stale_vault_config
         - statement_timeout
         - tier3_unique_activation_blocked
         - unknown_parameter
@@ -16731,6 +16777,7 @@ components:
       - $ref: '#/components/schemas/StagingEdgeNotFoundError'
       - $ref: '#/components/schemas/StaleChainHeadError'
       - $ref: '#/components/schemas/StaleReadError'
+      - $ref: '#/components/schemas/StaleVaultConfigError'
       - $ref: '#/components/schemas/SemanticQueryTooLongError'
       - $ref: '#/components/schemas/StorageQueryFailedError'
       - $ref: '#/components/schemas/SupersedeTargetNotActiveError'
@@ -16866,6 +16913,7 @@ components:
           staging_edge_not_found: '#/components/schemas/StagingEdgeNotFoundError'
           stale_chain_head: '#/components/schemas/StaleChainHeadError'
           stale_read: '#/components/schemas/StaleReadError'
+          stale_vault_config: '#/components/schemas/StaleVaultConfigError'
           semantic_query_too_long: '#/components/schemas/SemanticQueryTooLongError'
           storage_query_failed: '#/components/schemas/StorageQueryFailedError'
           supersede_target_not_active: '#/components/schemas/SupersedeTargetNotActiveError'

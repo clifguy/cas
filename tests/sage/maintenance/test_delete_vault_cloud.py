@@ -71,6 +71,11 @@ class _FakeProvisioner:
     def __init__(self):
         self.dropped = []
 
+    async def read_vault_config(self, vault_id):
+        from sage.services.vault_registry import VaultRegistryService
+
+        return VaultRegistryService.get_default_config(vault_id), 1
+
     async def schema_exists(self, vault_id):
         return True
 
@@ -451,7 +456,7 @@ def test_cloud_apply_runs_full_teardown_via_core(monkeypatch):
     assert rc == 0
     assert prov.dropped == ["cas_smoke"]
     assert store.deleted_trees == [("cas_smoke", None)]
-    assert store.deleted_configs == ["cas_smoke"]
+    assert store.deleted_configs == []
 
 
 # ---------------------------------------------------------------------------

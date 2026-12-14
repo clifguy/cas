@@ -904,9 +904,12 @@ async def test_invalid_git_window_precedes_errors_reading_a_present_config(
     monkeypatch.setattr("sage.mcp_init._vault_root", tmp_path)
     repo = FakeHistoryRepo({"origin/main": ()})
     monkeypatch.setattr(failure_metrics, "SubprocessGitRepo", lambda _root: repo)
-    config_file = tmp_path / "bad" / "vault_config.yaml"
-    config_file.parent.mkdir()
-    config_file.write_text("x: 2023-02-30\n")
+
+    async def invalid_stored_config(vault_id):
+        assert vault_id == "bad"
+        raise ValueError("day is out of range for month")
+
+    monkeypatch.setattr(failure_metrics, "load_vault_config_by_id", invalid_stored_config)
 
     invalid = _parse_args(["bad", "--window", "missing..tip"])
     assert await failure_metrics.run(invalid) == 2
@@ -916,7 +919,11 @@ async def test_invalid_git_window_precedes_errors_reading_a_present_config(
     with pytest.raises(ValueError, match="day "):
         await failure_metrics.run(valid)
 
-    config_file.unlink()
+    async def missing_row(vault_id):
+        assert vault_id == "bad"
+        return None
+
+    monkeypatch.setattr(failure_metrics, "load_vault_config_by_id", missing_row)
     assert await failure_metrics.run(invalid) == 2
     assert "vault config not found: vault 'bad'" in capsys.readouterr().err
 

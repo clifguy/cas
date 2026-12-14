@@ -3,11 +3,10 @@
 Four test categories:
 
 A. Happy-path dry-run — response carries `status="previewed"`,
-   `dry_run=True`, `preview.changed_sections`; yaml mtime + size
-   unchanged.
+   `dry_run=True`, `preview.changed_sections`; stored generation and document unchanged.
 B. Same-validator paired — VaultConfigValidationError raised by both
    paths with identical envelope (e.g., changing vault.id).
-C. Side-effect-specific — yaml file unchanged; registry.reload not
+C. Side-effect-specific — stored configuration unchanged; registry.reload not
    called.
 H. Destructive-change case — dry-run on a destructive update NEVER
    raises DestructiveConfigChangeError; warnings are always populated
@@ -21,16 +20,18 @@ from httpx import ASGITransport, AsyncClient
 
 from sage.app import _initialize_services, create_app
 from sage.config import VaultConfig
-from sage.vault_management import config_path_for_vault
+from sage.mcp_init import get_stack_config, resolve_stack_storage_provisioner
 from tests.helpers.pipeline_wait import drain_vaults
 
 
 @pytest.fixture
-async def app(minimal_vault_config_dict, tmp_vault_dir):
+async def app(minimal_vault_config_dict, tmp_vault_dir, declare_vault):
     """Create a FastAPI app with test config."""
     config = VaultConfig.model_validate(minimal_vault_config_dict)
     app = create_app(config=config)
-    await _initialize_services(app, config)
+    generation = await declare_vault(config.model_dump(mode="json"))
+    await _initialize_services(app, config, from_declaration=True)
+    app.state.vault_registry[config.vault.id].config_generation = generation
     yield app
     try:
         await drain_vaults(app.state.vault_registry)
@@ -65,16 +66,16 @@ async def _ingest_note_doc(client, tmp_vault_dir):
 
 
 # ---------------------------------------------------------------------------
-# (A) Happy-path dry-run + (C) side-effect-specific (yaml unchanged)
+# (A) Happy-path dry-run + (C) side-effect-specific (config unchanged)
 # ---------------------------------------------------------------------------
 
 
-async def test_dry_run_returns_preview_without_writing_yaml(app, client, tmp_vault_dir):
+async def test_dry_run_returns_preview_without_storing_config(app, client, tmp_vault_dir):
     """Dry-run on a non-destructive change returns status='previewed'
-    with the section-level diff; in-memory config is unchanged and
-    the yaml file is not materialized (no prior real-run wrote it)."""
-    config_path = config_path_for_vault("test_vault")
-    yaml_existed_before = config_path.exists()
+    with the section diff; neither the serving config nor row changes."""
+    provisioner = resolve_stack_storage_provisioner(get_stack_config())
+    before = await provisioner.read_vault_config("test_vault")
+    assert before is not None
     pre_get = await client.get("/sage_vaults/test_vault/config")
     pre_body = pre_get.json()
 
@@ -102,9 +103,7 @@ async def test_dry_run_returns_preview_without_writing_yaml(app, client, tmp_vau
     # In-memory config unchanged: GET returns the same body as before.
     post_get = await client.get("/sage_vaults/test_vault/config")
     assert post_get.json() == pre_body
-    # And dry-run did not materialize the yaml file (the fixture starts
-    # with the config in memory only).
-    assert config_path.exists() is yaml_existed_before
+    assert await provisioner.read_vault_config("test_vault") == before
 
 
 # ---------------------------------------------------------------------------

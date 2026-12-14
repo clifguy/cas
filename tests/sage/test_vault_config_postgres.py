@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import asyncio
+import json
+import os
+import sys
 from contextlib import asynccontextmanager
 from copy import deepcopy
 from pathlib import Path
@@ -445,6 +448,7 @@ async def test_every_top_level_section_is_updatable_except_vault_id(config, tmp_
         await create(client, config)
         result = await update(client, {"timing": {"enabled": False}})
         assert result.status_code == 200, result.text
+        assert (await read(client))["timing"]["enabled"] is False
         result = await update(client, {"vault": {**config["vault"], "id": "other"}})
         assert result.status_code == 400, result.text
         assert "vault.id cannot be changed" in result.text
@@ -535,8 +539,13 @@ async def test_maintenance_command_refuses_a_schema_with_no_row(
     monkeypatch,
     capsys,
 ):
+    from sage import storage_binding
     from sage.maintenance import purge_cloud, reabstract_cloud
 
+    provisioner = mcp_init.resolve_stack_storage_provisioner(mcp_init.get_stack_config())
+    monkeypatch.setattr(
+        storage_binding, "build_stack_storage_provisioner", lambda *a, **kw: provisioner
+    )
     stack = mcp_init.get_stack_config()
     monkeypatch.setattr(purge_cloud, "_config_from_env", lambda _: stack)
     monkeypatch.setattr(reabstract_cloud, "_config_from_env", lambda _: stack)
@@ -658,8 +667,22 @@ async def test_convert_vault_leaves_the_legacy_config_in_place(connection, confi
     await legacy_schema(connection, VAULT)
     path = legacy_file(tmp_path, config)
     before = (path.read_bytes(), path.stat().st_mtime_ns)
-    for apply in (False, True, True):
-        await convert(path, apply=apply)
+    for apply, action in ((False, "would store"), (True, "stored"), (True, "already stored")):
+        flags = ["--apply"] if apply else []
+        process = await asyncio.create_subprocess_exec(
+            sys.executable,
+            "-m",
+            "sage.maintenance.convert_vault",
+            "--vault",
+            VAULT,
+            *flags,
+            env={**os.environ, "SAGE_VAULT_ROOT": str(tmp_path)},
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+        )
+        out, err = await asyncio.wait_for(process.communicate(), timeout=15)
+        assert process.returncode == 0, (out, err)
+        assert json.loads(out)["config_action"] == action
         assert (path.read_bytes(), path.stat().st_mtime_ns) == before
         assert list(path.parent.iterdir()) == [path]
 

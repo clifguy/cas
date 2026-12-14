@@ -4324,6 +4324,40 @@ components:
           $ref: '#/components/schemas/StaleChainHeadErrorDetail'
       additionalProperties: false
       description: The refusal envelope for this error code.
+    StaleVaultConfigErrorDetail:
+      type: object
+      additionalProperties: false
+      required:
+      - expected_config_version
+      - current_config_version
+      properties:
+        expected_config_version:
+          type: string
+          description: Positive decimal configuration version the update expected.
+        current_config_version:
+          type: string
+          description: Current stored configuration version as a positive decimal string.
+      description: Additional context for this refusal.
+    StaleVaultConfigError:
+      type: object
+      required:
+      - code
+      - message
+      - detail
+      properties:
+        code:
+          type: string
+          const: stale_vault_config
+          description: Machine-readable error code selecting this envelope.
+        message:
+          type: string
+          description: Human-readable error description.
+        read_meta:
+          $ref: '#/components/schemas/ReadMeta'
+        detail:
+          $ref: '#/components/schemas/StaleVaultConfigErrorDetail'
+      additionalProperties: false
+      description: The refusal envelope for this error code.
     StaleReadErrorDetail:
       type: object
       additionalProperties: false
@@ -5727,6 +5761,7 @@ components:
             - staging_edge_not_found
             - stale_chain_head
             - stale_read
+            - stale_vault_config
             - statement_timeout
             - semantic_query_too_long
             - storage_query_failed
@@ -6325,6 +6360,7 @@ components:
         - internal_error
         - invalid_parameter
         - invalid_vault_id
+        - stale_vault_config
         - statement_timeout
         - tier3_unique_activation_blocked
         - unknown_parameter
@@ -6476,6 +6512,7 @@ components:
       - $ref: '#/components/schemas/StagingEdgeNotFoundError'
       - $ref: '#/components/schemas/StaleChainHeadError'
       - $ref: '#/components/schemas/StaleReadError'
+      - $ref: '#/components/schemas/StaleVaultConfigError'
       - $ref: '#/components/schemas/SemanticQueryTooLongError'
       - $ref: '#/components/schemas/StorageQueryFailedError'
       - $ref: '#/components/schemas/SupersedeTargetNotActiveError'
@@ -6611,6 +6648,7 @@ components:
           staging_edge_not_found: '#/components/schemas/StagingEdgeNotFoundError'
           stale_chain_head: '#/components/schemas/StaleChainHeadError'
           stale_read: '#/components/schemas/StaleReadError'
+          stale_vault_config: '#/components/schemas/StaleVaultConfigError'
           semantic_query_too_long: '#/components/schemas/SemanticQueryTooLongError'
           storage_query_failed: '#/components/schemas/StorageQueryFailedError'
           supersede_target_not_active: '#/components/schemas/SupersedeTargetNotActiveError'

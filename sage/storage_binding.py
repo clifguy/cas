@@ -18,22 +18,48 @@ imports the storage adapters and the stack config, and nothing below
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
-from collections.abc import Mapping
+from collections.abc import AsyncIterator, Mapping
+from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Protocol
 
+from psycopg import Rollback, sql
+from psycopg.errors import UndefinedTable
+from psycopg.types.json import Jsonb
+
 from sage.adapters.interfaces import ContentStore, GraphStore
-from sage.config import SageCoreConfig, StackPostgresConfig
+from sage.config import (
+    SageCoreConfig,
+    StackPostgresConfig,
+    VaultConfig,
+    without_null_retired_sections,
+)
 from sage.instrumentation.timing import NULL_QUERY_TIMER, NullQueryTimer, QueryTimer
 
 if TYPE_CHECKING:
+    from psycopg import AsyncConnection
+
     from sage.storage.postgres.pool import PostgresConnectionParams
 
 # A vault whose Postgres server is reachable opens its pool well inside this
 # bound; an unreachable server fails the vault's load loudly at startup
 # instead of hanging it.
 _POOL_OPEN_TIMEOUT_SECONDS = 10.0
+
+
+def stored_config_document(config: VaultConfig) -> dict:
+    """Serialize a validated configuration for its schema's singleton row."""
+    document = without_null_retired_sections(config.model_dump(mode="json"))
+    document.pop("edge_type_registry", None)
+    return document
+
+
+def _vault_config_table(vault_id: str) -> sql.Identifier:
+    from sage.storage.postgres.schema import refuse_reserved_schema
+
+    refuse_reserved_schema(vault_id)
+    return sql.Identifier(vault_id, "vault_config")
 
 
 @dataclass
@@ -118,6 +144,27 @@ class VaultStorageProvisioner(ABC):
         """
 
     @abstractmethod
+    async def list_vault_schemas(self) -> dict[str, bool]:
+        """List schemas containing documents and whether each has a config table."""
+
+    @abstractmethod
+    async def read_vault_config(self, vault_id: str) -> tuple[dict, int] | None:
+        """Read the stored config document and generation, if the row exists."""
+
+    @abstractmethod
+    async def insert_vault_config(self, vault_id: str, config: VaultConfig) -> int:
+        """Commit a new singleton config row and return its generation."""
+
+    @abstractmethod
+    async def update_vault_config(
+        self,
+        vault_id: str,
+        config: VaultConfig,
+        expected_generation: int,
+    ) -> tuple[bool, int | None]:
+        """Return whether committed and the current generation, or None if absent."""
+
+    @abstractmethod
     def purge_audit_sink(self, vault_id: str) -> PurgeAuditSink:
         """Build the vault's purge-audit sink (CAS-ADR-029).
 
@@ -192,17 +239,24 @@ class PostgresVaultStorageProvisioner(VaultStorageProvisioner):
             statement_timeout_ms=(pg.statement_timeout_seconds * 1000 if request_pool else None),
         )
 
-    async def _bootstrap(self, vault_id: str) -> None:
-        """Idempotently provision the vault's schema over a plain connection."""
+    @asynccontextmanager
+    async def _plain_connection(self) -> AsyncIterator[AsyncConnection]:
+        """A schema-neutral connection under the provisioner's profile."""
         import psycopg
         from psycopg.conninfo import make_conninfo
 
         from sage.storage.postgres.pool import build_conn_kwargs
-        from sage.storage.postgres.schema import bootstrap_schema
 
         conninfo = make_conninfo(**build_conn_kwargs(self._connection_params(), self._conn_environ))
         conn_class = self._connection_class or psycopg.AsyncConnection
         async with await conn_class.connect(conninfo, autocommit=True) as conn:
+            yield conn
+
+    async def _bootstrap(self, vault_id: str) -> None:
+        """Idempotently provision the vault's schema over a plain connection."""
+        from sage.storage.postgres.schema import bootstrap_schema
+
+        async with self._plain_connection() as conn:
             await bootstrap_schema(
                 conn,
                 schema=vault_id,
@@ -269,36 +323,80 @@ class PostgresVaultStorageProvisioner(VaultStorageProvisioner):
         malformed id fails loud without touching the database; the drop itself is
         idempotent (``DROP SCHEMA IF EXISTS ... CASCADE``).
         """
-        import psycopg
-        from psycopg.conninfo import make_conninfo
-
-        from sage.storage.postgres.pool import build_conn_kwargs
         from sage.storage.postgres.schema import drop_schema, refuse_reserved_schema
 
         refuse_reserved_schema(vault_id)
-        conninfo = make_conninfo(**build_conn_kwargs(self._connection_params(), self._conn_environ))
-        conn_class = self._connection_class or psycopg.AsyncConnection
-        async with await conn_class.connect(conninfo, autocommit=True) as conn:
+        async with self._plain_connection() as conn:
             await drop_schema(conn, vault_id)
 
     async def schema_exists(self, vault_id: str) -> bool:
-        """Probe the shared database for the vault's schema over the profile's auth.
+        from sage.storage.postgres.schema import schema_exists
 
-        Reuses the provisioner's own connection path -- the same plain-connection
-        credentials :meth:`drop_vault_schema` and :meth:`_bootstrap` open under --
-        so the read runs under the active profile. Delegates to
-        :func:`sage.storage.postgres.schema.schema_exists`.
-        """
-        import psycopg
-        from psycopg.conninfo import make_conninfo
+        async with self._plain_connection() as conn:
+            return await schema_exists(conn, vault_id)
 
-        from sage.storage.postgres.pool import build_conn_kwargs
-        from sage.storage.postgres.schema import schema_exists as _schema_exists
+    async def list_vault_schemas(self) -> dict[str, bool]:
+        async with self._plain_connection() as conn:
+            rows = await conn.execute(
+                """
+                SELECT n.nspname,
+                       EXISTS (SELECT 1 FROM pg_class c WHERE c.relnamespace = n.oid
+                               AND c.relname = 'vault_config' AND c.relkind = 'r')
+                FROM pg_namespace n
+                WHERE EXISTS (SELECT 1 FROM pg_class c WHERE c.relnamespace = n.oid
+                              AND c.relname = 'documents' AND c.relkind = 'r')
+                ORDER BY n.nspname
+                """
+            )
+            return dict(await rows.fetchall())
 
-        conninfo = make_conninfo(**build_conn_kwargs(self._connection_params(), self._conn_environ))
-        conn_class = self._connection_class or psycopg.AsyncConnection
-        async with await conn_class.connect(conninfo, autocommit=True) as conn:
-            return await _schema_exists(conn, vault_id)
+    async def read_vault_config(self, vault_id: str) -> tuple[dict, int] | None:
+        table = _vault_config_table(vault_id)
+        async with self._plain_connection() as conn:
+            try:
+                result = await conn.execute(
+                    sql.SQL("SELECT config, generation FROM {}").format(table)
+                )
+            except UndefinedTable:
+                return None
+            return await result.fetchone()
+
+    async def insert_vault_config(self, vault_id: str, config: VaultConfig) -> int:
+        table = _vault_config_table(vault_id)
+        async with self._plain_connection() as conn, conn.transaction():
+            result = await conn.execute(
+                sql.SQL("INSERT INTO {} (config) VALUES (%s) RETURNING generation").format(table),
+                (Jsonb(stored_config_document(config)),),
+            )
+            (generation,) = await result.fetchone()
+        return generation
+
+    async def update_vault_config(
+        self,
+        vault_id: str,
+        config: VaultConfig,
+        expected_generation: int,
+    ) -> tuple[bool, int | None]:
+        table = _vault_config_table(vault_id)
+        committed = False
+        async with self._plain_connection() as conn, conn.transaction() as transaction:
+            result = await conn.execute(
+                sql.SQL("SELECT generation FROM {} FOR UPDATE").format(table)
+            )
+            row = await result.fetchone()
+            generation = row[0] if row is not None else None
+            if generation != expected_generation:
+                raise Rollback(transaction)
+            result = await conn.execute(
+                sql.SQL(
+                    "UPDATE {} SET config = %s, generation = generation + 1, updated_at = now()"
+                    " RETURNING generation"
+                ).format(table),
+                (Jsonb(stored_config_document(config)),),
+            )
+            (generation,) = await result.fetchone()
+            committed = True
+        return committed, generation
 
     def purge_audit_sink(self, vault_id: str) -> PurgeAuditSink:
         """Build a sink over the vault's own schema, under the profile's auth.

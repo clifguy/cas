@@ -232,10 +232,20 @@ async def test_backfill_script_loads_a_stored_config_with_retired_keys(
     for key in _EDITOR_MODEL_KEYS:
         stale = _with_retired(stale, key)
     vault_id = stale["vault"]["id"]
-    path = tmp_path / vault_id / "vault_config.yaml"
-    path.parent.mkdir()
-    path.write_text(yaml.dump(stale, sort_keys=False))
-    monkeypatch.setattr("sage.mcp_init._vault_root", tmp_path)
+    from psycopg import sql
+    from psycopg.types.json import Jsonb
+
+    from sage.mcp_init import get_stack_config, resolve_stack_storage_provisioner
+
+    provisioner = resolve_stack_storage_provisioner(get_stack_config())
+    await provisioner._bootstrap(vault_id)
+    async with provisioner._plain_connection() as conn:
+        await conn.execute(
+            sql.SQL("INSERT INTO {} (config) VALUES (%s)").format(
+                sql.Identifier(vault_id, "vault_config"),
+            ),
+            (Jsonb(stale),),
+        )
 
     config = await script._load_vault_config(vault_id)
 

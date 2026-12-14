@@ -67,10 +67,12 @@ def base_config_dict(minimal_vault_config_dict) -> dict:
 
 
 @pytest.fixture
-async def app(base_config_dict):
+async def app(base_config_dict, declare_vault):
     config = VaultConfig.model_validate(base_config_dict)
     app = create_app(config=config)
-    await _initialize_services(app, config)
+    generation = await declare_vault(base_config_dict)
+    await _initialize_services(app, config, from_declaration=True)
+    app.state.vault_registry[config.vault.id].config_generation = generation
     yield app
     try:
         await drain_vaults(app.state.vault_registry)
@@ -151,8 +153,17 @@ def _declared_unique_keys(config_body: dict) -> list | None:
 
 async def _reload_with(app, config_dict: dict) -> None:
     """Load a declaration that did not pass through the config write tools."""
+    from sage.mcp_init import get_stack_config, resolve_stack_storage_provisioner
+
+    provisioner = resolve_stack_storage_provisioner(get_stack_config())
+    _, generation = await provisioner.read_vault_config(VAULT)
+    assert await provisioner.update_vault_config(
+        VAULT,
+        VaultConfig.model_validate(config_dict),
+        generation,
+    ) == (True, generation + 1)
     registry: VaultRegistryService = app.state.vault_registry_service
-    await registry.reload(VAULT, VaultConfig.model_validate(config_dict))
+    await registry.reload_vault(VAULT)
 
 
 # ---------------------------------------------------------------------------
@@ -456,6 +467,12 @@ async def test_create_vault_refused_over_colliding_surviving_storage(app, client
     evicted.close_timing()
     await evicted.close_storage()
 
+    from sage.mcp_init import get_stack_config, resolve_stack_storage_provisioner
+
+    provisioner = resolve_stack_storage_provisioner(get_stack_config())
+    async with provisioner._plain_connection() as connection:
+        await connection.execute("DELETE FROM again_vault.vault_config")
+
     config["document_types"]["doc_types"][-1]["unique_keys"] = ["ticket_id"]
     # A clean declaration beside the colliding one: its index is built during
     # the load and must not survive the refusal.
@@ -552,14 +569,12 @@ async def test_colliding_force_reingest_reports_typed_violation(app, client, tmp
 
 
 async def test_failed_config_persist_leaves_no_index(app, client, monkeypatch):
-    from sage.mcp_init import get_stack_config, get_vault_root, resolve_stack_vault_source_store
+    from sage.storage_binding import PostgresVaultStorageProvisioner
 
-    store = resolve_stack_vault_source_store(get_stack_config(), vault_root=get_vault_root())
+    async def refuse(*_args, **_kwargs):
+        raise OSError("storage failure")
 
-    def refuse(*_args, **_kwargs):
-        raise OSError("disk full")
-
-    monkeypatch.setattr(type(store), "write_config", refuse)
+    monkeypatch.setattr(PostgresVaultStorageProvisioner, "update_vault_config", refuse)
     with pytest.raises(OSError):
         await _put_doc_types(client, _doc_types(unique=True))
     assert not await _index_exists(app)
@@ -571,7 +586,7 @@ async def test_failed_reload_leaves_no_index(app, client, monkeypatch):
     async def refuse(*_args, **_kwargs):
         raise RuntimeError("reload failed")
 
-    monkeypatch.setattr(registry, "reload", refuse)
+    monkeypatch.setattr(registry, "build_config_replacement", refuse)
     with pytest.raises(RuntimeError):
         await _put_doc_types(client, _doc_types(unique=True))
     assert not await _index_exists(app)

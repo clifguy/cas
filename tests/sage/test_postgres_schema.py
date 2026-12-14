@@ -421,6 +421,7 @@ _EXPECTED_TABLES = {
     "document_tags",
     "chunks",
     "document_surface",
+    "vault_config",
 }
 
 
@@ -483,7 +484,7 @@ async def test_bootstrap_indexes_the_retained_copy_digest(pg_dsn):
 
 async def test_bootstrap_is_idempotent(pg_dsn):
     """Running the bootstrap twice on one schema raises nothing and leaves the
-    same six tables -- the headline idempotency acceptance criterion."""
+    same tables -- the headline idempotency acceptance criterion."""
     import psycopg
 
     from sage.storage.postgres.schema import assert_disposable_target, bootstrap_schema
@@ -558,6 +559,7 @@ async def test_bootstrap_adds_a_new_column_to_an_already_provisioned_schema(
         try:
             await conn.execute(f'CREATE SCHEMA IF NOT EXISTS "{schema}"')  # noqa: S608
             await conn.execute(f'SET search_path TO "{schema}", public')  # noqa: S608
+            await conn.execute(pg.vault_config_table_ddl(schema))
             await conn.execute(legacy_documents)
 
             before = await _columns(conn)
@@ -595,6 +597,7 @@ async def test_a_document_written_before_the_version_token_existed_is_at_version
         try:
             await conn.execute(f'CREATE SCHEMA IF NOT EXISTS "{schema}"')  # noqa: S608
             await conn.execute(f'SET search_path TO "{schema}", public')  # noqa: S608
+            await conn.execute(pg.vault_config_table_ddl(schema))
             await conn.execute(legacy_documents)
             await conn.execute(
                 "INSERT INTO documents (id, title, source_type, source_path, "
@@ -654,6 +657,7 @@ async def test_bootstrap_adds_a_new_edges_column_to_an_already_provisioned_schem
         try:
             await conn.execute(f'CREATE SCHEMA IF NOT EXISTS "{schema}"')  # noqa: S608
             await conn.execute(f'SET search_path TO "{schema}", public')  # noqa: S608
+            await conn.execute(pg.vault_config_table_ddl(schema))
             await conn.execute(pg.DOCUMENTS_TABLE)
             await conn.execute(legacy_edges)
 

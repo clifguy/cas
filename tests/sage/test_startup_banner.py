@@ -242,14 +242,23 @@ async def test_banner_011_emitted_once_with_live_data(
 
 
 async def test_banner_012_skipped_vault_reaches_banner(
-    isolate_vaults, monkeypatch, minimal_vault_config_dict, tmp_path, caplog
+    isolate_vaults, monkeypatch, minimal_vault_config_dict, tmp_path, caplog, declare_vault
 ) -> None:
     """A vault that fails to load is collected and reported in the banner's
     skipped inventory alongside the successfully-loaded vault."""
     root = tmp_path / "vault_root"
     root.mkdir()
-    _materialize_vault(root, "good_vault", minimal_vault_config_dict)
-    _materialize_vault(root, "broken_vault", minimal_vault_config_dict, malformed=True)
+    from psycopg import sql
+
+    from sage.mcp_init import get_stack_config, resolve_stack_storage_provisioner
+
+    config = copy.deepcopy(minimal_vault_config_dict)
+    config["vault"]["id"] = "good_vault"
+    await declare_vault(config)
+    provisioner = resolve_stack_storage_provisioner(get_stack_config())
+    async with provisioner._plain_connection() as conn:
+        await conn.execute(sql.SQL("CREATE SCHEMA {}").format(sql.Identifier("broken_vault")))
+        await conn.execute("CREATE TABLE broken_vault.documents (id text PRIMARY KEY)")
 
     _stub_providers(monkeypatch)
     app = create_app(vault_root=root)

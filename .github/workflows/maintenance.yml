@@ -15,6 +15,7 @@ name: maintenance
 # Per-command input semantics (workflow_dispatch caps the input count, so the
 # generic target/confirm inputs carry per-command meanings):
 #   delete_vault:   target unused; confirm retypes the vault id.
+#   convert_vault:  target unused; confirm retypes the vault id when applying.
 #   purge_document: target is the document id; confirm retypes it.
 #   purge_chain:    target is the chain head id; confirm retypes it and
 #                   confirm_length retypes the chain length.
@@ -40,6 +41,7 @@ on:
         required: true
         options:
           - delete_vault
+          - convert_vault
           - purge_document
           - purge_chain
           - purge_batch
@@ -49,7 +51,7 @@ on:
         type: string
         required: true
       target:
-        description: 'Operation target: document id / chain head id / ingested-since timestamp / reabstract status selector (unused for delete_vault). Reabstract re-dispatch: ''failed'' resumes (recovered documents drop out); ''all'' redoes.'
+        description: 'Operation target: document id / chain head id / ingested-since timestamp / reabstract status selector (unused for delete_vault and convert_vault). Reabstract re-dispatch: ''failed'' resumes (recovered documents drop out); ''all'' redoes.'
         type: string
         required: false
         default: ''
@@ -59,7 +61,7 @@ on:
         required: false
         default: ''
       confirm:
-        description: 'Typed confirmation: retype the vault id (delete_vault/reabstract), the target id (purge_document/purge_chain), or the target count (purge_batch). For the destructive commands this confirms PERMANENT deletion.'
+        description: 'Typed confirmation: retype the vault id (delete_vault/reabstract/convert_vault), the target id (purge_document/purge_chain), or the target count (purge_batch). For the destructive commands this confirms PERMANENT deletion.'
         type: string
         required: true
       confirm_length:
@@ -186,6 +188,12 @@ jobs:
                 "SAGE_DELETE_SNAPSHOT=$SNAPSHOT"
                 "SAGE_DELETE_REASON=$REASON"
               ) ;;
+            convert_vault)
+              ENV_VARS+=(
+                "SAGE_CONVERT_VAULT_ID=$VAULT_ID"
+                "SAGE_CONVERT_CONFIRM=$CONFIRM"
+                "SAGE_CONVERT_APPLY=$APPLY"
+              ) ;;
             purge_document)
               ENV_VARS+=(
                 "SAGE_PURGE_VAULT_ID=$VAULT_ID"
@@ -264,15 +272,23 @@ jobs:
             esac
             sleep 10
           done
+          if [ "$COMMAND" = convert_vault ]; then
+            echo "conversion report (best-effort console output):"
+            az containerapp job logs show \
+              --name "$MAINTENANCE_JOB" --resource-group "$RESOURCE_GROUP_NAME" \
+              --execution "$EXECUTION" --container maintenance --tail 100 || true
+          fi
           if [ "$MAINTENANCE_SUCCEEDED" != true ]; then
             echo "maintenance job did not reach Succeeded (last status: ${STATUS:-unknown}); execution record:"
             az containerapp job execution show \
               --name "$MAINTENANCE_JOB" --resource-group "$RESOURCE_GROUP_NAME" \
               --job-execution-name "$EXECUTION" --output json || true
-            echo "console logs (absent when no container started):"
-            az containerapp job logs show \
-              --name "$MAINTENANCE_JOB" --resource-group "$RESOURCE_GROUP_NAME" \
-              --execution "$EXECUTION" --container maintenance --tail 100 || true
+            if [ "$COMMAND" != convert_vault ]; then
+              echo "console logs (absent when no container started):"
+              az containerapp job logs show \
+                --name "$MAINTENANCE_JOB" --resource-group "$RESOURCE_GROUP_NAME" \
+                --execution "$EXECUTION" --container maintenance --tail 100 || true
+            fi
             az config set extension.use_dynamic_install=yes_without_prompt --only-show-errors || true
             LOG_CUSTOMER_ID="$(az deployment sub show --name "$ENVIRONMENT_NAME" \
               --query properties.outputs.logAnalyticsCustomerId.value -o tsv || true)"

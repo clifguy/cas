@@ -1499,10 +1499,8 @@ class StackDocumentStoreConfig(BaseModel):
     root_path: str = Field(
         default="vaults",
         description=(
-            "Folder path within the document library the vault tree is rooted "
-            "at; each vault's configuration declaration is persisted at "
-            "'<root_path>/<vault_id>/vault_config.yaml'. Empty selects the "
-            "library root."
+            "Folder path within the document library the vault tree is rooted at. "
+            "Empty selects the library root."
         ),
     )
     graph_scope: str = Field(

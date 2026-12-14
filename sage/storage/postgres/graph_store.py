@@ -468,6 +468,10 @@ class PostgresGraphStore(GraphStore):
                 async with observed_context(
                     conn.transaction(), "graph.begin", "graph.commit", "graph.rollback"
                 ):
+                    await conn.execute(
+                        "SELECT pg_advisory_xact_lock("
+                        "hashtext('sage.schema_bootstrap:' || current_schema()))"
+                    )
                     await conn.execute(_CHAIN_HEAD_FN_DDL)
                     await conn.execute(_CHAIN_HEAD_TRIGGER_DDL)
 

@@ -863,6 +863,8 @@ export interface UpdateVaultConfigRequest {
   edge_inference?: Record<string, unknown>;
   abstraction?: VaultAbstractionConfig;
   retrieval_health?: Record<string, unknown> | null;
+  timing?: Record<string, unknown> | null;
+  expected_config_version?: string | null;
   dry_run?: boolean;
 }
 
@@ -888,6 +890,7 @@ export interface Tier3UniquenessCollision {
 export interface UpdateConfigResponse {
   status: string;
   vault_id: string;
+  config_version?: string | null;
   warnings: string[];
   dry_run?: boolean;
   preview?: VaultConfigPreview | null;

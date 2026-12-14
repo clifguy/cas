@@ -39,6 +39,7 @@ _REQUIRED_INPUTS: Final[tuple[str, ...]] = (
 
 _COMMANDS: Final[tuple[str, ...]] = (
     "delete_vault",
+    "convert_vault",
     "purge_document",
     "purge_chain",
     "purge_batch",
@@ -189,6 +190,9 @@ def test_request_applied_via_update_then_plain_start() -> None:
         "SAGE_DELETE_VAULT_ID",
         "SAGE_DELETE_CONFIRM",
         "SAGE_DELETE_APPLY",
+        "SAGE_CONVERT_VAULT_ID",
+        "SAGE_CONVERT_CONFIRM",
+        "SAGE_CONVERT_APPLY",
         "SAGE_PURGE_VAULT_ID",
         "SAGE_PURGE_CONFIRM",
         "SAGE_PURGE_APPLY",

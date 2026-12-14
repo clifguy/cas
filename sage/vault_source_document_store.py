@@ -275,9 +275,8 @@ class SharePointGraphClient:
     def list_vault_ids(self) -> list[str]:
         """Return the sorted ids of vault folders under the root that hold a config.
 
-        A folder under the root is a vault only if it carries a
-        ``vault_config.yaml``; a stray folder is skipped. Returns an empty list
-        when the root folder itself is absent (a freshly provisioned, empty store).
+        A folder is included only if it carries a legacy declaration. An absent
+        root has no vault folders.
         """
         resp = self._request("GET", self._children_url())
         if resp.status_code == 404:
@@ -303,25 +302,6 @@ class SharePointGraphClient:
         if resp.status_code >= 400:
             self._fail(resp, "read config", f"{vault_id}/{_CONFIG_FILENAME}")
         return resp.content
-
-    def write_config_bytes(self, vault_id: str, data: bytes) -> None:
-        """Create or replace the vault's config bytes (a direct upload)."""
-        resp = self._request(
-            "PUT",
-            self._content_url(vault_id, _CONFIG_FILENAME),
-            content=data,
-            headers={"Content-Type": "application/octet-stream"},
-        )
-        if resp.status_code >= 400:
-            self._fail(resp, "write config", f"{vault_id}/{_CONFIG_FILENAME}")
-
-    def delete_config(self, vault_id: str) -> None:
-        """Delete the vault's config item; a missing item is tolerated (idempotent)."""
-        resp = self._request("DELETE", self._item_url(vault_id, _CONFIG_FILENAME))
-        if resp.status_code == 404:
-            return
-        if resp.status_code >= 400:
-            self._fail(resp, "delete config", f"{vault_id}/{_CONFIG_FILENAME}")
 
     def delete_tree(self, vault_id: str) -> None:
         """Delete the vault's whole folder tree; a missing folder is tolerated.

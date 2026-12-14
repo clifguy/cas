@@ -21,7 +21,6 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-import yaml
 from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
 
@@ -37,9 +36,12 @@ from tests.helpers.pipeline_wait import await_pipeline_idle, drain_vaults
 
 
 @pytest.fixture
-async def yaml_app(
-    minimal_vault_config_dict: dict, tmp_vault_dir: Path, monkeypatch: pytest.MonkeyPatch
-) -> AsyncIterator[tuple[FastAPI, str, Path]]:
+async def row_app(
+    minimal_vault_config_dict: dict,
+    tmp_vault_dir: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    declare_vault,
+) -> AsyncIterator[tuple[FastAPI, str, object]]:
     """An app whose vault was loaded from a ``vault_config.yaml`` on disk.
 
     The vault is marked as loaded from a declaration under the bound root.
@@ -47,10 +49,8 @@ async def yaml_app(
     this fixture added, including a post-reload replacement.
     """
     monkeypatch.setattr("sage.mcp_init._vault_root", tmp_vault_dir)
-    vault_id = minimal_vault_config_dict["vault"]["id"]
-    config_path = tmp_vault_dir / vault_id / "vault_config.yaml"
-    config_path.parent.mkdir()
-    config_path.write_text(yaml.safe_dump(minimal_vault_config_dict, sort_keys=False))
+    generation = await declare_vault(minimal_vault_config_dict)
+    provisioner = sage_mcp_init.resolve_stack_storage_provisioner(sage_mcp_init.get_stack_config())
     config = VaultConfig.model_validate(minimal_vault_config_dict)
 
     from sage.app import _initialize_services, create_app
@@ -65,7 +65,8 @@ async def yaml_app(
         content_store_factory=lambda _brain: StubContentStore(),
     )
     try:
-        yield app, config.vault.id, config_path
+        registry[config.vault.id].config_generation = generation
+        yield app, config.vault.id, provisioner
     finally:
         try:
             await drain_vaults(registry, set(registry) - before)
@@ -80,11 +81,13 @@ def _client(app: FastAPI) -> AsyncClient:
     return AsyncClient(transport=ASGITransport(app=app), base_url="http://test")
 
 
-def _rename_on_disk(config_path: Path, name: str) -> None:
-    """Edit the vault's display name in its YAML, as a change SAGE did not make."""
-    raw = yaml.safe_load(config_path.read_text())
+async def _rename_stored(provisioner, vault_id, name: str) -> None:
+    """Commit the new display name from another connection."""
+    raw, generation = await provisioner.read_vault_config(vault_id)
     raw["vault"]["name"] = name
-    config_path.write_text(yaml.safe_dump(raw, sort_keys=False))
+    assert await provisioner.update_vault_config(
+        vault_id, VaultConfig.model_validate(raw), generation
+    ) == (True, generation + 1)
 
 
 async def _ingest(services: SAGEServices, tmp_vault_dir: Path, name: str) -> str:
@@ -111,14 +114,14 @@ async def _await_idle(services: SAGEServices, doc_id: str) -> Any:
 # ---------------------------------------------------------------------------
 
 
-async def test_recompute_pipeline_route_dispatches_the_repair(yaml_app, tmp_vault_dir):
+async def test_recompute_pipeline_route_dispatches_the_repair(row_app, tmp_vault_dir):
     """RP-1: the route runs the pipeline repair rather than acknowledging it.
 
     The document's chunks are removed before the call, so a route that returns
     the envelope without re-running projection and indexing leaves the store
     empty; one bound to the abstract-only path answers ``reabstract_started``.
     """
-    app, vault_id, _ = yaml_app
+    app, vault_id, _ = row_app
     services: SAGEServices = app.state.vault_registry[vault_id]
     doc_id = await _ingest(services, tmp_vault_dir, "rp_success")
     await services.content_store.remove_document(doc_id)
@@ -140,9 +143,9 @@ async def test_recompute_pipeline_route_dispatches_the_repair(yaml_app, tmp_vaul
     )
 
 
-async def test_recompute_pipeline_route_refuses_an_unknown_document(yaml_app):
+async def test_recompute_pipeline_route_refuses_an_unknown_document(row_app):
     """RP-2: a well-formed id naming no document is refused as not found."""
-    app, vault_id, _ = yaml_app
+    app, vault_id, _ = row_app
     async with _client(app) as client:
         resp = await client.post(
             f"/sage_vaults/{vault_id}/documents/deadbeef_ghost/recompute-pipeline"
@@ -152,13 +155,13 @@ async def test_recompute_pipeline_route_refuses_an_unknown_document(yaml_app):
     assert resp.json()["code"] == "document_not_found"
 
 
-async def test_recompute_pipeline_route_refuses_work_already_in_flight(yaml_app, tmp_vault_dir):
+async def test_recompute_pipeline_route_refuses_work_already_in_flight(row_app, tmp_vault_dir):
     """RP-3: a held claim on the document is refused rather than duplicated.
 
     A route that bypassed the service's single-flight claim would dispatch a
     second task and answer 200.
     """
-    app, vault_id, _ = yaml_app
+    app, vault_id, _ = row_app
     services: SAGEServices = app.state.vault_registry[vault_id]
     doc_id = await _ingest(services, tmp_vault_dir, "rp_inflight")
 
@@ -178,10 +181,10 @@ async def test_recompute_pipeline_route_refuses_work_already_in_flight(yaml_app,
 
 
 async def test_recompute_pipeline_tool_and_route_agree(
-    yaml_app, tmp_vault_dir, tool_payload: Callable[[object], dict]
+    row_app, tmp_vault_dir, tool_payload: Callable[[object], dict]
 ):
     """RP-4: the tool and the route answer and repair alike for one document."""
-    app, vault_id, _ = yaml_app
+    app, vault_id, _ = row_app
     services: SAGEServices = app.state.vault_registry[vault_id]
     doc_id = await _ingest(services, tmp_vault_dir, "rp_paired")
     mcp = app.state.mcp_mounts["/mcp"]
@@ -219,16 +222,16 @@ async def test_recompute_pipeline_tool_and_route_agree(
 # ---------------------------------------------------------------------------
 
 
-async def test_reload_vault_route_rereads_the_declaration(yaml_app, tmp_vault_dir):
+async def test_reload_vault_route_rereads_the_declaration(row_app, tmp_vault_dir):
     """RV-1: a reload picks up an on-disk config edit and reports the count.
 
     A route reloading from the in-memory config reports ``reloaded`` but keeps
     the old name; the seeded document makes a hard-coded zero count visible.
     """
-    app, vault_id, config_path = yaml_app
+    app, vault_id, provisioner = row_app
     services: SAGEServices = app.state.vault_registry[vault_id]
     await _ingest(services, tmp_vault_dir, "rv_success")
-    _rename_on_disk(config_path, "Renamed Outside SAGE")
+    await _rename_stored(provisioner, vault_id, "Renamed Outside SAGE")
 
     async with _client(app) as client:
         resp = await client.post(f"/sage_vaults/{vault_id}/maintenance/reload")
@@ -240,9 +243,9 @@ async def test_reload_vault_route_rereads_the_declaration(yaml_app, tmp_vault_di
     assert app.state.vault_registry[vault_id] is not services
 
 
-async def test_reload_vault_route_refuses_an_unknown_vault(yaml_app):
+async def test_reload_vault_route_refuses_an_unknown_vault(row_app):
     """RV-2: a vault id naming no registered vault is refused as not found."""
-    app, _, _ = yaml_app
+    app, _, _ = row_app
     async with _client(app) as client:
         resp = await client.post("/sage_vaults/ghost_vault/maintenance/reload")
 
@@ -250,13 +253,13 @@ async def test_reload_vault_route_refuses_an_unknown_vault(yaml_app):
     assert resp.json()["code"] == "vault_not_found"
 
 
-async def test_reload_vault_route_failure_keeps_the_serving_services(yaml_app, monkeypatch):
+async def test_reload_vault_route_failure_keeps_the_serving_services(row_app, monkeypatch):
     """RV-3: a failed rebuild is reported and leaves the old services serving.
 
     Identity alone would pass a restore of closed services; the read through
     the old graph store is what shows they were never torn down.
     """
-    app, vault_id, _ = yaml_app
+    app, vault_id, _ = row_app
     old = app.state.vault_registry[vault_id]
 
     async def failing_initialize_services(*args: Any, **kwargs: Any) -> SAGEServices:
@@ -278,19 +281,19 @@ async def test_reload_vault_route_failure_keeps_the_serving_services(yaml_app, m
 
 
 async def test_reload_vault_tool_and_route_agree(
-    yaml_app, tmp_vault_dir, tool_payload: Callable[[object], dict]
+    row_app, tmp_vault_dir, tool_payload: Callable[[object], dict]
 ):
     """RV-4: each surface reloads the edit made before it and reports alike."""
-    app, vault_id, config_path = yaml_app
+    app, vault_id, provisioner = row_app
     services: SAGEServices = app.state.vault_registry[vault_id]
     await _ingest(services, tmp_vault_dir, "rv_paired")
     maint = app.state.mcp_mounts["/mcp_maint"]
 
-    _rename_on_disk(config_path, "Edit Before Tool")
+    await _rename_stored(provisioner, vault_id, "Edit Before Tool")
     via_tool = tool_payload(await maint.call_tool("reload_vault", {"vault_id": vault_id}))
     name_after_tool = app.state.vault_registry[vault_id].config.vault.name
 
-    _rename_on_disk(config_path, "Edit Before Route")
+    await _rename_stored(provisioner, vault_id, "Edit Before Route")
     async with _client(app) as client:
         resp = await client.post(f"/sage_vaults/{vault_id}/maintenance/reload")
     assert resp.status_code == 200, resp.text
@@ -303,7 +306,7 @@ async def test_reload_vault_tool_and_route_agree(
 
 
 async def test_reload_vault_refuses_a_malformed_declaration_on_both_surfaces(
-    yaml_app, tool_payload: Callable[[object], dict]
+    row_app, tool_payload: Callable[[object], dict]
 ):
     """RV-6: an unusable declaration is the same typed refusal on both arms.
 
@@ -312,12 +315,19 @@ async def test_reload_vault_refuses_a_malformed_declaration_on_both_surfaces(
     opaque 500 on REST and an envelope naming the wrong subject on MCP. Both
     arms also leave the vault serving, which is what the refusal claims.
     """
-    app, vault_id, config_path = yaml_app
+    app, vault_id, provisioner = row_app
     services: SAGEServices = app.state.vault_registry[vault_id]
 
-    raw = yaml.safe_load(config_path.read_text())
-    raw["vault"]["id"] = "Not A Valid Id!!"
-    config_path.write_text(yaml.safe_dump(raw, sort_keys=False))
+    from psycopg import sql
+    from psycopg.types.json import Jsonb
+
+    raw, _ = await provisioner.read_vault_config(vault_id)
+    raw["vault"]["name"] = {"invalid": "name"}
+    async with provisioner._plain_connection() as connection:
+        await connection.execute(
+            sql.SQL("UPDATE {} SET config = %s").format(sql.Identifier(vault_id, "vault_config")),
+            (Jsonb(raw),),
+        )
 
     maint = app.state.mcp_mounts["/mcp_maint"]
     via_tool = tool_payload(await maint.call_tool("reload_vault", {"vault_id": vault_id}))
@@ -329,19 +339,19 @@ async def test_reload_vault_refuses_a_malformed_declaration_on_both_surfaces(
     via_route = resp.json()
     assert via_tool["error"] == via_route["code"] == "vault_config_validation_error"
     assert via_tool["detail"]["errors"] == via_route["detail"]["errors"]
-    assert any("vault.id" in message for message in via_route["detail"]["errors"])
+    assert any("vault.name" in message for message in via_route["detail"]["errors"])
     # The vault kept serving from the services it already had, on both arms.
     assert app.state.vault_registry[vault_id] is services
     assert isinstance(await services.graph_store.list_all_documents(), list)
 
 
-async def test_reload_vault_route_reports_success_when_the_count_fails(yaml_app, monkeypatch):
+async def test_reload_vault_route_reports_success_when_the_count_fails(row_app, monkeypatch):
     """RV-5: an unreadable count after a completed reload degrades to null.
 
     Reporting an error would send the caller to retry a reload that already
     happened; null says the count is unknown, where zero would say empty.
     """
-    app, vault_id, _ = yaml_app
+    app, vault_id, _ = row_app
 
     class _FailingCountGraphStore:
         async def get_total_document_count(self) -> int:
@@ -353,7 +363,11 @@ async def test_reload_vault_route_reports_success_when_the_count_fails(yaml_app,
     async def fake_reload(*args: Any, **kwargs: Any) -> _FakeServices:
         return _FakeServices()
 
-    monkeypatch.setattr(sage_mcp_init, "reload_vault_in_registry", fake_reload)
+    async def fake_install(*args, **kwargs):
+        pass
+
+    monkeypatch.setattr(sage_mcp_init, "build_vault_for_registry", fake_reload)
+    monkeypatch.setattr(sage_mcp_init, "install_vault_in_registry", fake_install)
 
     async with _client(app) as client:
         resp = await client.post(f"/sage_vaults/{vault_id}/maintenance/reload")
@@ -396,9 +410,9 @@ def probe_stack_config(monkeypatch) -> SageCoreConfig:
     return cfg
 
 
-async def test_stack_config_route_returns_the_loaded_config(yaml_app, probe_stack_config):
+async def test_stack_config_route_returns_the_loaded_config(row_app, probe_stack_config):
     """SC-1: the route answers with the process's loaded stack config, whole."""
-    app, _, _ = yaml_app
+    app, _, _ = row_app
     async with _client(app) as client:
         resp = await client.get(_STACK_CONFIG_PATH)
 
@@ -408,9 +422,9 @@ async def test_stack_config_route_returns_the_loaded_config(yaml_app, probe_stac
     assert body["document_store"]["site_id"] is None, "null fields keep their keys"
 
 
-async def test_stack_config_route_refuses_an_undeclared_parameter(yaml_app, probe_stack_config):
+async def test_stack_config_route_refuses_an_undeclared_parameter(row_app, probe_stack_config):
     """SC-2: the operation takes no parameters, so a query name is refused."""
-    app, _, _ = yaml_app
+    app, _, _ = row_app
     async with _client(app) as client:
         resp = await client.get(_STACK_CONFIG_PATH, params={"bogus_query_x": "1"})
 
@@ -421,10 +435,10 @@ async def test_stack_config_route_refuses_an_undeclared_parameter(yaml_app, prob
 
 
 async def test_stack_config_tool_and_route_agree(
-    yaml_app, probe_stack_config, tool_payload: Callable[[object], dict]
+    row_app, probe_stack_config, tool_payload: Callable[[object], dict]
 ):
     """SC-3: both surfaces return the same JSON for the same loaded config."""
-    app, _, _ = yaml_app
+    app, _, _ = row_app
     maint = app.state.mcp_mounts["/mcp_maint"]
     via_tool = tool_payload(await maint.call_tool("get_stack_config", {}))
 

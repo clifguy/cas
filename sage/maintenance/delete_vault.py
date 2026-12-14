@@ -2,7 +2,7 @@
 
 Permanently retires one SAGE vault: drops the vault's Postgres schema (storage
 tenancy is one schema per vault in the shared database, CAS-ADR-042), removes its
-retained-source tree and its ``vault_config.yaml`` through the vault-source port,
+retained-source tree through the vault-source port,
 removes the filesystem ``brain_root``, and evicts it from a live server's in-memory
 registry. It is the asymmetric opposite of ``create_vault``: create is a
 reachable, idempotent maintenance operation; delete is the most irreversible operation
@@ -83,10 +83,10 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from sage.maintenance._internal import resolve_vault_config
 from sage.models.schemas import VAULT_ID_PATTERN
 from sage.storage.postgres.schema import refuse_reserved_schema
 from sage.vault_source_binding import (
-    DiscoveredVault,
     VaultRootEscapeError,
     remove_tree_tolerating_concurrent_writer,
     resolve_and_assert_within_root,
@@ -246,8 +246,8 @@ async def delete_vault(
 
     ``apply=False`` prints the plan and returns 0. ``apply=True`` runs the ordered
     envelope: per-target root-escape guard -> typed confirmation -> snapshot
-    (default ON) -> audit record -> (in-process eviction) -> schema drop ->
-    filesystem removal -> receipt. A filesystem target that escapes the bound root
+    (default ON) -> audit record -> (in-process eviction) -> tree removal ->
+    schema drop -> receipt. A filesystem target that escapes the bound root
     is skipped (left in place, recorded in the receipt) rather than aborting the
     teardown; the receipt marks each target removed or skipped. Every store/
     filesystem removal tolerates an already-absent target and a concurrent writer
@@ -263,10 +263,7 @@ async def delete_vault(
     if not _VAULT_ID_RE.fullmatch(vault_id):
         raise ValueError(f"{vault_id!r} is not a well-formed vault id")
     refuse_reserved_schema(vault_id)
-    config_path = source_store.config_locator(vault_id)
-    config = None
-    if config_path is not None and config_path.exists():
-        config = source_store.load_config(DiscoveredVault(config_path=config_path))
+    config = await resolve_vault_config(provisioner, vault_id)
     storage_root = Path(config.vault.storage_root).expanduser() if config is not None else None
     brain_root = Path(config.vault.brain_root).expanduser() if config is not None else None
 
@@ -275,7 +272,8 @@ async def delete_vault(
     print(f"  schema (DROP):   {vault_id}")
     print(f"  storage_root:    {storage_root}")
     print(f"  brain_root:      {brain_root}")
-    print(f"  vault_config:    {config_path}")
+    if config is None:
+        print("  Vault roots are unknown; only the schema will be removed.")
     print(f"  snapshot:        {snap_desc}")
     print(f"  reason:          {reason}")
     print()
@@ -302,8 +300,8 @@ async def delete_vault(
         fs_targets.append(("storage_root", storage_root))
     if brain_root is not None:
         fs_targets.append(("brain_root", brain_root))
-    if config_path is not None:
-        fs_targets.append(("vault_dir", config_path.parent))
+    if config is not None and source_store.has_local_tree:
+        fs_targets.append(("vault_dir", vault_root / vault_id))
     for name, target in fs_targets:
         try:
             guarded[name] = resolve_and_assert_within_root(target, vault_root)
@@ -377,7 +375,7 @@ async def delete_vault(
                 "detail": skipped[name],
             }
     # Record the source-tree removal for a binding without local filesystem targets.
-    if not source_store.has_local_tree:
+    if config is not None and not source_store.has_local_tree:
         targets["source_tree"] = {
             "path": vault_id,
             "status": "removed",
@@ -392,7 +390,6 @@ async def delete_vault(
         "schema": vault_id,
         "storage_root": str(storage_root) if storage_root is not None else None,
         "brain_root": str(brain_root) if brain_root is not None else None,
-        "vault_config": str(config_path) if config_path is not None else None,
         "targets": targets,
         "snapshot_dir": str(run_dir),
         "reason": reason,
@@ -405,24 +402,15 @@ async def delete_vault(
             if not await _evict_from_registry(registry, vault_id):
                 return _REFUSED_MID_MIGRATION
 
-        # Drop the Postgres schema (idempotent).
-        await provisioner.drop_vault_schema(vault_id)
-
-        # Filesystem: sources tree (via the port), brain tree, config, then the
-        # enclosing vault dir. Each in-root tree is removed; a target that escaped
-        # the guard is skipped (left in place). Every removal is idempotent and
-        # tolerates a concurrent writer repopulating a directory mid-removal.
-        #
-        # The retained-source tree is removed via the port when its filesystem
-        # target is in-root or the store has no local tree. The document-store
-        # binding addresses the tree by vault id, like delete_config below.
-        if "storage_root" in guarded or not source_store.has_local_tree:
-            source_store.delete_source_tree(vault_id, storage_root)
+        if config is not None and ("storage_root" in guarded or not source_store.has_local_tree):
+            source_store.delete_source_tree(
+                vault_id, storage_root if source_store.has_local_tree else None
+            )
         if "brain_root" in guarded and guarded["brain_root"].exists():
             remove_tree_tolerating_concurrent_writer(guarded["brain_root"])
-        source_store.delete_config(vault_id)
         if "vault_dir" in guarded and guarded["vault_dir"].exists():
             remove_tree_tolerating_concurrent_writer(guarded["vault_dir"])
+        await provisioner.drop_vault_schema(vault_id)
     except Exception as exc:  # noqa: BLE001 -- operator tool surfaces any teardown error
         print(
             f"error during teardown: {exc}; the deletion audit record is retained "
@@ -449,14 +437,14 @@ async def _run(
     from psycopg.conninfo import make_conninfo
 
     from sage.mcp_init import (
-        get_stack_config,
+        load_stack_config_or_default,
         resolve_stack_storage_provisioner,
         resolve_stack_vault_source_store,
     )
     from sage.storage.postgres.pool import PostgresConnectionParams, build_conn_kwargs
     from sage.vault_management import bound_vault_root
 
-    stack_config = get_stack_config()
+    stack_config = load_stack_config_or_default()
     vault_root = bound_vault_root()
     source_store = resolve_stack_vault_source_store(stack_config, vault_root=vault_root)
     provisioner = resolve_stack_storage_provisioner(stack_config)

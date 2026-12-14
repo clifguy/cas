@@ -650,7 +650,7 @@ UNRESOLVED_IDENTIFIERS: Final[dict[tuple[str, str], dict[str, str]]] = {
         "template_id": "document-id placeholder in the worked derived_from example",
     },
     ("sage_core", "create_vault"): {
-        "sage_vaults": "on-disk vault directory, not a contract node",
+        "PostgreSQL": "database where vault configurations are stored",
         "vault_config": "the per-vault YAML file, not a contract node",
     },
     ("sage_core", "get_default_vault_config"): {
@@ -741,7 +741,7 @@ UNRESOLVED_IDENTIFIERS: Final[dict[tuple[str, str], dict[str, str]]] = {
         "by_lifecycle": "generated view directory under storage_root",
     },
     ("sage_core", "reload_vault"): {
-        "vault_config": "the per-vault YAML file, not a contract node",
+        "PostgreSQL": "database where vault configurations are stored",
     },
     ("sage_core", "traverse"): {
         "CTEs": "prose: SQL common table expressions used by graph traversal",

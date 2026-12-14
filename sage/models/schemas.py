@@ -6959,7 +6959,7 @@ class UpdateVaultConfigRequest(BaseModel):
     vault: dict | None = Field(
         default=None,
         description=(
-            "Replacement for the vault section of vault_config.yaml; "
+            "Replacement for the vault section of the vault configuration; "
             "structure per vault_config.schema.json. Omit to leave "
             "unchanged."
         ),
@@ -7003,14 +7003,26 @@ class UpdateVaultConfigRequest(BaseModel):
     abstraction: dict | None = Field(
         default=None,
         description=(
-            "Replacement for the abstraction section of vault_config.yaml. Omit to leave unchanged."
+            "Replacement for the abstraction section of the vault configuration. "
+            "Omit to leave unchanged."
         ),
     )
     retrieval_health: dict | None = Field(
         default=None,
         description=(
             "Replacement for the retrieval_health section of "
-            "vault_config.yaml. Omit to leave unchanged."
+            "the vault configuration. Omit to leave unchanged."
+        ),
+    )
+    timing: dict | None = Field(
+        default=None,
+        description="Replacement for the timing section. Omit to leave unchanged.",
+    )
+    expected_config_version: str | None = Field(
+        default=None,
+        description=(
+            "Version returned by get_vault_config, as a positive decimal string. "
+            "Omit to skip the caller's version check."
         ),
     )
     dry_run: bool = Field(
@@ -7018,8 +7030,8 @@ class UpdateVaultConfigRequest(BaseModel):
         description=(
             "When true, validate the merged config and "
             "compute the would-be projection of which sections would "
-            "change plus destructive-change warnings, but do NOT write "
-            "the yaml or reload the registry. The response carries "
+            "change plus destructive-change warnings, without storing the configuration "
+            "or reloading the registry. The response carries "
             "`status='previewed'`, `dry_run=true`, `warnings` (always "
             "populated when present), and a `preview` listing which "
             "top-level sections would change. Note: vault-config updates "
@@ -7075,16 +7087,22 @@ class UpdateVaultConfigResponse(BaseModel):
     status: Literal["updated", "previewed"] = Field(
         description=(
             "`updated` on a successful real-run write. `previewed` on a "
-            "dry-run preview; no yaml or registry state was "
+            "dry-run preview; no configuration or registry state was "
             "modified."
         )
+    )
+    config_version: str | None = Field(
+        default=None,
+        description="Committed configuration version, or the stored version for a preview.",
     )
     vault_id: VaultIdStr = Field(
         description="Id of the vault whose config was (or would be) updated."
     )
     warnings: list[str] = Field(
         description=(
-            "Destructive-change warnings. Populated when `force=true` "
+            "Configuration update warnings, including a stale version on a preview "
+            "or a committed update awaiting reload. Destructive-change warnings are "
+            "populated when `force=true` "
             "was used on a real-run to override the 409 rejection, OR "
             "when `dry_run=true` returned a preview that would trip "
             "destructive-change detection (dry-run always "
@@ -7095,7 +7113,7 @@ class UpdateVaultConfigResponse(BaseModel):
         default=False,
         description=(
             "True when the request set `dry_run=true`; in that "
-            "case no yaml or registry state was modified and `preview` "
+            "case no configuration or registry state was modified and `preview` "
             "carries the would-be projection of the config sections that "
             "would change. Note: vault-config updates are a config "
             "mutation, not a document field mutation, so the change "

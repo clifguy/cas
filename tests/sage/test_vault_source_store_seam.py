@@ -15,16 +15,13 @@ structural mirror of tests/sage/test_graph_store_seam.py.
 
 from __future__ import annotations
 
-import copy
 import functools
 import inspect
-import logging
 from pathlib import Path
 
 import pytest
-from pydantic import ValidationError
 
-from sage.config import StackDocumentStoreConfig, VaultConfig
+from sage.config import StackDocumentStoreConfig
 from sage.services.vault_source_errors import (
     SOURCE_BYTE_METHOD_NAMES,
     _TranslatingVaultSourceStore,
@@ -35,7 +32,6 @@ from sage.vault_source_binding import (
     SupportsSourceDownloadUrl,
     VaultSourceStore,
 )
-from tests.helpers.fake_graph_client import FakeGraphClient
 from tests.helpers.seam_signatures import (
     assert_signature_conforms,
     parametrized_values,
@@ -251,113 +247,6 @@ _RETIRED_LEGACY_SECTION = {
 }
 
 
-@pytest.fixture(params=["filesystem", "document_store"])
-def source_store(request, tmp_path):
-    """One constructed binding per param, driven through the port surface only.
-
-    Filesystem binds to a tmp vault root; document-store binds to the shared
-    in-memory fake Graph client. Tests stage state via ``write_config`` and
-    read it back via ``discover`` / ``load_config`` so the same test body
-    exercises both bindings without binding-specific branches.
-    """
-    if request.param == "filesystem":
-        return FilesystemVaultSourceStore(tmp_path)
-    return DocumentStoreVaultSourceStore(StackDocumentStoreConfig(), client=FakeGraphClient())
-
-
-def _discovered_by_id(store: VaultSourceStore, vault_id: str):
-    matches = [d for d in store.discover() if d.vault_id == vault_id]
-    assert len(matches) == 1, f"expected exactly one discovered vault {vault_id!r}"
-    return matches[0]
-
-
-#: One stored value per retired section, keyed by its dotted path.
-_RETIRED_VALUES = {
-    "source_adapters": _RETIRED_LEGACY_SECTION,
-    "access_control_defaults": {"new_documents_restricted": False},
-    "vault.members": [{"user_id": "user1", "role": "editor"}],
-}
-
-
-@pytest.mark.parametrize("retired", list(_RETIRED_VALUES))
-def test_vss_b1_load_config_warns_on_retired_section(
-    source_store, minimal_vault_config_dict, caplog, retired
-):
-    """B1: ``load_config`` on a stored declaration still carrying a retired
-    section emits the migration WARNING naming the vault; a clean declaration
-    loads silently. Both bindings, one obligation (CAS-ADR-046: the warning is
-    what keeps 'inert' from meaning 'invisible' to the operator).
-
-    Trap: the clean-config control kills an unconditional warn-on-every-load;
-    the exactly-one assertion kills a double-emit (helper plus a nested
-    ``load_vault_config``); the vault-id-in-message assertion kills a
-    hardcoded log line. A binding that validates the raw mapping without
-    routing it past ``warn_on_retired_sections`` fails the stale half while
-    the other binding passes -- the exact divergence this section exists to
-    surface. The nested ``vault.members`` arm kills a binding that detects
-    top-level sections only."""
-    clean = copy.deepcopy(minimal_vault_config_dict)
-    clean["vault"]["id"] = "clean_vault"
-    source_store.write_config("clean_vault", clean)
-
-    stale = copy.deepcopy(minimal_vault_config_dict)
-    stale["vault"]["id"] = "stale_vault"
-    *parents, leaf = retired.split(".")
-    node = stale
-    for part in parents:
-        node = node[part]
-    node[leaf] = copy.deepcopy(_RETIRED_VALUES[retired])
-    source_store.write_config("stale_vault", stale)
-    named = f"'{retired}'"
-
-    with caplog.at_level(logging.WARNING, logger="sage.config"):
-        source_store.load_config(_discovered_by_id(source_store, "clean_vault"))
-    assert [r for r in caplog.records if named in r.getMessage()] == []
-
-    caplog.clear()
-    with caplog.at_level(logging.WARNING, logger="sage.config"):
-        config = source_store.load_config(_discovered_by_id(source_store, "stale_vault"))
-
-    matching = [r for r in caplog.records if named in r.getMessage()]
-    assert len(matching) == 1
-    message = matching[0].getMessage()
-    assert "is retired and ignored" in message
-    assert "stale_vault" in message
-    # The parsed model drops the section either way; the warning is the only
-    # surviving trace of it.
-    dumped = config.model_dump()
-    for part in parents:
-        dumped = dumped[part]
-    assert leaf not in dumped
-
-
-def test_vss_b2_load_config_loads_refused_adapter_defaults_with_a_warning(
-    source_store, minimal_vault_config_dict, caplog
-):
-    """B2: a stored declaration holding an ``adapter_defaults`` value the write
-    paths refuse loads under both bindings, keeping the value and warning with
-    its path (CAS-ADR-047: strict on write, lenient on load).
-
-    Trap: the strict half proves the value is one the write paths refuse, so the
-    load's success is the lenient split and not an accepted value; a binding
-    that validated its stored mapping without the stored-configuration context
-    raises here while the other binding passes."""
-    stored = copy.deepcopy(minimal_vault_config_dict)
-    stored["vault"]["id"] = "typed_vault"
-    stored["adapter_defaults"] = {"pdf": {"max_pages": 0}}
-    with pytest.raises(ValidationError):
-        VaultConfig.model_validate(stored)
-    source_store.write_config("typed_vault", stored)
-
-    with caplog.at_level(logging.WARNING, logger="sage.config"):
-        config = source_store.load_config(_discovered_by_id(source_store, "typed_vault"))
-
-    assert config.adapter_defaults == {"pdf": {"max_pages": 0}}
-    matching = [r.getMessage() for r in caplog.records if "loaded leniently" in r.getMessage()]
-    assert len(matching) == 1
-    assert "adapter_defaults.pdf.max_pages" in matching[0]
-
-
 def test_has_local_tree_is_true_for_filesystem_and_false_for_document_store(tmp_path, monkeypatch):
     local = FilesystemVaultSourceStore(tmp_path)
     remote = DocumentStoreVaultSourceStore(StackDocumentStoreConfig())
@@ -365,8 +254,10 @@ def test_has_local_tree_is_true_for_filesystem_and_false_for_document_store(tmp_
     def refuse_locator(*_args):
         raise AssertionError("local-tree capability consulted the config locator")
 
-    monkeypatch.setattr(FilesystemVaultSourceStore, "config_locator", refuse_locator)
-    monkeypatch.setattr(DocumentStoreVaultSourceStore, "config_locator", refuse_locator)
+    monkeypatch.setattr(FilesystemVaultSourceStore, "config_locator", refuse_locator, raising=False)
+    monkeypatch.setattr(
+        DocumentStoreVaultSourceStore, "config_locator", refuse_locator, raising=False
+    )
 
     assert isinstance(VaultSourceStore.has_local_tree, property)
     assert VaultSourceStore.has_local_tree.fset is None

@@ -24,7 +24,6 @@ import pytest
 from sage.api.errors import VaultSourceStoreRefusedError, VaultSourceStoreUnavailableError
 from sage.config import StackDocumentStoreConfig
 from sage.services.vault_source_errors import (
-    CONFIG_METHOD_NAMES,
     SOURCE_BYTE_METHOD_NAMES,
     _TranslatingVaultSourceStore,
     _TranslatingVaultSourceStoreWithDownloadUrl,
@@ -42,7 +41,7 @@ from tests.helpers.store_refusal import STORE_BODY, store_refusal
 #: The half the wrapper is expected to cover, derived from the port rather than
 #: from the wrapper. A source-byte method the wrapper failed to install still
 #: gets a case here and fails on the untranslated exception.
-SOURCE_BYTE_NAMES = sorted(set(VaultSourceStore.__abstractmethods__) - CONFIG_METHOD_NAMES)
+SOURCE_BYTE_NAMES = sorted(set(VaultSourceStore.__abstractmethods__))
 
 _STORAGE_ROOT = Path("/vault/v/sources")
 _STAGED = Path("/tmp/staged/in.md")
@@ -230,50 +229,6 @@ def test_vsst_003_the_probe_detects_an_uncovered_method():
 # --------------------------------------------------------------------------- #
 
 
-_CONFIG_CALL_ARGS: dict[str, tuple] = {
-    "discover": (),
-    "load_config": (object(),),
-    "config_locator": ("v",),
-    "write_config": ("v", {}),
-    "delete_config": ("v",),
-}
-
-
-def test_vsst_004_config_call_table_covers_every_config_method():
-    """The config-half call table keeps pace with the named config set."""
-    assert set(_CONFIG_CALL_ARGS) == set(CONFIG_METHOD_NAMES)
-
-
-@pytest.mark.parametrize("method_name", sorted(CONFIG_METHOD_NAMES))
-def test_vsst_005_the_config_half_is_not_typed(method_name):
-    """A refused config operation still reaches its caller as the raw refusal.
-
-    The scope decision, pinned. What a refusal means for a half-written config
-    -- and whether teardown should report or absorb one -- is unsettled, and a
-    wrapper spanning the whole port would settle it silently by giving those
-    operations a status code nobody chose for them.
-
-    Trap: asserting only that the typed errors are absent would also pass if
-    the call never reached the store at all. The raw refusal is asserted
-    positively, so the operation demonstrably ran and was declined.
-    """
-    refusal = store_refusal(403, retryable=False, operation="read config")
-    store = wrap_vault_source_store(_refusing_binding(refusal))
-
-    with pytest.raises(SourceStoreRefusalError) as excinfo:
-        getattr(store, method_name)(*_CONFIG_CALL_ARGS[method_name])
-
-    assert excinfo.value is refusal
-    assert not isinstance(
-        excinfo.value, VaultSourceStoreRefusedError | VaultSourceStoreUnavailableError
-    )
-
-
-# --------------------------------------------------------------------------- #
-# VSST-006: streaming refusals are typed on the pull, not at the call
-# --------------------------------------------------------------------------- #
-
-
 def test_vsst_006_a_streaming_refusal_is_typed_mid_iteration():
     """A refusal raised after the first chunk is typed when it is pulled.
 
@@ -384,9 +339,7 @@ def test_vsst_010_the_covered_set_is_the_ports_source_byte_half():
     not provide. A config method drifting into the source-byte set is caught by
     VSST-000, which reds by name on the method that moved.
     """
-    assert SOURCE_BYTE_METHOD_NAMES | CONFIG_METHOD_NAMES == set(
-        VaultSourceStore.__abstractmethods__
-    )
+    assert SOURCE_BYTE_METHOD_NAMES == set(VaultSourceStore.__abstractmethods__)
 
 
 # --------------------------------------------------------------------------- #

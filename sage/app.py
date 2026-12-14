@@ -14,6 +14,7 @@ from contextlib import AsyncExitStack, asynccontextmanager
 from functools import cache
 from pathlib import Path
 
+import psycopg
 import yaml
 from fastapi import Depends, FastAPI
 from starlette.requests import Request
@@ -45,7 +46,7 @@ from sage.api.routers import (
 from sage.auth import AuthMiddleware, IngressKeyGuard, LoopbackOriginGuard, ingress_key_from_env
 from sage.build_info import API_VERSION, BUILD_IDENTITY, RELEASE_VERSION
 from sage.capabilities import ocr_capability
-from sage.config import SageCoreConfig, StackAuthConfig, VaultConfig
+from sage.config import STORED_CONFIG_CONTEXT, SageCoreConfig, StackAuthConfig, VaultConfig
 from sage.mcp_init import (
     initialize_services,
     load_stack_config_or_default,
@@ -117,24 +118,28 @@ def _ensure_registry_service(app: FastAPI) -> VaultRegistryService:
 async def _initialize_vault(
     app: FastAPI,
     config: VaultConfig,
-    from_declaration: bool = False,
+    generation: int | None = None,
     **overrides,
 ) -> None:
-    """Initialize services for one vault and add to the registry.
-
-    ``from_declaration`` is true for a vault discovered in the vault-source
-    store, whose declaration a reload re-reads; a vault handed in as a
-    configuration has none. The durable store provisions its schema
-    externally, so there is no startup-time migration concern here.
-    """
+    """Initialize services for one vault and add to the registry."""
     registry_service = _ensure_registry_service(app)
     services = await initialize_services(
         config,
-        from_declaration=from_declaration,
+        from_declaration=generation is not None,
         registry_service=registry_service,
         **overrides,
     )
-    app.state.vault_registry[config.vault.id] = services
+    if generation is None:
+        app.state.vault_registry[config.vault.id] = services
+    else:
+        from sage.mcp_init import install_vault_in_registry
+
+        await install_vault_in_registry(
+            app.state.vault_registry,
+            config.vault.id,
+            services,
+            generation=generation,
+        )
 
 
 async def _initialize_services(app: FastAPI, config: VaultConfig, **overrides) -> None:
@@ -639,11 +644,9 @@ def create_app(
     """Create and configure the SAGE Core API application.
 
     Args:
-        vault_root: Directory containing one subdirectory per vault. Each
-            subdirectory must contain a ``vault_config.yaml``. The lifespan
-            discovers and initializes every qualifying vault. A vault whose
-            config fails to parse or whose services fail to initialize is
-            logged and skipped; healthy vaults still load.
+        vault_root: Root for the local source and brain trees. The lifespan
+            loads each vault with a stored PostgreSQL configuration and logs
+            those it cannot load.
         config: Pre-loaded single VaultConfig (used in testing).
         configs: Pre-loaded VaultConfig list (used in testing).
         content_store_factory: Test-only hook. When provided, the lifespan
@@ -681,7 +684,7 @@ def create_app(
         # both the REST API and MCP HTTP transport share the same services.
         from sage.mcp_init import (
             resolve_stack_abstraction_provider,
-            resolve_stack_vault_source_store,
+            resolve_stack_storage_provisioner,
             set_stack_config,
             set_vault_root,
         )
@@ -733,34 +736,32 @@ def create_app(
             skipped_vaults: list[tuple[str, str]] = []
 
             if vault_root is not None:
-                # CAS-ADR-043: discovery and config load go through the active
-                # profile's vault-source store. The filesystem binding yields each
-                # config's filesystem path, threaded into initialize_services
-                # unchanged; a malformed vault is logged-and-dropped per-vault.
-                vault_source_store = resolve_stack_vault_source_store(
-                    stack_cfg, vault_root=vault_root
-                )
-                # Retain the store so the lifespan shutdown can release its
-                # transport: the cloud document_store binding's SharePoint httpx
-                # client (built lazily on the first discover() below). The local
-                # filesystem binding's close() is an inherited no-op.
-                app.state.vault_source_store = vault_source_store
-                for discovered in vault_source_store.discover():
+                provisioner = resolve_stack_storage_provisioner(stack_cfg)
+                try:
+                    schemas = await provisioner.list_vault_schemas()
+                except (OSError, psycopg.OperationalError) as exc:
+                    logger.error("Could not list vault schemas: %s", exc)
+                    schemas = {}
+                for vault_id, has_config_table in schemas.items():
+                    if not has_config_table:
+                        reason = "run python -m sage.maintenance.convert_vault"
+                        logger.error("Skipping unmigrated vault %s: %s", vault_id, reason)
+                        skipped_vaults.append((vault_id, reason))
+                        continue
                     try:
-                        vc = vault_source_store.load_config(discovered)
+                        row = await provisioner.read_vault_config(vault_id)
+                        if row is None:
+                            continue
+                        document, generation = row
                         await _initialize_vault(
                             app,
-                            vc,
-                            from_declaration=True,
+                            VaultConfig.model_validate(document, context=STORED_CONFIG_CONTEXT),
+                            generation=generation,
                             **init_overrides,
                         )
                     except Exception as exc:
-                        logger.error(
-                            "Skipping vault at %s: failed to load (%s)", discovered.config_path, exc
-                        )
-                        skipped_vaults.append(
-                            (str(discovered.config_path), f"{type(exc).__name__}: {exc}")
-                        )
+                        logger.error("Skipping vault %s: failed to load (%s)", vault_id, exc)
+                        skipped_vaults.append((vault_id, f"{type(exc).__name__}: {exc}"))
             elif configs is not None:
                 for vc in configs:
                     await _initialize_vault(app, vc, **init_overrides)
@@ -815,14 +816,6 @@ def create_app(
                 services.close_timing()
                 await services.close_storage()
             app.state.vault_registry.clear()
-            # Release the vault-source store's transport (the cloud document_store
-            # binding's SharePoint httpx client); an inherited no-op on the local
-            # filesystem binding, and absent entirely when no vault_root was
-            # resolved (the config=/configs= branches).
-            vault_source_store = getattr(app.state, "vault_source_store", None)
-            if vault_source_store is not None:
-                vault_source_store.close()
-            app.state.vault_source_store = None
             # Close the BFF session store and release the process-wide async Entra
             # credential LAST: every Postgres consumer above (per-vault storage
             # pools and the BFF session store) is now drained, so no in-flight

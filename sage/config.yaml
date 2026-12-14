@@ -1,7 +1,7 @@
 # SAGE Core API stack-wide configuration (CAS-ADR-030).
 #
 # Per ADR-030, the abstraction provider and model identifier live here at
-# stack scope rather than in each vault's vault_config.yaml. The local MLX
+# stack scope rather than in each vault's stored configuration. The local MLX
 # provider is enforced as a SAGE-process-wide singleton; co-locating the
 # config with the resource boundary avoids the layering contradiction
 # that surfaced when per-vault model pins silently skipped vaults at

@@ -1707,6 +1707,7 @@ _CONFIG_SECTIONS: Final[tuple[str, ...]] = (
     "edge_inference",
     "abstraction",
     "retrieval_health",
+    "timing",
 )
 
 #: Each maintenance-surface parameter whose REST operation validates a request
@@ -1724,6 +1725,10 @@ _MAINTENANCE_REQUEST_FIELDS: Final[dict[tuple[str, str], tuple[type, str]]] = {
     ("restore_vault_source_file", "transfer_token"): (SourceFileRestoreRequest, "transfer_token"),
     ("restore_vault_source_file", "sha256"): (SourceFileRestoreRequest, "sha256"),
     ("update_vault_config", "dry_run"): (UpdateVaultConfigRequest, "dry_run"),
+    ("update_vault_config", "expected_config_version"): (
+        UpdateVaultConfigRequest,
+        "expected_config_version",
+    ),
     **{
         ("update_vault_config", section): (UpdateVaultConfigRequest, section)
         for section in _CONFIG_SECTIONS

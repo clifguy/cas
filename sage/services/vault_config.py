@@ -7,15 +7,14 @@ Owns the work behind the four vault-scoped administration routes:
 - PUT  /sage_vaults/{vault_id}/config      -- update sections (with destructive
                                               -change detection and reload).
 
-Update orchestration: validation, destructive-change detection, and YAML
-write live here; the registry-mutation step (close old services, init new,
-swap in the registry dict) is delegated to VaultRegistryService.reload so
-registry state stays encapsulated in the registry service.
+Update validation and persistence live here. VaultRegistryService builds and
+installs replacement services around the configuration transaction.
 """
 
 from __future__ import annotations
 
 import logging
+import re
 from collections.abc import Callable
 from datetime import datetime
 from typing import TYPE_CHECKING
@@ -23,11 +22,12 @@ from typing import TYPE_CHECKING
 from sage.adapters.interfaces import ContentStore, GraphStore
 from sage.api.errors import (
     DestructiveConfigChangeError,
+    StaleVaultConfigError,
     Tier3UniqueActivationBlockedError,
     VaultConfigValidationError,
     VaultMigrationInFlightError,
 )
-from sage.config import VaultConfig, without_null_retired_sections
+from sage.config import STORED_CONFIG_CONTEXT, VaultConfig, without_null_retired_sections
 from sage.models.schemas import (
     HashCheckMatch,
     HashCheckRequest,
@@ -48,7 +48,6 @@ from sage.vault_management import (
     _ALL_SECTIONS,
     _assert_roots_within_bound_root,
     _assert_unique_index_names_storable,
-    _atomic_write_bytes,
     _check_destructive_changes,
     _validate_config,
     vault_dir_for_vault,
@@ -72,6 +71,7 @@ class VaultConfigService:
         self._store = graph_store
         self._content_store = content_store
         self._config = config
+        self.config_generation: int | None = None
         self._registry_service = registry_service
         # Reads when the vault's running migration began. Absent where the
         # process runs no pipeline work, so no migration can be running.
@@ -223,7 +223,10 @@ class VaultConfigService:
 
     def get_config(self) -> dict:
         """Return the full vault configuration as a plain dict."""
-        return self._config.model_dump()
+        document = self._config.model_dump()
+        if self.config_generation is not None:
+            document["config_version"] = str(self.config_generation)
+        return document
 
     async def update_config(
         self,
@@ -231,42 +234,38 @@ class VaultConfigService:
         body: UpdateVaultConfigRequest,
         force: bool,
     ) -> UpdateVaultConfigResponse:
-        """Update vault configuration at the section level.
+        """Merge and build a candidate before committing its stored configuration."""
+        from sage.mcp_init import close_vault_services
 
-        Each provided top-level section replaces the current section
-        wholesale; omitted sections are preserved.
+        registry = self._registry_service
+        if registry is None:
+            raise RuntimeError("Updating a vault configuration requires a bound registry")
 
-        If the merged config removes a doc_type or lifecycle state that
-        still has documents attached, raises DestructiveConfigChangeError
-        unless ``force`` is True.
-
-        When ``body.dry_run`` is True, runs the merge, schema
-        validation, vault.id-change check, and destructive-change
-        detection, but skips ``_write_config_yaml`` and
-        ``_registry_service.reload``. Dry-run NEVER raises
-        ``DestructiveConfigChangeError``; warnings are always returned
-        in the response body so the caller can decide whether to
-        retry with ``force=True``. ``force`` is a no-op on dry-run.
-
-        A real run raises ``VaultMigrationInFlightError`` while
-        ``migrate_vault`` runs on the vault, before writing anything; a dry
-        run is still answered.
-        """
-        if self._registry_service is None:
-            raise RuntimeError(
-                "VaultConfigService.update_config requires a registry service "
-                "back-reference; this service was constructed in a context "
-                "(e.g. a test fixture) that did not wire one."
+        expected = body.expected_config_version
+        if expected is not None and re.fullmatch(r"[1-9][0-9]*", expected) is None:
+            raise VaultConfigValidationError(
+                ["expected_config_version must be a positive decimal string"]
             )
 
-        old_config = self._config
-
-        merged = old_config.model_dump()
-        # Exclude `dry_run` from the body dict — it's a request
-        # control field, not a config section. (`_ALL_SECTIONS` filtering
-        # below would skip it anyway, but excluding here keeps `merged`
-        # clean for the section-diff computation.)
-        body_dict = body.model_dump(exclude_none=True, exclude={"dry_run"})
+        provisioner = registry._provisioner()
+        row = await provisioner.read_vault_config(vault_id)
+        if row is None:
+            await registry.refuse_missing_config(vault_id)
+        document, generation = row
+        stored_version = str(generation)
+        version_warnings: list[str] = []
+        if expected is not None and expected != stored_version:
+            if not body.dry_run:
+                raise StaleVaultConfigError(expected, stored_version)
+            version_warnings.append(
+                f"Expected vault configuration version {expected}; current version is "
+                f"{stored_version}; force does not override this"
+            )
+        old_config = VaultConfig.model_validate(document, context=STORED_CONFIG_CONTEXT)
+        merged = old_config.model_dump(mode="json")
+        body_dict = body.model_dump(
+            exclude_none=True, exclude={"dry_run", "expected_config_version"}
+        )
         for section in _ALL_SECTIONS:
             if section in body_dict:
                 merged[section] = body_dict[section]
@@ -316,7 +315,8 @@ class VaultConfigService:
             return UpdateVaultConfigResponse(
                 status="previewed",
                 vault_id=vault_id,
-                warnings=warnings,
+                warnings=version_warnings + warnings,
+                config_version=stored_version,
                 dry_run=True,
                 preview=VaultConfigPreview(changed_sections=changed_sections),
             )
@@ -331,71 +331,48 @@ class VaultConfigService:
         if started is not None:
             raise VaultMigrationInFlightError(vault_id, started)
 
-        # CAS-ADR-043: persist the merged configuration through the active
-        # profile's vault-source store so the write is binding-agnostic.
-        from sage.mcp_init import (
-            get_stack_config,
-            get_vault_root,
-            resolve_stack_vault_source_store,
-        )
-
-        vault_source_store = resolve_stack_vault_source_store(
-            get_stack_config(), vault_root=get_vault_root()
-        )
-        config_path = vault_source_store.config_locator(vault_id)
-        # Snapshot the pre-write bytes so a reload failure below can
-        # restore the on-disk yaml byte-for-byte. Snapshotting bytes
-        # (rather than re-serializing the model) preserves the shape of
-        # the original yaml even when caller body sections differ in
-        # field-completeness from a model_dump round-trip.
-        old_yaml_bytes = (
-            config_path.read_bytes() if config_path is not None and config_path.exists() else None
-        )
-
-        # Build the new indexes before anything is persisted. The build is
-        # the authority on a duplicate written since the scan: it fails, and
-        # the write is refused with nothing left behind.
+        replacement = None
         try:
             raced = (await activate_unique_pairs(self._store, unbuilt_pairs)).collisions
+            if raced:
+                raise Tier3UniqueActivationBlockedError([c.model_dump(mode="json") for c in raced])
+            replacement = await registry.build_config_replacement(vault_id, new_config)
+            registry.installed_services(vault_id).ingestion_service.refuse_during_migration()
+            committed, current = await provisioner.update_vault_config(
+                vault_id, new_config, generation
+            )
         except BaseException:
+            if replacement is not None:
+                await close_vault_services(replacement)
             await _drop_unique_indexes(self._store, unbuilt_pairs)
             raise
-        if raced:
-            await _drop_unique_indexes(self._store, unbuilt_pairs)
-            raise Tier3UniqueActivationBlockedError([c.model_dump(mode="json") for c in raced])
 
-        try:
-            vault_source_store.write_config(vault_id, merged)
-        except BaseException:
-            await _drop_unique_indexes(self._store, unbuilt_pairs)
-            raise
-
-        try:
-            reloaded = await self._registry_service.reload(vault_id, new_config)
-        except BaseException:
-            # Roll back the yaml so on-disk state continues to match the
-            # in-memory registry, which still holds the old services per
-            # reload_vault_in_registry's build-new-first guarantee. The
-            # original exception is the one that propagates -- rollback
-            # failures are logged and swallowed so they cannot mask the
-            # cause.
-            try:
-                if old_yaml_bytes is not None and config_path is not None:
-                    _atomic_write_bytes(config_path, old_yaml_bytes)
-                else:
-                    vault_source_store.delete_config(vault_id)
-            except BaseException:
-                logger.exception(
-                    "rollback of vault_config.yaml failed after reload "
-                    "failure for vault_id=%s; on-disk yaml may diverge "
-                    "from in-memory state",
-                    vault_id,
+        if not committed:
+            await close_vault_services(replacement)
+            current_row = await provisioner.read_vault_config(vault_id)
+            surviving_pairs = (
+                declared_unique_pairs(
+                    VaultConfig.model_validate(current_row[0], context=STORED_CONFIG_CONTEXT)
                 )
-            await _drop_unique_indexes(self._store, unbuilt_pairs)
-            raise
+                if current_row is not None
+                else ()
+            )
+            await _drop_unique_indexes(
+                self._store, [pair for pair in unbuilt_pairs if pair not in surviving_pairs]
+            )
+            if current is None:
+                await registry.refuse_missing_config(vault_id)
+            raise StaleVaultConfigError(expected or stored_version, str(current))
 
-        # A withdrawn declaration's index went with the reload, which drops
-        # every index the new configuration does not declare.
+        try:
+            await registry.install_config_replacement(vault_id, replacement, current)
+        except VaultMigrationInFlightError:
+            await close_vault_services(replacement)
+            warnings.append("stored; call reload_vault when migrate_vault completes")
+        except BaseException:
+            if not registry.is_installed(vault_id, replacement):
+                await close_vault_services(replacement)
+            raise
 
         return UpdateVaultConfigResponse(
             status="updated",
@@ -403,8 +380,9 @@ class VaultConfigService:
             warnings=warnings,
             dry_run=False,
             preview=None,
-            tier3_uniqueness_activations=reloaded.tier3_uniqueness_activations,
-            tier3_uniqueness_collisions=reloaded.tier3_uniqueness_collisions,
+            config_version=str(current),
+            tier3_uniqueness_activations=replacement.tier3_uniqueness_activations,
+            tier3_uniqueness_collisions=replacement.tier3_uniqueness_collisions,
         )
 
 

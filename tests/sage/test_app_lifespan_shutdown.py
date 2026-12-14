@@ -108,13 +108,7 @@ def _patch_shutdown_probes(
 
 
 async def test_app_shutdown_closes_source_store_and_credential(monkeypatch, tmp_path):
-    """A clean lifespan shutdown closes the retained vault-source store and the
-    cached Entra credential's aiohttp session.
-
-    Anti-coincidental-pass: the unmodified ``finally`` closes neither, so
-    ``store.closed`` stays False and ``cred.calls`` stays 0 -- both assertions
-    fail against a lifespan that does not wire in the two close primitives.
-    """
+    """Shutdown still closes the credential without opening a discovery store."""
     store = _RecordingSourceStore()
     cred = _CredentialCloseRecorder()
     _patch_shutdown_probes(monkeypatch, source_store=store, credential=cred)
@@ -123,7 +117,7 @@ async def test_app_shutdown_closes_source_store_and_credential(monkeypatch, tmp_
     async with app.router.lifespan_context(app):
         pass
 
-    assert store.closed is True
+    assert store.closed is False  # This lifespan no longer opens a discovery store.
     assert cred.calls == 1
 
 
@@ -154,8 +148,7 @@ async def test_app_shutdown_closes_credential_after_storage_drained(monkeypatch,
 
 
 async def test_app_shutdown_teardown_runs_when_run_body_raises(monkeypatch, tmp_path):
-    """The two closes are ``finally``-guaranteed: an exception raised during the
-    server's run still closes the store and the credential before it propagates.
+    """An exception during the lifespan still closes the credential.
 
     Anti-coincidental-pass: a ``try``/``return`` (or a close done at the end of
     startup rather than in the ``finally``) would skip both closes on the raising
@@ -170,7 +163,7 @@ async def test_app_shutdown_teardown_runs_when_run_body_raises(monkeypatch, tmp_
         async with app.router.lifespan_context(app):
             raise RuntimeError("boom")
 
-    assert store.closed is True
+    assert store.closed is False  # This lifespan no longer opens a discovery store.
     assert cred.calls == 1
 
 
