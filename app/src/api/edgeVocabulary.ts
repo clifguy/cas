@@ -3,7 +3,7 @@ import type { ResolutionPolicy } from './types';
 
 export interface EdgeDefinition {
   edge_type: string;
-  origin: 'standard' | 'auxiliary' | 'legacy';
+  origin: string;
   description: string;
   resolution_policy: ResolutionPolicy;
   writable: boolean;
@@ -22,7 +22,6 @@ export async function discoverEdges(vaultId: string): Promise<Map<string, EdgeDe
   for (const entry of entries) {
     if (typeof entry.edge_type !== 'string' || !entry.edge_type.trim() ||
         typeof entry.description !== 'string' || !entry.description.trim() ||
-        !['standard', 'auxiliary', 'legacy'].includes(entry.origin) ||
         definitions.has(entry.edge_type)) {
       throw new Error('Invalid or duplicate edge definition.');
     }
