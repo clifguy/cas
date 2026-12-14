@@ -2305,6 +2305,40 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
+  /sage_vaults/{vault_id}/edge-types:
+    get:
+      operationId: list_edge_types
+      description: Each entry carries edge_type, origin, description, resolution_policy and writable.
+      summary: Discover all relationships available in this vault, including unused and read-only names.
+      tags: [Vault Management]
+      parameters:
+        - $ref: "#/components/parameters/VaultId"
+      responses:
+        "200":
+          description: Effective vocabulary for this vault.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/EdgeVocabulary"
+        "400":
+          description: >-
+            `invalid_vault_id`: `vault_id` is not a well-formed vault id.
+
+            `unknown_parameter`: the request carries a body field or query
+            parameter the operation does not declare.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          description: >-
+            `vault_not_found`: no vault registered with that id;
+            `detail.available_vaults` lists the registered vaults.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
   /sage_vaults/{vault_id}/stats:
     get:
       operationId: get_vault_stats
@@ -4786,6 +4820,46 @@ components:
       description: >-
         Source artifact format. Determines which source adapter processes
         the file during ingestion.
+
+    EdgeVocabulary:
+      description: Effective vocabulary for one vault.
+      type: object
+      required: [entries]
+      properties:
+        read_meta:
+          $ref: "#/components/schemas/ReadMeta"
+        entries:
+          type: array
+          description: >-
+            Every edge type the vault defines: standard, then auxiliary, then reserved,
+            each group ordered by edge_type.
+          items:
+            $ref: "#/components/schemas/EdgeDefinition"
+    EdgeDefinition:
+      description: A standard, auxiliary or reserved relationship.
+      type: object
+      required: [edge_type, description, origin, resolution_policy, writable]
+      properties:
+        edge_type:
+          type: string
+          description: Edge type name, unique within the response.
+        description:
+          type: string
+          pattern: '\S'
+          description: What the relationship means, read from source to target. Never blank.
+        origin:
+          type: string
+          enum: [standard, auxiliary, reserved]
+          description: >-
+            standard (the same in every vault), auxiliary (defined by this vault) or reserved
+            (a held name that cannot be written). For display: do not reject a response over
+            a value you do not know.
+        resolution_policy:
+          $ref: "#/components/schemas/ResolutionPolicy"
+          description: Resolution policy of the type; TBD for a reserved name.
+        writable:
+          type: boolean
+          description: Whether a new edge or staged candidate of this type is accepted.
 
     EdgeType:
       type: string
@@ -16201,6 +16275,13 @@ components:
         - unknown_parameter
         - vault_not_found
         list_staging_edges:
+        - internal_error
+        - invalid_parameter
+        - invalid_vault_id
+        - statement_timeout
+        - unknown_parameter
+        - vault_not_found
+        list_edge_types:
         - internal_error
         - invalid_parameter
         - invalid_vault_id

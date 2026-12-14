@@ -11,6 +11,7 @@ later chunk.
 """
 
 from sage.models.enums import EdgeType, ResolutionPolicy
+from sage.models.schemas import EdgeDefinition
 
 _DEFAULT_POLICIES: dict[EdgeType, ResolutionPolicy] = {
     EdgeType.SUPERSEDES: ResolutionPolicy.NONE,
@@ -27,6 +28,49 @@ _DEFAULT_POLICIES: dict[EdgeType, ResolutionPolicy] = {
 }
 
 
+_RESERVED_DESCRIPTION = (
+    "Reserved name. No direction or resolution policy is settled, "
+    "and no edge of this type can be created."
+)
+
+_BUILTIN_DESCRIPTIONS = (
+    (
+        "standard",
+        {
+            EdgeType.DEPENDS_ON: (
+                "The source requires the target to satisfy the vault's dependency rules."
+            ),
+            EdgeType.DERIVED_FROM: "The source derives from a specific version of the target.",
+            EdgeType.MERGED_FROM: "The source chain absorbs the target chain.",
+            EdgeType.REFERENCES: "The source refers to the target.",
+            EdgeType.RETRACTS: (
+                "The source chain disclaims the edge named by retracted_edge_id, "
+                "from the anchored source version forward. A retraction has no target document."
+            ),
+            EdgeType.SUPERSEDES: "The source version immediately replaces the target version.",
+        },
+    ),
+    (
+        "auxiliary",
+        {
+            EdgeType.BUNDLES_WITH: "The source belongs with the target as part of a set.",
+            EdgeType.COVERS: "The source addresses the scope or requirements of the target.",
+            EdgeType.INSTANTIATED_FROM: (
+                "The source is an instance of the target template, "
+                "whose later revisions remain relevant."
+            ),
+        },
+    ),
+    (
+        "reserved",
+        {
+            EdgeType.AUTHORITATIVE_FOR: _RESERVED_DESCRIPTION,
+            EdgeType.SYNC_TARGET: _RESERVED_DESCRIPTION,
+        },
+    ),
+)
+
+
 class EdgeTypeRegistry:
     def __init__(self, policies: dict[EdgeType, ResolutionPolicy]) -> None:
         self._policies = dict(policies)
@@ -34,6 +78,23 @@ class EdgeTypeRegistry:
     @classmethod
     def default(cls) -> "EdgeTypeRegistry":
         return cls(_DEFAULT_POLICIES)
+
+    def entries(self) -> list[EdgeDefinition]:
+        entries: list[EdgeDefinition] = []
+        for origin, descriptions in _BUILTIN_DESCRIPTIONS:
+            for edge_type in sorted(descriptions):
+                if edge_type in self._policies:
+                    policy = self.policy_for(edge_type)
+                    entries.append(
+                        EdgeDefinition(
+                            edge_type=edge_type.value,
+                            description=descriptions[edge_type],
+                            origin=origin,
+                            resolution_policy=policy,
+                            writable=policy != ResolutionPolicy.TBD,
+                        )
+                    )
+        return entries
 
     def policy_for(self, edge_type: EdgeType) -> ResolutionPolicy:
         try:

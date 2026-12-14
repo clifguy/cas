@@ -1,0 +1,15 @@
+{
+  "entries": [
+    {"edge_type": "depends_on", "description": "The source requires the target to satisfy the vault's dependency rules.", "origin": "standard", "resolution_policy": "transitive_both", "writable": true},
+    {"edge_type": "derived_from", "description": "The source derives from a specific version of the target.", "origin": "standard", "resolution_policy": "transitive_source", "writable": true},
+    {"edge_type": "merged_from", "description": "The source chain absorbs the target chain.", "origin": "standard", "resolution_policy": "none", "writable": true},
+    {"edge_type": "references", "description": "The source refers to the target.", "origin": "standard", "resolution_policy": "transitive_both", "writable": true},
+    {"edge_type": "retracts", "description": "The source chain disclaims the edge named by retracted_edge_id, from the anchored source version forward. A retraction has no target document.", "origin": "standard", "resolution_policy": "none", "writable": true},
+    {"edge_type": "supersedes", "description": "The source version immediately replaces the target version.", "origin": "standard", "resolution_policy": "none", "writable": true},
+    {"edge_type": "bundles_with", "description": "The source belongs with the target as part of a set.", "origin": "auxiliary", "resolution_policy": "transitive_both", "writable": true},
+    {"edge_type": "covers", "description": "The source addresses the scope or requirements of the target.", "origin": "auxiliary", "resolution_policy": "transitive_both", "writable": true},
+    {"edge_type": "instantiated_from", "description": "The source is an instance of the target template, whose later revisions remain relevant.", "origin": "auxiliary", "resolution_policy": "transitive_both", "writable": true},
+    {"edge_type": "authoritative_for", "description": "Reserved name. No direction or resolution policy is settled, and no edge of this type can be created.", "origin": "reserved", "resolution_policy": "TBD", "writable": false},
+    {"edge_type": "sync_target", "description": "Reserved name. No direction or resolution policy is settled, and no edge of this type can be created.", "origin": "reserved", "resolution_policy": "TBD", "writable": false}
+  ]
+}

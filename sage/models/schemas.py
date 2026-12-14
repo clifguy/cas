@@ -6806,6 +6806,39 @@ class LastOptimizeSummary(BaseModel):
     fragments_merged: int = Field(description="Fragments merged by the most recent optimize.")
 
 
+class EdgeDefinition(BaseModel):
+    edge_type: str = Field(description="Edge type name, unique within the response.")
+    description: str = Field(
+        pattern=r"\S",
+        description="What the relationship means, read from source to target. Never blank.",
+    )
+    origin: Literal["standard", "auxiliary", "reserved"] = Field(
+        description=(
+            "standard (the same in every vault), auxiliary (defined by this vault) or reserved "
+            "(a held name that cannot be written). For display: do not reject a response over "
+            "a value you do not know."
+        )
+    )
+    resolution_policy: ResolutionPolicy = Field(
+        description="Resolution policy of the type; TBD for a reserved name."
+    )
+    writable: bool = Field(
+        description="Whether a new edge or staged candidate of this type is accepted."
+    )
+
+
+class EdgeVocabulary(BaseModel):
+    read_meta: ReadMeta = Field(
+        default_factory=ReadMeta.bodiless, description=_STAMPED_READ_META_DESCRIPTION
+    )
+    entries: list[EdgeDefinition] = Field(
+        description=(
+            "Every edge type the vault defines: standard, then auxiliary, then reserved, "
+            "each group ordered by edge_type."
+        )
+    )
+
+
 class VaultStatsResponse(BaseModel):
     total_documents: int = Field(description="Total number of documents in the vault.")
     by_lifecycle_status: dict[str, int] = Field(description="Document count per lifecycle status.")

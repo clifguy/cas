@@ -6049,6 +6049,13 @@ components:
         - statement_timeout
         - unknown_parameter
         - vault_not_found
+        list_edge_types:
+        - internal_error
+        - invalid_parameter
+        - invalid_vault_id
+        - statement_timeout
+        - unknown_parameter
+        - vault_not_found
         list_vaults:
         - internal_error
         - invalid_parameter

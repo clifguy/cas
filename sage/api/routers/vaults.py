@@ -13,6 +13,7 @@ POST /sage_vaults                     -- create a new vault with config
 from fastapi import APIRouter, Depends
 
 from sage.api.dependencies import (
+    get_graph_ops_service,
     get_vault_config_service,
     get_vault_id,
     get_vault_registry_service,
@@ -21,6 +22,7 @@ from sage.api.response_docs import boundary_400, invalid_parameter_422
 from sage.api.wire_route import WireRoute
 from sage.models.schemas import (
     CreateVaultRequest,
+    EdgeVocabulary,
     ErrorResponse,
     HashCheckRequest,
     HashCheckResponse,
@@ -31,6 +33,7 @@ from sage.models.schemas import (
     VaultStatsResponse,
     VaultSummary,
 )
+from sage.services.graph_ops import GraphOpsService
 from sage.services.stack_config import get_stack_config_report
 from sage.services.vault_config import VaultConfigService
 from sage.services.vault_registry import VaultRegistryService
@@ -86,6 +89,29 @@ async def get_default_vault_config(
 async def get_stack_config() -> dict:
     """Return the stack-wide configuration the running process loaded."""
     return get_stack_config_report()
+
+
+@router.get(
+    "/sage_vaults/{vault_id}/edge-types",
+    operation_id="list_edge_types",
+    response_model=EdgeVocabulary,
+    responses={
+        400: boundary_400(path=("invalid_vault_id",), request=("unknown_parameter",)),
+        404: {
+            "model": ErrorResponse,
+            "description": (
+                "`vault_not_found`: no vault registered with that id; `detail.available_vaults` "
+                "lists the registered vaults."
+            ),
+        },
+    },
+)
+async def list_edge_types(
+    vault_id: VaultIdStr = Depends(get_vault_id),
+    service: GraphOpsService = Depends(get_graph_ops_service),
+) -> EdgeVocabulary:
+    """Each entry carries edge_type, origin, description, resolution_policy and writable."""
+    return service.edge_types()
 
 
 @router.get(

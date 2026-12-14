@@ -1858,6 +1858,14 @@ SCHEMAS = json.loads(
         "unknown_parameter",
         "vault_not_found"
       ],
+      "list_edge_types": [
+        "internal_error",
+        "invalid_parameter",
+        "invalid_vault_id",
+        "statement_timeout",
+        "unknown_parameter",
+        "vault_not_found"
+      ],
       "list_headings": [
         "ambiguous_document_identifier",
         "document_not_found",

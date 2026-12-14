@@ -10128,6 +10128,318 @@
         "_meta": {
           "org.sage/errorSchema": {
             "$defs": {
+              "InternalErrorError": {
+                "additionalProperties": false,
+                "description": "The refusal envelope for this error code.",
+                "properties": {
+                  "detail": {
+                    "description": "No additional context is emitted for this error.",
+                    "maxProperties": 0,
+                    "type": [
+                      "object",
+                      "null"
+                    ]
+                  },
+                  "error": {
+                    "const": "internal_error",
+                    "description": "Machine-readable error code selecting this envelope.",
+                    "type": "string"
+                  },
+                  "message": {
+                    "description": "Human-readable error description.",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "error",
+                  "message"
+                ],
+                "type": "object"
+              },
+              "InvalidParameterError": {
+                "additionalProperties": false,
+                "description": "The refusal envelope for this error code.",
+                "properties": {
+                  "detail": {
+                    "$ref": "#/$defs/InvalidParameterErrorDetail"
+                  },
+                  "error": {
+                    "const": "invalid_parameter",
+                    "description": "Machine-readable error code selecting this envelope.",
+                    "type": "string"
+                  },
+                  "message": {
+                    "description": "Human-readable error description.",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "error",
+                  "message",
+                  "detail"
+                ],
+                "type": "object"
+              },
+              "InvalidParameterErrorDetail": {
+                "additionalProperties": false,
+                "description": "Additional context for this refusal.",
+                "properties": {
+                  "constraint": {
+                    "description": "Constraint.",
+                    "type": "string"
+                  },
+                  "hint": {
+                    "description": "Hint.",
+                    "type": "string"
+                  },
+                  "parameter": {
+                    "description": "Parameter.",
+                    "type": "string"
+                  },
+                  "value": {
+                    "description": "The rejected JSON value, echoed without successful-input constraints."
+                  }
+                },
+                "required": [
+                  "parameter",
+                  "value",
+                  "constraint"
+                ],
+                "type": "object"
+              },
+              "InvalidVaultIdError": {
+                "additionalProperties": false,
+                "description": "The refusal envelope for this error code.",
+                "properties": {
+                  "detail": {
+                    "$ref": "#/$defs/InvalidVaultIdErrorDetail"
+                  },
+                  "error": {
+                    "const": "invalid_vault_id",
+                    "description": "Machine-readable error code selecting this envelope.",
+                    "type": "string"
+                  },
+                  "message": {
+                    "description": "Human-readable error description.",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "error",
+                  "message",
+                  "detail"
+                ],
+                "type": "object"
+              },
+              "InvalidVaultIdErrorDetail": {
+                "additionalProperties": false,
+                "description": "Additional context for this refusal.",
+                "properties": {
+                  "expected": {
+                    "description": "Expected.",
+                    "type": "string"
+                  },
+                  "vault_id": {
+                    "description": "Vault id."
+                  }
+                },
+                "required": [
+                  "vault_id",
+                  "expected"
+                ],
+                "type": "object"
+              },
+              "StatementTimeoutError": {
+                "additionalProperties": false,
+                "description": "The refusal envelope for this error code.",
+                "properties": {
+                  "detail": {
+                    "description": "No additional context is emitted for this error.",
+                    "maxProperties": 0,
+                    "type": [
+                      "object",
+                      "null"
+                    ]
+                  },
+                  "error": {
+                    "const": "statement_timeout",
+                    "description": "Machine-readable error code selecting this envelope.",
+                    "type": "string"
+                  },
+                  "message": {
+                    "description": "Human-readable error description.",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "error",
+                  "message"
+                ],
+                "type": "object"
+              },
+              "UnknownParameterError": {
+                "additionalProperties": false,
+                "description": "The refusal envelope for this error code.",
+                "properties": {
+                  "detail": {
+                    "$ref": "#/$defs/UnknownParameterErrorDetail"
+                  },
+                  "error": {
+                    "const": "unknown_parameter",
+                    "description": "Machine-readable error code selecting this envelope.",
+                    "type": "string"
+                  },
+                  "message": {
+                    "description": "Human-readable error description.",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "error",
+                  "message",
+                  "detail"
+                ],
+                "type": "object"
+              },
+              "UnknownParameterErrorDetail": {
+                "additionalProperties": false,
+                "description": "Additional context for this refusal.",
+                "properties": {
+                  "rejected_params": {
+                    "description": "Rejected params.",
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  "tool": {
+                    "description": "Tool.",
+                    "type": "string"
+                  },
+                  "valid_params": {
+                    "description": "Valid params.",
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  }
+                },
+                "required": [
+                  "tool",
+                  "rejected_params",
+                  "valid_params"
+                ],
+                "type": "object"
+              },
+              "VaultNotFoundError": {
+                "additionalProperties": false,
+                "description": "The refusal envelope for this error code.",
+                "properties": {
+                  "detail": {
+                    "$ref": "#/$defs/VaultNotFoundErrorDetail"
+                  },
+                  "error": {
+                    "const": "vault_not_found",
+                    "description": "Machine-readable error code selecting this envelope.",
+                    "type": "string"
+                  },
+                  "message": {
+                    "description": "Human-readable error description.",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "error",
+                  "message",
+                  "detail"
+                ],
+                "type": "object"
+              },
+              "VaultNotFoundErrorDetail": {
+                "additionalProperties": false,
+                "description": "Additional context for this refusal.",
+                "properties": {
+                  "available_vaults": {
+                    "description": "Available vaults.",
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  "vault_id": {
+                    "description": "Vault id.",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "vault_id",
+                  "available_vaults"
+                ],
+                "type": "object"
+              }
+            },
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "discriminator": {
+              "mapping": {
+                "internal_error": "#/$defs/InternalErrorError",
+                "invalid_parameter": "#/$defs/InvalidParameterError",
+                "invalid_vault_id": "#/$defs/InvalidVaultIdError",
+                "statement_timeout": "#/$defs/StatementTimeoutError",
+                "unknown_parameter": "#/$defs/UnknownParameterError",
+                "vault_not_found": "#/$defs/VaultNotFoundError"
+              },
+              "propertyName": "error"
+            },
+            "oneOf": [
+              {
+                "$ref": "#/$defs/InternalErrorError"
+              },
+              {
+                "$ref": "#/$defs/InvalidParameterError"
+              },
+              {
+                "$ref": "#/$defs/InvalidVaultIdError"
+              },
+              {
+                "$ref": "#/$defs/StatementTimeoutError"
+              },
+              {
+                "$ref": "#/$defs/UnknownParameterError"
+              },
+              {
+                "$ref": "#/$defs/VaultNotFoundError"
+              }
+            ]
+          }
+        },
+        "annotations": {
+          "destructiveHint": false,
+          "openWorldHint": false,
+          "readOnlyHint": true
+        },
+        "description": "Discover all relationships available in this vault, including unused and read-only names.\n\nEach entry carries edge_type, origin, description, resolution_policy and writable.\n\nError modes:\n- ``invalid_vault_id`` (400)\n- ``vault_not_found`` (404)\n",
+        "inputSchema": {
+          "additionalProperties": false,
+          "properties": {
+            "vault_id": {
+              "description": "Target vault identifier. `list_vaults` names the registered vaults.",
+              "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$",
+              "type": "string"
+            }
+          },
+          "required": [
+            "vault_id"
+          ],
+          "type": "object"
+        },
+        "name": "list_edge_types",
+        "outputSchema": null,
+        "title": null
+      },
+      {
+        "_meta": {
+          "org.sage/errorSchema": {
+            "$defs": {
               "AmbiguousDocumentIdentifierError": {
                 "additionalProperties": false,
                 "description": "The refusal envelope for this error code.",

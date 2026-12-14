@@ -2047,6 +2047,22 @@ def register_sage_tools(
     # SAGE API tools for CAS Application (MCP-001 through MCP-014)
     # -------------------------------------------------------------------
 
+    @mcp.tool(name="list_edge_types", annotations=READ_ONLY)
+    async def list_edge_types(vault_id: VaultIdParam) -> dict:
+        """Discover all relationships available in this vault, including unused and read-only names.
+
+        Each entry carries edge_type, origin, description, resolution_policy and writable.
+
+        Error modes:
+        - ``invalid_vault_id`` (400)
+        - ``vault_not_found`` (404)
+        """
+        try:
+            vault_id = _VAULT_ID_ADAPTER.validate_python(vault_id)
+            return serialize(get_vault(vault_id).graph_ops_service.edge_types())
+        except (SAGEError, ValueError) as e:
+            return error_response(e)
+
     @mcp.tool(name="list_vaults", annotations=READ_ONLY)
     async def list_vaults() -> dict:
         """Enumerate all configured vaults. No vault_id parameter -- operates
@@ -3202,6 +3218,7 @@ def register_sage_tools(
         "read_section": read_section,
         "list_headings": list_headings,
         "recompute_views": recompute_views,
+        "list_edge_types": list_edge_types,
         "list_vaults": list_vaults,
         "create_vault": create_vault,
         "get_vault_config": get_vault_config,

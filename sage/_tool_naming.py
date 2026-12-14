@@ -146,6 +146,7 @@ SERVER_ASSIGNMENT: Final[dict[str, str]] = {
     # Vault enumeration: the ordinary surface is vault-addressed, so it
     # carries the one tool that lists the values its ``vault_id``
     # arguments range over.
+    "list_edge_types": "sage",
     "list_vaults": "sage",
     "search": "sage",
     "get_document": "sage",
