@@ -2436,6 +2436,7 @@ def register_sage_tools(
         - ``staging_edge_not_found`` (404): already confirmed, already dismissed, or never existed
         - ``invalid_action`` (400): ``detail.known_actions`` names the accepted verbs
         - ``tbd_policy_edge`` (400): the candidate's edge type has a TBD policy
+        - ``self_referential_edge`` (400): the candidate has the same source and target document
         - ``invalid_parameter`` (422): a staged ``merged_from`` or ``retracts`` cannot be confirmed
         """
         try:

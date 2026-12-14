@@ -2797,6 +2797,9 @@ paths:
             `tbd_policy_edge`: the candidate's edge type has a TBD policy.
 
 
+            `self_referential_edge`: the candidate has the same source and target document.
+
+
             `invalid_vault_id`: `vault_id` is not a well-formed vault id.
 
 
@@ -2882,6 +2885,9 @@ paths:
         "400":
           description: >-
             `tbd_policy_edge`: the candidate's edge type has a TBD policy.
+
+
+            `self_referential_edge`: the candidate has the same source and target document.
 
 
             `invalid_vault_id`: `vault_id` is not a well-formed vault id.
@@ -16563,6 +16569,7 @@ components:
         - invalid_edge_id
         - invalid_parameter
         - invalid_vault_id
+        - self_referential_edge
         - staging_edge_not_found
         - statement_timeout
         - tbd_policy_edge

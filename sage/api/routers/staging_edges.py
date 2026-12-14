@@ -61,7 +61,10 @@ _STAGING_EDGE_NOT_FOUND_404 = {
 }
 
 
-_TBD_POLICY_EDGE_400 = "`tbd_policy_edge`: the candidate's edge type has a TBD policy."
+_STAGING_CONFIRM_400 = (
+    "`tbd_policy_edge`: the candidate's edge type has a TBD policy.\n\n"
+    "`self_referential_edge`: the candidate has the same source and target document."
+)
 _STAGING_CONFIRM_422 = "A staged `merged_from` or `retracts` candidate cannot be confirmed."
 
 
@@ -75,7 +78,7 @@ _STAGING_CONFIRM_422 = "A staged `merged_from` or `retracts` candidate cannot be
             extra=(
                 "`invalid_action`: the action is neither confirm nor dismiss; "
                 "`detail.known_actions` names the accepted actions.\n\n"
-                f"{_TBD_POLICY_EDGE_400}"
+                f"{_STAGING_CONFIRM_400}"
             ),
         ),
         404: _STAGING_EDGE_NOT_FOUND_404,
@@ -100,7 +103,7 @@ async def update_staging_edge(
         400: boundary_400(
             path=("invalid_edge_id", "invalid_vault_id"),
             request=("unknown_parameter",),
-            extra=_TBD_POLICY_EDGE_400,
+            extra=_STAGING_CONFIRM_400,
         ),
         404: {
             "model": ErrorResponse,

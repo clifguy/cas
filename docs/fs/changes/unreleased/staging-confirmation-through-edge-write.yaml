@@ -6,6 +6,7 @@ summary: >-
   Continuing to promote refused candidates would bypass production edge validation.
 
 for_callers: >-
-  Confirmation refuses reserved edge types with `tbd_policy_edge` and
-  staged `merged_from` or `retracts` candidates with `invalid_parameter`.
-  A refused candidate stays available for dismissal.
+  Confirmation refuses reserved edge types with `tbd_policy_edge`,
+  equal endpoints with `self_referential_edge`, and staged `merged_from`
+  or `retracts` candidates with `invalid_parameter`. A refused candidate
+  stays available for dismissal.

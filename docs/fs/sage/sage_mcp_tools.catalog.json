@@ -20835,6 +20835,44 @@
                 ],
                 "type": "object"
               },
+              "SelfReferentialEdgeError": {
+                "additionalProperties": false,
+                "description": "The refusal envelope for this error code.",
+                "properties": {
+                  "detail": {
+                    "$ref": "#/$defs/SelfReferentialEdgeErrorDetail"
+                  },
+                  "error": {
+                    "const": "self_referential_edge",
+                    "description": "Machine-readable error code selecting this envelope.",
+                    "type": "string"
+                  },
+                  "message": {
+                    "description": "Human-readable error description.",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "error",
+                  "message",
+                  "detail"
+                ],
+                "type": "object"
+              },
+              "SelfReferentialEdgeErrorDetail": {
+                "additionalProperties": false,
+                "description": "Additional context for this refusal.",
+                "properties": {
+                  "document_id": {
+                    "description": "Document id.",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "document_id"
+                ],
+                "type": "object"
+              },
               "StagingEdgeNotFoundError": {
                 "additionalProperties": false,
                 "description": "The refusal envelope for this error code.",
@@ -21048,6 +21086,7 @@
                 "invalid_edge_id": "#/$defs/InvalidEdgeIdError",
                 "invalid_parameter": "#/$defs/InvalidParameterError",
                 "invalid_vault_id": "#/$defs/InvalidVaultIdError",
+                "self_referential_edge": "#/$defs/SelfReferentialEdgeError",
                 "staging_edge_not_found": "#/$defs/StagingEdgeNotFoundError",
                 "statement_timeout": "#/$defs/StatementTimeoutError",
                 "tbd_policy_edge": "#/$defs/TbdPolicyEdgeError",
@@ -21073,6 +21112,9 @@
                 "$ref": "#/$defs/InvalidVaultIdError"
               },
               {
+                "$ref": "#/$defs/SelfReferentialEdgeError"
+              },
+              {
                 "$ref": "#/$defs/StagingEdgeNotFoundError"
               },
               {
@@ -21095,7 +21137,7 @@
           "openWorldHint": false,
           "readOnlyHint": false
         },
-        "description": "Confirm or dismiss a staging edge.\n\n``action=\"confirm\"`` promotes the staging edge to production and\nreturns its ``production_edge_id``, distinct from the staging id\npassed in — staging and production tables do not share an id space.\nIts ``rationale_kind`` follows the evidence prefix (else ``manual``).\n``action=\"dismiss\"`` deletes the staging edge without creating a\nproduction edge; a future re-ingest that re-triggers the inference\nrule will re-stage the candidate.\n\nConfirm is idempotent on the natural-key triple ``(source_id,\ntarget_id, edge_type)``: if production already holds that edge,\nconfirm returns the existing production edge's id and consumes the\nstaging row either way. Treat confirm as at-least-once: a retry that\nfinds the staging row gone returns ``staging_edge_not_found``;\n``search`` with ``target=\"edges\"`` shows whether the production edge\nlanded.\n\nError modes:\n- ``invalid_vault_id`` (400)\n- ``vault_not_found`` (404)\n- ``invalid_edge_id`` (400)\n- ``staging_edge_not_found`` (404): already confirmed, already dismissed, or never existed\n- ``invalid_action`` (400): ``detail.known_actions`` names the accepted verbs\n- ``tbd_policy_edge`` (400): the candidate's edge type has a TBD policy\n- ``invalid_parameter`` (422): a staged ``merged_from`` or ``retracts`` cannot be confirmed\n",
+        "description": "Confirm or dismiss a staging edge.\n\n``action=\"confirm\"`` promotes the staging edge to production and\nreturns its ``production_edge_id``, distinct from the staging id\npassed in — staging and production tables do not share an id space.\nIts ``rationale_kind`` follows the evidence prefix (else ``manual``).\n``action=\"dismiss\"`` deletes the staging edge without creating a\nproduction edge; a future re-ingest that re-triggers the inference\nrule will re-stage the candidate.\n\nConfirm is idempotent on the natural-key triple ``(source_id,\ntarget_id, edge_type)``: if production already holds that edge,\nconfirm returns the existing production edge's id and consumes the\nstaging row either way. Treat confirm as at-least-once: a retry that\nfinds the staging row gone returns ``staging_edge_not_found``;\n``search`` with ``target=\"edges\"`` shows whether the production edge\nlanded.\n\nError modes:\n- ``invalid_vault_id`` (400)\n- ``vault_not_found`` (404)\n- ``invalid_edge_id`` (400)\n- ``staging_edge_not_found`` (404): already confirmed, already dismissed, or never existed\n- ``invalid_action`` (400): ``detail.known_actions`` names the accepted verbs\n- ``tbd_policy_edge`` (400): the candidate's edge type has a TBD policy\n- ``self_referential_edge`` (400): the candidate has the same source and target document\n- ``invalid_parameter`` (422): a staged ``merged_from`` or ``retracts`` cannot be confirmed\n",
         "inputSchema": {
           "additionalProperties": false,
           "properties": {
