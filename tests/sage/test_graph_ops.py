@@ -40,6 +40,7 @@ from sage.models.schemas import (
     TraverseRequest,
 )
 from sage.storage.postgres.graph_store import PostgresGraphStore
+from tests.sage.conftest import stored_test_edge
 
 _DOC_ID_RE = re.compile(r"^[0-9a-f]{8}_[a-z0-9_]+$")
 
@@ -138,7 +139,7 @@ async def test_bh_023_failed_doc_does_not_satisfy_preconditions(graph_store, gra
     await graph_store.insert_document(doc_dep)
 
     # Create depends_on edge
-    edge = Edge(
+    edge = stored_test_edge(
         id=_eid("edge_dep_001"),
         source_id=_id("doc_function"),
         target_id=_id("doc_dep"),
@@ -242,7 +243,7 @@ async def test_bh_033_active_satisfies_dependency(graph_store, graph_ops_service
     await graph_store.insert_document(doc_function)
     await graph_store.insert_document(doc_dep)
 
-    edge = Edge(
+    edge = stored_test_edge(
         id=_eid("edge_dep_active"),
         source_id=_id("doc_function"),
         target_id=_id("doc_dep"),
@@ -267,7 +268,7 @@ async def test_bh_034_completed_satisfies_dependency(graph_store, graph_ops_serv
     await graph_store.insert_document(doc_function)
     await graph_store.insert_document(doc_dep)
 
-    edge = Edge(
+    edge = stored_test_edge(
         id=_eid("edge_dep_completed"),
         source_id=_id("doc_function"),
         target_id=_id("doc_dep"),
@@ -291,7 +292,7 @@ async def test_bh_035_archived_does_not_satisfy(graph_store, graph_ops_service):
     await graph_store.insert_document(doc_function)
     await graph_store.insert_document(doc_dep)
 
-    edge = Edge(
+    edge = stored_test_edge(
         id=_eid("edge_dep_archived"),
         source_id=_id("doc_function"),
         target_id=_id("doc_dep"),
@@ -316,7 +317,7 @@ async def test_bh_036_filed_does_not_satisfy(graph_store, extended_graph_ops_ser
     await graph_store.insert_document(doc_function)
     await graph_store.insert_document(doc_dep)
 
-    edge = Edge(
+    edge = stored_test_edge(
         id=_eid("edge_dep_filed"),
         source_id=_id("doc_function"),
         target_id=_id("doc_dep"),
@@ -337,7 +338,7 @@ async def test_bh_036_filed_does_not_satisfy(graph_store, extended_graph_ops_ser
 
 async def _depend(graph_store, source: str, target: str) -> None:
     await graph_store.insert_edge(
-        Edge(
+        stored_test_edge(
             id=_eid(f"edge_{source}_{target}"),
             source_id=_id(source),
             target_id=_id(target),
@@ -642,6 +643,7 @@ async def test_link_still_raises_on_duplicate(graph_store, graph_ops_service):
         )
 
 
+@pytest.mark.usefixtures("optional_edge_types")
 async def test_multiple_retracts_with_null_target_allowed(graph_store, graph_ops_service):
     """SQL UNIQUE treats NULL as distinct: multiple retracts edges
     on the same source with target_id=NULL stay legal per ADR-017.
@@ -1105,7 +1107,7 @@ async def _create_linear_chain(graph_store, count: int = 5):
 
     # Each version supersedes its predecessor: v2->v1, v3->v2, etc.
     for i in range(1, count):
-        edge = Edge(
+        edge = stored_test_edge(
             id=_eid(f"edge_sup_{i}"),
             source_id=_id(f"v{i + 1}"),
             target_id=_id(f"v{i}"),
@@ -1215,7 +1217,7 @@ async def test_bh_093_fork_detection(graph_store, graph_ops_service):
         await graph_store.insert_document(_make_doc(_id(name)))
 
     for i, src in enumerate(["doc_b", "doc_c"]):
-        edge = Edge(
+        edge = stored_test_edge(
             id=_eid(f"edge_fork_{i}"),
             source_id=_id(src),
             target_id=_id("doc_a"),
@@ -1242,13 +1244,14 @@ async def test_bh_093_fork_detection(graph_store, graph_ops_service):
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.usefixtures("optional_edge_types")
 async def test_bh_094_chain_ignores_other_edge_types(graph_store, graph_ops_service):
     for name in ["doc_a", "doc_b", "doc_c"]:
         await graph_store.insert_document(_make_doc(_id(name)))
 
     # doc_a supersedes doc_b
     await graph_store.insert_edge(
-        Edge(
+        stored_test_edge(
             id=_eid("edge_sup"),
             source_id=_id("doc_a"),
             target_id=_id("doc_b"),
@@ -1258,7 +1261,7 @@ async def test_bh_094_chain_ignores_other_edge_types(graph_store, graph_ops_serv
     )
     # doc_a covers doc_c (different edge type)
     await graph_store.insert_edge(
-        Edge(
+        stored_test_edge(
             id=_eid("edge_cov"),
             source_id=_id("doc_a"),
             target_id=_id("doc_c"),
@@ -1306,7 +1309,7 @@ async def test_bh_096_chain_with_references(graph_store, graph_ops_service):
 
     # doc_a -> doc_b -> doc_c via references
     await graph_store.insert_edge(
-        Edge(
+        stored_test_edge(
             id=_eid("edge_ref_1"),
             source_id=_id("doc_a"),
             target_id=_id("doc_b"),
@@ -1315,7 +1318,7 @@ async def test_bh_096_chain_with_references(graph_store, graph_ops_service):
         )
     )
     await graph_store.insert_edge(
-        Edge(
+        stored_test_edge(
             id=_eid("edge_ref_2"),
             source_id=_id("doc_b"),
             target_id=_id("doc_c"),
@@ -1353,7 +1356,7 @@ async def test_bh_148_chain_without_edge_type_walks_supersedes(graph_store, grap
     # A competing edge from a chain member: a walk that followed anything
     # but supersedes would admit the outside document.
     await graph_store.insert_edge(
-        Edge(
+        stored_test_edge(
             id=_eid("edge_ref_out"),
             source_id=_id("v2"),
             target_id=_id("outside"),
@@ -1374,6 +1377,7 @@ async def test_bh_148_chain_without_edge_type_walks_supersedes(graph_store, grap
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.usefixtures("optional_edge_types")
 async def test_bh_097_edge_counts_mixed_types(graph_store, graph_ops_service):
     # Reshape: a single (source, target, edge_type) row per
     # natural-key triple is enforced. The "mixed types" invariant is
@@ -1386,7 +1390,7 @@ async def test_bh_097_edge_counts_mixed_types(graph_store, graph_ops_service):
 
     now = datetime.now(timezone.utc)
     await graph_store.insert_edge(
-        Edge(
+        stored_test_edge(
             id=_eid("edge_sup"),
             source_id=_id("doc_a"),
             target_id=_id("doc_b"),
@@ -1395,7 +1399,7 @@ async def test_bh_097_edge_counts_mixed_types(graph_store, graph_ops_service):
         )
     )
     await graph_store.insert_edge(
-        Edge(
+        stored_test_edge(
             id=_eid("edge_cov"),
             source_id=_id("doc_a"),
             target_id=_id("doc_b"),
@@ -1461,6 +1465,7 @@ async def test_bh_098_edge_counts_single_type(graph_store, graph_ops_service):
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.usefixtures("optional_edge_types")
 async def test_bh_099_edge_counts_filtered(graph_store, graph_ops_service):
     # Reshape: one edge per natural-key triple. The invariant
     # under test (edge_type filter excludes other types from counts)
@@ -1472,7 +1477,7 @@ async def test_bh_099_edge_counts_filtered(graph_store, graph_ops_service):
 
     now = datetime.now(timezone.utc)
     await graph_store.insert_edge(
-        Edge(
+        stored_test_edge(
             id=_eid("edge_sup"),
             source_id=_id("doc_a"),
             target_id=_id("doc_b"),
@@ -1481,7 +1486,7 @@ async def test_bh_099_edge_counts_filtered(graph_store, graph_ops_service):
         )
     )
     await graph_store.insert_edge(
-        Edge(
+        stored_test_edge(
             id=_eid("edge_cov"),
             source_id=_id("doc_a"),
             target_id=_id("doc_b"),
@@ -1512,6 +1517,7 @@ async def test_bh_099_edge_counts_filtered(graph_store, graph_ops_service):
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.usefixtures("optional_edge_types")
 async def test_bh_100_edge_counts_multi_depth(graph_store, graph_ops_service):
     # Reshape: at most one (source, target, edge_type) per
     # natural-key triple. Multi-depth invariant is preserved with
@@ -1522,7 +1528,7 @@ async def test_bh_100_edge_counts_multi_depth(graph_store, graph_ops_service):
     now = datetime.now(timezone.utc)
     # doc_a -> doc_b: one supersedes + one covers
     await graph_store.insert_edge(
-        Edge(
+        stored_test_edge(
             id=_eid("edge_sup_ab"),
             source_id=_id("doc_a"),
             target_id=_id("doc_b"),
@@ -1531,7 +1537,7 @@ async def test_bh_100_edge_counts_multi_depth(graph_store, graph_ops_service):
         )
     )
     await graph_store.insert_edge(
-        Edge(
+        stored_test_edge(
             id=_eid("edge_cov_ab"),
             source_id=_id("doc_a"),
             target_id=_id("doc_b"),
@@ -1545,7 +1551,7 @@ async def test_bh_100_edge_counts_multi_depth(graph_store, graph_ops_service):
 
     # doc_b -> doc_c: one references edge.
     await graph_store.insert_edge(
-        Edge(
+        stored_test_edge(
             id=_eid("edge_ref_bc"),
             source_id=_id("doc_b"),
             target_id=_id("doc_c"),
@@ -1623,7 +1629,7 @@ async def test_get_edge_returns_edge(graph_store):
     await graph_store.insert_document(doc_a)
     await graph_store.insert_document(doc_b)
 
-    edge = Edge(
+    edge = stored_test_edge(
         id=_eid("edge_get_test"),
         source_id=_id("doc_a"),
         target_id=_id("doc_b"),
@@ -1652,7 +1658,7 @@ async def test_delete_edge_returns_true(graph_store):
     await graph_store.insert_document(doc_a)
     await graph_store.insert_document(doc_b)
 
-    edge = Edge(
+    edge = stored_test_edge(
         id=_eid("edge_del_test"),
         source_id=_id("doc_a"),
         target_id=_id("doc_b"),
@@ -1682,7 +1688,7 @@ async def test_chain_single_node_shows_available_edge_types(graph_store, graph_o
 
     # doc_x has a references edge but no supersedes edges
     await graph_store.insert_edge(
-        Edge(
+        stored_test_edge(
             id=_eid("edge_ref_only"),
             source_id=_id("doc_x"),
             target_id=_id("doc_y"),
@@ -1725,7 +1731,7 @@ async def test_chain_with_matching_edges_no_hint(graph_store, graph_ops_service)
         await graph_store.insert_document(_make_doc(_id(name)))
 
     await graph_store.insert_edge(
-        Edge(
+        stored_test_edge(
             id=_eid("edge_sup_pq"),
             source_id=_id("doc_p"),
             target_id=_id("doc_q"),
@@ -1757,7 +1763,7 @@ async def test_chain_slice_limit(graph_store, graph_ops_service):
         await graph_store.insert_document(_make_doc(_id(f"sv{i}")))
     for i in range(1, 4):
         await graph_store.insert_edge(
-            Edge(
+            stored_test_edge(
                 id=_eid(f"edge_sv_{i}"),
                 source_id=_id(f"sv{i + 1}"),
                 target_id=_id(f"sv{i}"),
@@ -1788,7 +1794,7 @@ async def test_chain_slice_offset_and_limit(graph_store, graph_ops_service):
         await graph_store.insert_document(_make_doc(_id(f"so{i}")))
     for i in range(1, 4):
         await graph_store.insert_edge(
-            Edge(
+            stored_test_edge(
                 id=_eid(f"edge_so_{i}"),
                 source_id=_id(f"so{i + 1}"),
                 target_id=_id(f"so{i}"),
@@ -1819,7 +1825,7 @@ async def test_chain_no_slice_returns_full(graph_store, graph_ops_service):
         await graph_store.insert_document(_make_doc(_id(f"sf{i}")))
     for i in range(1, 3):
         await graph_store.insert_edge(
-            Edge(
+            stored_test_edge(
                 id=_eid(f"edge_sf_{i}"),
                 source_id=_id(f"sf{i + 1}"),
                 target_id=_id(f"sf{i}"),

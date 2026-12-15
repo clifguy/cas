@@ -1,6 +1,7 @@
 """Database-enforced vault edge definitions (CAS-ADR-063)."""
 
 import asyncio
+from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from uuid import uuid4
 
@@ -135,7 +136,7 @@ async def test_not_writable_name_is_refused_on_both_tables(
     rows = await store.list_edge_type_definitions()
     ops = GraphOpsService(store, minimal_config, EdgeTypeRegistry.from_definitions(rows))
     result = await ops.create_edges(bulk("covers"))
-    assert result.results[0].error.code == "retired_edge_type"
+    assert result.results[0].error["error"] == "retired_edge_type"
 
 
 async def insert_raw_edge(conn, target_schema):
@@ -223,7 +224,7 @@ async def test_create_edges_item_isolation_after_key_violation(definitions_schem
     ops = GraphOpsService(store, minimal_config)
     result = await ops.create_edges(bulk("covers", "references", "references"))
     invalid, created, existing = result.results
-    assert invalid.error is not None and invalid.error.code == "undeclared_edge_type"
+    assert invalid.error is not None and invalid.error["error"] == "undeclared_edge_type"
     assert created.created and existing.created is False
     assert created.edge.id == existing.edge.id
     assert await store.get_total_edge_count() == 1
@@ -242,7 +243,7 @@ async def test_key_violation_is_translated_not_raised_raw(
             await write(item)
         assert type(error.value).__name__ == "EdgeTypeNotDefined"
     result = await ops.create_edges(bulk("covers"))
-    assert result.results[0].error.code == "undeclared_edge_type"
+    assert result.results[0].error["error"] == "undeclared_edge_type"
 
 
 async def test_seed_name_clash_keeps_existing_row_and_is_reported(
@@ -330,22 +331,65 @@ async def test_enforcement_holds_from_a_second_pool(connection, definitions_sche
 
 
 async def test_two_concurrent_bootstraps_do_not_deadlock(connection, pg_dsn):
+    from sage.storage.postgres.graph_store import _CHAIN_HEAD_FN_DDL
+
     for _ in range(5):
         name = "b4_race_" + uuid4().hex[:16]
         ready_bootstrap = asyncio.Barrier(2)
         ready_graph = asyncio.Barrier(2)
+        graph_pids = {}
 
-        async def open_vault():
+        async def open_vault(slot):
             async with await psycopg.AsyncConnection.connect(pg_dsn, autocommit=True) as conn:
+                graph_pids[slot] = conn.info.backend_pid
                 await ready_bootstrap.wait()
-                await bootstrap_schema(conn, schema=name, create_extensions=False)
-            async with pool_from_conninfo(pg_dsn, search_path=f"{name},public") as pool:
+                try:
+                    await bootstrap_schema(conn, schema=name, create_extensions=False)
+                except BaseException:
+                    await ready_graph.abort()
+                    raise
                 await ready_graph.wait()
-                await PostgresGraphStore(pool).initialize()
+
+                class ObserveGraph:
+                    @asynccontextmanager
+                    async def connection(self):
+                        yield self
+
+                    def transaction(self):
+                        return conn.transaction()
+
+                    async def execute(self, statement):
+                        result = await conn.execute(statement)
+                        if statement == _CHAIN_HEAD_FN_DDL:
+                            # Let the peer reach its first blocked statement while the
+                            # first transaction still owns the newly written function.
+                            async with asyncio.timeout(2):
+                                while True:
+                                    rows = await query(
+                                        connection,
+                                        "SELECT pg_blocking_pids(%s)",
+                                        (graph_pids[1 - slot],),
+                                    )
+                                    if conn.info.backend_pid in rows[0][0]:
+                                        break
+                                    # The peer can already have committed when this
+                                    # is the second initializer to reach the pause.
+                                    if (
+                                        await query(
+                                            connection,
+                                            "SELECT state FROM pg_stat_activity WHERE pid = %s",
+                                            (graph_pids[1 - slot],),
+                                        )
+                                    ) == []:
+                                        break
+                                    await asyncio.sleep(0.01)
+                        return result
+
+                await PostgresGraphStore(ObserveGraph()).initialize()
 
         try:
             results = await asyncio.wait_for(
-                asyncio.gather(open_vault(), open_vault(), return_exceptions=True), timeout=15
+                asyncio.gather(open_vault(0), open_vault(1), return_exceptions=True), timeout=8
             )
             assert results == [None, None]
         finally:

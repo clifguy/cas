@@ -20,11 +20,11 @@ from sage.models.enums import (
 )
 from sage.models.schemas import (
     Document,
-    Edge,
     StagingEdge,
 )
 from sage.services.identity import generate_document_id
 from sage.storage.postgres.graph_store import _SORTABLE_COLUMNS, PostgresGraphStore
+from tests.sage.conftest import stored_test_edge
 
 _DOC_ID_RE = re.compile(r"^[0-9a-f]{8}_[a-z0-9_]+$")
 
@@ -302,7 +302,7 @@ def _make_doc(doc_id: str) -> Document:
 
 async def _make_supersedes_edge(graph_store, newer, older):
     await graph_store.insert_edge(
-        Edge(
+        stored_test_edge(
             id=str(uuid.uuid4()),
             source_id=newer,
             target_id=older,
@@ -457,7 +457,7 @@ async def _seed_query_edges_fixture(graph_store) -> dict[str, list[str]]:
     async def _ins(source, target, etype, kind, when=None):
         eid = str(uuid.uuid4())
         await graph_store.insert_edge(
-            Edge(
+            stored_test_edge(
                 id=eid,
                 source_id=_id(source),
                 target_id=_id(target) if target else None,
@@ -584,7 +584,7 @@ async def test_query_edges_retraction_state_via_left_join(graph_store):
     e1_id = str(uuid.uuid4())
     e1_created = datetime(2026, 1, 1, 12, 0, 0, tzinfo=timezone.utc)
     await graph_store.insert_edge(
-        Edge(
+        stored_test_edge(
             id=e1_id,
             source_id=_id("doc_src"),
             target_id=_id("doc_tgt"),
@@ -595,7 +595,7 @@ async def test_query_edges_retraction_state_via_left_join(graph_store):
     # E2 is a sibling edge from the same source that is NOT retracted.
     e2_id = str(uuid.uuid4())
     await graph_store.insert_edge(
-        Edge(
+        stored_test_edge(
             id=e2_id,
             source_id=_id("doc_src"),
             target_id=_id("doc_sibling_tgt"),
@@ -607,7 +607,7 @@ async def test_query_edges_retraction_state_via_left_join(graph_store):
     r1_id = str(uuid.uuid4())
     r1_created = datetime(2026, 2, 1, 0, 0, 0, tzinfo=timezone.utc)
     await graph_store.insert_edge(
-        Edge(
+        stored_test_edge(
             id=r1_id,
             source_id=_id("doc_src"),
             target_id=None,
@@ -654,7 +654,7 @@ async def test_query_edges_multiple_retracts_earliest_wins(graph_store):
 
     e1_id = str(uuid.uuid4())
     await graph_store.insert_edge(
-        Edge(
+        stored_test_edge(
             id=e1_id,
             source_id=_id("doc_src"),
             target_id=_id("doc_tgt"),
@@ -671,7 +671,7 @@ async def test_query_edges_multiple_retracts_earliest_wins(graph_store):
     # pick the wrong one. The window must order by created_at, not by
     # insertion order.
     await graph_store.insert_edge(
-        Edge(
+        stored_test_edge(
             id=r_latest_id,
             source_id=_id("doc_src"),
             target_id=None,
@@ -682,7 +682,7 @@ async def test_query_edges_multiple_retracts_earliest_wins(graph_store):
         )
     )
     await graph_store.insert_edge(
-        Edge(
+        stored_test_edge(
             id=r_earliest_id,
             source_id=_id("doc_src"),
             target_id=None,
@@ -719,7 +719,7 @@ async def test_query_edges_retracts_tie_on_created_at_resolves_by_id(graph_store
 
     e1_id = str(uuid.uuid4())
     await graph_store.insert_edge(
-        Edge(
+        stored_test_edge(
             id=e1_id,
             source_id=_id("doc_tiesrc"),
             target_id=_id("doc_tietgt"),
@@ -733,7 +733,7 @@ async def test_query_edges_retracts_tie_on_created_at_resolves_by_id(graph_store
     tied_at = datetime(2026, 2, 1, tzinfo=timezone.utc)
     for retracts_id in (higher_id, lower_id):
         await graph_store.insert_edge(
-            Edge(
+            stored_test_edge(
                 id=retracts_id,
                 source_id=_id("doc_tiesrc"),
                 target_id=None,
@@ -763,7 +763,7 @@ async def test_query_edges_null_target_on_retracts_preserved(graph_store):
 
     e1_id = str(uuid.uuid4())
     await graph_store.insert_edge(
-        Edge(
+        stored_test_edge(
             id=e1_id,
             source_id=_id("doc_src"),
             target_id=_id("doc_tgt"),
@@ -773,7 +773,7 @@ async def test_query_edges_null_target_on_retracts_preserved(graph_store):
     )
     r_id = str(uuid.uuid4())
     await graph_store.insert_edge(
-        Edge(
+        stored_test_edge(
             id=r_id,
             source_id=_id("doc_src"),
             target_id=None,
@@ -1927,7 +1927,7 @@ async def test_paging_tied_edges_returns_each_edge_exactly_once(graph_store):
     created = datetime(2026, 5, 1, tzinfo=timezone.utc)
     edge_ids = set()
     for target in targets:
-        edge = Edge(
+        edge = stored_test_edge(
             id=str(uuid.uuid4()),
             source_id=source,
             target_id=target,

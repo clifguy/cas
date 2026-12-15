@@ -61,7 +61,7 @@ from sage.models.enums import PipelineStatus
 from sage.services._dry_run import DRY_RUN_SENTINEL_EDGE_ID as _DRY_RUN_SENTINEL_EDGE_ID
 from tests.helpers.pipeline_wait import await_tool_idle, drain_abstraction_queue
 from tests.helpers.published_tool import published_text
-from tests.sage.conftest import initialize_services_for_test
+from tests.sage.conftest import define_optional_edge_types, initialize_services_for_test
 from tests.sage.test_ingestion_metadata_extraction import _pim_vault_config_dict
 
 # ---------------------------------------------------------------------------
@@ -194,6 +194,9 @@ async def vault_services(minimal_vault_config_dict, tmp_vault_dir):
         embedding_provider=StubEmbeddingProvider(),
         abstraction_provider=StubAbstractionProvider(),
     ) as services:
+        services.graph_ops_service._edge_type_registry = await define_optional_edge_types(
+            services.graph_store
+        )
         _mcp._vaults["test_vault"] = services
 
         # Create a test source file

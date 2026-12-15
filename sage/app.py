@@ -742,8 +742,10 @@ def create_app(
                 except (OSError, psycopg.OperationalError) as exc:
                     logger.error("Could not list vault schemas: %s", exc)
                     schemas = {}
-                for vault_id, has_config_table in schemas.items():
-                    if not has_config_table:
+                for vault_id, migrated in schemas.items():
+                    if migrated is None:
+                        continue
+                    if not migrated:
                         reason = "run python -m sage.maintenance.convert_vault"
                         logger.error("Skipping unmigrated vault %s: %s", vault_id, reason)
                         skipped_vaults.append((vault_id, reason))

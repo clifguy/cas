@@ -60,6 +60,7 @@ from sage.services.maintenance import (
 )
 from sage.storage.tier3_uniqueness import tier3_unique_index_name
 from tests.helpers.store_refusal import STORE_BODY, refuse_after, store_refusal
+from tests.sage.conftest import stored_test_edge
 from tests.sage.test_tier3_uniqueness import (
     _config_dict_with_unique_keys,
     _make_ticket_doc,
@@ -874,7 +875,7 @@ def _drift_edge(
     synced_from_version: str | None = None,
     synced_from_content_hash: str | None = None,
 ) -> Edge:
-    return Edge(
+    return stored_test_edge(
         id=edge_id,
         source_id=source_id,
         target_id=target_id,

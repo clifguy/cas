@@ -63,8 +63,13 @@ _STAGING_EDGE_NOT_FOUND_404 = {
 
 _STAGING_CONFIRM_400 = (
     "`tbd_policy_edge`: the candidate's edge type has a TBD policy.\n\n"
+    "`undeclared_edge_type`: the vault does not define the candidate's edge type.\n\n"
     "`self_referential_edge`: the candidate has the same source and target document."
 )
+_STAGING_CONFIRM_409 = {
+    "model": ErrorResponse,
+    "description": "`retired_edge_type`: the vault has disabled writes of the candidate's type.",
+}
 _STAGING_CONFIRM_422 = "A staged `merged_from` or `retracts` candidate cannot be confirmed."
 
 
@@ -82,6 +87,7 @@ _STAGING_CONFIRM_422 = "A staged `merged_from` or `retracts` candidate cannot be
             ),
         ),
         404: _STAGING_EDGE_NOT_FOUND_404,
+        409: _STAGING_CONFIRM_409,
         422: invalid_parameter_422(_STAGING_CONFIRM_422),
     },
 )
@@ -114,6 +120,7 @@ async def update_staging_edge(
                 "lists the registered vaults."
             ),
         },
+        409: _STAGING_CONFIRM_409,
         422: invalid_parameter_422(_STAGING_CONFIRM_422),
     },
 )

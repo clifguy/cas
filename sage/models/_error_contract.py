@@ -1124,6 +1124,7 @@ SCHEMAS = json.loads(
         "restore_provenance_mismatch": "#/components/schemas/RestoreProvenanceMismatchError",
         "restore_source_not_absolute": "#/components/schemas/RestoreSourceNotAbsoluteError",
         "restore_target_unresolved": "#/components/schemas/RestoreTargetUnresolvedError",
+        "retired_edge_type": "#/components/schemas/RetiredEdgeTypeError",
         "retract_target_not_edge": "#/components/schemas/RetractTargetNotEdgeError",
         "route_not_found": "#/components/schemas/RouteNotFoundError",
         "sage_upstream_timeout": "#/components/schemas/SageUpstreamTimeoutError",
@@ -1160,6 +1161,7 @@ SCHEMAS = json.loads(
         "transfer_refusal_limit_reached": "#/components/schemas/TransferRefusalLimitReachedError",
         "transfer_token_already_used": "#/components/schemas/TransferTokenAlreadyUsedError",
         "transfer_token_invalid": "#/components/schemas/TransferTokenInvalidError",
+        "undeclared_edge_type": "#/components/schemas/UndeclaredEdgeTypeError",
         "undeclared_key": "#/components/schemas/UndeclaredKeyError",
         "unexpected_relocated_to": "#/components/schemas/UnexpectedRelocatedToError",
         "unexpected_successor_id": "#/components/schemas/UnexpectedSuccessorIdError",
@@ -1491,6 +1493,12 @@ SCHEMAS = json.loads(
         "$ref": "#/components/schemas/TagsRemoveConflictError"
       },
       {
+        "$ref": "#/components/schemas/UndeclaredEdgeTypeError"
+      },
+      {
+        "$ref": "#/components/schemas/RetiredEdgeTypeError"
+      },
+      {
         "$ref": "#/components/schemas/TbdPolicyEdgeError"
       },
       {
@@ -1694,6 +1702,8 @@ SCHEMAS = json.loads(
         "statement_timeout",
         "synced_from_inapplicable_edge_type",
         "synced_from_version_not_in_source_chain",
+        "retired_edge_type",
+        "undeclared_edge_type",
         "tbd_policy_edge",
         "undeclared_key",
         "unknown_parameter",
@@ -2175,6 +2185,8 @@ SCHEMAS = json.loads(
         "self_referential_edge",
         "staging_edge_not_found",
         "statement_timeout",
+        "retired_edge_type",
+        "undeclared_edge_type",
         "tbd_policy_edge",
         "unknown_parameter",
         "vault_not_found"
@@ -2390,6 +2402,8 @@ SCHEMAS = json.loads(
             "tag_patch_overlap",
             "tags_add_conflict",
             "tags_remove_conflict",
+            "undeclared_edge_type",
+            "retired_edge_type",
             "tbd_policy_edge",
             "tier3_doc_type_change_stale_keys",
             "tier3_patch_overlap",
@@ -5089,6 +5103,47 @@ SCHEMAS = json.loads(
     ],
     "type": "object"
   },
+  "RetiredEdgeTypeError": {
+    "additionalProperties": false,
+    "description": "The refusal envelope for this error code.",
+    "properties": {
+      "code": {
+        "const": "retired_edge_type",
+        "description": "Machine-readable error code selecting this envelope.",
+        "type": "string"
+      },
+      "detail": {
+        "$ref": "#/components/schemas/RetiredEdgeTypeErrorDetail"
+      },
+      "message": {
+        "description": "Human-readable error description.",
+        "type": "string"
+      },
+      "read_meta": {
+        "$ref": "#/components/schemas/ReadMeta"
+      }
+    },
+    "required": [
+      "code",
+      "message",
+      "detail"
+    ],
+    "type": "object"
+  },
+  "RetiredEdgeTypeErrorDetail": {
+    "additionalProperties": false,
+    "description": "Additional context for this refusal.",
+    "properties": {
+      "edge_type": {
+        "description": "Edge type.",
+        "type": "string"
+      }
+    },
+    "required": [
+      "edge_type"
+    ],
+    "type": "object"
+  },
   "RetractTargetNotEdgeError": {
     "additionalProperties": false,
     "description": "The refusal envelope for this error code.",
@@ -6818,6 +6873,47 @@ SCHEMAS = json.loads(
     "required": [
       "code",
       "message"
+    ],
+    "type": "object"
+  },
+  "UndeclaredEdgeTypeError": {
+    "additionalProperties": false,
+    "description": "The refusal envelope for this error code.",
+    "properties": {
+      "code": {
+        "const": "undeclared_edge_type",
+        "description": "Machine-readable error code selecting this envelope.",
+        "type": "string"
+      },
+      "detail": {
+        "$ref": "#/components/schemas/UndeclaredEdgeTypeErrorDetail"
+      },
+      "message": {
+        "description": "Human-readable error description.",
+        "type": "string"
+      },
+      "read_meta": {
+        "$ref": "#/components/schemas/ReadMeta"
+      }
+    },
+    "required": [
+      "code",
+      "message",
+      "detail"
+    ],
+    "type": "object"
+  },
+  "UndeclaredEdgeTypeErrorDetail": {
+    "additionalProperties": false,
+    "description": "Additional context for this refusal.",
+    "properties": {
+      "edge_type": {
+        "description": "Edge type.",
+        "type": "string"
+      }
+    },
+    "required": [
+      "edge_type"
     ],
     "type": "object"
   },

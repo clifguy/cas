@@ -15,7 +15,8 @@ name: maintenance
 # Per-command input semantics (workflow_dispatch caps the input count, so the
 # generic target/confirm inputs carry per-command meanings):
 #   delete_vault:   target unused; confirm retypes the vault id.
-#   convert_vault:  target unused; confirm retypes the vault id when applying.
+#   convert_vault:  target lists optional edge names separated by spaces;
+#                   confirm retypes the vault id when applying.
 #   purge_document: target is the document id; confirm retypes it.
 #   purge_chain:    target is the chain head id; confirm retypes it and
 #                   confirm_length retypes the chain length.
@@ -51,7 +52,7 @@ on:
         type: string
         required: true
       target:
-        description: 'Operation target: document id / chain head id / ingested-since timestamp / reabstract status selector (unused for delete_vault and convert_vault). Reabstract re-dispatch: ''failed'' resumes (recovered documents drop out); ''all'' redoes.'
+        description: 'Operation target: document id / chain head id / ingested-since timestamp / reabstract status selector / space-separated optional edge names for convert_vault (unused for delete_vault). Reabstract re-dispatch: ''failed'' resumes (recovered documents drop out); ''all'' redoes.'
         type: string
         required: false
         default: ''
@@ -193,6 +194,7 @@ jobs:
                 "SAGE_CONVERT_VAULT_ID=$VAULT_ID"
                 "SAGE_CONVERT_CONFIRM=$CONFIRM"
                 "SAGE_CONVERT_APPLY=$APPLY"
+                "SAGE_CONVERT_DEFINE=$TARGET"
               ) ;;
             purge_document)
               ENV_VARS+=(

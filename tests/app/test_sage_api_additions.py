@@ -20,6 +20,7 @@ import pytest
 from httpx import ASGITransport, AsyncClient
 from jsonschema import Draft202012Validator
 
+from sage.adapters.interfaces import EdgeTypeNotWritable
 from sage.adapters.stubs import (
     StubAbstractionProvider,
     StubContentStore,
@@ -32,7 +33,11 @@ from sage.models.schemas import Document, StagingEdge
 from sage.storage.edge_provenance import RATIONALE_PREFIX_TO_KIND
 from tests.helpers.pipeline_wait import drain_vaults
 from tests.helpers.write_attribution import mcp_call, mcp_running
-from tests.sage.conftest import initialize_services_for_test
+from tests.sage.conftest import (
+    define_optional_edge_types,
+    initialize_services_for_test,
+    stored_test_edge,
+)
 
 _DOC_ID_RE = re.compile(r"^[0-9a-f]{8}_[a-z0-9_]+$")
 
@@ -230,6 +235,9 @@ async def multi_vault_app(tmp_path):
                     registry_service=registry_service,
                 )
             )
+            services.graph_ops_service._edge_type_registry = await define_optional_edge_types(
+                services.graph_store
+            )
             app.state.vault_registry[cfg.vault.id] = services
         yield app
 
@@ -257,6 +265,11 @@ async def single_vault_app(tmp_path):
         content_store=StubContentStore(),
         embedding_provider=StubEmbeddingProvider(),
         abstraction_provider=StubAbstractionProvider(),
+    )
+
+    services = app.state.vault_registry[config.vault.id]
+    services.graph_ops_service._edge_type_registry = await define_optional_edge_types(
+        services.graph_store
     )
 
     # Create a source file for ingestion tests
@@ -426,9 +439,7 @@ class TestVaultStatistics:
         await gs.insert_document(doc1)
         await gs.insert_document(doc2)
 
-        from sage.models.schemas import Edge
-
-        edge = Edge(
+        edge = stored_test_edge(
             id=str(uuid.uuid4()),
             source_id=_id("doc-1"),
             target_id=_id("doc-2"),
@@ -813,10 +824,21 @@ class TestHashCheck:
 
 
 class TestStagingEdges:
+    async def test_reserved_staging_write_is_refused(self, multi_vault_app):
+        store = multi_vault_app.state.vault_registry["example_vault"].graph_store
+        await store.insert_document(_make_document("refused-source"))
+        await store.insert_document(_make_document("refused-target"))
+        candidate = _make_staging_edge(
+            _STG_001, "refused-source", "refused-target", EdgeType.AUTHORITATIVE_FOR
+        )
+        with pytest.raises(EdgeTypeNotWritable) as caught:
+            await store.insert_staging_edge(candidate)
+        assert caught.value.edge_type == "authoritative_for"
+        assert await store.get_staging_edge(candidate.id) is None
+
     @pytest.mark.parametrize(
         ("edge_type", "status", "code"),
         [
-            (EdgeType.AUTHORITATIVE_FOR, 400, "tbd_policy_edge"),
             (EdgeType.MERGED_FROM, 422, "invalid_parameter"),
         ],
     )

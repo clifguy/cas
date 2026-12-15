@@ -1464,7 +1464,8 @@ paths:
         Per-item error codes (surfaced inside the response envelope):
         `self_referential_edge`, `edge_anchor_policy_violation`,
         `retract_target_not_edge`, `document_not_found`,
-        `tbd_policy_edge`, `merged_from_validation`,
+        `tbd_policy_edge`, `undeclared_edge_type`, `retired_edge_type`,
+        `merged_from_validation`,
         `synced_from_inapplicable_edge_type`,
         `synced_from_version_not_in_source_chain`.
 
@@ -2749,22 +2750,17 @@ paths:
       operationId: update_staging_edge
       summary: Confirm or dismiss a staging edge.
       description: >-
-        `action="confirm"` promotes the staging edge to production and
-        returns its `production_edge_id`, distinct from the staging id
-        passed in -- staging and production tables do not share an id
-        space. Its `rationale_kind` follows the evidence prefix (else
-        `manual`). `action="dismiss"` deletes the staging edge without
-        creating a production edge; a future re-ingest that re-triggers the
-        inference rule will re-stage the candidate.
+        `action="confirm"` promotes the candidate and returns a
+        `production_edge_id` distinct from its staging id. The evidence prefix
+        sets `rationale_kind` (default `manual`). `action="dismiss"` deletes the
+        candidate without creating an edge. Repeating inference on re-ingest
+        can stage it again.
 
 
-        Confirm is idempotent on the natural-key triple `(source_id,
-        target_id, edge_type)`: if production already holds that edge,
-        confirm returns the existing production edge's id and consumes the
-        staging row either way. Treat confirm as at-least-once: a retry that
-        finds the staging row gone returns `staging_edge_not_found`;
-        `search` with `target="edges"` shows whether the production edge
-        landed.
+        Confirmation is idempotent on `(source_id, target_id, edge_type)`:
+        it returns the existing production id on a match and consumes the
+        staging row either way. A retry after consumption returns
+        `staging_edge_not_found`. Use `search(target="edges")` to check the write.
       tags: [Staging Edges]
       parameters:
         - $ref: "#/components/parameters/VaultId"
@@ -2801,6 +2797,9 @@ paths:
             `tbd_policy_edge`: the candidate's edge type has a TBD policy.
 
 
+            `undeclared_edge_type`: the vault does not define the candidate's edge type.
+
+
             `self_referential_edge`: the candidate has the same source and target document.
 
 
@@ -2824,6 +2823,13 @@ paths:
 
             `vault_not_found`: no vault registered with that id;
             `detail.available_vaults` lists the registered vaults.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "409":
+          description: >-
+            `retired_edge_type`: the vault has disabled writes of the candidate's type.
           content:
             application/json:
               schema:
@@ -2891,6 +2897,9 @@ paths:
             `tbd_policy_edge`: the candidate's edge type has a TBD policy.
 
 
+            `undeclared_edge_type`: the vault does not define the candidate's edge type.
+
+
             `self_referential_edge`: the candidate has the same source and target document.
 
 
@@ -2914,6 +2923,13 @@ paths:
 
             `vault_not_found`: no vault registered with that id;
             `detail.available_vaults` lists the registered vaults.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "409":
+          description: >-
+            `retired_edge_type`: the vault has disabled writes of the candidate's type.
           content:
             application/json:
               schema:
@@ -13238,6 +13254,36 @@ components:
           $ref: '#/components/schemas/MisplacedTopLevelFieldErrorDetail'
       additionalProperties: false
       description: The refusal envelope for this error code.
+    UndeclaredEdgeTypeErrorDetail:
+      type: object
+      additionalProperties: false
+      required:
+      - edge_type
+      properties:
+        edge_type:
+          type: string
+          description: Edge type.
+      description: Additional context for this refusal.
+    UndeclaredEdgeTypeError:
+      type: object
+      required:
+      - code
+      - message
+      - detail
+      properties:
+        code:
+          type: string
+          const: undeclared_edge_type
+          description: Machine-readable error code selecting this envelope.
+        message:
+          type: string
+          description: Human-readable error description.
+        read_meta:
+          $ref: '#/components/schemas/ReadMeta'
+        detail:
+          $ref: '#/components/schemas/UndeclaredEdgeTypeErrorDetail'
+      additionalProperties: false
+      description: The refusal envelope for this error code.
     UndeclaredKeyErrorDetail:
       type: object
       additionalProperties: false
@@ -14189,6 +14235,36 @@ components:
           $ref: '#/components/schemas/ReadMeta'
         detail:
           $ref: '#/components/schemas/RestoreTargetUnresolvedErrorDetail'
+      additionalProperties: false
+      description: The refusal envelope for this error code.
+    RetiredEdgeTypeErrorDetail:
+      type: object
+      additionalProperties: false
+      required:
+      - edge_type
+      properties:
+        edge_type:
+          type: string
+          description: Edge type.
+      description: Additional context for this refusal.
+    RetiredEdgeTypeError:
+      type: object
+      required:
+      - code
+      - message
+      - detail
+      properties:
+        code:
+          type: string
+          const: retired_edge_type
+          description: Machine-readable error code selecting this envelope.
+        message:
+          type: string
+          description: Human-readable error description.
+        read_meta:
+          $ref: '#/components/schemas/ReadMeta'
+        detail:
+          $ref: '#/components/schemas/RetiredEdgeTypeErrorDetail'
       additionalProperties: false
       description: The refusal envelope for this error code.
     RetractTargetNotEdgeErrorDetail:
@@ -16034,6 +16110,8 @@ components:
             - tag_patch_overlap
             - tags_add_conflict
             - tags_remove_conflict
+            - undeclared_edge_type
+            - retired_edge_type
             - tbd_policy_edge
             - tier3_doc_type_change_stale_keys
             - tier3_patch_overlap
@@ -16165,6 +16243,8 @@ components:
         - statement_timeout
         - synced_from_inapplicable_edge_type
         - synced_from_version_not_in_source_chain
+        - retired_edge_type
+        - undeclared_edge_type
         - tbd_policy_edge
         - undeclared_key
         - unknown_parameter
@@ -16615,6 +16695,8 @@ components:
         - self_referential_edge
         - staging_edge_not_found
         - statement_timeout
+        - retired_edge_type
+        - undeclared_edge_type
         - tbd_policy_edge
         - unknown_parameter
         - vault_not_found
@@ -16784,6 +16866,8 @@ components:
       - $ref: '#/components/schemas/TagPatchOverlapError'
       - $ref: '#/components/schemas/TagsAddConflictError'
       - $ref: '#/components/schemas/TagsRemoveConflictError'
+      - $ref: '#/components/schemas/UndeclaredEdgeTypeError'
+      - $ref: '#/components/schemas/RetiredEdgeTypeError'
       - $ref: '#/components/schemas/TbdPolicyEdgeError'
       - $ref: '#/components/schemas/Tier3DocTypeChangeStaleKeysError'
       - $ref: '#/components/schemas/Tier3PatchOverlapError'
@@ -16920,6 +17004,8 @@ components:
           tag_patch_overlap: '#/components/schemas/TagPatchOverlapError'
           tags_add_conflict: '#/components/schemas/TagsAddConflictError'
           tags_remove_conflict: '#/components/schemas/TagsRemoveConflictError'
+          undeclared_edge_type: '#/components/schemas/UndeclaredEdgeTypeError'
+          retired_edge_type: '#/components/schemas/RetiredEdgeTypeError'
           tbd_policy_edge: '#/components/schemas/TbdPolicyEdgeError'
           tier3_doc_type_change_stale_keys: '#/components/schemas/Tier3DocTypeChangeStaleKeysError'
           tier3_patch_overlap: '#/components/schemas/Tier3PatchOverlapError'

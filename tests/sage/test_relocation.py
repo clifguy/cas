@@ -48,7 +48,6 @@ from sage.models.schemas import (
     BulkLifecycleItem,
     BulkLifecycleRequest,
     Document,
-    Edge,
     IngestRequest,
     RelocationPointer,
     SetLifecycleRequest,
@@ -58,6 +57,7 @@ from sage.services.ingestion import IngestionService
 from sage.services.lifecycle import LifecycleService
 from sage.source_adapters.markdown_adapter import MarkdownAdapter
 from sage.storage.locks import DocumentLockManager
+from tests.sage.conftest import stored_test_edge
 
 # ---------------------------------------------------------------------------
 # Pointer values, distinct in every member
@@ -977,7 +977,7 @@ async def test_relocated_target_stays_unsatisfied(graph_store, lifecycle_service
     await graph_store.insert_document(target)
     graph_ops = GraphOpsService(graph_store, minimal_config)
     await graph_store.insert_edge(
-        Edge(
+        stored_test_edge(
             id="11111111-1111-4111-8111-111111111111",
             source_id=dependent.id,
             target_id=target.id,
@@ -1578,7 +1578,7 @@ async def test_full_round_trip_across_two_vaults(
     await graph_store.insert_document(dependent)
     graph_ops = GraphOpsService(graph_store, minimal_config)
     await graph_store.insert_edge(
-        Edge(
+        stored_test_edge(
             id="22222222-2222-4222-8222-222222222222",
             source_id=dependent.id,
             target_id=v3.document.id,

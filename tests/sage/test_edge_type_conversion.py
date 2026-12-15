@@ -304,6 +304,8 @@ async def test_migration_twice_reports_no_change(connection, pg_dsn, config, leg
     before = await durable_snapshot(connection)
     replay = await invoke(legacy, apply=True)
     assert replay.config_action == "already stored"
+    assert replay.schema_action == "already migrated"
+    assert not replay.samples
     assert replay.definitions_created == {}
     assert replay.rows_stamped == {}
     assert replay.objects_added == []
@@ -405,7 +407,7 @@ async def test_reproject_default_run_discovers_a_stored_vault(
     async with serving(tmp_path) as client:
         await create(client, config)
     assert not list(tmp_path.rglob("vault_config.yaml"))
-    monkeypatch.setattr(command, "bound_vault_root", lambda: tmp_path)
+    monkeypatch.setenv("SAGE_VAULT_ROOT", str(tmp_path))
     legacy_file(tmp_path, config, LEGACY)
     assert await asyncio.to_thread(command.discover_vault_ids) == [VAULT]
     seen = []

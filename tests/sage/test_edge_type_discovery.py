@@ -11,6 +11,7 @@ from sage import mcp_server
 from sage.models.edge_registry import EdgeTypeRegistry
 from sage.models.enums import EdgeType, ResolutionPolicy
 from sage.services._dry_run import DRY_RUN_SENTINEL_EDGE_ID
+from tests.sage.conftest import define_optional_edge_types
 from tests.sage.test_lifecycle import _id, _make_doc
 from tests.sage.test_wire_shape_conformance import _validator_for
 
@@ -50,6 +51,10 @@ async def test_create_edges_accepts_writable_builtin_names_and_refuses_reserved(
     )
     for document_id in (source, target, seed_target):
         await services.graph_store.insert_document(_make_doc(document_id))
+
+    services.graph_ops_service._edge_type_registry = await define_optional_edge_types(
+        services.graph_store
+    )
 
     seed = await mcp_server.create_edges(
         vault_id=vault_id,

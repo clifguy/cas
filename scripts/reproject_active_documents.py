@@ -98,7 +98,7 @@ from sage.models.coverage import canonical_configuration_hash
 from sage.models.enums import TERMINAL_PIPELINE_STATUSES, SourceType
 from sage.models.schemas import canonicalize_sha256
 from sage.services.ingestion import _run_inspected_projection
-from sage.vault_management import bound_vault_root, load_vault_config_by_id
+from sage.vault_management import load_vault_config_by_id
 
 
 def _truncate(s: str | None, n: int) -> str:
@@ -108,20 +108,20 @@ def _truncate(s: str | None, n: int) -> str:
 
 
 def discover_vault_ids() -> list[str]:
-    """Return sorted vault ids found under the root this process is bound to.
+    """Return the writable database's configured and migrated vaults."""
+    from sage.mcp_init import load_stack_config_or_default, resolve_stack_storage_provisioner
 
-    A vault directory qualifies if it contains a ``vault_config.yaml`` file.
-    Discovery and config loading use the same vault root, so
-    a vault this function reports is one whose config the loader below can then
-    actually find; resolving the two differently would surface every discovered
-    vault as a missing config under a redirected root.
-    """
-    root = bound_vault_root()
-    if not root.exists():
-        return []
-    return sorted(
-        p.name for p in root.iterdir() if p.is_dir() and (p / "vault_config.yaml").exists()
-    )
+    async def discover() -> list[str]:
+        provisioner = resolve_stack_storage_provisioner(load_stack_config_or_default())
+        schemas = await provisioner.list_vault_schemas()
+        vault_ids = [
+            vault_id
+            for vault_id, migrated in schemas.items()
+            if migrated and await provisioner.read_vault_config(vault_id) is not None
+        ]
+        return sorted(vault_ids)
+
+    return asyncio.run(discover())
 
 
 async def reproject_vault_with_services(
@@ -403,11 +403,7 @@ def main() -> None:
     )
     parser.add_argument(
         "--vault",
-        help=(
-            "Single vault id (e.g. example_vault). Default: every vault discovered "
-            "under the vault root this process is bound to ($SAGE_VAULT_ROOT, "
-            "else ~/sage_vaults/)."
-        ),
+        help="Single vault id (e.g. example_vault). Default: every migrated vault in the database.",
     )
     parser.add_argument(
         "--execute",
@@ -440,7 +436,7 @@ def main() -> None:
     else:
         vault_ids = discover_vault_ids()
         if not vault_ids:
-            print(f"No vaults discovered under {bound_vault_root()}", file=sys.stderr)
+            print("No vaults discovered in the database", file=sys.stderr)
             raise SystemExit(2)
         print(f"Discovered vaults: {', '.join(vault_ids)}")
 

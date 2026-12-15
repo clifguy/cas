@@ -1217,12 +1217,12 @@ def register_sage_tools(
         ``error_count``. Empty ``items`` is valid: empty ``results``, all
         counts zero.
 
-        Per-item error modes (inside the response envelope):
-        ``self_referential_edge`` (400), ``document_not_found`` (404),
-        ``tbd_policy_edge`` (400), ``edge_anchor_policy_violation`` (400),
-        ``retract_target_not_edge`` (400), ``merged_from_validation`` (400),
-        ``synced_from_inapplicable_edge_type`` (400),
-        ``synced_from_version_not_in_source_chain`` (404).
+        Per-item errors:
+        - 400: ``self_referential_edge``, ``tbd_policy_edge``, ``undeclared_edge_type``,
+          ``edge_anchor_policy_violation``, ``retract_target_not_edge``, ``merged_from_validation``,
+          ``synced_from_inapplicable_edge_type``
+        - 404: ``document_not_found``, ``synced_from_version_not_in_source_chain``
+        - 409: ``retired_edge_type``
 
         Error modes:
         - ``vault_not_found`` (404)
@@ -2418,21 +2418,16 @@ def register_sage_tools(
     ) -> dict:
         """Confirm or dismiss a staging edge.
 
-        ``action="confirm"`` promotes the staging edge to production and
-        returns its ``production_edge_id``, distinct from the staging id
-        passed in — staging and production tables do not share an id space.
-        Its ``rationale_kind`` follows the evidence prefix (else ``manual``).
-        ``action="dismiss"`` deletes the staging edge without creating a
-        production edge; a future re-ingest that re-triggers the inference
-        rule will re-stage the candidate.
+        ``action="confirm"`` promotes the candidate and returns a
+        ``production_edge_id`` distinct from its staging id. The evidence prefix
+        sets ``rationale_kind`` (default ``manual``). ``action="dismiss"`` deletes the
+        candidate without creating an edge. Repeating inference on re-ingest
+        can stage it again.
 
-        Confirm is idempotent on the natural-key triple ``(source_id,
-        target_id, edge_type)``: if production already holds that edge,
-        confirm returns the existing production edge's id and consumes the
-        staging row either way. Treat confirm as at-least-once: a retry that
-        finds the staging row gone returns ``staging_edge_not_found``;
-        ``search`` with ``target="edges"`` shows whether the production edge
-        landed.
+        Confirmation is idempotent on ``(source_id, target_id, edge_type)``:
+        it returns the existing production id on a match and consumes the
+        staging row either way. A retry after consumption returns
+        ``staging_edge_not_found``. Use ``search(target="edges")`` to check the write.
 
         Error modes:
         - ``invalid_vault_id`` (400)
@@ -2441,6 +2436,8 @@ def register_sage_tools(
         - ``staging_edge_not_found`` (404): already confirmed, already dismissed, or never existed
         - ``invalid_action`` (400): ``detail.known_actions`` names the accepted verbs
         - ``tbd_policy_edge`` (400): the candidate's edge type has a TBD policy
+        - ``undeclared_edge_type`` (400): the vault does not define the candidate's edge type
+        - ``retired_edge_type`` (409): the vault has disabled writes of the candidate's type
         - ``self_referential_edge`` (400): the candidate has the same source and target document
         - ``invalid_parameter`` (422): a staged ``merged_from`` or ``retracts`` cannot be confirmed
         """

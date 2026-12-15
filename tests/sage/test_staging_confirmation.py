@@ -5,11 +5,13 @@ from uuid import uuid4
 
 import pytest
 
-from sage.api.errors import InvalidParameterError, TBDPolicyEdgeError
+from sage.adapters.interfaces import EdgeTypeNotWritable
+from sage.api.errors import InvalidParameterError
 from sage.auth import AuthenticatedPrincipal
 from sage.models.enums import EdgeType, RationaleKind, ResolutionPolicy
 from sage.models.schemas import Document, LinkRequest, StagingEdge
 from sage.request_identity import request_header_agent, request_principal
+from tests.sage.conftest import define_optional_edge_types
 
 _SOURCE = "11223344_source"
 _TARGET = "55667788_target"
@@ -19,6 +21,9 @@ _EVIDENCE = "[filename_code_match] CT04 matched in the source text"
 @pytest.fixture
 async def services(app_with_one_vault, minimal_config):
     services = app_with_one_vault.state.vault_registry[minimal_config.vault.id]
+    services.graph_ops_service._edge_type_registry = await define_optional_edge_types(
+        services.graph_store
+    )
     now = datetime.now(timezone.utc)
     for doc_id, lifecycle in ((_SOURCE, "active"), (_TARGET, "completed")):
         await services.graph_store.insert_document(
@@ -162,11 +167,8 @@ async def test_staged_merged_from_and_retracts_are_refused_and_kept(services, ed
 
 async def test_staged_reserved_type_is_refused_and_kept(services):
     store = services.graph_store
-    candidate = await _stage(store, EdgeType.AUTHORITATIVE_FOR)
-
-    with pytest.raises(TBDPolicyEdgeError) as caught:
-        await services.staging_edges_service.confirm_staging_edge(candidate.id)
-    assert caught.value.code == "tbd_policy_edge"
-    assert caught.value.detail == {"edge_type": "authoritative_for"}
-    assert await store.get_staging_edge(candidate.id) == candidate
+    with pytest.raises(EdgeTypeNotWritable) as caught:
+        await _stage(store, EdgeType.AUTHORITATIVE_FOR)
+    assert caught.value.edge_type == "authoritative_for"
+    assert await store.list_staging_edges() == []
     assert await store.get_edges_by_source(_SOURCE) == []

@@ -49,6 +49,7 @@ from sage.services.filename_parser import (
 )
 from sage.services.lifecycle import LifecycleService
 from sage.storage.locks import DocumentLockManager
+from tests.sage.conftest import stored_test_edge
 
 
 def _table_with(*transitions: tuple[str, str, str]) -> TransitionTable:
@@ -1557,7 +1558,7 @@ def _make_supersedes_edge(
     rationale_kind: RationaleKind = RationaleKind.VERSION_CHAIN,
 ) -> Edge:
     """Construct a supersedes Edge ready for graph_store.insert_edge."""
-    return Edge(
+    return stored_test_edge(
         id=str(uuid4()),
         source_id=source_id,
         target_id=target_id,

@@ -40,6 +40,7 @@ async def run_with_bindings(
             source=f"SharePoint config item for {vault_id}",
             apply=apply,
             report=report,
+            define=env.get("SAGE_CONVERT_DEFINE", "").split(),
         )
     except Exception as exc:
         report.error = str(exc)

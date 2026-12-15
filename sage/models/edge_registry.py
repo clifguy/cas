@@ -10,6 +10,8 @@ frozen in CAS-ADR-017. Vault-config-driven loading is tracked for a
 later chunk.
 """
 
+from collections.abc import Iterable
+
 from sage.models.enums import EdgeType, ResolutionPolicy
 from sage.models.schemas import EdgeDefinition
 
@@ -74,17 +76,27 @@ _BUILTIN_DESCRIPTIONS = (
 class EdgeTypeRegistry:
     def __init__(self, policies: dict[EdgeType, ResolutionPolicy]) -> None:
         self._policies = dict(policies)
+        self._definitions = {entry.edge_type: entry for entry in self.entries()}
 
     @classmethod
     def default(cls) -> "EdgeTypeRegistry":
         return cls(_DEFAULT_POLICIES)
+
+    @classmethod
+    def from_definitions(cls, definitions: Iterable[EdgeDefinition]) -> "EdgeTypeRegistry":
+        registry = cls.default()
+        registry._definitions = {entry.edge_type: entry for entry in definitions}
+        return registry
+
+    def definition_for(self, edge_type: EdgeType) -> EdgeDefinition | None:
+        return self._definitions.get(edge_type.value)
 
     def entries(self) -> list[EdgeDefinition]:
         entries: list[EdgeDefinition] = []
         for origin, descriptions in _BUILTIN_DESCRIPTIONS:
             for edge_type in sorted(descriptions):
                 if edge_type in self._policies:
-                    policy = self.policy_for(edge_type)
+                    policy = self._policies[edge_type]
                     entries.append(
                         EdgeDefinition(
                             edge_type=edge_type.value,
@@ -97,6 +109,9 @@ class EdgeTypeRegistry:
         return entries
 
     def policy_for(self, edge_type: EdgeType) -> ResolutionPolicy:
+        definition = self.definition_for(edge_type)
+        if definition is not None:
+            return definition.resolution_policy
         try:
             return self._policies[edge_type]
         except KeyError as e:

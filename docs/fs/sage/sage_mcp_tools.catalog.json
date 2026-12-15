@@ -4164,6 +4164,44 @@
                 ],
                 "type": "object"
               },
+              "RetiredEdgeTypeError": {
+                "additionalProperties": false,
+                "description": "The refusal envelope for this error code.",
+                "properties": {
+                  "detail": {
+                    "$ref": "#/$defs/RetiredEdgeTypeErrorDetail"
+                  },
+                  "error": {
+                    "const": "retired_edge_type",
+                    "description": "Machine-readable error code selecting this envelope.",
+                    "type": "string"
+                  },
+                  "message": {
+                    "description": "Human-readable error description.",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "error",
+                  "message",
+                  "detail"
+                ],
+                "type": "object"
+              },
+              "RetiredEdgeTypeErrorDetail": {
+                "additionalProperties": false,
+                "description": "Additional context for this refusal.",
+                "properties": {
+                  "edge_type": {
+                    "description": "Edge type.",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "edge_type"
+                ],
+                "type": "object"
+              },
               "RetractTargetNotEdgeError": {
                 "additionalProperties": false,
                 "description": "The refusal envelope for this error code.",
@@ -4395,6 +4433,44 @@
                 ],
                 "type": "object"
               },
+              "UndeclaredEdgeTypeError": {
+                "additionalProperties": false,
+                "description": "The refusal envelope for this error code.",
+                "properties": {
+                  "detail": {
+                    "$ref": "#/$defs/UndeclaredEdgeTypeErrorDetail"
+                  },
+                  "error": {
+                    "const": "undeclared_edge_type",
+                    "description": "Machine-readable error code selecting this envelope.",
+                    "type": "string"
+                  },
+                  "message": {
+                    "description": "Human-readable error description.",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "error",
+                  "message",
+                  "detail"
+                ],
+                "type": "object"
+              },
+              "UndeclaredEdgeTypeErrorDetail": {
+                "additionalProperties": false,
+                "description": "Additional context for this refusal.",
+                "properties": {
+                  "edge_type": {
+                    "description": "Edge type.",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "edge_type"
+                ],
+                "type": "object"
+              },
               "UndeclaredKeyError": {
                 "additionalProperties": false,
                 "description": "The refusal envelope for this error code.",
@@ -4608,12 +4684,14 @@
                 "invalid_vault_id": "#/$defs/InvalidVaultIdError",
                 "legacy_form": "#/$defs/LegacyFormError",
                 "merged_from_validation": "#/$defs/MergedFromValidationError",
+                "retired_edge_type": "#/$defs/RetiredEdgeTypeError",
                 "retract_target_not_edge": "#/$defs/RetractTargetNotEdgeError",
                 "self_referential_edge": "#/$defs/SelfReferentialEdgeError",
                 "statement_timeout": "#/$defs/StatementTimeoutError",
                 "synced_from_inapplicable_edge_type": "#/$defs/SyncedFromInapplicableEdgeTypeError",
                 "synced_from_version_not_in_source_chain": "#/$defs/SyncedFromVersionNotInSourceChainError",
                 "tbd_policy_edge": "#/$defs/TbdPolicyEdgeError",
+                "undeclared_edge_type": "#/$defs/UndeclaredEdgeTypeError",
                 "undeclared_key": "#/$defs/UndeclaredKeyError",
                 "unknown_parameter": "#/$defs/UnknownParameterError",
                 "vault_not_found": "#/$defs/VaultNotFoundError"
@@ -4655,6 +4733,9 @@
                 "$ref": "#/$defs/MergedFromValidationError"
               },
               {
+                "$ref": "#/$defs/RetiredEdgeTypeError"
+              },
+              {
                 "$ref": "#/$defs/RetractTargetNotEdgeError"
               },
               {
@@ -4673,6 +4754,9 @@
                 "$ref": "#/$defs/TbdPolicyEdgeError"
               },
               {
+                "$ref": "#/$defs/UndeclaredEdgeTypeError"
+              },
+              {
                 "$ref": "#/$defs/UndeclaredKeyError"
               },
               {
@@ -4689,7 +4773,7 @@
           "openWorldHint": false,
           "readOnlyHint": false
         },
-        "description": "Create one or more typed edges between documents in the graph.\n\n``items=[{...}]`` is the single-edge form; this is the sole MCP entry\npoint for edge creation. Dispatch is idempotent: a duplicate\nnatural-key triple (``source_id``, ``target_id``, ``edge_type``)\nreturns the existing edge with ``created=false``.\n\n**For ``supersedes`` edges, prefer ``update_lifecycles`` with\n``action=\"supersede\"``** (or ``ingest_document(..., predecessor_id=...)``):\nthose transition the predecessor too. Use this only to stitch a\nmissing edge into a chain whose lifecycle states are already correct.\n\n**A ``depends_on`` edge is evaluated later, not when it is\ncreated;** ``verify_preconditions`` evaluates it. With no\nconfiguration the dependency-satisfying set is the engine default,\n``active`` and ``completed``, so a target that is still open\nsatisfies the dependency: ``depends_on`` means the target exists and\nis live, not that it is finished. A vault opts a base state out by\ndeclaring ``satisfies_dependency: false`` on it in its lifecycle\nconfiguration, and opts a domain state in with\n``satisfies_dependency: true``. To make ``depends_on`` mean blocked\nuntil the target is complete, declare ``satisfies_dependency:\nfalse`` on ``active``; ``completed`` then remains the only\nsatisfying base state.\n\n**The batch is NOT atomic.** Inspect each\n``BulkLinkItemResult.status`` and ``success_count`` /\n``error_count``. Empty ``items`` is valid: empty ``results``, all\ncounts zero.\n\nPer-item error modes (inside the response envelope):\n``self_referential_edge`` (400), ``document_not_found`` (404),\n``tbd_policy_edge`` (400), ``edge_anchor_policy_violation`` (400),\n``retract_target_not_edge`` (400), ``merged_from_validation`` (400),\n``synced_from_inapplicable_edge_type`` (400),\n``synced_from_version_not_in_source_chain`` (404).\n\nError modes:\n- ``vault_not_found`` (404)\n- 400: ``invalid_vault_id``, ``undeclared_key``, ``invalid_sha256``,\n  ``invalid_document_id``, ``invalid_edge_id``\n- ``invalid_parameter`` (422): a malformed item or ``response_mode``\n",
+        "description": "Create one or more typed edges between documents in the graph.\n\n``items=[{...}]`` is the single-edge form; this is the sole MCP entry\npoint for edge creation. Dispatch is idempotent: a duplicate\nnatural-key triple (``source_id``, ``target_id``, ``edge_type``)\nreturns the existing edge with ``created=false``.\n\n**For ``supersedes`` edges, prefer ``update_lifecycles`` with\n``action=\"supersede\"``** (or ``ingest_document(..., predecessor_id=...)``):\nthose transition the predecessor too. Use this only to stitch a\nmissing edge into a chain whose lifecycle states are already correct.\n\n**A ``depends_on`` edge is evaluated later, not when it is\ncreated;** ``verify_preconditions`` evaluates it. With no\nconfiguration the dependency-satisfying set is the engine default,\n``active`` and ``completed``, so a target that is still open\nsatisfies the dependency: ``depends_on`` means the target exists and\nis live, not that it is finished. A vault opts a base state out by\ndeclaring ``satisfies_dependency: false`` on it in its lifecycle\nconfiguration, and opts a domain state in with\n``satisfies_dependency: true``. To make ``depends_on`` mean blocked\nuntil the target is complete, declare ``satisfies_dependency:\nfalse`` on ``active``; ``completed`` then remains the only\nsatisfying base state.\n\n**The batch is NOT atomic.** Inspect each\n``BulkLinkItemResult.status`` and ``success_count`` /\n``error_count``. Empty ``items`` is valid: empty ``results``, all\ncounts zero.\n\nPer-item errors:\n- 400: ``self_referential_edge``, ``tbd_policy_edge``, ``undeclared_edge_type``,\n  ``edge_anchor_policy_violation``, ``retract_target_not_edge``, ``merged_from_validation``,\n  ``synced_from_inapplicable_edge_type``\n- 404: ``document_not_found``, ``synced_from_version_not_in_source_chain``\n- 409: ``retired_edge_type``\n\nError modes:\n- ``vault_not_found`` (404)\n- 400: ``invalid_vault_id``, ``undeclared_key``, ``invalid_sha256``,\n  ``invalid_document_id``, ``invalid_edge_id``\n- ``invalid_parameter`` (422): a malformed item or ``response_mode``\n",
         "inputSchema": {
           "additionalProperties": false,
           "properties": {
@@ -20835,6 +20919,44 @@
                 ],
                 "type": "object"
               },
+              "RetiredEdgeTypeError": {
+                "additionalProperties": false,
+                "description": "The refusal envelope for this error code.",
+                "properties": {
+                  "detail": {
+                    "$ref": "#/$defs/RetiredEdgeTypeErrorDetail"
+                  },
+                  "error": {
+                    "const": "retired_edge_type",
+                    "description": "Machine-readable error code selecting this envelope.",
+                    "type": "string"
+                  },
+                  "message": {
+                    "description": "Human-readable error description.",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "error",
+                  "message",
+                  "detail"
+                ],
+                "type": "object"
+              },
+              "RetiredEdgeTypeErrorDetail": {
+                "additionalProperties": false,
+                "description": "Additional context for this refusal.",
+                "properties": {
+                  "edge_type": {
+                    "description": "Edge type.",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "edge_type"
+                ],
+                "type": "object"
+              },
               "SelfReferentialEdgeError": {
                 "additionalProperties": false,
                 "description": "The refusal envelope for this error code.",
@@ -20977,6 +21099,44 @@
                 ],
                 "type": "object"
               },
+              "UndeclaredEdgeTypeError": {
+                "additionalProperties": false,
+                "description": "The refusal envelope for this error code.",
+                "properties": {
+                  "detail": {
+                    "$ref": "#/$defs/UndeclaredEdgeTypeErrorDetail"
+                  },
+                  "error": {
+                    "const": "undeclared_edge_type",
+                    "description": "Machine-readable error code selecting this envelope.",
+                    "type": "string"
+                  },
+                  "message": {
+                    "description": "Human-readable error description.",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "error",
+                  "message",
+                  "detail"
+                ],
+                "type": "object"
+              },
+              "UndeclaredEdgeTypeErrorDetail": {
+                "additionalProperties": false,
+                "description": "Additional context for this refusal.",
+                "properties": {
+                  "edge_type": {
+                    "description": "Edge type.",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "edge_type"
+                ],
+                "type": "object"
+              },
               "UnknownParameterError": {
                 "additionalProperties": false,
                 "description": "The refusal envelope for this error code.",
@@ -21086,10 +21246,12 @@
                 "invalid_edge_id": "#/$defs/InvalidEdgeIdError",
                 "invalid_parameter": "#/$defs/InvalidParameterError",
                 "invalid_vault_id": "#/$defs/InvalidVaultIdError",
+                "retired_edge_type": "#/$defs/RetiredEdgeTypeError",
                 "self_referential_edge": "#/$defs/SelfReferentialEdgeError",
                 "staging_edge_not_found": "#/$defs/StagingEdgeNotFoundError",
                 "statement_timeout": "#/$defs/StatementTimeoutError",
                 "tbd_policy_edge": "#/$defs/TbdPolicyEdgeError",
+                "undeclared_edge_type": "#/$defs/UndeclaredEdgeTypeError",
                 "unknown_parameter": "#/$defs/UnknownParameterError",
                 "vault_not_found": "#/$defs/VaultNotFoundError"
               },
@@ -21112,6 +21274,9 @@
                 "$ref": "#/$defs/InvalidVaultIdError"
               },
               {
+                "$ref": "#/$defs/RetiredEdgeTypeError"
+              },
+              {
                 "$ref": "#/$defs/SelfReferentialEdgeError"
               },
               {
@@ -21122,6 +21287,9 @@
               },
               {
                 "$ref": "#/$defs/TbdPolicyEdgeError"
+              },
+              {
+                "$ref": "#/$defs/UndeclaredEdgeTypeError"
               },
               {
                 "$ref": "#/$defs/UnknownParameterError"
@@ -21137,7 +21305,7 @@
           "openWorldHint": false,
           "readOnlyHint": false
         },
-        "description": "Confirm or dismiss a staging edge.\n\n``action=\"confirm\"`` promotes the staging edge to production and\nreturns its ``production_edge_id``, distinct from the staging id\npassed in — staging and production tables do not share an id space.\nIts ``rationale_kind`` follows the evidence prefix (else ``manual``).\n``action=\"dismiss\"`` deletes the staging edge without creating a\nproduction edge; a future re-ingest that re-triggers the inference\nrule will re-stage the candidate.\n\nConfirm is idempotent on the natural-key triple ``(source_id,\ntarget_id, edge_type)``: if production already holds that edge,\nconfirm returns the existing production edge's id and consumes the\nstaging row either way. Treat confirm as at-least-once: a retry that\nfinds the staging row gone returns ``staging_edge_not_found``;\n``search`` with ``target=\"edges\"`` shows whether the production edge\nlanded.\n\nError modes:\n- ``invalid_vault_id`` (400)\n- ``vault_not_found`` (404)\n- ``invalid_edge_id`` (400)\n- ``staging_edge_not_found`` (404): already confirmed, already dismissed, or never existed\n- ``invalid_action`` (400): ``detail.known_actions`` names the accepted verbs\n- ``tbd_policy_edge`` (400): the candidate's edge type has a TBD policy\n- ``self_referential_edge`` (400): the candidate has the same source and target document\n- ``invalid_parameter`` (422): a staged ``merged_from`` or ``retracts`` cannot be confirmed\n",
+        "description": "Confirm or dismiss a staging edge.\n\n``action=\"confirm\"`` promotes the candidate and returns a\n``production_edge_id`` distinct from its staging id. The evidence prefix\nsets ``rationale_kind`` (default ``manual``). ``action=\"dismiss\"`` deletes the\ncandidate without creating an edge. Repeating inference on re-ingest\ncan stage it again.\n\nConfirmation is idempotent on ``(source_id, target_id, edge_type)``:\nit returns the existing production id on a match and consumes the\nstaging row either way. A retry after consumption returns\n``staging_edge_not_found``. Use ``search(target=\"edges\")`` to check the write.\n\nError modes:\n- ``invalid_vault_id`` (400)\n- ``vault_not_found`` (404)\n- ``invalid_edge_id`` (400)\n- ``staging_edge_not_found`` (404): already confirmed, already dismissed, or never existed\n- ``invalid_action`` (400): ``detail.known_actions`` names the accepted verbs\n- ``tbd_policy_edge`` (400): the candidate's edge type has a TBD policy\n- ``undeclared_edge_type`` (400): the vault does not define the candidate's edge type\n- ``retired_edge_type`` (409): the vault has disabled writes of the candidate's type\n- ``self_referential_edge`` (400): the candidate has the same source and target document\n- ``invalid_parameter`` (422): a staged ``merged_from`` or ``retracts`` cannot be confirmed\n",
         "inputSchema": {
           "additionalProperties": false,
           "properties": {

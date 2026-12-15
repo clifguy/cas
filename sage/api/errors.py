@@ -2685,6 +2685,30 @@ class EdgeAnchorPolicyViolationError(SAGEError):
         )
 
 
+class UndeclaredEdgeTypeError(SAGEError):
+    """400: the vault has no matching definition for the edge type."""
+
+    def __init__(self, edge_type: str, *, policy_mismatch: bool = False) -> None:
+        message = (
+            "the definition changed; read the vocabulary again"
+            if policy_mismatch
+            else f"Vault does not define edge type '{edge_type}'"
+        )
+        super().__init__("undeclared_edge_type", message, 400, {"edge_type": edge_type})
+
+
+class RetiredEdgeTypeError(SAGEError):
+    """409: the vault has disabled writes of this edge type."""
+
+    def __init__(self, edge_type: str) -> None:
+        super().__init__(
+            "retired_edge_type",
+            f"Edge type '{edge_type}' is retired",
+            409,
+            {"edge_type": edge_type},
+        )
+
+
 class TBDPolicyEdgeError(SAGEError):
     """400: attempted to create an edge whose registry policy is TBD (CAS-ADR-017)."""
 

@@ -22,7 +22,7 @@ import psycopg
 import pytest
 
 from sage.models.enums import EdgeType, PipelineStatus, SourceType
-from sage.models.schemas import Document, Edge, TraverseRequest, TraverseResponse
+from sage.models.schemas import Document, TraverseRequest, TraverseResponse
 from sage.services import graph_ops as graph_ops_module
 from sage.storage.postgres.pool import (
     PostgresConnectionParams,
@@ -31,6 +31,7 @@ from sage.storage.postgres.pool import (
 )
 from sage.storage.postgres.schema import DOCUMENT_COLUMNS
 from tests.helpers.statement_timeout import TimedOutStatement
+from tests.sage.conftest import stored_test_edge
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 
@@ -65,7 +66,7 @@ async def _seed(graph_store, names: list[str], pairs: list[tuple[str, str]]) -> 
     base = datetime.now(timezone.utc) - timedelta(hours=1)
     for i, (src, tgt) in enumerate(pairs):
         await graph_store.insert_edge(
-            Edge(
+            stored_test_edge(
                 id=str(uuid.uuid4()),
                 source_id=_id(src),
                 target_id=_id(tgt),

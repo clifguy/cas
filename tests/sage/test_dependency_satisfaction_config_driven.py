@@ -26,8 +26,9 @@ from types import SimpleNamespace
 
 from sage.config import EMPTY_STATE_SET_RENDERING, VaultConfig
 from sage.models.enums import EdgeType, PipelineStatus, SourceType
-from sage.models.schemas import Document, Edge, PreconditionCheck
+from sage.models.schemas import Document, PreconditionCheck
 from sage.services.graph_ops import GraphOpsService
+from tests.sage.conftest import stored_test_edge
 
 
 def _id(name: str) -> str:
@@ -82,7 +83,7 @@ async def _seed_dependency(graph_store, dep_status: str) -> str:
     await graph_store.insert_document(function_doc)
     await graph_store.insert_document(dep_doc)
     await graph_store.insert_edge(
-        Edge(
+        stored_test_edge(
             id=_eid("edge_dep"),
             source_id=function_doc.id,
             target_id=dep_doc.id,

@@ -34,7 +34,7 @@ import pytest
 from sage.auth import AuthenticatedPrincipal
 from sage.config import SageCoreConfig, StackAuthConfig, VaultConfig
 from sage.models.enums import EdgeType, PipelineStatus, SourceType
-from sage.models.schemas import AssertedAgent, Document, Edge
+from sage.models.schemas import AssertedAgent, Document
 from tests.helpers.write_attribution import (
     VAULT,
     client,
@@ -45,6 +45,7 @@ from tests.helpers.write_attribution import (
     running_app,
     seed,
 )
+from tests.sage.conftest import stored_test_edge
 
 _OWNER = "owner-o"
 _TID = "tid-1"
@@ -221,7 +222,7 @@ async def test_t1_latest_principal_names_takes_the_newest_named_write(graph_stor
     )
     # An edge is a write too: its later snapshot wins over both documents.
     await graph_store.insert_edge(
-        Edge(
+        stored_test_edge(
             id=str(uuid.uuid4()),
             source_id="0000abcd_d_a",
             target_id="0000abcd_d_b",

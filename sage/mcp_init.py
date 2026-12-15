@@ -1084,7 +1084,10 @@ async def initialize_services(
         # GraphOpsService is constructed before IngestionService so the
         # ingestion pipeline can run identifier_mention inference (which writes
         # edges via _create_edge) inside its Stage-2 → Stage-3 transition.
-        graph_ops_service = GraphOpsService(graph_store, config)
+        from sage.models.edge_registry import EdgeTypeRegistry
+
+        registry = EdgeTypeRegistry.from_definitions(await graph_store.list_edge_type_definitions())
+        graph_ops_service = GraphOpsService(graph_store, config, registry)
         ingestion_service = IngestionService(
             graph_store=graph_store,
             lock_manager=lock_manager,

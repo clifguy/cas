@@ -9,6 +9,7 @@ import sys
 from contextlib import asynccontextmanager
 from copy import deepcopy
 from pathlib import Path
+from uuid import uuid4
 
 import httpx
 import psycopg
@@ -117,6 +118,17 @@ async def legacy_schema(conn, vault_id=LEGACY):
     )
 
 
+async def legacy_storage_schema(conn, vault_id):
+    await conn.execute(sql.SQL("CREATE SCHEMA {}").format(sql.Identifier(vault_id)))
+    async with conn.transaction():
+        await conn.execute(
+            sql.SQL("SET LOCAL search_path TO {}, public").format(sql.Identifier(vault_id))
+        )
+        await conn.execute(
+            Path(__file__).with_name("fixtures").joinpath("adr063_main_schema.sql").read_text()
+        )
+
+
 def legacy_file(root, config, vault_id=VAULT):
     path = root / vault_id / "vault_config.yaml"
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -193,7 +205,7 @@ async def test_startup_with_an_unreachable_database_serves_no_vaults(
 
 
 async def test_bootstrap_refuses_an_unmigrated_schema(connection):
-    await legacy_schema(connection)
+    await legacy_storage_schema(connection, LEGACY)
     with pytest.raises(psycopg.errors.ObjectNotInPrerequisiteState, match=LEGACY):
         await bootstrap_schema(connection, schema=LEGACY)
     tables = await (
@@ -202,7 +214,14 @@ async def test_bootstrap_refuses_an_unmigrated_schema(connection):
             (LEGACY,),
         )
     ).fetchall()
-    assert tables == [("documents",)]
+    assert {name for (name,) in tables} == {
+        "documents",
+        "edges",
+        "staging_edges",
+        "document_tags",
+        "chunks",
+        "document_surface",
+    }
 
 
 async def test_failed_create_stores_no_row(connection, config, tmp_path):
@@ -636,7 +655,7 @@ async def convert(path, *, apply=False, legacy_reader=None):
 
 
 async def test_config_import_dry_run_changes_nothing(connection, config, tmp_path):
-    await legacy_schema(connection, VAULT)
+    await legacy_storage_schema(connection, VAULT)
     path = legacy_file(tmp_path, config)
     before = path.read_bytes()
     result = await convert(path)
@@ -685,7 +704,7 @@ async def test_config_import_refuses_a_document_that_does_not_round_trip(
     assert find_spec("sage.maintenance.convert_vault"), "the base has no conversion command"
     from sage.maintenance import convert_vault
 
-    await legacy_schema(connection, VAULT)
+    await legacy_storage_schema(connection, VAULT)
     if problem == "different_id":
         config["vault"]["id"] = "wrong_vault"
     else:
@@ -704,7 +723,7 @@ async def test_config_import_refuses_a_document_that_does_not_round_trip(
 
 
 async def test_convert_vault_leaves_the_legacy_config_in_place(connection, config, tmp_path):
-    await legacy_schema(connection, VAULT)
+    await legacy_storage_schema(connection, VAULT)
     path = legacy_file(tmp_path, config)
     before = (path.read_bytes(), path.stat().st_mtime_ns)
     for apply, action in ((False, "would store"), (True, "stored"), (True, "already stored")):
@@ -722,13 +741,20 @@ async def test_convert_vault_leaves_the_legacy_config_in_place(connection, confi
         )
         out, err = await asyncio.wait_for(process.communicate(), timeout=15)
         assert process.returncode == 0, (out, err)
-        assert json.loads(out)["config_action"] == action
+        report = json.loads(out)
+        assert report["config_action"] == action
+        expected_schema_action = {
+            "would store": "would migrate",
+            "stored": "migrated",
+            "already stored": "already migrated",
+        }[action]
+        assert report["schema_action"] == expected_schema_action
         assert (path.read_bytes(), path.stat().st_mtime_ns) == before
         assert list(path.parent.iterdir()) == [path]
 
 
 async def test_convert_vault_repeat_run_ignores_the_legacy_config(connection, config, tmp_path):
-    await legacy_schema(connection, VAULT)
+    await legacy_storage_schema(connection, VAULT)
     path = legacy_file(tmp_path, config)
     await convert(path, apply=True)
     before = await row(connection)
@@ -742,16 +768,32 @@ async def test_convert_vault_repeat_run_ignores_the_legacy_config(connection, co
             path.unlink()
         replay = await convert(path, legacy_reader=refuse, apply=True)
         assert replay.config_action == "already stored"
+        assert replay.schema_action == "already migrated"
         assert replay.legacy_sha256 is None
         assert await row(connection) == before
 
 
-async def test_convert_vault_never_opens_the_vault_trees(connection, config, tmp_path, monkeypatch):
+async def test_convert_vault_never_opens_the_vault_trees(
+    connection, config, pg_dsn, tmp_path, monkeypatch
+):
     from builtins import open as builtin_open
     from os import scandir
 
-    await legacy_schema(connection, VAULT)
+    from sage.storage.postgres.graph_store import PostgresGraphStore
+    from sage.storage.postgres.pool import pool_from_conninfo
+    from tests.sage.test_traverse_anchors import _id, _seed_docs
+
+    await legacy_storage_schema(connection, VAULT)
     path = legacy_file(tmp_path, config)
+    source, target = _id("conversion_source"), _id("conversion_target")
+    async with pool_from_conninfo(pg_dsn, search_path=f"{VAULT},public") as pool:
+        await _seed_docs(PostgresGraphStore(pool), source, target)
+        async with pool.connection() as conn:
+            await conn.execute(
+                "INSERT INTO edges (id, source_id, target_id, edge_type, created_at) "
+                "VALUES (%s, %s, %s, 'references', %s)",
+                (str(uuid4()), source, target, "2026-12-14T00:00:00+00:00"),
+            )
     forbidden = {Path(config["vault"][key]) for key in ("storage_root", "brain_root")}
 
     def guard(original):
@@ -771,7 +813,12 @@ async def test_convert_vault_never_opens_the_vault_trees(connection, config, tmp
             patches.setattr(Path, method, guard(getattr(Path, method)))
         result = await convert(path, apply=True)
     assert result.config_action == "stored"
+    assert len(result.samples) == 2
+    assert all(sample["status"] == "matched" for sample in result.samples)
     assert all(not path.exists() for path in forbidden)
+    assert await (
+        await connection.execute("SELECT to_regclass('b3_vault.edge_type_definitions')")
+    ).fetchone() == ("b3_vault.edge_type_definitions",)
 
 
 async def test_hosted_config_import_reads_the_config_item_and_leaves_it(
@@ -786,7 +833,7 @@ async def test_hosted_config_import_reads_the_config_item_and_leaves_it(
     assert find_spec("sage.maintenance.convert_vault_cloud"), "the base has no hosted conversion"
     from sage.maintenance import convert_vault_cloud
 
-    await legacy_schema(connection, VAULT)
+    await legacy_storage_schema(connection, VAULT)
     provisioner = mcp_init.resolve_stack_storage_provisioner(mcp_init.get_stack_config())
     legacy = legacy_file(tmp_path, config).read_bytes()
 

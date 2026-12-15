@@ -28,6 +28,7 @@ from sage.models.enums import (
 )
 from sage.models.schemas import Document, Edge, StagingEdge
 from sage.storage.tier3_uniqueness import Tier3UniqueViolation
+from tests.sage.conftest import stored_test_edge
 
 # Skips the whole module if psycopg is absent (the import below pulls it in).
 # The C0/C1 unit tests then run anywhere psycopg is installed; C2+ use the
@@ -79,7 +80,7 @@ def _doc(
 
 
 def _edge(src: str, tgt: str | None, n: int, edge_type: EdgeType = EdgeType.REFERENCES) -> Edge:
-    return Edge(
+    return stored_test_edge(
         id=str(uuid.UUID(int=n)),
         source_id=src,
         target_id=tgt,

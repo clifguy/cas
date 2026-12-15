@@ -144,8 +144,13 @@ class VaultStorageProvisioner(ABC):
         """
 
     @abstractmethod
-    async def list_vault_schemas(self) -> dict[str, bool]:
-        """List schemas containing documents and whether each has a config table."""
+    async def list_vault_schemas(self) -> dict[str, bool | None]:
+        """Classify schemas containing documents as candidates, unmigrated, or empty.
+
+        True is a schema with the config table and edge keys. False identifies
+        an unmigrated vault. None identifies an empty legacy config table.
+        The caller still checks that a candidate has a valid config row.
+        """
 
     @abstractmethod
     async def read_vault_config(self, vault_id: str) -> tuple[dict, int] | None:
@@ -335,20 +340,37 @@ class PostgresVaultStorageProvisioner(VaultStorageProvisioner):
         async with self._plain_connection() as conn:
             return await schema_exists(conn, vault_id)
 
-    async def list_vault_schemas(self) -> dict[str, bool]:
+    async def list_vault_schemas(self) -> dict[str, bool | None]:
         async with self._plain_connection() as conn:
             rows = await conn.execute(
                 """
                 SELECT n.nspname,
                        EXISTS (SELECT 1 FROM pg_class c WHERE c.relnamespace = n.oid
-                               AND c.relname = 'vault_config' AND c.relkind = 'r')
-                FROM pg_namespace n
-                WHERE EXISTS (SELECT 1 FROM pg_class c WHERE c.relnamespace = n.oid
-                              AND c.relname = 'documents' AND c.relkind = 'r')
-                ORDER BY n.nspname
+                                AND c.relname = 'vault_config'
+                                AND c.relkind = 'r') AS has_config_table,
+                       EXISTS (SELECT 1
+                                 FROM pg_constraint k JOIN pg_class c ON c.oid = k.conrelid
+                                WHERE c.relnamespace = n.oid AND c.relname = 'edges'
+                                  AND k.conname = 'edges_edge_type_policy_fkey') AS has_edge_keys
+                  FROM pg_namespace n
+                 WHERE EXISTS (SELECT 1 FROM pg_class c WHERE c.relnamespace = n.oid
+                                AND c.relname = 'documents' AND c.relkind = 'r')
+                 ORDER BY n.nspname
                 """
             )
-            return dict(await rows.fetchall())
+            schemas = {}
+            for name, has_config_table, has_edge_keys in await rows.fetchall():
+                if has_config_table and not has_edge_keys:
+                    present = await conn.execute(
+                        sql.SQL("SELECT EXISTS (SELECT 1 FROM {})").format(
+                            sql.Identifier(name, "vault_config")
+                        )
+                    )
+                    (has_config_row,) = await present.fetchone()
+                    schemas[name] = False if has_config_row else None
+                else:
+                    schemas[name] = has_config_table
+            return schemas
 
     async def read_vault_config(self, vault_id: str) -> tuple[dict, int] | None:
         table = _vault_config_table(vault_id)

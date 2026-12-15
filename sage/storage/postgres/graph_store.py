@@ -38,6 +38,8 @@ from sage.adapters.interfaces import (
     DOCUMENT_FACET_FIELDS,
     NON_CANONICAL_SOURCE_PATH_PATTERN,
     TIER3_FIELD_PREFIX,
+    EdgeTypeNotDefined,
+    EdgeTypeNotWritable,
     FacetFieldCounts,
     GraphStore,
     NaturalKeyConflict,
@@ -62,6 +64,7 @@ from sage.models.schemas import (
     AssertedAgent,
     Document,
     Edge,
+    EdgeDefinition,
     LinkRequest,
     MediaProperties,
     RelocationPointer,
@@ -1303,6 +1306,39 @@ class PostgresGraphStore(GraphStore):
     # Edge operations
     # ------------------------------------------------------------------
 
+    async def list_edge_type_definitions(self) -> list[EdgeDefinition]:
+        rows = await self._fetch_rows(
+            "SELECT name AS edge_type, resolution_policy, origin, writable, description "
+            "FROM edge_type_definitions ORDER BY name"
+        )
+        return [EdgeDefinition.model_validate(row) for row in rows]
+
+    async def count_edge_type_uses(self, name: str) -> tuple[int, int]:
+        row = await self._fetch_one(
+            "SELECT (SELECT count(*) FROM edges WHERE edge_type = %s) AS edge_count, "
+            "(SELECT count(*) FROM staging_edges WHERE edge_type = %s) AS staged_count",
+            (name, name),
+        )
+        return row["edge_count"], row["staged_count"]
+
+    @staticmethod
+    def _raise_edge_type_refusal(exc: pg_errors.IntegrityError, edge_type: str) -> None:
+        constraint = exc.diag.constraint_name
+        if isinstance(exc, pg_errors.ForeignKeyViolation) and constraint in (
+            "edges_edge_type_fkey",
+            "staging_edges_edge_type_fkey",
+            "edges_edge_type_policy_fkey",
+        ):
+            raise EdgeTypeNotDefined(
+                edge_type, policy_mismatch=constraint == "edges_edge_type_policy_fkey"
+            ) from exc
+        if isinstance(exc, pg_errors.CheckViolation) and constraint in (
+            "edges_edge_type_writable",
+            "staging_edges_edge_type_writable",
+        ):
+            raise EdgeTypeNotWritable(edge_type) from exc
+        raise exc
+
     async def insert_edge(self, edge: Edge, on_conflict: OnConflict = "raise") -> tuple[Edge, bool]:
         with self._query_timer.measure("insert_edge"):
             try:
@@ -1325,6 +1361,8 @@ class PostgresGraphStore(GraphStore):
                         edge.source_id, edge.target_id, edge.edge_type.value
                     ) from exc
                 raise
+            except pg_errors.IntegrityError as exc:
+                self._raise_edge_type_refusal(exc, edge.edge_type.value)
             return edge, True
 
     async def _exec_insert_edge(self, conn: Any, edge: Edge) -> None:
@@ -1401,6 +1439,8 @@ class PostgresGraphStore(GraphStore):
                     edge.source_id, edge.target_id, edge.edge_type.value
                 ) from exc
             raise
+        except pg_errors.IntegrityError as exc:
+            self._raise_edge_type_refusal(exc, edge.edge_type.value)
         return await self.get_document(predecessor_id)
 
     async def insert_with_supersede_atomic(
@@ -1441,6 +1481,8 @@ class PostgresGraphStore(GraphStore):
                     edge.source_id, edge.target_id, edge.edge_type.value
                 ) from exc
             raise
+        except pg_errors.IntegrityError as exc:
+            self._raise_edge_type_refusal(exc, edge.edge_type.value)
         return inserted, updated_pred
 
     async def get_edges_by_source(self, source_id: str, edge_type: str | None = None) -> list[Edge]:
@@ -1629,6 +1671,8 @@ class PostgresGraphStore(GraphStore):
                         merged_from_edge.edge_type.value,
                     ) from exc
                 raise
+            except pg_errors.IntegrityError as exc:
+                self._raise_edge_type_refusal(exc, merged_from_edge.edge_type.value)
 
     async def read_link_context(
         self, request: LinkRequest, policy: ResolutionPolicy
@@ -1988,6 +2032,8 @@ class PostgresGraphStore(GraphStore):
                         edge.source_id, edge.target_id, edge.edge_type.value
                     ) from exc
                 raise
+            except pg_errors.IntegrityError as exc:
+                self._raise_edge_type_refusal(exc, edge.edge_type.value)
             return edge, True
 
     async def _find_staging_edge_by_natural_key(
@@ -2306,7 +2352,7 @@ class PostgresGraphStore(GraphStore):
     async def measured_byte_size(self) -> int:
         """Live total relation size of the graph tables (heap + indexes + toast).
 
-        Sums documents, edges, staging_edges and document_tags --
+        Sums documents, edges, staging_edges, document_tags and edge_type_definitions --
         the tables that constitute the graph store. ``chunks`` (the content
         store) is deliberately excluded; that footprint is reported through
         ``ContentStore.measured_byte_size`` instead. ``to_regclass`` resolves
@@ -2318,7 +2364,7 @@ class PostgresGraphStore(GraphStore):
             value = await self._fetch_scalar(
                 "SELECT COALESCE(SUM(pg_total_relation_size(to_regclass(t.name))), 0) "
                 "FROM (VALUES ('documents'), ('edges'), ('staging_edges'), "
-                "('document_tags')) AS t(name)"
+                "('document_tags'), ('edge_type_definitions')) AS t(name)"
             )
             return int(value)
 

@@ -132,6 +132,7 @@ async def _seed_ab_worked_example(graph_store, graph_ops_service) -> str:
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.usefixtures("optional_edge_types")
 async def test_cr_029_merged_from_accepts_chain_first_and_chain_head(
     graph_store, graph_ops_service
 ):
@@ -165,6 +166,7 @@ async def test_cr_029_merged_from_accepts_chain_first_and_chain_head(
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.usefixtures("optional_edge_types")
 async def test_cr_030_merged_from_rejects_non_terminal_predecessor(graph_store, graph_ops_service):
     await _seed_ab_worked_example(graph_store, graph_ops_service)
     await _seed_docs(graph_store, _id("c1"))
@@ -190,6 +192,7 @@ async def test_cr_030_merged_from_rejects_non_terminal_predecessor(graph_store, 
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.usefixtures("optional_edge_types")
 async def test_cr_031_merged_from_rejects_non_first_successor(graph_store, graph_ops_service):
     await _seed_ab_worked_example(graph_store, graph_ops_service)
     # Build a Chain C with c1 <- c2 so c2 has an outbound supersedes edge.
@@ -217,6 +220,7 @@ async def test_cr_031_merged_from_rejects_non_first_successor(graph_store, graph
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.usefixtures("optional_edge_types")
 async def test_cr_032_merged_from_tombstones_atomically(graph_store, graph_ops_service):
     covers_id = await _seed_ab_worked_example(graph_store, graph_ops_service)
     await _seed_docs(graph_store, _id("c1"))
@@ -259,6 +263,7 @@ async def test_cr_032_merged_from_tombstones_atomically(graph_store, graph_ops_s
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.usefixtures("optional_edge_types")
 async def test_cr_033_query_from_successor_does_not_inherit(graph_store, graph_ops_service):
     await _seed_ab_worked_example(graph_store, graph_ops_service)
     await _seed_docs(graph_store, _id("c1"), _id("c2"))
@@ -288,6 +293,7 @@ async def test_cr_033_query_from_successor_does_not_inherit(graph_store, graph_o
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.usefixtures("optional_edge_types")
 async def test_cr_034_query_at_merge_boundary_surfaces(graph_store, graph_ops_service):
     await _seed_ab_worked_example(graph_store, graph_ops_service)
     await _seed_docs(graph_store, _id("c1"))
@@ -316,6 +322,7 @@ async def test_cr_034_query_at_merge_boundary_surfaces(graph_store, graph_ops_se
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.usefixtures("optional_edge_types")
 async def test_cr_035_time_travel_query_pre_merge_surfaces(graph_store, graph_ops_service):
     await _seed_ab_worked_example(graph_store, graph_ops_service)
     await _seed_docs(graph_store, _id("c1"))
@@ -344,6 +351,7 @@ async def test_cr_035_time_travel_query_pre_merge_surfaces(graph_store, graph_op
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.usefixtures("optional_edge_types")
 async def test_cr_036_merged_from_rejects_anchor_fields(graph_store, graph_ops_service):
     await _seed_ab_worked_example(graph_store, graph_ops_service)
     await _seed_docs(graph_store, _id("c1"))
@@ -377,6 +385,7 @@ async def test_cr_036_merged_from_rejects_anchor_fields(graph_store, graph_ops_s
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.usefixtures("optional_edge_types")
 async def test_tombstone_suppresses_strict_downstream_version(graph_store, graph_ops_service):
     await _seed_ab_worked_example(graph_store, graph_ops_service)
     await _seed_docs(graph_store, _id("c1"))

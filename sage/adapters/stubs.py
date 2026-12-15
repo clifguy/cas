@@ -17,6 +17,8 @@ from sage.adapters.interfaces import (
     ContentStore,
     ContentStoreOptimizeSnapshot,
     DocumentSurface,
+    EdgeTypeNotDefined,
+    EdgeTypeNotWritable,
     EmbeddingProvider,
     FacetFieldCounts,
     GraphStore,
@@ -32,9 +34,10 @@ from sage.models.coverage import (
     canonical_configuration_hash,
 )
 from sage.models.discovery import EvidencePackage
+from sage.models.edge_registry import EdgeTypeRegistry
 from sage.models.enums import ResolutionPolicy
 from sage.models.graph_rows import EdgeQueryRow, LinkReadContext, OnConflict
-from sage.models.schemas import Document, Edge, LinkRequest, StagingEdge
+from sage.models.schemas import Document, Edge, EdgeDefinition, LinkRequest, StagingEdge
 from sage.temporal import TemporalFormat
 
 
@@ -1081,6 +1084,11 @@ class StubGraphStore(GraphStore):
         self._passage_division_examined: dict[str, str] = {}
         self._edges: dict[str, Edge] = {}
         self._staging: dict[str, StagingEdge] = {}
+        self._edge_type_definitions = {
+            entry.edge_type: entry
+            for entry in EdgeTypeRegistry.default().entries()
+            if entry.origin != "auxiliary"
+        }
         self.close_calls: int = 0
 
     @staticmethod
@@ -1242,6 +1250,25 @@ class StubGraphStore(GraphStore):
         raise self._unsupported("find_chain_heads_with_tier3_value")
 
     # --- Edges ---
+    async def list_edge_type_definitions(self) -> list[EdgeDefinition]:
+        return [self._edge_type_definitions[name] for name in sorted(self._edge_type_definitions)]
+
+    async def count_edge_type_uses(self, name: str) -> tuple[int, int]:
+        return (
+            sum(edge.edge_type == name for edge in self._edges.values()),
+            sum(edge.edge_type == name for edge in self._staging.values()),
+        )
+
+    def _require_edge_definition(self, edge: Edge | StagingEdge) -> None:
+        name = edge.edge_type.value
+        definition = self._edge_type_definitions.get(name)
+        if definition is None:
+            raise EdgeTypeNotDefined(name)
+        if isinstance(edge, Edge) and definition.resolution_policy != edge.resolution_policy:
+            raise EdgeTypeNotDefined(name, policy_mismatch=True)
+        if not definition.writable:
+            raise EdgeTypeNotWritable(name)
+
     async def insert_edge(self, edge: Edge, on_conflict: OnConflict = "raise") -> tuple[Edge, bool]:
         existing = await self.find_edge_by_natural_key(
             edge.source_id, edge.target_id, edge.edge_type
@@ -1250,6 +1277,7 @@ class StubGraphStore(GraphStore):
             if on_conflict == "noop":
                 return existing, False
             raise ValueError("edge natural key already exists")
+        self._require_edge_definition(edge)
         self._edges[edge.id] = edge
         return edge, True
 
@@ -1468,6 +1496,7 @@ class StubGraphStore(GraphStore):
                 if on_conflict == "noop":
                     return e, False
                 raise ValueError("staging edge natural key already exists")
+        self._require_edge_definition(edge)
         self._staging[edge.id] = edge
         return edge, True
 

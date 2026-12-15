@@ -53,7 +53,6 @@ from sage.models.schemas import (
     Document,
     DocumentSummary,
     DocumentSummaryLight,
-    Edge,
     EdgeHit,
     FacetHit,
     RelocationPointer,
@@ -69,6 +68,7 @@ from sage.services.retrieval import (
     _apply_facets_budget_hint,
     _serialized_response_bytes,
 )
+from tests.sage.conftest import stored_test_edge
 
 _DOC_ID_RE = re.compile(r"^[0-9a-f]{8}_[a-z0-9_]+$")
 
@@ -6389,7 +6389,7 @@ async def _seed_edge_fixture(graph_store, *, total_edges: int = 8):
         await graph_store.insert_document(_make_doc(target))
         eid = str(_uuid.uuid4())
         await graph_store.insert_edge(
-            Edge(
+            stored_test_edge(
                 id=eid,
                 source_id=src,
                 target_id=target,
@@ -6493,7 +6493,7 @@ async def test_catalog_edges_full_carries_the_stored_creation_time(graph_store, 
     await graph_store.insert_document(_make_doc(src))
     await graph_store.insert_document(_make_doc(tgt))
     await graph_store.insert_edge(
-        Edge(
+        stored_test_edge(
             id=str(_uuid.uuid4()),
             source_id=src,
             target_id=tgt,
@@ -6607,7 +6607,7 @@ async def test_bh_144_catalog_edges_limit_zero_returns_count_without_rows(
     await graph_store.insert_document(_make_doc(other_src))
     await graph_store.insert_document(_make_doc(other_tgt))
     await graph_store.insert_edge(
-        Edge(
+        stored_test_edge(
             id=str(_uuid.uuid4()),
             source_id=other_src,
             target_id=other_tgt,
@@ -6655,7 +6655,7 @@ async def test_catalog_edges_sort_default_is_created_at_desc(graph_store, retrie
     for t, ts in zip(targets, timestamps):
         eid = str(_uuid.uuid4())
         await graph_store.insert_edge(
-            Edge(
+            stored_test_edge(
                 id=eid,
                 source_id=src,
                 target_id=t,

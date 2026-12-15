@@ -166,6 +166,9 @@ class _RecordingBootstrapConn:
     async def fetchone(self) -> tuple[str]:
         return ("0.8.0",)
 
+    async def fetchall(self) -> list[tuple[str, str]]:
+        return []
+
     def transaction(self) -> "_RecordingBootstrapConn":
         self.transaction_start = len(self.statements)
         return self

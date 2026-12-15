@@ -159,6 +159,20 @@ _CONFORMANCE_STREAMS: Final[str] = (
 
 KNOWN_TEST_REMOVALS: Final[dict[str, str]] = {
     (
+        "tests/app/test_sage_api_additions.py::TestStagingEdges::test_refused_confirmation_kee"
+        "ps_candidate_on_both_surfaces_and_dismissal_works[authoritative_for-400-tbd_policy_ed"
+        "ge]"
+    ): "The reserved candidate is now refused at the staging insert and has its own refusal test",
+    (
+        "tests/sage/test_traverse_anchors.py::test_legacy_references_edge_surfaces_without_anchors"
+    ): "Migrated stores require a policy and legacy traversal is covered by conversion tests",
+    (
+        "tests/sage/test_traverse_anchors.py::test_legacy_covers_edge_surfaces_without_anchors"
+    ): "Migrated stores require a policy and legacy traversal is covered by conversion tests",
+    (
+        "tests/sage/test_traverse_anchors.py::test_legacy_and_anchored_edges_coexist_in_traverse"
+    ): "Migrated stores require a policy and legacy traversal is covered by conversion tests",
+    (
         "tests/sage/maintenance/test_open_vault_stores.py::test_loaded_config_id_confirms_the_match"
     ): "The database constraint now refuses a stored configuration with a mismatched vault id",
     (

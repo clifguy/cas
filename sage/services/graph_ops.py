@@ -8,19 +8,26 @@ import logging
 import uuid
 from datetime import datetime, timezone
 
-from sage.adapters.interfaces import GraphStore, NaturalKeyConflict
+from sage.adapters.interfaces import (
+    EdgeTypeNotDefined,
+    EdgeTypeNotWritable,
+    GraphStore,
+    NaturalKeyConflict,
+)
 from sage.api.errors import (
     DocumentNotFoundError,
     EdgeAnchorPolicyViolationError,
     EdgeNotFoundError,
     MergedFromValidationError,
     PipelineIncompleteError,
+    RetiredEdgeTypeError,
     RetractTargetNotEdgeError,
     SAGEError,
     SelfReferentialEdgeError,
     SyncedFromInapplicableEdgeType,
     SyncedFromVersionNotInSourceChain,
     TBDPolicyEdgeError,
+    UndeclaredEdgeTypeError,
 )
 from sage.config import VaultConfig, render_state_set
 from sage.models.edge_registry import EdgeTypeRegistry
@@ -460,13 +467,44 @@ class GraphOpsService:
         already exists) or for the would-be-create path (with the
         nil-UUID sentinel id). No persistence.
         """
-        policy = self._edge_type_registry.policy_for(request.edge_type)
+        try:
+            return await self._write_edge(request, on_conflict=on_conflict)
+        except EdgeTypeNotDefined as exc:
+            raise UndeclaredEdgeTypeError(
+                exc.edge_type, policy_mismatch=exc.policy_mismatch
+            ) from exc
+        except EdgeTypeNotWritable as exc:
+            raise RetiredEdgeTypeError(exc.edge_type) from exc
+
+    async def _write_edge(self, request: LinkRequest, *, on_conflict: str) -> LinkResponse:
+        name = request.edge_type.value
+        definition = self._edge_type_registry.definition_for(request.edge_type)
+        if definition is None:
+            raise UndeclaredEdgeTypeError(name)
+        policy = definition.resolution_policy
+        if policy == ResolutionPolicy.TBD:
+            raise TBDPolicyEdgeError(name)
 
         async with self._link_lock:
+            if not definition.writable:
+                existing = await self._store.find_edge_by_natural_key(
+                    request.source_id,
+                    request.target_id,
+                    name,
+                )
+                if existing is not None and on_conflict == "noop":
+                    return LinkResponse(
+                        edge=existing,
+                        created=False,
+                        existing_rationale=existing.rationale,
+                        dry_run=request.dry_run,
+                    )
+                raise RetiredEdgeTypeError(name)
+
             ctx = await self._store.read_link_context(request, policy)
 
             # Error order preserves pre-batching behavior: document
-            # existence → self-ref → target existence → TBD → shape →
+            # existence → self-ref → target existence → shape →
             # retracted-edge existence → merged_from chain positions →
             # anchor lineage.
             if not ctx.source_exists:
@@ -477,9 +515,6 @@ class GraphOpsService:
                     raise SelfReferentialEdgeError(request.source_id)
                 if request.target_id is not None and not ctx.target_exists:
                     raise DocumentNotFoundError(request.target_id)
-
-            if policy == ResolutionPolicy.TBD:
-                raise TBDPolicyEdgeError(request.edge_type.value)
 
             self._validate_link_request_shape(request, policy)
 

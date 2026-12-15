@@ -14,6 +14,8 @@ import re
 import uuid
 from datetime import datetime, timedelta, timezone
 
+import pytest
+
 from sage.models.enums import (
     EdgeType,
     PipelineStatus,
@@ -140,6 +142,7 @@ async def _seed_retract_setup(graph_store, graph_ops_service, retract_anchor: st
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.usefixtures("optional_edge_types")
 async def test_cr_023_retracts_suppresses_downstream_of_anchor(graph_store, graph_ops_service):
     await _seed_retract_setup(graph_store, graph_ops_service)
 
@@ -159,6 +162,7 @@ async def test_cr_023_retracts_suppresses_downstream_of_anchor(graph_store, grap
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.usefixtures("optional_edge_types")
 async def test_cr_024_retracts_does_not_suppress_upstream_of_anchor(graph_store, graph_ops_service):
     await _seed_retract_setup(graph_store, graph_ops_service)
 
@@ -178,6 +182,7 @@ async def test_cr_024_retracts_does_not_suppress_upstream_of_anchor(graph_store,
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.usefixtures("optional_edge_types")
 async def test_cr_025_retracts_is_one_sided(graph_store, graph_ops_service):
     await _seed_retract_setup(graph_store, graph_ops_service)
 
@@ -197,6 +202,7 @@ async def test_cr_025_retracts_is_one_sided(graph_store, graph_ops_service):
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.usefixtures("optional_edge_types")
 async def test_cr_026_multiple_retracts_any_in_lineage_suppresses(graph_store, graph_ops_service):
     covers, _ = await _seed_retract_setup(graph_store, graph_ops_service)
     # Add a second retracts anchored at a5.
@@ -249,6 +255,7 @@ async def test_cr_026_multiple_retracts_any_in_lineage_suppresses(graph_store, g
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.usefixtures("optional_edge_types")
 async def test_cr_027_retracts_edge_itself_traversable(graph_store, graph_ops_service):
     _, retracts_edge = await _seed_retract_setup(graph_store, graph_ops_service)
 
@@ -310,11 +317,12 @@ async def test_cr_028_retracts_of_supersedes_edge_does_not_affect_chain(
 # CR-053: retracts suppression applies to transitive_target edges
 # ---------------------------------------------------------------------------
 
-from sage.models.edge_registry import EdgeTypeRegistry  # noqa: E402
 from sage.services.graph_ops import GraphOpsService  # noqa: E402
 
 
-async def test_cr_053_retracts_suppresses_transitive_target_edge(graph_store, minimal_config):
+async def test_cr_053_retracts_suppresses_transitive_target_edge(
+    graph_store, minimal_config, target_edge_registry
+):
     """Retracts must suppress transitive_target edges the same way it
     suppresses transitive_source / transitive_both: when the retract
     anchor is in the query start's supersedes lineage.
@@ -324,22 +332,7 @@ async def test_cr_053_retracts_suppresses_transitive_target_edge(graph_store, mi
     retract, outbound from a3 surfaces b2. With the retract in force,
     outbound from a3 is empty.
     """
-    registry = EdgeTypeRegistry(
-        {
-            EdgeType.SUPERSEDES: ResolutionPolicy.NONE,
-            EdgeType.RETRACTS: ResolutionPolicy.NONE,
-            EdgeType.MERGED_FROM: ResolutionPolicy.NONE,
-            EdgeType.DERIVED_FROM: ResolutionPolicy.TRANSITIVE_SOURCE,
-            EdgeType.INSTANTIATED_FROM: ResolutionPolicy.TRANSITIVE_BOTH,
-            EdgeType.REFERENCES: ResolutionPolicy.TRANSITIVE_BOTH,
-            EdgeType.COVERS: ResolutionPolicy.TRANSITIVE_BOTH,
-            EdgeType.BUNDLES_WITH: ResolutionPolicy.TRANSITIVE_BOTH,
-            EdgeType.DEPENDS_ON: ResolutionPolicy.TRANSITIVE_BOTH,
-            EdgeType.AUTHORITATIVE_FOR: ResolutionPolicy.TRANSITIVE_TARGET,
-            EdgeType.SYNC_TARGET: ResolutionPolicy.TBD,
-        }
-    )
-    service = GraphOpsService(graph_store, minimal_config, edge_type_registry=registry)
+    service = GraphOpsService(graph_store, minimal_config, target_edge_registry)
 
     await _seed_docs(graph_store, _id("a3"), _id("b1"), _id("b2"))
     await _seed_supersedes_chain(graph_store, [_id("b1"), _id("b2")])
@@ -349,7 +342,7 @@ async def test_cr_053_retracts_suppresses_transitive_target_edge(graph_store, mi
             LinkRequest(
                 source_id=_id("a3"),
                 target_id=_id("b2"),
-                edge_type=EdgeType.AUTHORITATIVE_FOR,
+                edge_type=EdgeType.INSTANTIATED_FROM,
                 target_valid_from_version=_id("b2"),
             )
         )
@@ -359,7 +352,7 @@ async def test_cr_053_retracts_suppresses_transitive_target_edge(graph_store, mi
     baseline = await service.traverse(
         TraverseRequest(
             start_id=_id("a3"),
-            edge_type=EdgeType.AUTHORITATIVE_FOR,
+            edge_type=EdgeType.INSTANTIATED_FROM,
             direction=TraversalDirection.OUTBOUND,
             depth=2,
         )
@@ -382,7 +375,7 @@ async def test_cr_053_retracts_suppresses_transitive_target_edge(graph_store, mi
     suppressed = await service.traverse(
         TraverseRequest(
             start_id=_id("a3"),
-            edge_type=EdgeType.AUTHORITATIVE_FOR,
+            edge_type=EdgeType.INSTANTIATED_FROM,
             direction=TraversalDirection.OUTBOUND,
             depth=2,
         )
