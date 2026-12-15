@@ -75,8 +75,8 @@ lifecycle unchanged. When confirmation refuses a candidate with
 `retired_edge_type` or `undeclared_edge_type`, the candidate remains available
 for dismissal.
 
-Runs the order-sensitive batch comparisons (version_chain and
-filename_code_match) when true. Configured identifier-mention rules always run
-during indexing on every batch or single ingest. No request can opt out. Read
-mention edges or candidates after the response. The batch summary excludes
-them.
+The `infer_edges` switch controls only the order-sensitive
+`version_chain` and `filename_code_match` batch comparisons. Configured
+identifier-mention rules always run during indexing on batch and single
+ingest. No request can opt out. Read mention edges or candidates after
+the response. The batch summary excludes them.

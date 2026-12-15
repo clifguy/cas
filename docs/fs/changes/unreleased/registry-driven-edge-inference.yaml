@@ -17,3 +17,7 @@ for_callers: >-
   chain repair would remove a non-version-chain edge. Confirming a staged
   supersedes still writes an ordinary edge with policy none and leaves the
   predecessor’s lifecycle unchanged.
+  The batch infer_edges switch controls only version-chain and filename
+  comparisons. Configured identifier-mention rules always run during indexing
+  on batch and single ingest. Read mention edges or candidates after the
+  response. The batch summary excludes them.

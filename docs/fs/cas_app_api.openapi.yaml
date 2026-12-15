@@ -220,8 +220,9 @@ paths:
         Three-phase pipeline:
 
 
-        - Phase 1: build the edge plan from the supplied parsed_metadata
-          and the existing vault graph when infer_edges is true.
+        - Phase 1: when `infer_edges` is true, use the supplied parsed_metadata
+          and existing vault graph for the order-sensitive `version_chain`
+          and `filename_code_match` batch comparisons.
 
         - Phase 2: per-file sequential ingestion with metadata application
           and per-file error isolation (one failure does not abort the
@@ -237,11 +238,9 @@ paths:
           (EdgeWarning entries).
 
 
-        Runs the order-sensitive batch comparisons (version_chain and
-        filename_code_match) when true. Configured identifier-mention rules always run
-        during indexing on every batch or single ingest. No request can opt out. Read
-        mention edges or candidates after the response. The batch summary excludes
-        them.
+        Configured identifier-mention rules always run during indexing on batch and single
+        ingest. No request can opt out. Read mention edges or candidates after
+        the response. The batch summary excludes them.
 
 
         Response is `text/event-stream` with two event types:
