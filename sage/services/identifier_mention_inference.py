@@ -1,7 +1,7 @@
 """Identifier-mention edge inference.
 
 Scans a document's projected body text for vault-config-declared identifier
-patterns and writes Tier-1 ``references`` edges to the resolved targets.
+patterns and writes or stages edges of the configured types and tiers.
 Invoked by ``IngestionService`` after Stage 2 (indexing) completes so all
 ingest pathways -- bulk ingest and per-document ``ingest_document`` -- honor
 the same vault behavior.
@@ -13,7 +13,7 @@ Two public entry points:
   by the backfill script's dry-run mode and by tests that want to inspect
   the planner output.
 * ``infer_identifier_mentions_for_document`` -- runs the planner and
-  writes each resulting edge via ``GraphOpsService._create_edge`` so
+  uses the shared ordinary edge writer or stages a candidate so
   re-ingest does not duplicate edges. Manual edges with the same natural
   key are preserved by ``_create_edge``'s noop-on-conflict semantics.
   This is what ``IngestionService._infer_identifier_mention_edges``
@@ -204,6 +204,23 @@ async def _resolve_identifier(
 type MentionCacheKey = tuple[str, str, tuple[str, ...], tuple[tuple[str, str], ...], str | None]
 
 
+def effective_mention_patterns(
+    edge_inference_config: object,
+    registry: EdgeTypeRegistry,
+    warnings: list[EdgeWarning],
+    *,
+    source: str = "",
+) -> list[tuple[str, int, dict]]:
+    """Select patterns using the same rules as identifier-mention planning."""
+    return [
+        (edge_type, tier, pattern)
+        for edge_type, tier, rule in effective_rules(
+            edge_inference_config, "identifier_mention", registry, warnings, source=source
+        )
+        for pattern in enabled_patterns(rule)
+    ]
+
+
 async def plan_identifier_mention_edges(
     *,
     source_doc_id: str,
@@ -217,12 +234,8 @@ async def plan_identifier_mention_edges(
 ) -> list[PlannedIdentifierMention]:
     """Resolve configured identifier mentions without writing edges."""
     diagnostics: list[EdgeWarning] = []
-    rules = effective_rules(
-        edge_inference_config,
-        "identifier_mention",
-        registry,
-        diagnostics,
-        source=source_doc_id,
+    patterns = effective_mention_patterns(
+        edge_inference_config, registry, diagnostics, source=source_doc_id
     )
     for warning in diagnostics:
         logger.warning(
@@ -234,11 +247,6 @@ async def plan_identifier_mention_edges(
         )
     if warnings is not None:
         warnings.extend(diagnostics)
-    patterns = [
-        (edge_type, tier, pattern)
-        for edge_type, tier, rule in rules
-        for pattern in enabled_patterns(rule)
-    ]
     return await _resolve_patterns(
         source_doc_id,
         body_text,

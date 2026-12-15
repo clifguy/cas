@@ -78,15 +78,16 @@ from sage.adapters.stubs import (
 )
 from sage.config import (
     VaultConfig,
-    enabled_identifier_mention_patterns,
     identifier_mention_pattern_warnings,
 )
 from sage.mcp_init import SAGEServices
+from sage.models.edge_registry import EdgeTypeRegistry
 from sage.models.enums import EdgeType, RationaleKind, SourceType
 from sage.models.schemas import Document, IngestRequest, LinkRequest
 from sage.services.batch_ingest import BatchIngestService, FileDescriptor
 from sage.services.identifier_mention_inference import (
     IDENTIFIER_MENTION_RATIONALE_PREFIX,
+    effective_mention_patterns,
     infer_identifier_mentions_for_document,
     plan_reference_reconcile,
 )
@@ -271,8 +272,23 @@ def _patterns_the_engine_would_apply(config: dict) -> list[dict]:
     information — leaving it in would red the pin on a config that spells
     out a default the engine treats as identical.
     """
-    patterns = enabled_identifier_mention_patterns(config.get("edge_inference"))
-    return [{k: v for k, v in pattern.items() if k != "enabled"} for pattern in patterns]
+    patterns = effective_mention_patterns(
+        config.get("edge_inference"), EdgeTypeRegistry.default(), []
+    )
+    return [
+        {k: v for k, v in pattern.items() if k != "enabled"}
+        for edge_type, _, pattern in patterns
+        if edge_type == "references"
+    ]
+
+
+def test_canonical_pattern_selection_requires_a_usable_references_assignment():
+    rule = {"method": "identifier_mention", "patterns": CAS_IDENTIFIER_MENTION_PATTERNS}
+    assignment = {"edge_type": "references", "tier": 1, "inference_rules": [rule]}
+    config = {"edge_inference": {"tier_assignments": [assignment]}}
+    assert _patterns_the_engine_would_apply(config) == CAS_IDENTIFIER_MENTION_PATTERNS
+    assignment["edge_type"] = "retracts"
+    assert _patterns_the_engine_would_apply(config) == []
 
 
 def test_cas_vault_config_matches_canonical_patterns() -> None:

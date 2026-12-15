@@ -6366,9 +6366,10 @@ class BatchIngestUploadMetadata(BaseModel):
     infer_edges: bool = Field(
         default=True,
         description=(
-            "When true, run two-phase edge inference across the batch after "
-            "ingestion (Tier 1 supersedes via version_chain; Tier 2 covers "
-            "via filename_code_match). When false, no edges are inferred."
+            "Runs the order-sensitive batch comparisons (version_chain and "
+            "filename_code_match) when true. Configured identifier-mention rules always run "
+            "during indexing on every batch or single ingest. No request can opt out. Read "
+            "mention edges or candidates after the response. The batch summary excludes them."
         ),
     )
     needs_review: bool = Field(
@@ -6461,6 +6462,7 @@ class EdgeWarning(BaseModel):
             "or filename the caller supplied, never a server-side resolved or "
             "staging location, the same spelling the `errors` entry for that "
             "file carries in `source_path`."
+            " Empty when a rule is skipped before it identifies a pair."
         ),
     )
     target: str = Field(
@@ -6472,6 +6474,7 @@ class EdgeWarning(BaseModel):
             "file carries in `source_path`. Both endpoints are reported as "
             "file references under that reason, including one that did "
             "resolve."
+            " Empty when a rule is skipped before it identifies a pair."
         ),
     )
     edge_type: str = Field(
@@ -6641,10 +6644,10 @@ class SummaryEvent(BaseModel):
     edge_warnings: list[EdgeWarning] | None = Field(
         default=None,
         description=(
-            "Warnings from post-ingest edge resolution, one entry per "
-            "affected edge; each names the source, target, edge type, a "
-            "machine-readable reason, and a human-readable detail. Present "
-            "only when warnings were produced."
+            "Warnings from batch edge planning and resolution. Each names the edge type, a "
+            "machine-readable reason, and a human-readable detail. Source and target are empty "
+            "when a rule is skipped before it identifies a pair. Present only when warnings "
+            "were produced."
         ),
     )
     dry_run: bool = Field(

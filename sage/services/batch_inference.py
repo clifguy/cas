@@ -9,7 +9,7 @@ inference pass.
 
 Active inference methods:
   - version_chain: Tier 1, supersedes edges. Linear chain only.
-  - filename_code_match: Tier 2, covers edges. Workflow -> content direction.
+  - filename_code_match: configured type and tier, workflow to content.
 
 Public entry points:
 

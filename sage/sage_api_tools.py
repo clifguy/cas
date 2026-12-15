@@ -2363,19 +2363,9 @@ def register_sage_tools(
     async def list_staging_edges(vault_id: VaultIdParam) -> dict:
         """List Tier 2 suggested edges awaiting review.
 
-        SAGE's edge-inference subsystem runs edges through tiers
-        defined in ``edge_inference.tier_assignments``:
-
-        - **Tier 1** (e.g. ``supersedes`` via version_chain, ``sync_target``
-          via re_ingestion): high-confidence inferences. Created
-          directly as production edges; do not appear here.
-        - **Tier 2** (e.g. ``references`` via identifier_mention or the
-          superseded content_reference placeholder, ``covers`` via
-          filename_code_match): inferred edges that require human review.
-          Land in the staging-edge table; surfaced by this tool until
-          confirmed or dismissed.
-        - **Tier 3**: agent-supplied edges (``derived_from``,
-          ``depends_on``); not inferred, so do not pass through staging.
+        Tier 2 filename and identifier-mention rules stage their configured
+        type. Version-chain repairs can also stage candidates. Tier 1 writes
+        production edges and tier 3 leaves creation to the caller.
 
         Each staging edge carries the source/target ids, edge_type,
         and the inference rule + evidence that produced it. The result

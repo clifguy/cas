@@ -74,3 +74,9 @@ uses an ordinary edge write with policy `none` and leaves the predecessor's
 lifecycle unchanged. When confirmation refuses a candidate with
 `retired_edge_type` or `undeclared_edge_type`, the candidate remains available
 for dismissal.
+
+Runs the order-sensitive batch comparisons (version_chain and
+filename_code_match) when true. Configured identifier-mention rules always run
+during indexing on every batch or single ingest. No request can opt out. Read
+mention edges or candidates after the response. The batch summary excludes
+them.

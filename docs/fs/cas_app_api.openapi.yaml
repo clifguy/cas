@@ -221,8 +221,7 @@ paths:
 
 
         - Phase 1: build the edge plan from the supplied parsed_metadata
-          and the existing vault graph (version_chain Tier 1 supersedes,
-          filename_code_match Tier 2 covers).
+          and the existing vault graph when infer_edges is true.
 
         - Phase 2: per-file sequential ingestion with metadata application
           and per-file error isolation (one failure does not abort the
@@ -236,6 +235,13 @@ paths:
           the transition. Drops are counted in the summary's
           `edges_dropped` and reported per edge in `edge_warnings`
           (EdgeWarning entries).
+
+
+        Runs the order-sensitive batch comparisons (version_chain and
+        filename_code_match) when true. Configured identifier-mention rules always run
+        during indexing on every batch or single ingest. No request can opt out. Read
+        mention edges or candidates after the response. The batch summary excludes
+        them.
 
 
         Response is `text/event-stream` with two event types:
@@ -622,7 +628,7 @@ components:
       type: object
       additionalProperties: false
       required: [vault_id, files]
-      description: Request body for the batch-ingest endpoint; identifies the target vault and the files to ingest with optional edge inference.
+      description: Request body for the batch-ingest endpoint; identifies the target vault and the files to ingest with optional batch edge comparisons.
       properties:
         vault_id:
           type: string
@@ -637,10 +643,11 @@ components:
           type: boolean
           default: true
           description: >-
-            When true, the post-ingest phase runs version_chain (Tier 1
-            supersedes) and filename_code_match (Tier 2 covers) edge
-            inference. When false, edges are not inferred; ingestion is
-            otherwise unchanged.
+            Runs the order-sensitive batch comparisons (version_chain and
+            filename_code_match) when true. Configured identifier-mention rules
+            always run during indexing on every batch or single ingest. No request
+            can opt out. Read mention edges or candidates after the response. The
+            batch summary excludes them.
         needs_review:
           type: boolean
           default: true
@@ -901,10 +908,10 @@ components:
           items:
             $ref: "#/components/schemas/EdgeWarning"
           description: >-
-            Warnings from post-ingest edge resolution, one entry per
-            affected edge; each names the source, target, edge type, a
-            machine-readable reason, and a human-readable detail. Present
-            only when warnings were produced.
+            Warnings from batch edge planning and resolution. Each names the edge
+            type, a machine-readable reason, and a human-readable detail. Source and
+            target are empty when a rule is skipped before it identifies a pair.
+            Present only when warnings were produced.
         dry_run:
           type: boolean
           default: false
@@ -1134,6 +1141,7 @@ components:
             or filename the caller supplied, never a server-side resolved or
             staging location, the same spelling the `errors` entry for that
             file carries in `source_path`.
+            Empty when a rule is skipped before it identifies a pair.
         target:
           type: string
           description: >-
@@ -1144,6 +1152,7 @@ components:
             file carries in `source_path`. Both endpoints are reported as
             file references under that reason, including one that did
             resolve.
+            Empty when a rule is skipped before it identifies a pair.
         edge_type:
           type: string
           description: Edge type of the affected edge (e.g. supersedes).

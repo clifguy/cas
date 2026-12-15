@@ -721,9 +721,6 @@ UNRESOLVED_IDENTIFIERS: Final[dict[tuple[str, str], dict[str, str]]] = {
     },
     ("sage_core", "list_staging_edges"): {
         "by_source_document": "vault-config value for staging_review_grouping",
-        "content_reference": "vault-config value for an edge-inference method",
-        "identifier_mention": "vault-config value for an edge-inference method",
-        "re_ingestion": "vault-config value for an edge-inference method",
     },
     ("sage_core", "migrate_vault"): {},
     ("sage_core", "read_projection"): {

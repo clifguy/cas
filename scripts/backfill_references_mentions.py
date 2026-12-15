@@ -45,7 +45,11 @@ from sage.adapters.stubs import (  # noqa: E402
     StubEmbeddingProvider,
 )
 from sage.config import VaultConfig  # noqa: E402
-from sage.mcp_init import initialize_services  # noqa: E402
+from sage.mcp_init import (  # noqa: E402
+    initialize_services,
+    load_stack_config_or_default,
+    set_stack_config,
+)
 from sage.models.enums import RationaleKind  # noqa: E402
 from sage.services.edge_inference_rules import inference_write_warning  # noqa: E402
 from sage.services.identifier_mention_inference import (  # noqa: E402
@@ -100,9 +104,11 @@ async def _enumerate_active_documents(services, *, doc_type: str | None, limit: 
         offset += page_size
 
 
-async def _create_planned_edge(services, plan: PlannedIdentifierMention) -> None:
+async def _create_planned_edge(services, plan: PlannedIdentifierMention) -> bool:
     try:
-        await write_identifier_mention(plan, services.graph_store, services.graph_ops_service)
+        return await write_identifier_mention(
+            plan, services.graph_store, services.graph_ops_service
+        )
     except Exception as error:
         warning = inference_write_warning(
             plan.source_doc_id, plan.target_doc_id, plan.edge_type, error
@@ -115,6 +121,7 @@ async def _create_planned_edge(services, plan: PlannedIdentifierMention) -> None
             warning.reason,
             warning.detail,
         )
+        return False
 
 
 async def _process_document(
@@ -167,14 +174,16 @@ async def _process_document(
         )
         to_create &= plan_by_target.keys()
         report.targets_deleted = sorted(to_delete)
-        report.targets_created = sorted(to_create)
         if execute:
             for tgt in to_delete:
                 edge = inferred_edge_by_target.get(tgt)
                 if edge is not None:
                     await services.graph_store.delete_edge(edge.id)
-            for tgt in to_create:
-                await _create_planned_edge(services, plan_by_target[tgt])
+            for tgt in sorted(to_create):
+                if await _create_planned_edge(services, plan_by_target[tgt]):
+                    report.targets_created.append(tgt)
+        else:
+            report.targets_created = sorted(to_create)
         return report
 
     if execute and planned:
@@ -185,6 +194,7 @@ async def _process_document(
 
 async def run(args: argparse.Namespace) -> int:
     os.environ.setdefault("SAGE_TEST_STUB_PROVIDERS", "1")
+    set_stack_config(load_stack_config_or_default())
     config = await _load_vault_config(args.vault)
     services = await initialize_services(
         config,

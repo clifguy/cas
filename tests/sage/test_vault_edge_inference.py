@@ -476,6 +476,7 @@ async def test_backfill_and_ingest_write_the_same_identifier_mention_edges(
         assert mention_result.edges_created == 1
         (ingested,) = (await _rows(services))[0]
         await services.graph_store.delete_edge(ingested.id)
+        assert (await _rows(services))[0] == []
         doc = await services.graph_store.get_document(SOURCE)
         await _process_document(
             services,
@@ -486,6 +487,7 @@ async def test_backfill_and_ingest_write_the_same_identifier_mention_edges(
             execute=True,
         )
         (backfilled,) = (await _rows(services))[0]
+        assert backfilled.id != ingested.id
         assert backfilled.edge_type == "custom"
         assert backfilled.model_dump(exclude={"id", "created_at"}) == ingested.model_dump(
             exclude={"id", "created_at"}
@@ -529,6 +531,9 @@ async def test_tier_must_be_the_integer_one_two_or_three(minimal_config, tier):
         services, _assignment("references", tier, "identifier_mention", patterns=[PATTERN])
     )
     _skip(result, "references", "invalid_inference_tier")
+    store.query_documents.assert_not_awaited()
+    await _mention(services, _assignment("references", 1, "identifier_mention", patterns=[PATTERN]))
+    store.query_documents.assert_awaited_once()
 
 
 async def test_conflicting_assignments_withhold_only_that_type(provision_client):
@@ -630,3 +635,138 @@ async def test_confirming_an_undeclared_custom_candidate_is_typed_and_keeps_it(
         assert refusal.value.code == "undeclared_edge_type"
         assert await _rows(services) == ([], [candidate])
         assert (await stale.dismiss_staging_edge(candidate.id)).dismissed
+
+
+@pytest.mark.parametrize("transport", ["rest", "mcp"])
+@pytest.mark.parametrize("tier", [1, 2])
+@pytest.mark.parametrize("infer_edges", [False, True])
+async def test_mention_rules_run_whatever_the_batch_switch_says(
+    provision_client, tmp_path, transport, tier, infer_edges
+):
+    import json
+
+    from tests.sage.test_auxiliary_type_config import call_tool
+    from tests.sage.test_batch_ingest_endpoint import _md_part, _parse_sse_events
+
+    async with provision_client() as client:
+        await set_entries(
+            client,
+            declaration(),
+            declaration("covers"),
+            edge_inference=_inference(
+                _assignment("depends_on", tier, "identifier_mention", patterns=[PATTERN]),
+                _assignment("custom", 1, "filename_code_match"),
+            ),
+        )
+        services = await _seed()
+        body = b"# Imported note\n\nSee PV06."
+        metadata = {
+            "source_type": "markdown",
+            "parsed_metadata": {"codes": ["PV06"], "doc_type": "note"},
+        }
+        if transport == "rest":
+            response = await client.post(
+                f"/sage_vaults/{VAULT}/documents:batch",
+                files=[_md_part("imported.md", body)],
+                data={"metadata": json.dumps({"infer_edges": infer_edges, "files": [metadata]})},
+            )
+            assert response.status_code == 200, response.text
+            summary = _parse_sse_events(response.text)[-1]
+        else:
+            file = tmp_path / "imported.md"
+            file.write_bytes(body)
+            summary = await call_tool(
+                "bulk_ingest_document",
+                vault_id=VAULT,
+                files=[{"file_path": str(file), **metadata}],
+                infer_edges=infer_edges,
+            )
+        assert summary["error_count"] == 0, summary
+        assert summary["edges_created"] == ({"custom": 1} if infer_edges else {})
+        assert summary["edges_staged"] == ({"covers": 1} if infer_edges else {})
+        store = services.graph_store
+        edges = await store.get_edges_by_target(TARGET)
+        candidates = await store.list_staging_edges()
+        assert [(e.edge_type, e.target_id) for e in edges] == (
+            [("depends_on", TARGET)] if tier == 1 else []
+        )
+        assert [(e.edge_type, e.target_id) for e in candidates if e.edge_type == "depends_on"] == (
+            [("depends_on", TARGET)] if tier == 2 else []
+        )
+        batch_edges = await store.get_edges_by_source(SOURCE)
+        assert [edge.edge_type for edge in batch_edges] == (["custom"] if infer_edges else [])
+        assert [edge.edge_type for edge in candidates if edge.source_id == SOURCE] == (
+            ["covers"] if infer_edges else []
+        )
+
+
+@pytest.mark.parametrize("tier", [1, 2])
+async def test_reconcile_reports_only_new_writes(provision_client, monkeypatch, tier):
+    from scripts import backfill_references_mentions as backfill
+
+    async with provision_client():
+        services = await _seed()
+        doc = await services.graph_store.get_document(SOURCE)
+        config = _inference(
+            _assignment("references", tier, "identifier_mention", patterns=[PATTERN])
+        )
+
+        async def chunks(_document_id):
+            return [SimpleNamespace(content="See PV06", section_index=0, chunk_index=0)]
+
+        monkeypatch.setattr(services.content_store, "get_all_chunks", chunks)
+        options = dict(
+            edge_inference_cfg=config,
+            resolution_states=frozenset({"active"}),
+            cache={},
+            reconcile=True,
+        )
+        preview = await backfill._process_document(services, doc, execute=False, **options)
+        assert preview.targets_created == [TARGET]
+        assert await _rows(services) == ([], [])
+        with monkeypatch.context() as refusal:
+            refusal.setattr(
+                backfill, "write_identifier_mention", AsyncMock(side_effect=RuntimeError("refused"))
+            )
+            failed = await backfill._process_document(services, doc, execute=True, **options)
+            assert failed.targets_created == []
+            assert await _rows(services) == ([], [])
+        written = await backfill._process_document(services, doc, execute=True, **options)
+        assert written.targets_created == [TARGET]
+        replayed = await backfill._process_document(services, doc, execute=True, **options)
+        assert replayed.targets_created == []
+        stored, staged = await _rows(services)
+        assert (len(stored), len(staged)) == ((1, 0) if tier == 1 else (0, 1))
+
+
+async def test_backfill_uses_configured_stack_for_storage(monkeypatch, tmp_path, config):
+    from sage import mcp_init
+    from scripts import backfill_references_mentions as backfill
+
+    class InterceptedStorage(Exception):
+        pass
+
+    class Provisioner:
+        async def read_vault_config(self, vault_id):
+            assert vault_id == VAULT
+            return config, 1
+
+        async def open_vault_storage(self, vault_id, *args, **kwargs):
+            assert vault_id == VAULT
+            raise InterceptedStorage
+
+    selected = []
+
+    def resolve(stack):
+        pg = stack.postgres
+        selected.append((pg.host, pg.port, pg.database))
+        return Provisioner()
+
+    stack_path = tmp_path / "stack.yaml"
+    stack_path.write_text("postgres:\n  host: 127.0.0.1\n  port: 56879\n  database: scratch\n")
+    monkeypatch.setenv("SAGE_CONFIG_PATH", str(stack_path))
+    monkeypatch.setattr(mcp_init, "_stack_config", None)
+    monkeypatch.setattr(mcp_init, "resolve_stack_storage_provisioner", resolve)
+    with pytest.raises(InterceptedStorage):
+        await backfill.run(SimpleNamespace(vault=VAULT))
+    assert selected == [("127.0.0.1", 56879, "scratch")] * 2
