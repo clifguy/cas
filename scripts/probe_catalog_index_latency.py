@@ -197,7 +197,7 @@ async def _run_probes(label: str, reps: int) -> None:
                 durations.append((time.perf_counter() - t0) * 1000.0)
             print(
                 _stats(
-                    f"traverse {edge_type.value} {direction} from {start_id.split('_', 1)[0]}",
+                    f"traverse {edge_type} {direction} from {start_id.split('_', 1)[0]}",
                     durations,
                 )
             )

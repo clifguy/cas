@@ -8,8 +8,7 @@ import yaml
 from httpx import ASGITransport, AsyncClient
 
 from sage import mcp_server
-from sage.models.edge_registry import EdgeTypeRegistry
-from sage.models.enums import EdgeType, ResolutionPolicy
+from sage.models.enums import ResolutionPolicy
 from sage.services._dry_run import DRY_RUN_SENTINEL_EDGE_ID
 from tests.sage.conftest import define_optional_edge_types
 from tests.sage.test_lifecycle import _id, _make_doc
@@ -106,7 +105,11 @@ async def test_create_edges_accepts_writable_builtin_names_and_refuses_reserved(
         assert entry["error"]["error"] == "tbd_policy_edge", entry
 
 
-async def test_list_edge_types_equals_the_shared_example(discovery_client, minimal_config):
+async def test_list_edge_types_equals_the_shared_example(
+    discovery_client, app_with_one_vault, minimal_config
+):
+    store = app_with_one_vault.state.vault_registry[minimal_config.vault.id].graph_store
+    await define_optional_edge_types(store)
     body = await _read_vocabulary(discovery_client, minimal_config.vault.id)
     assert body["entries"] == _example()["entries"]
 
@@ -126,19 +129,21 @@ def test_shared_example_validates_against_the_published_component():
     _validator_for(spec, "EdgeVocabulary").validate(example)
 
 
-def test_shared_example_matches_the_builtin_registry():
+async def test_shared_example_matches_the_builtin_registry(graph_store):
     entries = _example()["entries"]
-    assert {entry["edge_type"] for entry in entries} == {member.value for member in EdgeType}
-    assert len(entries) == len(EdgeType)
+    seeded = await graph_store.list_edge_type_definitions()
+    example_seeds = [entry for entry in entries if entry["origin"] != "auxiliary"]
+    assert {row.edge_type for row in seeded} == _STANDARD | _RESERVED
+    assert sorted(
+        (row.model_dump(mode="json") for row in seeded), key=lambda row: row["edge_type"]
+    ) == sorted(example_seeds, key=lambda row: row["edge_type"])
 
-    registry = EdgeTypeRegistry.default()
-    names_by_origin = {"standard": _STANDARD, "auxiliary": _AUXILIARY, "reserved": _RESERVED}
-    for entry in entries:
-        name = entry["edge_type"]
-        policy = registry.policy_for(EdgeType(name))
-        assert entry["resolution_policy"] == policy.value, entry
-        assert entry["writable"] is (policy is not ResolutionPolicy.TBD), entry
-        assert name in names_by_origin[entry["origin"]], entry
+    optional = [entry for entry in entries if entry["origin"] == "auxiliary"]
+    assert len(optional) == len(_AUXILIARY)
+    assert {row["edge_type"] for row in optional} == _AUXILIARY
+    for entry in optional:
+        assert entry["resolution_policy"] == ResolutionPolicy.TRANSITIVE_BOTH
+        assert entry["writable"] is True
 
 
 def test_edge_vocabulary_descriptions_are_never_blank():

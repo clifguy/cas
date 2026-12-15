@@ -5,9 +5,9 @@ the vault uses. The policy is consulted at edge creation time (write-time
 invariant enforcement) and frozen onto the edge row; later registry edits
 do not retroactively change resolution behavior for existing edges.
 
-Chunk 2 provides a built-in default registry matching the 11-row table
-frozen in CAS-ADR-017. Vault-config-driven loading is tracked for a
-later chunk.
+The built-in policies are used to initialize vault definitions and by
+legacy conversion. Running vaults load their definitions from PostgreSQL
+(CAS-ADR-063).
 """
 
 from collections.abc import Iterable
@@ -15,7 +15,7 @@ from collections.abc import Iterable
 from sage.models.enums import EdgeType, ResolutionPolicy
 from sage.models.schemas import EdgeDefinition
 
-_DEFAULT_POLICIES: dict[EdgeType, ResolutionPolicy] = {
+_DEFAULT_POLICIES: dict[str, ResolutionPolicy] = {
     EdgeType.SUPERSEDES: ResolutionPolicy.NONE,
     EdgeType.RETRACTS: ResolutionPolicy.NONE,
     EdgeType.MERGED_FROM: ResolutionPolicy.NONE,
@@ -74,7 +74,7 @@ _BUILTIN_DESCRIPTIONS = (
 
 
 class EdgeTypeRegistry:
-    def __init__(self, policies: dict[EdgeType, ResolutionPolicy]) -> None:
+    def __init__(self, policies: dict[str, ResolutionPolicy]) -> None:
         self._policies = dict(policies)
         self._definitions = {entry.edge_type: entry for entry in self.entries()}
 
@@ -88,8 +88,8 @@ class EdgeTypeRegistry:
         registry._definitions = {entry.edge_type: entry for entry in definitions}
         return registry
 
-    def definition_for(self, edge_type: EdgeType) -> EdgeDefinition | None:
-        return self._definitions.get(edge_type.value)
+    def definition_for(self, edge_type: str) -> EdgeDefinition | None:
+        return self._definitions.get(edge_type)
 
     def entries(self) -> list[EdgeDefinition]:
         entries: list[EdgeDefinition] = []
@@ -99,7 +99,7 @@ class EdgeTypeRegistry:
                     policy = self._policies[edge_type]
                     entries.append(
                         EdgeDefinition(
-                            edge_type=edge_type.value,
+                            edge_type=edge_type,
                             description=descriptions[edge_type],
                             origin=origin,
                             resolution_policy=policy,
@@ -108,13 +108,11 @@ class EdgeTypeRegistry:
                     )
         return entries
 
-    def policy_for(self, edge_type: EdgeType) -> ResolutionPolicy:
+    def policy_for(self, edge_type: str) -> ResolutionPolicy:
         definition = self.definition_for(edge_type)
         if definition is not None:
             return definition.resolution_policy
         try:
             return self._policies[edge_type]
         except KeyError as e:
-            raise KeyError(
-                f"No resolution_policy registered for edge_type {edge_type.value!r}"
-            ) from e
+            raise KeyError(f"No resolution_policy registered for edge_type {edge_type!r}") from e

@@ -397,10 +397,10 @@ async def test_migration_report_lists_counts_and_retractions_taking_effect(
     calls = []
 
     async def observe(service, request, cache, recorder=None, row_cap=None):
-        calls.append(request.edge_type.value)
+        calls.append(request.edge_type)
         rows, truncated = await original(service, request, cache, recorder, row_cap)
         stamped = rows and all(row["resolution_policy"] is not None for row in rows)
-        if stamp_changed := (stamped and request.edge_type.value == "references"):
+        if stamp_changed := (stamped and request.edge_type == "references"):
             if fault == "unexpected":
                 rows = []
             if fault == "truncated":

@@ -271,6 +271,8 @@ paths:
             give the limit and received Unicode code points. Shorten or split the query;
             keyword queries do not use this embedding limit.
 
+            `undeclared_edge_type`: the vault does not define the requested edge type.
+
             `invalid_vault_id`: `vault_id` is not a well-formed vault id.
 
             `invalid_document_id`: a document id in the request is not
@@ -1445,8 +1447,9 @@ paths:
         remains the only satisfying base state.
 
 
-        An anchor field takes a document id, not a version label: each
-        anchor must name a document in its endpoint's `supersedes`
+        Use `list_edge_types` to discover writable names and policies. An anchor field takes
+        a document id, not a version label: each anchor must name a
+        document in its endpoint's `supersedes`
         lineage. To link whole documents, pass the endpoint's own id as
         its anchor.
 
@@ -1564,8 +1567,7 @@ paths:
 
 
         **Outbound dedup on `transitive_both` edges.** For
-        `transitive_both` edge types (`covers`, `references`,
-        `bundles_with`, `depends_on`, `instantiated_from`), outbound
+        edges with the `transitive_both` policy, outbound
         traversal deduplicates by target document: at most one
         representative edge per (source-chain, target) pair is
         returned, with chain-scoped resolution selecting the winner
@@ -1599,7 +1601,9 @@ paths:
                 $ref: "#/components/schemas/TraverseResponse"
         "400":
           description: >-
-            Invalid edge type or direction.
+            `undeclared_edge_type`: the vault does not define the requested edge type.
+
+            `tbd_policy_edge`: the requested edge type has a reserved policy.
 
             `invalid_vault_id`: `vault_id` is not a well-formed vault id.
 
@@ -1700,7 +1704,7 @@ paths:
                 $ref: "#/components/schemas/ChainResponse"
         "400":
           description: >-
-            Invalid edge type.
+            `undeclared_edge_type`: the vault does not define the requested edge type.
 
             `invalid_vault_id`: `vault_id` is not a well-formed vault id.
 
@@ -4897,18 +4901,6 @@ components:
 
     EdgeType:
       type: string
-      enum:
-        - supersedes
-        - derived_from
-        - instantiated_from
-        - covers
-        - references
-        - bundles_with
-        - authoritative_for
-        - depends_on
-        - sync_target
-        - retracts
-        - merged_from
       description: >-
         Typed, directed relationship between documents. See SAGE
         Architecture Reference Section 4.6 for semantics and traversal
@@ -6346,9 +6338,8 @@ components:
           description: >-
             Edge-only filter. Filter edges by edge_type (e.g.,
             "references", "depends_on"). Valid only when target="edges".
-            Typed against the SAGE EdgeType enum so a typo like
-            "refrences" is rejected at validation time rather than
-            silently returning zero rows.
+            Use list_edge_types to discover the vault's names.
+            An undefined name returns undeclared_edge_type.
 
     SetLifecycleRequest:
       type: object
@@ -16224,6 +16215,7 @@ components:
         - invalid_vault_id
         - missing_document_identifier
         - statement_timeout
+        - undeclared_edge_type
         - unknown_parameter
         - vault_not_found
         create_edges:
@@ -16620,6 +16612,7 @@ components:
         - storage_query_failed
         - tier3_schema_violation
         - unknown_filter_key
+        - undeclared_edge_type
         - unknown_parameter
         - vault_not_found
         traverse:
@@ -16632,6 +16625,7 @@ components:
         - missing_document_identifier
         - statement_timeout
         - tbd_policy_edge
+        - undeclared_edge_type
         - unknown_parameter
         - vault_not_found
         update_lifecycles:

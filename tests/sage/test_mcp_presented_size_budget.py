@@ -51,7 +51,7 @@ TOOL_CEILINGS: Final[dict[str, int]] = {
 
 #: Ceiling on the summed presented size of every tool a surface registers.
 SURFACE_CEILINGS: Final[dict[str, int]] = {
-    "sage": 107_558,  # Staging confirmation error modes add 253 characters.
+    "sage": 107_082,
     "sage_maint": 34_207,
 }
 

@@ -1260,7 +1260,7 @@ class StubGraphStore(GraphStore):
         )
 
     def _require_edge_definition(self, edge: Edge | StagingEdge) -> None:
-        name = edge.edge_type.value
+        name = edge.edge_type
         definition = self._edge_type_definitions.get(name)
         if definition is None:
             raise EdgeTypeNotDefined(name)

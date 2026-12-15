@@ -134,7 +134,7 @@ async def list_edge_types(
     service: GraphOpsService = Depends(get_graph_ops_service),
 ) -> EdgeVocabulary:
     """Each entry carries edge_type, origin, description, resolution_policy and writable."""
-    return service.edge_types()
+    return await service.edge_types()
 
 
 @router.get(

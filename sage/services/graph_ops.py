@@ -183,7 +183,7 @@ async def supersedes_heads(store: GraphStore, doc_id: str) -> list[str]:
     every version reachable forward is itself superseded (the walk ends
     only in a cycle) there is none, and the list is empty.
     """
-    raw = await store.chain_walk(start_id=doc_id, edge_type=EdgeType.SUPERSEDES.value)
+    raw = await store.chain_walk(start_id=doc_id, edge_type=EdgeType.SUPERSEDES)
     _, newer = _chain_adjacency(raw["edges"])
 
     heads: list[str] = []
@@ -219,8 +219,13 @@ class GraphOpsService:
         # bounds concurrent fan-out to one in-flight link's worth of work.
         self._link_lock = asyncio.Lock()
 
-    def edge_types(self) -> EdgeVocabulary:
-        result = EdgeVocabulary(entries=self._edge_type_registry.entries())
+    async def edge_types(self) -> EdgeVocabulary:
+        definitions = await self._store.list_edge_type_definitions()
+        origins = ("standard", "auxiliary", "reserved")
+        entries = sorted(
+            definitions, key=lambda entry: (origins.index(entry.origin), entry.edge_type.encode())
+        )
+        result = EdgeVocabulary(entries=entries)
         result.read_meta = result.read_meta.stamped(self._config.fingerprint())
         return result
 
@@ -477,7 +482,7 @@ class GraphOpsService:
             raise RetiredEdgeTypeError(exc.edge_type) from exc
 
     async def _write_edge(self, request: LinkRequest, *, on_conflict: str) -> LinkResponse:
-        name = request.edge_type.value
+        name = request.edge_type
         definition = self._edge_type_registry.definition_for(request.edge_type)
         if definition is None:
             raise UndeclaredEdgeTypeError(name)
@@ -585,7 +590,7 @@ class GraphOpsService:
                 existing = await self._store.find_edge_by_natural_key(
                     request.source_id,
                     request.target_id,
-                    request.edge_type.value,
+                    request.edge_type,
                 )
                 if existing is not None:
                     if on_conflict == "noop":
@@ -602,7 +607,7 @@ class GraphOpsService:
                     raise NaturalKeyConflict(
                         request.source_id,
                         request.target_id,
-                        request.edge_type.value,
+                        request.edge_type,
                     )
 
             # Prefer the caller-supplied rationale_kind; otherwise
@@ -660,7 +665,7 @@ class GraphOpsService:
                         existing = await self._store.find_edge_by_natural_key(
                             request.source_id,
                             request.target_id,
-                            request.edge_type.value,
+                            request.edge_type,
                         )
                         if existing is not None:
                             return LinkResponse(
@@ -705,7 +710,7 @@ class GraphOpsService:
             if request.synced_from_content_hash is not None:
                 fields_set.append("synced_from_content_hash")
             if fields_set:
-                raise SyncedFromInapplicableEdgeType(edge_type.value, fields_set)
+                raise SyncedFromInapplicableEdgeType(edge_type, fields_set)
 
         # retracts: target_id null, retracted_edge_id required,
         # source-side anchor required, target-side anchor null, no until.
@@ -714,14 +719,14 @@ class GraphOpsService:
                 offending.append("target_id")
             if request.retracted_edge_id is None:
                 raise EdgeAnchorPolicyViolationError(
-                    edge_type.value,
+                    edge_type,
                     policy.value,
                     "retracts edges require retracted_edge_id",
                     ["retracted_edge_id"],
                 )
             if request.source_valid_from_version is None:
                 raise EdgeAnchorPolicyViolationError(
-                    edge_type.value,
+                    edge_type,
                     policy.value,
                     "retracts edges require source_valid_from_version",
                     ["source_valid_from_version"],
@@ -730,7 +735,7 @@ class GraphOpsService:
                 offending.append("target_valid_from_version")
             if offending:
                 raise EdgeAnchorPolicyViolationError(
-                    edge_type.value,
+                    edge_type,
                     policy.value,
                     f"fields must be null on retracts edges: {', '.join(offending)}",
                     offending,
@@ -740,14 +745,14 @@ class GraphOpsService:
         # Non-retracts edges: target_id required; retracted_edge_id must be null.
         if request.target_id is None:
             raise EdgeAnchorPolicyViolationError(
-                edge_type.value,
+                edge_type,
                 policy.value,
                 "target_id is required for this edge type",
                 ["target_id"],
             )
         if request.retracted_edge_id is not None:
             raise EdgeAnchorPolicyViolationError(
-                edge_type.value,
+                edge_type,
                 policy.value,
                 "retracted_edge_id may only be set on retracts edges",
                 ["retracted_edge_id"],
@@ -761,7 +766,7 @@ class GraphOpsService:
                 offending.append("target_valid_from_version")
             if offending:
                 raise EdgeAnchorPolicyViolationError(
-                    edge_type.value,
+                    edge_type,
                     policy.value,
                     f"anchor fields must be null for policy 'none': {', '.join(offending)}",
                     offending,
@@ -771,14 +776,14 @@ class GraphOpsService:
         if policy == ResolutionPolicy.TRANSITIVE_SOURCE:
             if request.source_valid_from_version is None:
                 raise EdgeAnchorPolicyViolationError(
-                    edge_type.value,
+                    edge_type,
                     policy.value,
                     "source_valid_from_version is required for policy 'transitive_source'",
                     ["source_valid_from_version"],
                 )
             if request.target_valid_from_version is not None:
                 raise EdgeAnchorPolicyViolationError(
-                    edge_type.value,
+                    edge_type,
                     policy.value,
                     (
                         "target_valid_from_version must be null for policy "
@@ -791,14 +796,14 @@ class GraphOpsService:
         if policy == ResolutionPolicy.TRANSITIVE_TARGET:
             if request.target_valid_from_version is None:
                 raise EdgeAnchorPolicyViolationError(
-                    edge_type.value,
+                    edge_type,
                     policy.value,
                     "target_valid_from_version is required for policy 'transitive_target'",
                     ["target_valid_from_version"],
                 )
             if request.source_valid_from_version is not None:
                 raise EdgeAnchorPolicyViolationError(
-                    edge_type.value,
+                    edge_type,
                     policy.value,
                     (
                         "source_valid_from_version must be null for policy "
@@ -815,7 +820,7 @@ class GraphOpsService:
                 offending.append("target_valid_from_version")
             if offending:
                 raise EdgeAnchorPolicyViolationError(
-                    edge_type.value,
+                    edge_type,
                     policy.value,
                     (
                         "both source_valid_from_version and target_valid_from_version "
@@ -843,7 +848,7 @@ class GraphOpsService:
                 and request.source_valid_from_version is not None
             ):
                 self._check_anchor_in_lineage(
-                    request.edge_type.value,
+                    request.edge_type,
                     policy.value,
                     "source_valid_from_version",
                     request.source_valid_from_version,
@@ -855,7 +860,7 @@ class GraphOpsService:
 
         if request.source_valid_from_version is not None:
             self._check_anchor_in_lineage(
-                request.edge_type.value,
+                request.edge_type,
                 policy.value,
                 "source_valid_from_version",
                 request.source_valid_from_version,
@@ -874,7 +879,7 @@ class GraphOpsService:
             and request.target_id is not None
         ):
             self._check_anchor_in_lineage(
-                request.edge_type.value,
+                request.edge_type,
                 policy.value,
                 "target_valid_from_version",
                 request.target_valid_from_version,
@@ -1062,6 +1067,12 @@ class GraphOpsService:
         appropriate lineage. Policy `none` and `retracts`/`merged_from`
         resolution behavior land in Chunks 5 and 6.
         """
+        if (
+            request.edge_type is not None
+            and self._edge_type_registry.definition_for(request.edge_type) is None
+        ):
+            raise UndeclaredEdgeTypeError(request.edge_type)
+
         start_doc = await self._store.get_document(request.start_id)
         if start_doc is None:
             raise DocumentNotFoundError(request.start_id)
@@ -1158,7 +1169,7 @@ class GraphOpsService:
                 id=representative["edge_id"],
                 source_id=representative["source_id"],
                 target_id=representative["target_id"],
-                edge_type=EdgeType(representative["edge_type"]),
+                edge_type=representative["edge_type"],
                 resolution_policy=(
                     ResolutionPolicy(resolution_policy_raw)
                     if resolution_policy_raw is not None
@@ -1399,8 +1410,6 @@ class GraphOpsService:
         else:
             phases = [request.direction]
 
-        edge_type_filter = request.edge_type.value if request.edge_type else None
-
         raw_by_edge: dict[str, dict] = {}
         remaining = row_cap
         for phase in phases:
@@ -1409,7 +1418,7 @@ class GraphOpsService:
                 limit = {} if remaining is None else {"row_limit": remaining}
                 rows = await self._store.traverse(
                     start_id=seed,
-                    edge_type=edge_type_filter,
+                    edge_type=request.edge_type,
                     direction=phase.value,
                     depth=request.depth,
                     **limit,
@@ -1431,7 +1440,7 @@ class GraphOpsService:
     async def _determine_seeds(
         self,
         start_id: str,
-        edge_type: EdgeType | None,
+        edge_type: str | None,
         direction: TraversalDirection,
         cache: _LineageCache,
     ) -> list[str]:
@@ -1455,7 +1464,7 @@ class GraphOpsService:
             return [start_id]
 
         if policy == ResolutionPolicy.TBD:
-            raise TBDPolicyEdgeError(edge_type.value)
+            raise TBDPolicyEdgeError(edge_type)
 
         if policy == ResolutionPolicy.TRANSITIVE_SOURCE:
             if direction == TraversalDirection.INBOUND:
@@ -1488,23 +1497,9 @@ class GraphOpsService:
     ) -> bool:
         """True iff the edge's anchors sit in the appropriate lineages.
 
-        The stored `resolution_policy` column is authoritative (frozen at
-        creation). For legacy rows without a stored policy, the registry
-        is consulted. Missing anchor documents yield WARN + suppress
-        (conservative behavior, CAS-ADR-017 Chunk 4 open-question
-        resolution).
+        The stored `resolution_policy` is frozen at creation. Legacy rows
+        without a stored policy keep exact-endpoint behavior (CAS-ADR-017).
         """
-        edge_type_val = row["edge_type"]
-        try:
-            EdgeType(edge_type_val)
-        except ValueError:
-            logger.warning(
-                "traverse: edge %s has unknown edge_type=%r; suppressing",
-                row.get("edge_id"),
-                edge_type_val,
-            )
-            return False
-
         policy = self._effective_policy(row)
 
         if policy == ResolutionPolicy.NONE:
@@ -1615,13 +1610,16 @@ class GraphOpsService:
 
     async def chain(self, request: ChainRequest) -> ChainResponse:
         """Walk an edge chain to both ends from any starting document."""
+        if self._edge_type_registry.definition_for(request.edge_type) is None:
+            raise UndeclaredEdgeTypeError(request.edge_type)
+
         start_doc = await self._store.get_document(request.document_id)
         if start_doc is None:
             raise DocumentNotFoundError(request.document_id)
 
         raw = await self._store.chain_walk(
             start_id=request.document_id,
-            edge_type=request.edge_type.value,
+            edge_type=request.edge_type,
         )
 
         documents = raw["documents"]
@@ -1695,7 +1693,7 @@ class GraphOpsService:
         if len(chain_entries) == 1:
             outbound = await self._store.get_edges_by_source(request.document_id)
             inbound = await self._store.get_edges_by_target(request.document_id)
-            all_types = sorted({e.edge_type.value for e in outbound + inbound})
+            all_types = sorted({e.edge_type for e in outbound + inbound})
             available_edge_types = all_types
 
         # Apply slice if limit is specified

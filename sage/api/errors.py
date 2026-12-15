@@ -22,7 +22,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from sage._tool_naming import SERVER_ASSIGNMENT
 from sage.config import render_state_set
-from sage.models.enums import EdgeType, SourceType
+from sage.models.enums import SourceType
 from sage.models.schemas import (
     BATCH_ITEM_MODELS,
     ErrorResponse,
@@ -2887,7 +2887,6 @@ class MissingDocumentIdentifierError(SAGEError):
 # their accepted set is not knowable at validation time.
 _ENUM_TYPED_FILTER_FIELDS: dict[str, type[StrEnum]] = {
     "source_type": SourceType,
-    "edge_type": EdgeType,
 }
 
 # Field-annotation strings used in InvalidFilterShapeError detail.
@@ -2911,6 +2910,7 @@ _FILTER_FIELD_TYPE_NAMES: dict[str, str] = {
     "pipeline_status": "str",
     "source_id": "DocumentIdStr",
     "target_id": "DocumentIdStr",
+    "edge_type": "str",
     "tier3_metadata": "dict",
     "provenance": "ProvenanceFilter",
 }

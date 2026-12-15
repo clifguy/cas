@@ -477,7 +477,7 @@ def _compare_samples(
         result = {
             "start_id": request.start_id,
             "direction": request.direction.value,
-            "edge_type": request.edge_type.value,
+            "edge_type": request.edge_type,
         }
         if first.truncated or second.truncated:
             result["status"] = "not compared"

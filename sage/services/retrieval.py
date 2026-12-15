@@ -51,6 +51,7 @@ from sage.api.errors import (
     SemanticQueryTooLongError,
     StorageQueryFailedError,
     Tier3SchemaViolationError,
+    UndeclaredEdgeTypeError,
 )
 from sage.config import VaultConfig, document_scope
 from sage.instrumentation.performance import observe_operation
@@ -1664,10 +1665,12 @@ class RetrievalService:
                 edge_filters["source_id"] = request.filters.source_id
             if request.filters.target_id:
                 edge_filters["target_id"] = request.filters.target_id
-            if request.filters.edge_type:
-                # EdgeType enum -> SQL string (storage table stores the
-                # string value, not the Python enum object).
-                edge_filters["edge_type"] = request.filters.edge_type.value
+            name = request.filters.edge_type
+            if name is not None:
+                definitions = await self._graph.list_edge_type_definitions()
+                if all(definition.edge_type != name for definition in definitions):
+                    raise UndeclaredEdgeTypeError(name)
+                edge_filters["edge_type"] = name
 
         with phases.phase("query_edges"):
             rows, total_count = await self._graph.query_edges(

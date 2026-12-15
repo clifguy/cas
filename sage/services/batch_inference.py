@@ -104,7 +104,7 @@ class InferenceItem:
 class PlannedEdge:
     source_ref: str  # file_path or document_id
     target_ref: str
-    edge_type: EdgeType
+    edge_type: str
     tier: int
     method: str
     evidence: str
@@ -128,7 +128,7 @@ class PlannedEdgeRemoval:
     edge_id: str
     source_id: str
     target_id: str
-    edge_type: EdgeType
+    edge_type: str
     reason: str
     # See PlannedEdge.repair_group.
     repair_group: str | None = None
@@ -698,7 +698,7 @@ async def resolve_and_execute(
                     warning=EdgeWarning(
                         source=_declared(planned.source_ref),
                         target=_declared(planned.target_ref),
-                        edge_type=planned.edge_type.value,
+                        edge_type=planned.edge_type,
                         reason="ingestion_failed",
                         detail=f"Source file failed ingestion: {_declared(planned.source_ref)}",
                     ),
@@ -715,7 +715,7 @@ async def resolve_and_execute(
                     warning=EdgeWarning(
                         source=_declared(planned.source_ref),
                         target=_declared(planned.target_ref),
-                        edge_type=planned.edge_type.value,
+                        edge_type=planned.edge_type,
                         reason="ingestion_failed",
                         detail=f"Target file failed ingestion: {_declared(planned.target_ref)}",
                     ),
@@ -743,7 +743,7 @@ async def resolve_and_execute(
                     warning=EdgeWarning(
                         source=source_id,
                         target=target_id,
-                        edge_type=planned.edge_type.value,
+                        edge_type=planned.edge_type,
                         reason="supersede_target_read_failed",
                         detail=str(exc),
                     ),
@@ -766,7 +766,7 @@ async def resolve_and_execute(
                     warning=EdgeWarning(
                         source=source_id,
                         target=target_id,
-                        edge_type=planned.edge_type.value,
+                        edge_type=planned.edge_type,
                         reason="supersede_target_missing",
                         detail=f"Cannot supersede document {target_id}: no such document",
                     ),
@@ -811,7 +811,7 @@ async def resolve_and_execute(
                     warning=EdgeWarning(
                         source=source_id,
                         target=target_id,
-                        edge_type=planned.edge_type.value,
+                        edge_type=planned.edge_type,
                         reason="supersede_target_not_transitionable",
                         # The error type every other supersede surface raises
                         # for this condition formats the detail, so the
@@ -892,7 +892,7 @@ async def resolve_and_execute(
                         EdgeWarning(
                             source=source_id,
                             target=target_id,
-                            edge_type=planned.edge_type.value,
+                            edge_type=planned.edge_type,
                             reason="supersede_target_read_failed",
                             detail=str(exc),
                         )
@@ -906,7 +906,7 @@ async def resolve_and_execute(
                         EdgeWarning(
                             source=source_id,
                             target=target_id,
-                            edge_type=planned.edge_type.value,
+                            edge_type=planned.edge_type,
                             reason="supersede_target_missing",
                             detail=f"Cannot supersede document {target_id}: no such document",
                         )
@@ -940,7 +940,7 @@ async def resolve_and_execute(
                         EdgeWarning(
                             source=source_id,
                             target=target_id,
-                            edge_type=planned.edge_type.value,
+                            edge_type=planned.edge_type,
                             reason="supersede_target_not_transitionable",
                             detail=exc.message,
                         )
@@ -982,15 +982,13 @@ async def resolve_and_execute(
                             EdgeWarning(
                                 source=source_id,
                                 target=target_id,
-                                edge_type=planned.edge_type.value,
+                                edge_type=planned.edge_type,
                                 reason="lifecycle_transition_failed",
                                 detail=str(exc),
                             )
                         )
                         continue
-                    await _sync_chunk_lifecycle(
-                        source_id, target_id, planned.edge_type.value, to_state
-                    )
+                    await _sync_chunk_lifecycle(source_id, target_id, planned.edge_type, to_state)
                     continue
                 except Exception as exc:
                     logger.exception(
@@ -1003,7 +1001,7 @@ async def resolve_and_execute(
                         EdgeWarning(
                             source=source_id,
                             target=target_id,
-                            edge_type=planned.edge_type.value,
+                            edge_type=planned.edge_type,
                             reason="edge_creation_failed",
                             detail=str(exc),
                         )
@@ -1012,9 +1010,9 @@ async def resolve_and_execute(
                         withheld_groups.add(planned.repair_group)
                     continue
 
-                key = planned.edge_type.value
+                key = planned.edge_type
                 result.edges_created[key] = result.edges_created.get(key, 0) + 1
-                await _sync_chunk_lifecycle(source_id, target_id, planned.edge_type.value, to_state)
+                await _sync_chunk_lifecycle(source_id, target_id, planned.edge_type, to_state)
             continue
 
         try:
@@ -1036,7 +1034,7 @@ async def resolve_and_execute(
                         rationale_kind=rationale_kind,
                     )
                 )
-                key = planned.edge_type.value
+                key = planned.edge_type
                 if created:
                     result.edges_created[key] = result.edges_created.get(key, 0) + 1
                 else:
@@ -1044,7 +1042,7 @@ async def resolve_and_execute(
                         "Edge %s -> %s (%s) already exists; auto-inference no-op",
                         source_id,
                         target_id,
-                        planned.edge_type.value,
+                        planned.edge_type,
                     )
             else:
                 staging = StagingEdge(
@@ -1061,21 +1059,21 @@ async def resolve_and_execute(
                 # already accounts for staging edges by their planned
                 # status, not by post-write created/skipped state.
                 await graph_store.insert_staging_edge(staging, on_conflict="noop")
-                key = planned.edge_type.value
+                key = planned.edge_type
                 result.edges_staged[key] = result.edges_staged.get(key, 0) + 1
         except Exception as exc:
             logger.exception(
                 "Failed to create edge %s -> %s (%s)",
                 source_id,
                 target_id,
-                planned.edge_type.value,
+                planned.edge_type,
             )
             result.edges_dropped += 1
             result.warnings.append(
                 EdgeWarning(
                     source=source_id,
                     target=target_id,
-                    edge_type=planned.edge_type.value,
+                    edge_type=planned.edge_type,
                     reason="edge_creation_failed",
                     detail=str(exc),
                 )
@@ -1105,7 +1103,7 @@ async def resolve_and_execute(
                 EdgeWarning(
                     source=removal.source_id,
                     target=removal.target_id,
-                    edge_type=removal.edge_type.value,
+                    edge_type=removal.edge_type,
                     reason="chain_repair_withheld",
                     detail=f"Existing edge {removal.source_id} -> {removal.target_id} kept: "
                     "a replacement supersedes edge in the same repair was refused "
@@ -1128,7 +1126,7 @@ async def resolve_and_execute(
                 EdgeWarning(
                     source=removal.source_id,
                     target=removal.target_id,
-                    edge_type=removal.edge_type.value,
+                    edge_type=removal.edge_type,
                     reason="edge_removal_failed",
                     detail=str(exc),
                 )

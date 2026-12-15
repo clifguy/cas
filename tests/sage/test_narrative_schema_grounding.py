@@ -479,6 +479,12 @@ def contract_vocabulary() -> frozenset[str]:
             names |= set(inspect.signature(tool).parameters)
     names |= set(_all_registered_tools())
     names |= _vault_config_names()
+    # The published example carries the built-in names referenced in prose.
+    # The open EdgeType schema accepts additional names declared by each vault.
+    edge_example = json.loads(
+        (_SUBSTRATE / "examples" / "edge_vocabulary.example.json").read_text()
+    )
+    names.update(entry["edge_type"] for entry in edge_example["entries"])
     names |= _error_codes()
     names |= set(BASE_LIFECYCLE_STATES) | set(BASE_LIFECYCLE_ACTIONS)
     return frozenset(names)

@@ -159,6 +159,17 @@ _CONFORMANCE_STREAMS: Final[str] = (
 
 KNOWN_TEST_REMOVALS: Final[dict[str, str]] = {
     (
+        "tests/sage/test_mcp_self_documentation.py::test_link_edge_type_per_item_field_is_enum"
+    ): "The replacement checks that create_edges accepts a vault-defined string",
+    (
+        "tests/sage/test_mcp_self_documentation.py::"
+        "test_edge_walking_tools_publish_the_edge_type_vocabulary[chain]"
+    ): "The replacement checks that the parameter points to live vault discovery",
+    (
+        "tests/sage/test_mcp_self_documentation.py::"
+        "test_edge_walking_tools_publish_the_edge_type_vocabulary[traverse]"
+    ): "The replacement checks that the parameter points to live vault discovery",
+    (
         "tests/app/test_sage_api_additions.py::TestStagingEdges::test_refused_confirmation_kee"
         "ps_candidate_on_both_surfaces_and_dismissal_works[authoritative_for-400-tbd_policy_ed"
         "ge]"

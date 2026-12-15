@@ -1067,16 +1067,16 @@ future enumeration of the surface belongs in that module, never here.
 **Expected:** All paths but three start with `/sage_vaults/{vault_id}/`. The exceptions are `/sage_vaults` (the vault collection: list and create) and the transfer endpoints `/upload` and `/download/{transfer_id}`, whose vault binding lives in the one-time transfer token rather than in the URL.
 **Rationale:** Every document, graph, and maintenance operation is scoped to a single vault. `tests/sage/test_openapi_conformance.py::test_only_the_vault_collection_and_transfer_paths_sit_outside_vault_scope` asserts that the set of paths outside the prefix equals exactly these three, so a new top-level path and a dropped exception both fail that gate; `test_specs_respect_url_prefix_boundaries` separately keeps the transfer paths from migrating out of the SAGE Core API spec.
 
-### TEST-SAGE-API-005: EdgeType enum includes chain-resolution meta-edges
+### TEST-SAGE-API-005: EdgeType accepts names defined by each vault
 
 **Artifact:** `docs/fs/sage/sage_core_api.openapi.yaml` (EdgeType schema)
 **Category:** valid
-**Constraint:** EdgeType enum is exactly [supersedes, derived_from, instantiated_from, covers, references, bundles_with, authoritative_for, depends_on, sync_target, retracts, merged_from]
+**Constraint:** The EdgeType component is a string schema without an enum.
 
-**Input:** Load `components.schemas.EdgeType.enum`.
+**Input:** Load `components.schemas.EdgeType` and the references to it.
 
-**Expected:** Enum set equals the constraint list (order-insensitive).
-**Rationale:** CAS-ADR-017 adds `instantiated_from`, `retracts`, `merged_from`. Drift here breaks registry validation.
+**Expected:** The component accepts string edge types, including a name outside the built-in set. Callers use `list_edge_types` to discover names in a particular vault.
+**Rationale:** CAS-ADR-063 uses each vault's definition table as the authority for accepted names. The wire schema accepts names beyond the built-in set while the request is checked against its vault.
 
 ### TEST-SAGE-API-006: ResolutionPolicy enum defined
 

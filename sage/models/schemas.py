@@ -40,7 +40,6 @@ from sage.models.coverage import SelectionSummary as SelectionSummary
 from sage.models.enums import (
     CatalogSortBy,
     DryRunValidator,
-    EdgeType,
     FacetField,
     PipelineStatus,
     RationaleKind,
@@ -1301,7 +1300,7 @@ class Edge(BaseModel):
             "edge instance rather than a document (see retracted_edge_id)."
         ),
     )
-    edge_type: EdgeType = Field(description="Typed relationship between source and target.")
+    edge_type: str = Field(description="Typed relationship between source and target.")
     resolution_policy: ResolutionPolicy | None = Field(
         default=None,
         description=(
@@ -3161,7 +3160,7 @@ class LinkRequest(BaseModel):
             "for every other edge type."
         ),
     )
-    edge_type: EdgeType = Field(description="Typed relationship between source and target.")
+    edge_type: str = Field(description="Typed relationship between source and target.")
     source_valid_from_version: DocumentIdStr | None = Field(
         default=None,
         description=(
@@ -3317,7 +3316,7 @@ class BulkLinkItem(BaseModel):
             "for every other edge type."
         ),
     )
-    edge_type: EdgeType = Field(description="Typed relationship between source and target.")
+    edge_type: str = Field(description="Typed relationship between source and target.")
     source_valid_from_version: DocumentIdStr | None = Field(
         default=None,
         description=(
@@ -3460,7 +3459,7 @@ class BulkLinkItemResult(BaseModel):
             "`retracts` items (where the request also carries null)."
         ),
     )
-    edge_type: EdgeType = Field(description="Echoed from the request item for caller correlation.")
+    edge_type: str = Field(description="Echoed from the request item for caller correlation.")
     status: Literal["success", "error"] = Field(
         description=(
             "`success` if the per-item link committed (real-run) or would "
@@ -3617,7 +3616,7 @@ class TraverseRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     start_id: DocumentIdStr = Field(description="Document ID to start traversal from.")
-    edge_type: EdgeType | None = Field(
+    edge_type: str | None = Field(
         default=None,
         description=("Edge type to follow. If omitted, all edge types are traversed."),
     )
@@ -3735,8 +3734,8 @@ class ChainRequest(BaseModel):
             "both directions from this document."
         )
     )
-    edge_type: EdgeType = Field(
-        default=EdgeType.SUPERSEDES,
+    edge_type: str = Field(
+        default="supersedes",
         description=(
             "Edge type to follow. Defaults to `supersedes`, the version "
             "history of the document. The chain walk follows only this edge "
@@ -4122,14 +4121,13 @@ class RetrievalFilters(BaseModel):
             "filter."
         ),
     )
-    edge_type: EdgeType | None = Field(
+    edge_type: str | None = Field(
         default=None,
         description=(
             "Edge-only filter. Filter edges by edge_type (e.g., "
             '"references", "depends_on"). Valid only when target="edges". '
-            "Typed against the SAGE EdgeType enum so a typo like "
-            '"refrences" is rejected at validation time rather than '
-            "silently returning zero rows."
+            "Use list_edge_types to discover the vault's names. "
+            "An undefined name returns undeclared_edge_type."
         ),
     )
 
@@ -4895,7 +4893,7 @@ class EdgeHit(BaseModel):
         default=None,
         description=("Target document id. Null for retracts-type edges (CAS-ADR-017)."),
     )
-    edge_type: EdgeType = Field(description='Edge type (e.g., "references", "retracts").')
+    edge_type: str = Field(description='Edge type (e.g., "references", "retracts").')
     source_valid_from_version: str | None = Field(
         default=None,
         description="Source-chain anchor version (CAS-ADR-017). Omitted in light mode.",
@@ -5776,7 +5774,7 @@ class DriftEntry(BaseModel):
     """
 
     edge_id: EdgeIdStr = Field(description="Identifier of the drifted edge.")
-    edge_type: EdgeType = Field(
+    edge_type: str = Field(
         description="`sync_target` or `derived_from` (the two provenance-bearing edge types)."
     )
     source_id: DocumentIdStr = Field(description="Edge source document id (the dependent).")
@@ -7163,7 +7161,7 @@ class StagingEdge(BaseModel):
     id: EdgeIdStr = Field(description="Unique identifier for this staging edge.")
     source_id: DocumentIdStr = Field(description="Origin document id for the proposed edge.")
     target_id: DocumentIdStr = Field(description="Target document id for the proposed edge.")
-    edge_type: EdgeType = Field(description="Proposed edge type.")
+    edge_type: str = Field(description="Proposed edge type.")
     inference_evidence: str = Field(
         description=(
             "Free-text rationale produced by the inference strategy that "

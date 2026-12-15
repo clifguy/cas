@@ -44,7 +44,6 @@ from sage.api.errors import (
 from sage.mcp_init import SAGEServices
 from sage.models.enums import (
     CatalogSortBy,
-    EdgeType,
     ResponseMode,
     RetrievalMode,
     SortOrder,
@@ -161,15 +160,14 @@ _LINK_ITEMS = published_item_list(
         mcp=(
             f"{_BATCH_SHAPE_NOTE} A per-item error surfaces in the response's "
             "per-item error envelope rather than as a batch-level 400. "
-            "Per-item anchor fields by edge_type policy "
-            "bucket: ``none`` (supersedes, retracts, merged_from) takes no "
+            "Use `list_edge_types` to discover writable names and policies. "
+            "Per-item anchor fields by policy: ``none`` takes no "
             "anchor fields, except that ``retracts`` takes a one-sided "
             "``source_valid_from_version`` and ``retracted_edge_id`` (no "
-            "``target_id``); ``transitive_source`` (derived_from) requires "
-            "``source_valid_from_version`` only; ``transitive_both`` (covers, "
-            "references, bundles_with, depends_on, instantiated_from) requires "
-            "both ``source_valid_from_version`` and "
-            "``target_valid_from_version``. An anchor field takes a document "
+            "``target_id``); ``transitive_source`` requires "
+            "``source_valid_from_version`` only; ``transitive_target`` requires "
+            "``target_valid_from_version`` only; ``transitive_both`` requires both. "
+            "An anchor field takes a document "
             "id, not a version label: each anchor must name a document in its "
             "endpoint's ``supersedes`` lineage. To link whole documents, pass "
             "the endpoint's own id as its anchor. For example: "
@@ -260,9 +258,7 @@ _DEPTH_NOTE = f"Range {_DEPTH_BOUNDS['Ge'].ge}-{_DEPTH_BOUNDS['Le'].le}."
 #: A bare-string ``response_mode`` names its closed set from ``ResponseMode``.
 _RESPONSE_MODE_NOTE = "One of " + " or ".join(f'"{m.value}"' for m in ResponseMode) + "."
 
-#: The edge-walking tools take ``edge_type`` as a bare string; its closed set is
-#: named from the enum their request models validate.
-_EDGE_TYPE_NOTE = "One of " + ", ".join(f'"{e.value}"' for e in EdgeType) + "."
+_EDGE_TYPE_NOTE = "Use `list_edge_types` to discover this vault's edge types."
 
 # Collection parameters carry the alias on the element type, so the adapter
 # wraps the sequence rather than the alias. Validation is whole-argument: one
@@ -422,9 +418,9 @@ _SEARCH_FILTERS = _discover_param(
         'filters={"doc_type": "adr", "lifecycle_status": "active"}; a '
         "top-level key is refused with misplaced_filters, not dropped. "
         "``source_type`` takes one of markdown, docx, pdf, email, onenote, "
-        "teams_chat, xlsx, pptx, structured_data, image, audio, video, and "
-        "``edge_type`` is closed the same way; anything else is refused with "
-        "invalid_filter_value. ``exclude_terminal_lifecycle`` drops documents "
+        "teams_chat, xlsx, pptx, structured_data, image, audio, or video "
+        "(invalid_filter_value on miss). For ``edge_type``, use `list_edge_types`. "
+        "``exclude_terminal_lifecycle`` drops documents "
         "in a vault-declared terminal state. ``tier3_metadata`` takes field-to-value pairs that "
         "must all match; null matches a null or absent field. A field "
         'declared as a list of scalars also takes {"contains": v} or {"any"|"all"|"none": '
@@ -1487,8 +1483,7 @@ def register_sage_tools(
         termination point.
 
         **Outbound dedup on ``transitive_both`` edges.** For
-        ``transitive_both`` edge types (``covers``, ``references``,
-        ``bundles_with``, ``depends_on``, ``instantiated_from``), outbound
+        edges with the ``transitive_both`` policy, outbound
         traversal deduplicates by target document: at most one
         representative edge per (source-chain, target) pair is returned,
         chain-scoped resolution selecting the winner from the query
@@ -1506,6 +1501,8 @@ def register_sage_tools(
         - ``invalid_vault_id`` (400)
         - ``vault_not_found`` (404)
         - ``invalid_document_id`` (400)
+        - ``undeclared_edge_type`` (400)
+        - ``tbd_policy_edge`` (400)
         """
         try:
             # Validate each id-bearing parameter by its literal
@@ -1609,6 +1606,7 @@ def register_sage_tools(
         - ``vault_not_found`` (404)
         - ``invalid_document_id`` (400)
         - ``document_not_found`` (404)
+        - ``undeclared_edge_type`` (400)
         """
         try:
             # See get_document: validate each id param by literal name for the
@@ -1722,6 +1720,7 @@ def register_sage_tools(
         - ``invalid_mode`` (400)
         - ``unknown_filter_key`` (400)
         - ``invalid_filter_value`` (400)
+        - ``undeclared_edge_type`` (400)
         - ``invalid_filter_shape`` (400)
         - ``invalid_document_id`` (400)
         - ``mode_parameter_mismatch`` (400)
@@ -2064,7 +2063,7 @@ def register_sage_tools(
         """
         try:
             vault_id = _VAULT_ID_ADAPTER.validate_python(vault_id)
-            return serialize(get_vault(vault_id).graph_ops_service.edge_types())
+            return serialize(await get_vault(vault_id).graph_ops_service.edge_types())
         except (SAGEError, ValueError) as e:
             return error_response(e)
 

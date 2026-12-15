@@ -788,7 +788,7 @@ class MaintenanceService:
         ``StalenessBasis`` for the four bucket semantics.
         """
         edges = await self._graph_store.list_provenance_edges(
-            [EdgeType.SYNC_TARGET.value, EdgeType.DERIVED_FROM.value]
+            [EdgeType.SYNC_TARGET, EdgeType.DERIVED_FROM]
         )
 
         entries: list[DriftEntry] = []
@@ -1390,7 +1390,7 @@ class MaintenanceService:
         """
         recorded_version = edge["synced_from_version"]
         recorded_hash = edge["synced_from_content_hash"]
-        edge_type = EdgeType(edge["edge_type"])
+        edge_type = edge["edge_type"]
 
         # Step 1: resolve target chain head.
         head_info = await self._graph_store.head_with_hash_for_chain(

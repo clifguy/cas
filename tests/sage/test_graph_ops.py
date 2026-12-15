@@ -8,6 +8,7 @@ import hashlib
 import re
 import uuid
 from datetime import datetime, timedelta, timezone
+from unittest.mock import AsyncMock
 
 import pytest
 from pydantic_core import PydanticUndefined
@@ -39,6 +40,7 @@ from sage.models.schemas import (
     TraversalNode,
     TraverseRequest,
 )
+from sage.services.graph_ops import GraphOpsService
 from sage.storage.postgres.graph_store import PostgresGraphStore
 from tests.sage.conftest import stored_test_edge
 
@@ -1881,7 +1883,7 @@ _PARITY_SOURCE_ANCHOR = _id("parity_doc_source_anchor")
 _PARITY_TARGET_ANCHOR = _id("parity_doc_target_anchor")
 _PARITY_TOMBSTONE = _id("parity_doc_tombstone")
 _PARITY_CREATED_AT_ISO = datetime(2026, 5, 21, 10, 30, tzinfo=timezone.utc).isoformat()
-_PARITY_EDGE_TYPE = EdgeType.REFERENCES.value
+_PARITY_EDGE_TYPE = "references"
 _PARITY_RESOLUTION_POLICY = ResolutionPolicy.TRANSITIVE_BOTH.value
 _PARITY_RATIONALE_KIND = RationaleKind.VERSION_CHAIN.value
 _PARITY_NOTES = "parity sentinel notes"
@@ -1918,6 +1920,10 @@ def _edge_row_with_every_edge_field() -> dict:
         "rationale_kind": _PARITY_RATIONALE_KIND,
         "synced_from_version": _PARITY_SYNCED_FROM_VERSION,
         "synced_from_content_hash": _PARITY_SYNCED_FROM_CONTENT_HASH,
+        "created_by": "fixture-principal",
+        "created_by_name": "Fixture Principal",
+        "created_client": "fixture-client",
+        "created_agent": {"name": "fixture-agent", "source": "header"},
     }
 
 
@@ -1944,6 +1950,19 @@ def _edge_cte_row_with_every_edge_field() -> dict:
         "valid_until_version": _PARITY_TOMBSTONE,
         "retracted_edge_id": _PARITY_RETRACTED_EDGE_ID,
         "edge_created_at": _PARITY_CREATED_AT_ISO,
+        "edge_created_by": "fixture-principal",
+        "edge_created_by_name": "Fixture Principal",
+        "edge_created_client": "fixture-client",
+        "edge_created_agent": {"name": "fixture-agent", "source": "header"},
+        "doc_id": _PARITY_TARGET_ID,
+        "depth": 1,
+        "d_title": "Parity target",
+        "d_lifecycle_status": "active",
+        "d_version_token": "4",
+        "d_source_type": "markdown",
+        "d_version_label": None,
+        "d_project": None,
+        "d_doc_type": None,
         "notes": _PARITY_NOTES,
         "rationale": _PARITY_RATIONALE,
         "rationale_kind": _PARITY_RATIONALE_KIND,
@@ -1952,39 +1971,7 @@ def _edge_cte_row_with_every_edge_field() -> dict:
     }
 
 
-def _build_edge_from_cte_row(representative: dict) -> Edge:
-    """Emulate the inline ``Edge`` construction at
-    sage/services/graph_ops.py:663 verbatim.
-
-    Mirrors the production code field-by-field so the parity assertion
-    detects drift between the two construction paths when ``Edge`` grows
-    a field. If the production inline construction changes its kwargs,
-    this emulation must change in lockstep -- the parity test will
-    surface the divergence as a field-name-specific assertion failure.
-    """
-    resolution_policy_raw = representative.get("resolution_policy")
-    return Edge(
-        id=representative["edge_id"],
-        source_id=representative["source_id"],
-        target_id=representative["target_id"],
-        edge_type=EdgeType(representative["edge_type"]),
-        resolution_policy=(
-            ResolutionPolicy(resolution_policy_raw) if resolution_policy_raw is not None else None
-        ),
-        source_valid_from_version=representative.get("source_valid_from_version"),
-        target_valid_from_version=representative.get("target_valid_from_version"),
-        valid_until_version=representative.get("valid_until_version"),
-        retracted_edge_id=representative.get("retracted_edge_id"),
-        created_at=datetime.fromisoformat(representative["edge_created_at"]),
-        notes=representative["notes"],
-        rationale=representative["rationale"],
-        rationale_kind=RationaleKind(representative["rationale_kind"]),
-        synced_from_version=representative.get("synced_from_version"),
-        synced_from_content_hash=representative.get("synced_from_content_hash"),
-    )
-
-
-def test_edge_cte_row_parity_with_row_to_edge():
+async def test_edge_cte_row_parity_with_row_to_edge(graph_store, minimal_config, monkeypatch):
     """F4 closure pair, T2 -- parity guard on the BH-101 excluded
     projection point): the inline ``Edge`` construction at
     sage/services/graph_ops.py:663 and the canonical factory
@@ -2010,8 +1997,15 @@ def test_edge_cte_row_parity_with_row_to_edge():
     row = _edge_row_with_every_edge_field()
     cte_row = _edge_cte_row_with_every_edge_field()
 
+    await graph_store.insert_document(_make_doc(_PARITY_SOURCE_ID))
+    service = GraphOpsService(graph_store, minimal_config)
+    # Start after collection so the projection sees the same sentinel fields
+    # even where anchors or tombstones would suppress an ordinary row.
+    monkeypatch.setattr(service, "_resolve_edge_rows", AsyncMock(return_value=([cte_row], False)))
+    response = await service.traverse(TraverseRequest(start_id=_PARITY_SOURCE_ID))
+    assert len(response.nodes) == 1
     edge_canonical = PostgresGraphStore._row_to_edge(row)
-    edge_inline = _build_edge_from_cte_row(cte_row)
+    edge_inline = response.nodes[0].edge
 
     # Both halves of the parity must produce identical Edge instances.
     # Iterating ``Edge.model_fields`` is the structural closure: a field

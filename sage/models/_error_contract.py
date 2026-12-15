@@ -1682,6 +1682,7 @@ SCHEMAS = json.loads(
         "invalid_vault_id",
         "missing_document_identifier",
         "statement_timeout",
+        "undeclared_edge_type",
         "unknown_parameter",
         "vault_not_found"
       ],
@@ -2106,6 +2107,7 @@ SCHEMAS = json.loads(
         "storage_query_failed",
         "tier3_schema_violation",
         "unknown_filter_key",
+        "undeclared_edge_type",
         "unknown_parameter",
         "vault_not_found"
       ],
@@ -2119,6 +2121,7 @@ SCHEMAS = json.loads(
         "missing_document_identifier",
         "statement_timeout",
         "tbd_policy_edge",
+        "undeclared_edge_type",
         "unknown_parameter",
         "vault_not_found"
       ],

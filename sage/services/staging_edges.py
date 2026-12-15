@@ -75,7 +75,7 @@ class StagingEdgesService:
             raise InvalidParameterError(
                 "edge_id",
                 edge_id,
-                f"a staged {staging.edge_type.value} candidate cannot be confirmed",
+                f"a staged {staging.edge_type} candidate cannot be confirmed",
                 "Dismiss the candidate and create the edge with create_edges.",
             )
 

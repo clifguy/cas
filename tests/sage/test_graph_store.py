@@ -533,7 +533,7 @@ async def test_query_edges_filter_by_edge_type(graph_store):
 
     rows, total = await graph_store.query_edges(filters={"edge_type": "depends_on"})
     assert total == 2, f"fixture seeds 2 depends_on edges, got {total}"
-    assert all(r.edge.edge_type.value == "depends_on" for r in rows)
+    assert all(r.edge.edge_type == "depends_on" for r in rows)
 
 
 async def test_query_edges_combined_filters_AND(graph_store):
@@ -545,9 +545,7 @@ async def test_query_edges_combined_filters_AND(graph_store):
     )
     # B has 4 references + 2 depends_on; intersection with depends_on = 2.
     assert total == 2
-    assert all(
-        r.edge.source_id == _id("doc_b") and r.edge.edge_type.value == "depends_on" for r in rows
-    )
+    assert all(r.edge.source_id == _id("doc_b") and r.edge.edge_type == "depends_on" for r in rows)
 
 
 async def test_query_edges_pagination_correctness(graph_store):

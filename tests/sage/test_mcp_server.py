@@ -1845,13 +1845,7 @@ async def test_discover_invalid_source_type_value_rejected(vault_services):
 
 
 async def test_discover_invalid_edge_type_value_rejected(vault_services):
-    """The same envelope covers edge_type, which previously fell through.
-
-    Anti-coincidental: a translator branch scoped to source_type alone
-    passes the test above and fails this one. Before the change this
-    input produced an untranslated validation error rather than a typed
-    envelope, so the assertion on the error code is the discriminator.
-    """
+    """An undeclared edge type is refused rather than treated as zero matches."""
     result = _parse(
         await search(
             "test_vault",
@@ -1860,10 +1854,8 @@ async def test_discover_invalid_edge_type_value_rejected(vault_services):
             filters={"edge_type": "refrences"},
         )
     )
-    assert result["error"] == "invalid_filter_value"
-    assert result["detail"]["field"] == "edge_type"
-    assert result["detail"]["value"] == "refrences"
-    assert "references" in result["detail"]["valid_values"]
+    assert result["error"] == "undeclared_edge_type"
+    assert result["detail"] == {"edge_type": "refrences"}
 
 
 async def test_discover_mode_parameter_mismatch_catalog_with_heading_path(vault_services):
