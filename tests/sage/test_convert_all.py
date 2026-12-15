@@ -10,7 +10,7 @@ from psycopg import sql
 from sage import mcp_init
 from sage.maintenance import convert_vault as conversion
 from sage.maintenance import convert_vault_cloud as hosted
-from sage.storage.postgres.schema import vault_config_table_ddl
+from sage.storage.postgres.schema import bootstrap_schema, vault_config_table_ddl
 from tests.sage import test_edge_type_conversion as b4
 
 config = b4.config
@@ -40,14 +40,16 @@ async def snapshot(connection, paths):
             (name,),
         )
         rows = {}
+        columns = {}
         for (table,) in tables:
+            columns[table] = await b4.columns(connection, name, table)
             rows[table] = await b4.sql_rows(
                 connection,
                 sql.SQL("SELECT to_jsonb(t) FROM {} t ORDER BY to_jsonb(t)::text").format(
                     sql.Identifier(name, table)
                 ),
             )
-        states[name] = (await b4.shape(connection, name), rows, path.read_bytes())
+        states[name] = (await b4.shape(connection, name), rows, columns, path.read_bytes())
     return states
 
 
@@ -166,10 +168,12 @@ async def test_convert_all_covers_legacy_configs_and_classified_schemas(
     await b4.seed_legacy_schema(connection, "h1_stored", config=stored)
     await b4.seed_legacy_schema(connection, "h1_empty")
     await connection.execute(vault_config_table_ddl("h1_empty"))
+    await bootstrap_schema(connection, schema="h1_empty_with_keys")
+    await connection.execute("SET search_path TO public")
     assert await conversion._run_local_all(apply=True) == 0
     reports, _ = output(capsys)
     assert converted_in_order(reports) == [*VAULTS, "h1_stored"]
-    assert not any(r["vault"] == "h1_empty" for r in reports)
+    assert {r["vault"] for r in reports} == {*VAULTS, "h1_stored"}
 
 
 def test_convert_all_refuses_define(monkeypatch, capsys):

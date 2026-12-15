@@ -239,11 +239,7 @@ def test_coordinates_detector_rejects_a_missing_or_wrong_coordinate() -> None:
 
 
 def test_landing_conversion_poll_loop_renews_the_sign_in() -> None:
-    [step] = [
-        step
-        for step in _job(".github/workflows/infra.yml", "cli")["steps"]
-        if step.get("id") == "convert"
-    ]
+    [step] = [step for step in _job("infra.yml", "deploy")["steps"] if step.get("id") == "convert"]
     assert STATUS_CALL in step["run"]
     problem = _poll_loop_problem(step["run"])
     assert problem is None, problem

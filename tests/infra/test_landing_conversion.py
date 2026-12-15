@@ -128,7 +128,7 @@ def test_deploy_job_timeout_covers_both_poll_budgets():
 
 def test_conversion_report_step_cannot_fail_the_deploy():
     job = deploy()
-    preflight = step(job, command="bash deploy/cloud-preflight.sh")
+    preflight = step(job, command="deploy/cloud-preflight.sh")
     fence = step(job, command="casPostgresMigration=serving:")
     report = step(job, command="bash deploy/convert-vault-report.sh")
     pgvector = step(job, command="bash deploy/pgvector-version-report.sh")
@@ -156,8 +156,9 @@ def test_convert_vault_report_script_always_exits_zero(args, tmp_path, monkeypat
     calls = tmp_path / "calls"
     fake.write_text(f'#!/bin/sh\nprintf "%s\\n" "$*" >> "{calls}"\nexit 1\n')
     fake.chmod(0o755)
-    monkeypatch.setenv("CONVERT_REPORT_ATTEMPTS", "1")
-    monkeypatch.setenv("CONVERT_REPORT_INTERVAL", "0")
+    sleep = tmp_path / "sleep"
+    sleep.write_text("#!/bin/sh\nexit 0\n")
+    sleep.chmod(0o755)
     monkeypatch.setenv("PATH", f"{tmp_path}:/usr/bin:/bin")
     result = subprocess.run(
         ["bash", str(REPORT), *args], capture_output=True, text=True, check=False

@@ -124,6 +124,16 @@ deploys the committed default branch. With `--update-pgvector-extension`, append
 `-f update_pgvector_extension=true` to that command (and show it in the dry-run's would-be
 command); without the flag, pass nothing, so the input keeps its `false` default.
 
+For the one-time vault conversion authorized for a landing deploy, add
+`-f convert_legacy_vaults=true`. Append
+`-f convert_first_vaults="$first_vaults"` when the owner supplies a comma-separated
+first-vault list. An empty list converts in vault-id order. The list only takes
+effect when conversion is enabled. Use the tenant's existing `POSTGRES_GENERATION`.
+See the [landing procedure](../../process/azure-deployment.md#legacy-vault-conversion-at-landing)
+for report and recovery instructions. If the report shows an unexpected traversal
+difference, explain it before dispatching again. The affected vault has already
+committed, and a later run skips it without repeating the comparison.
+
 ### Step 3 — Resolve the run id
 
 `gh workflow run` may return no run id. Record the pre-dispatch run inventory,

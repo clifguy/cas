@@ -16,7 +16,8 @@ name: maintenance
 # generic target/confirm inputs carry per-command meanings):
 #   delete_vault:   target unused; confirm retypes the vault id.
 #   convert_vault:  target lists optional edge names separated by spaces;
-#                   confirm retypes the vault id when applying.
+#                   confirm retypes the vault id when applying. This case
+#                   works on one vault; the landing deploy handles all vaults.
 #   purge_document: target is the document id; confirm retypes it.
 #   purge_chain:    target is the chain head id; confirm retypes it and
 #                   confirm_length retypes the chain length.
@@ -195,6 +196,8 @@ jobs:
                 "SAGE_CONVERT_CONFIRM=$CONFIRM"
                 "SAGE_CONVERT_APPLY=$APPLY"
                 "SAGE_CONVERT_DEFINE=$TARGET"
+                "SAGE_CONVERT_ALL=false"
+                "SAGE_CONVERT_FIRST="
               ) ;;
             purge_document)
               ENV_VARS+=(
@@ -275,10 +278,11 @@ jobs:
             sleep 10
           done
           if [ "$COMMAND" = convert_vault ]; then
-            echo "conversion report (best-effort console output):"
-            az containerapp job logs show \
-              --name "$MAINTENANCE_JOB" --resource-group "$RESOURCE_GROUP_NAME" \
-              --execution "$EXECUTION" --container maintenance --tail 100 || true
+            bash deploy/azure-federated-signin.sh --if-stale || true
+            LOG_CUSTOMER_ID="$(az deployment sub show --name "$ENVIRONMENT_NAME" \
+              --query properties.outputs.logAnalyticsCustomerId.value -o tsv || true)"
+            az extension add --name log-analytics --yes --only-show-errors || true
+            bash deploy/convert-vault-report.sh "$LOG_CUSTOMER_ID" "$MAINTENANCE_JOB" "$EXECUTION"
           fi
           if [ "$MAINTENANCE_SUCCEEDED" != true ]; then
             echo "maintenance job did not reach Succeeded (last status: ${STATUS:-unknown}); execution record:"

@@ -502,6 +502,113 @@ def _stored_config(document: dict) -> VaultConfig:
     return VaultConfig.model_validate(document, context=STORED_CONFIG_CONTEXT)
 
 
+async def convert_all(
+    provisioner: PostgresVaultStorageProvisioner,
+    legacy_ids: Sequence[str],
+    read_legacy: Callable[[str], bytes | None],
+    *,
+    source: Callable[[str], str],
+    apply: bool,
+    first: Sequence[str] = (),
+    local_root: Path | None = None,
+) -> int:
+    """Dry-run the full inventory before applying single-vault transactions."""
+    database = provisioner.postgres_config.database
+    schemas = await provisioner.list_vault_schemas()
+    vaults = sorted(
+        set(legacy_ids)
+        | {
+            vault_id
+            for vault_id, migrated in schemas.items()
+            if migrated is False
+            or (migrated is True and await provisioner.read_vault_config(vault_id) is not None)
+        }
+    )
+    outcomes: dict[str, str] = {}
+
+    async def attempt(vault_id: str, *, commit: bool) -> str:
+        report = ConversionReport(vault_id, database, "apply" if commit else "dry-run")
+        try:
+            if vault_id not in schemas:
+                raise ValueError(f"vault {vault_id!r} has no existing documents schema")
+            await convert_vault(
+                provisioner,
+                vault_id,
+                lambda: read_legacy(vault_id),
+                source=source(vault_id),
+                apply=commit,
+                report=report,
+                local_path=(
+                    local_root / vault_id / "vault_config.yaml" if local_root is not None else None
+                ),
+            )
+        except Exception as exc:
+            report.error = str(exc)
+        report.print()
+        if report.error is not None:
+            if any(sample["status"] == "unexpected" for sample in report.samples):
+                return "converted with an unexpected traversal difference"
+            return "apply failed" if commit else "refused"
+        if report.schema_action == "already migrated":
+            return "already converted"
+        return "converted" if commit else "dry run passed"
+
+    for vault_id in vaults:
+        outcomes[vault_id] = await attempt(vault_id, commit=False)
+
+    unknown_first = sorted(set(first) - outcomes.keys())
+    for vault_id in unknown_first:
+        report = ConversionReport(
+            vault_id,
+            database,
+            "dry-run",
+            error=f"--first vault {vault_id!r} is not in the inventory",
+        )
+        report.print()
+        outcomes[vault_id] = "refused"
+
+    failed = "refused" in outcomes.values()
+    if apply and not failed:
+        for vault_id in dict.fromkeys([*first, *vaults]):
+            if outcomes[vault_id] == "already converted":
+                continue
+            if failed:
+                outcomes[vault_id] = "not attempted"
+                continue
+            outcomes[vault_id] = await attempt(vault_id, commit=True)
+            failed = outcomes[vault_id] not in {"converted", "already converted"}
+
+    for vault_id, outcome in outcomes.items():
+        # Quote the id so a malformed directory/item name cannot add log lines.
+        print(f"{json.dumps(vault_id)}: {outcome}")
+    return 2 if failed else 0
+
+
+async def _run_local_all(*, apply: bool, first: Sequence[str] = ()) -> int:
+    from sage.mcp_init import load_stack_config_or_default, resolve_stack_storage_provisioner
+    from sage.vault_management import bound_vault_root
+
+    report = ConversionReport("all", "unknown", "apply" if apply else "dry-run")
+    try:
+        provisioner = resolve_stack_storage_provisioner(load_stack_config_or_default())
+        report.database = provisioner.postgres_config.database
+        root = bound_vault_root()
+        paths = {p.parent.name: p for p in root.glob("*/vault_config.yaml") if p.is_file()}
+        return await convert_all(
+            provisioner,
+            list(paths),
+            lambda name: paths[name].read_bytes() if name in paths else None,
+            source=lambda name: str(root / name / "vault_config.yaml"),
+            apply=apply,
+            first=first,
+            local_root=root,
+        )
+    except Exception as exc:
+        report.error = str(exc)
+        report.print()
+        return 2
+
+
 async def _run_local(vault_id: str, *, apply: bool, define: Sequence[str] = ()) -> int:
     from sage.mcp_init import load_stack_config_or_default, resolve_stack_storage_provisioner
     from sage.vault_management import bound_vault_root
@@ -532,7 +639,17 @@ async def _run_local(vault_id: str, *, apply: bool, define: Sequence[str] = ()) 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--vault", required=True, help="Existing vault id")
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--vault", help="Existing vault id")
+    mode.add_argument("--all", action="store_true", help="Convert all legacy and classified vaults")
+    parser.add_argument(
+        "--first",
+        action="extend",
+        nargs="+",
+        default=[],
+        metavar="ID",
+        help="Vaults to convert first with --all, in the given order",
+    )
     parser.add_argument("--apply", action="store_true", help="Commit the conversion")
     parser.add_argument(
         "--define",
@@ -542,6 +659,12 @@ def main(argv: list[str] | None = None) -> int:
         help="Define optional edge types even when they are unused",
     )
     args = parser.parse_args(argv)
+    if args.all:
+        if args.define:
+            parser.error("--define requires --vault")
+        return asyncio.run(_run_local_all(apply=args.apply, first=args.first))
+    if args.first:
+        parser.error("--first requires --all")
     return asyncio.run(_run_local(args.vault, apply=args.apply, define=args.define))
 
 

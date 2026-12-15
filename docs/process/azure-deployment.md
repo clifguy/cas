@@ -601,6 +601,87 @@ token. The resource-group `Contributor` role assigned in the bootstrap (§3)
 covers push to the registry in that group, so the push works as soon as the
 variable above is set.
 
+## Legacy vault conversion at landing
+
+The CAS-ADR-063 landing build reads vault declarations from Postgres. Merging it
+to `main` only runs infrastructure validation. To deploy it, dispatch `infra`
+from `main` for the tenant Environment with `convert_legacy_vaults=true`.
+`convert_first_vaults` optionally supplies a comma-separated list in conversion
+order. Other vaults follow in vault-id order. Keep `POSTGRES_GENERATION` at its
+current value throughout this deploy.
+
+1. The workflow builds and scans the landing images, applies Bicep with the
+   approved digests, and waits for the in-VNet Postgres bootstrap job.
+2. It renews the Azure sign-in and waits up to five minutes for the approved
+   SAGE revision to be the sole active revision. It then updates the maintenance
+   job's conversion request and starts one execution with retries disabled.
+3. The job dry-runs every vault. If all pass, it applies each conversion in its
+   own transaction and compares sampled traversals after that vault commits.
+4. After a successful conversion job, convergence restarts the approved SAGE
+   revision so startup loads the committed vault declarations. Preflight
+   verifies that at least one vault loaded and that the tenant's
+   [configured expected vaults](#4-create-the-environment-and-set-its-variables)
+   are served. The conversion job's result gates vaults outside that list. The workflow then checks serving revisions and
+   releases the migration fence, when applicable.
+5. The deploy logs show a best-effort console excerpt and retrieve the full
+   conversion execution report from Log Analytics after preflight. On a
+   failed conversion, the report step still runs if the workflow was not
+   cancelled. Log ingestion can lag.
+
+### Landing failures and recovery
+
+- **Conversion input omitted.** The new build starts with no legacy vaults
+  loaded. Preflight fails on zero vaults. Dispatch again with the input enabled.
+- **The offline guard refuses.** No conversion request was sent to the
+  maintenance job. Investigate why the approved revision did not become the
+  sole active revision before dispatching again.
+- **Phase 1 refuses.** Every dry-run report is printed and no vault changes.
+  Convergence, preflight and fence release are skipped. The landing service
+  serves no vault. To restore service with the previous build, revert the
+  landing merge on `main`, then dispatch a build, scan and deploy from `main`.
+- **Phase 2 fails or reaches the one-hour execution ceiling.** Earlier vaults
+  stay converted, the in-flight transaction rolls back, and later vaults
+  stay untouched. An unexpected traversal difference stops the run after the
+  affected vault has committed. Its report lists the difference. Explain that
+  difference before dispatching again. A later run reports this vault as already
+  converted and skips it without repeating the comparison. Fix the cause and
+  dispatch again with conversion enabled, or redeploy the previous build via
+  a revert merge followed by a fresh dispatch. Conversion is additive and
+  leaves legacy config files in place. Recovery does not restore data.
+- **Preflight reports zero vaults after a successful conversion.** It may
+  have reached a replica that started before the conversion. Run [preflight
+  by hand](#post-deploy-preflight-gate) to verify the restarted service before
+  deciding on recovery. A zero count alone does not establish a conversion
+  failure.
+
+The conversion request stays on the maintenance job until a deploy resets the
+template or a single-vault conversion dispatch overwrites the request. Both workflows share the tenant concurrency group.
+Conversion and maintenance dispatch cannot overlap for that tenant.
+
+### Single-vault conversion and rollback preparation
+
+Use the `maintenance` workflow on `main` with command `convert_vault` and
+the vault id. By default it dry-runs. Set `apply=true` and retype the vault id
+in `confirm` to apply. Put any optional edge names to define in `target`,
+separated by spaces. The workflow surfaces the full execution report on success
+and failure. An already converted vault skips the comparison on later runs.
+Explain an unexpected traversal difference in the original report before
+dispatching either workflow again.
+
+The previous build has three limits on a converted database:
+
+- It cannot write optional edge types missing from the vault's definitions.
+  Define the needed types via the single-vault maintenance workflow before
+  reverting `main`. The workflow needs the landing change to run.
+- Its staged-edge confirmation writes without a resolution policy, so the
+  converted schema rejects the write. Leave staged edges unconfirmed while
+  running the previous build.
+- It reads the legacy config. Read any changes made since landing via
+  `get_vault_config` before rollback and reapply them to the legacy config
+  as needed.
+
+After preparing for those limits, revert and dispatch the previous build.
+
 ## Post-deploy preflight gate
 
 Every deploy is gated by an automated preflight (CAS-ADR-042): after the stack
