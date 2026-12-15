@@ -56,7 +56,7 @@ vault config.
 
 Usage::
 
-    # Dry run across every vault under the bound vault root, all source types
+    # Dry run across every migrated vault configured in the database, all source types
     .venv/bin/python -m scripts.reproject_active_documents
 
     # Apply across every vault
@@ -93,7 +93,14 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from sage.adapters.stubs import StubAbstractionProvider
-from sage.mcp_init import SAGEServices, initialize_services
+from sage.config import SageCoreConfig
+from sage.mcp_init import (
+    SAGEServices,
+    initialize_services,
+    load_stack_config_or_default,
+    resolve_stack_storage_provisioner,
+    set_stack_config,
+)
 from sage.models.coverage import canonical_configuration_hash
 from sage.models.enums import TERMINAL_PIPELINE_STATUSES, SourceType
 from sage.models.schemas import canonicalize_sha256
@@ -107,12 +114,12 @@ def _truncate(s: str | None, n: int) -> str:
     return s if len(s) <= n else s[: n - 1] + "…"
 
 
-def discover_vault_ids() -> list[str]:
+def discover_vault_ids(stack_config: SageCoreConfig | None = None) -> list[str]:
     """Return the writable database's configured and migrated vaults."""
-    from sage.mcp_init import load_stack_config_or_default, resolve_stack_storage_provisioner
+    stack_config = stack_config if stack_config is not None else load_stack_config_or_default()
 
     async def discover() -> list[str]:
-        provisioner = resolve_stack_storage_provisioner(load_stack_config_or_default())
+        provisioner = resolve_stack_storage_provisioner(stack_config)
         schemas = await provisioner.list_vault_schemas()
         vault_ids = [
             vault_id
@@ -430,11 +437,13 @@ def main() -> None:
         ),
     )
     args = parser.parse_args()
+    stack_config = load_stack_config_or_default()
+    set_stack_config(stack_config)
 
     if args.vault:
         vault_ids = [args.vault]
     else:
-        vault_ids = discover_vault_ids()
+        vault_ids = discover_vault_ids(stack_config)
         if not vault_ids:
             print("No vaults discovered in the database", file=sys.stderr)
             raise SystemExit(2)

@@ -3,6 +3,7 @@
 import asyncio
 import json
 import sys
+from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 from uuid import uuid4
@@ -270,22 +271,97 @@ async def test_migration_refuses_each_listed_condition(
     await refusal(connection, legacy, code, row_id)
 
 
-@pytest.mark.parametrize("has_uses", [True, False])
+@pytest.mark.parametrize(
+    "usage",
+    [
+        pytest.param("mixed", id="True"),
+        pytest.param("unused", id="False"),
+        "stored_edge",
+        "tier_assignment",
+    ],
+)
 async def test_migration_defines_only_optional_names_in_use(
-    connection, pg_dsn, config, legacy, tmp_path, has_uses
+    connection, pg_dsn, config, legacy, tmp_path, usage
 ):
-    await materialize_edges(pg_dsn, config, include_optional=has_uses)
-    if has_uses:
+    unstamped, _, _ = await materialize_edges(pg_dsn, config, include_optional=usage == "mixed")
+    expected = {}
+    if usage == "mixed":
         config["lifecycle"]["transitions"][0]["creates_edge"] = "instantiated_from"
         legacy_file(tmp_path, config, LEGACY)
-    await invoke(legacy, apply=True, define=("bundles_with",) if has_uses else ())
+        expected = {
+            "bundles_with": ["--define"],
+            "covers": ["staged candidate"],
+            "instantiated_from": ["config reference"],
+        }
+    elif usage == "stored_edge":
+        await connection.execute(
+            "UPDATE b4_legacy.edges SET edge_type = 'covers' WHERE id = %s", (unstamped[2][0],)
+        )
+        expected = {"covers": ["edge"]}
+    elif usage == "tier_assignment":
+        config.setdefault("edge_inference", {}).setdefault("tier_assignments", []).append(
+            {"edge_type": "bundles_with", "tier": 2, "inference_rules": []}
+        )
+        legacy_file(tmp_path, config, LEGACY)
+        expected = {"bundles_with": ["config reference"]}
+
+    report = await invoke(legacy, apply=True, define=("bundles_with",) if usage == "mixed" else ())
     result = await sql_rows(
         connection,
         "SELECT name FROM b4_legacy.edge_type_definitions WHERE origin = 'auxiliary' ORDER BY name",
     )
-    assert result == ([("bundles_with",), ("covers",), ("instantiated_from",)] if has_uses else [])
+    assert result == [(name,) for name in sorted(expected)]
+    assert {
+        name: reasons
+        for name, reasons in report.definitions_created.items()
+        if reasons != ["built-in"]
+    } == expected
     count = await sql_rows(connection, "SELECT count(*) FROM b4_legacy.edge_type_definitions")
-    assert count == [(11 if has_uses else 8,)]
+    assert count == [(8 + len(expected),)]
+
+
+async def test_conversion_locks_schema_and_edge_tables_before_ddl(legacy, monkeypatch):
+    from sage.storage_binding import PostgresVaultStorageProvisioner
+
+    statements = []
+    plain_connection = PostgresVaultStorageProvisioner._plain_connection
+
+    class ObserveTransaction:
+        def __init__(self, connection):
+            self.connection = connection
+            self.in_transaction = False
+
+        @asynccontextmanager
+        async def transaction(self):
+            async with self.connection.transaction() as transaction:
+                self.in_transaction = True
+                try:
+                    yield transaction
+                finally:
+                    self.in_transaction = False
+
+        async def execute(self, statement, params=None):
+            if self.in_transaction:
+                rendered = (
+                    statement
+                    if isinstance(statement, str)
+                    else statement.as_string(self.connection)
+                )
+                statements.append((rendered, params))
+            return await self.connection.execute(statement, params)
+
+    @asynccontextmanager
+    async def observe(provisioner):
+        async with plain_connection(provisioner) as connection:
+            yield ObserveTransaction(connection)
+
+    monkeypatch.setattr(PostgresVaultStorageProvisioner, "_plain_connection", observe)
+    await invoke(legacy)
+    assert statements[:3] == [
+        ("SELECT pg_advisory_xact_lock(hashtext(%s))", ("sage.schema_bootstrap:b4_legacy",)),
+        ('SET LOCAL search_path TO "b4_legacy", public', None),
+        ("LOCK TABLE edges, staging_edges IN ACCESS EXCLUSIVE MODE", None),
+    ]
 
 
 async def test_migration_dry_run_changes_nothing(connection, pg_dsn, config, legacy):
@@ -422,3 +498,31 @@ async def test_reproject_default_run_discovers_a_stored_vault(
         await asyncio.to_thread(command.main)
     assert result.value.code == 0
     assert seen == [VAULT]
+
+
+@pytest.mark.parametrize("explicit_vault", [False, True])
+async def test_reproject_opens_storage_in_the_configured_database(
+    connection, config, tmp_path, monkeypatch, explicit_vault
+):
+    from sage.storage_binding import PostgresVaultStorageProvisioner
+    from scripts import reproject_active_documents as command
+
+    async with serving(tmp_path) as client:
+        await create(client, config)
+    postgres = mcp_init.get_stack_config().postgres
+    opened = []
+
+    async def inspect_storage(provisioner, vault_id, *_args, **_kwargs):
+        address = provisioner.postgres_config
+        opened.append((vault_id, address.host, address.port, address.database))
+        raise RuntimeError("stop before opening storage")
+
+    monkeypatch.setattr(PostgresVaultStorageProvisioner, "open_vault_storage", inspect_storage)
+    monkeypatch.setattr(mcp_init, "_stack_config", None)
+    monkeypatch.setattr(
+        sys, "argv", ["reproject_active_documents", *(["--vault", VAULT] if explicit_vault else [])]
+    )
+    with pytest.raises(SystemExit) as result:
+        await asyncio.to_thread(command.main)
+    assert result.value.code == 1
+    assert opened == [(VAULT, postgres.host, postgres.port, postgres.database)]

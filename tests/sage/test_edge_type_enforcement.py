@@ -18,7 +18,10 @@ from sage.storage.postgres.graph_store import PostgresGraphStore
 from sage.storage.postgres.pool import pool_from_conninfo
 from sage.storage.postgres.schema import bootstrap_schema
 from tests.sage.test_traverse_anchors import _id, _seed_docs
+from tests.sage.test_vault_config_postgres import config as config_fixture
 from tests.sage.test_vault_config_postgres import connection as postgres_connection
+
+config = config_fixture
 
 connection = postgres_connection
 
@@ -82,12 +85,45 @@ async def definitions(conn, name):
 
 async def test_bootstrap_twice_is_a_noop_and_seeds_eight_rows(connection, definitions_schema):
     name, _ = definitions_schema
-    expected = sorted(
-        (d.edge_type, d.resolution_policy.value, d.origin, d.writable, d.description)
-        for d in EdgeTypeRegistry.default().entries()
-        if d.origin != "auxiliary"
+    reserved = (
+        "Reserved name. No direction or resolution policy is settled, "
+        "and no edge of this type can be created."
     )
-    assert len(expected) == 8
+    expected = [
+        ("authoritative_for", "TBD", "reserved", False, reserved),
+        (
+            "depends_on",
+            "transitive_both",
+            "standard",
+            True,
+            "The source requires the target to satisfy the vault's dependency rules.",
+        ),
+        (
+            "derived_from",
+            "transitive_source",
+            "standard",
+            True,
+            "The source derives from a specific version of the target.",
+        ),
+        ("merged_from", "none", "standard", True, "The source chain absorbs the target chain."),
+        ("references", "transitive_both", "standard", True, "The source refers to the target."),
+        (
+            "retracts",
+            "none",
+            "standard",
+            True,
+            "The source chain disclaims the edge named by retracted_edge_id, "
+            "from the anchored source version forward. A retraction has no target document.",
+        ),
+        (
+            "supersedes",
+            "none",
+            "standard",
+            True,
+            "The source version immediately replaces the target version.",
+        ),
+        ("sync_target", "TBD", "reserved", False, reserved),
+    ]
     before = await definitions(connection, name)
     assert before == expected
     await bootstrap_schema(connection, schema=name)
@@ -399,52 +435,168 @@ async def test_two_concurrent_bootstraps_do_not_deadlock(connection, pg_dsn):
 
 
 async def test_every_write_path_stamps_its_definitions_policy(
-    connection, definitions_schema, minimal_config
+    graph_store,
+    optional_edge_types,
+    minimal_config,
+    lifecycle_service,
+    ingestion_service,
+    lock_manager,
+    tmp_vault_dir,
 ):
-    from sage.models.schemas import LinkRequest
-    from sage.services.staging_edges import StagingEdgesService
-    from tests.sage.test_traverse_anchors import _make_doc
+    from types import SimpleNamespace
 
-    name, store = definitions_schema
-    await auxiliary(connection, name)
-    await _seed_docs(store, *[_id(n) for n in ("a", "b", "c", "d", "e", "f", "g", "h")])
-    ops = GraphOpsService(
-        store,
-        minimal_config,
-        EdgeTypeRegistry.from_definitions(await store.list_edge_type_definitions()),
+    from sage.models.enums import EdgeType, SourceType
+    from sage.models.schemas import IngestRequest, SetLifecycleRequest
+    from sage.services.batch_inference import EdgePlan, PlannedEdge, resolve_and_execute
+    from sage.services.identifier_mention_inference import (
+        infer_identifier_mentions_for_document,
+        plan_identifier_mention_edges,
     )
-    candidate, _ = await store.insert_staging_edge(staging())
-    confirmed = await StagingEdgesService(store, minimal_config, ops).confirm_staging_edge(
-        candidate.id
+    from sage.services.staging_edges import StagingEdgesService
+    from scripts.backfill_references_mentions import _create_planned_edge
+
+    pairs = {
+        name: (_id(f"{name}_source"), _id(f"{name}_target"))
+        for name in (
+            "lifecycle",
+            "batch_chain",
+            "batch_tier1",
+            "batch_tier2",
+            "mention",
+            "backfill",
+            "merge",
+        )
+    }
+    await _seed_docs(
+        graph_store, _id("source"), _id("target"), *(doc for pair in pairs.values() for doc in pair)
     )
+    ops = GraphOpsService(graph_store, minimal_config, optional_edge_types)
+
+    async def assert_stored(pair, edge_type, policy):
+        source, target = pair
+        assert [
+            (item.target_id, item.resolution_policy)
+            for item in await graph_store.get_edges_by_source(source, edge_type)
+        ] == [(target, policy)]
+
+    endpoints = (_id("source"), _id("target"))
     written = await ops.create_edges(bulk("references"))
-    direct, _ = await ops._create_edge(
-        LinkRequest(
-            source_id=_id("a"),
-            target_id=_id("b"),
-            edge_type="derived_from",
-            source_valid_from_version=_id("a"),
+    assert written.results[0].created
+    await assert_stored(endpoints, "references", ResolutionPolicy.TRANSITIVE_BOTH)
+
+    source, target = pairs["merge"]
+    merged = await ops.create_edges(
+        BulkLinkRequest(items=[dict(source_id=source, target_id=target, edge_type="merged_from")])
+    )
+    assert merged.results[0].created
+    await assert_stored((source, target), "merged_from", ResolutionPolicy.NONE)
+
+    successor, predecessor = pairs["lifecycle"]
+    await lifecycle_service._set_lifecycle(
+        predecessor, SetLifecycleRequest(action="supersede", successor_id=successor)
+    )
+    await assert_stored((successor, predecessor), "supersedes", ResolutionPolicy.NONE)
+
+    sources = tmp_vault_dir / "sources"
+    (sources / "first.md").write_text("# First\n\nOriginal document.")
+    (sources / "second.md").write_text("# Second\n\nRevised document.")
+    prior = await ingestion_service.ingest(
+        IngestRequest(source="first.md", source_type=SourceType.MARKDOWN)
+    )
+    current = await ingestion_service.ingest(
+        IngestRequest(
+            source="second.md", source_type=SourceType.MARKDOWN, predecessor_id=prior.document.id
         )
     )
-    merged, _ = await ops._create_edge(
-        LinkRequest(source_id=_id("c"), target_id=_id("d"), edge_type="merged_from")
+    await assert_stored(
+        (current.document.id, prior.document.id), "supersedes", ResolutionPolicy.NONE
     )
-    supersedes = edge("supersedes", policy="none").model_copy(
-        update={"source_id": _id("e"), "target_id": _id("f")}
+
+    source, target = pairs["batch_tier1"]
+    planned = EdgePlan(
+        edges=[
+            PlannedEdge(*pairs["batch_chain"], EdgeType.SUPERSEDES, 1, "version_chain", "v2"),
+            PlannedEdge(
+                source,
+                target,
+                EdgeType.DERIVED_FROM,
+                1,
+                "test",
+                "derivation",
+                source_valid_from_version=source,
+            ),
+            PlannedEdge(*pairs["batch_tier2"], EdgeType.COVERS, 2, "test", "coverage"),
+        ]
     )
-    await store.supersede_atomic(_id("f"), {"lifecycle_status": "archived"}, supersedes)
-    ingest = edge("supersedes", policy="none").model_copy(
-        update={"source_id": _id("inserted"), "target_id": _id("g")}
+    result = await resolve_and_execute(
+        planned, {}, graph_store, ops, lifecycle_service, lock_manager
     )
-    await store.insert_with_supersede_atomic(
-        _make_doc(_id("inserted")), _id("g"), {"lifecycle_status": "archived"}, ingest
+    assert result.edges_dropped == 0
+    await assert_stored(pairs["batch_chain"], "supersedes", ResolutionPolicy.NONE)
+    await assert_stored(pairs["batch_tier1"], "derived_from", ResolutionPolicy.TRANSITIVE_SOURCE)
+
+    (candidate,) = await graph_store.list_staging_edges()
+    assert (candidate.source_id, candidate.target_id, candidate.edge_type) == (
+        *pairs["batch_tier2"],
+        EdgeType.COVERS,
     )
-    expected = {
-        confirmed.production_edge_id: ResolutionPolicy.TRANSITIVE_BOTH,
-        written.results[0].edge.id: ResolutionPolicy.TRANSITIVE_BOTH,
-        direct.id: ResolutionPolicy.TRANSITIVE_SOURCE,
-        merged.id: ResolutionPolicy.NONE,
-        supersedes.id: ResolutionPolicy.NONE,
-        ingest.id: ResolutionPolicy.NONE,
+    await StagingEdgesService(graph_store, minimal_config, ops).confirm_staging_edge(candidate.id)
+    await assert_stored(pairs["batch_tier2"], "covers", ResolutionPolicy.TRANSITIVE_BOTH)
+
+    mention_config = {
+        "tier_assignments": [
+            {
+                "edge_type": "references",
+                "tier": 1,
+                "inference_rules": [
+                    {"method": "identifier_mention", "patterns": [{"regex": "DOC-42"}]}
+                ],
+            }
+        ]
     }
-    assert {eid: (await store.get_edge(eid)).resolution_policy for eid in expected} == expected
+
+    def mention_args(pair):
+        source, target = pair
+        return dict(
+            source_doc_id=source,
+            body_text="See DOC-42.",
+            edge_inference_config=mention_config,
+            graph_store=graph_store,
+            resolution_states=frozenset({"active"}),
+            resolution_cache={"DOC-42::DOC-42": target},
+        )
+
+    result = await infer_identifier_mentions_for_document(
+        **mention_args(pairs["mention"]), graph_ops_service=ops
+    )
+    assert result.edges_created == 1
+    await assert_stored(pairs["mention"], "references", ResolutionPolicy.TRANSITIVE_BOTH)
+
+    (plan,) = await plan_identifier_mention_edges(**mention_args(pairs["backfill"]))
+    await _create_planned_edge(SimpleNamespace(graph_ops_service=ops), plan)
+    await assert_stored(pairs["backfill"], "references", ResolutionPolicy.TRANSITIVE_BOTH)
+
+
+async def test_live_bulk_dry_run_refuses_undefined_and_retired_edge_types(
+    connection, config, tmp_path
+):
+    from sage.mcp_server import _vaults
+    from tests.sage.test_vault_config_postgres import VAULT, create, serving
+
+    async with serving(tmp_path) as client:
+        await create(client, config)
+    await auxiliary(connection, VAULT, writable=False)
+
+    async with serving(tmp_path) as client:
+        store = _vaults[VAULT].graph_store
+        await _seed_docs(store, _id("source"), _id("target"))
+        request = bulk("covers", "bundles_with", "references").model_copy(update={"dry_run": True})
+        response = await client.post(
+            f"/sage_vaults/{VAULT}/edges", json=request.model_dump(mode="json")
+        )
+        assert response.status_code == 200, response.text
+        retired, undefined, valid = response.json()["results"]
+        assert retired["error"]["error"] == "retired_edge_type"
+        assert undefined["error"]["error"] == "undeclared_edge_type"
+        assert valid["status"] == "success" and valid["created"]
+        assert await store.get_total_edge_count() == 0

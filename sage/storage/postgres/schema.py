@@ -828,9 +828,11 @@ async def bootstrap_schema(
     """Idempotently create the SAGE schema on a Postgres connection.
 
     ``conn`` is an open async psycopg connection. The whole statement list runs
-    in one transaction so a partial failure leaves nothing behind, and re-running
-    is a no-op because every statement is ``IF NOT EXISTS``. ``schema`` is
-    required and must not be ``public`` (see :func:`schema_statements`).
+    in one transaction so a partial failure leaves nothing behind. Stable DDL
+    uses ``IF NOT EXISTS`` where applicable. Opening the schema replaces functions
+    and triggers, and seeding preserves existing definition rows. Repeating
+    bootstrap leaves the same logical schema. Pass a non-public ``schema``
+    (see :func:`schema_statements`).
 
     ``create_extensions`` is threaded to :func:`schema_statements`: pass False
     when the extensions are an out-of-band precondition the connecting role may
