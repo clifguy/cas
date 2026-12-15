@@ -46,7 +46,7 @@ _SHELL_SUFFIXES: Final[frozenset[str]] = frozenset({".yml", ".yaml", ".sh", ".ps
 # start site must be added here deliberately, after it passes the plain-form
 # checks below.
 EXPECTED_SITES: Final[dict[tuple[str, str], int]] = {
-    (".github/workflows/infra.yml", "cli"): 1,
+    (".github/workflows/infra.yml", "cli"): 2,
     (".github/workflows/maintenance.yml", "cli"): 1,
     ("docs/process/postgres-entra-bootstrap.md", "cli"): 1,
     ("deploy/postgres-migration.py", "argv"): 3,

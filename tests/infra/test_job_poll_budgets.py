@@ -85,6 +85,7 @@ class PollingArm:
     # Wall-clock the arm must still have after the poll budget expires, for the
     # post-loop failure-diagnostics tail to run. Zero when the arm has no tail.
     diagnostics_reserve_seconds: int
+    step_id: str | None = None
 
 
 _ARMS: Final[tuple[PollingArm, ...]] = (
@@ -94,6 +95,15 @@ _ARMS: Final[tuple[PollingArm, ...]] = (
         job="deploy",
         module=MODULES_DIR / "postgres-bootstrap.bicep",
         diagnostics_reserve_seconds=0,
+        step_id="bootstrap",
+    ),
+    PollingArm(
+        label="infra.yml:deploy:convert",
+        workflow=WORKFLOWS_DIR / "infra.yml",
+        job="deploy",
+        module=MODULES_DIR / "maintenance-job.bicep",
+        diagnostics_reserve_seconds=300,
+        step_id="convert",
     ),
     PollingArm(
         label="maintenance.yml:maintenance",
@@ -118,14 +128,14 @@ def _load(path: Path) -> dict:
     return yaml.safe_load(path.read_text(encoding="utf-8")) or {}
 
 
-def _poll_step_run(workflow: dict, job: str) -> str:
+def _poll_step_run(workflow: dict, job: str, step_id: str | None = None) -> str:
     """The ``run:`` script of ``job``'s step that polls a job execution."""
     steps = ((workflow.get("jobs") or {}).get(job) or {}).get("steps") or []
     for step in steps:
         run = step.get("run", "") if isinstance(step, dict) else ""
-        if _POLL_MARKER in run:
+        if _POLL_MARKER in run and (step_id is None or step.get("id") == step_id):
             return run
-    raise AssertionError(f"job `{job}` has no step running `{_POLL_MARKER}`")
+    raise AssertionError(f"job `{job}` has no step {step_id or ''} running `{_POLL_MARKER}`")
 
 
 def _job_timeout_minutes(workflow: dict, job: str) -> int | None:
@@ -277,8 +287,9 @@ def _polling_arm_labels(workflow: dict, label: str) -> set[str]:
         for step in job.get("steps") or []:
             run = step.get("run", "") if isinstance(step, dict) else ""
             if _POLL_MARKER in run:
-                found.add(f"{label}:{name}")
-                break
+                step_id = step.get("id")
+                suffix = f":{step_id}" if step_id and step_id != "bootstrap" else ""
+                found.add(f"{label}:{name}{suffix}")
     return found
 
 
@@ -303,7 +314,7 @@ def test_poll_budget_is_wall_clock_not_iteration_count(arm: PollingArm) -> None:
     the loop's nominal ceiling is never reached: the runner's own timeout fires
     first, mid-loop, and whatever follows the loop never runs.
     """
-    run = _poll_step_run(_load(arm.workflow), arm.job)
+    run = _poll_step_run(_load(arm.workflow), arm.job, arm.step_id)
     assert _DEADLINE_ASSIGN_RE.search(run), (
         f"{arm.label}: the poll wait must compute a wall-clock deadline "
         "(POLL_DEADLINE from `date +%s` plus POLL_BUDGET)"
@@ -321,7 +332,7 @@ def test_poll_budget_is_wall_clock_not_iteration_count(arm: PollingArm) -> None:
 def test_declared_replica_timeout_matches_the_module(arm: PollingArm) -> None:
     """The arm's replica-timeout mirror equals the module's declaration, so
     neither number can move without the other."""
-    run = _poll_step_run(_load(arm.workflow), arm.job)
+    run = _poll_step_run(_load(arm.workflow), arm.job, arm.step_id)
     declared = _declared_replica_timeout(run)
     module_timeout, _ = _replica_settings(arm.module.read_text(encoding="utf-8"))
 
@@ -343,7 +354,7 @@ def test_budget_is_derived_from_the_replica_settings(arm: PollingArm) -> None:
     A hand-set constant is what decouples from the module in the first place;
     the derivation is what makes the drift check above bite.
     """
-    run = _poll_step_run(_load(arm.workflow), arm.job)
+    run = _poll_step_run(_load(arm.workflow), arm.job, arm.step_id)
     budget = _BUDGET_RE.search(run)
     assert budget, f"{arm.label}: the poll wait must compute POLL_BUDGET"
 
@@ -370,7 +381,7 @@ def test_poll_budget_covers_a_retried_execution(arm: PollingArm) -> None:
     that window once per attempt. A budget covering only a single attempt
     reports a false failure mid-retry and abandons the running execution.
     """
-    run = _poll_step_run(_load(arm.workflow), arm.job)
+    run = _poll_step_run(_load(arm.workflow), arm.job, arm.step_id)
     module_timeout, module_retry = _replica_settings(arm.module.read_text(encoding="utf-8"))
     assert module_timeout is not None, f"{arm.module.name} must declare a replicaTimeout"
 
@@ -394,7 +405,7 @@ def test_workflow_retry_limit_not_below_the_deployed_default(arm: PollingArm) ->
     destructive commands at no auto-retry) may raise it; an arm that only
     mirrors the module must match it exactly.
     """
-    run = _poll_step_run(_load(arm.workflow), arm.job)
+    run = _poll_step_run(_load(arm.workflow), arm.job, arm.step_id)
     _, module_retry = _replica_settings(arm.module.read_text(encoding="utf-8"))
     assert module_retry is not None, f"{arm.module.name} must declare a replicaRetryLimit"
 
@@ -419,11 +430,15 @@ def test_job_timeout_outlasts_budget_and_diagnostics(arm: PollingArm) -> None:
     reserve, so a timed-out poll reports its own failure -- with whatever
     diagnostics follow the loop -- instead of being killed mid-loop."""
     workflow = _load(arm.workflow)
-    run = _poll_step_run(workflow, arm.job)
-    _, module_retry = _replica_settings(arm.module.read_text(encoding="utf-8"))
-
-    budget = _budget_seconds(run, _effective_retry_limit(run, module_retry))
-    assert budget is not None, f"{arm.label}: the poll wait declares no readable budget"
+    budget = 0
+    for peer in _ARMS:
+        if (peer.workflow, peer.job) != (arm.workflow, arm.job):
+            continue
+        run = _poll_step_run(workflow, peer.job, peer.step_id)
+        _, module_retry = _replica_settings(peer.module.read_text(encoding="utf-8"))
+        peer_budget = _budget_seconds(run, _effective_retry_limit(run, module_retry))
+        assert peer_budget is not None, f"{peer.label}: the poll wait declares no readable budget"
+        budget += peer_budget
 
     timeout_minutes = _job_timeout_minutes(workflow, arm.job)
     assert timeout_minutes is not None, f"{arm.label}: the job must declare timeout-minutes"

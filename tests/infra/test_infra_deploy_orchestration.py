@@ -486,12 +486,12 @@ _REPORT_INVOCATION = (
 
 def _pgvector_report_problem(steps: list[dict]) -> str | None:
     """Why the deploy job does not surface the bootstrap's pgvector report safely."""
-    bootstrap = [i for i, s in enumerate(steps) if _step_runs(s, "az containerapp job start")]
+    bootstrap = [i for i, s in enumerate(steps) if s.get("id") == "bootstrap"]
     if len(bootstrap) != 1:
         return "expected exactly one bootstrap-job step"
     boot = steps[bootstrap[0]]
-    if boot.get("id") != "bootstrap":
-        return "the bootstrap step must carry id: bootstrap"
+    if not _step_runs(boot, "az containerapp job start"):
+        return "the step with id: bootstrap must start the bootstrap job"
     if not re.search(r'echo "execution=\$EXECUTION" >> "\$GITHUB_OUTPUT"', boot.get("run", "")):
         return "the bootstrap step must export its execution name"
     reports = [i for i, s in enumerate(steps) if _step_runs(s, _REPORT_SCRIPT)]
