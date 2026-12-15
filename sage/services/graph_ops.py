@@ -1242,9 +1242,6 @@ class GraphOpsService:
             if await self._edge_passes_anchor_filter(row, cache, recorder):
                 filtered.append(row)
 
-        # CAS-ADR-017 Chunk 5: retracts short-circuit. Only chain-resolved
-        # edges (transitive_source, transitive_both) are suppressible; the
-        # retracts primitive does not veto policy=none edges indiscriminately.
         filtered = await self._apply_retracts(filtered, request.start_id, cache, recorder)
 
         # CAS-ADR-017 Chunk 6: tombstone suppression. Edges whose
@@ -1267,26 +1264,28 @@ class GraphOpsService:
     ) -> list[dict]:
         """Drop rows whose candidate edge has an in-lineage retraction.
 
-        Only rows for chain-resolved policies (transitive_source,
-        transitive_both) are candidates for retracts suppression. A
-        retracts edge suppresses its target iff the retracts
-        `source_valid_from_version` is in the supersedes lineage of
-        `query_start_id`. This is one-sided (retracting-chain only):
-        queries from the counterpart chain naturally do not share
-        lineage with the retracts anchor so are unaffected.
+        Auxiliary edges and edges with transitive policies can be
+        suppressed (CAS-ADR-063). The retraction's
+        `source_valid_from_version` must be in the supersedes lineage
+        of `query_start_id`, so suppression applies to the retracting
+        chain.
         """
         if not rows:
             return rows
 
-        candidate_ids: list[str] = []
-        for row in rows:
-            policy = self._effective_policy(row)
-            if policy in (
+        # The conversion preview also reads unstamped legacy rows.
+        auxiliary_names = self._edge_type_registry.auxiliary_names()
+        candidate_ids = [
+            row["edge_id"]
+            for row in rows
+            if (row["edge_type"] in auxiliary_names and row.get("resolution_policy") is not None)
+            or self._effective_policy(row)
+            in (
                 ResolutionPolicy.TRANSITIVE_SOURCE,
                 ResolutionPolicy.TRANSITIVE_TARGET,
                 ResolutionPolicy.TRANSITIVE_BOTH,
-            ):
-                candidate_ids.append(row["edge_id"])
+            )
+        ]
 
         if not candidate_ids:
             return rows
@@ -1301,14 +1300,6 @@ class GraphOpsService:
         for row in rows:
             retracts = retracts_map.get(row["edge_id"])
             if not retracts:
-                kept.append(row)
-                continue
-            policy = self._effective_policy(row)
-            if policy not in (
-                ResolutionPolicy.TRANSITIVE_SOURCE,
-                ResolutionPolicy.TRANSITIVE_TARGET,
-                ResolutionPolicy.TRANSITIVE_BOTH,
-            ):
                 kept.append(row)
                 continue
             suppressing = next(
@@ -1410,18 +1401,25 @@ class GraphOpsService:
         else:
             phases = [request.direction]
 
+        auxiliary_names = (
+            tuple(self._edge_type_registry.auxiliary_names()) if request.edge_type is None else ()
+        )
         raw_by_edge: dict[str, dict] = {}
         remaining = row_cap
         for phase in phases:
             seeds = await self._determine_seeds(request.start_id, request.edge_type, phase, cache)
             for seed in seeds:
-                limit = {} if remaining is None else {"row_limit": remaining}
+                options: dict = {}
+                if remaining is not None:
+                    options["row_limit"] = remaining
+                if auxiliary_names and seed != request.start_id:
+                    options["inherited_types"] = auxiliary_names
                 rows = await self._store.traverse(
                     start_id=seed,
                     edge_type=request.edge_type,
                     direction=phase.value,
                     depth=request.depth,
-                    **limit,
+                    **options,
                 )
                 truncated = remaining is not None and len(rows) > remaining
                 if remaining is not None:

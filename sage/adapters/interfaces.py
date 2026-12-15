@@ -1815,6 +1815,7 @@ class GraphStore(ABC):
         direction: str,
         depth: int,
         row_limit: int | None = None,
+        inherited_types: tuple[str, ...] = (),
     ) -> list[dict]:
         """Walk the edge graph from a start document.
 

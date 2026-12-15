@@ -1568,6 +1568,7 @@ class StubGraphStore(GraphStore):
         direction: str,
         depth: int,
         row_limit: int | None = None,
+        inherited_types: tuple[str, ...] = (),
     ) -> list[dict]:
         raise self._unsupported("traverse")
 

@@ -2393,6 +2393,7 @@ class PostgresGraphStore(GraphStore):
         direction: str,
         depth: int,
         row_limit: int | None = None,
+        inherited_types: tuple[str, ...] = (),
     ) -> list[dict]:
         """Walk edges from ``start_id`` up to ``depth`` hops.
 
@@ -2402,6 +2403,8 @@ class PostgresGraphStore(GraphStore):
         ``row_limit`` the walk stops after ``row_limit + 1`` rows; the extra
         row tells the caller the walk was cut short. The recursion is
         evaluated level by level, so the rows a limit drops are the deepest.
+        For ``inherited_types``, the first hop must have a stored policy
+        that follows succession on the near endpoint (CAS-ADR-063).
         """
         with self._query_timer.measure("traverse"):
             self._check_open()
@@ -2421,9 +2424,11 @@ class PostgresGraphStore(GraphStore):
             if direction == "outbound":
                 seed_follow = recurse_follow = "e.target_id"
                 seed_match, recurse_join = "e.source_id = %(start)s", "e.source_id = t.doc_id"
+                near_policy = "e.resolution_policy = 'transitive_source'"
             elif direction == "inbound":
                 seed_follow = recurse_follow = "e.source_id"
                 seed_match, recurse_join = "e.target_id = %(start)s", "e.target_id = t.doc_id"
+                near_policy = "e.resolution_policy = 'transitive_target'"
             else:  # both -- single self-reference; follow the far endpoint
                 seed_follow = (
                     "CASE WHEN e.source_id = %(start)s THEN e.target_id ELSE e.source_id END"
@@ -2433,12 +2438,22 @@ class PostgresGraphStore(GraphStore):
                 )
                 seed_match = "(e.source_id = %(start)s OR e.target_id = %(start)s)"
                 recurse_join = "(e.source_id = t.doc_id OR e.target_id = t.doc_id)"
+                near_policy = (
+                    "(e.source_id = %(start)s AND e.resolution_policy = 'transitive_source') "
+                    "OR (e.target_id = %(start)s AND e.resolution_policy = 'transitive_target')"
+                )
 
+            inheritance = ""
+            if inherited_types:
+                inheritance = (
+                    " AND (NOT (e.edge_type = ANY(%(inherited_types)s)) "
+                    f"OR e.resolution_policy = 'transitive_both' OR ({near_policy}))"
+                )
             seed = (
                 f"SELECT {edge_cols}, {seed_follow} AS doc_id, 1 AS depth, "  # noqa: S608 -- trusted builders; values are bound
                 f"ARRAY[%(start)s::text, {seed_follow}] AS path, "
                 f"{seed_follow} = %(start)s AS closes "
-                f"FROM edges e WHERE {seed_match}{type_filter} "
+                f"FROM edges e WHERE {seed_match}{type_filter}{inheritance} "
                 f"AND {seed_follow} IS NOT NULL"
             )
             recurse = (
@@ -2457,6 +2472,7 @@ class PostgresGraphStore(GraphStore):
                 "edge_type": edge_type,
                 "depth": depth,
                 "row_limit": None if row_limit is None else row_limit + 1,
+                "inherited_types": list(inherited_types),
             }
 
             sql = (

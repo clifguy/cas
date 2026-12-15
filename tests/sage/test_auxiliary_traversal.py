@@ -255,4 +255,6 @@ async def test_stub_traverse_accepts_the_new_signature_and_stays_unsupported():
             _A, None, "outbound", 1, row_limit=5, inherited_types=(_AUX,)
         )
     assert signature(StubGraphStore.traverse) == signature(GraphStore.traverse)
-    assert signature(StubGraphStore.traverse) == signature(PostgresGraphStore.traverse)
+    assert signature(StubGraphStore.traverse) == signature(
+        PostgresGraphStore.traverse, eval_str=True
+    )

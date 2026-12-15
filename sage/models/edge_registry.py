@@ -91,6 +91,13 @@ class EdgeTypeRegistry:
     def definition_for(self, edge_type: str) -> EdgeDefinition | None:
         return self._definitions.get(edge_type)
 
+    def auxiliary_names(self) -> frozenset[str]:
+        return frozenset(
+            name
+            for name, definition in self._definitions.items()
+            if definition.origin == "auxiliary"
+        )
+
     def entries(self) -> list[EdgeDefinition]:
         entries: list[EdgeDefinition] = []
         for origin, descriptions in _BUILTIN_DESCRIPTIONS:

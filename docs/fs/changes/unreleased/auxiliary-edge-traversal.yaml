@@ -1,0 +1,11 @@
+classification: minor
+category: [capability, caller-adaptation]
+summary: >-
+  Auxiliary edges use their stored near-endpoint policy when an unfiltered
+  traversal starts from an inherited version. Retractions also suppress
+  auxiliary edges with policy none on the retracting chain.
+for_callers: >-
+  You can retract auxiliary edges even when their policy is none. An
+  unfiltered traversal inherits an auxiliary first hop from another
+  version only when the edge policy follows succession on the endpoint
+  being walked.

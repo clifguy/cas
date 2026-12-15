@@ -1478,9 +1478,9 @@ def register_sage_tools(
 
         Traversal honors chain-scoped edge resolution: anchor fields
         determine which edges are visible from the query version's lineage;
-        `retracts` edges can suppress downstream edges; `merged_from`
-        tombstones suppress predecessor-chain edges downstream of the
-        termination point.
+        `retracts` edges suppress auxiliary and transitive edges from their
+        anchor on the retracting chain; `merged_from` tombstones suppress
+        predecessor-chain edges downstream of the termination point.
 
         **Outbound dedup on ``transitive_both`` edges.** For
         edges with the ``transitive_both`` policy, outbound

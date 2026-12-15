@@ -1561,9 +1561,9 @@ paths:
 
         Traversal honors chain-scoped edge resolution per CAS-ADR-017:
         anchor fields determine which edges are visible from the query
-        version's lineage; `retracts` edges can suppress downstream
-        edges; `merged_from` tombstones suppress predecessor-chain
-        edges downstream of the termination point.
+        version's lineage; `retracts` edges suppress auxiliary and transitive
+        edges from their anchor on the retracting chain; `merged_from` tombstones
+        suppress predecessor-chain edges downstream of the termination point.
 
 
         **Outbound dedup on `transitive_both` edges.** For
