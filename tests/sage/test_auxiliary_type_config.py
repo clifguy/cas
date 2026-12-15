@@ -709,6 +709,49 @@ async def test_serving_version_and_definitions_share_one_snapshot(
         check_coherent_vocabulary(await read(transport), str(int(version) + 1), "new")
 
 
+async def test_reload_snapshot_survives_commit_between_database_statements(
+    provision_client, connection, monkeypatch
+):
+    async with provision_client() as client:
+        updated = await set_entries(
+            client, declaration("old"), edge_inference=inference_reference("old")
+        )
+        version = updated["config_version"]
+        open_connection = PostgresVaultStorageProvisioner._plain_connection
+        committed = False
+
+        @asynccontextmanager
+        async def commit_between_statements(provisioner):
+            async with open_connection(provisioner) as reader:
+                assert reader.info.backend_pid != connection.info.backend_pid
+                execute = reader.execute
+
+                async def race(statement, *args, **kwargs):
+                    nonlocal committed
+                    cursor = await execute(statement, *args, **kwargs)
+                    if not committed:
+                        await replace_from_another_process(connection)
+                        committed = True
+                    return cursor
+
+                with monkeypatch.context() as patch:
+                    patch.setattr(reader, "execute", race)
+                    yield reader
+
+        registry = get_vault_registry_service()
+        with monkeypatch.context() as patch:
+            patch.setattr(
+                PostgresVaultStorageProvisioner, "_plain_connection", commit_between_statements
+            )
+            await registry.reload_vault(VAULT)
+
+        assert committed
+        assert (await row(connection))[1] == int(version) + 1
+        check_coherent_vocabulary(await read(client), version, "old")
+        await registry.reload_vault(VAULT)
+        check_coherent_vocabulary(await read(client), str(int(version) + 1), "new")
+
+
 async def test_update_preview_uses_one_config_and_vocabulary_snapshot(
     provision_client, connection, monkeypatch
 ):
