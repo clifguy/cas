@@ -617,12 +617,18 @@ current value throughout this deploy.
    job's conversion request and starts one execution with retries disabled.
 3. The job dry-runs every vault. If all pass, it applies each conversion in its
    own transaction and compares sampled traversals after that vault commits.
+   A schema with neither a legacy declaration nor a stored configuration table
+   gets one report with its document count and a summary of
+   `skipped: no configuration`. The job leaves it untouched and continues.
+   If it skips any such schema and finds no legacy declarations at all, it
+   fails before applying any changes. Check the vault root and its binding.
 4. After a successful conversion job, convergence restarts the approved SAGE
    revision so startup loads the committed vault declarations. Preflight
    verifies that at least one vault loaded and that the tenant's
    [configured expected vaults](#4-create-the-environment-and-set-its-variables)
-   are served. The conversion job's result gates vaults outside that list. The workflow then checks serving revisions and
-   releases the migration fence, when applicable.
+   are served. The job's result gates every vault it attempts. Read the summary
+   for skipped schema ids, which the job does not gate. The workflow then checks
+   serving revisions and releases the migration fence, when applicable.
 5. The deploy logs show a best-effort console excerpt and retrieve the full
    conversion execution report from Log Analytics after preflight. On a
    failed conversion, the report step still runs if the workflow was not
@@ -639,10 +645,20 @@ current value throughout this deploy.
   Convergence, preflight and fence release are skipped. The landing service
   serves no vault. To restore service with the previous build, revert the
   landing merge on `main`, then dispatch a build, scan and deploy from `main`.
+- **A schema was skipped.** Neither build serves it. If the job otherwise
+  succeeded, the other vaults are already converted. For an expected vault,
+  restore its missing legacy declaration to its folder. Dispatch `infra`
+  again with conversion enabled or run the single-vault conversion. Already
+  converted vaults are skipped. For a leftover schema, use `delete_vault`.
+- **Deleting an unconverted hosted vault.** On the landing build,
+  `delete_vault` removes its folder and legacy declaration along with the schema.
 - **Phase 2 fails or reaches the one-hour execution ceiling.** Earlier vaults
-  stay converted, the in-flight transaction rolls back, and later vaults
-  stay untouched. An unexpected traversal difference stops the run after the
-  affected vault has committed. Its report lists the difference. Explain that
+  stay converted and later vaults stay untouched. A failure before commit
+  rolls back the transaction (`apply failed`). If the summary says
+  `converted, not compared: failed after the commit`, the vault is converted.
+  Check it by hand before relying on it. A later run skips the converted
+  vault without comparing it. An unexpected traversal difference stops
+  the run after the affected vault has committed. Its report lists the difference. Explain that
   difference before dispatching again. A later run reports this vault as already
   converted and skips it without repeating the comparison. Fix the cause and
   dispatch again with conversion enabled, or redeploy the previous build via
@@ -668,7 +684,20 @@ and failure. An already converted vault skips the comparison on later runs.
 Explain an unexpected traversal difference in the original report before
 dispatching either workflow again.
 
-The previous build has three limits on a converted database:
+Until you give up rollback, do not declare a new edge type, retire an optional
+built-in type or create a vault. Before rollback, read `list_edge_types` in
+each vault. For any vault-declared name with edges or staged candidates,
+remove those rows first or do not roll back.
+
+The previous build converts stored edge names through a fixed list. An edge
+with a vault-declared name can fail an edge read, and a single staged candidate
+with such a name fails the entire staged-edge list. Traversals omit those edges
+with only a warning. Vaults created on the landing build have no legacy
+configuration and are invisible to the previous build. If a vault retired an
+optional built-in type, the new trigger rejects the previous build's writes
+of that type with a raw database error.
+
+Even if you have used none of these new features, three limits remain:
 
 - It cannot write optional edge types missing from the vault's definitions.
   Define the needed types via the single-vault maintenance workflow before

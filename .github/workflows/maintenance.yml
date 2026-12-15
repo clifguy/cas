@@ -278,6 +278,10 @@ jobs:
             sleep 10
           done
           if [ "$COMMAND" = convert_vault ]; then
+            echo "conversion report (best-effort console output):"
+            az containerapp job logs show \
+              --name "$MAINTENANCE_JOB" --resource-group "$RESOURCE_GROUP_NAME" \
+              --execution "$EXECUTION" --container maintenance --tail 100 || true
             bash deploy/azure-federated-signin.sh --if-stale || true
             LOG_CUSTOMER_ID="$(az deployment sub show --name "$ENVIRONMENT_NAME" \
               --query properties.outputs.logAnalyticsCustomerId.value -o tsv || true)"

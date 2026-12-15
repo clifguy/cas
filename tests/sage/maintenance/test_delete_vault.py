@@ -758,7 +758,9 @@ async def test_cloud_delete_removes_the_source_folder_without_a_config_row(
     assert "only the schema" not in capsys.readouterr().out
     for filename in ("deletion_audit.jsonl", "receipt.json"):
         (path,) = args["snapshot_dir"].rglob(filename)
-        target = json.loads(path.read_text())["targets"]["source_tree"]
+        record = json.loads(path.read_text())
+        assert record["storage_root"] is record["brain_root"] is None
+        target = record["targets"]["source_tree"]
         assert target["path"] == name and target["status"] == "removed"
 
 

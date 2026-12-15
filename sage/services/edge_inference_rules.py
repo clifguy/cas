@@ -46,6 +46,11 @@ def conflicting_inference_types(edge_inference: object) -> frozenset[str]:
     return frozenset(name for name, assigned in tiers.items() if len(assigned) > 1)
 
 
+def unsupported_selectors(method: str, rule: dict) -> set[str]:
+    allowed_keys = {"method", "patterns"} if method == "identifier_mention" else {"method"}
+    return rule.keys() - allowed_keys
+
+
 def effective_rules(
     edge_inference: object,
     method: str,
@@ -57,13 +62,12 @@ def effective_rules(
     """Collect usable rules and record one warning for each skipped rule."""
     rules = []
     conflicts = conflicting_inference_types(edge_inference)
-    allowed_keys = {"method", "patterns"} if method == "identifier_mention" else {"method"}
     for assignment, rule in assigned_method(edge_inference, method):
         value = assignment.get("edge_type")
         edge_type = value if isinstance(value, str) else repr(value)
         tier = inference_tier(assignment.get("tier"))
         issue = inference_rule_issue(edge_type, registry, method)
-        unsupported = rule.keys() - allowed_keys
+        unsupported = unsupported_selectors(method, rule)
         if issue is None and unsupported:
             issue = (
                 "unsupported_inference_selector",

@@ -273,7 +273,10 @@ async def delete_vault(
     print(f"  storage_root:    {storage_root}")
     print(f"  brain_root:      {brain_root}")
     if config is None:
-        print("  Vault roots are unknown; only the schema will be removed.")
+        if source_store.has_local_tree:
+            print("  Vault roots are unknown; only the schema will be removed.")
+        else:
+            print(f"  The document-store folder for {vault_id} and the schema will be removed.")
     print(f"  snapshot:        {snap_desc}")
     print(f"  reason:          {reason}")
     print()
@@ -375,7 +378,7 @@ async def delete_vault(
                 "detail": skipped[name],
             }
     # Record the source-tree removal for a binding without local filesystem targets.
-    if config is not None and not source_store.has_local_tree:
+    if not source_store.has_local_tree:
         targets["source_tree"] = {
             "path": vault_id,
             "status": "removed",
@@ -402,7 +405,7 @@ async def delete_vault(
             if not await _evict_from_registry(registry, vault_id):
                 return _REFUSED_MID_MIGRATION
 
-        if config is not None and ("storage_root" in guarded or not source_store.has_local_tree):
+        if "storage_root" in guarded or not source_store.has_local_tree:
             source_store.delete_source_tree(
                 vault_id, storage_root if source_store.has_local_tree else None
             )

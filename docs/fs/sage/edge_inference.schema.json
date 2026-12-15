@@ -9,7 +9,7 @@
   "properties": {
     "tier_assignments": {
       "type": "array",
-      "description": "Maps edge types to inference tiers with optional inference rules. Declaring a type adds no inference rule. For a writable covers definition, the built-in filename rule stages at tier 2 unless a configured filename rule replaces it. Version-chain inference runs independently of the configured tiers.",
+      "description": "Maps edge types to inference tiers with optional inference rules. Declaring a type adds no inference rule. For a writable covers definition, the built-in filename rule stages at tier 2 unless a configured filename rule replaces it. A rule skipped for an unsupported selector does not replace the built-in rule. Version-chain inference runs independently of the configured tiers.",
       "items": {
         "type": "object",
         "required": ["edge_type", "tier"],

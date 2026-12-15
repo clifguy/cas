@@ -52,6 +52,7 @@ from sage.services.edge_inference_rules import (
     effective_rules,
     inference_rule_issue,
     inference_write_warning,
+    unsupported_selectors,
 )
 from sage.services.filename_parser import ParsedMetadata, normalize_version
 from sage.services.graph_ops import GraphOpsService, endpoint_anchors
@@ -239,8 +240,8 @@ class EdgeInferenceEngine:
         )
         covers = EdgeType.COVERS
         configured_covers = any(
-            a.get("edge_type") == covers
-            for a, _ in assigned_method(self._edge_inference, "filename_code_match")
+            a.get("edge_type") == covers and not unsupported_selectors("filename_code_match", rule)
+            for a, rule in assigned_method(self._edge_inference, "filename_code_match")
         )
         if (
             not configured_covers

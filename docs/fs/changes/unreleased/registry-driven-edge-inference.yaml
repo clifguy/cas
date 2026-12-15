@@ -9,7 +9,9 @@ for_callers: >-
   built-in rule is silent in vaults where covers is undefined or retired and
   never substitutes another type. Migration adds covers only to vaults that
   previously stored, staged, or referenced that name. A configured filename
-  rule under covers replaces the built-in rule. Identifier-mention rules
+  rule under covers replaces the built-in rule.
+  A rule skipped for an unsupported selector does not replace the built-in rule.
+  Identifier-mention rules
   assigned to tier 2 now stage candidates, and tier 3 no longer creates
   automatic edges, including for references. Rules with an unimplemented
   selector are skipped whole. Version-chain inference is unchanged by

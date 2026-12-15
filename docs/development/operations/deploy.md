@@ -137,6 +137,8 @@ See the [landing procedure](../../process/azure-deployment.md#legacy-vault-conve
 for report and recovery instructions. If the report shows an unexpected traversal
 difference, explain it before dispatching again. The affected vault has already
 committed, and a later run skips it without repeating the comparison.
+If the run fails after a vault commits and before comparison completes,
+it reports that vault as converted and not compared.
 
 ### Step 3 — Resolve the run id
 

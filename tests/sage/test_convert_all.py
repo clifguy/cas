@@ -495,8 +495,10 @@ async def test_convert_vault_ignores_a_legacy_edge_type_registry_section(
         assert path.read_bytes() == original
     assert baseline.legacy_sections_ignored == []
     stored, _ = await store.read_vault_config(name)
-    assert not stored["edge_type_registry"]["entries"]
-    assert conversion._stored_config(stored).fingerprint() == baseline.fingerprint_after
+    assert "edge_type_registry" not in stored
+    validated = conversion._stored_config(stored)
+    assert not validated.edge_type_registry.entries
+    assert validated.fingerprint() == baseline.fingerprint_after
 
 
 async def test_convert_all_is_not_refused_by_a_legacy_edge_type_registry_section(vaults, capsys):

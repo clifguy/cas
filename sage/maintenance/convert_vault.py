@@ -18,7 +18,6 @@ from sage.build_info import BUILD_IDENTITY
 from sage.config import (
     STORED_CONFIG_CONTEXT,
     VaultConfig,
-    load_vault_config,
     warn_on_retired_sections,
 )
 from sage.models.edge_registry import EdgeTypeRegistry
@@ -54,6 +53,9 @@ class ConversionReport:
     mode: str
     build: str = BUILD_IDENTITY
     config_source: str | None = None
+    committed: bool = False
+    document_count: int | None = None
+    legacy_sections_ignored: list[str] = field(default_factory=list)
     legacy_sha256: str | None = None
     fingerprint_before: str | None = None
     fingerprint_after: str | None = None
@@ -214,6 +216,7 @@ async def convert_vault(
             raise Rollback(transaction)
 
     if apply:
+        report.committed = True
         row = await provisioner.read_vault_config(vault_id)
         if row is None:
             raise ValueError(f"vault {vault_id!r} configuration row is missing after commit")
@@ -236,14 +239,15 @@ def _read_legacy_config(
     if legacy is None:
         raise ValueError(f"legacy configuration for vault {vault_id!r} was not found")
     report.legacy_sha256 = hashlib.sha256(legacy).hexdigest()
-    if local_path is None:
-        raw = yaml.safe_load(legacy)
-        warn_on_retired_sections(raw)
-        config = _stored_config(raw)
-    else:
-        config = load_vault_config(local_path)
-        if local_path.read_bytes() != legacy:
-            raise ValueError(f"legacy configuration for vault {vault_id!r} changed during the read")
+    raw = yaml.safe_load(legacy)
+    # The legacy reader ignored this key, even if it resembles a valid declaration.
+    if isinstance(raw, dict) and "edge_type_registry" in raw:
+        del raw["edge_type_registry"]
+        report.legacy_sections_ignored.append("edge_type_registry")
+    warn_on_retired_sections(raw)
+    config = _stored_config(raw)
+    if local_path is not None and local_path.read_bytes() != legacy:
+        raise ValueError(f"legacy configuration for vault {vault_id!r} changed during the read")
     if config.vault.id != vault_id:
         raise ValueError(f"vault.id {config.vault.id!r} does not match schema {vault_id!r}")
     report.fingerprint_before = config.fingerprint()
@@ -515,15 +519,16 @@ async def convert_all(
     """Dry-run the full inventory before applying single-vault transactions."""
     database = provisioner.postgres_config.database
     schemas = await provisioner.list_vault_schemas()
-    vaults = sorted(
-        set(legacy_ids)
-        | {
-            vault_id
-            for vault_id, migrated in schemas.items()
-            if migrated is False
-            or (migrated is True and await provisioner.read_vault_config(vault_id) is not None)
-        }
-    )
+    inventory = set(legacy_ids)
+    skipped = set()
+    for name, migrated in schemas.items():
+        if name in inventory or migrated is None:
+            continue
+        if await provisioner.read_vault_config(name) is not None:
+            inventory.add(name)
+        elif migrated is False:
+            skipped.add(name)
+    vaults = sorted(inventory)
     outcomes: dict[str, str] = {}
 
     async def attempt(vault_id: str, *, commit: bool) -> str:
@@ -548,6 +553,8 @@ async def convert_all(
         if report.error is not None:
             if any(sample["status"] == "unexpected" for sample in report.samples):
                 return "converted with an unexpected traversal difference"
+            if report.committed:
+                return "converted, not compared: failed after the commit"
             return "apply failed" if commit else "refused"
         if report.schema_action == "already migrated":
             return "already converted"
@@ -567,7 +574,19 @@ async def convert_all(
         report.print()
         outcomes[vault_id] = "refused"
 
-    failed = "refused" in outcomes.values()
+    for name in sorted(skipped.difference(first)):
+        async with provisioner._plain_connection() as conn:
+            cursor = await conn.execute(
+                sql.SQL("SELECT count(*) FROM {}").format(sql.Identifier(name, "documents"))
+            )
+            (count,) = await cursor.fetchone()
+        outcomes[name] = "skipped: no configuration"
+        ConversionReport(
+            name, database, "dry-run", schema_action=outcomes[name], document_count=count
+        ).print()
+
+    # An empty listing can mean the legacy root is missing or misbound.
+    failed = "refused" in outcomes.values() or (bool(skipped) and not legacy_ids)
     if apply and not failed:
         for vault_id in dict.fromkeys([*first, *vaults]):
             if outcomes[vault_id] == "already converted":

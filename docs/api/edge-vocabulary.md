@@ -61,6 +61,7 @@ from the built-in rule. Declare `covers` to receive suggestions. Migration gives
 it only to vaults that already stored, staged, or referenced that name. A
 configured filename rule for `covers` replaces the built-in rule and uses its
 configured tier.
+A rule skipped for an unsupported selector does not replace the built-in rule.
 
 An unimplemented selector makes the whole rule skip with a warning. A
 configuration with conflicting tiers withholds inference for that type and
