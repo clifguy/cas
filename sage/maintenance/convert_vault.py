@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import hashlib
+import io
 import json
 from collections.abc import Callable, Sequence
 from dataclasses import asdict, dataclass, field
@@ -239,7 +240,12 @@ def _read_legacy_config(
     if legacy is None:
         raise ValueError(f"legacy configuration for vault {vault_id!r} was not found")
     report.legacy_sha256 = hashlib.sha256(legacy).hexdigest()
-    raw = yaml.safe_load(legacy)
+    if local_path is None:
+        raw = yaml.safe_load(legacy)
+    else:
+        # Match the legacy local open(path) decoding and newline handling.
+        with io.TextIOWrapper(io.BytesIO(legacy)) as stream:
+            raw = yaml.safe_load(stream)
     # The legacy reader ignored this key, even if it resembles a valid declaration.
     if isinstance(raw, dict) and "edge_type_registry" in raw:
         del raw["edge_type_registry"]
@@ -520,16 +526,39 @@ async def convert_all(
     database = provisioner.postgres_config.database
     schemas = await provisioner.list_vault_schemas()
     inventory = set(legacy_ids)
-    skipped = set()
-    for name, migrated in schemas.items():
+    outcomes: dict[str, str] = {}
+    skipped = False
+    for name, migrated in sorted(schemas.items()):
         if name in inventory or migrated is None:
             continue
-        if await provisioner.read_vault_config(name) is not None:
-            inventory.add(name)
-        elif migrated is False:
-            skipped.add(name)
+        if migrated is True:
+            if await provisioner.read_vault_config(name) is not None:
+                inventory.add(name)
+            continue
+
+        # Unmigrated schemas used to be read inside the per-vault dry run.
+        # Only a successful read with no row can exempt one from conversion.
+        report = ConversionReport(name, database, "dry-run")
+        try:
+            if await provisioner.read_vault_config(name) is not None:
+                inventory.add(name)
+                continue
+            if name in first:
+                continue  # The unknown --first check below owns the single refusal.
+            async with provisioner._plain_connection() as conn:
+                cursor = await conn.execute(
+                    sql.SQL("SELECT count(*) FROM {}").format(sql.Identifier(name, "documents"))
+                )
+                (report.document_count,) = await cursor.fetchone()
+        except Exception as exc:
+            report.error = str(exc)
+            outcomes[name] = "refused"
+        else:
+            skipped = True
+            report.schema_action = "skipped: no configuration"
+            outcomes[name] = report.schema_action
+        report.print()
     vaults = sorted(inventory)
-    outcomes: dict[str, str] = {}
 
     async def attempt(vault_id: str, *, commit: bool) -> str:
         report = ConversionReport(vault_id, database, "apply" if commit else "dry-run")
@@ -574,19 +603,8 @@ async def convert_all(
         report.print()
         outcomes[vault_id] = "refused"
 
-    for name in sorted(skipped.difference(first)):
-        async with provisioner._plain_connection() as conn:
-            cursor = await conn.execute(
-                sql.SQL("SELECT count(*) FROM {}").format(sql.Identifier(name, "documents"))
-            )
-            (count,) = await cursor.fetchone()
-        outcomes[name] = "skipped: no configuration"
-        ConversionReport(
-            name, database, "dry-run", schema_action=outcomes[name], document_count=count
-        ).print()
-
     # An empty listing can mean the legacy root is missing or misbound.
-    failed = "refused" in outcomes.values() or (bool(skipped) and not legacy_ids)
+    failed = "refused" in outcomes.values() or (skipped and not legacy_ids)
     if apply and not failed:
         for vault_id in dict.fromkeys([*first, *vaults]):
             if outcomes[vault_id] == "already converted":
