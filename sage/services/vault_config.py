@@ -263,10 +263,10 @@ class VaultConfigService:
         expected = None if supplied_version is MISSING else supplied_version
 
         provisioner = registry._provisioner()
-        row = await provisioner.read_vault_config(vault_id)
+        row = await provisioner.read_vault_config(vault_id, include_definitions=True)
         if row is None:
             await registry.refuse_missing_config(vault_id)
-        document, generation = row
+        document, generation, definitions = row
         stored_version = str(generation)
         version_warnings: list[str] = []
         if expected is not None and expected != stored_version:
@@ -298,14 +298,13 @@ class VaultConfigService:
         _assert_roots_within_bound_root(new_config, previous=old_config)
         _assert_unique_index_names_storable(new_config, previous=old_config)
 
-        definitions = await self._store.list_edge_type_definitions()
         vocabulary, changes, references = plan_auxiliary_definitions(
             new_config, definitions, replace="edge_type_registry" in body_dict
         )
         findings: list[EdgeTypeInUseError | EdgeTypePolicyChangeRefusedError] = []
         for change in changes:
             if change.removes_row:
-                edges, staged = await self._store.count_edge_type_uses(change.name)
+                edges, staged = await provisioner.count_edge_type_uses(vault_id, change.name)
                 locations = references.get(change.name, [])
                 if edges or staged or locations:
                     findings.append(auxiliary_use_refusal(change, edges, staged, locations))

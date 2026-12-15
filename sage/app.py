@@ -52,6 +52,7 @@ from sage.mcp_init import (
     load_stack_config_or_default,
     resolve_stack_auth_validator,
 )
+from sage.models.edge_registry import EdgeTypeRegistry
 from sage.services.vault_registry import VaultRegistryService
 from sage.startup_banner import render_startup_banner
 
@@ -751,14 +752,17 @@ def create_app(
                         skipped_vaults.append((vault_id, reason))
                         continue
                     try:
-                        row = await provisioner.read_vault_config(vault_id)
+                        row = await provisioner.read_vault_config(
+                            vault_id, include_definitions=True
+                        )
                         if row is None:
                             continue
-                        document, generation = row
+                        document, generation, definitions = row
                         await _initialize_vault(
                             app,
                             VaultConfig.model_validate(document, context=STORED_CONFIG_CONTEXT),
                             generation=generation,
+                            edge_type_registry=EdgeTypeRegistry.from_definitions(definitions),
                             **init_overrides,
                         )
                     except Exception as exc:

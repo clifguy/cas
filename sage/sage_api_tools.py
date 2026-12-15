@@ -2202,12 +2202,14 @@ def register_sage_tools(
         dry_run: _UPDATE_CONFIG_DRY_RUN = False,
     ) -> dict:
         """Update vault configuration at the section level. Replace complete sections.
-        Omit a section or pass null to preserve it. For edge_type_registry, omit the
-        section to keep the set or provide entries. Empty entries requests removal
-        of all auxiliary types. Set vault.id only on create.
+        Omit any section to preserve it. For edge_type_registry, null is invalid.
+        For other sections, null also preserves the section.
+        Supply entries to replace the set. Empty entries requests removal of all
+        auxiliary types. Set vault.id only on create.
 
         Force permits removing a doc_type or lifecycle state that still has documents.
-        In-use auxiliary types and stale versions block writes even with force.
+        Uses block auxiliary type removal and policy replacement even with force.
+        Stale versions also block writes.
         A preview reports these findings as warnings. config_version identifies the
         committed configuration or the stored configuration on a preview.
         Unique keys take effect before return. tier3_uniqueness_collisions names

@@ -28,7 +28,10 @@
           "description": {
             "type": "string",
             "pattern": "\\S",
-            "description": "Meaning from source to target."
+            "description": "Nonblank meaning from source to target, with no NUL characters.",
+            "not": {
+              "pattern": "\\u0000"
+            }
           },
           "resolution_policy": {
             "type": "string",

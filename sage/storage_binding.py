@@ -22,7 +22,7 @@ from collections.abc import AsyncIterator, Mapping, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Protocol
+from typing import TYPE_CHECKING, Any, Literal, Protocol, overload
 
 from psycopg import Rollback, sql
 from psycopg.errors import ForeignKeyViolation, UndefinedTable
@@ -154,9 +154,25 @@ class VaultStorageProvisioner(ABC):
         The caller still checks that a candidate has a valid config row.
         """
 
+    @overload
+    async def read_vault_config(
+        self, vault_id: str, *, include_definitions: Literal[False] = False
+    ) -> tuple[dict, int] | None: ...
+
+    @overload
+    async def read_vault_config(
+        self, vault_id: str, *, include_definitions: Literal[True]
+    ) -> tuple[dict, int, list[EdgeDefinition]] | None: ...
+
     @abstractmethod
-    async def read_vault_config(self, vault_id: str) -> tuple[dict, int] | None:
-        """Read the stored config document and generation, if the row exists."""
+    async def read_vault_config(
+        self, vault_id: str, *, include_definitions: bool = False
+    ) -> tuple[dict, int] | tuple[dict, int, list[EdgeDefinition]] | None:
+        """Read the stored row and optionally its edge definitions from one snapshot."""
+
+    @abstractmethod
+    async def count_edge_type_uses(self, vault_id: str, name: str) -> tuple[int, int]:
+        """Count edge and staging uses without relying on an installed vault service."""
 
     @abstractmethod
     async def insert_vault_config(
@@ -382,16 +398,39 @@ class PostgresVaultStorageProvisioner(VaultStorageProvisioner):
                     schemas[name] = has_config_table
             return schemas
 
-    async def read_vault_config(self, vault_id: str) -> tuple[dict, int] | None:
+    async def read_vault_config(
+        self, vault_id: str, *, include_definitions: bool = False
+    ) -> tuple[dict, int] | tuple[dict, int, list[EdgeDefinition]] | None:
         table = _vault_config_table(vault_id)
+        if include_definitions:
+            # One statement binds the config generation to the vocabulary it declares.
+            query = sql.SQL(
+                """
+                SELECT config, generation,
+                       (SELECT coalesce(jsonb_agg(to_jsonb(definition) ORDER BY edge_type), '[]')
+                          FROM (SELECT name AS edge_type, resolution_policy, origin, writable,
+                                       description FROM {}) AS definition)
+                  FROM {}
+                """
+            ).format(sql.Identifier(vault_id, "edge_type_definitions"), table)
+        else:
+            query = sql.SQL("SELECT config, generation FROM {}").format(table)
+
         async with self._plain_connection() as conn:
             try:
-                result = await conn.execute(
-                    sql.SQL("SELECT config, generation FROM {}").format(table)
-                )
+                row = await (await conn.execute(query)).fetchone()
             except UndefinedTable:
                 return None
-            return await result.fetchone()
+        if row is None or not include_definitions:
+            return row
+        document, generation, definitions = row
+        return document, generation, [EdgeDefinition.model_validate(item) for item in definitions]
+
+    async def count_edge_type_uses(self, vault_id: str, name: str) -> tuple[int, int]:
+        from sage.storage.postgres.graph_store import count_edge_type_uses_on
+
+        async with self._plain_connection() as conn:
+            return await count_edge_type_uses_on(conn, vault_id, name)
 
     async def insert_vault_config(
         self,

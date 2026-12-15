@@ -17,7 +17,7 @@ from typing import Annotated, Literal
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from sage.models.enums import EdgeType, ResolutionPolicy
-from sage.models.schemas import EdgeDefinition
+from sage.models.schemas import EdgeDefinition, _JsonbTextStr
 
 _DEFAULT_POLICIES: dict[str, ResolutionPolicy] = {
     EdgeType.SUPERSEDES: ResolutionPolicy.NONE,
@@ -86,7 +86,10 @@ class AuxiliaryEdge(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     edge_type: AuxiliaryEdgeName = Field(description="Vault-local relationship name.")
-    description: str = Field(description="Meaning from source to target.", pattern=r"\S")
+    description: _JsonbTextStr = Field(
+        description="Nonblank meaning from source to target, with no NUL characters.",
+        pattern=r"\S",
+    )
     resolution_policy: Literal[
         "none", "transitive_source", "transitive_target", "transitive_both"
     ] = Field(description="Resolution policy of this type.")

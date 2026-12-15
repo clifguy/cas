@@ -255,9 +255,10 @@ async def _drive_fastapi_discovery(
         async def list_vault_schemas(self):
             return {"vault_a": True}
 
-        async def read_vault_config(self, vault_id):
+        async def read_vault_config(self, vault_id, *, include_definitions=False):
             assert vault_id == "vault_a"
-            return document, 1
+            assert include_definitions
+            return document, 1, []
 
     monkeypatch.setattr(
         sage_mcp_init, "resolve_stack_storage_provisioner", lambda _: DiscoveryProvisioner()

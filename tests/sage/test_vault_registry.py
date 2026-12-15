@@ -689,11 +689,12 @@ class _RecordingStore:
         self.returns = returns
         self.loads = []
 
-    async def read_vault_config(self, vault_id):
+    async def read_vault_config(self, vault_id, *, include_definitions=False):
+        assert include_definitions
         self.loads.append(vault_id)
         if isinstance(self.returns, Exception):
             raise self.returns
-        return (self.returns, 1) if self.returns is not None else None
+        return (self.returns, 1, []) if self.returns is not None else None
 
 
 def _row_reload(config, monkeypatch, *, from_declaration, store):

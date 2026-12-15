@@ -168,10 +168,11 @@ async def test_lifespan_isolates_malformed_vault_config(
     await declare_vault(_config_for(vault_root, "broken_vault", minimal_vault_config_dict))
     read_config = provisioner.read_vault_config
 
-    async def invalid_config(vault_id):
+    async def invalid_config(vault_id, *, include_definitions=False):
+        assert include_definitions
         if vault_id == "broken_vault":
-            return {"vault": {"id": vault_id}}, 1
-        return await read_config(vault_id)
+            return {"vault": {"id": vault_id}}, 1, []
+        return await read_config(vault_id, include_definitions=True)
 
     monkeypatch.setattr(provisioner, "read_vault_config", invalid_config)
     monkeypatch.setattr("sage.mcp_init.resolve_stack_storage_provisioner", lambda _: provisioner)

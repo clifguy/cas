@@ -1,18 +1,21 @@
 """Configuration owns auxiliary definitions and their transaction (CAS-ADR-063)."""
 
 import asyncio
+import json
 from contextlib import asynccontextmanager
 from copy import deepcopy
 
 import psycopg
 import pytest
 from psycopg import sql
+from psycopg.types.json import Jsonb
 
 from sage import mcp_init
 from sage.adapters.interfaces import EdgeTypeNotWritable
-from sage.mcp_server import _vaults, get_vault_registry_service
+from sage.mcp_server import _vaults, get_vault_registry_service, mcp
 from sage.storage.postgres.graph_store import PostgresGraphStore
 from sage.storage.postgres.pool import pool_from_conninfo
+from sage.storage_binding import PostgresVaultStorageProvisioner
 from tests.sage.test_edge_type_discovery import _read_vocabulary
 from tests.sage.test_edge_type_enforcement import definitions, edge, staging
 from tests.sage.test_traverse_anchors import _id, _seed_docs
@@ -195,7 +198,7 @@ async def test_get_vault_config_renders_the_section_from_the_table(provision_cli
         ] == current
 
 
-async def test_malformed_or_shadowing_declaration_is_refused(provision_client, connection):
+async def test_malformed_or_shadowing_declaration_is_refused(provision_client, connection, config):
     async with provision_client() as client:
         before = await state(connection)
         for entries in (
@@ -207,6 +210,17 @@ async def test_malformed_or_shadowing_declaration_is_refused(provision_client, c
             [declaration("authoritative_for")],
         ):
             refuse(await declare(client, *entries), "vault_config_validation_error", 400)
+            other = {
+                **config,
+                "vault": {**config["vault"], "id": "b7_validation"},
+                **package(*entries),
+            }
+            refuse(
+                await client.post("/sage_vaults", json={"config": other}),
+                "vault_config_validation_error",
+                400,
+            )
+            assert await row(connection, "b7_validation") is None
             assert await state(connection) == before
 
 
@@ -438,6 +452,14 @@ async def test_retire_racing_insert_yields_committed_edge_or_retired_error(
                     except EdgeTypeNotWritable as error:
                         assert error.edge_type == "custom"
                         created = False
+                    late = edge("custom", policy="none").model_copy(
+                        update={
+                            "source_id": _id("target"),
+                            "target_id": _id("source"),
+                        }
+                    )
+                    with pytest.raises(EdgeTypeNotWritable, match="custom"):
+                        await insert_store.insert_edge(late)
                 finally:
                     if not retire.done():
                         retire.cancel()
@@ -460,15 +482,17 @@ async def test_removal_racing_insert_is_decided_by_the_database(
     async with provision_client() as client:
         await set_entries(client, declaration())
         await seed()
-        original = PostgresGraphStore.count_edge_type_uses
+        original = PostgresVaultStorageProvisioner.count_edge_type_uses
 
-        async def count_then_insert(store, name):
-            counts = await original(store, name)
+        async def count_then_insert(store, vault_id, name):
+            counts = await original(store, vault_id, name)
             assert counts == (0, 0)
             assert (await write_edge(client))["created"]
             return counts
 
-        monkeypatch.setattr(PostgresGraphStore, "count_edge_type_uses", count_then_insert)
+        monkeypatch.setattr(
+            PostgresVaultStorageProvisioner, "count_edge_type_uses", count_then_insert
+        )
         before = await state(connection)
         detail = refuse(await declare(client), "edge_type_in_use")
         assert (detail["edge_type"], detail["edge_count"], detail["staged_count"]) == (
@@ -560,3 +584,314 @@ async def test_change_by_replacement_end_to_end(provision_client):
         vocabulary = (await _read_vocabulary(client, VAULT))["entries"]
         assert "old" not in {item["edge_type"] for item in vocabulary}
         assert {**new, "origin": "auxiliary"} in vocabulary
+
+
+@pytest.mark.parametrize("pause_at", ["snapshot", "second_count"])
+async def test_update_preflight_survives_disposal_of_old_services(
+    provision_client, connection, monkeypatch, pause_at
+):
+    async with provision_client() as client:
+        original_entries = [declaration("alpha"), declaration("zulu")]
+        previous = (await set_entries(client, *original_entries))["config_version"]
+        paused = asyncio.Event()
+        release = asyncio.Event()
+        old = _vaults[VAULT]
+        counters = 0
+
+        if pause_at == "snapshot":
+            original_read = PostgresVaultStorageProvisioner.read_vault_config
+
+            async def pause_read(store, vault_id, *, include_definitions=False):
+                snapshot = await original_read(
+                    store, vault_id, include_definitions=include_definitions
+                )
+                if include_definitions and not paused.is_set():
+                    paused.set()
+                    await release.wait()
+                return snapshot
+
+            monkeypatch.setattr(PostgresVaultStorageProvisioner, "read_vault_config", pause_read)
+        else:
+            original_count = PostgresVaultStorageProvisioner.count_edge_type_uses
+
+            async def pause_count(store, vault_id, name):
+                nonlocal counters
+                counters += 1
+                if counters == 2:
+                    paused.set()
+                    await release.wait()
+                return await original_count(store, vault_id, name)
+
+            monkeypatch.setattr(
+                PostgresVaultStorageProvisioner, "count_edge_type_uses", pause_count
+            )
+
+        async with asyncio.timeout(15):
+            loser = asyncio.create_task(declare(client))
+            try:
+                await paused.wait()
+                winner = await client.put(f"{BASE}/config", json={"timing": {"enabled": False}})
+                assert winner.status_code == 200, winner.text
+                assert _vaults[VAULT] is not old
+                won = winner.json()["config_version"]
+                state_after_winner = await state(connection)
+                release.set()
+                detail = refuse(await loser, "stale_vault_config")
+            finally:
+                release.set()
+                await asyncio.gather(loser, return_exceptions=True)
+        assert detail["expected_config_version"] == previous
+        assert detail["current_config_version"] == won
+        assert await state(connection) == state_after_winner
+        assert (await read(client))["edge_type_registry"] == {"entries": original_entries}
+
+
+def inference_reference(name):
+    return {"tier_assignments": [{"edge_type": name, "tier": 2}]}
+
+
+async def replace_from_another_process(connection):
+    async with connection.transaction():
+        await connection.execute("DELETE FROM b3_vault.edge_type_definitions WHERE name = 'old'")
+        await insert_external(connection, name="new")
+        await connection.execute(
+            "UPDATE b3_vault.vault_config SET "
+            "config = jsonb_set(config, '{edge_inference}', %s), generation = generation + 1",
+            (Jsonb(inference_reference("new")),),
+        )
+
+
+def commit_after_next_snapshot(monkeypatch, connection):
+    original_read = PostgresVaultStorageProvisioner.read_vault_config
+    changed = False
+
+    async def racing_read(store, vault_id, *, include_definitions=False):
+        nonlocal changed
+        snapshot = await original_read(store, vault_id, include_definitions=include_definitions)
+        if snapshot is not None and include_definitions and not changed:
+            changed = True
+            await replace_from_another_process(connection)
+        return snapshot
+
+    monkeypatch.setattr(PostgresVaultStorageProvisioner, "read_vault_config", racing_read)
+
+
+def check_coherent_vocabulary(body, version, name):
+    assert body["config_version"] == version
+    assert body["edge_inference"] == inference_reference(name)
+    assert [item["edge_type"] for item in body["edge_type_registry"]["entries"]] == [name]
+
+
+@pytest.mark.parametrize("entry_point", ["reload", "startup"])
+async def test_serving_version_and_definitions_share_one_snapshot(
+    config, connection, tmp_path, monkeypatch, entry_point
+):
+    async with serving(tmp_path) as transport:
+        await create(transport, config)
+        updated = await set_entries(
+            transport, declaration("old"), edge_inference=inference_reference("old")
+        )
+        version = updated["config_version"]
+        if entry_point == "reload":
+            commit_after_next_snapshot(monkeypatch, connection)
+            await get_vault_registry_service().reload_vault(VAULT)
+            assert (await row(connection))[1] == int(version) + 1
+            check_coherent_vocabulary(await read(transport), version, "old")
+            await get_vault_registry_service().reload_vault(VAULT)
+            check_coherent_vocabulary(await read(transport), str(int(version) + 1), "new")
+            return
+
+    commit_after_next_snapshot(monkeypatch, connection)
+    async with serving(tmp_path) as transport:
+        assert (await row(connection))[1] == int(version) + 1
+        check_coherent_vocabulary(await read(transport), version, "old")
+        await get_vault_registry_service().reload_vault(VAULT)
+        check_coherent_vocabulary(await read(transport), str(int(version) + 1), "new")
+
+
+async def test_update_preview_uses_one_config_and_vocabulary_snapshot(
+    provision_client, connection, monkeypatch
+):
+    async with provision_client() as client:
+        version = (
+            await set_entries(client, declaration("old"), edge_inference=inference_reference("old"))
+        )["config_version"]
+        commit_after_next_snapshot(monkeypatch, connection)
+        preview = await client.put(
+            f"{BASE}/config", json={"dry_run": True, "timing": {"enabled": False}}
+        )
+        assert preview.status_code == 200, preview.text
+        assert preview.json()["config_version"] == version
+        assert preview.json()["warnings"] == []
+        assert (await row(connection))[1] == int(version) + 1
+
+
+async def call_tool(name, **arguments):
+    (message,) = await mcp.call_tool(name, arguments)
+    return json.loads(message.text)
+
+
+async def test_filtered_edge_search_stamps_the_live_definitions_before_install(
+    provision_client, monkeypatch
+):
+    async with provision_client() as client:
+        registry = get_vault_registry_service()
+        install = registry.install_config_replacement
+        committed = asyncio.Event()
+        release = asyncio.Event()
+
+        async def pause_install(*args):
+            committed.set()
+            await release.wait()
+            return await install(*args)
+
+        def fingerprint(body):
+            return body["read_meta"]["vault_config_fingerprint"]
+
+        async def assert_search_stamp(expected):
+            params = {"mode": "catalog", "target": "edges", "filters": {"edge_type": "new"}}
+            response = await client.post(f"{BASE}/discover", json=params)
+            assert response.status_code == 200, response.text
+            assert fingerprint(response.json()) == expected
+            assert fingerprint(await call_tool("search", vault_id=VAULT, **params)) == expected
+
+        old_hash = fingerprint(await _read_vocabulary(client, VAULT))
+        monkeypatch.setattr(registry, "install_config_replacement", pause_install)
+        async with asyncio.timeout(15):
+            writer = asyncio.create_task(set_entries(client, declaration("new")))
+            try:
+                await committed.wait()
+                live_hash = fingerprint(await _read_vocabulary(client, VAULT))
+                assert live_hash != old_hash
+                assert (await read(client))["edge_type_registry"] == {"entries": []}
+                await assert_search_stamp(live_hash)
+            finally:
+                release.set()
+                await writer
+        await get_vault_registry_service().reload_vault(VAULT)
+        assert fingerprint(await _read_vocabulary(client, VAULT)) == live_hash
+        await assert_search_stamp(live_hash)
+
+
+async def test_nonstorable_description_is_refused_on_both_transports(
+    provision_client, connection, config
+):
+    async with provision_client() as client:
+        new_vault = deepcopy(config)
+        new_vault["vault"] = {
+            **config["vault"],
+            "id": "b7_aux_bad_create",
+        }
+        new_vault.update(package(declaration(description="has\x00a NUL")))
+        before = await state(connection)
+        refuse(
+            await client.post("/sage_vaults", json={"config": new_vault}),
+            "vault_config_validation_error",
+            400,
+        )
+        assert (await call_tool("create_vault", config=new_vault))["error"] == (
+            "vault_config_validation_error"
+        )
+        assert await row(connection, "b7_aux_bad_create") is None
+        for dry_run in (True, False):
+            values = {**package(declaration(description="has\x00a NUL")), "dry_run": dry_run}
+            refuse(
+                await client.put(f"{BASE}/config", json=values),
+                "vault_config_validation_error",
+                400,
+            )
+            assert (await call_tool("update_vault_config", vault_id=VAULT, **values))["error"] == (
+                "vault_config_validation_error"
+            )
+        assert await state(connection) == before
+
+
+async def test_failed_create_rolls_back_definition_and_config_inserts(
+    config, connection, tmp_path, monkeypatch
+):
+    from sage.storage.postgres import graph_store as postgres_graph
+
+    insert_definition = postgres_graph.insert_edge_type_definition
+    seen = []
+
+    async def fail_after_two_inserts(conn, vault_id, definition):
+        await insert_definition(conn, vault_id, definition)
+        seen.append(definition.edge_type)
+        if len(seen) == 2:
+            raise RuntimeError("fault after second definition insert")
+
+    monkeypatch.setattr(postgres_graph, "insert_edge_type_definition", fail_after_two_inserts)
+    async with serving(tmp_path) as transport:
+        with pytest.raises(RuntimeError, match="fault after second"):
+            await transport.post(
+                "/sage_vaults",
+                json={"config": {**config, **package(declaration(), declaration("alpha"))}},
+            )
+        assert seen == ["alpha", "custom"]
+        assert await row(connection) is None
+        assert all(item[2] != "auxiliary" for item in await definitions(connection, VAULT))
+        assert VAULT not in _vaults
+
+
+async def test_config_row_lock_precedes_definition_mutations(
+    provision_client, connection, monkeypatch
+):
+    from sage.storage.postgres import graph_store as postgres_graph
+
+    async with provision_client() as client:
+        reached_write = asyncio.Future()
+        inserted = asyncio.Event()
+        original_connect = PostgresVaultStorageProvisioner._plain_connection
+        insert_definition = postgres_graph.insert_edge_type_definition
+        original_update = PostgresVaultStorageProvisioner.update_vault_config
+        writer_task = None
+
+        async def track_writer(*args, **kwargs):
+            nonlocal writer_task
+            writer_task = asyncio.current_task()
+            return await original_update(*args, **kwargs)
+
+        @asynccontextmanager
+        async def track_connection(store):
+            async with original_connect(store) as conn:
+                if asyncio.current_task() is writer_task and not reached_write.done():
+                    reached_write.set_result(conn.info.backend_pid)
+                yield conn
+
+        async def track_insert(*args):
+            inserted.set()
+            return await insert_definition(*args)
+
+        monkeypatch.setattr(PostgresVaultStorageProvisioner, "_plain_connection", track_connection)
+        monkeypatch.setattr(PostgresVaultStorageProvisioner, "update_vault_config", track_writer)
+        monkeypatch.setattr(postgres_graph, "insert_edge_type_definition", track_insert)
+        async with asyncio.timeout(12):
+            async with connection.transaction():
+                await connection.execute("SELECT generation FROM b3_vault.vault_config FOR UPDATE")
+                pending = asyncio.create_task(declare(client, declaration("new")))
+                try:
+                    backend = await reached_write
+                    while True:
+                        blocked = await connection.execute(
+                            "SELECT pg_blocking_pids(%s)", (backend,)
+                        )
+                        if connection.info.backend_pid in (await blocked.fetchone())[0]:
+                            break
+                        if pending.done():
+                            pytest.fail("writer finished without waiting on the config row")
+                        await asyncio.sleep(0.01)
+                    assert not inserted.is_set()
+                    await connection.execute(
+                        "UPDATE b3_vault.vault_config SET generation = generation + 1"
+                    )
+                except BaseException:
+                    pending.cancel()
+                    await asyncio.gather(pending, return_exceptions=True)
+                    raise
+            detail = refuse(await pending, "stale_vault_config")
+            assert (detail["expected_config_version"], detail["current_config_version"]) == (
+                "1",
+                "2",
+            )
+        assert not inserted.is_set()
+        assert all(item[0] != "new" for item in await definitions(connection, VAULT))

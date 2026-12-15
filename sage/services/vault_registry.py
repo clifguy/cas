@@ -452,11 +452,13 @@ class VaultRegistryService:
         old = self.installed_services(vault_id)
         config = old.config
         generation = None
+        vocabulary = None
         if old.from_declaration:
-            row = await self._provisioner().read_vault_config(vault_id)
+            row = await self._provisioner().read_vault_config(vault_id, include_definitions=True)
             if row is None:
                 await self.refuse_missing_config(vault_id)
-            document, generation = row
+            document, generation, definitions = row
+            vocabulary = EdgeTypeRegistry.from_definitions(definitions)
             try:
                 config = VaultConfig.model_validate(document, context=STORED_CONFIG_CONTEXT)
             except CONFIG_FAILURES as exc:
@@ -467,6 +469,7 @@ class VaultRegistryService:
             vault_id,
             config,
             registry_service=self,
+            edge_type_registry=vocabulary,
         )
         try:
             await install_vault_in_registry(
