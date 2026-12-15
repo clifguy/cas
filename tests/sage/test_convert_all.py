@@ -474,11 +474,11 @@ async def test_convert_vault_ignores_a_legacy_edge_type_registry_section(
     store = mcp_init.resolve_stack_storage_provisioner(mcp_init.get_stack_config())
     path = b4.legacy_file(tmp_path, config, name)
 
-    async def run(apply):
+    async def run(apply, read=path.read_bytes):
         return await conversion.convert_vault(
             store,
             name,
-            path.read_bytes,
+            read,
             source=str(path),
             local_path=path if local else None,
             apply=apply,
@@ -487,6 +487,13 @@ async def test_convert_vault_ignores_a_legacy_edge_type_registry_section(
     baseline = await run(False)
     path.write_text(yaml.safe_dump(config | {"edge_type_registry": section}))
     original = path.read_bytes()
+    path.write_bytes(original + b"\n")
+    if local:
+        with pytest.raises(ValueError, match="changed during the read"):
+            await run(False, lambda: original)
+    else:
+        assert (await run(False, lambda: original)).legacy_sha256 == sha256(original).hexdigest()
+    path.write_bytes(original)
     for apply in (False, True):
         report = await run(apply)
         assert report.fingerprint_after == baseline.fingerprint_after
@@ -508,6 +515,12 @@ async def test_convert_all_is_not_refused_by_a_legacy_edge_type_registry_section
     reports, summary = output(capsys)
     assert converted_in_order(reports) == list(VAULTS)
     assert summary == dict.fromkeys(VAULTS, "converted")
+    assert [r["legacy_sections_ignored"] for r in reports] == [
+        [],
+        [],
+        ["edge_type_registry"],
+        [],
+    ] * 2
 
 
 @pytest.fixture
@@ -611,3 +624,34 @@ async def test_convert_all_labels_a_failure_after_the_commit(
         assert after[third][1]["vault_config"]
     else:
         assert after[third] == before[third]
+
+
+async def test_convert_all_refuses_unreadable_unmigrated_schema_by_name(connection, vaults, capsys):
+    name = "h1_broken"
+    await b4.seed_legacy_schema(connection, name)
+    await connection.execute("CREATE TABLE h1_broken.vault_config AS SELECT '{}'::jsonb AS config")
+    before = await snapshot(connection, vaults)
+    assert await conversion._run_local_all(apply=True) == 2
+    reports, summary = output(capsys)
+    assert summary == dict.fromkeys(VAULTS, "dry run passed") | {name: "refused"}
+    assert all(r["mode"] == "dry-run" for r in reports)
+    (refused,) = [r for r in reports if r["vault"] == name]
+    assert "generation" in refused["error"]
+    assert await snapshot(connection, vaults) == before
+
+
+async def test_convert_vault_preserves_binding_specific_legacy_encoding(
+    vaults, capsys, monkeypatch
+):
+    path = vaults[VAULTS[1]]
+    path.write_bytes(path.read_text().encode("utf-16"))
+    assert await conversion._run_local_all(apply=False) == 2
+    reports, summary = output(capsys)
+    assert summary[VAULTS[1]] == "refused"
+    assert "decode" in reports[1]["error"]
+    graph = Graph({name: p.read_bytes() for name, p in vaults.items()})
+    use_cloud_bindings(monkeypatch, graph)
+    assert await hosted._run_cloud({"SAGE_CONVERT_ALL": "true"}) == 0
+    reports, summary = output(capsys)
+    assert summary == dict.fromkeys(VAULTS, "dry run passed")
+    assert all(r["mode"] == "dry-run" for r in reports)

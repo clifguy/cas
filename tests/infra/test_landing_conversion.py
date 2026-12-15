@@ -329,9 +329,11 @@ esac
 
 
 def test_maintenance_convert_vault_prints_the_console_excerpt():
-    text = (ROOT / ".github/workflows/maintenance.yml").read_text()
-    block = text.split('if [ "$COMMAND" = convert_vault ]; then')[-1]
-    before, failure = block.split('if [ "$MAINTENANCE_SUCCEEDED" != true ]; then', 1)
+    job = workflow("maintenance")["jobs"]["maintenance"]
+    run = step(job, command="bash deploy/convert-vault-report.sh")["run"]
+    start = run.rindex('if [ "$COMMAND" = convert_vault ]; then')
+    tail = run[start:]
+    before, failure = tail.split('if [ "$MAINTENANCE_SUCCEEDED" != true ]; then', 1)
     logs = "az containerapp job logs show"
     assert before.count(logs) == 1
     assert (
@@ -341,4 +343,21 @@ def test_maintenance_convert_vault_prints_the_console_excerpt():
         < before.index("convert-vault-report.sh")
     )
     assert failure.count(logs) == 1
-    assert failure.index('if [ "$COMMAND" != convert_vault ]; then') < failure.index(logs)
+    stubs = """
+az() { if [[ "$*" == "containerapp job logs show "* ]]; then echo console-read; fi; }
+bash() { if [[ "$1" == deploy/convert-vault-report.sh ]]; then echo report-read; fi; }
+"""
+    for command, succeeded, expected, status in (
+        ("convert_vault", "true", ["console-read", "report-read"], 0),
+        ("convert_vault", "false", ["console-read", "report-read"], 1),
+        ("delete_vault", "false", ["console-read"], 1),
+    ):
+        result = subprocess.run(
+            ["/bin/bash", "-ec", stubs + tail],
+            env={"PATH": "", "COMMAND": command, "MAINTENANCE_SUCCEEDED": succeeded},
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert result.returncode == status, result.stderr
+        assert [line for line in result.stdout.splitlines() if line.endswith("-read")] == expected

@@ -729,8 +729,10 @@ async def test_cloud_delete_removes_the_source_folder_without_a_config_row(
         if request.method == "DELETE":
             assert path.endswith("/" + name)
             deleted.append(name)
-            folders.discard(name)
-            return httpx.Response(204 if present else 404)
+            if name not in folders:
+                return httpx.Response(404)
+            folders.remove(name)
+            return httpx.Response(204)
         if path.endswith("/children"):
             return httpx.Response(200, json={"value": [{"folder": {}, "name": n} for n in folders]})
         assert path.endswith("/vault_config.yaml")
@@ -744,7 +746,7 @@ async def test_cloud_delete_removes_the_source_folder_without_a_config_row(
             token_provider=lambda: "fixture",
             http_client=http,
         )
-        assert graph.list_vault_ids() == sorted(folders)
+        assert graph.list_vault_ids() == ([name] if present else [])
         args = _common(
             built_vault,
             source_store=vsb.DocumentStoreVaultSourceStore(None, client=graph),
