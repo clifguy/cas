@@ -770,3 +770,37 @@ async def test_backfill_uses_configured_stack_for_storage(monkeypatch, tmp_path,
     with pytest.raises(InterceptedStorage):
         await backfill.run(SimpleNamespace(vault=VAULT))
     assert selected == [("127.0.0.1", 56879, "scratch")] * 2
+
+
+async def test_skipped_covers_rule_leaves_the_builtin_rule_in_force(provision_client):
+    async with provision_client() as client:
+        await set_entries(client, declaration("covers"))
+        services = await _seed()
+        baseline = await _plan(services)
+        assert [(e.edge_type, e.tier) for e in baseline.edges] == [("covers", 2)]
+        for tier in (2, 1, 3, 5):
+            assignment = _assignment(
+                "covers", tier, "filename_code_match", source_segment="code", target_segment="code"
+            )
+            plan = await _plan(services, assignment)
+            assert plan.edges == baseline.edges
+            assert [w.reason for w in plan.warnings] == ["unsupported_inference_selector"]
+            if tier == 1:
+                assignment["inference_rules"].append({"method": "filename_code_match"})
+                mixed = await _plan(services, assignment)
+                assert [(e.edge_type, e.tier) for e in mixed.edges] == [("covers", 1)]
+                assert [w.reason for w in mixed.warnings] == ["unsupported_inference_selector"]
+
+
+async def test_configured_covers_rule_still_replaces_the_builtin(provision_client):
+    async with provision_client() as client:
+        await set_entries(client, declaration("covers"))
+        services = await _seed()
+        for tier in (1, 3, 5):
+            plan = await _plan(services, _assignment("covers", tier, "filename_code_match"))
+            assert [(e.edge_type, e.tier) for e in plan.edges] == (
+                [("covers", 1)] if tier == 1 else []
+            )
+            assert [w.reason for w in plan.warnings] == (
+                ["invalid_inference_tier"] if tier == 5 else []
+            )

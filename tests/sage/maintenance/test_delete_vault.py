@@ -710,3 +710,66 @@ async def test_default_snapshot_sink_is_noop(built_vault):
     assert prov.dropped == [built_vault.vault_id]
     assert not built_vault.config_path.exists()
     assert not built_vault.vault_dir.exists()
+
+
+@pytest.mark.parametrize("present", [True, False])
+async def test_cloud_delete_removes_the_source_folder_without_a_config_row(
+    built_vault, present, capsys
+):
+    import httpx
+
+    from sage.vault_source_document_store import SharePointGraphClient
+
+    name = built_vault.vault_id
+    folders = {name} if present else set()
+    deleted = []
+
+    def respond(request):
+        path = request.url.path
+        if request.method == "DELETE":
+            assert path.endswith("/" + name)
+            deleted.append(name)
+            folders.discard(name)
+            return httpx.Response(204 if present else 404)
+        if path.endswith("/children"):
+            return httpx.Response(200, json={"value": [{"folder": {}, "name": n} for n in folders]})
+        assert path.endswith("/vault_config.yaml")
+        return httpx.Response(200)
+
+    with httpx.Client(transport=httpx.MockTransport(respond)) as http:
+        graph = SharePointGraphClient(
+            site_id="site",
+            drive_id="drive",
+            root_path="vaults",
+            token_provider=lambda: "fixture",
+            http_client=http,
+        )
+        assert graph.list_vault_ids() == sorted(folders)
+        args = _common(
+            built_vault,
+            source_store=vsb.DocumentStoreVaultSourceStore(None, client=graph),
+            snapshot=False,
+        )
+        args["provisioner"].config = None
+        assert await delete_vault(**args) == 0
+        assert deleted == [name]
+        assert graph.list_vault_ids() == []
+    assert args["provisioner"].dropped == [name]
+    assert "only the schema" not in capsys.readouterr().out
+    for filename in ("deletion_audit.jsonl", "receipt.json"):
+        (path,) = args["snapshot_dir"].rglob(filename)
+        target = json.loads(path.read_text())["targets"]["source_tree"]
+        assert target["path"] == name and target["status"] == "removed"
+
+
+async def test_local_delete_without_a_config_row_removes_only_the_schema(built_vault, capsys):
+    args = _common(built_vault, snapshot=False)
+    args["provisioner"].config = None
+    assert await delete_vault(**args) == 0
+    assert args["provisioner"].dropped == [built_vault.vault_id]
+    assert "only the schema" in capsys.readouterr().out
+    assert built_vault.config_path.exists()
+    assert built_vault.storage_root.exists()
+    assert built_vault.brain_root.exists()
+    (path,) = args["snapshot_dir"].rglob("receipt.json")
+    assert json.loads(path.read_text())["targets"] == {}

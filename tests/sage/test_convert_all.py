@@ -444,3 +444,168 @@ def test_local_cli_threads_all_first_and_apply(monkeypatch):
 
     monkeypatch.setattr(conversion, "_run_local_all", run, raising=False)
     assert conversion.main(["--all", "--first", "h1_c", "h1_a", "--apply"]) == 7
+
+
+@pytest.mark.parametrize("local", [False, True])
+@pytest.mark.parametrize(
+    "section",
+    [
+        {"entries": [{"edge_type": "supersedes", "resolution_policy": "none"}]},
+        {
+            "entries": [
+                {
+                    "edge_type": "custom",
+                    "description": "Custom link",
+                    "resolution_policy": "none",
+                    "writable": True,
+                }
+            ]
+        },
+        5,
+    ],
+)
+async def test_convert_vault_ignores_a_legacy_edge_type_registry_section(
+    local, section, connection, config, tmp_path
+):
+    from hashlib import sha256
+
+    name = config["vault"]["id"]
+    await b4.seed_legacy_schema(connection, name)
+    store = mcp_init.resolve_stack_storage_provisioner(mcp_init.get_stack_config())
+    path = b4.legacy_file(tmp_path, config, name)
+
+    async def run(apply):
+        return await conversion.convert_vault(
+            store,
+            name,
+            path.read_bytes,
+            source=str(path),
+            local_path=path if local else None,
+            apply=apply,
+        )
+
+    baseline = await run(False)
+    path.write_text(yaml.safe_dump(config | {"edge_type_registry": section}))
+    original = path.read_bytes()
+    for apply in (False, True):
+        report = await run(apply)
+        assert report.fingerprint_after == baseline.fingerprint_after
+        assert report.legacy_sha256 == sha256(original).hexdigest()
+        assert report.legacy_sections_ignored == ["edge_type_registry"]
+        assert path.read_bytes() == original
+    assert baseline.legacy_sections_ignored == []
+    stored, _ = await store.read_vault_config(name)
+    assert not stored["edge_type_registry"]["entries"]
+    assert conversion._stored_config(stored).fingerprint() == baseline.fingerprint_after
+
+
+async def test_convert_all_is_not_refused_by_a_legacy_edge_type_registry_section(vaults, capsys):
+    path = vaults[VAULTS[2]]
+    path.write_text(path.read_text() + "\nedge_type_registry: 5\n")
+    assert await conversion._run_local_all(apply=True) == 0
+    reports, summary = output(capsys)
+    assert converted_in_order(reports) == list(VAULTS)
+    assert summary == dict.fromkeys(VAULTS, "converted")
+
+
+@pytest.fixture
+async def leftovers(connection, vaults):
+    for name in VAULTS[2:]:
+        vaults[name].rename(vaults[name].with_suffix(".saved"))
+        vaults[name] = vaults[name].with_suffix(".saved")
+    return vaults
+
+
+async def test_convert_all_skips_a_schema_without_configuration(
+    connection, vaults, capsys, monkeypatch, pg_dsn, config
+):
+    name = VAULTS[2]
+    await connection.execute("DROP SCHEMA h1_d CASCADE")
+    vaults.pop(VAULTS[3]).unlink()
+    saved = vaults[name].with_suffix(".saved")
+    vaults[name].rename(saved)
+    monkeypatch.setattr(b4, "LEGACY", name)
+    await b4.materialize_edges(pg_dsn, config)
+    before = await snapshot(connection, {name: saved})
+    for apply in (False, True):
+        assert await conversion._run_local_all(apply=apply) == 0
+        reports, summary = output(capsys)
+        (skip,) = [r for r in reports if r["vault"] == name]
+        assert skip["mode"] == "dry-run"
+        assert skip["schema_action"] == summary[name] == "skipped: no configuration"
+        assert skip["error"] is skip["config_action"] is None
+        assert skip["document_count"] == 4
+        assert converted_in_order(reports) == (list(VAULTS[:2]) if apply else [])
+        assert await snapshot(connection, {name: saved}) == before
+
+
+async def test_convert_all_refuses_first_naming_a_skipped_schema(connection, leftovers, capsys):
+    before = await snapshot(connection, leftovers)
+    name = VAULTS[2]
+    assert await conversion._run_local_all(apply=True, first=(name,)) == 2
+    reports, summary = output(capsys)
+    (report,) = [r for r in reports if r["vault"] == name]
+    assert report["error"] == f"--first vault '{name}' is not in the inventory"
+    assert summary[name] == "refused"
+    assert all(r["mode"] == "dry-run" for r in reports)
+    assert await snapshot(connection, leftovers) == before
+
+
+async def test_convert_all_fails_when_no_legacy_declaration_is_listed(connection, vaults, capsys):
+    before = await snapshot(connection, vaults)
+    store = mcp_init.resolve_stack_storage_provisioner(mcp_init.get_stack_config())
+    assert await conversion.convert_all(store, [], lambda _: None, source=str, apply=True) == 2
+    reports, summary = output(capsys)
+    assert summary == dict.fromkeys(VAULTS, "skipped: no configuration")
+    assert [r["vault"] for r in reports] == list(VAULTS)
+    assert all(
+        r["schema_action"] == summary[r["vault"]] and r["document_count"] == 0 for r in reports
+    )
+    assert await snapshot(connection, vaults) == before
+
+
+async def test_single_vault_without_configuration_is_refused(connection, leftovers, capsys):
+    before = await snapshot(connection, leftovers)
+    assert await conversion._run_local(VAULTS[2], apply=True) == 2
+    (report,), _ = output(capsys)
+    assert "vault_config.yaml" in report["error"]
+    assert await snapshot(connection, leftovers) == before
+
+
+@pytest.mark.parametrize("after_commit", [True, False])
+async def test_convert_all_labels_a_failure_after_the_commit(
+    connection, vaults, monkeypatch, capsys, after_commit
+):
+    third = VAULTS[2]
+    before = await snapshot(connection, vaults)
+    sample = conversion._sample_traversals
+    install = conversion._install_enforcement
+
+    async def fail_sample(store, name, *args, migrated):
+        if name == third and migrated:
+            raise ValueError("sample failed")
+        return await sample(store, name, *args, migrated=migrated)
+
+    async def fail_install(conn, report):
+        await install(conn, report)
+        if report.vault == third and report.mode == "apply":
+            raise ValueError("install failed")
+
+    if after_commit:
+        monkeypatch.setattr(conversion, "_sample_traversals", fail_sample)
+    else:
+        monkeypatch.setattr(conversion, "_install_enforcement", fail_install)
+    assert await conversion._run_local_all(apply=True) == 2
+    reports, summary = output(capsys)
+    assert converted_in_order(reports) == list(VAULTS[:3])
+    assert summary[third] == (
+        "converted, not compared: failed after the commit" if after_commit else "apply failed"
+    )
+    assert [r["committed"] for r in reports] == [False] * 4 + [True, True, after_commit]
+    after = await snapshot(connection, vaults)
+    assert all(after[name][1]["vault_config"] for name in VAULTS[:2])
+    assert after[VAULTS[3]] == before[VAULTS[3]]
+    if after_commit:
+        assert after[third][1]["vault_config"]
+    else:
+        assert after[third] == before[third]

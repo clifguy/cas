@@ -326,3 +326,19 @@ esac
     assert result.returncode == 0
     assert (work / "count").read_text() == "3\n"
     assert result.stdout == "first line\nsecond line\n"
+
+
+def test_maintenance_convert_vault_prints_the_console_excerpt():
+    text = (ROOT / ".github/workflows/maintenance.yml").read_text()
+    block = text.split('if [ "$COMMAND" = convert_vault ]; then')[-1]
+    before, failure = block.split('if [ "$MAINTENANCE_SUCCEEDED" != true ]; then', 1)
+    logs = "az containerapp job logs show"
+    assert before.count(logs) == 1
+    assert (
+        before.index(logs)
+        < before.index("--tail 100 || true")
+        < before.index("azure-federated-signin.sh")
+        < before.index("convert-vault-report.sh")
+    )
+    assert failure.count(logs) == 1
+    assert failure.index('if [ "$COMMAND" != convert_vault ]; then') < failure.index(logs)
