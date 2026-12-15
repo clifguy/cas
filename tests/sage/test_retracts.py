@@ -274,7 +274,7 @@ async def test_cr_027_retracts_edge_itself_traversable(graph_store, graph_ops_se
 
 
 # ---------------------------------------------------------------------------
-# CR-028: retracts of a policy=none edge - permitted, lineage fact only
+# CR-028: retraction of a standard supersedes edge preserves the chain
 # ---------------------------------------------------------------------------
 
 
@@ -300,8 +300,8 @@ async def test_cr_028_retracts_of_supersedes_edge_does_not_affect_chain(
         )
     )
 
-    # Supersedes traversal from a5 should still reach the full chain. The
-    # retracts primitive does not veto policy=none edges.
+    # Supersedes traversal from a5 still reaches the full chain because
+    # retraction does not suppress standard supersedes edges.
     out = await graph_ops_service.traverse(
         TraverseRequest(
             start_id=_id("a5"),

@@ -315,14 +315,14 @@ is in play here.
 
 **Expected:** The `retracts` edge surfaces in the traversal, since its policy is `none` (no anchor filtering for the meta-edge itself). Enables auditors to list all retractions on a chain.
 
-### TEST-SAGE-CR-028: retracts of a policy=none edge — permitted, lineage fact only
+### TEST-SAGE-CR-028: retracting a standard supersedes edge preserves the chain
 
 **Category:** edge case
 
 **Input:** Create a `retracts` edge targeting a `supersedes` edge (hypothetical recovery from an erroneous supersession). Then traverse supersedes.
 
-**Expected:** The retracts edge is created (no write-time block). Traversal of supersedes is unaffected (policy none ignores retracts suppression by design: retracts only short-circuits edges whose resolution would otherwise apply).
-**Rationale:** Documents that retracts is a primitive, not a veto gate on all edges indiscriminately. Retracting a supersedes edge is a lineage annotation, not a chain rewrite.
+**Expected:** The `retracts` edge is created. Traversal of the `supersedes` chain still returns every version because retractions do not suppress standard `supersedes` edges.
+**Rationale:** Retracting a standard `supersedes` edge records the retraction while preserving the version chain.
 
 ---
 

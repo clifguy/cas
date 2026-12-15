@@ -446,6 +446,43 @@ async def test_migration_report_lists_counts_and_retractions_taking_effect(
     )
 
 
+async def test_legacy_auxiliary_retraction_applies_only_after_policy_is_stamped(
+    connection, pg_dsn, config, legacy
+):
+    from sage.maintenance.convert_vault import _sample_traversals
+
+    _, _, (retraction_id, edge_id) = await materialize_edges(
+        pg_dsn, config, representative_retraction=True
+    )
+    await connection.execute(
+        "UPDATE b4_legacy.edges SET edge_type = 'covers' WHERE id = %s", (edge_id,)
+    )
+    provisioner = mcp_init.resolve_stack_storage_provisioner(mcp_init.get_stack_config())
+    vault_config = VaultConfig.model_validate(config)
+    requests = [
+        TraverseRequest(start_id=_id("new"), edge_type="covers", direction="outbound", depth=1),
+        TraverseRequest(start_id=_id("target"), edge_type="covers", direction="inbound", depth=1),
+    ]
+
+    retracting, other = await _sample_traversals(
+        provisioner, LEGACY, vault_config, requests, migrated=False
+    )
+    assert retracting.visible == other.visible == {edge_id}
+    assert retracting.retractions == other.retractions == set()
+
+    report = await invoke(legacy, apply=True)
+    assert [(item["retracted_edge_id"], item["retraction_id"]) for item in report.retractions] == [
+        (edge_id, retraction_id)
+    ]
+    retracting, other = await _sample_traversals(
+        provisioner, LEGACY, vault_config, requests, migrated=True
+    )
+    assert retracting.visible == set()
+    assert retracting.retractions == {(edge_id, retraction_id)}
+    assert other.visible == {edge_id}
+    assert other.retractions == set()
+
+
 async def test_migration_rolls_back_whole_on_failure(connection, pg_dsn, config, legacy):
     await materialize_edges(pg_dsn, config)
     await connection.execute(
