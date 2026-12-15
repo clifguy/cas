@@ -382,7 +382,11 @@ async def test_rule_with_unimplemented_selector_is_skipped_whole(provision_clien
             ),
         )
         _skip(result, "covers", "unsupported_inference_selector")
-        assert await _rows(services) == ([], [])
+        edges, staged = await _rows(services)
+        assert not edges
+        assert [(e.edge_type, e.source_id, e.target_id, e.confidence_tier) for e in staged] == [
+            ("covers", SOURCE, TARGET, 2)
+        ]
 
 
 async def test_identifier_mention_rule_follows_its_assignment_tier(provision_client):
