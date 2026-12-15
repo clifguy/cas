@@ -68,7 +68,10 @@ _STAGING_CONFIRM_400 = (
 )
 _STAGING_CONFIRM_409 = {
     "model": ErrorResponse,
-    "description": "`retired_edge_type`: the vault has disabled writes of the candidate's type.",
+    "description": (
+        "`retired_edge_type`: the vault has disabled writes of the candidate's type. "
+        "The candidate remains available for dismissal."
+    ),
 }
 _STAGING_CONFIRM_422 = "A staged `merged_from` or `retracts` candidate cannot be confirmed."
 

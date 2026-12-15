@@ -2433,8 +2433,8 @@ def register_sage_tools(
         can stage it again.
 
         Confirmation is idempotent on ``(source_id, target_id, edge_type)``:
-        it returns the existing production id on a match and consumes the
-        staging row either way. A retry after consumption returns
+        it returns the existing production id on a match for a writable type
+        and consumes the staging row. A retry after consumption returns
         ``staging_edge_not_found``. Use ``search(target="edges")`` to check the write.
 
         Error modes:
@@ -2445,7 +2445,7 @@ def register_sage_tools(
         - ``invalid_action`` (400): ``detail.known_actions`` names the accepted verbs
         - ``tbd_policy_edge`` (400): the candidate's edge type has a TBD policy
         - ``undeclared_edge_type`` (400): the vault does not define the candidate's edge type
-        - ``retired_edge_type`` (409): the vault has disabled writes of the candidate's type
+        - ``retired_edge_type`` (409): retired type; candidate kept for dismissal
         - ``self_referential_edge`` (400): the candidate has the same source and target document
         - ``invalid_parameter`` (422): a staged ``merged_from`` or ``retracts`` cannot be confirmed
         """

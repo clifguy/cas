@@ -563,7 +563,7 @@ async def test_every_write_path_stamps_its_definitions_policy(
             edge_inference_config=mention_config,
             graph_store=graph_store,
             resolution_states=frozenset({"active"}),
-            resolution_cache={"DOC-42::DOC-42": target},
+            resolution_cache={("DOC-42", "DOC-42", (), (), None): target},
         )
 
     result = await infer_identifier_mentions_for_document(
@@ -572,8 +572,12 @@ async def test_every_write_path_stamps_its_definitions_policy(
     assert result.edges_created == 1
     await assert_stored(pairs["mention"], "references", ResolutionPolicy.TRANSITIVE_BOTH)
 
-    (plan,) = await plan_identifier_mention_edges(**mention_args(pairs["backfill"]))
-    await _create_planned_edge(SimpleNamespace(graph_ops_service=ops), plan)
+    (plan,) = await plan_identifier_mention_edges(
+        **mention_args(pairs["backfill"]), registry=optional_edge_types
+    )
+    await _create_planned_edge(
+        SimpleNamespace(graph_ops_service=ops, graph_store=graph_store), plan
+    )
     await assert_stored(pairs["backfill"], "references", ResolutionPolicy.TRANSITIVE_BOTH)
 
 

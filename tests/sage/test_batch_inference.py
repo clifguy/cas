@@ -31,6 +31,7 @@ from sage.adapters.interfaces import Chunk, NaturalKeyConflict
 from sage.adapters.stubs import StubContentStore
 from sage.api.errors import SupersedeTargetNotActiveError
 from sage.config import LifecycleTransition, TransitionTable
+from sage.models.edge_registry import EdgeTypeRegistry
 from sage.models.enums import EdgeType, PipelineStatus, RationaleKind, SourceType
 from sage.models.schemas import Document, Edge
 from sage.services.batch_inference import (
@@ -280,7 +281,7 @@ class TestVersionChain:
 
     def test_ei_014_linear_chain(self):
         """Linear chain: each version supersedes immediate predecessor."""
-        engine = EdgeInferenceEngine()
+        engine = EdgeInferenceEngine({}, EdgeTypeRegistry.default())
         items = [
             InferenceItem(
                 "f1",
@@ -310,7 +311,7 @@ class TestVersionChain:
 
     def test_ei_015_groups_by_title(self):
         """Version chains scoped to documents sharing title, project, and doc_type."""
-        engine = EdgeInferenceEngine()
+        engine = EdgeInferenceEngine({}, EdgeTypeRegistry.default())
         items = [
             InferenceItem(
                 "a1", False, ParsedMetadata("Claim-Set", version="v1", doc_type="design_spec")
@@ -337,7 +338,7 @@ class TestVersionChain:
 
     def test_ei_015b_doc_type_mismatch_no_chain(self):
         """Version chain does not cross doc_type boundary."""
-        engine = EdgeInferenceEngine()
+        engine = EdgeInferenceEngine({}, EdgeTypeRegistry.default())
         items = [
             InferenceItem(
                 "p1", False, ParsedMetadata("Claim-Set", version="v1", doc_type="design_spec")
@@ -360,7 +361,7 @@ class TestVersionChain:
 
     def test_ei_016_includes_existing_vault_docs(self):
         """Version chain includes existing vault documents."""
-        engine = EdgeInferenceEngine()
+        engine = EdgeInferenceEngine({}, EdgeTypeRegistry.default())
         scan_items = [
             InferenceItem(
                 "f6", False, ParsedMetadata("Claim-Set", version="v6", doc_type="design_spec")
@@ -384,7 +385,7 @@ class TestVersionChain:
 
     def test_ei_017_single_version_no_edge(self):
         """Single version produces no supersedes edge."""
-        engine = EdgeInferenceEngine()
+        engine = EdgeInferenceEngine({}, EdgeTypeRegistry.default())
         items = [
             InferenceItem(
                 "f1", False, ParsedMetadata("Claim-Set", version="v1", doc_type="design_spec")
@@ -396,7 +397,7 @@ class TestVersionChain:
 
     def test_ei_018_null_version_is_original(self):
         """Versionless file treated as original, sorts before all versions."""
-        engine = EdgeInferenceEngine()
+        engine = EdgeInferenceEngine({}, EdgeTypeRegistry.default())
         items = [
             InferenceItem(
                 "f0",
@@ -422,7 +423,7 @@ class TestVersionChain:
 
     def test_ei_018b_all_versionless_no_chain(self):
         """All-versionless group produces no edges."""
-        engine = EdgeInferenceEngine()
+        engine = EdgeInferenceEngine({}, EdgeTypeRegistry.default())
         items = [
             InferenceItem("f0", False, ParsedMetadata("Report", version=None, doc_type="report")),
             InferenceItem("f1", False, ParsedMetadata("Report", version=None, doc_type="report")),
@@ -441,7 +442,7 @@ class TestVersionChain:
 class TestFilenameCodeMatch:
     def test_ei_019_workflow_covers_content(self):
         """Workflow artifact covers content artifact sharing a code."""
-        engine = EdgeInferenceEngine()
+        engine = EdgeInferenceEngine({}, EdgeTypeRegistry.default())
         items = [
             InferenceItem(
                 "chk",
@@ -462,7 +463,7 @@ class TestFilenameCodeMatch:
 
     def test_ei_020_direction_workflow_source(self):
         """Direction: workflow is source, content is target."""
-        engine = EdgeInferenceEngine()
+        engine = EdgeInferenceEngine({}, EdgeTypeRegistry.default())
         items = [
             InferenceItem(
                 "pat", False, ParsedMetadata("Claim-Set", codes=["PV06"], doc_type="design_spec")
@@ -480,7 +481,7 @@ class TestFilenameCodeMatch:
 
     def test_ei_021_workflow_to_workflow_no_edge(self):
         """Workflow-to-workflow pairs get no automatic edge."""
-        engine = EdgeInferenceEngine()
+        engine = EdgeInferenceEngine({}, EdgeTypeRegistry.default())
         items = [
             InferenceItem(
                 "chk", False, ParsedMetadata("Checklist", codes=["PV06"], doc_type="checklist")
@@ -495,7 +496,7 @@ class TestFilenameCodeMatch:
 
     def test_ei_022_content_to_content_no_edge(self):
         """Content-to-content pairs get no automatic edge."""
-        engine = EdgeInferenceEngine()
+        engine = EdgeInferenceEngine({}, EdgeTypeRegistry.default())
         items = [
             InferenceItem(
                 "p1", False, ParsedMetadata("Claim-Set", codes=["PV06"], doc_type="design_spec")
@@ -512,7 +513,7 @@ class TestFilenameCodeMatch:
 
     def test_ei_023_match_across_new_and_existing(self):
         """Code match across new files and existing vault documents."""
-        engine = EdgeInferenceEngine()
+        engine = EdgeInferenceEngine({}, EdgeTypeRegistry.default())
         scan_items = [
             InferenceItem(
                 "chk", False, ParsedMetadata("Checklist", codes=["PV06"], doc_type="checklist")
@@ -533,7 +534,7 @@ class TestFilenameCodeMatch:
 
     def test_ei_024_multiple_codes_multiple_edges(self):
         """Multiple codes produce multiple edges."""
-        engine = EdgeInferenceEngine()
+        engine = EdgeInferenceEngine({}, EdgeTypeRegistry.default())
         items = [
             InferenceItem(
                 "chk",
@@ -567,7 +568,7 @@ class TestFilenameCodeMatch:
 class TestTwoPhaseOrchestration:
     def test_ei_025_pre_ingest_edge_plan(self):
         """Pre-ingest analysis builds edge plan from file manifest."""
-        engine = EdgeInferenceEngine()
+        engine = EdgeInferenceEngine({}, EdgeTypeRegistry.default())
         scan_items = [
             InferenceItem(
                 "f_v6",
@@ -1473,13 +1474,13 @@ class TestTwoPhaseOrchestration:
 
     def test_ei_029_empty_manifest_empty_plan(self):
         """Empty manifest produces empty edge plan."""
-        engine = EdgeInferenceEngine()
+        engine = EdgeInferenceEngine({}, EdgeTypeRegistry.default())
         plan = engine.build_edge_plan([], [])
         assert plan.edges == []
 
     def test_ei_030_single_file_no_matches(self):
         """Single file with no matches produces empty edge plan."""
-        engine = EdgeInferenceEngine()
+        engine = EdgeInferenceEngine({}, EdgeTypeRegistry.default())
         items = [
             InferenceItem(
                 "f1",
@@ -1611,6 +1612,14 @@ class _RecordingGraphStore:
         return await self._inner.get_edges_by_source(source_id, edge_type)
 
 
+def _inference_services(graph_store):
+    return SimpleNamespace(
+        graph_store=graph_store,
+        config=SimpleNamespace(edge_inference={}),
+        graph_ops_service=SimpleNamespace(_edge_type_registry=EdgeTypeRegistry.default()),
+    )
+
+
 @pytest.mark.asyncio
 async def test_bi_001_plan_batch_edges_active_only(graph_store):
     """Active-only vault: planner returns chain edges including the active head.
@@ -1655,7 +1664,7 @@ async def test_bi_001_plan_batch_edges_active_only(graph_store):
             ),
         ),
     ]
-    vault_services = SimpleNamespace(graph_store=graph_store)
+    vault_services = _inference_services(graph_store)
 
     plan = await plan_batch_edges(scan_items=scan_items, vault_services=vault_services)
 
@@ -1718,7 +1727,7 @@ async def test_bi_002_plan_batch_edges_includes_archived_chain_predecessors(grap
             ),
         ),
     ]
-    vault_services = SimpleNamespace(graph_store=graph_store)
+    vault_services = _inference_services(graph_store)
 
     plan = await plan_batch_edges(scan_items=scan_items, vault_services=vault_services)
 
@@ -1768,7 +1777,7 @@ async def test_bi_003_plan_batch_edges_fetches_existing_supersedes_edges(graph_s
         ),
     ]
     recording = _RecordingGraphStore(graph_store)
-    vault_services = SimpleNamespace(graph_store=recording)
+    vault_services = _inference_services(recording)
 
     await plan_batch_edges(scan_items=scan_items, vault_services=vault_services)
 
@@ -1818,7 +1827,7 @@ async def test_bi_004_plan_batch_edges_no_versioned_items_skips_chain_candidate_
         ),
     ]
     recording = _RecordingGraphStore(graph_store)
-    vault_services = SimpleNamespace(graph_store=recording)
+    vault_services = _inference_services(recording)
 
     await plan_batch_edges(scan_items=scan_items, vault_services=vault_services)
 
@@ -1883,7 +1892,7 @@ async def test_bi_006_plan_batch_edges_includes_failed_active_predecessor(graph_
             ),
         ),
     ]
-    vault_services = SimpleNamespace(graph_store=graph_store)
+    vault_services = _inference_services(graph_store)
 
     plan = await plan_batch_edges(scan_items=scan_items, vault_services=vault_services)
 
@@ -1943,7 +1952,7 @@ async def test_bi_007_plan_batch_edges_passes_default_exclude_failed_false_on_bo
         ),
     ]
     recording = _RecordingGraphStore(graph_store)
-    vault_services = SimpleNamespace(graph_store=recording)
+    vault_services = _inference_services(recording)
 
     await plan_batch_edges(scan_items=scan_items, vault_services=vault_services)
 

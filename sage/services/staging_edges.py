@@ -12,9 +12,15 @@ tool:
 """
 
 from sage.adapters.interfaces import GraphStore
-from sage.api.errors import InvalidActionError, InvalidParameterError, StagingEdgeNotFoundError
+from sage.api.errors import (
+    InvalidActionError,
+    InvalidParameterError,
+    RetiredEdgeTypeError,
+    StagingEdgeNotFoundError,
+    UndeclaredEdgeTypeError,
+)
 from sage.config import VaultConfig
-from sage.models.enums import EdgeType
+from sage.models.enums import EdgeType, ResolutionPolicy
 from sage.models.schemas import (
     LinkRequest,
     StagingEdgeConfirmResponse,
@@ -63,7 +69,7 @@ class StagingEdgesService:
 
         A refusal leaves the staging row available for dismissal. After a
         successful write, the staging row is deleted. If the natural key
-        already exists, including on retry after a failed staging delete,
+        already exists for a writable type, including on retry after a failed staging delete,
         confirmation returns the existing production edge's id and keeps
         its stored fields.
         """
@@ -79,7 +85,12 @@ class StagingEdgesService:
                 "Dismiss the candidate and create the edge with create_edges.",
             )
 
-        policy = self._graph_ops._edge_type_registry.policy_for(staging.edge_type)
+        definition = self._graph_ops._edge_type_registry.definition_for(staging.edge_type)
+        if definition is None:
+            raise UndeclaredEdgeTypeError(staging.edge_type)
+        policy = definition.resolution_policy
+        if policy != ResolutionPolicy.TBD and not definition.writable:
+            raise RetiredEdgeTypeError(staging.edge_type)
         source_anchor, target_anchor = endpoint_anchors(
             policy, staging.source_id, staging.target_id
         )

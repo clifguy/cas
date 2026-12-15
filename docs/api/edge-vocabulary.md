@@ -43,3 +43,34 @@ uses block removal or a policy change. A write returns the first refusal by
 edge-type name. The refusal identifies the type, counts its edges and
 staged candidates, and lists configuration references. A policy-change
 refusal also reports both policies. Force does not override either refusal.
+
+## Infer edges during ingestion
+
+Declaring an auxiliary type does not create edges. To infer it, add a rule for
+that type in `edge_inference.tier_assignments`. Both `filename_code_match` and
+`identifier_mention` use the assigned type. Tier 1 writes an ordinary edge with
+the type's policy and uses each required endpoint as its own anchor. Tier 2
+stages a candidate. Tier 3 leaves the relationship for manual creation. An
+`identifier_mention` rule assigned to tier 2 now stages the relationship, and
+a rule assigned to tier 3 no longer creates it automatically. The same applies
+to rules for `references`.
+
+The built-in filename match stages `covers` at tier 2 only in vaults that define
+it as writable. An undefined or retired `covers` produces no candidate or warning
+from the built-in rule. Declare `covers` to receive suggestions. Migration gives
+it only to vaults that already stored, staged, or referenced that name. A
+configured filename rule for `covers` replaces the built-in rule and uses its
+configured tier.
+
+An unimplemented selector makes the whole rule skip with a warning. A
+configuration with conflicting tiers withholds inference for that type and
+continues with other types. Batch rule warnings carry an empty source and target
+when the planner skipped the rule before identifying any pair.
+
+Version-chain inference still writes `supersedes` at tier 1, or stages it at tier
+2 when chain repair would remove an edge that is not a version-chain edge. The
+configured tier for `supersedes` has no effect. Confirming a staged `supersedes`
+uses an ordinary edge write with policy `none` and leaves the predecessor's
+lifecycle unchanged. When confirmation refuses a candidate with
+`retired_edge_type` or `undeclared_edge_type`, the candidate remains available
+for dismissal.

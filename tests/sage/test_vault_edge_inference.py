@@ -339,10 +339,11 @@ async def test_rule_under_a_retired_type_is_accepted_at_config_write_and_skipped
             edge_inference=_inference(_assignment("covers", 2, "filename_code_match")),
         )
         services = await _seed()
-        result = await _execute(
-            services,
-            await _plan(services, assignment, *services.config.edge_inference["tier_assignments"]),
+        plan = await _plan(
+            services, assignment, *services.config.edge_inference["tier_assignments"]
         )
+        assert not plan.edges
+        result = await _execute(services, plan)
         _skip(result, "custom", "retired_edge_type")
         _skip(result, "covers", "retired_edge_type")
         assert await _rows(services) == ([], [])
@@ -416,8 +417,9 @@ async def test_config_validation_and_planner_agree_on_usable(minimal_config, nam
     config = minimal_config.model_copy(update={"edge_inference": inference})
     registry = EdgeTypeRegistry.default()
     if name == "missing":
-        with pytest.raises(VaultConfigValidationError, match="missing"):
+        with pytest.raises(VaultConfigValidationError) as refusal:
             plan_auxiliary_definitions(config, registry.entries(), replace=False)
+        assert "undefined edge type 'missing'" in refusal.value.detail["errors"][0]
     else:
         validated_registry, _, _ = plan_auxiliary_definitions(
             config, registry.entries(), replace=False
@@ -436,7 +438,6 @@ async def test_config_validation_and_planner_agree_on_usable(minimal_config, nam
         graph_ops_service=ops,
         resolution_states=frozenset({"active"}),
     )
-    assert getattr(result, "warnings", None) is not None
     if reason:
         _skip(result, name, reason)
     else:
@@ -506,7 +507,9 @@ async def test_inference_follows_definitions_after_a_restart(provision_client, c
         )
         rebuilt = await build_vault_for_registry(_vaults, VAULT, services.config)
         try:
-            result = await _execute(rebuilt, await _plan(rebuilt, assignment))
+            plan = await _plan(rebuilt, assignment)
+            assert not plan.edges
+            result = await _execute(rebuilt, plan)
             _skip(result, "covers", "retired_edge_type")
             assert await _rows(rebuilt) == ([], [])
         finally:
@@ -525,7 +528,6 @@ async def test_tier_must_be_the_integer_one_two_or_three(minimal_config, tier):
     result = await _mention(
         services, _assignment("references", tier, "identifier_mention", patterns=[PATTERN])
     )
-    assert getattr(result, "warnings", None) is not None
     _skip(result, "references", "invalid_inference_tier")
 
 
@@ -545,3 +547,86 @@ async def test_conflicting_assignments_withhold_only_that_type(provision_client)
         edges, candidates = await _rows(services)
         assert not edges
         assert [e.edge_type for e in candidates] == ["custom"]
+
+
+async def test_identifier_rules_share_a_regex_without_sharing_different_selectors(
+    provision_client,
+):
+    async with provision_client() as client:
+        assignment = _assignment("custom", 1, "identifier_mention", patterns=[PATTERN])
+        await set_entries(
+            client,
+            declaration(),
+            declaration("custom_staged"),
+            edge_inference=_inference(assignment),
+        )
+        services = await _seed()
+        other_target = "99887766_content"
+        doc = await services.graph_store.get_document(TARGET)
+        await services.graph_store.insert_document(
+            doc.model_copy(
+                update={
+                    "id": other_target,
+                    "source_path": f"{other_target}.md",
+                    "tags": ["other:PV06"],
+                }
+            )
+        )
+        other_pattern = {**PATTERN, "target_tags": ["other:{id}"]}
+        result = await _mention(
+            services,
+            *services.config.edge_inference["tier_assignments"],
+            _assignment("custom_staged", 2, "identifier_mention", patterns=[other_pattern]),
+            _assignment("references", 1, "identifier_mention", patterns=[PATTERN]),
+        )
+        assert (result.edges_created, result.edges_staged) == (2, 1)
+        edges, candidates = await _rows(services)
+        assert {(e.edge_type, e.target_id) for e in edges} == {
+            ("custom", TARGET),
+            ("references", TARGET),
+        }
+        assert [(e.edge_type, e.target_id) for e in candidates] == [("custom_staged", other_target)]
+
+
+async def test_confirming_a_retired_candidate_with_an_existing_edge_keeps_it(
+    provision_client,
+):
+    from sage.models.schemas import LinkRequest
+
+    async with provision_client() as client:
+        await set_entries(client, declaration())
+        services = await _seed()
+        await services.graph_ops_service._create_edge(
+            LinkRequest(source_id=SOURCE, target_id=TARGET, edge_type="custom")
+        )
+        candidate = await _candidate(services, "custom")
+        await set_entries(client, declaration(writable=False))
+        services = _vaults[VAULT]
+        with pytest.raises(SAGEError) as refusal:
+            await services.staging_edges_service.confirm_staging_edge(candidate.id)
+        assert refusal.value.code == "retired_edge_type"
+        edges, candidates = await _rows(services)
+        assert len(edges) == 1
+        assert candidates == [candidate]
+
+
+async def test_confirming_an_undeclared_custom_candidate_is_typed_and_keeps_it(
+    provision_client,
+):
+    from sage.services.graph_ops import GraphOpsService
+    from sage.services.staging_edges import StagingEdgesService
+
+    async with provision_client() as client:
+        old_registry = _vaults[VAULT].graph_ops_service._edge_type_registry
+        await set_entries(client, declaration())
+        services = await _seed()
+        candidate = await _candidate(services, "custom")
+        # A prior configuration can read a candidate written by a newer
+        # service bundle sharing the vault database.
+        stale_graph_ops = GraphOpsService(services.graph_store, services.config, old_registry)
+        stale = StagingEdgesService(services.graph_store, services.config, stale_graph_ops)
+        with pytest.raises(SAGEError) as refusal:
+            await stale.confirm_staging_edge(candidate.id)
+        assert refusal.value.code == "undeclared_edge_type"
+        assert await _rows(services) == ([], [candidate])
+        assert (await stale.dismiss_staging_edge(candidate.id)).dismissed

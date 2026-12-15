@@ -9,7 +9,7 @@
   "properties": {
     "tier_assignments": {
       "type": "array",
-      "description": "Maps edge types to inference tiers with optional inference rules. Every edge type in the vault's edge taxonomy should have an assignment. Unassigned edge types default to Tier 3 (manual only).",
+      "description": "Maps edge types to inference tiers with optional inference rules. Declaring a type adds no inference rule. For a writable covers definition, the built-in filename rule stages at tier 2 unless a configured filename rule replaces it. Version-chain inference runs independently of the configured tiers.",
       "items": {
         "type": "object",
         "required": ["edge_type", "tier"],
@@ -17,8 +17,7 @@
         "properties": {
           "edge_type": {
             "type": "string",
-            "enum": ["supersedes", "derived_from", "instantiated_from", "covers", "references", "bundles_with", "authoritative_for", "depends_on", "sync_target", "retracts", "merged_from"],
-            "description": "The edge type being assigned to a tier. Must be a member of the EdgeType enum in the SAGE Core API; resolution_policy for each edge type is declared separately in the vault's edge_type_registry (CAS-ADR-017)."
+            "description": "A relationship name defined by the target vault. Use list_edge_types to inspect the vault's definitions, policies, and write availability (CAS-ADR-063)."
           },
           "tier": {
             "type": "integer",
@@ -27,7 +26,7 @@
           },
           "inference_rules": {
             "type": "array",
-            "description": "Rules for how this edge type is inferred during ingestion. Required for Tier 1 and Tier 2 assignments. Not applicable for Tier 3.",
+            "description": "Rules for this edge type during ingestion. Filename matches and identifier mentions use the configured type and tier. Tier 3 rules write and stage nothing.",
             "items": {
               "type": "object",
               "required": ["method"],
@@ -40,7 +39,7 @@
                 },
                 "pattern": {
                   "type": "string",
-                  "description": "For filename-based methods: a pattern or regex describing how to identify the relationship from filename segments. For content_reference: a pattern describing what to look for in content. Not used by identifier_mention (which uses the structured `patterns` array instead)."
+                  "description": "A declared rule regex. Current methods skip rules carrying this selector. Identifier mentions use the structured `patterns` array."
                 },
                 "patterns": {
                   "type": "array",
@@ -86,11 +85,11 @@
                 },
                 "source_segment": {
                   "type": "string",
-                  "description": "The filename segment on the source document that participates in the match."
+                  "description": "A declared filename selector. Current filename methods skip rules carrying this selector."
                 },
                 "target_segment": {
                   "type": "string",
-                  "description": "The filename segment on the target document that participates in the match."
+                  "description": "A declared filename selector. Current filename methods skip rules carrying this selector."
                 }
               }
             }

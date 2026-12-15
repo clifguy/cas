@@ -2771,8 +2771,8 @@ paths:
 
 
         Confirmation is idempotent on `(source_id, target_id, edge_type)`:
-        it returns the existing production id on a match and consumes the
-        staging row either way. A retry after consumption returns
+        it returns the existing production id on a match for a writable type
+        and consumes the staging row. A retry after consumption returns
         `staging_edge_not_found`. Use `search(target="edges")` to check the write.
       tags: [Staging Edges]
       parameters:
@@ -2842,7 +2842,7 @@ paths:
                 $ref: "#/components/schemas/ErrorResponse"
         "409":
           description: >-
-            `retired_edge_type`: the vault has disabled writes of the candidate's type.
+            `retired_edge_type`: the vault has disabled writes of the candidate's type. The candidate remains available for dismissal.
           content:
             application/json:
               schema:
@@ -2942,7 +2942,7 @@ paths:
                 $ref: "#/components/schemas/ErrorResponse"
         "409":
           description: >-
-            `retired_edge_type`: the vault has disabled writes of the candidate's type.
+            `retired_edge_type`: the vault has disabled writes of the candidate's type. The candidate remains available for dismissal.
           content:
             application/json:
               schema:

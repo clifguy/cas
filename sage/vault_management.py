@@ -170,18 +170,21 @@ def plan_auxiliary_definitions(
         for name in sorted(current.keys() | requested.keys())
         if current.get(name) != requested.get(name)
     ]
+    from sage.services.edge_inference_rules import inference_rule_issue
+
     references = config.edge_type_references()
-    undefined = references.keys() - fixed.keys() - requested.keys() - current.keys()
+    registry = EdgeTypeRegistry.from_definitions([*fixed.values(), *requested.values()])
+    undefined = []
+    for name in sorted(references.keys() - (current.keys() - requested.keys())):
+        issue = inference_rule_issue(name, registry)
+        if issue is not None and issue[0] == "undeclared_edge_type":
+            undefined.extend(
+                f"{location}: undefined edge type {name!r}" for location in references[name]
+            )
     if undefined:
-        raise VaultConfigValidationError(
-            [
-                f"{location}: undefined edge type {name!r}"
-                for name in sorted(undefined)
-                for location in references[name]
-            ]
-        )
+        raise VaultConfigValidationError(undefined)
     return (
-        EdgeTypeRegistry.from_definitions([*fixed.values(), *requested.values()]),
+        registry,
         changes,
         references,
     )

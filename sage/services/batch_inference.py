@@ -42,12 +42,19 @@ from datetime import datetime, timezone
 from typing import TYPE_CHECKING
 
 from sage.adapters.interfaces import ContentStore, GraphStore, NaturalKeyConflict
-from sage.api.errors import SupersedeTargetNotActiveError
-from sage.config import document_scope, render_state_set
+from sage.api.errors import SupersedeTargetNotActiveError, UndeclaredEdgeTypeError
+from sage.config import assigned_method, document_scope, render_state_set
+from sage.models.edge_registry import EdgeTypeRegistry
 from sage.models.enums import EdgeType, RationaleKind
 from sage.models.schemas import Edge, EdgeWarning, LinkRequest, StagingEdge
+from sage.services.edge_inference_rules import (
+    conflicting_inference_types,
+    effective_rules,
+    inference_rule_issue,
+    inference_write_warning,
+)
 from sage.services.filename_parser import ParsedMetadata, normalize_version
-from sage.services.graph_ops import GraphOpsService
+from sage.services.graph_ops import GraphOpsService, endpoint_anchors
 from sage.storage.locks import DocumentLockManager
 
 if TYPE_CHECKING:
@@ -138,6 +145,7 @@ class PlannedEdgeRemoval:
 class EdgePlan:
     edges: list[PlannedEdge] = field(default_factory=list)
     removals: list[PlannedEdgeRemoval] = field(default_factory=list)
+    warnings: list[EdgeWarning] = field(default_factory=list)
 
 
 # Dispositions a planned edge can carry out of the settlement pass.
@@ -190,6 +198,10 @@ def _is_content(doc_type: str | None) -> bool:
 class EdgeInferenceEngine:
     """Builds and executes edge plans from parsed filename metadata."""
 
+    def __init__(self, edge_inference: object, registry: EdgeTypeRegistry) -> None:
+        self._edge_inference = edge_inference
+        self._registry = registry
+
     def build_edge_plan(
         self,
         scan_items: list[InferenceItem],
@@ -216,7 +228,43 @@ class EdgeInferenceEngine:
         )
         plan.edges.extend(chain_edges)
         plan.removals.extend(chain_removals)
-        plan.edges.extend(self._filename_code_match(all_items))
+        # Version-chain construction above runs independently of its configured tier.
+        # Check declarations under that method for diagnostics only.
+        effective_rules(self._edge_inference, "version_chain", self._registry, plan.warnings)
+        filename_rules = effective_rules(
+            self._edge_inference,
+            "filename_code_match",
+            self._registry,
+            plan.warnings,
+        )
+        covers = EdgeType.COVERS
+        configured_covers = any(
+            a.get("edge_type") == covers
+            for a, _ in assigned_method(self._edge_inference, "filename_code_match")
+        )
+        if (
+            not configured_covers
+            and inference_rule_issue(
+                covers,
+                self._registry,
+                "filename_code_match",
+            )
+            is None
+        ):
+            if covers in conflicting_inference_types(self._edge_inference):
+                plan.warnings.append(
+                    EdgeWarning(
+                        source="",
+                        target="",
+                        edge_type=covers,
+                        reason="conflicting_inference_tiers",
+                        detail="filename_code_match: The type has conflicting inference tiers.",
+                    )
+                )
+            else:
+                filename_rules.append((covers, 2, {}))
+        for edge_type, tier in dict.fromkeys((name, tier) for name, tier, _ in filename_rules):
+            plan.edges.extend(self._filename_code_match(all_items, edge_type, tier))
 
         return plan
 
@@ -357,8 +405,10 @@ class EdgeInferenceEngine:
 
         return added, removed
 
-    def _filename_code_match(self, items: list[InferenceItem]) -> list[PlannedEdge]:
-        """Filename code match inference (Tier 2, covers).
+    def _filename_code_match(
+        self, items: list[InferenceItem], edge_type: str, tier: int
+    ) -> list[PlannedEdge]:
+        """Filename code match inference for the effective rule.
 
         Fires between workflow artifacts and content artifacts sharing
         at least one code. Direction: workflow -> content. Workflow-to-
@@ -391,8 +441,8 @@ class EdgeInferenceEngine:
                         PlannedEdge(
                             source_ref=wf_item.ref,
                             target_ref=ct_item.ref,
-                            edge_type=EdgeType.COVERS,
-                            tier=2,
+                            edge_type=edge_type,
+                            tier=tier,
                             method="filename_code_match",
                             evidence=(
                                 f"{FILENAME_CODE_MATCH_RATIONALE_PREFIX} "
@@ -430,7 +480,10 @@ async def plan_batch_edges(
     runs through the FileDescriptor -> InferenceItem conversion in the
     app layer and everything below it in SAGE.
     """
-    engine = EdgeInferenceEngine()
+    engine = EdgeInferenceEngine(
+        vault_services.config.edge_inference,
+        vault_services.graph_ops_service._edge_type_registry,
+    )
 
     # Chain identities present in this batch (only versioned items
     # participate in chain repair).
@@ -624,7 +677,7 @@ async def resolve_and_execute(
             names document ids. Omitted where the two spellings coincide,
             which is what a caller that names its own file wants.
     """
-    result = EdgeResult()
+    result = EdgeResult(warnings=list(edge_plan.warnings))
     transition_table = lifecycle_service.transition_table
 
     def _declared(ref: str) -> str:
@@ -1023,13 +1076,26 @@ async def resolve_and_execute(
                 # we still count it as edges_created when newly minted,
                 # otherwise as edges_kept so the IngestSummary surfaces
                 # the no-op path.
+                source_anchor = planned.source_valid_from_version
+                target_anchor = planned.target_valid_from_version
+                if planned.method == "filename_code_match":
+                    definition = graph_ops_service._edge_type_registry.definition_for(
+                        planned.edge_type
+                    )
+                    if definition is None:
+                        raise UndeclaredEdgeTypeError(planned.edge_type)
+                    source_anchor, target_anchor = endpoint_anchors(
+                        definition.resolution_policy,
+                        source_id,
+                        target_id,
+                    )
                 _edge, created = await graph_ops_service._create_edge(
                     LinkRequest(
                         source_id=source_id,
                         target_id=target_id,
                         edge_type=planned.edge_type,
-                        source_valid_from_version=planned.source_valid_from_version,
-                        target_valid_from_version=planned.target_valid_from_version,
+                        source_valid_from_version=source_anchor,
+                        target_valid_from_version=target_anchor,
                         rationale=planned.evidence,
                         rationale_kind=rationale_kind,
                     )
@@ -1054,13 +1120,10 @@ async def resolve_and_execute(
                     confidence_tier=planned.tier,
                     created_at=datetime.now(timezone.utc),
                 )
-                # Insert_staging_edge returns (edge, created); we
-                # discard the result here since the planning layer
-                # already accounts for staging edges by their planned
-                # status, not by post-write created/skipped state.
-                await graph_store.insert_staging_edge(staging, on_conflict="noop")
-                key = planned.edge_type
-                result.edges_staged[key] = result.edges_staged.get(key, 0) + 1
+                _, created = await graph_store.insert_staging_edge(staging, on_conflict="noop")
+                if created:
+                    key = planned.edge_type
+                    result.edges_staged[key] = result.edges_staged.get(key, 0) + 1
         except Exception as exc:
             logger.exception(
                 "Failed to create edge %s -> %s (%s)",
@@ -1070,13 +1133,7 @@ async def resolve_and_execute(
             )
             result.edges_dropped += 1
             result.warnings.append(
-                EdgeWarning(
-                    source=source_id,
-                    target=target_id,
-                    edge_type=planned.edge_type,
-                    reason="edge_creation_failed",
-                    detail=str(exc),
-                )
+                inference_write_warning(source_id, target_id, planned.edge_type, exc)
             )
             if (
                 planned.tier == 1
