@@ -6,6 +6,7 @@ import pytest
 from httpx import ASGITransport, AsyncClient
 
 from sage import mcp_server
+from sage.adapters.interfaces import GraphStore
 from sage.adapters.stubs import (
     StubAbstractionProvider,
     StubContentStore,
@@ -16,7 +17,7 @@ from sage.api.dependencies import get_graph_ops_service
 from sage.app import create_app
 from sage.models.edge_registry import EdgeTypeRegistry
 from sage.models.enums import EdgeType
-from sage.models.schemas import StagingEdge
+from sage.models.schemas import Edge, StagingEdge
 from sage.services.graph_ops import GraphOpsService
 from sage.services.maintenance import MaintenanceService
 from tests.sage.conftest import (
@@ -82,6 +83,20 @@ async def edge_pair(app_with_one_vault, minimal_config):
     return services, first, second
 
 
+async def _add_nonmatching_edge(store: GraphStore, first: Edge, second: Edge) -> Edge:
+    target = _id("string_name_other_target")
+    await store.insert_document(_make_doc(target))
+    edge = stored_test_edge(
+        id=_eid("string_name_other"),
+        source_id=first.source_id,
+        target_id=target,
+        edge_type=EdgeType.DEPENDS_ON,
+        created_at=second.created_at + timedelta(seconds=1),
+    )
+    await store.insert_edge(edge)
+    return edge
+
+
 async def test_read_walk_and_search_results_unchanged_for_built_in_names(
     edge_pair,
     minimal_config,
@@ -89,7 +104,15 @@ async def test_read_walk_and_search_results_unchanged_for_built_in_names(
     services, first, second = edge_pair
     vault_id = minimal_config.vault.id
     assert await services.graph_store.get_edge(first.id) == first
+    other = await _add_nonmatching_edge(services.graph_store, first, second)
 
+    unfiltered_walk = await mcp_server.traverse(vault_id=vault_id, start_id=first.source_id)
+    assert any(
+        node["document"]["id"] == other.target_id
+        and node["edge"]["id"] == other.id
+        and node["edge_counts"] == {"depends_on": 1}
+        for node in unfiltered_walk["nodes"]
+    )
     walk = await mcp_server.traverse(
         vault_id=vault_id, start_id=first.source_id, edge_type="references"
     )
@@ -110,9 +133,16 @@ async def test_read_walk_and_search_results_unchanged_for_built_in_names(
         (first.source_id, 2),
     ]
 
+    unfiltered_search = await mcp_server.search(vault_id=vault_id, target="edges")
+    assert [(hit["edge_id"], hit["edge_type"]) for hit in unfiltered_search["results"]] == [
+        (other.id, "depends_on"),
+        (second.id, "references"),
+        (first.id, "references"),
+    ]
     search = await mcp_server.search(
         vault_id=vault_id, target="edges", filters={"edge_type": "references"}
     )
+    assert search["total_available"] == 2
     assert [(hit["edge_id"], hit["edge_type"]) for hit in search["results"]] == [
         (second.id, "references"),
         (first.id, "references"),
@@ -130,6 +160,7 @@ async def test_reader_returns_an_edge_whose_name_is_outside_the_built_in_set(
     services, first, second = edge_pair
     vault_id = minimal_config.vault.id
     store = services.graph_store
+    other = await _add_nonmatching_edge(store, first, second)
     await _add_auxiliary(store)
     services.graph_ops_service._edge_type_registry = EdgeTypeRegistry.from_definitions(
         await store.list_edge_type_definitions()
@@ -160,6 +191,7 @@ async def test_reader_returns_an_edge_whose_name_is_outside_the_built_in_set(
     elif reader == "search":
         search = await mcp_server.search(vault_id=vault_id, target="edges")
         assert [(hit["edge_id"], hit["edge_type"]) for hit in search["results"]] == [
+            (other.id, "depends_on"),
             (second.id, _AUXILIARY_NAME),
             (first.id, _AUXILIARY_NAME),
         ]
@@ -168,17 +200,26 @@ async def test_reader_returns_an_edge_whose_name_is_outside_the_built_in_set(
             target="edges",
             filters={"edge_type": _AUXILIARY_NAME},
         )
-        assert filtered["results"] == search["results"]
+        assert filtered["total_available"] == 2
+        assert [(hit["edge_id"], hit["edge_type"]) for hit in filtered["results"]] == [
+            (second.id, _AUXILIARY_NAME),
+            (first.id, _AUXILIARY_NAME),
+        ]
     elif reader in ("traverse", "filtered_traverse"):
         params = {"edge_type": _AUXILIARY_NAME} if reader == "filtered_traverse" else {}
         walk = await mcp_server.traverse(vault_id=vault_id, start_id=first.source_id, **params)
-        assert [
+        hits = [
             (node["document"]["id"], node["edge"]["edge_type"], node["edge_counts"])
             for node in walk["nodes"]
-        ] == [
+        ]
+        expected = [
             (first.target_id, _AUXILIARY_NAME, {_AUXILIARY_NAME: 1}),
             (second.target_id, _AUXILIARY_NAME, {_AUXILIARY_NAME: 1}),
         ]
+        if reader == "traverse":
+            assert (other.target_id, "depends_on", {"depends_on": 1}) in hits
+            hits = [hit for hit in hits if hit[0] != other.target_id]
+        assert hits == expected
     elif reader == "chain":
         chain = await mcp_server.chain(
             vault_id=vault_id,
@@ -210,9 +251,15 @@ async def test_every_description_in_discovery_is_not_blank(
     discovery_client, edge_pair, minimal_config
 ):
     services, _, _ = edge_pair
+    vault_id = minimal_config.vault.id
+    initial_entries = (await _read_vocabulary(discovery_client, vault_id))["entries"]
+    assert initial_entries and all(entry["description"].strip() for entry in initial_entries)
+
     await _add_auxiliary(services.graph_store)
-    vocabulary = await _read_vocabulary(discovery_client, minimal_config.vault.id)
-    assert all(entry["description"].strip() for entry in vocabulary["entries"])
+    entries = (await _read_vocabulary(discovery_client, vault_id))["entries"]
+    descriptions = {entry["edge_type"]: entry["description"] for entry in entries}
+    assert _AUXILIARY_NAME in descriptions
+    assert all(description.strip() for description in descriptions.values())
 
 
 async def test_discovery_of_a_vault_defining_the_three_optional_names_equals_the_example(
