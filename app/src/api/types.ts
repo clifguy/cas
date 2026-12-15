@@ -856,6 +856,14 @@ export type DefaultVaultConfig = {
 // Body of a vault config update: any subset of sections, each replacing the
 // persisted section whole. `dry_run` evaluates the update and persists nothing.
 export interface UpdateVaultConfigRequest {
+  edge_type_registry?: {
+    entries: {
+      edge_type: string;
+      description: string;
+      resolution_policy: 'none' | 'transitive_source' | 'transitive_target' | 'transitive_both';
+      writable?: boolean;
+    }[];
+  };
   vault?: VaultIdentityConfig;
   document_types?: { doc_types: DocTypeConfig[] };
   lifecycle?: LifecycleConfig;

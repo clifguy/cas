@@ -18,14 +18,14 @@ imports the storage adapters and the stack config, and nothing below
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
-from collections.abc import AsyncIterator, Mapping
+from collections.abc import AsyncIterator, Mapping, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Protocol
 
 from psycopg import Rollback, sql
-from psycopg.errors import UndefinedTable
+from psycopg.errors import ForeignKeyViolation, UndefinedTable
 from psycopg.types.json import Jsonb
 
 from sage.adapters.interfaces import ContentStore, GraphStore
@@ -36,6 +36,8 @@ from sage.config import (
     without_null_retired_sections,
 )
 from sage.instrumentation.timing import NULL_QUERY_TIMER, NullQueryTimer, QueryTimer
+from sage.models.edge_registry import AuxiliaryDefinitionChange
+from sage.models.schemas import EdgeDefinition
 
 if TYPE_CHECKING:
     from psycopg import AsyncConnection
@@ -157,7 +159,13 @@ class VaultStorageProvisioner(ABC):
         """Read the stored config document and generation, if the row exists."""
 
     @abstractmethod
-    async def insert_vault_config(self, vault_id: str, config: VaultConfig) -> int:
+    async def insert_vault_config(
+        self,
+        vault_id: str,
+        config: VaultConfig,
+        *,
+        auxiliary_definitions: Sequence[EdgeDefinition] = (),
+    ) -> int:
         """Commit a new singleton config row and return its generation."""
 
     @abstractmethod
@@ -166,6 +174,8 @@ class VaultStorageProvisioner(ABC):
         vault_id: str,
         config: VaultConfig,
         expected_generation: int,
+        *,
+        definition_changes: Sequence[AuxiliaryDefinitionChange] = (),
     ) -> tuple[bool, int | None]:
         """Return whether committed and the current generation, or None if absent."""
 
@@ -383,7 +393,15 @@ class PostgresVaultStorageProvisioner(VaultStorageProvisioner):
                 return None
             return await result.fetchone()
 
-    async def insert_vault_config(self, vault_id: str, config: VaultConfig) -> int:
+    async def insert_vault_config(
+        self,
+        vault_id: str,
+        config: VaultConfig,
+        *,
+        auxiliary_definitions: Sequence[EdgeDefinition] = (),
+    ) -> int:
+        from sage.storage.postgres.graph_store import insert_edge_type_definition
+
         table = _vault_config_table(vault_id)
         async with self._plain_connection() as conn, conn.transaction():
             result = await conn.execute(
@@ -391,6 +409,8 @@ class PostgresVaultStorageProvisioner(VaultStorageProvisioner):
                 (Jsonb(stored_config_document(config)),),
             )
             (generation,) = await result.fetchone()
+            for definition in auxiliary_definitions:
+                await insert_edge_type_definition(conn, vault_id, definition)
         return generation
 
     async def update_vault_config(
@@ -398,26 +418,57 @@ class PostgresVaultStorageProvisioner(VaultStorageProvisioner):
         vault_id: str,
         config: VaultConfig,
         expected_generation: int,
+        *,
+        definition_changes: Sequence[AuxiliaryDefinitionChange] = (),
     ) -> tuple[bool, int | None]:
+        from sage.storage.postgres.graph_store import (
+            count_edge_type_uses_on,
+            delete_edge_type_definition,
+            insert_edge_type_definition,
+            is_edge_type_use_violation,
+            update_edge_type_definition,
+        )
+        from sage.vault_management import auxiliary_use_refusal
+
         table = _vault_config_table(vault_id)
         committed = False
-        async with self._plain_connection() as conn, conn.transaction() as transaction:
-            result = await conn.execute(
-                sql.SQL("SELECT generation FROM {} FOR UPDATE").format(table)
-            )
-            row = await result.fetchone()
-            generation = row[0] if row is not None else None
-            if generation != expected_generation:
-                raise Rollback(transaction)
-            result = await conn.execute(
-                sql.SQL(
-                    "UPDATE {} SET config = %s, generation = generation + 1, updated_at = now()"
-                    " RETURNING generation"
-                ).format(table),
-                (Jsonb(stored_config_document(config)),),
-            )
-            (generation,) = await result.fetchone()
-            committed = True
+        deleting: AuxiliaryDefinitionChange | None = None
+        async with self._plain_connection() as conn:
+            try:
+                async with conn.transaction() as transaction:
+                    result = await conn.execute(
+                        sql.SQL("SELECT generation FROM {} FOR UPDATE").format(table)
+                    )
+                    row = await result.fetchone()
+                    generation = row[0] if row is not None else None
+                    if generation != expected_generation:
+                        raise Rollback(transaction)
+                    for change in definition_changes:
+                        if change.removes_row:
+                            deleting = change
+                            await delete_edge_type_definition(conn, vault_id, change.name)
+                            deleting = None
+                        if change.requested is not None:
+                            if change.current is None or change.removes_row:
+                                await insert_edge_type_definition(conn, vault_id, change.requested)
+                            else:
+                                await update_edge_type_definition(conn, vault_id, change.requested)
+                    result = await conn.execute(
+                        sql.SQL(
+                            "UPDATE {} SET config = %s, generation = generation + 1,"
+                            " updated_at = now() RETURNING generation"
+                        ).format(table),
+                        (Jsonb(stored_config_document(config)),),
+                    )
+                    (generation,) = await result.fetchone()
+                    committed = True
+            except ForeignKeyViolation as exc:
+                if deleting is None or not is_edge_type_use_violation(exc):
+                    raise
+                # The failed transaction has rolled back, so the connection is readable again.
+                # Configuration references have already been checked before the config transaction.
+                counts = await count_edge_type_uses_on(conn, vault_id, deleting.name)
+                raise auxiliary_use_refusal(deleting, *counts, []) from exc
         return committed, generation
 
     def purge_audit_sink(self, vault_id: str) -> PurgeAuditSink:

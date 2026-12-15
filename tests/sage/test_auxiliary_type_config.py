@@ -9,10 +9,12 @@ import pytest
 from psycopg import sql
 
 from sage import mcp_init
+from sage.adapters.interfaces import EdgeTypeNotWritable
 from sage.mcp_server import _vaults, get_vault_registry_service
 from sage.storage.postgres.graph_store import PostgresGraphStore
+from sage.storage.postgres.pool import pool_from_conninfo
 from tests.sage.test_edge_type_discovery import _read_vocabulary
-from tests.sage.test_edge_type_enforcement import definitions, staging
+from tests.sage.test_edge_type_enforcement import definitions, edge, staging
 from tests.sage.test_traverse_anchors import _id, _seed_docs
 from tests.sage.test_vault_config_postgres import VAULT, create, read, row, serving
 from tests.sage.test_vault_config_postgres import config as config_fixture
@@ -150,17 +152,31 @@ async def test_declared_type_is_stored_listed_and_writable(provision_client, con
         assert made["edge"]["resolution_policy"] == "transitive_both"
 
 
-async def test_create_vault_accepts_auxiliary_definitions(config, connection, tmp_path):
+async def test_create_vault_accepts_auxiliary_definitions(
+    config, connection, tmp_path, monkeypatch
+):
+    from sage.storage.postgres import graph_store as postgres_graph
+
     entry = declaration()
+    second = declaration("alpha")
+    inserted = []
+    insert_definition = postgres_graph.insert_edge_type_definition
+
+    async def observe_insert(conn, vault_id, definition):
+        await insert_definition(conn, vault_id, definition)
+        inserted.append(definition.edge_type)
+
+    monkeypatch.setattr(postgres_graph, "insert_edge_type_definition", observe_insert)
     async with serving(tmp_path) as transport:
-        await create(transport, {**config, **package(entry)})
+        await create(transport, {**config, **package(entry, second)})
         document, generation = await row(connection)
         assert generation == 1
         assert "edge_type_registry" not in document
-        assert ("custom", "none", "auxiliary", True, entry["description"]) in (
-            await definitions(connection, VAULT)
-        )
-        assert (await read(transport))["edge_type_registry"] == {"entries": [entry]}
+        rows = await definitions(connection, VAULT)
+        for item in (entry, second):
+            assert (item["edge_type"], "none", "auxiliary", True, item["description"]) in rows
+        assert inserted == ["alpha", "custom"]
+        assert (await read(transport))["edge_type_registry"] == {"entries": [second, entry]}
 
 
 async def test_get_vault_config_renders_the_section_from_the_table(provision_client, connection):
@@ -168,11 +184,15 @@ async def test_get_vault_config_renders_the_section_from_the_table(provision_cli
         before = (await _read_vocabulary(client, VAULT))["read_meta"]["vault_config_fingerprint"]
         await insert_external(connection)
         assert "edge_type_registry" not in (await row(connection))[0]
+        discovered = await _read_vocabulary(client, VAULT)
+        assert {**declaration(), "origin": "auxiliary"} in discovered["entries"]
+        current = discovered["read_meta"]["vault_config_fingerprint"]
+        assert current != before
         await get_vault_registry_service().reload_vault(VAULT)
         assert (await read(client))["edge_type_registry"] == {"entries": [declaration()]}
         assert (await _read_vocabulary(client, VAULT))["read_meta"][
             "vault_config_fingerprint"
-        ] != before
+        ] == current
 
 
 async def test_malformed_or_shadowing_declaration_is_refused(provision_client, connection):
@@ -305,7 +325,8 @@ async def test_retired_type_stays_readable_and_refuses_new_writes(provision_clie
             f"{BASE}/traverse", json={"start_id": _id("source"), "edge_type": "custom"}
         )
         assert result.status_code == 200, result.text
-        assert len(result.json()["nodes"]) == 2
+        (target,) = result.json()["nodes"]
+        assert target["edge"]["id"] == existing["id"]
         store = _vaults[VAULT].graph_store
         (kept,) = await store.get_edges_by_source(_id("source"), "custom")
         assert kept.id == existing["id"]
@@ -385,7 +406,7 @@ async def test_stale_generation_refuses_a_definition_change(
 
 
 async def test_retire_racing_insert_yields_committed_edge_or_retired_error(
-    provision_client, connection, monkeypatch
+    provision_client, connection, monkeypatch, pg_dsn
 ):
     async with provision_client() as client:
         await set_entries(client, declaration())
@@ -401,18 +422,26 @@ async def test_retire_racing_insert_yields_committed_edge_or_retired_error(
             return replacement
 
         monkeypatch.setattr(mcp_init, "initialize_services", pause)
-        async with asyncio.timeout(10):
-            retire = asyncio.create_task(set_entries(client, declaration(writable=False)))
-            try:
-                await built.wait()
-                # The request's pool and the config bind use different connections.
-                pending = asyncio.create_task(write_edge(client))
-                resume.set()
-                result, _ = await asyncio.gather(pending, retire)
-            finally:
-                if not retire.done():
-                    retire.cancel()
-                    await asyncio.gather(retire, return_exceptions=True)
+        async with pool_from_conninfo(pg_dsn, search_path=f"{VAULT},public") as insert_pool:
+            insert_store = PostgresGraphStore(insert_pool)
+            async with asyncio.timeout(10):
+                retire = asyncio.create_task(set_entries(client, declaration(writable=False)))
+                try:
+                    await built.wait()
+                    pending = asyncio.create_task(
+                        insert_store.insert_edge(edge("custom", policy="none"))
+                    )
+                    resume.set()
+                    await retire
+                    try:
+                        _, created = await pending
+                    except EdgeTypeNotWritable as error:
+                        assert error.edge_type == "custom"
+                        created = False
+                finally:
+                    if not retire.done():
+                        retire.cancel()
+                        await asyncio.gather(retire, return_exceptions=True)
         stored = await definitions(connection, VAULT)
         assert ("custom", "none", "auxiliary", False, declaration()["description"]) in stored
         count = (
@@ -422,11 +451,7 @@ async def test_retire_racing_insert_yields_committed_edge_or_retired_error(
                 )
             ).fetchone()
         )[0]
-        if result["created"]:
-            assert count == 1
-        else:
-            assert result["error"]["error"] == "retired_edge_type"
-            assert count == 0
+        assert count == int(created)
 
 
 async def test_removal_racing_insert_is_decided_by_the_database(
@@ -440,7 +465,7 @@ async def test_removal_racing_insert_is_decided_by_the_database(
         async def count_then_insert(store, name):
             counts = await original(store, name)
             assert counts == (0, 0)
-            await write_edge(client)
+            assert (await write_edge(client))["created"]
             return counts
 
         monkeypatch.setattr(PostgresGraphStore, "count_edge_type_uses", count_then_insert)

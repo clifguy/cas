@@ -2709,6 +2709,52 @@ class RetiredEdgeTypeError(SAGEError):
         )
 
 
+class EdgeTypeInUseError(SAGEError):
+    """409: an edge, staged candidate, or configuration still uses the type."""
+
+    def __init__(
+        self, edge_type: str, edge_count: int, staged_count: int, config_references: list[str]
+    ) -> None:
+        super().__init__(
+            "edge_type_in_use",
+            f"Cannot remove edge type '{edge_type}' while it is in use",
+            409,
+            {
+                "edge_type": edge_type,
+                "edge_count": edge_count,
+                "staged_count": staged_count,
+                "config_references": config_references,
+            },
+        )
+
+
+class EdgeTypePolicyChangeRefusedError(SAGEError):
+    """409: the policy of a type in use cannot be replaced."""
+
+    def __init__(
+        self,
+        edge_type: str,
+        edge_count: int,
+        staged_count: int,
+        config_references: list[str],
+        current_policy: str,
+        requested_policy: str,
+    ) -> None:
+        super().__init__(
+            "edge_type_policy_change_refused",
+            f"Cannot change the policy of edge type '{edge_type}' while it is in use",
+            409,
+            {
+                "edge_type": edge_type,
+                "edge_count": edge_count,
+                "staged_count": staged_count,
+                "config_references": config_references,
+                "current_policy": current_policy,
+                "requested_policy": requested_policy,
+            },
+        )
+
+
 class TBDPolicyEdgeError(SAGEError):
     """400: attempted to create an edge whose registry policy is TBD (CAS-ADR-017)."""
 

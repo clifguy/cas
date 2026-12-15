@@ -1,0 +1,11 @@
+classification: minor
+category: [capability, caller-adaptation]
+summary: >-
+  Vault configuration declares, retires and removes auxiliary edge types.
+  Definition changes and the configuration row commit together. Configuration
+  reads include the auxiliary definitions.
+for_callers: >-
+  Read the complete auxiliary set and its configuration version before
+  editing the set. Pass that version as expected_config_version when writing
+  the replacement. Resolve existing edges, staged candidates and configuration
+  references before removing a type or changing its policy.

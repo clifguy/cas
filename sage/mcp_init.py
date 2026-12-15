@@ -225,6 +225,7 @@ def _build_vault_timers(
 
 
 if TYPE_CHECKING:
+    from sage.models.edge_registry import EdgeTypeRegistry
     from sage.services.vault_registry import VaultRegistryService
 
 
@@ -922,6 +923,7 @@ async def initialize_services(
     migrate: bool = False,
     from_declaration: bool = False,
     registry_service: "VaultRegistryService | None" = None,
+    edge_type_registry: "EdgeTypeRegistry | None" = None,
 ) -> SAGEServices:
     """Initialize all SAGE services for a vault configuration.
 
@@ -1078,15 +1080,20 @@ async def initialize_services(
         source_adapters = build_source_adapter_registry()
 
         # Services
+        from sage.models.edge_registry import EdgeTypeRegistry
+
+        registry = edge_type_registry or EdgeTypeRegistry.from_definitions(
+            await graph_store.list_edge_type_definitions()
+        )
+        auxiliary_section = registry.auxiliary_section()
+        if auxiliary_section != config.edge_type_registry:
+            config = config.model_copy(update={"edge_type_registry": auxiliary_section})
         lifecycle_service = LifecycleService(graph_store, lock_manager, config, content_store)
         metadata_service = MetadataService(graph_store, lock_manager, config, content_store)
         documents_service = DocumentsService(graph_store, config)
         # GraphOpsService is constructed before IngestionService so the
         # ingestion pipeline can run identifier_mention inference (which writes
         # edges via _create_edge) inside its Stage-2 → Stage-3 transition.
-        from sage.models.edge_registry import EdgeTypeRegistry
-
-        registry = EdgeTypeRegistry.from_definitions(await graph_store.list_edge_type_definitions())
         graph_ops_service = GraphOpsService(graph_store, config, registry)
         ingestion_service = IngestionService(
             graph_store=graph_store,
@@ -1234,6 +1241,7 @@ async def build_vault_for_registry(
     config: VaultConfig,
     registry_service: "VaultRegistryService | None" = None,
     from_declaration: bool | None = None,
+    edge_type_registry: "EdgeTypeRegistry | None" = None,
 ) -> SAGEServices:
     """Build replacement services without installing them."""
     old = registry.get(vault_id)
@@ -1265,6 +1273,7 @@ async def build_vault_for_registry(
         graph_store_factory=graph_store_factory,
         content_store_factory=content_store_factory,
         abstraction_provider=stack_provider,
+        **({"edge_type_registry": edge_type_registry} if edge_type_registry is not None else {}),
     )
 
 

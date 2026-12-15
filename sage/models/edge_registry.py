@@ -11,6 +11,10 @@ legacy conversion. Running vaults load their definitions from PostgreSQL
 """
 
 from collections.abc import Iterable
+from dataclasses import dataclass
+from typing import Annotated, Literal
+
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from sage.models.enums import EdgeType, ResolutionPolicy
 from sage.models.schemas import EdgeDefinition
@@ -73,6 +77,79 @@ _BUILTIN_DESCRIPTIONS = (
 )
 
 
+AuxiliaryEdgeName = Annotated[str, Field(pattern=r"^[a-z][a-z0-9_]{0,63}$")]
+
+
+class AuxiliaryEdge(BaseModel):
+    """A directional relationship declared by one vault."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    edge_type: AuxiliaryEdgeName = Field(description="Vault-local relationship name.")
+    description: str = Field(description="Meaning from source to target.", pattern=r"\S")
+    resolution_policy: Literal[
+        "none", "transitive_source", "transitive_target", "transitive_both"
+    ] = Field(description="Resolution policy of this type.")
+    writable: bool = Field(
+        default=True, strict=True, description="Whether new relationships of this type are allowed."
+    )
+
+
+class AuxiliaryRegistry(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    entries: list[AuxiliaryEdge] = Field(description="Vault declarations, including retired names.")
+
+    @model_validator(mode="after")
+    def _validate_names(self) -> "AuxiliaryRegistry":
+        names: set[str] = set()
+        for entry in self.entries:
+            if entry.edge_type in names:
+                raise ValueError(f"Duplicate edge type {entry.edge_type!r}")
+            names.add(entry.edge_type)
+        return self
+
+    @classmethod
+    def from_definitions(cls, definitions: Iterable[EdgeDefinition]) -> "AuxiliaryRegistry":
+        entries = [
+            AuxiliaryEdge.model_construct(
+                edge_type=item.edge_type,
+                description=item.description,
+                resolution_policy=item.resolution_policy.value,
+                writable=item.writable,
+            )
+            for item in definitions
+            if item.origin == "auxiliary"
+        ]
+        return cls(entries=sorted(entries, key=lambda item: item.edge_type))
+
+    def definitions(self) -> list[EdgeDefinition]:
+        return [
+            EdgeDefinition(
+                edge_type=item.edge_type,
+                description=item.description,
+                resolution_policy=ResolutionPolicy(item.resolution_policy),
+                writable=item.writable,
+                origin="auxiliary",
+            )
+            for item in sorted(self.entries, key=lambda item: item.edge_type)
+        ]
+
+
+@dataclass(frozen=True)
+class AuxiliaryDefinitionChange:
+    name: str
+    current: EdgeDefinition | None
+    requested: EdgeDefinition | None
+
+    @property
+    def removes_row(self) -> bool:
+        return self.current is not None and (
+            self.requested is None
+            or self.current.resolution_policy != self.requested.resolution_policy
+        )
+
+
 class EdgeTypeRegistry:
     def __init__(self, policies: dict[str, ResolutionPolicy]) -> None:
         self._policies = dict(policies)
@@ -87,6 +164,9 @@ class EdgeTypeRegistry:
         registry = cls.default()
         registry._definitions = {entry.edge_type: entry for entry in definitions}
         return registry
+
+    def auxiliary_section(self) -> AuxiliaryRegistry:
+        return AuxiliaryRegistry.from_definitions(self._definitions.values())
 
     def definition_for(self, edge_type: str) -> EdgeDefinition | None:
         return self._definitions.get(edge_type)

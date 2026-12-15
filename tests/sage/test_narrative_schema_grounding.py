@@ -762,10 +762,6 @@ UNRESOLVED_IDENTIFIERS: Final[dict[tuple[str, str], dict[str, str]]] = {
         "other_key": "placeholder in a worked example, not a field name",
     },
     ("sage_core", "update_vault_config"): {
-        "sage_vaults": (
-            "the vault-scoped route prefix, in the endpoint paths this "
-            "narrative names; a URL segment, not a contract node"
-        ),
         "vault_config": "the per-vault YAML file, not a contract node",
     },
     ("sage_core", "verify_hashes"): {

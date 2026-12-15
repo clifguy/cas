@@ -7017,6 +7017,14 @@ class UpdateVaultConfigRequest(BaseModel):
         default=None,
         description="Replacement for the timing section. Omit to leave unchanged.",
     )
+    edge_type_registry: dict = Field(
+        default=MISSING,
+        strict=True,
+        description=(
+            "Replace the complete auxiliary edge type set in entries and pass the config_version "
+            "from get_vault_config as expected_config_version when editing that set."
+        ),
+    )
     expected_config_version: str = Field(
         default=MISSING,
         strict=True,
@@ -7029,20 +7037,10 @@ class UpdateVaultConfigRequest(BaseModel):
     dry_run: bool = Field(
         default=False,
         description=(
-            "When true, validate the merged config and "
-            "compute the would-be projection of which sections would "
-            "change plus destructive-change warnings, without storing the configuration "
-            "or reloading the registry. The response carries "
-            "`status='previewed'`, `dry_run=true`, `warnings` (always "
-            "populated when present), and a `preview` listing which "
-            "top-level sections would change. Note: vault-config updates "
-            "are a config mutation, not a document field mutation, so "
-            "the change surface is the existing `preview.changed_sections` "
-            "field rather than a separate `changes` block. "
-            "**On dry-run, `force` is a no-op**: dry-run never raises "
-            "`destructive_config_change`; warnings are always returned "
-            "in the response body so the caller can plan a follow-up "
-            "real-run with `force=true` if appropriate."
+            "Validate and preview the merged config without storing it or reloading services. "
+            "The response carries `status='previewed'`, `dry_run=true`, `warnings` and "
+            "`preview.changed_sections`. Force has no effect on a preview. Warnings report "
+            "destructive changes, stale versions and blocked auxiliary changes."
         ),
     )
 
@@ -7059,7 +7057,8 @@ class CreateVaultRequest(BaseModel):
             "written it is validated as a vault configuration, and each "
             "``adapter_defaults`` entry is checked by the adapter that reads "
             "it; a configuration that fails either is refused with "
-            "``vault_config_validation_error``."
+            "``vault_config_validation_error``. Optional edge_type_registry.entries "
+            "declares the vault's auxiliary edge types."
         )
     )
 

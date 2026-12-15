@@ -13,6 +13,7 @@ from __future__ import annotations
 import pytest
 
 from sage import mcp_init, vault_management
+from sage.adapters.stubs import StubGraphStore
 from sage.api.errors import VaultConfigValidationError
 from sage.config import VaultConfig
 from sage.models.schemas import CreateVaultRequest, UpdateVaultConfigRequest
@@ -120,7 +121,7 @@ async def _config_service(
     config_dict["vault"]["brain_root"] = str(bound / vault_id / "brain")
     await declare_vault(config_dict)
     svc = VaultConfigService(
-        graph_store=object(),
+        graph_store=StubGraphStore(),
         content_store=object(),
         config=VaultConfig.model_validate(config_dict),
         registry_service=_FakeRegistryService(),

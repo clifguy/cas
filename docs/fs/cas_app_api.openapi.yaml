@@ -4384,6 +4384,106 @@ components:
           $ref: '#/components/schemas/StaleChainHeadErrorDetail'
       additionalProperties: false
       description: The refusal envelope for this error code.
+    EdgeTypeInUseErrorDetail:
+      type: object
+      additionalProperties: false
+      required:
+      - edge_type
+      - edge_count
+      - staged_count
+      - config_references
+      properties:
+        edge_type:
+          type: string
+          description: Auxiliary edge type named in the refusal.
+        edge_count:
+          type: integer
+          minimum: 0
+          description: Number of production edges of this type.
+        staged_count:
+          type: integer
+          minimum: 0
+          description: Number of staged candidates of this type.
+        config_references:
+          type: array
+          items:
+            type: string
+          description: Locations in the merged configuration that reference this type.
+      description: Additional context for this refusal.
+    EdgeTypeInUseError:
+      type: object
+      required:
+      - code
+      - message
+      - detail
+      properties:
+        code:
+          type: string
+          const: edge_type_in_use
+          description: Machine-readable error code selecting this envelope.
+        message:
+          type: string
+          description: Human-readable error description.
+        read_meta:
+          $ref: '#/components/schemas/ReadMeta'
+        detail:
+          $ref: '#/components/schemas/EdgeTypeInUseErrorDetail'
+      additionalProperties: false
+      description: The refusal envelope for this error code.
+    EdgeTypePolicyChangeRefusedErrorDetail:
+      type: object
+      additionalProperties: false
+      required:
+      - edge_type
+      - edge_count
+      - staged_count
+      - config_references
+      - current_policy
+      - requested_policy
+      properties:
+        edge_type:
+          type: string
+          description: Auxiliary edge type named in the refusal.
+        edge_count:
+          type: integer
+          minimum: 0
+          description: Number of production edges of this type.
+        staged_count:
+          type: integer
+          minimum: 0
+          description: Number of staged candidates of this type.
+        config_references:
+          type: array
+          items:
+            type: string
+          description: Locations in the merged configuration that reference this type.
+        current_policy:
+          type: string
+          description: The policy stored for this type.
+        requested_policy:
+          type: string
+          description: The replacement policy the request supplied.
+      description: Additional context for this refusal.
+    EdgeTypePolicyChangeRefusedError:
+      type: object
+      required:
+      - code
+      - message
+      - detail
+      properties:
+        code:
+          type: string
+          const: edge_type_policy_change_refused
+          description: Machine-readable error code selecting this envelope.
+        message:
+          type: string
+          description: Human-readable error description.
+        read_meta:
+          $ref: '#/components/schemas/ReadMeta'
+        detail:
+          $ref: '#/components/schemas/EdgeTypePolicyChangeRefusedErrorDetail'
+      additionalProperties: false
+      description: The refusal envelope for this error code.
     StaleVaultConfigErrorDetail:
       type: object
       additionalProperties: false
@@ -5821,6 +5921,8 @@ components:
             - staging_edge_not_found
             - stale_chain_head
             - stale_read
+            - edge_type_in_use
+            - edge_type_policy_change_refused
             - stale_vault_config
             - statement_timeout
             - semantic_query_too_long
@@ -6429,6 +6531,8 @@ components:
         - internal_error
         - invalid_parameter
         - invalid_vault_id
+        - edge_type_in_use
+        - edge_type_policy_change_refused
         - stale_vault_config
         - statement_timeout
         - tier3_unique_activation_blocked
@@ -6581,6 +6685,8 @@ components:
       - $ref: '#/components/schemas/StagingEdgeNotFoundError'
       - $ref: '#/components/schemas/StaleChainHeadError'
       - $ref: '#/components/schemas/StaleReadError'
+      - $ref: '#/components/schemas/EdgeTypeInUseError'
+      - $ref: '#/components/schemas/EdgeTypePolicyChangeRefusedError'
       - $ref: '#/components/schemas/StaleVaultConfigError'
       - $ref: '#/components/schemas/SemanticQueryTooLongError'
       - $ref: '#/components/schemas/StorageQueryFailedError'
@@ -6719,6 +6825,8 @@ components:
           staging_edge_not_found: '#/components/schemas/StagingEdgeNotFoundError'
           stale_chain_head: '#/components/schemas/StaleChainHeadError'
           stale_read: '#/components/schemas/StaleReadError'
+          edge_type_in_use: '#/components/schemas/EdgeTypeInUseError'
+          edge_type_policy_change_refused: '#/components/schemas/EdgeTypePolicyChangeRefusedError'
           stale_vault_config: '#/components/schemas/StaleVaultConfigError'
           semantic_query_too_long: '#/components/schemas/SemanticQueryTooLongError'
           storage_query_failed: '#/components/schemas/StorageQueryFailedError'

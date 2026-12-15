@@ -39,7 +39,7 @@ from sage.models.schemas import (
 )
 from sage.services.graph_ops import GraphOpsService
 from sage.services.stack_config import get_stack_config_report
-from sage.services.vault_config import VaultConfigService, expected_config_version_refusal
+from sage.services.vault_config import VaultConfigService, config_update_request_refusal
 from sage.services.vault_registry import VaultRegistryService
 
 
@@ -53,7 +53,7 @@ class _VaultWireRoute(WireRoute):
             try:
                 return await handle(request)
             except RequestValidationError as exc:
-                refusal = expected_config_version_refusal(exc.errors(), path=("body",))
+                refusal = config_update_request_refusal(exc.errors(), path=("body",))
                 if refusal is not None and not unknown_parameter_names(exc):
                     raise refusal from exc
                 raise
@@ -202,7 +202,7 @@ async def get_vault_config(
     vault_id: VaultIdStr = Depends(get_vault_id),
     service: VaultConfigService = Depends(get_vault_config_service),
 ) -> dict:
-    """Return the full vault configuration as JSON."""
+    """Return the full vault configuration, including the auxiliary edge definitions."""
     return service.get_config()
 
 
@@ -230,6 +230,11 @@ async def get_vault_config(
             "description": (
                 "`stale_vault_config`: the expected configuration version is stale; "
                 "detail carries the expected and current versions.\n\n"
+                "`edge_type_in_use`: the update would remove an auxiliary type still used "
+                "by edges, staging candidates or the merged configuration.\n\n"
+                "`edge_type_policy_change_refused`: the update would replace the policy "
+                "of an auxiliary type in use. Detail also carries the two policies. "
+                "Force does not override either auxiliary type refusal.\n\n"
                 "`destructive_config_change`: the update would orphan "
                 "documents (removed `doc_type` or lifecycle state still has "
                 "documents attached). Pass `force=true` to proceed; the "
@@ -263,6 +268,9 @@ async def update_vault_config(
     destructive_config_change error unless the caller passes
     ?force=true. With force=true, the update proceeds and the warnings
     are returned in the response.
+
+    The complete auxiliary edge definition set is supplied in edge_type_registry.entries.
+    In-use types cannot be removed or change policy, even with force.
     """
     return await service.update_config(vault_id, body, force)
 

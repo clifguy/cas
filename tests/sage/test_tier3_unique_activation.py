@@ -578,11 +578,11 @@ async def test_stale_config_update_leaves_only_the_winners_unique_indexes(
     started = asyncio.Event()
     resume = asyncio.Event()
 
-    async def pause_first_build(vault_id, config):
+    async def pause_first_build(vault_id, config, vocabulary):
         if not started.is_set():
             started.set()
             await resume.wait()
-        return await build(vault_id, config)
+        return await build(vault_id, config, vocabulary)
 
     monkeypatch.setattr(registry, "build_config_replacement", pause_first_build)
     loser = asyncio.create_task(_put_doc_types(client, _doc_types(unique=True)))

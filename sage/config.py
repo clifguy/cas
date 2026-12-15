@@ -27,6 +27,7 @@ from pydantic import (
 )
 
 from sage.instrumentation.timing import TimingConfig
+from sage.models.edge_registry import AuxiliaryRegistry
 from sage.models.enums import SourceType
 from sage.models.schemas import VaultIdStr
 from sage.source_adapters.base import AdapterConfigError, SourceAdapter
@@ -1947,6 +1948,10 @@ class VaultConfig(BaseModel):
     )
     metadata_extraction: dict = Field(description="Metadata extraction pipeline configuration.")
     edge_inference: dict = Field(description="Edge inference tier assignments and rules.")
+    edge_type_registry: AuxiliaryRegistry = Field(
+        default_factory=lambda: AuxiliaryRegistry(entries=[]),
+        description="The vault's complete auxiliary edge definitions, including retired types.",
+    )
     abstraction: VaultAbstractionConfig = Field(
         default_factory=VaultAbstractionConfig,
         description=(
@@ -2114,6 +2119,25 @@ class VaultConfig(BaseModel):
         the config rather than a type.
         """
         return {state.value for state in self.lifecycle.states}
+
+    def edge_type_references(self) -> dict[str, list[str]]:
+        """Locations that name an edge type in this declaration (CAS-ADR-063)."""
+        references: dict[str, list[str]] = {}
+        for index, transition in enumerate(self.lifecycle.transitions):
+            if transition.creates_edge is not None:
+                references.setdefault(transition.creates_edge, []).append(
+                    f"lifecycle.transitions[{index}].creates_edge"
+                )
+        assignments = self.edge_inference.get("tier_assignments")
+        if isinstance(assignments, list):
+            for index, assignment in enumerate(assignments):
+                if isinstance(assignment, dict) and isinstance(
+                    name := assignment.get("edge_type"), str
+                ):
+                    references.setdefault(name, []).append(
+                        f"edge_inference.tier_assignments[{index}].edge_type"
+                    )
+        return references
 
     def fingerprint(self) -> str:
         """Fingerprint of the effective configuration, as ``sha256:<hex>``.

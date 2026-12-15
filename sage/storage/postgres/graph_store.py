@@ -28,6 +28,7 @@ from collections.abc import Sequence
 from datetime import datetime
 from typing import Any, Final
 
+from psycopg import AsyncConnection
 from psycopg import errors as pg_errors
 from psycopg import sql as pg_sql
 from psycopg.rows import dict_row
@@ -425,6 +426,71 @@ def tier3_unique_index_drop_ddl_pg(doc_type: str, field: str) -> str:
     return f"DROP INDEX IF EXISTS {tier3_unique_index_name(doc_type, field)}"
 
 
+def _type_uses_query(schema: str | None = None) -> pg_sql.Composed:
+    def table(name: str) -> pg_sql.Identifier:
+        return pg_sql.Identifier(schema, name) if schema is not None else pg_sql.Identifier(name)
+
+    return pg_sql.SQL(
+        "SELECT (SELECT count(*) FROM {} WHERE edge_type = %s) AS edge_count, "
+        "(SELECT count(*) FROM {} WHERE edge_type = %s) AS staged_count"
+    ).format(table("edges"), table("staging_edges"))
+
+
+async def count_edge_type_uses_on(conn: AsyncConnection, schema: str, name: str) -> tuple[int, int]:
+    row = await (await conn.execute(_type_uses_query(schema), (name, name))).fetchone()
+    return row[0], row[1]
+
+
+async def insert_edge_type_definition(
+    conn: AsyncConnection, schema: str, definition: EdgeDefinition
+) -> None:
+    await conn.execute(
+        pg_sql.SQL(
+            "INSERT INTO {} (name, resolution_policy, origin, writable, description) "
+            "VALUES (%s, %s, 'auxiliary', %s, %s)"
+        ).format(pg_sql.Identifier(schema, "edge_type_definitions")),
+        (
+            definition.edge_type,
+            definition.resolution_policy,
+            definition.writable,
+            definition.description,
+        ),
+    )
+
+
+async def update_edge_type_definition(
+    conn: AsyncConnection, schema: str, definition: EdgeDefinition
+) -> None:
+    await conn.execute(
+        pg_sql.SQL("UPDATE {} SET description = %s, writable = %s WHERE name = %s").format(
+            pg_sql.Identifier(schema, "edge_type_definitions")
+        ),
+        (definition.description, definition.writable, definition.edge_type),
+    )
+
+
+async def delete_edge_type_definition(conn: AsyncConnection, schema: str, name: str) -> None:
+    await conn.execute(
+        pg_sql.SQL("DELETE FROM {} WHERE name = %s").format(
+            pg_sql.Identifier(schema, "edge_type_definitions")
+        ),
+        (name,),
+    )
+
+
+_EDGE_TYPE_FOREIGN_KEYS = frozenset(
+    {
+        "edges_edge_type_fkey",
+        "staging_edges_edge_type_fkey",
+        "edges_edge_type_policy_fkey",
+    }
+)
+
+
+def is_edge_type_use_violation(exc: pg_errors.ForeignKeyViolation) -> bool:
+    return exc.diag.constraint_name in _EDGE_TYPE_FOREIGN_KEYS
+
+
 class PostgresGraphStore(GraphStore):
     """Async psycopg3 + connection-pool implementation of the GraphStore port.
 
@@ -495,7 +561,7 @@ class PostgresGraphStore(GraphStore):
                 await cur.execute(sql, params)
                 return await cur.fetchall()
 
-    async def _fetch_one(self, sql: str, params: Any = ()) -> dict | None:
+    async def _fetch_one(self, sql: str | pg_sql.Composed, params: Any = ()) -> dict | None:
         self._check_open()
         async with observed_context(
             self._pool.connection(), "graph.pool", "graph.return", "graph.return_failed"
@@ -1314,21 +1380,13 @@ class PostgresGraphStore(GraphStore):
         return [EdgeDefinition.model_validate(row) for row in rows]
 
     async def count_edge_type_uses(self, name: str) -> tuple[int, int]:
-        row = await self._fetch_one(
-            "SELECT (SELECT count(*) FROM edges WHERE edge_type = %s) AS edge_count, "
-            "(SELECT count(*) FROM staging_edges WHERE edge_type = %s) AS staged_count",
-            (name, name),
-        )
+        row = await self._fetch_one(_type_uses_query(), (name, name))
         return row["edge_count"], row["staged_count"]
 
     @staticmethod
     def _raise_edge_type_refusal(exc: pg_errors.IntegrityError, edge_type: str) -> None:
         constraint = exc.diag.constraint_name
-        if isinstance(exc, pg_errors.ForeignKeyViolation) and constraint in (
-            "edges_edge_type_fkey",
-            "staging_edges_edge_type_fkey",
-            "edges_edge_type_policy_fkey",
-        ):
+        if isinstance(exc, pg_errors.ForeignKeyViolation) and is_edge_type_use_violation(exc):
             raise EdgeTypeNotDefined(
                 edge_type, policy_mismatch=constraint == "edges_edge_type_policy_fkey"
             ) from exc

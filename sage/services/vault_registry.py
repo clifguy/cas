@@ -29,6 +29,7 @@ from sage.api.errors import (
     VaultNotFoundError,
 )
 from sage.config import STORED_CONFIG_CONTEXT, VaultConfig, without_null_retired_sections
+from sage.models.edge_registry import EdgeTypeRegistry
 from sage.models.schemas import (
     CreateVaultRequest,
     ReloadVaultResponse,
@@ -47,6 +48,7 @@ from sage.vault_management import (
     _validate_config,
     bound_vault_root,
     config_refusal,
+    plan_auxiliary_definitions,
 )
 
 logger = logging.getLogger(__name__)
@@ -286,6 +288,11 @@ class VaultRegistryService:
         _refuse_reserved_vault_id(vault_id)
         _assert_roots_within_bound_root(config)
         _assert_unique_index_names_storable(config)
+        builtins = [
+            item for item in EdgeTypeRegistry.default().entries() if item.origin != "auxiliary"
+        ]
+        declared = "edge_type_registry" in body.config
+        vocabulary, _, _ = plan_auxiliary_definitions(config, builtins, replace=declared)
 
         provisioner = self._provisioner()
         schemas = await provisioner.list_vault_schemas()
@@ -322,6 +329,7 @@ class VaultRegistryService:
                 from_declaration=True,
                 registry_service=self,
                 abstraction_provider=stack_provider,
+                **({"edge_type_registry": vocabulary} if declared else {}),
             )
             # A schema that survived an eviction can already hold rows that
             # collide; the declaration is then refused like any config write
@@ -359,7 +367,15 @@ class VaultRegistryService:
             raise
 
         try:
-            generation = await provisioner.insert_vault_config(vault_id, config)
+            generation = await provisioner.insert_vault_config(
+                vault_id,
+                config,
+                **(
+                    {"auxiliary_definitions": config.edge_type_registry.definitions()}
+                    if declared
+                    else {}
+                ),
+            )
         except UniqueViolation as exc:
             await close_vault_services(services)
             if exc.diag.constraint_name == "vault_config_pkey":
@@ -371,6 +387,10 @@ class VaultRegistryService:
         await install_vault_in_registry(self._registry, vault_id, services, generation=generation)
 
         body.config = stored_config_document(config)
+        if declared:
+            body.config["edge_type_registry"] = services.config.edge_type_registry.model_dump(
+                mode="json"
+            )
         document_count = await services.graph_store.get_total_document_count()
         return self._build_vault_summary(config, services, document_count=document_count)
 
@@ -391,11 +411,17 @@ class VaultRegistryService:
             self._registry, vault_id, new_config, registry_service=self
         )
 
-    async def build_config_replacement(self, vault_id: str, config: VaultConfig) -> SAGEServices:
+    async def build_config_replacement(
+        self, vault_id: str, config: VaultConfig, edge_type_registry: EdgeTypeRegistry
+    ) -> SAGEServices:
         from sage.mcp_init import build_vault_for_registry
 
         return await build_vault_for_registry(
-            self._registry, vault_id, config, registry_service=self
+            self._registry,
+            vault_id,
+            config,
+            registry_service=self,
+            edge_type_registry=edge_type_registry,
         )
 
     async def install_config_replacement(

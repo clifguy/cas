@@ -23,6 +23,8 @@ from pydantic import MISSING
 from sage.adapters.interfaces import ContentStore, GraphStore
 from sage.api.errors import (
     DestructiveConfigChangeError,
+    EdgeTypeInUseError,
+    EdgeTypePolicyChangeRefusedError,
     StaleVaultConfigError,
     Tier3UniqueActivationBlockedError,
     VaultConfigValidationError,
@@ -51,6 +53,8 @@ from sage.vault_management import (
     _assert_unique_index_names_storable,
     _check_destructive_changes,
     _validate_config,
+    auxiliary_use_refusal,
+    plan_auxiliary_definitions,
     vault_dir_for_vault,
 )
 
@@ -60,14 +64,16 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 
-def expected_config_version_refusal(
+def config_update_request_refusal(
     errors: list[dict], *, path: tuple[str, ...] = ()
 ) -> VaultConfigValidationError | None:
-    """Translate this update field's model errors consistently on both surfaces."""
+    """Translate configuration field shape errors on either request surface."""
     if any(tuple(error["loc"]) == (*path, "expected_config_version") for error in errors):
         return VaultConfigValidationError(
             ["expected_config_version must be a positive decimal string"]
         )
+    if any(tuple(error["loc"]) == (*path, "edge_type_registry") for error in errors):
+        return VaultConfigValidationError(["edge_type_registry must be an object with entries"])
     return None
 
 
@@ -273,8 +279,11 @@ class VaultConfigService:
         old_config = VaultConfig.model_validate(document, context=STORED_CONFIG_CONTEXT)
         merged = old_config.model_dump(mode="json")
         body_dict = body.model_dump(
-            exclude_none=True, exclude={"dry_run", "expected_config_version"}
+            exclude_none=True,
+            exclude={"dry_run", "expected_config_version", "edge_type_registry"},
         )
+        if body.edge_type_registry is not MISSING:
+            body_dict["edge_type_registry"] = body.edge_type_registry
         for section in _ALL_SECTIONS:
             if section in body_dict:
                 merged[section] = body_dict[section]
@@ -288,6 +297,18 @@ class VaultConfigService:
         new_config = _validate_config(merged)
         _assert_roots_within_bound_root(new_config, previous=old_config)
         _assert_unique_index_names_storable(new_config, previous=old_config)
+
+        definitions = await self._store.list_edge_type_definitions()
+        vocabulary, changes, references = plan_auxiliary_definitions(
+            new_config, definitions, replace="edge_type_registry" in body_dict
+        )
+        findings: list[EdgeTypeInUseError | EdgeTypePolicyChangeRefusedError] = []
+        for change in changes:
+            if change.removes_row:
+                edges, staged = await self._store.count_edge_type_uses(change.name)
+                locations = references.get(change.name, [])
+                if edges or staged or locations:
+                    findings.append(auxiliary_use_refusal(change, edges, staged, locations))
 
         warnings = await _check_destructive_changes(old_config, new_config, self._store)
 
@@ -319,12 +340,18 @@ class VaultConfigService:
             changed_sections = [
                 section
                 for section in _ALL_SECTIONS
-                if section in body_dict and merged[section] != old_dump.get(section)
+                if section in body_dict
+                and section != "edge_type_registry"
+                and merged[section] != old_dump.get(section)
             ]
+            if changes:
+                changed_sections.append("edge_type_registry")
             return UpdateVaultConfigResponse(
                 status="previewed",
                 vault_id=vault_id,
-                warnings=version_warnings + warnings,
+                warnings=version_warnings
+                + warnings
+                + [f"{finding.message}; force does not override this" for finding in findings],
                 config_version=stored_version,
                 dry_run=True,
                 preview=VaultConfigPreview(changed_sections=changed_sections),
@@ -332,6 +359,8 @@ class VaultConfigService:
 
         if warnings and not force:
             raise DestructiveConfigChangeError(warnings)
+        if findings:
+            raise findings[0]
 
         # The write ends in a reload, which a running migration refuses.
         # Refuse here, before anything is written, so the stored declaration
@@ -345,10 +374,13 @@ class VaultConfigService:
             raced = (await activate_unique_pairs(self._store, unbuilt_pairs)).collisions
             if raced:
                 raise Tier3UniqueActivationBlockedError([c.model_dump(mode="json") for c in raced])
-            replacement = await registry.build_config_replacement(vault_id, new_config)
+            replacement = await registry.build_config_replacement(vault_id, new_config, vocabulary)
             registry.installed_services(vault_id).ingestion_service.refuse_during_migration()
             committed, current = await provisioner.update_vault_config(
-                vault_id, new_config, generation
+                vault_id,
+                new_config,
+                generation,
+                **({"definition_changes": changes} if changes else {}),
             )
             if not committed:
                 if current is None:

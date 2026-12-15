@@ -22623,7 +22623,7 @@
           "properties": {
             "config": {
               "additionalProperties": true,
-              "description": "Full vault configuration object. Structure defined by ``docs/fs/sage/vault_config.schema.json``. Before anything is written it is validated as a vault configuration, and each ``adapter_defaults`` entry is checked by the adapter that reads it; a configuration that fails either is refused with ``vault_config_validation_error``. Required sections: vault, document_types, lifecycle, metadata_extraction, edge_inference; `get_default_vault_config` serves a scaffold to start from.",
+              "description": "Full vault configuration object. Structure defined by ``docs/fs/sage/vault_config.schema.json``. Before anything is written it is validated as a vault configuration, and each ``adapter_defaults`` entry is checked by the adapter that reads it; a configuration that fails either is refused with ``vault_config_validation_error``. Optional edge_type_registry.entries declares the vault's auxiliary edge types. Required sections: vault, document_types, lifecycle, metadata_extraction, edge_inference; `get_default_vault_config` serves a scaffold to start from.",
               "type": "object"
             }
           },
@@ -24014,7 +24014,7 @@
           "openWorldHint": false,
           "readOnlyHint": true
         },
-        "description": "Return the full vault configuration as a dict.\n\nSection structure follows the schema: ``vault``, ``document_types``,\n``lifecycle``, ``metadata_extraction``, ``edge_inference``,\n``adapter_defaults``, ``abstraction``, ``retrieval_health``,\n``timing``.\n\nThis is the authoritative source for vault-config-defined\nvocabulary that other tools depend on. Read this when you need:\n\n- The valid ``action`` vocabulary for ``update_lifecycles``\n  (under ``lifecycle.transitions``; each entry includes\n  ``from_state``, ``action``, ``to_state``, ``creates_edge``, and\n  ``doc_types`` when the entry applies only to those doc_types).\n- The valid ``doc_type`` values for ``update_metadata``\n  or for filtering ``search`` (under\n  ``document_types.doc_types``).\n- The per-adapter projection parameters this vault sets (under\n  ``adapter_defaults``, keyed by source type). Which adapters\n  exist is not vault configuration; read ``adapters`` on the\n  vault summary for the process-wide set.\n- The filename-parsing pattern and segment fields used by\n  ``get_filename_metadata`` (under\n  ``metadata_extraction.filename_extraction``).\n- The edge inference tier assignments and inference rules\n  relevant to ``list_staging_edges`` (under\n  ``edge_inference.tier_assignments``).\n\nStored vaults include ``config_version``, the version the serving\nconfiguration was built from. Injected configurations omit it.\nCall ``reload_vault`` to pick up a version another process committed.\n\nError modes:\n- ``invalid_vault_id`` (400)\n- ``vault_not_found`` (404)\n",
+        "description": "Return the full vault configuration as a dict.\n\nSection structure follows the schema: ``vault``, ``document_types``,\n``lifecycle``, ``metadata_extraction``, ``edge_inference``,\n``adapter_defaults``, ``abstraction``, ``retrieval_health``,\n``timing``, ``edge_type_registry``.\nThe definition table supplies the complete auxiliary set, including retired types.\n\nThis is the authoritative source for vault-config-defined\nvocabulary that other tools depend on. Read this when you need:\n\n- The valid ``action`` vocabulary for ``update_lifecycles``\n  (under ``lifecycle.transitions``; each entry includes\n  ``from_state``, ``action``, ``to_state``, ``creates_edge``, and\n  ``doc_types`` when the entry applies only to those doc_types).\n- The valid ``doc_type`` values for ``update_metadata``\n  or for filtering ``search`` (under\n  ``document_types.doc_types``).\n- The per-adapter projection parameters this vault sets (under\n  ``adapter_defaults``, keyed by source type). Which adapters\n  exist is not vault configuration; read ``adapters`` on the\n  vault summary for the process-wide set.\n- The filename-parsing pattern and segment fields used by\n  ``get_filename_metadata`` (under\n  ``metadata_extraction.filename_extraction``).\n- The edge inference tier assignments and inference rules\n  relevant to ``list_staging_edges`` (under\n  ``edge_inference.tier_assignments``).\n\nStored vaults include ``config_version``, the version the serving\nconfiguration was built from. Injected configurations omit it.\nCall ``reload_vault`` to pick up a version another process committed.\n\nError modes:\n- ``invalid_vault_id`` (400)\n- ``vault_not_found`` (404)\n",
         "inputSchema": {
           "additionalProperties": false,
           "properties": {
@@ -28137,6 +28137,132 @@
                 ],
                 "type": "object"
               },
+              "EdgeTypeInUseError": {
+                "additionalProperties": false,
+                "description": "The refusal envelope for this error code.",
+                "properties": {
+                  "detail": {
+                    "$ref": "#/$defs/EdgeTypeInUseErrorDetail"
+                  },
+                  "error": {
+                    "const": "edge_type_in_use",
+                    "description": "Machine-readable error code selecting this envelope.",
+                    "type": "string"
+                  },
+                  "message": {
+                    "description": "Human-readable error description.",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "error",
+                  "message",
+                  "detail"
+                ],
+                "type": "object"
+              },
+              "EdgeTypeInUseErrorDetail": {
+                "additionalProperties": false,
+                "description": "Additional context for this refusal.",
+                "properties": {
+                  "config_references": {
+                    "description": "Locations in the merged configuration that reference this type.",
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  "edge_count": {
+                    "description": "Number of production edges of this type.",
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "edge_type": {
+                    "description": "Auxiliary edge type named in the refusal.",
+                    "type": "string"
+                  },
+                  "staged_count": {
+                    "description": "Number of staged candidates of this type.",
+                    "minimum": 0,
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "edge_type",
+                  "edge_count",
+                  "staged_count",
+                  "config_references"
+                ],
+                "type": "object"
+              },
+              "EdgeTypePolicyChangeRefusedError": {
+                "additionalProperties": false,
+                "description": "The refusal envelope for this error code.",
+                "properties": {
+                  "detail": {
+                    "$ref": "#/$defs/EdgeTypePolicyChangeRefusedErrorDetail"
+                  },
+                  "error": {
+                    "const": "edge_type_policy_change_refused",
+                    "description": "Machine-readable error code selecting this envelope.",
+                    "type": "string"
+                  },
+                  "message": {
+                    "description": "Human-readable error description.",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "error",
+                  "message",
+                  "detail"
+                ],
+                "type": "object"
+              },
+              "EdgeTypePolicyChangeRefusedErrorDetail": {
+                "additionalProperties": false,
+                "description": "Additional context for this refusal.",
+                "properties": {
+                  "config_references": {
+                    "description": "Locations in the merged configuration that reference this type.",
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  "current_policy": {
+                    "description": "The policy stored for this type.",
+                    "type": "string"
+                  },
+                  "edge_count": {
+                    "description": "Number of production edges of this type.",
+                    "minimum": 0,
+                    "type": "integer"
+                  },
+                  "edge_type": {
+                    "description": "Auxiliary edge type named in the refusal.",
+                    "type": "string"
+                  },
+                  "requested_policy": {
+                    "description": "The replacement policy the request supplied.",
+                    "type": "string"
+                  },
+                  "staged_count": {
+                    "description": "Number of staged candidates of this type.",
+                    "minimum": 0,
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "edge_type",
+                  "edge_count",
+                  "staged_count",
+                  "config_references",
+                  "current_policy",
+                  "requested_policy"
+                ],
+                "type": "object"
+              },
               "InternalErrorError": {
                 "additionalProperties": false,
                 "description": "The refusal envelope for this error code.",
@@ -28587,6 +28713,8 @@
             "discriminator": {
               "mapping": {
                 "destructive_config_change": "#/$defs/DestructiveConfigChangeError",
+                "edge_type_in_use": "#/$defs/EdgeTypeInUseError",
+                "edge_type_policy_change_refused": "#/$defs/EdgeTypePolicyChangeRefusedError",
                 "internal_error": "#/$defs/InternalErrorError",
                 "invalid_parameter": "#/$defs/InvalidParameterError",
                 "invalid_vault_id": "#/$defs/InvalidVaultIdError",
@@ -28603,6 +28731,12 @@
             "oneOf": [
               {
                 "$ref": "#/$defs/DestructiveConfigChangeError"
+              },
+              {
+                "$ref": "#/$defs/EdgeTypeInUseError"
+              },
+              {
+                "$ref": "#/$defs/EdgeTypePolicyChangeRefusedError"
               },
               {
                 "$ref": "#/$defs/InternalErrorError"
@@ -28642,7 +28776,7 @@
           "openWorldHint": false,
           "readOnlyHint": false
         },
-        "description": "Update vault configuration at the section level.\n\nSupply complete replacement sections. Omitted or null sections stay unchanged.\n\nRemoving an in-use ``doc_type`` or lifecycle state returns\n``destructive_config_change`` with affected counts. With ``force=True``,\nthe update proceeds and returns its warnings. Set ``vault.id`` only at creation.\n\nThe candidate is built before storage. A stale version refuses a write\neven with force. A preview warns instead.\n``config_version`` reports the committed version, or the stored version for a preview.\n\n``unique_keys`` changes take effect before the call returns;\n``tier3_uniqueness_collisions`` names entries still unenforced.\n\nError modes:\n- ``invalid_vault_id`` (400)\n- ``vault_not_found`` (404)\n- ``stale_vault_config`` (409): the configuration version changed\n- ``destructive_config_change`` (409): see above\n- ``vault_config_validation_error`` (400): the merged config fails\n  validation, changes ``vault.id``, declares a retired field,\n  or provides a malformed ``expected_config_version``\n- ``tier3_unique_activation_blocked`` (409): an added ``unique_keys``\n  entry collides; nothing is written\n- ``vault_migration_in_flight`` (409): ``migrate_vault`` is running;\n  ``dry_run`` still answers\n",
+        "description": "Update vault configuration at the section level. Replace complete sections.\nOmit a section or pass null to preserve it. For edge_type_registry, omit the\nsection to keep the set or provide entries. Empty entries requests removal\nof all auxiliary types. Set vault.id only on create.\n\nForce permits removing a doc_type or lifecycle state that still has documents.\nIn-use auxiliary types and stale versions block writes even with force.\nA preview reports these findings as warnings. config_version identifies the\ncommitted configuration or the stored configuration on a preview.\nUnique keys take effect before return. tier3_uniqueness_collisions names\nunenforced entries.\n\nError modes:\n- ``invalid_vault_id`` (400)\n- ``vault_not_found`` (404)\n- ``vault_config_validation_error`` (400): invalid configuration or version\n- ``stale_vault_config`` (409): configuration version changed\n- ``edge_type_in_use`` (409): removing a referenced auxiliary type\n- ``edge_type_policy_change_refused`` (409): replacing its policy while in use\n- ``destructive_config_change`` (409): an in-use doc_type or state needs force\n- ``tier3_unique_activation_blocked`` (409): a unique_keys collision\n- ``vault_migration_in_flight`` (409): preview still answers\n",
         "inputSchema": {
           "additionalProperties": false,
           "properties": {
@@ -28666,13 +28800,17 @@
             },
             "dry_run": {
               "default": false,
-              "description": "When true, validate the merged config and compute the would-be projection of which sections would change plus destructive-change warnings, without storing the configuration or reloading the registry. The response carries `status='previewed'`, `dry_run=true`, `warnings` (always populated when present), and a `preview` listing which top-level sections would change. Note: vault-config updates are a config mutation, not a document field mutation, so the change surface is the existing `preview.changed_sections` field rather than a separate `changes` block. **On dry-run, `force` is a no-op**: dry-run never raises `destructive_config_change`; warnings are always returned in the response body so the caller can plan a follow-up real-run with `force=true` if appropriate.",
+              "description": "Validate and preview the merged config without storing it or reloading services. The response carries `status='previewed'`, `dry_run=true`, `warnings` and `preview.changed_sections`. Force has no effect on a preview. Warnings report destructive changes, stale versions and blocked auxiliary changes.",
               "type": "boolean"
             },
             "edge_inference": {
               "additionalProperties": true,
               "default": null,
               "description": "Replacement for the edge_inference section; structure per edge_inference.schema.json. Omit to leave unchanged.",
+              "type": "object"
+            },
+            "edge_type_registry": {
+              "description": "Replace the complete auxiliary edge type set in entries and pass the config_version from get_vault_config as expected_config_version when editing that set.",
               "type": "object"
             },
             "expected_config_version": {

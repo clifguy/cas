@@ -679,6 +679,11 @@ def _config_section(field: str) -> object:
     return model_param(dict | None, UpdateVaultConfigRequest, field)
 
 
+_UPDATE_CONFIG_EDGE_TYPE_REGISTRY = model_param(
+    Annotated[object, WithJsonSchema({"type": "object"})],
+    UpdateVaultConfigRequest,
+    "edge_type_registry",
+)
 _UPDATE_CONFIG_DRY_RUN = model_param(bool, UpdateVaultConfigRequest, "dry_run")
 _EXPECTED_CONFIG_VERSION = model_param(
     Annotated[object, WithJsonSchema({"type": "string"})],
@@ -2140,7 +2145,8 @@ def register_sage_tools(
         Section structure follows the schema: ``vault``, ``document_types``,
         ``lifecycle``, ``metadata_extraction``, ``edge_inference``,
         ``adapter_defaults``, ``abstraction``, ``retrieval_health``,
-        ``timing``.
+        ``timing``, ``edge_type_registry``.
+        The definition table supplies the complete auxiliary set, including retired types.
 
         This is the authoritative source for vault-config-defined
         vocabulary that other tools depend on. Read this when you need:
@@ -2190,39 +2196,35 @@ def register_sage_tools(
         abstraction: _config_section("abstraction") = None,
         retrieval_health: _config_section("retrieval_health") = None,
         timing: _config_section("timing") = None,
+        edge_type_registry: _UPDATE_CONFIG_EDGE_TYPE_REGISTRY = MISSING,
         expected_config_version: _EXPECTED_CONFIG_VERSION = MISSING,
         force: _UPDATE_CONFIG_FORCE = False,
         dry_run: _UPDATE_CONFIG_DRY_RUN = False,
     ) -> dict:
-        """Update vault configuration at the section level.
+        """Update vault configuration at the section level. Replace complete sections.
+        Omit a section or pass null to preserve it. For edge_type_registry, omit the
+        section to keep the set or provide entries. Empty entries requests removal
+        of all auxiliary types. Set vault.id only on create.
 
-        Supply complete replacement sections. Omitted or null sections stay unchanged.
-
-        Removing an in-use ``doc_type`` or lifecycle state returns
-        ``destructive_config_change`` with affected counts. With ``force=True``,
-        the update proceeds and returns its warnings. Set ``vault.id`` only at creation.
-
-        The candidate is built before storage. A stale version refuses a write
-        even with force. A preview warns instead.
-        ``config_version`` reports the committed version, or the stored version for a preview.
-
-        ``unique_keys`` changes take effect before the call returns;
-        ``tier3_uniqueness_collisions`` names entries still unenforced.
+        Force permits removing a doc_type or lifecycle state that still has documents.
+        In-use auxiliary types and stale versions block writes even with force.
+        A preview reports these findings as warnings. config_version identifies the
+        committed configuration or the stored configuration on a preview.
+        Unique keys take effect before return. tier3_uniqueness_collisions names
+        unenforced entries.
 
         Error modes:
         - ``invalid_vault_id`` (400)
         - ``vault_not_found`` (404)
-        - ``stale_vault_config`` (409): the configuration version changed
-        - ``destructive_config_change`` (409): see above
-        - ``vault_config_validation_error`` (400): the merged config fails
-          validation, changes ``vault.id``, declares a retired field,
-          or provides a malformed ``expected_config_version``
-        - ``tier3_unique_activation_blocked`` (409): an added ``unique_keys``
-          entry collides; nothing is written
-        - ``vault_migration_in_flight`` (409): ``migrate_vault`` is running;
-          ``dry_run`` still answers
+        - ``vault_config_validation_error`` (400): invalid configuration or version
+        - ``stale_vault_config`` (409): configuration version changed
+        - ``edge_type_in_use`` (409): removing a referenced auxiliary type
+        - ``edge_type_policy_change_refused`` (409): replacing its policy while in use
+        - ``destructive_config_change`` (409): an in-use doc_type or state needs force
+        - ``tier3_unique_activation_blocked`` (409): a unique_keys collision
+        - ``vault_migration_in_flight`` (409): preview still answers
         """
-        from sage.services.vault_config import expected_config_version_refusal
+        from sage.services.vault_config import config_update_request_refusal
 
         try:
             vault_id = _VAULT_ID_ADAPTER.validate_python(vault_id)
@@ -2239,6 +2241,11 @@ def register_sage_tools(
                 timing=timing,
                 dry_run=dry_run,
                 **(
+                    {"edge_type_registry": edge_type_registry}
+                    if edge_type_registry is not MISSING
+                    else {}
+                ),
+                **(
                     {"expected_config_version": expected_config_version}
                     if expected_config_version is not MISSING
                     else {}
@@ -2248,7 +2255,7 @@ def register_sage_tools(
                 await services.vault_config_service.update_config(vault_id, body, force)
             )
         except ValidationError as e:
-            return error_response(expected_config_version_refusal(e.errors()) or e)
+            return error_response(config_update_request_refusal(e.errors()) or e)
         except (SAGEError, ValueError) as e:
             return error_response(e)
 

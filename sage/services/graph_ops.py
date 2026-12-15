@@ -30,7 +30,7 @@ from sage.api.errors import (
     UndeclaredEdgeTypeError,
 )
 from sage.config import VaultConfig, render_state_set
-from sage.models.edge_registry import EdgeTypeRegistry
+from sage.models.edge_registry import AuxiliaryRegistry, EdgeTypeRegistry
 from sage.models.enums import (
     LIGHT_DEFAULT_THRESHOLD,
     EdgeType,
@@ -225,8 +225,11 @@ class GraphOpsService:
         entries = sorted(
             definitions, key=lambda entry: (origins.index(entry.origin), entry.edge_type.encode())
         )
+        effective_config = self._config.model_copy(
+            update={"edge_type_registry": AuxiliaryRegistry.from_definitions(definitions)}
+        )
         result = EdgeVocabulary(entries=entries)
-        result.read_meta = result.read_meta.stamped(self._config.fingerprint())
+        result.read_meta = result.read_meta.stamped(effective_config.fingerprint())
         return result
 
     # ------------------------------------------------------------------

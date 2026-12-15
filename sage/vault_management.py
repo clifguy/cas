@@ -15,8 +15,14 @@ import yaml
 from pydantic import ValidationError
 
 from sage.adapters.interfaces import GraphStore
-from sage.api.errors import VaultConfigValidationError
+from sage.api.errors import (
+    EdgeTypeInUseError,
+    EdgeTypePolicyChangeRefusedError,
+    VaultConfigValidationError,
+)
 from sage.config import STORED_CONFIG_CONTEXT, VaultConfig
+from sage.models.edge_registry import AuxiliaryDefinitionChange, EdgeTypeRegistry
+from sage.models.schemas import EdgeDefinition
 
 _REQUIRED_SECTIONS = (
     "vault",
@@ -30,6 +36,7 @@ _OPTIONAL_SECTIONS = (
     "abstraction",
     "retrieval_health",
     "timing",
+    "edge_type_registry",
 )
 _ALL_SECTIONS = _REQUIRED_SECTIONS + _OPTIONAL_SECTIONS
 
@@ -140,6 +147,59 @@ def _validate_config(config_dict: dict) -> VaultConfig:
         return VaultConfig.model_validate(config_dict)
     except (ValidationError, jsonschema.SchemaError) as exc:
         raise config_refusal(exc) from exc
+
+
+def plan_auxiliary_definitions(
+    config: VaultConfig, definitions: list[EdgeDefinition], *, replace: bool
+) -> tuple[EdgeTypeRegistry, list[AuxiliaryDefinitionChange], dict[str, list[str]]]:
+    """Classify changes and validate the merged configuration's references."""
+    current = {item.edge_type: item for item in definitions if item.origin == "auxiliary"}
+    fixed = {item.edge_type: item for item in definitions if item.origin != "auxiliary"}
+    requested = (
+        {item.edge_type: item for item in config.edge_type_registry.definitions()}
+        if replace
+        else current
+    )
+    shadowed = sorted(fixed.keys() & requested.keys())
+    if shadowed:
+        raise VaultConfigValidationError(
+            [f"Standard or reserved edge type {name!r} cannot be declared" for name in shadowed]
+        )
+    changes = [
+        AuxiliaryDefinitionChange(name, current.get(name), requested.get(name))
+        for name in sorted(current.keys() | requested.keys())
+        if current.get(name) != requested.get(name)
+    ]
+    references = config.edge_type_references()
+    undefined = references.keys() - fixed.keys() - requested.keys() - current.keys()
+    if undefined:
+        raise VaultConfigValidationError(
+            [
+                f"{location}: undefined edge type {name!r}"
+                for name in sorted(undefined)
+                for location in references[name]
+            ]
+        )
+    return (
+        EdgeTypeRegistry.from_definitions([*fixed.values(), *requested.values()]),
+        changes,
+        references,
+    )
+
+
+def auxiliary_use_refusal(
+    change: AuxiliaryDefinitionChange, edge_count: int, staged_count: int, references: list[str]
+) -> EdgeTypeInUseError | EdgeTypePolicyChangeRefusedError:
+    if change.current is not None and change.requested is not None:
+        return EdgeTypePolicyChangeRefusedError(
+            change.name,
+            edge_count,
+            staged_count,
+            references,
+            change.current.resolution_policy,
+            change.requested.resolution_policy,
+        )
+    return EdgeTypeInUseError(change.name, edge_count, staged_count, references)
 
 
 def _assert_unique_index_names_storable(

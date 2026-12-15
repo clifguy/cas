@@ -611,6 +611,10 @@ KNOWN_TEST_REMOVALS: Final[dict[str, str]] = {
         "the pair came clean and was enrolled, so it is now held by the enrolled-pair "
         "claim and identifier tests instead of a pin"
     ),
+    (
+        "tests/sage/test_mcp_docstring_disclosure_parity.py::"
+        "test_unenrolled_pins_are_not_stale[sage_core-update_vault_config]"
+    ): "the config update descriptions agree and their pair is held by the enrolled parity tests",
     "tests/sage/test_mcp_tool_description_budget.py::test_known_unconverted_is_not_stale": (
         "retired with the list it guarded: every registered tool now satisfies the "
         "description budget, so the budget gate holds each one unconditionally and "

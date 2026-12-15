@@ -1681,6 +1681,7 @@ _CONFIG_SECTIONS: Final[tuple[str, ...]] = (
     "abstraction",
     "retrieval_health",
     "timing",
+    "edge_type_registry",
 )
 
 #: Each maintenance-surface parameter whose REST operation validates a request
