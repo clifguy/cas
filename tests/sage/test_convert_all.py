@@ -1,16 +1,21 @@
 """All-vault conversion through real legacy schemas and both bindings."""
 
 import json
+from builtins import open as builtin_open
 from copy import deepcopy
+from os import scandir
 from pathlib import Path
 
+import httpx
 import pytest
+import yaml
 from psycopg import sql
 
 from sage import mcp_init
 from sage.maintenance import convert_vault as conversion
 from sage.maintenance import convert_vault_cloud as hosted
 from sage.storage.postgres.schema import bootstrap_schema, vault_config_table_ddl
+from sage.vault_source_document_store import SharePointGraphClient
 from tests.sage import test_edge_type_conversion as b4
 
 config = b4.config
@@ -25,7 +30,11 @@ async def vaults(connection, config, tmp_path, monkeypatch):
     for name in VAULTS:
         await b4.seed_legacy_schema(connection, name)
         declaration = deepcopy(config)
-        declaration["vault"]["id"] = name
+        declaration["vault"].update(
+            id=name,
+            storage_root=str(tmp_path / name / "sources"),
+            brain_root=str(tmp_path / name / "brain"),
+        )
         paths[name] = b4.legacy_file(tmp_path, declaration, name)
     return paths
 
@@ -60,7 +69,12 @@ def output(capsys):
         report, end = json.JSONDecoder().raw_decode(rest)
         reports.append(report)
         rest = rest[end:].lstrip()
-    return reports, rest.splitlines()
+    summary = {}
+    for line in rest.splitlines():
+        name, end = json.JSONDecoder().raw_decode(line)
+        assert name not in summary and line[end:].startswith(": "), line
+        summary[name] = line[end + 2 :]
+    return reports, summary
 
 
 def converted_in_order(reports):
@@ -80,7 +94,12 @@ async def test_convert_all_changes_nothing_when_any_vault_is_refused(
     assert [r["vault"] for r in reports] == list(VAULTS)
     assert "R5" in reports[2]["refusals"]
     assert all(r["mode"] == "dry-run" for r in reports)
-    assert len(summary) == len(VAULTS)
+    assert summary == {
+        VAULTS[0]: "dry run passed",
+        VAULTS[1]: "dry run passed",
+        VAULTS[2]: "refused",
+        VAULTS[3]: "dry run passed",
+    }
     assert await snapshot(connection, vaults) == before
 
 
@@ -89,7 +108,7 @@ async def test_convert_all_converts_the_first_named_vaults_first(vaults, capsys)
     reports, summary = output(capsys)
     assert converted_in_order(reports) == [VAULTS[i] for i in (2, 0, 1, 3)]
     assert all(r["schema_action"] == "migrated" for r in reports if r["mode"] == "apply")
-    assert len(summary) == len(VAULTS)
+    assert summary == dict.fromkeys(VAULTS, "converted")
 
 
 @pytest.mark.parametrize("fault", ["transaction", "traversal"])
@@ -123,7 +142,16 @@ async def test_convert_all_stops_at_the_first_failure(
     assert await conversion._run_local_all(apply=True) != 0
     reports, summary = output(capsys)
     assert converted_in_order(reports) == list(VAULTS[:3])
-    assert len(summary) == len(VAULTS)
+    assert summary == {
+        VAULTS[0]: "converted",
+        VAULTS[1]: "converted",
+        third: (
+            "apply failed"
+            if fault == "transaction"
+            else "converted with an unexpected traversal difference"
+        ),
+        VAULTS[3]: "not attempted",
+    }
     after = await snapshot(connection, vaults)
     assert all("vault_config" in after[name][1] for name in VAULTS[:2])
     assert after[VAULTS[3]] == before[VAULTS[3]]
@@ -147,16 +175,17 @@ async def test_convert_all_reports_and_skips_a_converted_vault(connection, vault
     reports, summary = output(capsys)
     assert [r["vault"] for r in reports] == list(VAULTS)
     assert all(r["schema_action"] == "already migrated" for r in reports)
-    assert len(summary) == len(VAULTS)
+    assert summary == dict.fromkeys(VAULTS, "already converted")
     assert await snapshot(connection, vaults) == before
 
 
 async def test_convert_all_without_apply_changes_nothing(connection, vaults, capsys):
     before = await snapshot(connection, vaults)
     assert await conversion._run_local_all(apply=False) == 0
-    reports, _ = output(capsys)
+    reports, summary = output(capsys)
     assert [r["vault"] for r in reports] == list(VAULTS)
     assert all(r["schema_action"] == "would migrate" for r in reports)
+    assert summary == dict.fromkeys(VAULTS, "dry run passed")
     assert await snapshot(connection, vaults) == before
 
 
@@ -211,14 +240,30 @@ async def test_convert_all_refuses_config_with_no_schema(
 
 async def test_convert_all_leaves_every_legacy_config_in_place(vaults, monkeypatch):
     before = {name: p.read_bytes() for name, p in vaults.items()}
-    original = Path.open
+    declarations = [yaml.safe_load(content)["vault"] for content in before.values()]
+    forbidden = {
+        Path(declaration[key])
+        for declaration in declarations
+        for key in ("storage_root", "brain_root")
+    }
 
-    def guard(path, *args, **kwargs):
-        assert not {"sources", "brain"} & set(path.parts), path
-        return original(path, *args, **kwargs)
+    def guard(original):
+        def checked(candidate, *args, **kwargs):
+            if isinstance(candidate, (Path, str)):
+                assert not any(Path(candidate).is_relative_to(root) for root in forbidden), (
+                    candidate
+                )
+            return original(candidate, *args, **kwargs)
 
-    monkeypatch.setattr(Path, "open", guard)
-    assert await conversion._run_local_all(apply=True) == 0
+        return checked
+
+    with monkeypatch.context() as patches:
+        patches.setattr("builtins.open", guard(builtin_open))
+        patches.setattr("os.scandir", guard(scandir))
+        for method in ("open", "mkdir", "iterdir", "stat", "glob"):
+            patches.setattr(Path, method, guard(getattr(Path, method)))
+        assert await conversion._run_local_all(apply=True) == 0
+    assert all(not root.exists() for root in forbidden)
     assert {name: p.read_bytes() for name, p in vaults.items()} == before
 
 
@@ -227,6 +272,9 @@ class Graph:
         self.items = items
         self.list_calls = 0
         self.reads = []
+
+    def close(self):
+        pass
 
     def list_vault_ids(self):
         self.list_calls += 1
@@ -237,8 +285,27 @@ class Graph:
         return self.items[name]
 
 
-async def test_hosted_convert_all_maps_the_request_family(vaults, capsys):
-    provisioner = mcp_init.resolve_stack_storage_provisioner(mcp_init.get_stack_config())
+def use_cloud_bindings(monkeypatch, graph):
+    stack = mcp_init.get_stack_config()
+    provisioner = mcp_init.resolve_stack_storage_provisioner(stack)
+
+    def actual_config(_env):
+        return stack
+
+    def bind_storage(selected, *, managed_identity):
+        assert selected is stack and managed_identity
+        return provisioner
+
+    def bind_graph(selected, *, managed_identity):
+        assert selected is stack.document_store and managed_identity
+        return graph
+
+    monkeypatch.setattr(hosted, "config_from_env", actual_config)
+    monkeypatch.setattr(hosted, "build_stack_storage_provisioner", bind_storage)
+    monkeypatch.setattr(hosted, "build_sharepoint_graph_client", bind_graph)
+
+
+async def test_hosted_convert_all_maps_the_request_family(vaults, capsys, monkeypatch):
     items = {name: p.read_bytes() for name, p in vaults.items()}
     graph = Graph(dict(items))
     env = {
@@ -247,7 +314,8 @@ async def test_hosted_convert_all_maps_the_request_family(vaults, capsys):
         "SAGE_CONVERT_APPLY": "true",
         "SAGE_CONVERT_CONFIRM": "all",
     }
-    assert await hosted.run_with_bindings(env, provisioner=provisioner, client=graph) == 0
+    use_cloud_bindings(monkeypatch, graph)
+    assert await hosted._run_cloud(env) == 0
     reports, _ = output(capsys)
     assert converted_in_order(reports) == [VAULTS[i] for i in (2, 0, 1, 3)]
     assert graph.list_calls == 1
@@ -263,15 +331,110 @@ async def test_hosted_convert_all_maps_the_request_family(vaults, capsys):
         ("SAGE_CONVERT_CONFIRM", "", "SAGE_CONVERT_CONFIRM"),
     ],
 )
-async def test_hosted_convert_refuses_a_contradictory_request(key, value, error, capsys):
-    class NoBindings:
-        def __getattr__(self, name):
-            pytest.fail(f"contradictory request touched binding: {name}")
+async def test_hosted_convert_refuses_a_contradictory_request(
+    key, value, error, capsys, monkeypatch
+):
+    def forbidden(_env):
+        pytest.fail("contradictory request reached binding resolution")
 
+    monkeypatch.setattr(hosted, "config_from_env", forbidden)
     env = {"SAGE_CONVERT_ALL": "true", "SAGE_CONVERT_APPLY": "true", "SAGE_CONVERT_CONFIRM": "all"}
     env[key] = value
-    assert await hosted.run_with_bindings(env, provisioner=NoBindings(), client=NoBindings()) != 0
+    assert await hosted._run_cloud(env) != 0
     assert error in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    "placement",
+    [
+        "later-page",
+        "first-page",
+        "failed-page",
+        "foreign-link",
+        "repeated-link",
+        "redirected-page",
+        "missing-collection",
+    ],
+)
+async def test_hosted_listing_follows_every_continuation_page(
+    placement, connection, config, tmp_path, vaults, monkeypatch, capsys
+):
+    graph_only = "h1_graph_only"
+    config["vault"]["id"] = graph_only
+    declaration = b4.legacy_file(tmp_path, config, graph_only).read_bytes()
+    items = {name: path.read_bytes() for name, path in vaults.items()} | {graph_only: declaration}
+    before = await snapshot(connection, vaults)
+    children = "https://graph.microsoft.com/v1.0/sites/site/drives/drive/root:/vaults:/children"
+    second = f"{children}?$skiptoken=two%2Bopaque"
+    third = f"{children}?$skiptoken=three"
+    requests = []
+
+    def folders(names):
+        return [{"folder": {}, "name": name} for name in names]
+
+    def mock_store(request):
+        assert request.method == "GET"
+        assert request.headers["Authorization"] == "Bearer fixture"
+        assert request.url.host == "graph.microsoft.com", "bearer crossed the Graph origin"
+        url = str(request.url)
+        requests.append(url)
+        if url == children:
+            if placement == "first-page":
+                return httpx.Response(200, json={"value": folders(items)})
+            next_link = {
+                "foreign-link": "https://example.invalid/continuation",
+                "repeated-link": children,
+            }.get(placement, second)
+            return httpx.Response(
+                200, json={"value": folders(VAULTS), "@odata.nextLink": next_link}
+            )
+        if url == second:
+            if placement == "failed-page":
+                return httpx.Response(404)
+            if placement == "redirected-page":
+                return httpx.Response(302, headers={"Location": third})
+            if placement == "missing-collection":
+                return httpx.Response(200, json={"@odata.nextLink": third})
+            return httpx.Response(200, json={"value": [], "@odata.nextLink": third})
+        if url == third:
+            return httpx.Response(200, json={"value": folders([graph_only, "no_config"])})
+        for name, data in items.items():
+            if url.endswith(f"/{name}/vault_config.yaml:/content"):
+                return httpx.Response(200, content=data)
+            if url.endswith(f"/{name}/vault_config.yaml"):
+                return httpx.Response(200)
+        if url.endswith("/no_config/vault_config.yaml"):
+            return httpx.Response(404)
+        pytest.fail(f"unexpected Graph request: {url}")
+
+    graph = SharePointGraphClient(
+        site_id="site",
+        drive_id="drive",
+        root_path="vaults",
+        token_provider=lambda: "fixture",
+        http_client=httpx.Client(transport=httpx.MockTransport(mock_store), follow_redirects=True),
+    )
+    use_cloud_bindings(monkeypatch, graph)
+    env = {"SAGE_CONVERT_ALL": "true", "SAGE_CONVERT_APPLY": "true", "SAGE_CONVERT_CONFIRM": "all"}
+    assert await hosted._run_cloud(env) == 2
+    reports, summary = output(capsys)
+    assert await snapshot(connection, vaults) == before
+    if placement in {"later-page", "first-page"}:
+        assert [r["vault"] for r in reports] == [*VAULTS, graph_only]
+        assert all(r["mode"] == "dry-run" for r in reports)
+        assert "no existing documents schema" in reports[-1]["error"]
+        assert summary[graph_only] == "refused"
+        assert any(url.endswith(f"/{graph_only}/vault_config.yaml") for url in requests)
+        if placement == "later-page":
+            assert requests[:3] == [children, second, third]
+            assert any(url.endswith("/no_config/vault_config.yaml") for url in requests)
+    else:
+        assert len(reports) == 1 and reports[0]["vault"] == "all"
+        assert "list children" in reports[0]["error"] and not summary
+        if placement in {"failed-page", "redirected-page", "missing-collection"}:
+            assert requests == [children, second]
+        else:
+            assert requests == [children]
 
 
 def test_local_cli_threads_all_first_and_apply(monkeypatch):

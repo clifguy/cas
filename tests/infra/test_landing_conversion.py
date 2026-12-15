@@ -108,6 +108,8 @@ def test_every_conversion_dispatch_writes_the_whole_request_family():
     )["run"]
     case = re.search(r"^\s+convert_vault\)(.*?)\) ;;", maintenance, re.M | re.S)[1]
     assert all(f"{var}=" in infra and f"{var}=" in case for var in expected)
+    assert '"SAGE_MAINTENANCE_COMMAND=convert_vault"' in infra
+    assert '"SAGE_MAINTENANCE_COMMAND=$COMMAND"' in maintenance
     for setting in (
         "SAGE_CONVERT_ALL=true",
         "SAGE_CONVERT_APPLY=true",
@@ -124,6 +126,16 @@ def test_deploy_job_timeout_covers_both_poll_budgets():
     job = deploy()
     assert job["timeout-minutes"] == 150
     assert job["timeout-minutes"] * 60 > 1500 + 3900
+
+
+def test_operator_watch_budget_covers_deploy_and_build():
+    doc = (ROOT / "docs" / "development" / "operations" / "deploy.md").read_text()
+    monitor = doc.split("### Step 4 — Monitor to completion", 1)[1].split("### Step 5", 1)[0]
+    limit = re.search(r"monitor ceiling to (\d+) minutes \((\d+) seconds\)", monitor)
+    assert limit, "the deploy procedure must give the monitor's executable deadline"
+    minutes, seconds = (int(value) for value in limit.groups())
+    assert minutes == deploy()["timeout-minutes"] + 5
+    assert seconds == minutes * 60
 
 
 def test_conversion_report_step_cannot_fail_the_deploy():
@@ -173,3 +185,144 @@ def test_convert_vault_report_script_always_exits_zero(args, tmp_path, monkeypat
         assert "| take 1" not in query and "where Log_s" not in query
     else:
         assert not calls.exists()
+
+
+def script(path, body):
+    path.write_text("#!/bin/bash\n" + body)
+    path.chmod(0o755)
+
+
+@pytest.fixture
+def offline_azure(tmp_path, monkeypatch):
+    deploy_dir = tmp_path / "deploy"
+    deploy_dir.mkdir()
+    script(deploy_dir / "azure-federated-signin.sh", 'echo "signin:$*" >> "$TRACE"\n')
+    script(tmp_path / "sleep", "exit 0\n")
+    monkeypatch.setenv("PATH", f"{tmp_path}:/usr/bin:/bin")
+    monkeypatch.setenv("TRACE", str(tmp_path / "trace"))
+    return deploy_dir
+
+
+@pytest.mark.parametrize(
+    "scenario", ["succeeded", "old", "empty", "listing-error", "failed", "deadline"]
+)
+def test_conversion_step_gates_the_update_and_deploy(scenario, offline_azure, monkeypatch):
+    work = offline_azure.parent
+    for key, value in {
+        "SCENARIO": scenario,
+        "CLOCK": str(work / "clock"),
+        "GITHUB_OUTPUT": str(work / "outputs"),
+        "ENVIRONMENT_NAME": "fixture",
+        "RESOURCE_GROUP_NAME": "fixture",
+        "CONVERT_FIRST_VAULTS": "z,b",
+    }.items():
+        monkeypatch.setenv(key, value)
+    (work / "clock").write_text("1000")
+    script(work / "timeout", 'shift\nexec "$@"\n')
+    script(
+        work / "date",
+        """now=$(<"$CLOCK")
+echo "$now"
+echo "$((now + 120))" > "$CLOCK"
+""",
+    )
+    script(
+        work / "az",
+        """printf 'az:%s\n' "$*" >> "$TRACE"
+case "$*" in
+  *sageContainerAppName*) echo sage-app ;;
+  *sageContainerAppRevision*) echo approved ;;
+  *"revision list"*)
+    case "$SCENARIO" in
+      old) printf 'old\napproved\n' ;;
+      empty) ;;
+      listing-error) echo approved; exit 1 ;;
+      *) echo approved ;;
+    esac ;;
+  *maintenanceJobName*) echo maintenance-job ;;
+  *"job update"*) ;;
+  *"job start"*) echo exec-1 ;;
+  *"execution show"*)
+    case "$SCENARIO" in
+      failed) echo Failed ;;
+      deadline) echo Running ;;
+      *) echo Succeeded ;;
+    esac ;;
+  *"job logs show"*) echo "fixture console"; exit 1 ;;
+  *) exit 98 ;;
+esac
+""",
+    )
+    result = subprocess.run(
+        ["bash", "-c", step(deploy(), step_id=CONVERT)["run"]],
+        cwd=work,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=15,
+    )
+    assert result.returncode == (0 if scenario == "succeeded" else 1), result.stderr
+    calls = (work / "trace").read_text().splitlines()
+    assert calls[0] == "signin:"
+    updates = [call for call in calls if "job update" in call]
+    starts = [call for call in calls if "job start" in call]
+    if scenario in {"old", "empty", "listing-error"}:
+        assert not updates and not starts
+        assert not (work / "outputs").exists()
+        assert "not the sole active revision" in result.stdout
+    else:
+        [update] = updates
+        [start] = starts
+        assert "SAGE_MAINTENANCE_COMMAND=convert_vault" in update
+        assert "SAGE_CONVERT_FIRST=z,b" in update
+        assert calls.index(update) < calls.index(start)
+        status_index = calls.index(next(call for call in calls if "execution show" in call))
+        assert calls[status_index - 1] == "signin:--if-stale"
+        assert (work / "outputs").read_text() == "execution=exec-1\n"
+        assert "fixture console" in result.stdout
+        if scenario != "succeeded":
+            assert "Vault conversion did not succeed" in result.stdout
+        if scenario == "deadline":
+            assert sum("execution show" in call for call in calls) > 1
+
+
+@pytest.mark.parametrize("last_query_empty", [False, True])
+def test_convert_vault_report_prints_the_latest_nonempty_ordered_response(
+    last_query_empty, offline_azure, monkeypatch
+):
+    work = offline_azure.parent
+    runner = offline_azure / REPORT.name
+    runner.write_bytes(REPORT.read_bytes())
+    monkeypatch.setenv("COUNT", str(work / "count"))
+    monkeypatch.setenv("LAST_QUERY_EMPTY", str(int(last_query_empty)))
+    (work / "count").write_text("0")
+    script(
+        work / "az",
+        """case "$*" in *"monitor log-analytics query"*) ;; *) exit 98 ;; esac
+n=$(<"$COUNT")
+echo "$((n + 1))" > "$COUNT"
+case "$n" in
+  0) ;;
+  1)
+    if [ "$LAST_QUERY_EMPTY" = 1 ]; then
+      printf 'first line\nsecond line\n'
+    else
+      echo superseded-response
+    fi ;;
+  2)
+    if [ "$LAST_QUERY_EMPTY" = 0 ]; then
+      printf 'first line\nsecond line\n'
+    fi ;;
+esac
+""",
+    )
+    result = subprocess.run(
+        ["bash", str(runner), "workspace", "job", "run"],
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=10,
+    )
+    assert result.returncode == 0
+    assert (work / "count").read_text() == "3\n"
+    assert result.stdout == "first line\nsecond line\n"

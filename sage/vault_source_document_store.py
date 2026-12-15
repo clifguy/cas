@@ -278,13 +278,42 @@ class SharePointGraphClient:
         A folder is included only if it carries a legacy declaration. An absent
         root has no vault folders.
         """
-        resp = self._request("GET", self._children_url())
-        if resp.status_code == 404:
-            return []
-        if resp.status_code >= 400:
-            self._fail(resp, "list children", self._rel() or "<root>")
-        names = [c["name"] for c in resp.json().get("value", []) if "folder" in c]
-        return sorted(name for name in names if self._has_config(name))
+        root_url = self._children_url()
+        target = self._rel() or "<root>"
+        graph_origin = httpx.URL(_GRAPH_BASE)
+        origin = (graph_origin.scheme, graph_origin.host, graph_origin.port)
+        seen: set[httpx.URL] = set()
+        names: set[str] = set()
+        url = root_url
+        while True:
+            page_url = httpx.URL(url)
+            # The store supplies the opaque page URL. Keep the bearer on Graph.
+            if (
+                (page_url.scheme, page_url.host, page_url.port) != origin
+                or page_url.userinfo
+                or page_url.fragment
+                or page_url in seen
+            ):
+                self._refuse("returned an invalid continuation URL", "list children", target)
+            seen.add(page_url)
+
+            resp = self._request("GET", url, follow_redirects=False)
+            if url == root_url and resp.status_code == 404:
+                return []
+            if not resp.is_success:
+                self._fail(resp, "list children", target)
+            page = resp.json()
+            entries = page.get("value") if isinstance(page, dict) else None
+            if not isinstance(entries, list):
+                self._refuse("returned no children list", "list children", target)
+            names.update(child["name"] for child in entries if "folder" in child)
+
+            if "@odata.nextLink" not in page:
+                break
+            url = page["@odata.nextLink"]
+            if not isinstance(url, str) or not url:
+                self._refuse("returned an invalid continuation URL", "list children", target)
+        return [name for name in sorted(names) if self._has_config(name)]
 
     def _has_config(self, vault_id: str) -> bool:
         resp = self._request("GET", self._item_url(vault_id, _CONFIG_FILENAME))
