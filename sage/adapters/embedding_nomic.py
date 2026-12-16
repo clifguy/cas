@@ -52,6 +52,13 @@ def _build_pinned_model(model_name: str, revision: str) -> Any:
     from sentence_transformers import SentenceTransformer
     from sentence_transformers.sentence_transformer.modules import Pooling, Transformer
 
+    # Resolve a snapshot file before Transformers sees the revision. The Hub
+    # reports a nonexistent commit hash as a missing file, and Transformers
+    # treats a missing config.json as an unrecognized model instead of a load
+    # failure. A direct download raises OSError, online or offline.
+    pooling_config = huggingface_hub.hf_hub_download(
+        model_name, "1_Pooling/config.json", revision=revision
+    )
     # The snapshot advertises Hub code in auto_map. The installed Transformers
     # package supplies the model and configuration for its nomic_bert model type.
     pinned = {"revision": revision, "trust_remote_code": False}
@@ -63,9 +70,6 @@ def _build_pinned_model(model_name: str, revision: str) -> Any:
         model_kwargs={**pinned, "use_kernels": False},
         config_kwargs=dict(pinned),
         processor_kwargs=dict(pinned),
-    )
-    pooling_config = huggingface_hub.hf_hub_download(
-        model_name, "1_Pooling/config.json", revision=revision
     )
     pooling = Pooling.load(os.path.dirname(pooling_config))
     # Force CPU to avoid MPS memory contention on Apple Silicon unified
