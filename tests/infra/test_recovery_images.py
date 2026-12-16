@@ -180,9 +180,10 @@ def test_azure_corroboration_reads_immutable_revision(historical, monkeypatch, m
         "malformed-potential-changes",
     ],
 )
-def test_rollback_what_if_preserves_data_and_fence(changed):
+def test_rollback_what_if_preserves_data_and_fence(changed, monkeypatch):
     from deploy.recovery_images import verify_rollback_preview
 
+    monkeypatch.setenv("RESOURCE_GROUP_NAME", "tenant")
     group = {"resourceId": "/subscriptions/abc/resourceGroups/tenant", "changeType": "NoChange"}
     database = {
         "resourceId": "/rg/providers/Microsoft.DBforPostgreSQL/flexibleServers/pg",

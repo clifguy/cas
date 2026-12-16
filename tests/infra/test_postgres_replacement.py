@@ -1,11 +1,14 @@
 """Transition gates: creating a replacement must not move serving consumers."""
 
+import json
 import os
 import subprocess
 from pathlib import Path
 
 import pytest
 import yaml
+
+from tests.helpers.bicep import UNAVAILABLE_REASON, bicep_command, bicep_unavailable
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -41,6 +44,56 @@ def test_provisioning_does_not_switch_consumers() -> None:
     assert "postgresServerMajor" in main
     # Every standing consumer uses the SAME selected module, not a second name formula.
     assert main.count("postgresServerFqdn: postgresServerFqdn") == 3
+
+
+@pytest.mark.skipif(bicep_unavailable(), reason=UNAVAILABLE_REASON)
+def test_compiled_rollback_reuses_the_serving_database(tmp_path: Path) -> None:
+    """Check the generated ARM conditions and each consumer's two lazy branches."""
+    target = tmp_path / "main.json"
+    command = bicep_command("build", ROOT / "infra/main.bicep", target)
+    assert command is not None
+    subprocess.run(command, check=True, capture_output=True, text=True)
+    template = json.loads(target.read_text())
+    resources = {item["name"]: item for item in template["resources"]}
+    assert template["variables"]["imageRollback"] == (
+        "[not(empty(parameters('rollbackPostgresServerName')))]"
+    )
+    assert resources["postgres"]["condition"] == "[not(variables('imageRollback'))]"
+    assert resources["[parameters('resourceGroupName')]"]["tags"].startswith(
+        "[if(or(variables('imageRollback'), parameters('preserveMigrationFence')), "
+        "parameters('rollbackResourceGroupTags'), "
+    )
+
+    # Bicep lifts each conditional outside the parameter's value object.
+    prefix = "[if(variables('imageRollback'), createObject('value', "
+    for name in ("container-apps", "maintenance-job", "postgres-bootstrap"):
+        inputs = resources[name]["properties"]["parameters"]
+        for key in ("postgresServerFqdn", "postgresDatabaseName"):
+            expression = inputs[key]
+            assert expression.startswith(prefix), (name, key)
+            rollback, separator, forward = expression[len(prefix) :].partition(
+                "), createObject('value', "
+            )
+            assert separator and "'Microsoft.Resources/deployments', 'postgres'" in forward
+            assert forward.endswith(f".outputs.{key}.value))]")
+            if key == "postgresDatabaseName":
+                assert rollback == "parameters('rollbackPostgresDatabaseName')"
+            else:
+                assert rollback.startswith("reference(extensionResourceId(")
+                assert "parameters('resourceGroupName')" in rollback
+                assert (
+                    "'Microsoft.DBforPostgreSQL/flexibleServers', "
+                    "parameters('rollbackPostgresServerName')" in rollback
+                )
+                assert rollback.endswith(".fullyQualifiedDomainName")
+        if name == "postgres-bootstrap":
+            image = inputs["imageDigest"]["value"]
+            assert image.startswith("[format('{0}/sage@{1}', ")
+            assert image.endswith(".outputs.acrLoginServer.value, parameters('sageDigest'))]")
+        else:
+            assert inputs["sageDigest"]["value"] == "[parameters('sageDigest')]"
+        if name == "container-apps":
+            assert inputs["bffDigest"]["value"] == "[parameters('bffDigest')]"
 
 
 def test_mutating_workflows_share_tenant_serialization() -> None:

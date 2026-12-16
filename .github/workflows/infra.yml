@@ -299,7 +299,7 @@ jobs:
           if [ "$DEPLOYMENT_MODE" = rollback ] || [ "$DEPLOYMENT_MODE" = landing ]; then
             rollback=(--parameters @"$RUNNER_TEMP/release-existing-parameters.json")
           fi
-          az deployment sub what-if "${preview[@]}" \
+          az deployment sub what-if ${preview[@]+"${preview[@]}"} \
             --location "$LOCATION" \
             --template-file infra/main.bicep \
             --parameters \
@@ -318,7 +318,7 @@ jobs:
               postgresAadAdminPrincipalName="$POSTGRES_AAD_ADMIN_PRINCIPAL_NAME" \
               sharepointSiteId="$SHAREPOINT_SITE_ID" \
               sharepointDriveId="$SHAREPOINT_DRIVE_ID" \
-              updatePgvectorExtension="$UPDATE_PGVECTOR_EXTENSION" "${rollback[@]}" > "$RUNNER_TEMP/release-what-if"
+              updatePgvectorExtension="$UPDATE_PGVECTOR_EXTENSION" ${rollback[@]+"${rollback[@]}"} > "$RUNNER_TEMP/release-what-if"
           if [ "$DEPLOYMENT_MODE" = rollback ]; then
             python3 deploy/recovery_images.py what-if
           else
@@ -364,7 +364,7 @@ jobs:
               postgresAadAdminPrincipalName="$POSTGRES_AAD_ADMIN_PRINCIPAL_NAME" \
               sharepointSiteId="$SHAREPOINT_SITE_ID" \
               sharepointDriveId="$SHAREPOINT_DRIVE_ID" \
-              updatePgvectorExtension="$UPDATE_PGVECTOR_EXTENSION" "${rollback[@]}" > "$RUNNER_TEMP/release-approval.json"
+              updatePgvectorExtension="$UPDATE_PGVECTOR_EXTENSION" ${rollback[@]+"${rollback[@]}"} > "$RUNNER_TEMP/release-approval.json"
 
       - name: Run the in-VNet Postgres bootstrap job
         id: bootstrap

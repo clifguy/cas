@@ -630,10 +630,66 @@ def verify_rollback_preview(preview: dict) -> None:
             "Ignore",
         }:
             raise ValueError("rollback preview includes a database resource change")
-        verify_fence_delta(preview_entries(row.get("delta")))
+        deltas = preview_entries(row.get("delta"))
+        verify_fence_delta(deltas)
+        group = f"/resourcegroups/{env['RESOURCE_GROUP_NAME'].lower()}"
+        if resource.lower().endswith(group):
+            before, after = row.get("before"), row.get("after")
+            if change_type in {"NoChange", "Ignore"} and before is None and after is None:
+                continue
+            if (
+                change_type not in {"Modify", "NoChange", "Ignore"}
+                or not isinstance(before, dict)
+                or not isinstance(after, dict)
+            ):
+                raise ValueError("rollback preview cannot establish the target resource group")
+            before_tags, after_tags = before.get("tags", {}), after.get("tags", {})
+            if not isinstance(before_tags, dict) or not isinstance(after_tags, dict):
+                raise ValueError("rollback preview contains malformed resource group tags")
+            generation = env["POSTGRES_GENERATION"]
+            expected = f"serving:{generation}" if generation else None
+            if (migration_fence(before_tags), migration_fence(after_tags)) != (expected, expected):
+                raise ValueError("rollback preview includes an unexpected migration fence")
+
+
+def require_database_jobs_idle() -> None:
+    # The workflow slot ends on cancellation. The Azure executions it started
+    # can still hold an offline window, including across a failed runner poll.
+    group = env["RESOURCE_GROUP_NAME"]
+    environment = env["ENVIRONMENT_NAME"]
+    for prefix in ("job-maintenance", "job-pg-bootstrap"):
+        name = f"{prefix}-{environment}"
+        common = ("--resource-group", group, "--name", name)
+        if (
+            run("az", "containerapp", "job", "show", *common, "--query", "name", "-o", "tsv")
+            != name
+        ):
+            raise ValueError("cannot establish the tenant database job identity")
+        executions = json.loads(
+            run(
+                "az",
+                "containerapp",
+                "job",
+                "execution",
+                "list",
+                *common,
+                "--query",
+                "[].{status:properties.status}",
+                "-o",
+                "json",
+            )
+        )
+        # A projection of status alone drops nulls, making an unknown job
+        # execution look like an empty list.
+        if not isinstance(executions, list) or any(
+            not isinstance(row, dict) or row.get("status") not in ("Succeeded", "Failed", "Stopped")
+            for row in executions
+        ):
+            raise ValueError("a tenant maintenance or bootstrap execution is active or unknown")
 
 
 def preserve_database(change: str) -> None:
+    require_database_jobs_idle()
     server, database = existing_database()
     tags = json.loads(
         run(

@@ -633,6 +633,12 @@ attempt and private evidence. Preparations expire after seven days. Keep
 receipts, registry credentials and application configuration in the private
 tenant evidence store.
 
+A canceled workflow can leave an Azure job running. Before preparing vault
+data for rollback, check the tenant's maintenance and bootstrap execution
+histories. Wait for any running execution to finish and reconcile its effects.
+Keep the write freeze if the outcome is unknown. Both rollback and landing
+refuse active or unverified job state.
+
 Dispatch rollback only after the operator verifies data compatibility and
 authorizes the rollout. Omit `recovery_preparation` to scan and roll out the
 original pair directly when that pair passes current policy. Use the
