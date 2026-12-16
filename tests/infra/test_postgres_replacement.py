@@ -40,7 +40,7 @@ def test_provisioning_does_not_switch_consumers() -> None:
     assert "postgresServerName" in main
     assert "postgresServerMajor" in main
     # Every standing consumer uses the SAME selected module, not a second name formula.
-    assert main.count("postgresServerFqdn: postgres.outputs.postgresServerFqdn") == 3
+    assert main.count("postgresServerFqdn: postgresServerFqdn") == 3
 
 
 def test_mutating_workflows_share_tenant_serialization() -> None:

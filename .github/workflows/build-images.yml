@@ -303,6 +303,7 @@ jobs:
           set -euo pipefail
           args=(--platform linux/amd64
                 -f Dockerfile.bff
+                --build-arg "APT_REFRESH=$(date -u +%F)"
                 --build-arg "SAGE_BUILD_VERSION=${SAGE_BUILD_VERSION}"
                 --cache-from "type=gha,scope=bff-image")
           if [ "${WRITE_CACHE}" = "true" ]; then

@@ -32,9 +32,9 @@ FLAGS = [
 env = os.environ
 
 
-def run(*args: str, cwd: Path | None = None) -> str:
+def run(*args: str, cwd: Path | None = None, timeout: int = 600) -> str:
     return subprocess.run(  # noqa: S603 - fixed tools, argv only, no shell
-        args, cwd=cwd, capture_output=True, check=True, text=True, timeout=600
+        args, cwd=cwd, capture_output=True, check=True, text=True, timeout=timeout
     ).stdout.strip()
 
 
@@ -62,7 +62,22 @@ def reference(service: str, value: str) -> str:
     return f"{env['ACR']}/{service}@{digest(value)}"
 
 
+def inspect_platform(service: str, root: str) -> str:
+    raw = run("docker", "buildx", "imagetools", "inspect", "--raw", reference(service, root))
+    return platform_digest(json.loads(raw))
+
+
 def resolve() -> dict[str, str]:
+    # A historical root has already been independently corroborated. Resolve
+    # that immutable index without touching any lookup tag.
+    if env.get("RELEASE_HISTORICAL") == "true":
+        return {
+            service: inspect_platform(service, env[service.upper() + "_ROOT"])
+            for service in SERVICES
+        }
+
+    if not env["IMAGE_TAG"]:
+        raise ValueError("forward release has no build lookup tag")
     images = {}
     for service in SERVICES:
         root = digest(env[service.upper() + "_ROOT"])
@@ -82,8 +97,7 @@ def resolve() -> dict[str, str]:
         )
         if current != root:
             raise ValueError("build and registry disagree")
-        raw = run("docker", "buildx", "imagetools", "inspect", "--raw", reference(service, root))
-        images[service] = platform_digest(json.loads(raw))
+        images[service] = inspect_platform(service, root)
     return images
 
 
@@ -191,11 +205,8 @@ def retain(records: list[dict], stage: str) -> None:
         run("docker", "push", tag)
 
 
-def scan(path: Path) -> None:
-    check_registry()
-    check_target()
-    images = resolve()
-    binary = str(path.parent / "trivy/trivy")
+def scan_records(folder: Path, images: dict[str, str], stage: str) -> list[dict]:
+    binary = str(folder / "trivy/trivy")
     records = []
     for service, value in images.items():
         try:
@@ -210,11 +221,19 @@ def scan(path: Path) -> None:
                 reference(service, value),
             )
             result = "pass"
-        except (OSError, subprocess.SubprocessError):
+        except (OSError, subprocess.SubprocessError):  # fmt: skip
             result = "failed"
         records.append(receipt(service, value, result))
-    retain(records, "scan")
+    retain(records, stage)
     verify(records, images)
+    return records
+
+
+def scan(path: Path) -> None:
+    check_registry()
+    check_target()
+    images = resolve()
+    records = scan_records(path.parent, images, "scan")
     path.write_text(json.dumps(records))
     with Path(env["GITHUB_ENV"]).open("a") as out:
         for k, v in images.items():
@@ -271,10 +290,14 @@ def readback(approval: dict, image: str) -> dict:
 
 def main(action: str) -> None:
     if action == "local":
-        for image in ("cas-sage:ci", "cas-bff:ci"):
+        results = [
             subprocess.run(  # noqa: S603 - fixed tools, argv only, no shell
-                [str(Path(env["RUNNER_TEMP"]) / "trivy/trivy"), "image", *FLAGS, image], check=True
-            )
+                [str(Path(env["RUNNER_TEMP"]) / "trivy/trivy"), "image", *FLAGS, image], check=False
+            ).returncode
+            for image in ("cas-sage:ci", "cas-bff:ci")
+        ]
+        if any(results):
+            raise ValueError("one or more local images failed the scan")
         return
     if action == "scanner":
         print(VERSION, CHECKSUM)
@@ -309,14 +332,14 @@ def main(action: str) -> None:
         # will be reused on the next rollout.
         try:
             outputs = json.loads((path.parent / "release-approval.json").read_text())
-        except (OSError, ValueError):
+        except (OSError, ValueError):  # fmt: skip
             outputs = {}
         for service in SERVICES:
             approvals[service] = {}
             for key, suffix in (("app", "Name"), ("revision", "Revision")):
                 try:
                     value = outputs[service + "ContainerApp" + suffix]["value"]
-                except (KeyError, TypeError):
+                except (KeyError, TypeError):  # fmt: skip
                     continue
                 if isinstance(value, str) and value.strip():
                     approvals[service][key] = value
@@ -325,7 +348,7 @@ def main(action: str) -> None:
         record["approval"] = approvals[k]
         try:
             observation = readback(approvals[k], reference(k, images[k]))
-        except (KeyError, TypeError, ValueError, OSError, subprocess.SubprocessError):
+        except (KeyError, TypeError, ValueError, OSError, subprocess.SubprocessError):  # fmt: skip
             observation = {"status": "pending"}
         record["serving"] = observation
         print(k, observation["status"])

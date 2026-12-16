@@ -601,6 +601,67 @@ token. The resource-group `Contributor` role assigned in the bootstrap (§3)
 covers push to the registry in that group, so the push works as soon as the
 variable above is set.
 
+
+## Image-based recovery
+
+The `infra` workflow always runs the deployment logic on protected `main`.
+Recover a previously successful **forward** deployment of the same GitHub
+Environment using its workflow run ID and exact attempt. The workflow verifies
+both images against the successful tenant deployment job, the private scan and
+serving receipts produced during that attempt, the registry's immutable
+`linux/amd64` manifests and the matching Azure revision templates created
+during apply. If an artifact, historical revision or successful Environment
+status is missing, the selection is refused.
+
+Prepare and scan the recovery pair before the rollout window. To try the original
+pair, omit `rebuild_recovery` from this command. Set it only for a production
+revision with a reviewed patch in the protected workflow.
+
+```sh
+gh workflow run infra.yml --ref main -f environment="$environment" \
+  -f prepare_images_only=true -f recovery_run="$source_run" \
+  -f recovery_attempt="$source_attempt" -f rebuild_recovery=true
+```
+
+The patched preparation builds an archive of the verified source with the
+reviewed Debian package update applied to the two historical recipes. It
+executes neither historical workflow files nor host scripts from that source.
+Registry tags identify output from one preparation attempt; later jobs
+corroborate the recorded pair against the exact successful preparation job
+and resolve the immutable manifests directly. Retain the preparation run ID,
+attempt and private evidence. Preparations expire after seven days. Keep
+receipts, registry credentials and application configuration in the private
+tenant evidence store.
+
+Dispatch rollback only after the operator verifies data compatibility and
+authorizes the rollout. Omit `recovery_preparation` to scan and roll out the
+original pair directly when that pair passes current policy. Use the
+preparation reference for a patched pair.
+
+```sh
+gh workflow run infra.yml --ref main -f environment="$environment" \
+  -f recovery_run="$source_run" -f recovery_attempt="$source_attempt" \
+  -f recovery_preparation="$preparation_run-$preparation_attempt"
+```
+
+The rollout rechecks the pair using current scan policy before Bicep apply.
+The what-if gate rejects database changes. The workflow preserves the
+already-serving database generation and migration fence, updates the
+bootstrap and maintenance job image references, and skips bootstrap
+execution, conversion and extension updates on rollback. Check preflight and
+the serving receipts, then verify legacy configuration discovery, reads and
+traversal for each vault. If conversion started, reconcile the conversion
+report and the current database before resuming forward deployment. An image
+change leaves committed conversions and subsequent source and database writes
+in place. The normal forward dispatch omits all recovery inputs.
+
+Before enabling legacy conversion, require a successful preparation of the
+named historical deployment. Supply its source run, source attempt and
+preparation run-attempt alongside the conversion inputs. The workflow
+requires successful exact-main CI, independently rescans the recovery pair,
+then scans the forward pair. Any failed eligibility check stops before apply.
+
+
 ## Legacy vault conversion at landing
 
 The CAS-ADR-063 landing build reads vault declarations from Postgres. Merging it
@@ -636,6 +697,9 @@ current value throughout this deploy.
 
 ### Landing failures and recovery
 
+- **Eligibility refuses before apply.** Read the failing condition and retain
+  the private evidence for both pairs. The running images and vault data
+  remain as they were. Resolve the refusal before dispatching again.
 - **Conversion input omitted.** The new build starts with no legacy vaults
   loaded. Preflight fails on zero vaults. Dispatch again with the input enabled.
 - **The offline guard refuses.** No conversion request was sent to the
@@ -643,8 +707,8 @@ current value throughout this deploy.
   sole active revision before dispatching again.
 - **Phase 1 refuses.** Every dry-run report is printed and no vault changes.
   Convergence, preflight and fence release are skipped. The landing service
-  serves no vault. To restore service with the previous build, revert the
-  landing merge on `main`, then dispatch a build, scan and deploy from `main`.
+  serves no vault. To restore service, dispatch the prepared previous images
+  using [image-based recovery](#image-based-recovery).
 - **A schema was skipped.** Neither build serves it. If the job otherwise
   succeeded, the other vaults are already converted. For an expected vault,
   restore its missing legacy declaration to its folder. Dispatch `infra`
@@ -661,8 +725,8 @@ current value throughout this deploy.
   the run after the affected vault has committed. Its report lists the difference. Explain that
   difference before dispatching again. A later run reports this vault as already
   converted and skips it without repeating the comparison. Fix the cause and
-  dispatch again with conversion enabled, or redeploy the previous build via
-  a revert merge followed by a fresh dispatch. Conversion is additive and
+  dispatch again with conversion enabled, or follow the checks below before
+  dispatching the prepared previous images. Conversion is additive and
   leaves legacy config files in place. Recovery does not restore data.
 - **Preflight reports zero vaults after a successful conversion.** It may
   have reached a replica that started before the conversion. Run [preflight
@@ -784,7 +848,8 @@ Even if you have used none of these new features, these limits remain:
 
 - It cannot write optional edge types missing from the vault's definitions.
   Define the needed types via the single-vault maintenance workflow before
-  reverting `main`. The workflow needs the landing change to run.
+  deploying the previous images. Run this maintenance operation while the
+  landing image still serves.
 - Its staged-edge confirmation writes without a resolution policy, so the
   converted schema rejects the write. Leave staged edges unconfirmed while
   running the previous build.
@@ -801,7 +866,10 @@ Even if you have used none of these new features, these limits remain:
   converted. Configuration changes made under the previous build are not
   carried forward. Reapply them with `update_vault_config` after landing again.
 
-After preparing for those limits, revert and dispatch the previous build.
+After preparing for those limits, dispatch the verified previous images. Check
+legacy configuration discovery, reads and traversal before resuming normal
+traffic. Reconcile converted and unconverted vaults before dispatching the
+forward images again.
 
 ## Post-deploy preflight gate
 
