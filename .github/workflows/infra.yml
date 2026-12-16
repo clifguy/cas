@@ -49,6 +49,34 @@ on:
         required: false
         default: ''
 
+      recovery_run:
+        description: Successful tenant deployment run ID for recovery.
+        type: string
+        default: ''
+      recovery_attempt:
+        description: Exact attempt of the selected deployment run.
+        type: string
+        default: ''
+      recovery_preparation:
+        description: Successful recovery preparation run-attempt, required for conversion.
+        type: string
+        default: ''
+      rebuild_recovery:
+        description: Apply the reviewed recovery security patch. Requires prepare_images_only.
+        type: boolean
+        default: false
+
+env:
+  DEPLOY_ENVIRONMENT: ${{ inputs.environment }}
+  PREPARE_ONLY: ${{ inputs.prepare_images_only }}
+  LANDING_CONVERSION: ${{ inputs.convert_legacy_vaults }}
+  LANDING_ORDER: ${{ inputs.convert_first_vaults }}
+  VECTOR_UPDATE: ${{ inputs.update_pgvector_extension }}
+  RECOVERY_RUN: ${{ inputs.recovery_run }}
+  RECOVERY_ATTEMPT: ${{ inputs.recovery_attempt }}
+  RECOVERY_PREPARATION: ${{ inputs.recovery_preparation }}
+  REBUILD_RECOVERY: ${{ inputs.rebuild_recovery }}
+
 concurrency:
   # Serialize deploys to the same tenant; let different tenants run in parallel.
   # Never cancel an in-flight deploy.
@@ -81,14 +109,27 @@ jobs:
       - name: Build and lint isolated performance Bicep
         run: az bicep build --file infra/performance.bicep --outfile "${RUNNER_TEMP}/performance.json"
 
+  dispatch:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      mode: ${{ steps.inputs.outputs.mode }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: inputs
+        run: python3 deploy/recovery_images.py dispatch
+
   build:
     # Build both images from the selected commit and push the
     # {version}-{short-sha} tag to the selected tenant's registry, via the shared
     # reusable build workflow (single source of the build that the CI gate also
     # uses). Only on operator-triggered preparation or deployment. The push is dormant
     # until the tenant's registry coordinate is configured.
-    needs: validate
-    if: github.event_name == 'workflow_dispatch'
+    needs: [validate, dispatch]
+    if: needs.dispatch.outputs.mode == 'forward' || needs.dispatch.outputs.mode == 'landing'
     uses: ./.github/workflows/build-images.yml
     with:
       push: true
@@ -99,16 +140,23 @@ jobs:
 
   prepare:
     name: Prepare initial tenant images only (no rollout)
-    needs: build
-    if: github.event_name == 'workflow_dispatch' && inputs.prepare_images_only
+    needs: [validate, dispatch, build]
+    if: >-
+      !cancelled() && inputs.prepare_images_only
+      && needs.validate.result == 'success' && needs.dispatch.result == 'success'
+      && (needs.build.result == 'success' || needs.dispatch.outputs.mode == 'prepare')
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 80
     permissions:
+      actions: read
       contents: read
+      deployments: read
       id-token: write
     environment: ${{ inputs.environment }}
     env:
       RESOURCE_GROUP_NAME: ${{ vars.RESOURCE_GROUP_NAME }}
+      ENVIRONMENT_NAME: ${{ vars.ENVIRONMENT_NAME }}
+      DEPLOYMENT_MODE: ${{ needs.dispatch.outputs.mode }}
       ACR: ${{ vars.ACR_LOGIN_SERVER }}
       SAGE_ROOT: ${{ needs.build.outputs.sage_root }}
       BFF_ROOT: ${{ needs.build.outputs.bff_root }}
@@ -117,6 +165,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 0
 
       - uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
         with:
@@ -124,7 +173,21 @@ jobs:
           tenant-id: ${{ vars.AZURE_TENANT_ID }}
           subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
 
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+        if: needs.dispatch.outputs.mode == 'prepare' && inputs.rebuild_recovery
+
+      - name: Prepare and scan the selected recovery pair
+        if: needs.dispatch.outputs.mode == 'prepare'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          az acr login --name "${ACR%.azurecr.io}" >/dev/null
+          bash deploy/install-trivy.sh
+          python3 deploy/recovery_images.py prepare
+
       - name: Scan final production images
+        if: needs.dispatch.outputs.mode == 'forward'
         run: |
           set -euo pipefail
           az acr login --name "${ACR%.azurecr.io}" >/dev/null
@@ -136,20 +199,25 @@ jobs:
     # tenant Environment (its `main`-only branch policy is the gate; its
     # environment-scoped variables carry the deploy identity and the parameter
     # set). Never runs on a PR.
-    needs: [validate, build]
+    needs: [validate, dispatch, build]
     # Dispatch-only. The deploy identity and parameter set are environment-scoped
     # variables, which GitHub does NOT expose to a job-level `if` — gating here on
     # `vars.AZURE_CLIENT_ID` would evaluate empty and skip the apply forever. The
     # real gate is the environment binding (its `main`-only branch policy) plus azure/login,
     # which fails loudly if the tenant's identity is not configured.
-    if: github.event_name == 'workflow_dispatch' && !inputs.prepare_images_only
+    if: >-
+      !cancelled() && !inputs.prepare_images_only
+      && needs.validate.result == 'success' && needs.dispatch.result == 'success'
+      && (needs.build.result == 'success' || needs.dispatch.outputs.mode == 'rollback')
     runs-on: ubuntu-latest
     # The bootstrap and optional conversion waits total 90 minutes at their
     # limits. Leave time for the what-if, full apply, revision guard, convergence,
     # preflight and diagnostics. Each final report also has its own short timeout.
     timeout-minutes: 150
     permissions:
+      actions: read
       contents: read
+      deployments: read
       id-token: write
     environment: ${{ inputs.environment }}
     env:
@@ -175,6 +243,7 @@ jobs:
       PREFLIGHT_VAULT_SOURCE: ${{ vars.PREFLIGHT_VAULT_SOURCE }}
       # Optional: unset reaches the preflight empty, which means its default.
       PREFLIGHT_TLS_EXPIRY_WINDOW_DAYS: ${{ vars.PREFLIGHT_TLS_EXPIRY_WINDOW_DAYS }}
+      DEPLOYMENT_MODE: ${{ needs.dispatch.outputs.mode }}
       ACR: ${{ vars.ACR_LOGIN_SERVER }}
       SAGE_ROOT: ${{ needs.build.outputs.sage_root }}
       BFF_ROOT: ${{ needs.build.outputs.bff_root }}
@@ -189,6 +258,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 0
 
       - uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
         with:
@@ -198,6 +268,17 @@ jobs:
 
       - name: Check database migration fence
         run: bash deploy/postgres-migration-guard.sh deploy "$RESOURCE_GROUP_NAME" "$POSTGRES_GENERATION"
+
+      - name: Select deployment images and verify recovery eligibility
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          if [ -n "$RECOVERY_RUN" ]; then
+            az acr login --name "${ACR%.azurecr.io}" >/dev/null
+            bash deploy/install-trivy.sh
+          fi
+          python3 deploy/recovery_images.py deploy
 
       - name: Scan final production images
         run: |
@@ -209,7 +290,16 @@ jobs:
       - name: What-if gate (preview; blocks on a Bicep error)
         # A malformed template fails what-if non-zero, so this gates the apply.
         run: |
-          az deployment sub what-if \
+          set -euo pipefail
+          preview=()
+          rollback=()
+          if [ "$DEPLOYMENT_MODE" = rollback ]; then
+            preview=(--no-pretty-print --output json)
+          fi
+          if [ "$DEPLOYMENT_MODE" = rollback ] || [ "$DEPLOYMENT_MODE" = landing ]; then
+            rollback=(--parameters @"$RUNNER_TEMP/release-existing-parameters.json")
+          fi
+          az deployment sub what-if ${preview[@]+"${preview[@]}"} \
             --location "$LOCATION" \
             --template-file infra/main.bicep \
             --parameters \
@@ -228,7 +318,12 @@ jobs:
               postgresAadAdminPrincipalName="$POSTGRES_AAD_ADMIN_PRINCIPAL_NAME" \
               sharepointSiteId="$SHAREPOINT_SITE_ID" \
               sharepointDriveId="$SHAREPOINT_DRIVE_ID" \
-              updatePgvectorExtension="$UPDATE_PGVECTOR_EXTENSION"
+              updatePgvectorExtension="$UPDATE_PGVECTOR_EXTENSION" ${rollback[@]+"${rollback[@]}"} > "$RUNNER_TEMP/release-what-if"
+          if [ "$DEPLOYMENT_MODE" = rollback ]; then
+            python3 deploy/recovery_images.py what-if
+          else
+            cat "$RUNNER_TEMP/release-what-if"
+          fi
 
       - name: Refresh Azure sign-in for registry verification
         uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
@@ -243,6 +338,11 @@ jobs:
       - name: Deploy (Bicep apply)
         id: apply
         run: |
+          set -euo pipefail
+          rollback=()
+          if [ "$DEPLOYMENT_MODE" = rollback ] || [ "$DEPLOYMENT_MODE" = landing ]; then
+            rollback=(--parameters @"$RUNNER_TEMP/release-existing-parameters.json")
+          fi
           az deployment sub create \
             --query properties.outputs --output json \
             --name "$ENVIRONMENT_NAME" \
@@ -264,10 +364,11 @@ jobs:
               postgresAadAdminPrincipalName="$POSTGRES_AAD_ADMIN_PRINCIPAL_NAME" \
               sharepointSiteId="$SHAREPOINT_SITE_ID" \
               sharepointDriveId="$SHAREPOINT_DRIVE_ID" \
-              updatePgvectorExtension="$UPDATE_PGVECTOR_EXTENSION" > "$RUNNER_TEMP/release-approval.json"
+              updatePgvectorExtension="$UPDATE_PGVECTOR_EXTENSION" ${rollback[@]+"${rollback[@]}"} > "$RUNNER_TEMP/release-approval.json"
 
       - name: Run the in-VNet Postgres bootstrap job
         id: bootstrap
+        if: env.DEPLOYMENT_MODE != 'rollback'
         # The bootstrap job creates the application managed-identity database roles
         # and pre-creates the extensions from inside the VNet (the server has no
         # public endpoint). It must complete before the apps can connect, so start
@@ -468,6 +569,7 @@ jobs:
         run: python3 deploy/release_images.py observe
 
       - name: Release verified migration fence after preflight
+        if: env.DEPLOYMENT_MODE != 'rollback'
         run: |
           set -euo pipefail
           STATE="$(az group show --name "$RESOURCE_GROUP_NAME" --query tags.casPostgresMigration -o tsv)"

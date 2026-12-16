@@ -183,17 +183,9 @@ def test_runtime_docs_fs_files_survive_the_dockerignore() -> None:
 def test_base_images_are_digest_pinned() -> None:
     """Every external image this Dockerfile resolves is pinned to a digest.
 
-    A floating tag lets two builds of the same commit start from different
-    bases. That matters here beyond ordinary reproducibility: the deploy
-    pipeline no longer smokes the image it pushes, resting instead on the CI run
-    for that commit having built from the same bases and the same locked
-    dependency sets.
-
-    The pins do not deliver byte-equality and this gate does not claim it -- the
-    apt layer floats, and is shared between the two builds only while the
-    layer cache serves it, which is at most the same UTC day. What a moving
-    base would break is the weaker guarantee the skip actually rests on, and it
-    would break it silently.
+    Digest pins keep the bases consistent between CI and deployment.
+    Debian package updates can still vary with the build date and cache.
+    The tenant workflow separately scans the pushed digests.
     """
     refs = external_image_refs(_dockerfile_text())
 

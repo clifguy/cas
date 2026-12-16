@@ -404,57 +404,39 @@ merge-group entry, and on a pull request when the image recipe or the embedding
 trial's surface changes (see [branch protection](branch_protection.md)), via the
 shared reusable [`build-images`](../../.github/workflows/build-images.yml)
 workflow with the push **disabled** — CI is the regression gate, not a publisher.
-A pull request that changes only application source skips that build; the `main`
-push builds and smokes the merged tree before any deploy can take it. The layer
-cache is written by the deploy arm and by the daily
-[`image-cache`](../../.github/workflows/image-cache.yml) build of `main`, not by
-CI runs, which only read it.
-The push to a registry happens in the deploy pipeline, because each tenant has
-its own Azure Container Registry: the `infra` workflow's `build` job calls the
-same reusable workflow with the push **enabled** and the tenant's Environment, so
-the artifact it provisions is built from the committed commit and lands in that
-tenant's registry.
+The daily [image-cache](../../.github/workflows/image-cache.yml) workflow
+also builds and smoke-tests both images without publishing them.
 
-**The smoke tests run on the CI arm only.** The deploy arm builds and pushes
-without re-running them, and two facts are what entitle it to. A deploy
-dispatches `origin/main` HEAD and refuses a commit whose own CI run is not
-green, so the commit it ships has already been through the arm that smokes —
-though note that rule lives in the operator tooling, not in this repository, and
-any `workflow_dispatch` reaches the build with the push on. And every base image
-both Dockerfiles resolve is digest-pinned, so a rebuild of that commit starts
-from the same bases and the same locked dependency sets rather than merely from
-the same recipe.
+For forward deployments, initial image preparation and landing, the
+`infra` build job calls the same workflow with push enabled for the selected
+tenant. Rollback skips that build. [Recovery preparation](#image-based-recovery)
+can separately rebuild the earlier source with the reviewed package update.
 
-Be precise about how far that second fact reaches, because it is easy to
-overstate. It is not byte-equality: the SAGE runtime stage installs its apt
-packages from moving indexes, so that layer is identical across the CI build and
-the deploy build only while the layer cache still serves it — and is rebuilt,
-possibly differently, once it does not. The build also keys that layer to the
-UTC date (the `APT_REFRESH` build arg), so the cache serves it only to builds on
-the same day: a deploy on a later day than its commit's `main` run re-resolves
-it even when every cache entry survives, picking up whatever Debian security
-fixes have been published since. The embedder weights come from a pinned model
-revision, and the implementation comes from the locked Transformers package.
-The cache preserves the apt layer while it survives on the same UTC day.
+The deploy skill normally checks CI for the current main revision before
+dispatch. A direct workflow dispatch can reach the push build without that
+check. Landing independently requires successful push CI for the exact main
+revision, including both scans, smoke tests and the embedding trial. It checks
+this after the forward build and before applying infrastructure.
 
-Which makes it worth knowing who fills that cache. It is written from two places
-only — the daily `image-cache` build of `main`, and the deploy dispatch itself —
-because those write the scope every other run reads, and once a day is enough to
-keep it warm. CI runs, on pull requests and on `main` alike, read that scope and
-never write to it, so a branch cannot warm the cache a deploy will use. A deploy
-reuses the apt layer only when that day's `image-cache` build or an earlier
-same-day deploy produced it, and otherwise rebuilds it. The repository's Actions
-cache is capped at 10 GB and evicts least-recently-used entries without
-reporting it; writing from every `main` push filled it and evicted the
-dependency layers every build relies on.
+**Smoke tests run on non-push builds.** The pinned base images and lockfiles
+keep application dependencies consistent. SAGE also pins its model revision.
+Both runtime images install Debian updates from moving package indexes.
+The `APT_REFRESH` argument keys those layers by UTC date. Cache eviction or
+a later build date can change the packages installed from the same commit.
 
-The CI smoke result describes a build of the source revision. The deployment
-job checks the actual pushed bytes separately. BuildKit reports each root
-digest. The job checks the release tag against that root and selects its
-Linux amd64 manifest, excluding attestations. Trivy scans the digest reference
+The daily build and tenant push builds write the shared layer cache. CI
+only reads it. A same-day build can reuse cached package layers until they
+are evicted. Writing on every main push previously displaced dependency
+layers from the repository's 10 GB Actions cache.
+
+The deployment job scans the pushed images separately. For forward images,
+BuildKit reports each root digest. The job checks the release tag against
+that root. Recovery uses verified immutable roots directly. In both cases
+the job selects each image's Linux amd64 manifest, excluding attestations. Trivy scans the digest reference
 with the same pinned binary, OS package selection, HIGH/CRITICAL threshold,
 fix availability and expiring exceptions as CI. A scanner error fails the gate.
-Immediately before apply the job resolves both tags again and validates both
+Immediately before apply the job resolves the selected pair again, checks
+the tags for forward images and validates both
 receipts against the workflow SHA, run, attempt, service, registry, platform,
 digests and scanner policy. Tags remain discovery aids. Both applications,
 bootstrap and maintenance pull by digest even if a tag later moves.
@@ -601,6 +583,73 @@ token. The resource-group `Contributor` role assigned in the bootstrap (§3)
 covers push to the registry in that group, so the push works as soon as the
 variable above is set.
 
+
+## Image-based recovery
+
+The `infra` workflow always runs the deployment logic on protected `main`.
+Recover a previously successful **forward** deployment of the same GitHub
+Environment using its workflow run ID and exact attempt. The workflow verifies
+both images against the successful tenant deployment job, the private scan and
+serving receipts produced during that attempt, the registry's immutable
+`linux/amd64` manifests and the matching Azure revision templates created
+during apply. If an artifact, historical revision or successful Environment
+status is missing, the selection is refused.
+
+Prepare and scan the recovery pair before the rollout window. To try the original
+pair, omit `rebuild_recovery` from this command. Set it only for a production
+revision with a reviewed patch in the protected workflow.
+
+```sh
+gh workflow run infra.yml --ref main -f environment="$environment" \
+  -f prepare_images_only=true -f recovery_run="$source_run" \
+  -f recovery_attempt="$source_attempt" -f rebuild_recovery=true
+```
+
+The patched preparation builds an archive of the verified source with the
+reviewed Debian package update applied to the two historical recipes. It
+executes neither historical workflow files nor host scripts from that source.
+Registry tags identify output from one preparation attempt; later jobs
+corroborate the recorded pair against the exact successful preparation job
+and resolve the immutable manifests directly. Retain the preparation run ID,
+attempt and private evidence. Preparations expire after seven days. Keep
+receipts, registry credentials and application configuration in the private
+tenant evidence store.
+
+A canceled workflow can leave an Azure job running. Before preparing vault
+data for rollback, check the tenant's maintenance and bootstrap execution
+histories. Wait for any running execution to finish and reconcile its effects.
+Keep the write freeze if the outcome is unknown. Both rollback and landing
+refuse active or unverified job state.
+
+Dispatch rollback only after the operator verifies data compatibility and
+authorizes the rollout. Omit `recovery_preparation` to scan and roll out the
+original pair directly when that pair passes current policy. Use the
+preparation reference for a patched pair.
+
+```sh
+gh workflow run infra.yml --ref main -f environment="$environment" \
+  -f recovery_run="$source_run" -f recovery_attempt="$source_attempt" \
+  -f recovery_preparation="$preparation_run-$preparation_attempt"
+```
+
+The rollout rechecks the pair using current scan policy before Bicep apply.
+The what-if gate rejects database changes. The workflow preserves the
+already-serving database generation and migration fence, updates the
+bootstrap and maintenance job image references, and skips bootstrap
+execution, conversion and extension updates on rollback. Check preflight and
+the serving receipts, then verify legacy configuration discovery, reads and
+traversal for each vault. If conversion started, reconcile the conversion
+report and the current database before resuming forward deployment. An image
+change leaves committed conversions and subsequent source and database writes
+in place. The normal forward dispatch omits all recovery inputs.
+
+Before enabling legacy conversion, require a successful preparation of the
+named historical deployment. Supply its source run, source attempt and
+preparation run-attempt alongside the conversion inputs. The workflow
+requires successful exact-main CI, independently rescans the recovery pair,
+then scans the forward pair. Any failed eligibility check stops before apply.
+
+
 ## Legacy vault conversion at landing
 
 The CAS-ADR-063 landing build reads vault declarations from Postgres. Merging it
@@ -636,6 +685,9 @@ current value throughout this deploy.
 
 ### Landing failures and recovery
 
+- **Eligibility refuses before apply.** Read the failing condition and retain
+  the private evidence for both pairs. The running images and vault data
+  remain as they were. Resolve the refusal before dispatching again.
 - **Conversion input omitted.** The new build starts with no legacy vaults
   loaded. Preflight fails on zero vaults. Dispatch again with the input enabled.
 - **The offline guard refuses.** No conversion request was sent to the
@@ -643,8 +695,8 @@ current value throughout this deploy.
   sole active revision before dispatching again.
 - **Phase 1 refuses.** Every dry-run report is printed and no vault changes.
   Convergence, preflight and fence release are skipped. The landing service
-  serves no vault. To restore service with the previous build, revert the
-  landing merge on `main`, then dispatch a build, scan and deploy from `main`.
+  serves no vault. To restore service, dispatch the prepared previous images
+  using [image-based recovery](#image-based-recovery).
 - **A schema was skipped.** Neither build serves it. If the job otherwise
   succeeded, the other vaults are already converted. For an expected vault,
   restore its missing legacy declaration to its folder. Dispatch `infra`
@@ -661,8 +713,8 @@ current value throughout this deploy.
   the run after the affected vault has committed. Its report lists the difference. Explain that
   difference before dispatching again. A later run reports this vault as already
   converted and skips it without repeating the comparison. Fix the cause and
-  dispatch again with conversion enabled, or redeploy the previous build via
-  a revert merge followed by a fresh dispatch. Conversion is additive and
+  dispatch again with conversion enabled, or follow the checks below before
+  dispatching the prepared previous images. Conversion is additive and
   leaves legacy config files in place. Recovery does not restore data.
 - **Preflight reports zero vaults after a successful conversion.** It may
   have reached a replica that started before the conversion. Run [preflight
@@ -784,7 +836,8 @@ Even if you have used none of these new features, these limits remain:
 
 - It cannot write optional edge types missing from the vault's definitions.
   Define the needed types via the single-vault maintenance workflow before
-  reverting `main`. The workflow needs the landing change to run.
+  deploying the previous images. Run this maintenance operation while the
+  landing image still serves.
 - Its staged-edge confirmation writes without a resolution policy, so the
   converted schema rejects the write. Leave staged edges unconfirmed while
   running the previous build.
@@ -801,7 +854,10 @@ Even if you have used none of these new features, these limits remain:
   converted. Configuration changes made under the previous build are not
   carried forward. Reapply them with `update_vault_config` after landing again.
 
-After preparing for those limits, revert and dispatch the previous build.
+After preparing for those limits, dispatch the verified previous images. Check
+legacy configuration discovery, reads and traversal before resuming normal
+traffic. Reconcile converted and unconverted vaults before dispatching the
+forward images again.
 
 ## Post-deploy preflight gate
 

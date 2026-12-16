@@ -288,7 +288,7 @@ def test_deployment_approval_contract() -> None:
             assert f"output {kind}{suffix} string = containerApps.outputs.{kind}{suffix}" in main
     # The exact generated config being fingerprinted carries the shared serving FQDN.
     assert module.count("'  host: ${postgresServerFqdn}'") == 2
-    assert "postgresServerFqdn: postgres.outputs.postgresServerFqdn" in main
+    assert "postgresServerFqdn: postgresServerFqdn" in main
 
 
 def test_convergence_failure_cannot_release_fence() -> None:
@@ -299,9 +299,12 @@ def test_convergence_failure_cannot_release_fence() -> None:
     preflight = names.index("Post-deploy preflight gate")
     release = names.index("Release verified migration fence after preflight")
     assert convergence < preflight < release
-    for i in (convergence, preflight, release):
+    for i in (convergence, preflight):
         assert steps[i].get("if", "success()") in ("success()", "${{ success() }}")
-        assert not steps[i].get("continue-on-error", False)
+    assert steps[release]["if"] == "env.DEPLOYMENT_MODE != 'rollback'"
+    assert all(
+        not steps[i].get("continue-on-error", False) for i in (convergence, preflight, release)
+    )
 
 
 def test_fake_az_is_a_standalone_script(tmp_path: Path) -> None:

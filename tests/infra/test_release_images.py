@@ -51,7 +51,8 @@ def test_gate_order() -> None:
             assert steps[position("deployment sub create")]["id"] == "apply"
             assert gate["if"] == "!cancelled() && steps.apply.outcome == 'success'"
             fence = steps[position("casPostgresMigration=serving")]
-            assert "if" not in fence and steps.index(fence) > steps.index(gate)
+            assert fence["if"] == "env.DEPLOYMENT_MODE != 'rollback'"
+            assert steps.index(fence) > steps.index(gate)
         else:
             assert "if" not in gate
         assert gate["run"].strip().endswith("python3 deploy/release_images.py " + action)
@@ -412,14 +413,15 @@ def test_preparation_cannot_apply() -> None:
     workflow = yaml.safe_load((ROOT / ".github/workflows/infra.yml").read_text())
     jobs = workflow["jobs"]
     assert workflow[True]["workflow_dispatch"]["inputs"]["prepare_images_only"]["default"] is False
-    assert (
-        jobs["prepare"]["if"]
-        == "github.event_name == 'workflow_dispatch' && inputs.prepare_images_only"
-    )
-    assert (
-        jobs["deploy"]["if"]
-        == "github.event_name == 'workflow_dispatch' && !inputs.prepare_images_only"
-    )
+    for job in ("prepare", "deploy"):
+        gate = jobs[job]["if"]
+        assert "needs.dispatch.result == 'success'" in gate
+        assert "needs.validate.result == 'success'" in gate
+        assert "needs.build.result == 'success'" in gate
+    assert "&& inputs.prepare_images_only" in jobs["prepare"]["if"]
+    assert "&& !inputs.prepare_images_only" in jobs["deploy"]["if"]
+    assert "needs.dispatch.outputs.mode == 'prepare'" in jobs["prepare"]["if"]
+    assert "needs.dispatch.outputs.mode == 'rollback'" in jobs["deploy"]["if"]
     steps = jobs["prepare"]["steps"]
     assert steps[-1]["run"].strip().endswith("python3 deploy/release_images.py scan")
     assert not any("deployment sub create" in step.get("run", "") for step in steps)
@@ -644,8 +646,6 @@ if [ "$FAILURE" = checksum ]; then printf x >> "$4"; fi
         assert not calls.exists() and not (tmp_path / "trivy/trivy").exists()
         return
     images = ["cas-sage:ci", "cas-bff:ci"]
-    if failure == images[0]:
-        images = images[:1]
     assert calls.read_text().splitlines() == [
         " ".join(["image", *EXPECTED_FLAGS, image]) for image in images
     ]

@@ -278,7 +278,7 @@ def test_main_wires_maintenance_module() -> None:
     assert "identity.outputs.sageIdentityId" in block, (
         "the maintenance module must consume the SAGE identity"
     )
-    assert "postgres.outputs.postgresServerFqdn" in block, (
+    assert "postgresServerFqdn: postgresServerFqdn" in block, (
         "the maintenance module must consume the Postgres server FQDN"
     )
     assert "sharepointSiteId: sharepointSiteId" in block, (
