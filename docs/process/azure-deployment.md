@@ -680,24 +680,107 @@ Use the `maintenance` workflow on `main` with command `convert_vault` and
 the vault id. By default it dry-runs. Set `apply=true` and retype the vault id
 in `confirm` to apply. Put any optional edge names to define in `target`,
 separated by spaces. The workflow surfaces the full execution report on success
-and failure. An already converted vault skips the comparison on later runs.
+and failure. A later run skips an already converted vault without repeating
+the comparison, unless `target` names an optional edge type (`covers`,
+`bundles_with` or `instantiated_from`). As a dry run, that run reports the
+definition it would add and compares nothing. Applied, it adds each named
+definition the vault lacks and samples traversals again. Both sides of that
+comparison are read after the conversion, so it does not replace the original
+report.
 Explain an unexpected traversal difference in the original report before
 dispatching either workflow again.
 
-Until you give up rollback, do not declare a new edge type, retire an optional
-built-in type or create a vault. Before rollback, read `list_edge_types` in
-each vault. For any vault-declared name with edges or staged candidates,
-remove those rows first or do not roll back.
+The workflow does not reload or restart the serving revision. For a vault the
+revision already serves, a definition added this way is not picked up until
+the vault is reloaded. Until then `list_edge_types` lists the new type as
+writable, writes of it are refused with `undeclared_edge_type`, and the
+built-in `covers` suggestion stays off without a warning. `get_vault_config`
+does not list the new type, and an `edge_type_registry` update built from
+that read removes the definition without a warning. After the workflow
+succeeds, call `reload_vault` for that vault before any other change to its
+configuration. It is on the maintenance surface (`/mcp_maint`, or
+`POST /sage_vaults/{vault_id}/maintenance/reload`). Reload when no ingest is
+in flight for that vault: abstraction in flight settles at
+`abstraction_interrupted` and is not run again until the next restart. A
+restart of the revision has the same effect as the reload. A vault the
+revision is not serving, such as one converted after the revision started, is
+loaded only by a restart. `reload_vault` answers `vault_not_found` for it.
+Restart the active revision with `az containerapp revision restart`.
 
-The previous build converts stored edge names through a fixed list. An edge
-with a vault-declared name can fail an edge read, and a single staged candidate
-with such a name fails the entire staged-edge list. Traversals omit those edges
-with only a warning. Vaults created on the landing build have no legacy
-configuration and are invisible to the previous build. If a vault retired an
-optional built-in type, the new trigger rejects the previous build's writes
-of that type with a raw database error.
+Until you give up rollback, do not declare a new edge type, declare an
+optional built-in type with a resolution policy other than `transitive_both`,
+retire an optional built-in type or create a vault.
 
-Even if you have used none of these new features, three limits remain:
+The previous build reads only these edge type names: `supersedes`,
+`derived_from`, `instantiated_from`, `covers`, `references`, `bundles_with`,
+`authoritative_for`, `depends_on`, `sync_target`, `retracts` and `merged_from`.
+Before rollback, while the landing build still serves, check each vault in
+`list_vaults` for any other name:
+
+1. Read `get_vault_stats` (`GET /sage_vaults/{vault_id}/stats`). Every key of
+   `by_edge_type` outside that list is a name with stored edges, and its value
+   is their count.
+2. Read `list_staging_edges` and note every item whose `edge_type` is outside
+   that list.
+
+Do not use `list_edge_types` for this check. It returns no counts, and its
+`auxiliary` origin also marks `covers`, `bundles_with` and `instantiated_from`,
+which the previous build reads. `get_vault_stats`, `get_vault_config` and
+`update_vault_config` are on the maintenance surface (`/mcp_maint`). The other
+tools named here are on `/mcp`.
+
+For each name found, either do not roll back or remove it in this order:
+
+1. Read `get_vault_config`. With `update_vault_config`, send back the complete
+   `edge_inference` section without any `tier_assignments` entry whose
+   `edge_type` is the name, and the complete `lifecycle` section with
+   `creates_edge` set to null on any transition that names it. Each section is
+   replaced whole. An inference rule that still names the type writes or
+   stages it again at a later ingest or `recompute_pipeline`, and any
+   reference that remains blocks step 4.
+2. List its edges with `search` (`target: "edges"`,
+   `filters: {"edge_type": "<name>"}`, `limit: 100`; the default is 10). Remove
+   each with `delete_edge` and repeat until `total_available` is 0.
+3. Dismiss each of its staged candidates. Pass the item's `id` from
+   `list_staging_edges` to `update_staging_edge` as `edge_id`, with
+   `action: "dismiss"`. Do not confirm them.
+4. Read `edge_type_registry.entries` from `get_vault_config` and send the list
+   back with `update_vault_config`, less the entry for the name. If
+   `list_edge_types` shows an `auxiliary` type that this read lacks, call
+   `reload_vault` first. The update replaces the whole list, so keep every
+   other entry, including `covers`, `bundles_with` and `instantiated_from`
+   where present. An entry left out is removed without a warning when nothing
+   uses it. The server refuses with `edge_type_in_use` while any edge, staged
+   candidate or configuration reference of the name remains. Once the update
+   succeeds, no new row of that name can be stored.
+
+Apply steps 1 and 4 to every other vault-declared name as well, even one with
+no rows yet. Those are the `edge_type_registry.entries` entries other than
+`covers`, `bundles_with` and `instantiated_from`. The landing build accepts
+writes until the previous build takes over, and a row stored after the check
+has the same effect as one found by it.
+
+If any step cannot be completed, do not roll back. Nothing can be cleaned up
+afterwards without landing again.
+
+On the previous build, an edge whose name is outside that list fails any edge
+search page that contains it and cannot be deleted. A single staged candidate
+with such a name fails the entire staged-edge list and cannot be dismissed or
+confirmed. Traversals omit those edges, with a warning only in the server
+log. Vaults created on the landing build have no legacy configuration and are
+invisible to the previous build.
+
+If a vault retired an optional built-in type, the new trigger rejects the
+previous build's writes of that type, edges and staged candidates alike. If a
+vault declares an optional built-in type with a resolution policy other than
+`transitive_both`, a foreign key rejects the previous build's edge writes of
+that type, because the previous build always writes that policy. A rejected
+edge write reaches the caller as an internal error (HTTP 500 over REST). The
+database message is in the server log. `list_edge_types` shows each type's
+`resolution_policy` and `writable` state. Before rollback, send a retired
+optional type's entry back with `writable: true`.
+
+Even if you have used none of these new features, these limits remain:
 
 - It cannot write optional edge types missing from the vault's definitions.
   Define the needed types via the single-vault maintenance workflow before
@@ -705,9 +788,18 @@ Even if you have used none of these new features, three limits remain:
 - Its staged-edge confirmation writes without a resolution policy, so the
   converted schema rejects the write. Leave staged edges unconfirmed while
   running the previous build.
+- Its batch ingest, with edge inference on (the default), stages a `covers`
+  candidate for a workflow file and a content file that share a filename code
+  when at least one of the two is in the batch. In a vault that does not
+  define `covers`, or that retired it, the converted schema rejects each
+  candidate. The files are still ingested, and the batch reports an
+  `edge_creation_failed` warning for each candidate.
 - It reads the legacy config. Read any changes made since landing via
   `get_vault_config` before rollback and reapply them to the legacy config
   as needed.
+- A second landing does not read the legacy config of a vault that is already
+  converted. Configuration changes made under the previous build are not
+  carried forward. Reapply them with `update_vault_config` after landing again.
 
 After preparing for those limits, revert and dispatch the previous build.
 
