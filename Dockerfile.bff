@@ -14,16 +14,12 @@
 # Run:    docker run -p 8001:8001 cas-bff          # boots on the baked smoke config
 # See docs/process/bff-container-image.md.
 
-# Base images are digest-pinned so two builds of one commit resolve the same
-# bases. The deploy path leans on that: the image the deploy pushes is not
-# smoke-tested itself, but is accepted on the strength of the CI run for that
-# commit having built from the same bases and the same locked dependency sets.
-#
-# This image reaches further than the SAGE one does. It installs no apt packages
-# and bakes no model weights, so the pins plus `package-lock.json` and `uv.lock`
-# cover every input the build resolves -- two builds of one commit really are
-# byte-identical here, cache or no cache. A moving tag would give that up
-# silently. Keep the readable tag ahead of the digest when bumping.
+# Digest pins and lockfiles keep base images and application dependencies
+# consistent across builds. Both runtimes resolve Debian updates from moving
+# indexes. APT_REFRESH keys the package layers by UTC date, so a rebuild can
+# produce different bytes. CI smoke-tests its build. The deployment workflow
+# scans the exact pushed digests separately before apply.
+# Keep the readable tag ahead of the digest when bumping.
 #
 # Every pin below sits on a FROM line, and has to stay on one. Dependabot's
 # docker ecosystem is what keeps these pins from ageing into missed upstream

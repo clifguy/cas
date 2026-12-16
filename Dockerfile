@@ -16,19 +16,12 @@
 # Override config at deploy time via SAGE_CONFIG_PATH. See
 # docs/process/container-image.md.
 
-# Base images are digest-pinned so two builds of one commit resolve the same
-# bases. The deploy path leans on that: the image the deploy pushes is not
-# smoke-tested itself, but is accepted on the strength of the CI run for that
-# commit having built from the same bases and the same locked dependency sets.
-#
-# Note what this does and does not buy. It does not make the build byte-identical
-# -- the runtime stage's apt layer resolves from moving indexes -- so that layer
-# is identical across two builds only while the layer cache serves it, and
-# rebuilt when it does not. The image workflow passes the date as the
-# APT_REFRESH build arg, so its same-day builds can share that layer and none
-# serves it more than a day stale.
-# The embedder uses a model snapshot pinned to a commit and the installed
-# Transformers implementation selected by the Python lockfile.
+# Digest pins and lockfiles keep base images and application dependencies
+# consistent across builds. Both runtimes resolve Debian updates from moving
+# indexes. APT_REFRESH keys the package layers by UTC date, so a rebuild can
+# produce different bytes. CI smoke-tests its build. The deployment workflow
+# scans the exact pushed digests separately before apply.
+# SAGE also pins the model revision and locks the Transformers package.
 # Keep the readable tag ahead of the digest when bumping.
 #
 # Every pin below sits on a FROM line, and has to stay on one. Dependabot's

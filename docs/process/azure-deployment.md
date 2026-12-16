@@ -404,57 +404,39 @@ merge-group entry, and on a pull request when the image recipe or the embedding
 trial's surface changes (see [branch protection](branch_protection.md)), via the
 shared reusable [`build-images`](../../.github/workflows/build-images.yml)
 workflow with the push **disabled** — CI is the regression gate, not a publisher.
-A pull request that changes only application source skips that build; the `main`
-push builds and smokes the merged tree before any deploy can take it. The layer
-cache is written by the deploy arm and by the daily
-[`image-cache`](../../.github/workflows/image-cache.yml) build of `main`, not by
-CI runs, which only read it.
-The push to a registry happens in the deploy pipeline, because each tenant has
-its own Azure Container Registry: the `infra` workflow's `build` job calls the
-same reusable workflow with the push **enabled** and the tenant's Environment, so
-the artifact it provisions is built from the committed commit and lands in that
-tenant's registry.
+The daily [image-cache](../../.github/workflows/image-cache.yml) workflow
+also builds and smoke-tests both images without publishing them.
 
-**The smoke tests run on the CI arm only.** The deploy arm builds and pushes
-without re-running them, and two facts are what entitle it to. A deploy
-dispatches `origin/main` HEAD and refuses a commit whose own CI run is not
-green, so the commit it ships has already been through the arm that smokes —
-though note that rule lives in the operator tooling, not in this repository, and
-any `workflow_dispatch` reaches the build with the push on. And every base image
-both Dockerfiles resolve is digest-pinned, so a rebuild of that commit starts
-from the same bases and the same locked dependency sets rather than merely from
-the same recipe.
+For forward deployments, initial image preparation and landing, the
+`infra` build job calls the same workflow with push enabled for the selected
+tenant. Rollback skips that build. [Recovery preparation](#image-based-recovery)
+can separately rebuild the earlier source with the reviewed package update.
 
-Be precise about how far that second fact reaches, because it is easy to
-overstate. It is not byte-equality: the SAGE runtime stage installs its apt
-packages from moving indexes, so that layer is identical across the CI build and
-the deploy build only while the layer cache still serves it — and is rebuilt,
-possibly differently, once it does not. The build also keys that layer to the
-UTC date (the `APT_REFRESH` build arg), so the cache serves it only to builds on
-the same day: a deploy on a later day than its commit's `main` run re-resolves
-it even when every cache entry survives, picking up whatever Debian security
-fixes have been published since. The embedder weights come from a pinned model
-revision, and the implementation comes from the locked Transformers package.
-The cache preserves the apt layer while it survives on the same UTC day.
+The deploy skill normally checks CI for the current main revision before
+dispatch. A direct workflow dispatch can reach the push build without that
+check. Landing independently requires successful push CI for the exact main
+revision, including both scans, smoke tests and the embedding trial. It checks
+this after the forward build and before applying infrastructure.
 
-Which makes it worth knowing who fills that cache. It is written from two places
-only — the daily `image-cache` build of `main`, and the deploy dispatch itself —
-because those write the scope every other run reads, and once a day is enough to
-keep it warm. CI runs, on pull requests and on `main` alike, read that scope and
-never write to it, so a branch cannot warm the cache a deploy will use. A deploy
-reuses the apt layer only when that day's `image-cache` build or an earlier
-same-day deploy produced it, and otherwise rebuilds it. The repository's Actions
-cache is capped at 10 GB and evicts least-recently-used entries without
-reporting it; writing from every `main` push filled it and evicted the
-dependency layers every build relies on.
+**Smoke tests run on non-push builds.** The pinned base images and lockfiles
+keep application dependencies consistent. SAGE also pins its model revision.
+Both runtime images install Debian updates from moving package indexes.
+The `APT_REFRESH` argument keys those layers by UTC date. Cache eviction or
+a later build date can change the packages installed from the same commit.
 
-The CI smoke result describes a build of the source revision. The deployment
-job checks the actual pushed bytes separately. BuildKit reports each root
-digest. The job checks the release tag against that root and selects its
-Linux amd64 manifest, excluding attestations. Trivy scans the digest reference
+The daily build and tenant push builds write the shared layer cache. CI
+only reads it. A same-day build can reuse cached package layers until they
+are evicted. Writing on every main push previously displaced dependency
+layers from the repository's 10 GB Actions cache.
+
+The deployment job scans the pushed images separately. For forward images,
+BuildKit reports each root digest. The job checks the release tag against
+that root. Recovery uses verified immutable roots directly. In both cases
+the job selects each image's Linux amd64 manifest, excluding attestations. Trivy scans the digest reference
 with the same pinned binary, OS package selection, HIGH/CRITICAL threshold,
 fix availability and expiring exceptions as CI. A scanner error fails the gate.
-Immediately before apply the job resolves both tags again and validates both
+Immediately before apply the job resolves the selected pair again, checks
+the tags for forward images and validates both
 receipts against the workflow SHA, run, attempt, service, registry, platform,
 digests and scanner policy. Tags remain discovery aids. Both applications,
 bootstrap and maintenance pull by digest even if a tag later moves.

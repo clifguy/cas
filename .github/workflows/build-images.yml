@@ -1,28 +1,15 @@
 name: build-images
 
-# Reusable container-image build. Builds the SAGE and CAS BFF images and — when
-# called with push enabled and the target registry configured — pushes the
-# {version}-{short-sha} lookup tag, plus a moving latest, to that tenant's
-# Azure Container Registry. Authoring the build once here keeps the two callers
-# from drifting.
+# CI and the daily image-cache workflow build and smoke-test both images
+# without pushing. The daily workflow also refreshes the shared layer cache.
+# For forward deployment, initial image preparation and landing, infra calls
+# this workflow with push enabled. It publishes the version and short SHA tag
+# plus latest to the tenant registry. Rollback skips this build. Recovery
+# preparation can build the reviewed earlier source in a separate job.
 #
-# The callers differ in one respect beyond the push. The CI workflow calls it
-# with push off and gets the container smoke tests (SMK/BSMK) — it is the
-# regression gate, and its images are discarded. It runs on every default-branch
-# push, and on a pull request only when the image recipe or the embedding
-# trial's surface changes. The deploy pipeline calls it with push on and skips
-# them: it is reached only for a commit whose own CI run concluded green, and
-# because every base image is digest-pinned, that run built from the same bases
-# and the same locked dependency sets. The images it builds are the artifact.
-# A third, scheduled caller (image-cache.yml) builds the default branch once a
-# day with push off to refresh the layer cache; it is the only caller that asks
-# for `write_cache`.
-#
-# One gap follows, and is deliberate rather than overlooked. Nothing in this
-# repository enforces the green-commit rule -- it lives in the operator tooling
-# that normally dispatches a deploy, and any workflow_dispatch reaches this
-# workflow with the push on. A dispatch that bypasses that tooling therefore
-# pushes an image no smoke test has seen.
+# Operator tooling normally checks main CI before dispatch. Landing also
+# requires successful CI on the exact main revision after this build and
+# before apply. The push build itself does not enforce that prerequisite.
 on:
   workflow_call:
     inputs:
@@ -339,12 +326,8 @@ jobs:
           python3 deploy/release_images.py local
 
       - name: Run container smoke tests (SAGE + BFF)
-        # Non-push arm only. The deploy caller reaches this workflow solely for
-        # a commit whose own CI run concluded green, and that run built from the
-        # same digest-pinned bases, and smoked the result -- so running the suite
-        # again here re-proves a settled fact against the clock. The one gap is
-        # that the green-commit rule is operator-side, not enforced here, so a
-        # dispatch that skips it ships an image these tests never saw.
+        # This tests the local build. The tenant workflow verifies the pushed
+        # digests against current scan policy before using them.
         if: ${{ !inputs.push }}
         env:
           SAGE_TEST_DOCKER: "1"

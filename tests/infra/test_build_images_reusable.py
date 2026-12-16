@@ -10,13 +10,9 @@ input/output contract is the single source the two callers share. The push
 authenticates through the OIDC deploy identity (no stored secret) and stays
 dormant until the registry coordinate is configured.
 
-The deploy arm does not re-run the smoke tests. It is reached only for a commit
-whose own CI run concluded green, and that run built from the same
-digest-pinned bases and the same locked dependency sets, then smoked the result
-— so a third execution would re-prove a settled fact against the clock. The
-pins do not make the two builds byte-identical (the apt layer floats, and is
-equal only while the layer cache serves it, which is at most the same UTC
-day); they make the recipe equal, which is what the skip rests on.
+Non-push builds run the smoke tests. The push build can resolve newer
+Debian packages, so the tenant workflow scans the pushed digests separately.
+Rollback skips the reusable build.
 
 These checks read the tracked workflow YAML only — no Actions runner or Azure
 tooling — so they run in the ordinary Python test job. The deployment-profile
@@ -200,10 +196,7 @@ def test_gha_cache_flags_require_exposed_runtime_credentials() -> None:
 def test_container_smoke_runs_only_on_the_non_push_arm() -> None:
     """The smoke step exists, and is gated off the deploy arm.
 
-    The deploy caller reaches this workflow only for a commit whose own CI run
-    concluded green, and that run built from the same digest-pinned bases and
-    the same locked dependency sets, then smoked the result. Running the suite a
-    third time on the push arm re-proves it against the clock.
+    Both CI and the daily cache refresh exercise the non-push arm.
     """
     smoke = [step for step in _steps() if _SMOKE_RE.search(_run_of(step))]
     assert len(smoke) == 1, (
