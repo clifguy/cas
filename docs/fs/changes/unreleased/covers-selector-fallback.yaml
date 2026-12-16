@@ -1,5 +1,0 @@
-classification: patch
-summary: >-
-  Clarify in the edge inference schema that a filename rule skipped for an
-  unsupported selector leaves the built-in tier-2 covers rule in force.
-for_callers: ""

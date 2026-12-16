@@ -2,7 +2,7 @@
   "title": "CAS Formal Substrate Manifest",
   "description": "Inventory and version tracking for the CAS Formal Substrate (CAS-ADR-008). Each artifact's version is the release MAJOR.MINOR in which it last changed, or null until a release first publishes it; no counter is assigned when a change is authored. revision_history is assembled per release: a change adds a numberless change record under changes/unreleased/, and the release step folds every unreleased record into one entry for the new release, newest first. Entries written before this scheme, which carry a substrate counter in their version field, follow the release entries and are kept verbatim.",
   "manifest_version": "1.0",
-  "manifest_date": "2026-12-11",
+  "manifest_date": "2026-12-16",
   "json_schema_dialect": "https://json-schema.org/draft/2020-12/schema",
   "organization": {
     "description": "The formal substrate is organized by component (SAGE, ROOT Harness) with domain-specific configuration files produced by domain instantiation documents. Each component directory contains configuration schemas (JSON Schema), API operation contracts (OpenAPI 3.1.0), and data model schemas (JSON Schema) as appropriate.",
@@ -18,7 +18,7 @@
       "path": "sage/vault_config.schema.json",
       "title": "SAGE Vault Configuration",
       "status": "draft",
-      "version": "3.11",
+      "version": "3.12",
       "role": "Root schema for SAGE vault configuration. A domain instantiation produces a single YAML file that validates against this schema.",
       "instantiation_checklist_items": [
         1
@@ -28,7 +28,7 @@
       "path": "sage/sage_core_config.schema.json",
       "title": "SAGE Core API Configuration",
       "status": "draft",
-      "version": "3.2",
+      "version": "3.12",
       "role": "Stack-wide configuration for the SAGE Core API process (CAS-ADR-030, CAS-ADR-042, CAS-ADR-043). Loaded once at process startup before any vault is registered; carries resources whose enforcement spans the whole SAGE process (the abstraction provider, its model, and the local provider's optional context-window override and clause (f) opener constraint), the deployment-profile marker that co-binds the adapter-port implementations for one deployment target, the durable-storage binding selector (postgres, the storage port's sole binding), the vault-source-store binding selector (filesystem default, tenant document-store alternative), the Postgres storage-engine connection parameters (non-secret; password from the environment), the optional OAuth resource-server auth binding (absent by default; non-secret issuer/audience coordinates when a deployment authenticates its callers), and the caller-local transfer channel block (the public endpoint base minted recipes embed, the one-time token lifetime, and how many refused deliveries an upload token survives; omitted by deployments that never mint recipes). The on-disk file is sage/config.yaml at the repo root.",
       "instantiation_checklist_items": []
     },
@@ -36,7 +36,7 @@
       "path": "sage/document_types.schema.json",
       "title": "SAGE Document Types",
       "status": "draft",
-      "version": "3.6",
+      "version": "3.12",
       "role": "Defines the doc_type enum for a vault's domain vocabulary. Tier 2 (the vocabulary itself), optional Tier 3 metadata_schema (per-doc_type structured metadata schema for tier3_metadata payloads), and optional unique_keys declaration (tier3_metadata fields whose values must be unique within the doc_type, enforced atomically by the storage substrate per CAS-ADR-031).",
       "instantiation_checklist_items": [
         2
@@ -66,7 +66,7 @@
       "path": "sage/edge_inference.schema.json",
       "title": "SAGE Edge Inference Configuration",
       "status": "draft",
-      "version": "2.3",
+      "version": "3.12",
       "role": "Defines three-tier edge inference model: tier assignments, inference rules, and staging table behavior.",
       "instantiation_checklist_items": [
         6
@@ -76,7 +76,7 @@
       "path": "sage/edge_type_registry.schema.json",
       "title": "SAGE Edge Type Registry",
       "status": "draft",
-      "version": "1.0",
+      "version": "3.12",
       "role": "Per-vault registry assigning a resolution_policy to every edge type used by the vault. Consulted at edge creation for write-time invariant enforcement and at traversal for chain-scoped resolution. See CAS-ADR-017.",
       "instantiation_checklist_items": []
     },
@@ -84,7 +84,7 @@
       "path": "sage/sage_core_api.openapi.yaml",
       "title": "SAGE Core API",
       "status": "draft",
-      "version": "3.11",
+      "version": "3.12",
       "role": "OpenAPI 3.1.0 specification for the SAGE Core API. Defines the REST surface for discovery, ingestion, lifecycle management, graph operations, access control, utilities, and the token-gated transfer endpoints (the byte legs of the caller-local transfer channel), plus the transfer recipe schemas the MCP tools return. Consumed by the ROOT Harness Integration Layer, MCP adapter, and CAS Application. Source authority: SAGE Architecture Reference Section 7.",
       "instantiation_checklist_items": []
     },
@@ -92,7 +92,7 @@
       "path": "cas_app_api.openapi.yaml",
       "title": "CAS Application API",
       "status": "draft",
-      "version": "3.11",
+      "version": "3.12",
       "role": "OpenAPI 3.1.0 specification for the CAS Application backend HTTP surface (mounted at the /app prefix). Defines directory scan and batch-ingest endpoints used by the CAS Application UI. Architecturally distinct from the SAGE Core API; the two specs are validated together by tests/sage/test_openapi_conformance.py and must respect URL-prefix boundaries (sage_core_api owns /sage_vaults/*, cas_app_api owns /app/*).",
       "instantiation_checklist_items": []
     },
@@ -100,7 +100,7 @@
       "path": "sage/sage_mcp_tools.catalog.json",
       "title": "SAGE MCP Tool Catalog",
       "status": "draft",
-      "version": "3.11",
+      "version": "3.12",
       "role": "The tools the SAGE MCP surfaces publish through tools/list: name, input and output schemas, annotations, and description, for the ordinary surface (/mcp) and the maintenance surface (/mcp_maint). Generated from the servers by scripts/dump_mcp_catalog.py and held to them by a test gate; the contract comparison reads it as the MCP half of the published contract.",
       "instantiation_checklist_items": []
     },
@@ -158,7 +158,7 @@
       "path": "root_harness/orchestration_api.openapi.yaml",
       "title": "ROOT Harness Orchestration API",
       "status": "draft",
-      "version": "3.0",
+      "version": "3.12",
       "role": "OpenAPI 3.1.0 specification for the ROOT Harness Orchestration API. Defines the REST surface for workflow triggering, status monitoring, human-in-the-loop interrupt resolution, agent registration, pipeline status queries, and real-time event streaming. Consumed by the CAS Application, MCP adapter, and CLI. Source authority: ROOT Harness Architecture Reference Section 2.5.",
       "instantiation_checklist_items": []
     },
@@ -197,6 +197,132 @@
   ],
   "deferred": [],
   "revision_history": [
+    {
+      "release": "3.12",
+      "date": "2026-12-16",
+      "changes": [
+        {
+          "classification": "minor",
+          "category": [
+            "capability",
+            "caller-adaptation"
+          ],
+          "summary": "Auxiliary edges use their stored near-endpoint policy when an unfiltered traversal starts from an inherited version. Retractions also suppress auxiliary edges with policy none on the retracting chain.",
+          "for_callers": "You can retract auxiliary edges even when their policy is none. An unfiltered traversal inherits an auxiliary first hop from another version only when the edge policy follows succession on the endpoint being walked."
+        },
+        {
+          "classification": "patch",
+          "summary": "Clarify in the edge inference schema that a filename rule skipped for an unsupported selector leaves the built-in tier-2 covers rule in force.",
+          "for_callers": ""
+        },
+        {
+          "classification": "minor",
+          "category": [
+            "capability",
+            "caller-adaptation"
+          ],
+          "summary": "Vault configuration declares, retires and removes auxiliary edge types. Definition changes and the configuration row commit together. Configuration reads include the auxiliary definitions.",
+          "for_callers": "Read the complete auxiliary set and its configuration version before editing the set. Pass that version as expected_config_version when writing the replacement. Resolve existing edges, staged candidates and configuration references before removing a type or changing its policy."
+        },
+        {
+          "classification": "minor",
+          "category": [
+            "capability"
+          ],
+          "summary": "Publish the built-in edge vocabulary through the REST API and ordinary MCP surface (CAS-ADR-063).",
+          "for_callers": "Use GET /sage_vaults/{vault_id}/edge-types or list_edge_types to discover the vault's relationship names, their meaning and resolution policy, and whether they can be written."
+        },
+        {
+          "classification": "minor",
+          "category": [
+            "operator-adaptation"
+          ],
+          "summary": "migrate_vault drops the two vector indexes earlier releases built over passage and document-surface embeddings, and new vaults are provisioned without them. Its description in sage_core_api.openapi.yaml and in the MCP tool catalog now covers retired indexes, and backfills_applied reports the step as drop_unread_vector_indexes. No operation, parameter or schema changes.",
+          "for_callers": "Operators: run migrate_vault once on each existing vault to drop two vector indexes that semantic search no longer reads. Vaults work unchanged until then, but keep paying the storage and write cost. Once it has run, and for a vault created under this release, rolling back to an earlier release first needs both indexes rebuilt, as the Postgres runtime guide describes. The hosted deployment offers no way to do that, so run migrate_vault on a hosted vault, or load a large new one, only once no such rollback is expected."
+        },
+        {
+          "classification": "minor",
+          "category": [
+            "capability",
+            "caller-adaptation"
+          ],
+          "summary": "A typed metadata field declared format date or date-time in a doc_type's metadata_schema now has date semantics (CAS-ADR-028). Writes are checked against the format and refused with the existing tier3_schema_violation. A catalog sort on such a field is chronological. A date-time filter literal matches by instant, and the tier3_metadata filter accepts a range object with gt, gte, lt and lte. A sort or range over doc_types declaring one field in different formats is refused. Descriptions change in sage_core_api.openapi.yaml, document_types.schema.json and the MCP tool catalog; no operation, parameter or schema shape changes. Claims the data-integrity exemption from the deprecation window, because accepting malformed dates stores wrong data.",
+          "for_callers": "Writes formerly accepted may now be refused. Where a vault declares a typed metadata field as format date, its value must be a full RFC 3339 date (2026-02-28); where it declares date-time, an RFC 3339 date-time with a timezone (2026-02-28T21:02:15Z or with an offset). Anything else is refused with tier3_schema_violation, on ingest, bulk ingest, dry run and metadata updates. This takes effect without a deprecation window under the data-integrity exemption. Values already stored are unchanged and stay readable, but a typed metadata update to a document holding a malformed one must also correct it. Those fields now sort chronologically, an exact date-time filter matches every spelling of the same instant, and both formats accept range filters, for example {\"gte\": \"2026-01-01\", \"lt\": \"2026-02-01\"}. Sorting by a field that document types declare in different formats, or that only some declare with a date format, now needs a doc_type filter. On a list of dates, the contains, any, all and none operators still compare text, but refuse an operand outside the declared format with invalid_filter_shape. Leap seconds are refused.",
+          "exemption": {
+            "kind": "data-integrity",
+            "reason": "Serving the old form lets callers store malformed dates and times that no reader can order or compare correctly."
+          }
+        },
+        {
+          "classification": "minor",
+          "category": [
+            "capability",
+            "caller-adaptation",
+            "operator-adaptation"
+          ],
+          "summary": "Enforce vault edge definitions, policies and write status in PostgreSQL. An edge type is accepted in a vault only where that vault defines it. covers, bundles_with and instantiated_from are no longer available in every vault. The withdrawal ships without a prior deprecation by the project owner's decision. It claims no exemption under CAS-ADR-008 clause 8.",
+          "for_callers": "Operators convert existing vaults with convert_vault. covers, bundles_with and instantiated_from are accepted only in a vault that defines them. A vault that already used one keeps it. Read a vault's edge types before writing, and define a missing one through the vault configuration. This change was not preceded by a deprecation."
+        },
+        {
+          "classification": "minor",
+          "category": [
+            "capability",
+            "caller-adaptation",
+            "operator-adaptation"
+          ],
+          "summary": "Store vault configurations in PostgreSQL and guard updates with a configuration version. Build services before committing the configuration (CAS-ADR-063).",
+          "for_callers": "Operators must run the additive convert_vault command for existing vaults before the updated server can serve them. To guard an edit, pass the version returned by get_vault_config as expected_config_version."
+        },
+        {
+          "classification": "minor",
+          "category": [
+            "capability",
+            "caller-adaptation"
+          ],
+          "summary": "Read edge names as strings and publish each vault's stored definitions through the existing discovery operation (CAS-ADR-063).",
+          "for_callers": "Use list_edge_types before selecting a relationship in a vault. Edge reads can return names outside the built-in set, and traversal, chain and edge-search filters return undeclared_edge_type for names the vault does not define."
+        },
+        {
+          "classification": "minor",
+          "category": [
+            "capability",
+            "caller-adaptation",
+            "operator-adaptation"
+          ],
+          "summary": "Vault-defined relationships can be inferred by filename matches and identifier mentions. Each rule uses its type and tier. Automatic edges carry the type’s resolution policy and required endpoint anchors.",
+          "for_callers": "Declare writable covers to receive built-in filename suggestions. The built-in rule is silent in vaults where covers is undefined or retired and never substitutes another type. Migration adds covers only to vaults that previously stored, staged, or referenced that name. A configured filename rule under covers replaces the built-in rule. A rule skipped for an unsupported selector does not replace the built-in rule. Identifier-mention rules assigned to tier 2 now stage candidates, and tier 3 no longer creates automatic edges, including for references. Rules with an unimplemented selector are skipped whole. Version-chain inference is unchanged by assigned tiers for supersedes. It writes at tier 1 or stages at tier 2 when chain repair would remove a non-version-chain edge. Confirming a staged supersedes still writes an ordinary edge with policy none and leaves the predecessor’s lifecycle unchanged. The batch infer_edges switch controls only version-chain and filename comparisons. Configured identifier-mention rules always run during indexing on batch and single ingest. Read mention edges or candidates after the response. The batch summary excludes them."
+        },
+        {
+          "classification": "minor",
+          "category": [
+            "caller-adaptation"
+          ],
+          "summary": "Staging confirmation uses the ordinary edge write and records the edge type's resolution policy and required endpoint anchors (CAS-ADR-063). Continuing to promote refused candidates would bypass production edge validation.",
+          "for_callers": "Confirmation refuses reserved edge types with `tbd_policy_edge`, equal endpoints with `self_referential_edge`, and staged `merged_from` or `retracts` candidates with `invalid_parameter`. A refused candidate stays available for dismissal."
+        },
+        {
+          "classification": "patch",
+          "summary": "Description and comment wording only. In orchestration_api.openapi.yaml the event-stream operation's description names the Streamable HTTP transport for MCP clients (CAS-ADR-034) in place of a phased stdio, SSE or WebSocket plan, the local server's description drops its phase label, and the header's related-ADR list adds CAS-ADR-034. In cas_app_api.openapi.yaml a YAML comment describes the session cookie as governing delegated access to the SAGE Core API, matching what the backend-for-frontend does: it signs the user in with the authorization-code flow and then acquires a delegated SAGE token from its session token cache. No operation, schema, parameter or response changes.",
+          "for_callers": ""
+        },
+        {
+          "classification": "minor",
+          "category": [
+            "operator-adaptation"
+          ],
+          "summary": "Production deployments verify both pushed manifests against private scan receipts and pin the serving apps and jobs to the scanned platform digests.",
+          "for_callers": "Provision the tenant registry before the first deployment. Manual applies now require sageDigest and bffDigest instead of imageTag."
+        },
+        {
+          "classification": "minor",
+          "category": [
+            "capability"
+          ],
+          "summary": "DocumentSummary and DocumentSummaryLight in sage_core_api.openapi.yaml gain version_token, the stored optimistic-concurrency token (CAS-ADR-038) that Document already carries. The response_mode description on search and the list_pending_metadata description in the MCP tool catalog say so. Each light row grows by the one short field; the inline budget and its degrade rule are unchanged. The search tool's limit and mode descriptions drop wording that its schema and its other descriptions already state. No parameter, operation or required list changes.",
+          "for_callers": "Document rows from search, traverse and list_pending_metadata now carry version_token, the same value get_document returns. Compare it for equality between two catalog listings to find documents that changed, and pass it as expected_version or expected_head_version. It is opaque and has no order."
+        }
+      ]
+    },
     {
       "release": "3.11",
       "date": "2026-12-11",
