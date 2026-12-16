@@ -1,9 +1,0 @@
-classification: minor
-category: [capability, caller-adaptation]
-summary: >-
-  Read edge names as strings and publish each vault's stored definitions through
-  the existing discovery operation (CAS-ADR-063).
-for_callers: >-
-  Use list_edge_types before selecting a relationship in a vault. Edge reads can
-  return names outside the built-in set, and traversal, chain and edge-search
-  filters return undeclared_edge_type for names the vault does not define.
