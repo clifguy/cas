@@ -19,6 +19,155 @@ ROOT = Path(__file__).resolve().parents[2]
 SERVICES = ("sage", "bff")
 
 
+def test_recovery_workflow_binds_dispatch_inputs_and_outputs():
+    infra = workflow("infra")
+    input_bindings = {
+        "DEPLOY_ENVIRONMENT": "environment",
+        "PREPARE_ONLY": "prepare_images_only",
+        "LANDING_CONVERSION": "convert_legacy_vaults",
+        "LANDING_ORDER": "convert_first_vaults",
+        "VECTOR_UPDATE": "update_pgvector_extension",
+        "RECOVERY_RUN": "recovery_run",
+        "RECOVERY_ATTEMPT": "recovery_attempt",
+        "RECOVERY_PREPARATION": "recovery_preparation",
+        "REBUILD_RECOVERY": "rebuild_recovery",
+    }
+    inputs = infra[True]["workflow_dispatch"]["inputs"]
+    assert set(input_bindings.values()) <= inputs.keys()
+    for variable, input_name in input_bindings.items():
+        assert infra["env"][variable] == f"${{{{ inputs.{input_name} }}}}"
+
+    dispatch = infra["jobs"]["dispatch"]
+    assert dispatch["if"] == "github.event_name == 'workflow_dispatch'"
+    step = dispatch["steps"][-1]
+    assert step["id"] == "inputs"
+    assert step["run"] == "python3 deploy/recovery_images.py dispatch"
+    assert dispatch["outputs"]["mode"] == "${{ steps.inputs.outputs.mode }}"
+
+    deploy = infra["jobs"]["deploy"]
+    for variable, input_name in {
+        "CONVERT_LEGACY_VAULTS": "convert_legacy_vaults",
+        "CONVERT_FIRST_VAULTS": "convert_first_vaults",
+        "UPDATE_PGVECTOR_EXTENSION": "update_pgvector_extension",
+    }.items():
+        assert deploy["env"][variable] == f"${{{{ inputs.{input_name} }}}}"
+    for variable in ("POSTGRES_GENERATION", "PREFLIGHT_EXPECTED_VAULTS", "PREFLIGHT_VAULT_SOURCE"):
+        assert deploy["env"][variable] == f"${{{{ vars.{variable} }}}}"
+
+    for name in ("dispatch", "prepare", "deploy"):
+        job = infra["jobs"][name]
+        assert not input_bindings.keys() & job.get("env", {}).keys()
+        protected = input_bindings.keys() | job.get("env", {}).keys()
+        for step in job["steps"]:
+            assert not protected & step.get("env", {}).keys(), (name, step.get("name"))
+
+
+def test_recovery_jobs_read_mode_and_build_outputs():
+    jobs = workflow("infra")["jobs"]
+    shared = {
+        "DEPLOYMENT_MODE": "${{ needs.dispatch.outputs.mode }}",
+        "ENVIRONMENT_NAME": "${{ vars.ENVIRONMENT_NAME }}",
+        "RESOURCE_GROUP_NAME": "${{ vars.RESOURCE_GROUP_NAME }}",
+        "ACR": "${{ vars.ACR_LOGIN_SERVER }}",
+        "SAGE_ROOT": "${{ needs.build.outputs.sage_root }}",
+        "BFF_ROOT": "${{ needs.build.outputs.bff_root }}",
+        "IMAGE_TAG": "${{ needs.build.outputs.image_tag }}",
+    }
+    for name in ("prepare", "deploy"):
+        assert jobs[name]["environment"] == "${{ inputs.environment }}"
+        assert shared.items() <= jobs[name]["env"].items(), name
+
+    build = jobs["build"]
+    assert build["uses"] == "./.github/workflows/build-images.yml"
+    assert build["with"] == {"push": True, "environment": "${{ inputs.environment }}"}
+    upstream = workflow("build-images")
+    passed_outputs = upstream[True]["workflow_call"]["outputs"]
+    for output, step_output in {
+        "sage_root": "roots.outputs.sage",
+        "bff_root": "roots.outputs.bff",
+        "image_tag": "ver.outputs.image_tag",
+    }.items():
+        assert passed_outputs[output]["value"] == f"${{{{ jobs.build.outputs.{output} }}}}"
+        assert upstream["jobs"]["build"]["outputs"][output] == f"${{{{ steps.{step_output} }}}}"
+
+
+def test_recovery_job_and_step_gates():
+    jobs = workflow("infra")["jobs"]
+    assert set(jobs["build"]["needs"]) == {"validate", "dispatch"}
+    assert (
+        jobs["build"]["if"]
+        == "needs.dispatch.outputs.mode == 'forward' || needs.dispatch.outputs.mode == 'landing'"
+    )
+    job_conditions = {
+        "prepare": (
+            "!cancelled() && inputs.prepare_images_only "
+            "&& needs.validate.result == 'success' && needs.dispatch.result == 'success' "
+            "&& (needs.build.result == 'success' || needs.dispatch.outputs.mode == 'prepare')"
+        ),
+        "deploy": (
+            "!cancelled() && !inputs.prepare_images_only "
+            "&& needs.validate.result == 'success' && needs.dispatch.result == 'success' "
+            "&& (needs.build.result == 'success' || needs.dispatch.outputs.mode == 'rollback')"
+        ),
+    }
+    for name, condition in job_conditions.items():
+        assert set(jobs[name]["needs"]) == {"validate", "dispatch", "build"}
+        assert " ".join(jobs[name]["if"].split()) == condition
+
+    prep_steps = jobs["prepare"]["steps"]
+    (buildx,) = [
+        step
+        for step in prep_steps
+        if step.get("uses", "").startswith("docker/setup-buildx-action@")
+    ]
+    assert buildx["if"] == "needs.dispatch.outputs.mode == 'prepare' && inputs.rebuild_recovery"
+    for name, mode in (
+        ("Prepare and scan the selected recovery pair", "prepare"),
+        ("Scan final production images", "forward"),
+    ):
+        (step,) = [step for step in prep_steps if step.get("name") == name]
+        assert step["if"] == f"needs.dispatch.outputs.mode == '{mode}'"
+        assert not step.get("continue-on-error")
+        if mode == "prepare":
+            assert step["env"]["GH_TOKEN"] == "${{ github.token }}"
+
+    deploy_steps = {step.get("name"): step for step in jobs["deploy"]["steps"]}
+    for name in (
+        "Check database migration fence",
+        "Select deployment images and verify recovery eligibility",
+        "Scan final production images",
+        "What-if gate (preview; blocks on a Bicep error)",
+        "Verify both scan receipts before apply",
+        "Deploy (Bicep apply)",
+    ):
+        assert "if" not in deploy_steps[name]
+        assert not deploy_steps[name].get("continue-on-error")
+    for name, condition, step_id in (
+        (
+            "Run the in-VNet Postgres bootstrap job",
+            "env.DEPLOYMENT_MODE != 'rollback'",
+            "bootstrap",
+        ),
+        ("Convert legacy vaults", "env.CONVERT_LEGACY_VAULTS == 'true'", "convert"),
+        (
+            "Release verified migration fence after preflight",
+            "env.DEPLOYMENT_MODE != 'rollback'",
+            None,
+        ),
+    ):
+        assert deploy_steps[name]["if"] == condition
+        assert deploy_steps[name].get("id") == step_id
+    assert (
+        deploy_steps["Select deployment images and verify recovery eligibility"]["env"]["GH_TOKEN"]
+        == "${{ github.token }}"
+    )
+    assert deploy_steps["Deploy (Bicep apply)"]["id"] == "apply"
+    assert (
+        deploy_steps["Compare serving revisions to private scan receipts"]["if"]
+        == "!cancelled() && steps.apply.outcome == 'success'"
+    )
+
+
 def pair(a, b):
     return {
         service: f"sha256:{letter * 64}" for service, letter in zip(SERVICES, (a, b), strict=True)
@@ -176,10 +325,12 @@ class RecoveryRunner:
         dispatch = self.run_step(self.jobs["dispatch"]["steps"][-1])
         if dispatch.returncode:
             return "dispatch", dispatch
-        mode = (self.runner / "output").read_text().strip().split("=", 1)[1]
-        assert mode == action
-        self.env["DEPLOYMENT_MODE"] = mode
+        output = (self.runner / "output").read_text().splitlines()
+        assert output == [f"mode={action}"]
+        mode = output[0].removeprefix("mode=")
         job = "prepare" if mode == "prepare" else "deploy"
+        assert self.jobs[job]["env"]["DEPLOYMENT_MODE"] == "${{ needs.dispatch.outputs.mode }}"
+        self.env["DEPLOYMENT_MODE"] = mode
         for step in self.jobs[job]["steps"]:
             if step.get("name") == "Converge the app tier":
                 break

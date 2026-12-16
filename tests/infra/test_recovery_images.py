@@ -198,24 +198,29 @@ def test_rollback_what_if_preserves_data_and_fence(changed, monkeypatch):
             preview["changes"][1] = drift
         else:
             preview["potentialChanges"] = [drift]
-    fence = {"path": "tags.casPostgresMigration", "propertyChangeType": "Modify"}
-    if changed == "fence":
-        group.update(changeType="Modify", delta=[fence])
-    if changed == "potential-fence":
-        preview["potentialChanges"] = [
-            {**group, "changeType": "Modify", "delta": [{"path": "tags", "children": [fence]}]}
-        ]
-    if changed == "tag-object":
-        group.update(
-            changeType="Modify",
-            delta=[
-                {
-                    "path": "tags",
-                    "before": {"casPostgresMigration": "serving:pg17"},
-                    "after": {},
-                }
-            ],
+    if changed in {"fence", "potential-fence", "tag-object"}:
+        # Keep both snapshots eligible so only the property delta can refuse rollout.
+        monkeypatch.setenv("POSTGRES_GENERATION", "pg17")
+        tags = {"casPostgresMigration": "serving:pg17"}
+        target = group
+        if changed == "potential-fence":
+            target = group.copy()
+            preview["potentialChanges"] = [target]
+        target.update(changeType="Modify", before={"tags": tags}, after={"tags": tags.copy()})
+        delta = {"path": "tags.owner", "propertyChangeType": "Modify"}
+        if changed == "tag-object":
+            delta.update(path="tags", before=tags.copy(), after=tags.copy())
+        target["delta"] = (
+            [{"path": "tags", "children": [delta]}] if changed == "potential-fence" else [delta]
         )
+        verify_rollback_preview(preview)
+        if changed == "tag-object":
+            delta["after"] = {}
+        else:
+            delta["path"] = "tags.casPostgresMigration"
+        with pytest.raises(ValueError, match="rollback preview includes a migration fence change"):
+            verify_rollback_preview(preview)
+        return
     if changed == "malformed-delta":
         group["delta"] = {}
     if changed == "malformed-potential-changes":
