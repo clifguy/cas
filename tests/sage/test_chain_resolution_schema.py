@@ -81,6 +81,7 @@ async def _seed(graph_store, *doc_ids: str) -> None:
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.usefixtures("optional_edge_types")
 async def test_cr_001_transitive_both_valid(graph_store, graph_ops_service):
     await _seed(graph_store, _id("a3"), _id("b2"))
 
@@ -274,6 +275,7 @@ async def test_cr_007_supersedes_with_anchors_rejected(graph_store, graph_ops_se
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.usefixtures("optional_edge_types")
 async def test_cr_008_retracts_shape_accepted(graph_store, graph_ops_service):
     await _seed(graph_store, _id("a3"), _id("b2"), _id("a7"))
     covers = (
@@ -382,6 +384,7 @@ async def test_cr_011_non_retracts_missing_target_rejected(graph_store, graph_op
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.usefixtures("optional_edge_types")
 async def test_cr_012_resolution_policy_frozen_on_row(graph_store, graph_ops_service):
     await _seed(graph_store, _id("a3"), _id("b2"))
 
@@ -432,44 +435,18 @@ async def test_retracts_missing_retracted_edge_id_rejected(graph_store, graph_op
 #
 # No built-in edge type maps to transitive_target in the frozen 11-row
 # registry. These tests construct a custom EdgeTypeRegistry that maps
-# AUTHORITATIVE_FOR -> TRANSITIVE_TARGET so the policy paths are exercised.
+# INSTANTIATED_FROM -> TRANSITIVE_TARGET so the policy paths are exercised.
 # ===========================================================================
 
-from sage.config import VaultConfig  # noqa: E402
-from sage.models.edge_registry import EdgeTypeRegistry  # noqa: E402
 from sage.services.graph_ops import GraphOpsService  # noqa: E402
-
-
-def _transitive_target_registry() -> EdgeTypeRegistry:
-    policies = {
-        EdgeType.SUPERSEDES: ResolutionPolicy.NONE,
-        EdgeType.RETRACTS: ResolutionPolicy.NONE,
-        EdgeType.MERGED_FROM: ResolutionPolicy.NONE,
-        EdgeType.DERIVED_FROM: ResolutionPolicy.TRANSITIVE_SOURCE,
-        EdgeType.INSTANTIATED_FROM: ResolutionPolicy.TRANSITIVE_BOTH,
-        EdgeType.REFERENCES: ResolutionPolicy.TRANSITIVE_BOTH,
-        EdgeType.COVERS: ResolutionPolicy.TRANSITIVE_BOTH,
-        EdgeType.BUNDLES_WITH: ResolutionPolicy.TRANSITIVE_BOTH,
-        EdgeType.DEPENDS_ON: ResolutionPolicy.TRANSITIVE_BOTH,
-        EdgeType.AUTHORITATIVE_FOR: ResolutionPolicy.TRANSITIVE_TARGET,
-        EdgeType.SYNC_TARGET: ResolutionPolicy.TBD,
-    }
-    return EdgeTypeRegistry(policies)
-
-
-def _tt_service(graph_store, minimal_config: VaultConfig) -> GraphOpsService:
-    return GraphOpsService(
-        graph_store, minimal_config, edge_type_registry=_transitive_target_registry()
-    )
-
 
 # ---------------------------------------------------------------------------
 # CR-046: transitive_target valid — accepted
 # ---------------------------------------------------------------------------
 
 
-async def test_cr_046_transitive_target_valid(graph_store, minimal_config):
-    service = _tt_service(graph_store, minimal_config)
+async def test_cr_046_transitive_target_valid(graph_store, minimal_config, target_edge_registry):
+    service = GraphOpsService(graph_store, minimal_config, target_edge_registry)
     await _seed(graph_store, _id("a3"), _id("b1"), _id("b2"))
     # Target chain: b1 <- b2
     from sage.models.schemas import Edge as _Edge
@@ -490,7 +467,7 @@ async def test_cr_046_transitive_target_valid(graph_store, minimal_config):
             LinkRequest(
                 source_id=_id("a3"),
                 target_id=_id("b2"),
-                edge_type=EdgeType.AUTHORITATIVE_FOR,
+                edge_type=EdgeType.INSTANTIATED_FROM,
                 target_valid_from_version=_id("b2"),
             )
         )
@@ -513,8 +490,10 @@ async def test_cr_046_transitive_target_valid(graph_store, minimal_config):
 # ---------------------------------------------------------------------------
 
 
-async def test_cr_047_transitive_target_missing_target_anchor(graph_store, minimal_config):
-    service = _tt_service(graph_store, minimal_config)
+async def test_cr_047_transitive_target_missing_target_anchor(
+    graph_store, minimal_config, target_edge_registry
+):
+    service = GraphOpsService(graph_store, minimal_config, target_edge_registry)
     await _seed(graph_store, _id("a3"), _id("b2"))
 
     with pytest.raises(EdgeAnchorPolicyViolationError) as exc_info:
@@ -522,7 +501,7 @@ async def test_cr_047_transitive_target_missing_target_anchor(graph_store, minim
             LinkRequest(
                 source_id=_id("a3"),
                 target_id=_id("b2"),
-                edge_type=EdgeType.AUTHORITATIVE_FOR,
+                edge_type=EdgeType.INSTANTIATED_FROM,
             )
         )
     assert exc_info.value.code == "edge_anchor_policy_violation"
@@ -535,8 +514,10 @@ async def test_cr_047_transitive_target_missing_target_anchor(graph_store, minim
 # ---------------------------------------------------------------------------
 
 
-async def test_cr_048_transitive_target_with_source_anchor_rejected(graph_store, minimal_config):
-    service = _tt_service(graph_store, minimal_config)
+async def test_cr_048_transitive_target_with_source_anchor_rejected(
+    graph_store, minimal_config, target_edge_registry
+):
+    service = GraphOpsService(graph_store, minimal_config, target_edge_registry)
     await _seed(graph_store, _id("a3"), _id("b2"))
 
     with pytest.raises(EdgeAnchorPolicyViolationError) as exc_info:
@@ -544,7 +525,7 @@ async def test_cr_048_transitive_target_with_source_anchor_rejected(graph_store,
             LinkRequest(
                 source_id=_id("a3"),
                 target_id=_id("b2"),
-                edge_type=EdgeType.AUTHORITATIVE_FOR,
+                edge_type=EdgeType.INSTANTIATED_FROM,
                 source_valid_from_version=_id("a3"),
                 target_valid_from_version=_id("b2"),
             )
@@ -558,8 +539,10 @@ async def test_cr_048_transitive_target_with_source_anchor_rejected(graph_store,
 # ---------------------------------------------------------------------------
 
 
-async def test_cr_049_transitive_target_anchor_outside_target_chain(graph_store, minimal_config):
-    service = _tt_service(graph_store, minimal_config)
+async def test_cr_049_transitive_target_anchor_outside_target_chain(
+    graph_store, minimal_config, target_edge_registry
+):
+    service = GraphOpsService(graph_store, minimal_config, target_edge_registry)
     await _seed(graph_store, _id("a3"), _id("b1"), _id("b2"), _id("c1"))
 
     # b2 supersedes b1 only. c1 is on a different chain.
@@ -581,7 +564,7 @@ async def test_cr_049_transitive_target_anchor_outside_target_chain(graph_store,
             LinkRequest(
                 source_id=_id("a3"),
                 target_id=_id("b2"),
-                edge_type=EdgeType.AUTHORITATIVE_FOR,
+                edge_type=EdgeType.INSTANTIATED_FROM,
                 target_valid_from_version=_id("c1"),
             )
         )

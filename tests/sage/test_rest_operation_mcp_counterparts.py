@@ -56,7 +56,6 @@ async def _serve(config_dict: dict, tmp_vault_dir: Path) -> AsyncIterator[tuple[
     await _initialize_services(
         app,
         config,
-        config_path=config_path,
         from_declaration=True,
         content_store_factory=lambda _brain: StubContentStore(),
     )

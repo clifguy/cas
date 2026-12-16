@@ -31,22 +31,25 @@ _FINGERPRINT = re.compile(r"^sha256:[0-9a-f]{64}$")
 
 
 @pytest.fixture
-async def app(minimal_vault_config_dict, tmp_vault_dir):
+async def app(minimal_vault_config_dict, tmp_vault_dir, declare_vault):
     config = VaultConfig.model_validate(minimal_vault_config_dict)
     app = create_app(config=config)
     # One store behind a factory, so projections survive a config reload.
     content_store = StubContentStore()
+    generation = await declare_vault(minimal_vault_config_dict)
     await _initialize_services(
         app,
         config,
         content_store_factory=lambda _brain_root: content_store,
         embedding_provider=StubEmbeddingProvider(),
         abstraction_provider=StubAbstractionProvider(),
+        from_declaration=True,
     )
     test_dir = tmp_vault_dir / "sources" / "test"
     test_dir.mkdir(parents=True, exist_ok=True)
     (test_dir / "sample.md").write_text("# Sample Document\n\nSample content.")
     (test_dir / "dependency.md").write_text("# Dependency\n\nDependency content.")
+    app.state.vault_registry[config.vault.id].config_generation = generation
     yield app
     try:
         await drain_vaults(app.state.vault_registry)
@@ -223,6 +226,7 @@ _READ_CALLS: dict[str, list[tuple[str, str, str, dict | None]]] = {
             {"filename": "sample.md", "source_type": "markdown"},
         ),
     ],
+    "EdgeVocabulary": [("list_edge_types", "GET", "/sage_vaults/test_vault/edge-types", None)],
     "StagingEdgeListResponse": [
         ("list_staging_edges", "GET", "/sage_vaults/test_vault/staging-edges", None),
     ],
@@ -430,6 +434,7 @@ _MCP_READ_CALLS: dict[str, dict] = {
     "list_headings": {"document_id": "{doc}"},
     "traverse": {"start_id": "{doc}"},
     "chain": {"document_id": "{doc}"},
+    "list_edge_types": {},
     "list_staging_edges": {},
     "verify_preconditions": {"document_id": "{doc}"},
     "verify_hashes": {"hashes": ["sha256:" + "0" * 64]},

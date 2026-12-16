@@ -39,7 +39,11 @@ from sage.mcp_server import (
 from sage.models.enums import EdgeType, PipelineStatus, SourceType
 from sage.models.schemas import Document, StagingEdge
 from tests.helpers.pipeline_wait import await_tool_idle
-from tests.sage.conftest import initialize_services_for_test
+from tests.sage.conftest import (
+    define_optional_edge_types,
+    initialize_services_for_test,
+    stored_test_edge,
+)
 
 _DOC_ID_RE = re.compile(r"^[0-9a-f]{8}_[a-z0-9_]+$")
 
@@ -226,6 +230,9 @@ async def single_vault(tmp_path):
         embedding_provider=StubEmbeddingProvider(),
         abstraction_provider=StubAbstractionProvider(),
     ) as services:
+        services.graph_ops_service._edge_type_registry = await define_optional_edge_types(
+            services.graph_store
+        )
         _mcp._vaults["test_vault"] = services
 
         # Create test source files
@@ -1937,7 +1944,7 @@ class TestSageDiscoverCatalog:
         and that the response shape arrives at the wire intact.
         """
         from sage.models.enums import EdgeType
-        from sage.models.schemas import Document, Edge
+        from sage.models.schemas import Document
 
         services, _ = single_vault
         gs = services.graph_store
@@ -1963,7 +1970,7 @@ class TestSageDiscoverCatalog:
         await gs.insert_document(_doc("t0157_src"))
         await gs.insert_document(_doc("t0157_tgt"))
         await gs.insert_edge(
-            Edge(
+            stored_test_edge(
                 id=str(uuid.uuid4()),
                 source_id=_id("t0157_src"),
                 target_id=_id("t0157_tgt"),

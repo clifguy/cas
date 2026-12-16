@@ -76,14 +76,18 @@ from sage.adapters.stubs import (
     StubContentStore,
     StubEmbeddingProvider,
 )
-from sage.config import VaultConfig, identifier_mention_pattern_warnings
+from sage.config import (
+    VaultConfig,
+    identifier_mention_pattern_warnings,
+)
 from sage.mcp_init import SAGEServices
+from sage.models.edge_registry import EdgeTypeRegistry
 from sage.models.enums import EdgeType, RationaleKind, SourceType
 from sage.models.schemas import Document, IngestRequest, LinkRequest
 from sage.services.batch_ingest import BatchIngestService, FileDescriptor
 from sage.services.identifier_mention_inference import (
     IDENTIFIER_MENTION_RATIONALE_PREFIX,
-    _identifier_mention_rules,
+    effective_mention_patterns,
     infer_identifier_mentions_for_document,
     plan_reference_reconcile,
 )
@@ -268,8 +272,23 @@ def _patterns_the_engine_would_apply(config: dict) -> list[dict]:
     information — leaving it in would red the pin on a config that spells
     out a default the engine treats as identical.
     """
-    patterns = _identifier_mention_rules(config.get("edge_inference"))
-    return [{k: v for k, v in pattern.items() if k != "enabled"} for pattern in patterns]
+    patterns = effective_mention_patterns(
+        config.get("edge_inference"), EdgeTypeRegistry.default(), []
+    )
+    return [
+        {k: v for k, v in pattern.items() if k != "enabled"}
+        for edge_type, _, pattern in patterns
+        if edge_type == "references"
+    ]
+
+
+def test_canonical_pattern_selection_requires_a_usable_references_assignment():
+    rule = {"method": "identifier_mention", "patterns": CAS_IDENTIFIER_MENTION_PATTERNS}
+    assignment = {"edge_type": "references", "tier": 1, "inference_rules": [rule]}
+    config = {"edge_inference": {"tier_assignments": [assignment]}}
+    assert _patterns_the_engine_would_apply(config) == CAS_IDENTIFIER_MENTION_PATTERNS
+    assignment["edge_type"] = "retracts"
+    assert _patterns_the_engine_would_apply(config) == []
 
 
 def test_cas_vault_config_matches_canonical_patterns() -> None:
@@ -1919,7 +1938,7 @@ def test_ts5_identifier_mention_pattern_warnings_flags_bad_patterns():
 def test_ts5_warning_pass_skips_patterns_the_vault_has_disabled():
     """A disabled pattern draws no warning, because it never runs.
 
-    ``_identifier_mention_rules`` -- the reader the engine itself applies --
+    Diagnostics and the planner share the enabled-pattern lookup. It
     drops disabled patterns before resolution, so the defects this pass flags
     cannot occur for one. Two arms make the silence attributable to the flag
     rather than to the pass having stopped looking: the identical pattern

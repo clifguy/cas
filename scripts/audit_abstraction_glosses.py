@@ -30,10 +30,9 @@ from dataclasses import dataclass
 
 from sage.adapters.abstraction_utils import AcronymGloss, find_unattested_acronym_glosses
 from sage.adapters.stubs import StubAbstractionProvider
-from sage.config import load_vault_config
 from sage.mcp_init import initialize_services
 from sage.services.passage_split import join_passages
-from sage.vault_management import config_path_for_vault
+from sage.vault_management import load_vault_config_by_id
 
 
 @dataclass(frozen=True)
@@ -126,19 +125,16 @@ def _print_report(findings: list[AuditFinding], total_audited: int) -> None:
 
 
 async def run(args: argparse.Namespace) -> int:
-    config_path = config_path_for_vault(args.vault_id)
-    if not config_path.exists():
-        print(f"vault config not found: {config_path}", file=sys.stderr)
+    config = await load_vault_config_by_id(args.vault_id)
+    if config is None:
+        print(f"vault config not found: vault {args.vault_id!r}", file=sys.stderr)
         return 2
-
-    config = load_vault_config(config_path)
 
     # Stub abstraction provider during services init so the production
     # provider does not lazy-load; the audit regenerates nothing.
     print(f"Loading SAGE services for vault {args.vault_id!r}...", flush=True)
     services = await initialize_services(
         config,
-        config_path=config_path,
         abstraction_provider=StubAbstractionProvider(),
     )
 

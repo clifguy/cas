@@ -12,6 +12,7 @@ from datetime import date, datetime
 from typing import Annotated, Any, Literal, Union
 
 from pydantic import (
+    MISSING,
     AfterValidator,
     AwareDatetime,
     BaseModel,
@@ -39,7 +40,6 @@ from sage.models.coverage import SelectionSummary as SelectionSummary
 from sage.models.enums import (
     CatalogSortBy,
     DryRunValidator,
-    EdgeType,
     FacetField,
     PipelineStatus,
     RationaleKind,
@@ -1300,7 +1300,7 @@ class Edge(BaseModel):
             "edge instance rather than a document (see retracted_edge_id)."
         ),
     )
-    edge_type: EdgeType = Field(description="Typed relationship between source and target.")
+    edge_type: str = Field(description="Typed relationship between source and target.")
     resolution_policy: ResolutionPolicy | None = Field(
         default=None,
         description=(
@@ -3160,7 +3160,7 @@ class LinkRequest(BaseModel):
             "for every other edge type."
         ),
     )
-    edge_type: EdgeType = Field(description="Typed relationship between source and target.")
+    edge_type: str = Field(description="Typed relationship between source and target.")
     source_valid_from_version: DocumentIdStr | None = Field(
         default=None,
         description=(
@@ -3316,7 +3316,7 @@ class BulkLinkItem(BaseModel):
             "for every other edge type."
         ),
     )
-    edge_type: EdgeType = Field(description="Typed relationship between source and target.")
+    edge_type: str = Field(description="Typed relationship between source and target.")
     source_valid_from_version: DocumentIdStr | None = Field(
         default=None,
         description=(
@@ -3459,7 +3459,7 @@ class BulkLinkItemResult(BaseModel):
             "`retracts` items (where the request also carries null)."
         ),
     )
-    edge_type: EdgeType = Field(description="Echoed from the request item for caller correlation.")
+    edge_type: str = Field(description="Echoed from the request item for caller correlation.")
     status: Literal["success", "error"] = Field(
         description=(
             "`success` if the per-item link committed (real-run) or would "
@@ -3616,7 +3616,7 @@ class TraverseRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     start_id: DocumentIdStr = Field(description="Document ID to start traversal from.")
-    edge_type: EdgeType | None = Field(
+    edge_type: str | None = Field(
         default=None,
         description=("Edge type to follow. If omitted, all edge types are traversed."),
     )
@@ -3734,8 +3734,8 @@ class ChainRequest(BaseModel):
             "both directions from this document."
         )
     )
-    edge_type: EdgeType = Field(
-        default=EdgeType.SUPERSEDES,
+    edge_type: str = Field(
+        default="supersedes",
         description=(
             "Edge type to follow. Defaults to `supersedes`, the version "
             "history of the document. The chain walk follows only this edge "
@@ -4121,14 +4121,13 @@ class RetrievalFilters(BaseModel):
             "filter."
         ),
     )
-    edge_type: EdgeType | None = Field(
+    edge_type: str | None = Field(
         default=None,
         description=(
             "Edge-only filter. Filter edges by edge_type (e.g., "
             '"references", "depends_on"). Valid only when target="edges". '
-            "Typed against the SAGE EdgeType enum so a typo like "
-            '"refrences" is rejected at validation time rather than '
-            "silently returning zero rows."
+            "Use list_edge_types to discover the vault's names. "
+            "An undefined name returns undeclared_edge_type."
         ),
     )
 
@@ -4894,7 +4893,7 @@ class EdgeHit(BaseModel):
         default=None,
         description=("Target document id. Null for retracts-type edges (CAS-ADR-017)."),
     )
-    edge_type: EdgeType = Field(description='Edge type (e.g., "references", "retracts").')
+    edge_type: str = Field(description='Edge type (e.g., "references", "retracts").')
     source_valid_from_version: str | None = Field(
         default=None,
         description="Source-chain anchor version (CAS-ADR-017). Omitted in light mode.",
@@ -5775,7 +5774,7 @@ class DriftEntry(BaseModel):
     """
 
     edge_id: EdgeIdStr = Field(description="Identifier of the drifted edge.")
-    edge_type: EdgeType = Field(
+    edge_type: str = Field(
         description="`sync_target` or `derived_from` (the two provenance-bearing edge types)."
     )
     source_id: DocumentIdStr = Field(description="Edge source document id (the dependent).")
@@ -6367,9 +6366,10 @@ class BatchIngestUploadMetadata(BaseModel):
     infer_edges: bool = Field(
         default=True,
         description=(
-            "When true, run two-phase edge inference across the batch after "
-            "ingestion (Tier 1 supersedes via version_chain; Tier 2 covers "
-            "via filename_code_match). When false, no edges are inferred."
+            "Runs the order-sensitive batch comparisons (version_chain and "
+            "filename_code_match) when true. Configured identifier-mention rules always run "
+            "during indexing on every batch or single ingest. No request can opt out. Read "
+            "mention edges or candidates after the response. The batch summary excludes them."
         ),
     )
     needs_review: bool = Field(
@@ -6462,6 +6462,7 @@ class EdgeWarning(BaseModel):
             "or filename the caller supplied, never a server-side resolved or "
             "staging location, the same spelling the `errors` entry for that "
             "file carries in `source_path`."
+            " Empty when a rule is skipped before it identifies a pair."
         ),
     )
     target: str = Field(
@@ -6473,6 +6474,7 @@ class EdgeWarning(BaseModel):
             "file carries in `source_path`. Both endpoints are reported as "
             "file references under that reason, including one that did "
             "resolve."
+            " Empty when a rule is skipped before it identifies a pair."
         ),
     )
     edge_type: str = Field(
@@ -6642,10 +6644,10 @@ class SummaryEvent(BaseModel):
     edge_warnings: list[EdgeWarning] | None = Field(
         default=None,
         description=(
-            "Warnings from post-ingest edge resolution, one entry per "
-            "affected edge; each names the source, target, edge type, a "
-            "machine-readable reason, and a human-readable detail. Present "
-            "only when warnings were produced."
+            "Warnings from batch edge planning and resolution. Each names the edge type, a "
+            "machine-readable reason, and a human-readable detail. Source and target are empty "
+            "when a rule is skipped before it identifies a pair. Present only when warnings "
+            "were produced."
         ),
     )
     dry_run: bool = Field(
@@ -6806,6 +6808,39 @@ class LastOptimizeSummary(BaseModel):
     fragments_merged: int = Field(description="Fragments merged by the most recent optimize.")
 
 
+class EdgeDefinition(BaseModel):
+    edge_type: str = Field(description="Edge type name, unique within the response.")
+    description: str = Field(
+        pattern=r"\S",
+        description="What the relationship means, read from source to target. Never blank.",
+    )
+    origin: Literal["standard", "auxiliary", "reserved"] = Field(
+        description=(
+            "standard (the same in every vault), auxiliary (defined by this vault) or reserved "
+            "(a held name that cannot be written). For display: do not reject a response over "
+            "a value you do not know."
+        )
+    )
+    resolution_policy: ResolutionPolicy = Field(
+        description="Resolution policy of the type; TBD for a reserved name."
+    )
+    writable: bool = Field(
+        description="Whether a new edge or staged candidate of this type is accepted."
+    )
+
+
+class EdgeVocabulary(BaseModel):
+    read_meta: ReadMeta = Field(
+        default_factory=ReadMeta.bodiless, description=_STAMPED_READ_META_DESCRIPTION
+    )
+    entries: list[EdgeDefinition] = Field(
+        description=(
+            "Every edge type the vault defines: standard, then auxiliary, then reserved, "
+            "each group ordered by edge_type."
+        )
+    )
+
+
 class VaultStatsResponse(BaseModel):
     total_documents: int = Field(description="Total number of documents in the vault.")
     by_lifecycle_status: dict[str, int] = Field(description="Document count per lifecycle status.")
@@ -6926,7 +6961,7 @@ class UpdateVaultConfigRequest(BaseModel):
     vault: dict | None = Field(
         default=None,
         description=(
-            "Replacement for the vault section of vault_config.yaml; "
+            "Replacement for the vault section of the vault configuration; "
             "structure per vault_config.schema.json. Omit to leave "
             "unchanged."
         ),
@@ -6970,33 +7005,45 @@ class UpdateVaultConfigRequest(BaseModel):
     abstraction: dict | None = Field(
         default=None,
         description=(
-            "Replacement for the abstraction section of vault_config.yaml. Omit to leave unchanged."
+            "Replacement for the abstraction section of the vault configuration. "
+            "Omit to leave unchanged."
         ),
     )
     retrieval_health: dict | None = Field(
         default=None,
         description=(
             "Replacement for the retrieval_health section of "
-            "vault_config.yaml. Omit to leave unchanged."
+            "the vault configuration. Omit to leave unchanged."
+        ),
+    )
+    timing: dict | None = Field(
+        default=None,
+        description="Replacement for the timing section. Omit to leave unchanged.",
+    )
+    edge_type_registry: dict = Field(
+        default=MISSING,
+        strict=True,
+        description=(
+            "Replace the complete auxiliary edge type set in entries and pass the config_version "
+            "from get_vault_config as expected_config_version when editing that set."
+        ),
+    )
+    expected_config_version: str = Field(
+        default=MISSING,
+        strict=True,
+        pattern=r"^[1-9][0-9]*$",
+        description=(
+            "Version returned by get_vault_config, as a positive decimal string. "
+            "Omit to skip the caller's version check."
         ),
     )
     dry_run: bool = Field(
         default=False,
         description=(
-            "When true, validate the merged config and "
-            "compute the would-be projection of which sections would "
-            "change plus destructive-change warnings, but do NOT write "
-            "the yaml or reload the registry. The response carries "
-            "`status='previewed'`, `dry_run=true`, `warnings` (always "
-            "populated when present), and a `preview` listing which "
-            "top-level sections would change. Note: vault-config updates "
-            "are a config mutation, not a document field mutation, so "
-            "the change surface is the existing `preview.changed_sections` "
-            "field rather than a separate `changes` block. "
-            "**On dry-run, `force` is a no-op**: dry-run never raises "
-            "`destructive_config_change`; warnings are always returned "
-            "in the response body so the caller can plan a follow-up "
-            "real-run with `force=true` if appropriate."
+            "Validate and preview the merged config without storing it or reloading services. "
+            "The response carries `status='previewed'`, `dry_run=true`, `warnings` and "
+            "`preview.changed_sections`. Force has no effect on a preview. Warnings report "
+            "destructive changes, stale versions and blocked auxiliary changes."
         ),
     )
 
@@ -7013,7 +7060,8 @@ class CreateVaultRequest(BaseModel):
             "written it is validated as a vault configuration, and each "
             "``adapter_defaults`` entry is checked by the adapter that reads "
             "it; a configuration that fails either is refused with "
-            "``vault_config_validation_error``."
+            "``vault_config_validation_error``. Optional edge_type_registry.entries "
+            "declares the vault's auxiliary edge types."
         )
     )
 
@@ -7042,16 +7090,22 @@ class UpdateVaultConfigResponse(BaseModel):
     status: Literal["updated", "previewed"] = Field(
         description=(
             "`updated` on a successful real-run write. `previewed` on a "
-            "dry-run preview; no yaml or registry state was "
+            "dry-run preview; no configuration or registry state was "
             "modified."
         )
+    )
+    config_version: str | None = Field(
+        default=None,
+        description="Committed configuration version, or the stored version for a preview.",
     )
     vault_id: VaultIdStr = Field(
         description="Id of the vault whose config was (or would be) updated."
     )
     warnings: list[str] = Field(
         description=(
-            "Destructive-change warnings. Populated when `force=true` "
+            "Configuration update warnings, including a stale version on a preview "
+            "or a committed update awaiting reload. Destructive-change warnings are "
+            "populated when `force=true` "
             "was used on a real-run to override the 409 rejection, OR "
             "when `dry_run=true` returned a preview that would trip "
             "destructive-change detection (dry-run always "
@@ -7062,7 +7116,7 @@ class UpdateVaultConfigResponse(BaseModel):
         default=False,
         description=(
             "True when the request set `dry_run=true`; in that "
-            "case no yaml or registry state was modified and `preview` "
+            "case no configuration or registry state was modified and `preview` "
             "carries the would-be projection of the config sections that "
             "would change. Note: vault-config updates are a config "
             "mutation, not a document field mutation, so the change "
@@ -7109,7 +7163,7 @@ class StagingEdge(BaseModel):
     id: EdgeIdStr = Field(description="Unique identifier for this staging edge.")
     source_id: DocumentIdStr = Field(description="Origin document id for the proposed edge.")
     target_id: DocumentIdStr = Field(description="Target document id for the proposed edge.")
-    edge_type: EdgeType = Field(description="Proposed edge type.")
+    edge_type: str = Field(description="Proposed edge type.")
     inference_evidence: str = Field(
         description=(
             "Free-text rationale produced by the inference strategy that "

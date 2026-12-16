@@ -38,6 +38,17 @@ on:
         required: false
         default: false
 
+      convert_legacy_vaults:
+        description: Run the one-time conversion of every legacy vault during the landing deploy.
+        type: boolean
+        required: false
+        default: false
+      convert_first_vaults:
+        description: Comma-separated vault ids to convert first, in the given order.
+        type: string
+        required: false
+        default: ''
+
 concurrency:
   # Serialize deploys to the same tenant; let different tenants run in parallel.
   # Never cancel an in-flight deploy.
@@ -133,13 +144,10 @@ jobs:
     # which fails loudly if the tenant's identity is not configured.
     if: github.event_name == 'workflow_dispatch' && !inputs.prepare_images_only
     runs-on: ubuntu-latest
-    # Covers the what-if gate, the full Bicep apply (managed Postgres is the long
-    # pole), the retry-inclusive bootstrap wait below, app-tier convergence, and
-    # the preflight gate — with headroom, so the bootstrap wait expiring reports
-    # its own failure rather than the runner killing the job mid-poll. The final
-    # report-only pgvector step carries its own short timeout so it cannot spend
-    # that headroom.
-    timeout-minutes: 60
+    # The bootstrap and optional conversion waits total 90 minutes at their
+    # limits. Leave time for the what-if, full apply, revision guard, convergence,
+    # preflight and diagnostics. Each final report also has its own short timeout.
+    timeout-minutes: 150
     permissions:
       contents: read
       id-token: write
@@ -175,6 +183,8 @@ jobs:
       # value stays on the job until the next deploy writes it again; off unless
       # the dispatch sets it.
       UPDATE_PGVECTOR_EXTENSION: ${{ inputs.update_pgvector_extension }}
+      CONVERT_LEGACY_VAULTS: ${{ inputs.convert_legacy_vaults }}
+      CONVERT_FIRST_VAULTS: ${{ inputs.convert_first_vaults }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -318,6 +328,88 @@ jobs:
             exit 1
           fi
 
+      - name: Convert legacy vaults
+        id: convert
+        if: env.CONVERT_LEGACY_VAULTS == 'true'
+        env:
+          AZURE_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID }}
+          AZURE_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
+          AZURE_SUBSCRIPTION_ID: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+        run: |
+          set -euo pipefail
+          bash deploy/azure-federated-signin.sh
+          SAGE_APP="$(az deployment sub show --name "$ENVIRONMENT_NAME" \
+            --query properties.outputs.sageContainerAppName.value -o tsv)"
+          SAGE_REVISION="$(az deployment sub show --name "$ENVIRONMENT_NAME" \
+            --query properties.outputs.sageContainerAppRevision.value -o tsv)"
+          test -n "$SAGE_APP" && test -n "$SAGE_REVISION" || exit 1
+
+          # An active previous revision could still write to a legacy vault.
+          GUARD_DEADLINE=$(( $(date +%s) + 300 ))
+          OFFLINE_WINDOW=false
+          while [ "$(date +%s)" -lt "$GUARD_DEADLINE" ]; do
+            REMAINING=$(( GUARD_DEADLINE - $(date +%s) ))
+            [ "$REMAINING" -gt 0 ] || break
+            if ACTIVE_REVISIONS="$(timeout "$REMAINING" az containerapp revision list \
+              --name "$SAGE_APP" --resource-group "$RESOURCE_GROUP_NAME" --all \
+              --query '[?properties.active == `true`].name' -o tsv)" &&
+              [ "$ACTIVE_REVISIONS" = "$SAGE_REVISION" ]; then
+              OFFLINE_WINDOW=true
+              break
+            fi
+            REMAINING=$(( GUARD_DEADLINE - $(date +%s) ))
+            [ "$REMAINING" -gt 0 ] || break
+            sleep "$(( REMAINING < 5 ? REMAINING : 5 ))"
+          done
+          if [ "$OFFLINE_WINDOW" != true ]; then
+            echo "Conversion stopped: the approved SAGE revision is not the sole active revision."
+            exit 1
+          fi
+
+          MAINTENANCE_JOB="$(az deployment sub show --name "$ENVIRONMENT_NAME" \
+            --query properties.outputs.maintenanceJobName.value -o tsv)"
+          test -n "$MAINTENANCE_JOB"
+          # Update merges env into the persistent template. Clear the single-vault fields.
+          REPLICA_TIMEOUT=3600
+          RETRY_LIMIT=0
+          az containerapp job update \
+            --name "$MAINTENANCE_JOB" --resource-group "$RESOURCE_GROUP_NAME" \
+            --set-env-vars "SAGE_MAINTENANCE_COMMAND=convert_vault" \
+              "SAGE_CONVERT_ALL=true" "SAGE_CONVERT_FIRST=$CONVERT_FIRST_VAULTS" \
+              "SAGE_CONVERT_APPLY=true" "SAGE_CONVERT_CONFIRM=all" \
+              "SAGE_CONVERT_VAULT_ID=" "SAGE_CONVERT_DEFINE=" \
+            --replica-retry-limit "$RETRY_LIMIT" --output none
+          EXECUTION="$(az containerapp job start \
+            --name "$MAINTENANCE_JOB" --resource-group "$RESOURCE_GROUP_NAME" \
+            --query name -o tsv)"
+          echo "execution=$EXECUTION" >> "$GITHUB_OUTPUT"
+          test -n "$EXECUTION"
+          echo "Started vault conversion job execution: $EXECUTION"
+
+          POLL_SLACK=300
+          POLL_BUDGET=$(( REPLICA_TIMEOUT * (RETRY_LIMIT + 1) + POLL_SLACK ))
+          POLL_DEADLINE=$(( $(date +%s) + POLL_BUDGET ))
+          STATUS=""
+          while [ "$(date +%s)" -lt "$POLL_DEADLINE" ]; do
+            bash deploy/azure-federated-signin.sh --if-stale
+            STATUS="$(az containerapp job execution show \
+              --name "$MAINTENANCE_JOB" --resource-group "$RESOURCE_GROUP_NAME" \
+              --job-execution-name "$EXECUTION" --query properties.status -o tsv || true)"
+            echo "vault conversion job status: ${STATUS:-unknown}"
+            case "$STATUS" in
+              Succeeded|Failed|Degraded|Stopped) break ;;
+            esac
+            sleep 10
+          done
+          # Immediate console excerpt. The final report step reads the full execution log.
+          az containerapp job logs show \
+            --name "$MAINTENANCE_JOB" --resource-group "$RESOURCE_GROUP_NAME" \
+            --execution "$EXECUTION" --container maintenance --tail 100 || true
+          if [ "$STATUS" != Succeeded ]; then
+            echo "Vault conversion did not succeed (last status: ${STATUS:-unknown})."
+            exit 1
+          fi
+
       - name: Converge the app tier
         # Validate both apps against this successful deployment before activating
         # or restarting its approved revisions. Preflight owns serving readiness.
@@ -383,6 +475,26 @@ jobs:
             GROUP_ID="$(az group show --name "$RESOURCE_GROUP_NAME" --query id -o tsv)"
             az tag update --resource-id "$GROUP_ID" --operation Merge --tags "casPostgresMigration=serving:$POSTGRES_GENERATION" --output none
           fi
+
+      - name: Report the vault conversion
+        if: ${{ !cancelled() && (steps.convert.outcome == 'success' || steps.convert.outcome == 'failure') }}
+        continue-on-error: true
+        timeout-minutes: 5
+        env:
+          AZURE_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID }}
+          AZURE_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
+          AZURE_SUBSCRIPTION_ID: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+          CONVERT_EXECUTION: ${{ steps.convert.outputs.execution }}
+        run: |
+          set -uo pipefail
+          test -n "$CONVERT_EXECUTION" || exit 0
+          bash deploy/azure-federated-signin.sh --if-stale || true
+          LOG_CUSTOMER_ID="$(az deployment sub show --name "$ENVIRONMENT_NAME" \
+            --query properties.outputs.logAnalyticsCustomerId.value -o tsv || true)"
+          MAINTENANCE_JOB="$(az deployment sub show --name "$ENVIRONMENT_NAME" \
+            --query properties.outputs.maintenanceJobName.value -o tsv || true)"
+          az extension add --name log-analytics --yes --only-show-errors || true
+          bash deploy/convert-vault-report.sh "$LOG_CUSTOMER_ID" "$MAINTENANCE_JOB" "$CONVERT_EXECUTION"
 
       - name: Report the cloud database's pgvector version
         # Report-only and last: surfaces the bootstrap job's pgvector version

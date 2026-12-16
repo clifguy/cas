@@ -19,12 +19,14 @@ scope (see *Out of scope*); the skill halts if the tenant's Environment does not
 
 ## Inputs
 
-`/deploy <domain> [--dry-run] [--allow-red-main] [--update-pgvector-extension]`
+`/deploy <domain> [--dry-run] [--allow-red-main] [--update-pgvector-extension] [--convert-legacy-vaults [--convert-first-vaults <ids>]]`
 
 - `<domain>` — the tenant domain. Resolved to a GitHub Environment via the map below.
 - `--dry-run` — inspect preconditions once, report CI readiness and the would-be command, then stop without waiting or dispatching.
 - `--allow-red-main` — explicitly bypass a known non-success, pending or absent CI run with a visible warning. It does not bypass failed API/auth reads or other preconditions.
 - `--update-pgvector-extension` — set the workflow's `update_pgvector_extension` input, so this deploy's database bootstrap job updates the `vector` extension to the library on the server. Use it only as part of the procedure in `docs/process/postgres-entra-bootstrap.md` (Updating the pgvector extension); the deploy without it never updates the extension.
+- `--convert-legacy-vaults` — enable the one-time legacy vault conversion for an authorized landing deploy. The workflow input defaults to false.
+- `--convert-first-vaults <ids>` — supply one comma-separated argument in priority order for the landing conversion. With conversion enabled and no list, the vaults convert in id order.
 
 ### Domain → GitHub Environment map
 
@@ -63,8 +65,10 @@ Step 1. Every `gh` command below is `gh -R "$repo" …`.
 Parse `<domain>` from the arguments and look it up in the map. On a miss, halt:
 `Unknown tenant domain '<domain>'. Known: resurrection.church, cor.org.` Detect the `--dry-run` flag.
 
-Resolve `env` (e.g., `resurrection.church` → `cor-prod`). Detect the `--allow-red-main` and
-`--update-pgvector-extension` flags alongside `--dry-run`.
+Resolve `env` (e.g., `resurrection.church` → `cor-prod`). Detect `--allow-red-main`,
+`--update-pgvector-extension`, and `--convert-legacy-vaults` alongside `--dry-run`.
+When conversion is selected, read the optional argument to `--convert-first-vaults`
+as a single comma-separated value and preserve its order in `first_vaults`.
 
 ### Step 1 — Preconditions
 
@@ -108,7 +112,7 @@ Resolve `env` (e.g., `resurrection.church` → `cor-prod`). Detect the `--allow-
 ### Step 2 — Dispatch (fire on invocation)
 
 **Dry-run:** print the resolved `env`, the `origin/main` SHA + subject, and the exact command that
-*would* run, then stop. Do not dispatch.
+*would* run, including any selected pgvector and conversion inputs, then stop. Do not dispatch.
 
 **Revalidate immediately before dispatch.** Fetch `origin/main` again and compare its full SHA with the one checked. If it changed, report the new SHA/subject and repeat Step 1.3 for that revision within the original wait deadline. Do not dispatch a new main using an older SHA's green run. Revalidate the exact-SHA newest CI run/attempt even when main is unchanged. If the deadline has elapsed, report pending and stop; do not dispatch. An explicit `--allow-red-main` still requires a fresh known-state warning for the new SHA.
 
@@ -123,6 +127,18 @@ gh -R "$repo" workflow run infra.yml -f environment="$env" --ref main
 deploys the committed default branch. With `--update-pgvector-extension`, append
 `-f update_pgvector_extension=true` to that command (and show it in the dry-run's would-be
 command); without the flag, pass nothing, so the input keeps its `false` default.
+
+With `--convert-legacy-vaults`, append `-f convert_legacy_vaults=true`.
+When the caller also supplies `--convert-first-vaults`, append
+`-f convert_first_vaults="$first_vaults"`. Include both selected inputs in the
+dry-run command. An empty list converts in vault-id order. The list only takes
+effect when conversion is enabled. Use the tenant's existing `POSTGRES_GENERATION`.
+See the [landing procedure](../../process/azure-deployment.md#legacy-vault-conversion-at-landing)
+for report and recovery instructions. If the report shows an unexpected traversal
+difference, explain it before dispatching again. The affected vault has already
+committed, and a later run skips it without repeating the comparison.
+If the run fails after a vault commits and before comparison completes,
+it reports that vault as converted and not compared.
 
 ### Step 3 — Resolve the run id
 
@@ -145,8 +161,9 @@ may establish its eventual outcome, clearly separated from checked-revision succ
 
 Launch a **silent** polling loop through the selected host adapter execution/session mechanisms described
 in Step 1.3, mirroring the `/merge` wait-loop discipline: zero stdout on non-terminal ticks, exactly one terminal line. Poll
-`gh run view "$RUN_ID" --json status,conclusion` every ~30s. The deploy job's own timeout is 45 min;
-add build time, so set the loop ceiling to ~50 min (3000s).
+`gh run view "$RUN_ID" --json status,conclusion` every ~30s. The deploy job allows 150 minutes,
+including bootstrap and conversion. Add five minutes for the build and set the
+monitor ceiling to 155 minutes (9300 seconds).
 
 On every poll retain and verify the run id, actual full SHA and event. Known
 nonterminal states wait within the original monitor deadline; completed states

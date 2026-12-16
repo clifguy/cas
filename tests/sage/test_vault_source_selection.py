@@ -45,19 +45,16 @@ def test_vss_001_document_store_leg_routes_dispatch_through_fake(monkeypatch, tm
     """
     fake = select_vault_source_binding(monkeypatch, "document_store")
     assert fake is not None
-    fake.store["probe_vault"] = b"vault:\n  id: probe_vault\n"
+    fake.sources["probe.txt"] = b"retained probe"
 
     store = build_stack_vault_source_store(SageCoreConfig(), vault_root=tmp_path)
-    discovered = store.discover()
-
     assert isinstance(store, DocumentStoreVaultSourceStore)
-    assert [d.vault_id for d in discovered] == ["probe_vault"]
-    assert all(d.config_path is None for d in discovered)
+    assert store.read_source("probe_vault", tmp_path, "probe.txt") == b"retained probe"
 
     second = select_vault_source_binding(monkeypatch, "document_store")
     assert second is not fake
     rebuilt = build_stack_vault_source_store(SageCoreConfig(), vault_root=tmp_path)
-    assert rebuilt.discover() == []
+    assert not rebuilt.source_exists("probe_vault", tmp_path, "probe.txt")
 
 
 def test_vss_002_filesystem_leg_overrides_config_and_wires_nothing(monkeypatch, tmp_path):

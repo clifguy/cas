@@ -21,12 +21,11 @@ import typing
 import pytest
 import yaml
 
-from sage.config import SageCoreConfig, StackDocumentStoreConfig, VaultConfig
+from sage.config import SageCoreConfig, StackDocumentStoreConfig
 from sage.vault_source_binding import (
     _RMTREE_MAX_ATTEMPTS,
     _VALID_BACKENDS,
     VAULT_SOURCE_BACKEND_ENV_VAR,
-    DiscoveredVault,
     DocumentStoreVaultSourceStore,
     FilesystemVaultSourceStore,
     SupportsSourceDownloadUrl,
@@ -129,83 +128,6 @@ def test_vsb_070_download_url_capability_is_binding_scoped(tmp_path):
 
     ds = DocumentStoreVaultSourceStore(StackDocumentStoreConfig(), client=object())
     assert isinstance(ds, SupportsSourceDownloadUrl)
-
-
-def test_vsb_003_filesystem_store_discovers_and_loads(tmp_path, minimal_vault_config_dict):
-    """The filesystem store discovers every vault under its root and loads each
-    config, with the loaded ``VaultConfig.vault.id`` matching the directory and a
-    ``config_path`` pointing at the real on-disk file. An empty or missing root
-    yields no vaults.
-
-    Anti-coincidental-pass: assert the loaded id and the on-disk path, not just a
-    count — a store that returned empty ``DiscoveredVault``s or wrong ids would
-    pass a length-only check.
-    """
-    root = tmp_path / "vaults"
-    _materialize_vault(root, "vault_b", minimal_vault_config_dict)
-    _materialize_vault(root, "vault_a", minimal_vault_config_dict)
-
-    store = FilesystemVaultSourceStore(root)
-    discovered = store.discover()
-    assert [d.config_path.parent.name for d in discovered] == ["vault_a", "vault_b"]  # sorted
-
-    loaded_ids = []
-    for d in discovered:
-        assert d.config_path.is_file()
-        config = store.load_config(d)
-        assert isinstance(config, VaultConfig)
-        loaded_ids.append(config.vault.id)
-    assert loaded_ids == ["vault_a", "vault_b"]
-
-    # Empty and missing roots both discover nothing (no raise).
-    assert FilesystemVaultSourceStore(tmp_path / "empty").discover() == []
-    (tmp_path / "empty").mkdir()
-    assert FilesystemVaultSourceStore(tmp_path / "empty").discover() == []
-
-
-def test_vsb_004_filesystem_store_write_load_delete_round_trip(tmp_path, minimal_vault_config_dict):
-    """``write_config`` persists a config atomically at the located path,
-    ``load_config`` reads back an equal ``VaultConfig``, ``config_locator``
-    returns that path, and ``delete_config`` removes it (idempotently).
-
-    Anti-coincidental-pass: assert no ``.yaml.tmp`` artifact is left behind, so a
-    non-atomic or partial write is caught, and read the value back through
-    ``load_config`` rather than just checking the file exists.
-    """
-    root = tmp_path / "vaults"
-    store = FilesystemVaultSourceStore(root)
-    vault_id = "round_trip"
-    cfg = copy.deepcopy(minimal_vault_config_dict)
-    cfg["vault"]["id"] = vault_id
-
-    expected_path = store.config_locator(vault_id)
-    assert expected_path == root / vault_id / "vault_config.yaml"
-
-    store.write_config(vault_id, cfg)
-    assert expected_path.is_file()
-    # No temp-file residue from the atomic write.
-    assert list(expected_path.parent.glob("*.yaml.tmp")) == []
-
-    loaded = store.load_config(DiscoveredVault(config_path=expected_path))
-    assert loaded.vault.id == vault_id
-    assert loaded.vault.name == cfg["vault"]["name"]
-
-    store.delete_config(vault_id)
-    assert not expected_path.exists()
-    store.delete_config(vault_id)  # idempotent: a second delete does not raise
-
-
-def test_vsb_005_filesystem_store_rejects_pathless_discovered_vault(tmp_path):
-    """``load_config`` on a ``DiscoveredVault`` with no ``config_path`` raises a
-    clear ``ValueError`` rather than silently mis-resolving.
-
-    Boundary: the filesystem binding has no way to load a config without a path;
-    failing loud here surfaces a binding/caller mismatch instead of an obscure
-    ``None``-path error deeper in the loader.
-    """
-    store = FilesystemVaultSourceStore(tmp_path)
-    with pytest.raises(ValueError, match="config_path"):
-        store.load_config(DiscoveredVault(config_path=None))
 
 
 # ---------------------------------------------------------------------------

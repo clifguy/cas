@@ -27,7 +27,8 @@ router = APIRouter(route_class=WireRoute, tags=["Retrieval"])
             "`semantic_query_too_long`: the semantic query exceeds the finite embedding "
             "tokenizer work limit. `detail.max_characters` and `detail.actual_characters` "
             "give the limit and received Unicode code points. Shorten or split the query; "
-            "keyword queries do not use this embedding limit.",
+            "keyword queries do not use this embedding limit.\n\n"
+            "`undeclared_edge_type`: the vault does not define the requested edge type.",
         ),
         404: {
             "model": ErrorResponse,

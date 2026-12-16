@@ -15,7 +15,6 @@ and unconditionally. Test IDs follow VSB-DS-NNN (Vault-Source Binding, Document
 Store).
 """
 
-import copy
 import hashlib
 import subprocess
 import sys
@@ -27,9 +26,8 @@ import httpx
 import pytest
 
 import sage.vault_source_document_store as graph_module
-from sage.config import StackDocumentStoreConfig, VaultConfig
+from sage.config import StackDocumentStoreConfig
 from sage.vault_source_binding import (
-    DiscoveredVault,
     DocumentStoreVaultSourceStore,
     VaultRootEscapeError,
 )
@@ -74,92 +72,6 @@ def _minimal_office_package(path: Path) -> Path:
         package.writestr("[Content_Types].xml", "<Types/>")
         package.writestr("word/document.xml", "<w:document/>")
     return path
-
-
-def test_vsb_ds_001_write_discover_load_round_trip(minimal_vault_config_dict):
-    """``write_config`` persists each vault's declaration; ``discover`` returns a
-    pathless ``DiscoveredVault`` per vault carrying its id; ``load_config``
-    resolves an equal ``VaultConfig`` from that id.
-
-    Anti-coincidental-pass: assert ``config_path is None`` *and* ``vault_id`` is
-    populated *and* the loaded ``vault.name`` matches what was written — a binding
-    that round-tripped nothing, lost the id, or returned a path would fail. This
-    is exactly the startup lifespans' ``discover()`` -> ``load_config(discovered)``
-    path, the headline acceptance criterion's real route.
-    """
-    fake = _FakeGraphClient()
-    store = _binding(fake)
-    for vid in ("vault_b", "vault_a"):
-        cfg = copy.deepcopy(minimal_vault_config_dict)
-        cfg["vault"]["id"] = vid
-        cfg["vault"]["name"] = vid.replace("_", " ").title()
-        store.write_config(vid, cfg)
-
-    discovered = store.discover()
-    assert [d.vault_id for d in discovered] == ["vault_a", "vault_b"]  # sorted
-    assert all(d.config_path is None for d in discovered)
-
-    loaded = {}
-    for d in discovered:
-        vc = store.load_config(d)
-        assert isinstance(vc, VaultConfig)
-        loaded[d.vault_id] = vc.vault.name
-    assert loaded == {"vault_a": "Vault A", "vault_b": "Vault B"}
-
-
-def test_vsb_ds_002_config_locator_returns_none():
-    """The document-store binding has no filesystem path, so ``config_locator``
-    returns ``None`` exactly.
-
-    Anti-coincidental-pass: assert ``is None`` (not falsy) — a binding that
-    returned a ``Path`` would silently break the lifespans' ``config_path``-None
-    threading and the ``config_path is not None`` guards in the registry/config
-    rollback paths.
-    """
-    store = _binding(_FakeGraphClient())
-    assert store.config_locator("any_vault") is None
-
-
-def test_vsb_ds_003_delete_removes_and_is_idempotent(minimal_vault_config_dict):
-    """``delete_config`` removes the declaration so ``discover`` no longer lists
-    it, and a second delete does not raise.
-
-    Anti-coincidental-pass: assert the vault disappears from ``discover`` (not
-    just that delete returned) and that the repeated delete is a no-op.
-    """
-    fake = _FakeGraphClient()
-    store = _binding(fake)
-    store.write_config("v", minimal_vault_config_dict)
-    assert [d.vault_id for d in store.discover()] == ["v"]
-
-    store.delete_config("v")
-    assert store.discover() == []
-    store.delete_config("v")  # idempotent: a second delete does not raise
-
-
-def test_vsb_ds_004_load_config_requires_vault_id():
-    """``load_config`` on a ``DiscoveredVault`` with no ``vault_id`` raises a
-    clear ``ValueError`` rather than mis-resolving.
-
-    Anti-coincidental-pass: match on ``vault_id`` in the message, so a failure for
-    an unrelated reason would not pass. The document-store analog of the
-    filesystem binding's pathless rejection (VSB-005).
-    """
-    store = _binding(_FakeGraphClient())
-    with pytest.raises(ValueError, match="vault_id"):
-        store.load_config(DiscoveredVault(config_path=None, vault_id=None))
-
-
-def test_vsb_ds_004b_load_config_missing_item_fails_loud():
-    """``load_config`` for a vault_id absent from the store raises
-    ``FileNotFoundError`` rather than returning a degenerate config.
-
-    Boundary: a vault deleted between ``discover`` and ``load`` (or a caller
-    passing an unknown id) surfaces loudly instead of silently mis-resolving.
-    """
-    store = _binding(_FakeGraphClient())
-    with pytest.raises(FileNotFoundError, match="ghost"):
-        store.load_config(DiscoveredVault(config_path=None, vault_id="ghost"))
 
 
 # --------------------------------------------------------------------------
@@ -573,13 +485,13 @@ def test_vsb_ds_060_delete_source_tree_removes_the_vault_folder(minimal_vault_co
     """
     fake = _FakeGraphClient()
     store = _binding(fake)
-    store.write_config("v", minimal_vault_config_dict)
-    assert [d.vault_id for d in store.discover()] == ["v"]
+    fake.store["v"] = b"legacy declaration"
+    assert fake.list_vault_ids() == ["v"]
 
     store.delete_source_tree("v", None)
 
     assert fake.deleted_trees == ["v"]
-    assert store.discover() == []
+    assert fake.store == {}
 
 
 def test_vsb_ds_061_delete_source_tree_idempotent(minimal_vault_config_dict):
@@ -587,13 +499,13 @@ def test_vsb_ds_061_delete_source_tree_idempotent(minimal_vault_config_dict):
     the client tolerates a missing folder."""
     fake = _FakeGraphClient()
     store = _binding(fake)
-    store.write_config("v", minimal_vault_config_dict)
+    fake.store["v"] = b"legacy declaration"
 
     store.delete_source_tree("v", None)
     store.delete_source_tree("v", None)  # idempotent second pass
 
     assert fake.deleted_trees == ["v", "v"]
-    assert store.discover() == []
+    assert fake.store == {}
 
 
 # --------------------------------------------------------------------------
@@ -629,7 +541,7 @@ def test_vsb_ds_009_close_closes_http_client():
     assert client._http.is_closed is True
 
 
-def test_vsb_ds_010_client_issues_scoped_authenticated_requests():
+def test_vsb_ds_010_client_issues_scoped_authenticated_requests(tmp_path):
     """Each operation issues the expected method against a site/drive-scoped path
     carrying a bearer token.
 
@@ -660,8 +572,10 @@ def test_vsb_ds_010_client_issues_scoped_authenticated_requests():
 
     assert client.list_vault_ids() == ["vault_a"]
     assert client.read_config_bytes("vault_a") == b"vault:\n  id: vault_a\n"
-    client.write_config_bytes("vault_a", b"vault:\n  id: vault_a\n")
-    client.delete_config("vault_a")
+    source = tmp_path / "source.txt"
+    source.write_bytes(b"source")
+    client.upload_source("vault_a", "source.txt", source)
+    client.delete_tree("vault_a")
 
     scope = f"/sites/{_SITE}/drives/{_DRIVE}/root"
     methods = {r.method for r in seen}
@@ -675,7 +589,7 @@ def test_vsb_ds_010_client_issues_scoped_authenticated_requests():
 
     # The PUT and the content read both target the file content endpoint.
     put = next(r for r in seen if r.method == "PUT")
-    assert str(put.url).endswith("/vaults/vault_a/vault_config.yaml:/content")
+    assert str(put.url).endswith("/vaults/vault_a/source.txt:/content")
 
 
 def test_vsb_ds_005_list_vault_ids_skips_folders_without_config():
@@ -723,11 +637,11 @@ def test_vsb_ds_011_fail_closed_and_404_tolerant():
 
     absent = _client(lambda r: httpx.Response(404))
     assert absent.read_config_bytes("v") is None
-    absent.delete_config("v")  # 404 on delete is tolerated, no raise
+    absent.delete_tree("v")  # 404 on delete is tolerated, no raise
 
     broken = _client(lambda r: httpx.Response(500, text="boom"))
     with pytest.raises(SourceStoreRefusalError, match="500"):
-        broken.delete_config("v")
+        broken.delete_tree("v")
 
 
 def test_vsb_ds_012_single_retry_on_throttle():

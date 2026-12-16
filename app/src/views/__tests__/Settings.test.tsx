@@ -84,7 +84,7 @@ describe('Settings view — vault-config flow', () => {
 
   it('sends a section-keyed payload to updateVaultConfig on save and renders the success affordance', async () => {
     vi.mocked(getVaultConfig).mockResolvedValue(makeVaultConfig());
-    vi.mocked(updateVaultConfig).mockResolvedValue({ status: 'ok', vault_id: 'example_vault', warnings: [] });
+    vi.mocked(updateVaultConfig).mockResolvedValue({ status: 'ok', vault_id: 'example_vault', config_version: '2', warnings: [] });
     const { user } = renderSettings();
     await waitFor(() => expect(screen.getByText('TestVault')).toBeInTheDocument());
 

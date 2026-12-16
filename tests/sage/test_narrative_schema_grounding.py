@@ -479,6 +479,12 @@ def contract_vocabulary() -> frozenset[str]:
             names |= set(inspect.signature(tool).parameters)
     names |= set(_all_registered_tools())
     names |= _vault_config_names()
+    # The published example carries the built-in names referenced in prose.
+    # The open EdgeType schema accepts additional names declared by each vault.
+    edge_example = json.loads(
+        (_SUBSTRATE / "examples" / "edge_vocabulary.example.json").read_text()
+    )
+    names.update(entry["edge_type"] for entry in edge_example["entries"])
     names |= _error_codes()
     names |= set(BASE_LIFECYCLE_STATES) | set(BASE_LIFECYCLE_ACTIONS)
     return frozenset(names)
@@ -650,7 +656,7 @@ UNRESOLVED_IDENTIFIERS: Final[dict[tuple[str, str], dict[str, str]]] = {
         "template_id": "document-id placeholder in the worked derived_from example",
     },
     ("sage_core", "create_vault"): {
-        "sage_vaults": "on-disk vault directory, not a contract node",
+        "PostgreSQL": "database where vault configurations are stored",
         "vault_config": "the per-vault YAML file, not a contract node",
     },
     ("sage_core", "get_default_vault_config"): {
@@ -715,9 +721,6 @@ UNRESOLVED_IDENTIFIERS: Final[dict[tuple[str, str], dict[str, str]]] = {
     },
     ("sage_core", "list_staging_edges"): {
         "by_source_document": "vault-config value for staging_review_grouping",
-        "content_reference": "vault-config value for an edge-inference method",
-        "identifier_mention": "vault-config value for an edge-inference method",
-        "re_ingestion": "vault-config value for an edge-inference method",
     },
     ("sage_core", "migrate_vault"): {},
     ("sage_core", "read_projection"): {
@@ -741,7 +744,7 @@ UNRESOLVED_IDENTIFIERS: Final[dict[tuple[str, str], dict[str, str]]] = {
         "by_lifecycle": "generated view directory under storage_root",
     },
     ("sage_core", "reload_vault"): {
-        "vault_config": "the per-vault YAML file, not a contract node",
+        "PostgreSQL": "database where vault configurations are stored",
     },
     ("sage_core", "traverse"): {
         "CTEs": "prose: SQL common table expressions used by graph traversal",
@@ -756,10 +759,6 @@ UNRESOLVED_IDENTIFIERS: Final[dict[tuple[str, str], dict[str, str]]] = {
         "other_key": "placeholder in a worked example, not a field name",
     },
     ("sage_core", "update_vault_config"): {
-        "sage_vaults": (
-            "the vault-scoped route prefix, in the endpoint paths this "
-            "narrative names; a URL segment, not a contract node"
-        ),
         "vault_config": "the per-vault YAML file, not a contract node",
     },
     ("sage_core", "verify_hashes"): {

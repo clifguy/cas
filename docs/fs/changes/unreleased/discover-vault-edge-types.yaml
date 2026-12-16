@@ -1,0 +1,9 @@
+classification: minor
+category: [capability]
+summary: >-
+  Publish the built-in edge vocabulary through the REST API and ordinary MCP
+  surface (CAS-ADR-063).
+for_callers: >-
+  Use GET /sage_vaults/{vault_id}/edge-types or list_edge_types to discover
+  the vault's relationship names, their meaning and resolution policy, and
+  whether they can be written.

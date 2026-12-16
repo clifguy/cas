@@ -17,8 +17,13 @@ ships; the trigger that maintains it does not.
 
 from __future__ import annotations
 
+import logging
 import re
 from collections.abc import Iterable
+
+from sage.models.edge_registry import EdgeTypeRegistry
+
+logger = logging.getLogger(__name__)
 
 # nomic-embed-text embedding width; the content store's vector column dimension.
 # The fixed vector dimension must agree with the embedding model's output.
@@ -171,13 +176,115 @@ DOCUMENT_COLUMNS: frozenset[str] = frozenset(
     re.findall(r"^    ([a-z_][a-z0-9_]*) ", DOCUMENTS_TABLE, flags=re.MULTILINE)
 )
 
-EDGES_TABLE = """\
+EDGE_TYPE_DEFINITIONS_TABLE = """\
+CREATE TABLE IF NOT EXISTS edge_type_definitions (
+    name text PRIMARY KEY,
+    resolution_policy text NOT NULL,
+    origin text NOT NULL,
+    writable boolean NOT NULL,
+    description text NOT NULL,
+    CONSTRAINT edge_type_definitions_name_policy_key UNIQUE (name, resolution_policy),
+    CONSTRAINT edge_type_definitions_policy_valid CHECK (resolution_policy IN
+        ('none', 'transitive_source', 'transitive_target', 'transitive_both', 'TBD')),
+    CONSTRAINT edge_type_definitions_origin_valid
+        CHECK (origin IN ('standard', 'auxiliary', 'reserved')),
+    CONSTRAINT edge_type_definitions_reserved_policy
+        CHECK ((origin = 'reserved') = (resolution_policy = 'TBD')),
+    CONSTRAINT edge_type_definitions_reserved_not_writable
+        CHECK (origin <> 'reserved' OR NOT writable),
+    CONSTRAINT edge_type_definitions_standard_writable
+        CHECK (origin <> 'standard' OR writable),
+    CONSTRAINT edge_type_definitions_description_not_blank
+        CHECK (btrim(description) <> '')
+);
+"""
+
+EDGES_EDGE_TYPE_FKEY = """\
+CONSTRAINT edges_edge_type_fkey FOREIGN KEY (edge_type)
+        REFERENCES edge_type_definitions (name)"""
+
+EDGES_EDGE_TYPE_POLICY_FKEY = """\
+CONSTRAINT edges_edge_type_policy_fkey FOREIGN KEY (edge_type, resolution_policy)
+        REFERENCES edge_type_definitions (name, resolution_policy)"""
+
+STAGING_EDGES_EDGE_TYPE_FKEY = """\
+CONSTRAINT staging_edges_edge_type_fkey FOREIGN KEY (edge_type)
+        REFERENCES edge_type_definitions (name)"""
+
+STAGING_EDGES_TYPE_INDEX = (
+    "CREATE INDEX IF NOT EXISTS idx_staging_edges_type ON staging_edges(edge_type);"
+)
+
+EDGE_TYPE_FUNCTIONS_AND_TRIGGERS = (
+    """\
+CREATE OR REPLACE FUNCTION trg_fn_edge_type_definition_guard() RETURNS trigger
+LANGUAGE plpgsql AS $fn$
+BEGIN
+    IF TG_OP = 'UPDATE' THEN
+        IF NEW.name IS DISTINCT FROM OLD.name
+           OR NEW.resolution_policy IS DISTINCT FROM OLD.resolution_policy
+           OR NEW.origin IS DISTINCT FROM OLD.origin THEN
+            RAISE EXCEPTION
+                'edge type definition "%": name, resolution_policy and origin cannot be updated',
+                OLD.name
+                USING ERRCODE = 'check_violation',
+                      CONSTRAINT = 'edge_type_definitions_immutable';
+        END IF;
+        RETURN NEW;
+    END IF;
+    IF OLD.origin <> 'auxiliary' THEN
+        RAISE EXCEPTION 'edge type definition "%" has origin % and cannot be removed',
+            OLD.name, OLD.origin
+            USING ERRCODE = 'check_violation',
+                  CONSTRAINT = 'edge_type_definitions_builtin_kept';
+    END IF;
+    RETURN OLD;
+END;
+$fn$;
+""",
+    """\
+CREATE OR REPLACE FUNCTION trg_fn_edge_type_writable() RETURNS trigger
+LANGUAGE plpgsql AS $fn$
+DECLARE
+    is_writable boolean;
+BEGIN
+    EXECUTE format(
+        'SELECT d.writable FROM %I.edge_type_definitions d WHERE d.name = $1',
+        TG_TABLE_SCHEMA)
+       INTO is_writable USING NEW.edge_type;
+    IF is_writable IS NOT NULL AND NOT is_writable THEN
+        RAISE EXCEPTION 'edge type "%" is not writable', NEW.edge_type
+            USING ERRCODE = 'check_violation',
+                  CONSTRAINT = TG_TABLE_NAME || '_edge_type_writable';
+    END IF;
+    RETURN NULL;
+END;
+$fn$;
+""",
+    """\
+CREATE OR REPLACE TRIGGER trg_edge_type_definition_guard
+    BEFORE UPDATE OR DELETE ON edge_type_definitions
+    FOR EACH ROW EXECUTE FUNCTION trg_fn_edge_type_definition_guard();
+""",
+    """\
+CREATE OR REPLACE TRIGGER trg_edges_edge_type_writable
+    AFTER INSERT OR UPDATE OF edge_type ON edges
+    FOR EACH ROW EXECUTE FUNCTION trg_fn_edge_type_writable();
+""",
+    """\
+CREATE OR REPLACE TRIGGER trg_staging_edges_edge_type_writable
+    AFTER INSERT OR UPDATE OF edge_type ON staging_edges
+    FOR EACH ROW EXECUTE FUNCTION trg_fn_edge_type_writable();
+""",
+)
+
+EDGES_TABLE = f"""\
 CREATE TABLE IF NOT EXISTS edges (
     id text PRIMARY KEY,
     source_id text NOT NULL,
     target_id text,
     edge_type text NOT NULL,
-    resolution_policy text,
+    resolution_policy text NOT NULL,
     source_valid_from_version text,
     target_valid_from_version text,
     valid_until_version text,
@@ -193,11 +300,13 @@ CREATE TABLE IF NOT EXISTS edges (
     created_client text,
     created_agent jsonb,
     FOREIGN KEY (source_id) REFERENCES documents(id),
-    FOREIGN KEY (target_id) REFERENCES documents(id)
+    FOREIGN KEY (target_id) REFERENCES documents(id),
+    {EDGES_EDGE_TYPE_FKEY},
+    {EDGES_EDGE_TYPE_POLICY_FKEY}
 );
 """
 
-STAGING_EDGES_TABLE = """\
+STAGING_EDGES_TABLE = f"""\
 CREATE TABLE IF NOT EXISTS staging_edges (
     id text PRIMARY KEY,
     source_id text NOT NULL,
@@ -207,7 +316,8 @@ CREATE TABLE IF NOT EXISTS staging_edges (
     confidence_tier integer NOT NULL DEFAULT 2,
     created_at text NOT NULL,
     FOREIGN KEY (source_id) REFERENCES documents(id),
-    FOREIGN KEY (target_id) REFERENCES documents(id)
+    FOREIGN KEY (target_id) REFERENCES documents(id),
+    {STAGING_EDGES_EDGE_TYPE_FKEY}
 );
 """
 
@@ -351,6 +461,7 @@ GRAPH_INDEXES: tuple[str, ...] = (
     "ON edges(synced_from_content_hash);",
     "CREATE INDEX IF NOT EXISTS idx_staging_edges_source ON staging_edges(source_id);",
     "CREATE INDEX IF NOT EXISTS idx_staging_edges_target ON staging_edges(target_id);",
+    STAGING_EDGES_TYPE_INDEX,
     # Tier3 expression indexes use the jsonb ``->>`` text accessor to index
     # selected metadata fields without expanding them into separate columns.
     "CREATE INDEX IF NOT EXISTS idx_tier3_ticket_id ON documents((tier3_metadata->>'ticket_id'));",
@@ -406,6 +517,7 @@ UNREAD_VECTOR_INDEXES: tuple[str, ...] = (
 
 _TABLES: tuple[str, ...] = (
     DOCUMENTS_TABLE,
+    EDGE_TYPE_DEFINITIONS_TABLE,
     EDGES_TABLE,
     STAGING_EDGES_TABLE,
     DOCUMENT_TAGS_TABLE,
@@ -622,6 +734,42 @@ def ddl_statements() -> list[str]:
     ]
 
 
+def vault_config_table_ddl(schema: str) -> str:
+    """Create the per-schema configuration row's table (CAS-ADR-063)."""
+    refuse_reserved_schema(schema)
+    return f"""
+CREATE TABLE IF NOT EXISTS "{schema}".vault_config (
+    singleton boolean PRIMARY KEY DEFAULT true,
+    config jsonb NOT NULL,
+    generation bigint NOT NULL DEFAULT 1,
+    updated_at timestamptz NOT NULL DEFAULT now(),
+    CONSTRAINT vault_config_singleton CHECK (singleton),
+    CONSTRAINT vault_config_generation_positive CHECK (generation >= 1),
+    CONSTRAINT vault_config_is_object CHECK (jsonb_typeof(config) = 'object'),
+    CONSTRAINT vault_config_id_matches_schema
+        CHECK ((config #>> '{{vault,id}}') IS NOT DISTINCT FROM '{schema}'),
+    CONSTRAINT vault_config_no_edge_definitions CHECK (NOT (config ? 'edge_type_registry'))
+)
+"""
+
+
+def _require_edge_keys_ddl(schema: str) -> str:
+    refuse_reserved_schema(schema)
+    return """
+DO $guard$
+BEGIN
+    IF to_regclass('"__SCHEMA__".edges') IS NOT NULL
+       AND NOT EXISTS (SELECT 1 FROM pg_constraint
+                        WHERE conrelid = to_regclass('"__SCHEMA__".edges')
+                          AND conname = 'edges_edge_type_policy_fkey') THEN
+        RAISE EXCEPTION 'schema "__SCHEMA__" holds a vault that has not been migrated'
+            USING ERRCODE = 'object_not_in_prerequisite_state';
+    END IF;
+END
+$guard$;
+""".replace("__SCHEMA__", schema)
+
+
 def schema_statements(
     schema: str,
     extensions: Iterable[str] = DEFAULT_EXTENSIONS,
@@ -663,7 +811,10 @@ def schema_statements(
             for ext in _ordered_extensions(extensions)
         ]
     statements.append(f'SET search_path TO "{schema}", public')  # noqa: S608
+    statements.append(_require_edge_keys_ddl(schema))
+    statements.append(vault_config_table_ddl(schema))
     statements += ddl_statements()
+    statements.extend(EDGE_TYPE_FUNCTIONS_AND_TRIGGERS)
     return statements
 
 
@@ -677,9 +828,11 @@ async def bootstrap_schema(
     """Idempotently create the SAGE schema on a Postgres connection.
 
     ``conn`` is an open async psycopg connection. The whole statement list runs
-    in one transaction so a partial failure leaves nothing behind, and re-running
-    is a no-op because every statement is ``IF NOT EXISTS``. ``schema`` is
-    required and must not be ``public`` (see :func:`schema_statements`).
+    in one transaction so a partial failure leaves nothing behind. Stable DDL
+    uses ``IF NOT EXISTS`` where applicable. Opening the schema replaces functions
+    and triggers, and seeding preserves existing definition rows. Repeating
+    bootstrap leaves the same logical schema. Pass a non-public ``schema``
+    (see :func:`schema_statements`).
 
     ``create_extensions`` is threaded to :func:`schema_statements`: pass False
     when the extensions are an out-of-band precondition the connecting role may
@@ -694,8 +847,57 @@ async def bootstrap_schema(
     statements = schema_statements(schema, extensions, create_extensions=create_extensions)
     await _assert_vector_library_floor(conn)
     async with conn.transaction():
+        await conn.execute(
+            "SELECT pg_advisory_xact_lock(hashtext(%s))",
+            (f"sage.schema_bootstrap:{schema}",),
+        )
         for stmt in statements:
             await conn.execute(stmt)
+        await seed_edge_type_definitions(conn)
+        for name, origin in await (
+            await conn.execute("SELECT name, origin FROM edge_type_definitions ORDER BY name")
+        ).fetchall():
+            expected = _BUILTIN_ORIGINS.get(name)
+            if expected is not None and origin != expected:
+                logger.error(
+                    "Vault %s has edge definition %s with origin %s (expected %s)",
+                    schema,
+                    name,
+                    origin,
+                    expected,
+                )
+
+
+_BUILTIN_ORIGINS = {
+    entry.edge_type: entry.origin
+    for entry in EdgeTypeRegistry.default().entries()
+    if entry.origin != "auxiliary"
+}
+
+
+async def seed_edge_type_definitions(conn, optional: Iterable[str] = ()) -> list[str]:
+    """Insert the agreed built-ins and selected optional names (CAS-ADR-063)."""
+    optional = set(optional)
+    inserted = []
+    for entry in EdgeTypeRegistry.default().entries():
+        if entry.origin == "auxiliary" and entry.edge_type not in optional:
+            continue
+        cursor = await conn.execute(
+            "INSERT INTO edge_type_definitions "
+            "(name, resolution_policy, origin, writable, description) "
+            "VALUES (%s, %s, %s, %s, %s) ON CONFLICT (name) DO NOTHING RETURNING name",
+            (
+                entry.edge_type,
+                entry.resolution_policy.value,
+                entry.origin,
+                entry.writable,
+                entry.description,
+            ),
+        )
+        row = await cursor.fetchone()
+        if row is not None:
+            inserted.append(row[0])
+    return inserted
 
 
 def vector_extension_meets_floor(version: str) -> bool:

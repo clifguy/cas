@@ -25,7 +25,7 @@ from sage.models.coverage import (
 from sage.models.discovery import EvidencePackage
 from sage.models.enums import ResolutionPolicy
 from sage.models.graph_rows import EdgeQueryRow, LinkReadContext, OnConflict
-from sage.models.schemas import Document, Edge, LinkRequest, StagingEdge
+from sage.models.schemas import Document, Edge, EdgeDefinition, LinkRequest, StagingEdge
 from sage.temporal import TemporalFormat
 
 # The legacy document-level marker, in both the spellings a stored row carries
@@ -907,6 +907,23 @@ class NaturalKeyConflict(Exception):
         self.edge_type = edge_type
 
 
+class EdgeTypeNotDefined(Exception):
+    """The edge type or the (type, policy) pair has no definition."""
+
+    def __init__(self, edge_type: str, *, policy_mismatch: bool = False) -> None:
+        self.edge_type = edge_type
+        self.policy_mismatch = policy_mismatch
+        super().__init__(f"edge type {edge_type!r} has no matching definition")
+
+
+class EdgeTypeNotWritable(Exception):
+    """The database will not write a new edge of the given type."""
+
+    def __init__(self, edge_type: str) -> None:
+        self.edge_type = edge_type
+        super().__init__(f"edge type {edge_type!r} is not writable")
+
+
 class StorageQueryError(Exception):
     """Storage-layer signal that the backend refused a document query.
 
@@ -1374,6 +1391,14 @@ class GraphStore(ABC):
 
     # --- Edges ---
     @abstractmethod
+    async def list_edge_type_definitions(self) -> list[EdgeDefinition]:
+        """Return the durable definitions from this vault."""
+
+    @abstractmethod
+    async def count_edge_type_uses(self, name: str) -> tuple[int, int]:
+        """Return production and staged row counts for an edge type."""
+
+    @abstractmethod
     async def insert_edge(self, edge: Edge, on_conflict: OnConflict = "raise") -> tuple[Edge, bool]:
         """Insert an edge; return (edge, created). on_conflict picks raise vs no-op."""
 
@@ -1790,6 +1815,7 @@ class GraphStore(ABC):
         direction: str,
         depth: int,
         row_limit: int | None = None,
+        inherited_types: tuple[str, ...] = (),
     ) -> list[dict]:
         """Walk the edge graph from a start document.
 

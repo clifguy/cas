@@ -24,6 +24,7 @@ from sage.app import _initialize_services, create_app
 from sage.config import VaultConfig
 from sage.services.filename_parser import FilenameParser, normalize_version
 from tests.helpers.pipeline_wait import drain_vaults
+from tests.sage.conftest import define_optional_edge_types
 
 # ---------------------------------------------------------------------------
 # Shared helpers
@@ -771,6 +772,10 @@ async def ingest_app(tmp_path):
         abstraction_provider=StubAbstractionProvider(),
     )
 
+    services = app.state.vault_registry[config.vault.id]
+    services.graph_ops_service._edge_type_registry = await define_optional_edge_types(
+        services.graph_store
+    )
     yield app, config
 
     try:

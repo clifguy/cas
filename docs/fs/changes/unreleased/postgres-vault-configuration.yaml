@@ -1,0 +1,9 @@
+classification: minor
+category: [capability, caller-adaptation, operator-adaptation]
+summary: >-
+  Store vault configurations in PostgreSQL and guard updates with a configuration
+  version. Build services before committing the configuration (CAS-ADR-063).
+for_callers: >-
+  Operators must run the additive convert_vault command for existing vaults
+  before the updated server can serve them. To guard an edit, pass the version
+  returned by get_vault_config as expected_config_version.

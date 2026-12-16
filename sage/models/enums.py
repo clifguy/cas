@@ -61,12 +61,10 @@ MEDIA_SOURCE_TYPES: frozenset[SourceType] = frozenset(
 
 
 class EdgeType(StrEnum):
-    """Typed, directed relationship between documents.
+    """Names for relationships with built-in policies or special engine behavior.
 
-    See the SAGE Architecture Reference Section 4.6 for semantics and
-    traversal use cases. Each edge type has a `resolution_policy` declared
-    in the vault's `edge_type_registry` controlling how chain-scoped
-    resolution treats it during traversal (CAS-ADR-017).
+    A vault can define other names (CAS-ADR-063). Each stored edge carries
+    the policy governing chain-scoped resolution (CAS-ADR-017).
 
     `instantiated_from` models live-tracking derivation (e.g., a checklist
     instantiated from a template that should propagate template updates).

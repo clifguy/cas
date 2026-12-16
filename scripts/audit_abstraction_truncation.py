@@ -63,10 +63,10 @@ from sage.adapters.abstraction_prompt import _format_system_prompt
 from sage.adapters.abstraction_qwen3 import DEFAULT_CONTEXT_WINDOW, available_input_tokens
 from sage.adapters.abstraction_utils import compute_max_tokens
 from sage.adapters.stubs import StubAbstractionProvider
-from sage.config import VaultAbstractionConfig, load_vault_config
+from sage.config import VaultAbstractionConfig
 from sage.mcp_init import initialize_services, load_stack_config_or_default
 from sage.services.passage_split import join_passages
-from sage.vault_management import config_path_for_vault
+from sage.vault_management import load_vault_config_by_id
 
 
 @dataclass(frozen=True)
@@ -293,12 +293,11 @@ async def run(
     manifest: Path | None,
     lifecycle: str | None,
 ) -> int:
-    config_path = config_path_for_vault(vault_id)
-    if not config_path.exists():
-        print(f"vault config not found: {config_path}", file=sys.stderr)
+    config = await load_vault_config_by_id(vault_id)
+    if config is None:
+        print(f"vault config not found: vault {vault_id!r}", file=sys.stderr)
         return 2
 
-    config = load_vault_config(config_path)
     stack = load_stack_config_or_default()
     model_id = stack.abstraction.model
     if not model_id:
@@ -332,7 +331,6 @@ async def run(
     print(f"Loading SAGE services for vault {vault_id!r}...", flush=True)
     services = await initialize_services(
         config,
-        config_path=config_path,
         abstraction_provider=StubAbstractionProvider(),
     )
 

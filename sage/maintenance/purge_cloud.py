@@ -88,16 +88,12 @@ def _sequential_input_fn(values: list[str]) -> Callable[[str], str]:
 
 async def _run_cloud(*, command: str, vault_id: str, env: Mapping[str, str]) -> int:
     from sage.storage_binding import build_stack_storage_provisioner
-    from sage.vault_source_binding import build_stack_vault_source_store
 
     stack_config = _config_from_env(env)
-    source_store = build_stack_vault_source_store(stack_config, managed_identity=True)
     provisioner = build_stack_storage_provisioner(stack_config, managed_identity=True)
 
     try:
-        opened = await open_vault_stores(
-            vault_id, source_store=source_store, provisioner=provisioner
-        )
+        opened = await open_vault_stores(vault_id, provisioner=provisioner)
         if opened is None:
             print(f"error: vault config not found for vault {vault_id!r}", file=sys.stderr)
             return 2
@@ -145,10 +141,6 @@ async def _run_cloud(*, command: str, vault_id: str, env: Mapping[str, str]) -> 
         finally:
             await handle.close()
     finally:
-        # Short-lived job: release the source store's Graph client and the cached
-        # Entra credential's aiohttp session at shutdown, so neither surfaces an
-        # unclosed-session warning on exit. Runs even on the config-not-found path.
-        source_store.close()
         from sage.storage.postgres.managed_identity import close_postgres_credential
 
         await close_postgres_credential()

@@ -1,3 +1,7 @@
+import { ApiError } from '../api/client';
+import { EdgeRefresh } from '../components/EdgeRefresh';
+import { edgeHint, useEdgeVocabulary } from '../useEdgeVocabulary';
+import { canCreate } from '../api/edgeVocabulary';
 import { useState, useEffect, useCallback } from 'react';
 import { Link, useOutletContext, useSearchParams } from 'react-router';
 import type { VaultContext } from '../App';
@@ -10,6 +14,11 @@ import { selectedDocTypes } from '../utils/lifecycleScope';
 import { BulkMetadataDialog } from '../components/BulkMetadataDialog';
 
 export default function Review() {
+  const { vaultId } = useOutletContext<VaultContext>();
+  return <ReviewContent key={vaultId} />;
+}
+
+function ReviewContent() {
   const { vaultId, vault } = useOutletContext<VaultContext>();
   const [searchParams, setSearchParams] = useSearchParams();
   const activeTab = searchParams.get('tab') === 'edges' ? 'edges' : 'metadata';
@@ -364,6 +373,8 @@ export function MetadataReview({
 // -- Edge Review --
 
 export function EdgeReview({ vaultId, edges }: { vaultId: string; edges: StagingEdge[] }) {
+  const vocabulary = useEdgeVocabulary(vaultId);
+  const available = (name: string) => canCreate(vocabulary.entries.get(name));
   const [staging, setStaging] = useState(edges);
   const [edgeErrors, setEdgeErrors] = useState<Record<string, string>>({});
 
@@ -378,19 +389,26 @@ export function EdgeReview({ vaultId, edges }: { vaultId: string; edges: Staging
     return <div style={{ color: '#666' }}>No edges pending review.</div>;
   }
 
-  const groups: Record<string, StagingEdge[]> = {};
+  const groups: Record<string, StagingEdge[]> = Object.create(null);
   for (const e of staging) {
     if (!groups[e.edge_type]) groups[e.edge_type] = [];
     groups[e.edge_type].push(e);
   }
 
-  async function handleConfirm(id: string) {
+  async function handleConfirm(edge: StagingEdge) {
+    if (!available(edge.edge_type)) return;
+    const id = edge.id;
     setEdgeErrors(prev => { const next = { ...prev }; delete next[id]; return next; });
     try {
       await confirmStagingEdge(vaultId, id);
       setStaging(s => s.filter(e => e.id !== id));
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Confirm failed';
+      vocabulary.refresh();
+      const detail = err instanceof ApiError ? err.detail : null;
+      const msg = detail && typeof detail === 'object' && 'constraint' in detail &&
+        typeof detail.constraint === 'string'
+        ? detail.constraint
+        : err instanceof Error ? err.message : 'Confirm failed';
       setEdgeErrors(prev => ({ ...prev, [id]: msg }));
     }
   }
@@ -408,7 +426,7 @@ export function EdgeReview({ vaultId, edges }: { vaultId: string; edges: Staging
 
   async function confirmGroup(edgeType: string) {
     const group = staging.filter(e => e.edge_type === edgeType);
-    await Promise.all(group.map(e => handleConfirm(e.id)));
+    await Promise.all(group.map(e => handleConfirm(e)));
   }
 
   async function dismissGroup(edgeType: string) {
@@ -417,21 +435,23 @@ export function EdgeReview({ vaultId, edges }: { vaultId: string; edges: Staging
   }
 
   async function confirmAll() {
-    await Promise.all(staging.map(e => handleConfirm(e.id)));
+    await Promise.all(staging.map(e => handleConfirm(e)));
   }
 
   return (
     <div>
       <div style={{ marginBottom: 12, display: 'flex', justifyContent: 'flex-end' }}>
-        <button onClick={confirmAll} style={btnStyle}>Confirm All</button>
+        <EdgeRefresh vocabulary={vocabulary} />
+        <button disabled={!staging.some(e => available(e.edge_type))} onClick={confirmAll} style={btnStyle}>Confirm All</button>
       </div>
 
       {Object.entries(groups).map(([edgeType, groupEdges]) => (
         <div key={edgeType} style={{ marginBottom: 24 }}>
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
-            <h3 style={{ margin: 0, fontSize: 14, textTransform: 'capitalize' }}>{edgeType.replace(/_/g, ' ')}</h3>
+            <h3 style={{ margin: 0, fontSize: 14, textTransform: 'capitalize' }}>{edgeType}</h3>
+            <small>{edgeHint(vocabulary.entries.get(edgeType))}</small>
             <div style={{ display: 'flex', gap: 4 }}>
-              <button onClick={() => confirmGroup(edgeType)} style={btnSmallStyle}>Confirm All</button>
+              <button disabled={!available(edgeType)} onClick={() => confirmGroup(edgeType)} style={btnSmallStyle}>Confirm All</button>
               <button onClick={() => dismissGroup(edgeType)} style={{ ...btnSmallStyle, background: '#eee', color: '#333' }}>
                 Dismiss All
               </button>
@@ -460,7 +480,7 @@ export function EdgeReview({ vaultId, edges }: { vaultId: string; edges: Staging
                   <td style={tdStyle}>Tier {e.confidence_tier}</td>
                   <td style={tdStyle}>
                     <div style={{ display: 'flex', gap: 4 }}>
-                      <button onClick={() => handleConfirm(e.id)} style={btnSmallStyle}>Confirm</button>
+                      <button disabled={!available(edgeType)} onClick={() => handleConfirm(e)} style={btnSmallStyle}>Confirm</button>
                       <button onClick={() => handleDismiss(e.id)} style={{ ...btnSmallStyle, background: '#eee', color: '#333' }}>
                         Dismiss
                       </button>

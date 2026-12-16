@@ -88,7 +88,7 @@ def _patch_shutdown_probes(
     *,
     credential: _CredentialCloseRecorder,
     source_store: _RecordingSourceStore | None = None,
-) -> None:
+) -> list:
     """Route the lifespan's two teardown resolvers to recording fakes.
 
     The lifespan late-imports ``resolve_stack_vault_source_store`` from
@@ -96,34 +96,33 @@ def _patch_shutdown_probes(
     ``sage.storage.postgres.managed_identity`` inside the ``finally``; patching
     the source-module attributes is picked up at call time.
     """
+    resolutions = []
+
+    def resolve(*args, **kwargs):
+        resolutions.append((args, kwargs))
+        return source_store
+
     if source_store is not None:
-        monkeypatch.setattr(
-            "sage.mcp_init.resolve_stack_vault_source_store",
-            lambda *a, **k: source_store,
-        )
+        monkeypatch.setattr("sage.mcp_init.resolve_stack_vault_source_store", resolve)
     monkeypatch.setattr(
         "sage.storage.postgres.managed_identity.close_postgres_credential",
         credential,
     )
+    return resolutions
 
 
 async def test_app_shutdown_closes_source_store_and_credential(monkeypatch, tmp_path):
-    """A clean lifespan shutdown closes the retained vault-source store and the
-    cached Entra credential's aiohttp session.
-
-    Anti-coincidental-pass: the unmodified ``finally`` closes neither, so
-    ``store.closed`` stays False and ``cred.calls`` stays 0 -- both assertions
-    fail against a lifespan that does not wire in the two close primitives.
-    """
+    """Shutdown still closes the credential without opening a discovery store."""
     store = _RecordingSourceStore()
     cred = _CredentialCloseRecorder()
-    _patch_shutdown_probes(monkeypatch, source_store=store, credential=cred)
+    resolutions = _patch_shutdown_probes(monkeypatch, source_store=store, credential=cred)
     app = create_app(vault_root=tmp_path)
 
     async with app.router.lifespan_context(app):
         pass
 
-    assert store.closed is True
+    assert resolutions == []
+    assert store.closed is False  # This lifespan no longer opens a discovery store.
     assert cred.calls == 1
 
 
@@ -154,8 +153,7 @@ async def test_app_shutdown_closes_credential_after_storage_drained(monkeypatch,
 
 
 async def test_app_shutdown_teardown_runs_when_run_body_raises(monkeypatch, tmp_path):
-    """The two closes are ``finally``-guaranteed: an exception raised during the
-    server's run still closes the store and the credential before it propagates.
+    """An exception during the lifespan still closes the credential.
 
     Anti-coincidental-pass: a ``try``/``return`` (or a close done at the end of
     startup rather than in the ``finally``) would skip both closes on the raising
@@ -163,14 +161,15 @@ async def test_app_shutdown_teardown_runs_when_run_body_raises(monkeypatch, tmp_
     """
     store = _RecordingSourceStore()
     cred = _CredentialCloseRecorder()
-    _patch_shutdown_probes(monkeypatch, source_store=store, credential=cred)
+    resolutions = _patch_shutdown_probes(monkeypatch, source_store=store, credential=cred)
     app = create_app(vault_root=tmp_path)
 
     with pytest.raises(RuntimeError, match="boom"):
         async with app.router.lifespan_context(app):
             raise RuntimeError("boom")
 
-    assert store.closed is True
+    assert resolutions == []
+    assert store.closed is False  # This lifespan no longer opens a discovery store.
     assert cred.calls == 1
 
 

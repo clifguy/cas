@@ -16,6 +16,7 @@ import pytest
 
 from sage.models.enums import PipelineStatus, SourceType
 from sage.models.schemas import Document, IngestRequest, SetLifecycleRequest
+from tests.sage.conftest import stored_test_edge
 
 
 def _id(name: str) -> str:
@@ -219,7 +220,6 @@ async def test_batch_supersede_settlement_rolls_back_on_edge_failure(
     buys.
     """
     from sage.models.enums import EdgeType, RationaleKind
-    from sage.models.schemas import Edge
     from sage.services.batch_inference import (
         EdgePlan,
         PlannedEdge,
@@ -234,7 +234,7 @@ async def test_batch_supersede_settlement_rolls_back_on_edge_failure(
         await graph_store.insert_document(doc)
     # The edge chain repair wants to remove, in the same repair group as
     # the add that will fail.
-    old_edge = Edge(
+    old_edge = stored_test_edge(
         id="00000000-0000-4000-8000-00000000e001",
         source_id=succ.id,
         target_id=old.id,

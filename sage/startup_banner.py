@@ -65,7 +65,7 @@ def render_startup_banner(
         vault_root: The resolved vault-root directory, or ``None`` when the
             app was built from explicit configs rather than a discovered root.
         loaded_vault_ids: Ids of vaults that initialized successfully.
-        skipped_vaults: ``(config_path, reason)`` pairs for vaults that failed
+        skipped_vaults: ``(vault_id, reason)`` pairs for vaults that failed
             to load and were skipped.
         mcp_mounts: Mounted MCP surface paths (e.g. ``"/mcp"``, ``"/mcp_maint"``).
 

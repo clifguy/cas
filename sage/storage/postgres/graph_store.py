@@ -28,6 +28,7 @@ from collections.abc import Sequence
 from datetime import datetime
 from typing import Any, Final
 
+from psycopg import AsyncConnection
 from psycopg import errors as pg_errors
 from psycopg import sql as pg_sql
 from psycopg.rows import dict_row
@@ -38,6 +39,8 @@ from sage.adapters.interfaces import (
     DOCUMENT_FACET_FIELDS,
     NON_CANONICAL_SOURCE_PATH_PATTERN,
     TIER3_FIELD_PREFIX,
+    EdgeTypeNotDefined,
+    EdgeTypeNotWritable,
     FacetFieldCounts,
     GraphStore,
     NaturalKeyConflict,
@@ -62,6 +65,7 @@ from sage.models.schemas import (
     AssertedAgent,
     Document,
     Edge,
+    EdgeDefinition,
     LinkRequest,
     MediaProperties,
     RelocationPointer,
@@ -422,6 +426,71 @@ def tier3_unique_index_drop_ddl_pg(doc_type: str, field: str) -> str:
     return f"DROP INDEX IF EXISTS {tier3_unique_index_name(doc_type, field)}"
 
 
+def _type_uses_query(schema: str | None = None) -> pg_sql.Composed:
+    def table(name: str) -> pg_sql.Identifier:
+        return pg_sql.Identifier(schema, name) if schema is not None else pg_sql.Identifier(name)
+
+    return pg_sql.SQL(
+        "SELECT (SELECT count(*) FROM {} WHERE edge_type = %s) AS edge_count, "
+        "(SELECT count(*) FROM {} WHERE edge_type = %s) AS staged_count"
+    ).format(table("edges"), table("staging_edges"))
+
+
+async def count_edge_type_uses_on(conn: AsyncConnection, schema: str, name: str) -> tuple[int, int]:
+    row = await (await conn.execute(_type_uses_query(schema), (name, name))).fetchone()
+    return row[0], row[1]
+
+
+async def insert_edge_type_definition(
+    conn: AsyncConnection, schema: str, definition: EdgeDefinition
+) -> None:
+    await conn.execute(
+        pg_sql.SQL(
+            "INSERT INTO {} (name, resolution_policy, origin, writable, description) "
+            "VALUES (%s, %s, 'auxiliary', %s, %s)"
+        ).format(pg_sql.Identifier(schema, "edge_type_definitions")),
+        (
+            definition.edge_type,
+            definition.resolution_policy,
+            definition.writable,
+            definition.description,
+        ),
+    )
+
+
+async def update_edge_type_definition(
+    conn: AsyncConnection, schema: str, definition: EdgeDefinition
+) -> None:
+    await conn.execute(
+        pg_sql.SQL("UPDATE {} SET description = %s, writable = %s WHERE name = %s").format(
+            pg_sql.Identifier(schema, "edge_type_definitions")
+        ),
+        (definition.description, definition.writable, definition.edge_type),
+    )
+
+
+async def delete_edge_type_definition(conn: AsyncConnection, schema: str, name: str) -> None:
+    await conn.execute(
+        pg_sql.SQL("DELETE FROM {} WHERE name = %s").format(
+            pg_sql.Identifier(schema, "edge_type_definitions")
+        ),
+        (name,),
+    )
+
+
+_EDGE_TYPE_FOREIGN_KEYS = frozenset(
+    {
+        "edges_edge_type_fkey",
+        "staging_edges_edge_type_fkey",
+        "edges_edge_type_policy_fkey",
+    }
+)
+
+
+def is_edge_type_use_violation(exc: pg_errors.ForeignKeyViolation) -> bool:
+    return exc.diag.constraint_name in _EDGE_TYPE_FOREIGN_KEYS
+
+
 class PostgresGraphStore(GraphStore):
     """Async psycopg3 + connection-pool implementation of the GraphStore port.
 
@@ -468,6 +537,10 @@ class PostgresGraphStore(GraphStore):
                 async with observed_context(
                     conn.transaction(), "graph.begin", "graph.commit", "graph.rollback"
                 ):
+                    await conn.execute(
+                        "SELECT pg_advisory_xact_lock("
+                        "hashtext('sage.schema_bootstrap:' || current_schema()))"
+                    )
                     await conn.execute(_CHAIN_HEAD_FN_DDL)
                     await conn.execute(_CHAIN_HEAD_TRIGGER_DDL)
 
@@ -488,7 +561,7 @@ class PostgresGraphStore(GraphStore):
                 await cur.execute(sql, params)
                 return await cur.fetchall()
 
-    async def _fetch_one(self, sql: str, params: Any = ()) -> dict | None:
+    async def _fetch_one(self, sql: str | pg_sql.Composed, params: Any = ()) -> dict | None:
         self._check_open()
         async with observed_context(
             self._pool.connection(), "graph.pool", "graph.return", "graph.return_failed"
@@ -1299,6 +1372,31 @@ class PostgresGraphStore(GraphStore):
     # Edge operations
     # ------------------------------------------------------------------
 
+    async def list_edge_type_definitions(self) -> list[EdgeDefinition]:
+        rows = await self._fetch_rows(
+            "SELECT name AS edge_type, resolution_policy, origin, writable, description "
+            "FROM edge_type_definitions ORDER BY name"
+        )
+        return [EdgeDefinition.model_validate(row) for row in rows]
+
+    async def count_edge_type_uses(self, name: str) -> tuple[int, int]:
+        row = await self._fetch_one(_type_uses_query(), (name, name))
+        return row["edge_count"], row["staged_count"]
+
+    @staticmethod
+    def _raise_edge_type_refusal(exc: pg_errors.IntegrityError, edge_type: str) -> None:
+        constraint = exc.diag.constraint_name
+        if isinstance(exc, pg_errors.ForeignKeyViolation) and is_edge_type_use_violation(exc):
+            raise EdgeTypeNotDefined(
+                edge_type, policy_mismatch=constraint == "edges_edge_type_policy_fkey"
+            ) from exc
+        if isinstance(exc, pg_errors.CheckViolation) and constraint in (
+            "edges_edge_type_writable",
+            "staging_edges_edge_type_writable",
+        ):
+            raise EdgeTypeNotWritable(edge_type) from exc
+        raise exc
+
     async def insert_edge(self, edge: Edge, on_conflict: OnConflict = "raise") -> tuple[Edge, bool]:
         with self._query_timer.measure("insert_edge"):
             try:
@@ -1313,14 +1411,16 @@ class PostgresGraphStore(GraphStore):
                 if exc.diag.constraint_name == _EDGES_UNIQ_INDEX:
                     if on_conflict == "noop":
                         existing = await self.find_edge_by_natural_key(
-                            edge.source_id, edge.target_id, edge.edge_type.value
+                            edge.source_id, edge.target_id, edge.edge_type
                         )
                         if existing is not None:
                             return existing, False
                     raise NaturalKeyConflict(
-                        edge.source_id, edge.target_id, edge.edge_type.value
+                        edge.source_id, edge.target_id, edge.edge_type
                     ) from exc
                 raise
+            except pg_errors.IntegrityError as exc:
+                self._raise_edge_type_refusal(exc, edge.edge_type)
             return edge, True
 
     async def _exec_insert_edge(self, conn: Any, edge: Edge) -> None:
@@ -1340,7 +1440,7 @@ class PostgresGraphStore(GraphStore):
                 edge.id,
                 edge.source_id,
                 edge.target_id,
-                edge.edge_type.value,
+                edge.edge_type,
                 edge.resolution_policy.value if edge.resolution_policy else None,
                 edge.source_valid_from_version,
                 edge.target_valid_from_version,
@@ -1393,10 +1493,10 @@ class PostgresGraphStore(GraphStore):
                     await self._exec_insert_edge(conn, edge)
         except pg_errors.UniqueViolation as exc:
             if exc.diag.constraint_name == _EDGES_UNIQ_INDEX:
-                raise NaturalKeyConflict(
-                    edge.source_id, edge.target_id, edge.edge_type.value
-                ) from exc
+                raise NaturalKeyConflict(edge.source_id, edge.target_id, edge.edge_type) from exc
             raise
+        except pg_errors.IntegrityError as exc:
+            self._raise_edge_type_refusal(exc, edge.edge_type)
         return await self.get_document(predecessor_id)
 
     async def insert_with_supersede_atomic(
@@ -1433,10 +1533,10 @@ class PostgresGraphStore(GraphStore):
         except pg_errors.UniqueViolation as exc:
             await self._maybe_raise_tier3_violation(exc, new_doc, supersedes_id=predecessor_id)
             if exc.diag.constraint_name == _EDGES_UNIQ_INDEX:
-                raise NaturalKeyConflict(
-                    edge.source_id, edge.target_id, edge.edge_type.value
-                ) from exc
+                raise NaturalKeyConflict(edge.source_id, edge.target_id, edge.edge_type) from exc
             raise
+        except pg_errors.IntegrityError as exc:
+            self._raise_edge_type_refusal(exc, edge.edge_type)
         return inserted, updated_pred
 
     async def get_edges_by_source(self, source_id: str, edge_type: str | None = None) -> list[Edge]:
@@ -1560,7 +1660,7 @@ class PostgresGraphStore(GraphStore):
                 "  WHERE e.edge_type = %s"
                 ") "
                 "SELECT doc_id FROM lineage",
-                (doc_id, EdgeType.SUPERSEDES.value),
+                (doc_id, EdgeType.SUPERSEDES),
             )
             return [r["doc_id"] for r in rows]
 
@@ -1568,7 +1668,7 @@ class PostgresGraphStore(GraphStore):
         with self._query_timer.measure("has_supersedes_successor"):
             row = await self._fetch_scalar(
                 "SELECT 1 FROM edges WHERE edge_type = %s AND target_id = %s LIMIT 1",
-                (EdgeType.SUPERSEDES.value, doc_id),
+                (EdgeType.SUPERSEDES, doc_id),
             )
             return row is not None
 
@@ -1576,7 +1676,7 @@ class PostgresGraphStore(GraphStore):
         with self._query_timer.measure("has_supersedes_predecessor"):
             row = await self._fetch_scalar(
                 "SELECT 1 FROM edges WHERE edge_type = %s AND source_id = %s LIMIT 1",
-                (EdgeType.SUPERSEDES.value, doc_id),
+                (EdgeType.SUPERSEDES, doc_id),
             )
             return row is not None
 
@@ -1622,9 +1722,11 @@ class PostgresGraphStore(GraphStore):
                     raise NaturalKeyConflict(
                         merged_from_edge.source_id,
                         merged_from_edge.target_id,
-                        merged_from_edge.edge_type.value,
+                        merged_from_edge.edge_type,
                     ) from exc
                 raise
+            except pg_errors.IntegrityError as exc:
+                self._raise_edge_type_refusal(exc, merged_from_edge.edge_type)
 
     async def read_link_context(
         self, request: LinkRequest, policy: ResolutionPolicy
@@ -1695,14 +1797,14 @@ class PostgresGraphStore(GraphStore):
                 has_sup_predecessor = (
                     await self._fetch_scalar(
                         "SELECT 1 FROM edges WHERE edge_type = %s AND source_id = %s LIMIT 1",
-                        (EdgeType.SUPERSEDES.value, request.source_id),
+                        (EdgeType.SUPERSEDES, request.source_id),
                     )
                 ) is not None
                 if request.target_id is not None:
                     has_sup_successor = (
                         await self._fetch_scalar(
                             "SELECT 1 FROM edges WHERE edge_type = %s AND target_id = %s LIMIT 1",
-                            (EdgeType.SUPERSEDES.value, request.target_id),
+                            (EdgeType.SUPERSEDES, request.target_id),
                         )
                     ) is not None
                 if target_lineage:
@@ -1731,7 +1833,7 @@ class PostgresGraphStore(GraphStore):
             rows = await self._fetch_rows(
                 f"SELECT * FROM edges "  # noqa: S608 -- ids are %s
                 f"WHERE edge_type = %s AND retracted_edge_id IN ({placeholders})",
-                [EdgeType.RETRACTS.value, *edge_ids],
+                [EdgeType.RETRACTS, *edge_ids],
             )
             grouped: dict[str, list[Edge]] = {}
             for row in rows:
@@ -1966,7 +2068,7 @@ class PostgresGraphStore(GraphStore):
                                 edge.id,
                                 edge.source_id,
                                 edge.target_id,
-                                edge.edge_type.value,
+                                edge.edge_type,
                                 edge.inference_evidence,
                                 edge.confidence_tier,
                                 edge.created_at.isoformat(),
@@ -1976,14 +2078,16 @@ class PostgresGraphStore(GraphStore):
                 if exc.diag.constraint_name == _STAGING_EDGES_UNIQ_INDEX:
                     if on_conflict == "noop":
                         existing = await self._find_staging_edge_by_natural_key(
-                            edge.source_id, edge.target_id, edge.edge_type.value
+                            edge.source_id, edge.target_id, edge.edge_type
                         )
                         if existing is not None:
                             return existing, False
                     raise NaturalKeyConflict(
-                        edge.source_id, edge.target_id, edge.edge_type.value
+                        edge.source_id, edge.target_id, edge.edge_type
                     ) from exc
                 raise
+            except pg_errors.IntegrityError as exc:
+                self._raise_edge_type_refusal(exc, edge.edge_type)
             return edge, True
 
     async def _find_staging_edge_by_natural_key(
@@ -2302,7 +2406,7 @@ class PostgresGraphStore(GraphStore):
     async def measured_byte_size(self) -> int:
         """Live total relation size of the graph tables (heap + indexes + toast).
 
-        Sums documents, edges, staging_edges and document_tags --
+        Sums documents, edges, staging_edges, document_tags and edge_type_definitions --
         the tables that constitute the graph store. ``chunks`` (the content
         store) is deliberately excluded; that footprint is reported through
         ``ContentStore.measured_byte_size`` instead. ``to_regclass`` resolves
@@ -2314,7 +2418,7 @@ class PostgresGraphStore(GraphStore):
             value = await self._fetch_scalar(
                 "SELECT COALESCE(SUM(pg_total_relation_size(to_regclass(t.name))), 0) "
                 "FROM (VALUES ('documents'), ('edges'), ('staging_edges'), "
-                "('document_tags')) AS t(name)"
+                "('document_tags'), ('edge_type_definitions')) AS t(name)"
             )
             return int(value)
 
@@ -2347,6 +2451,7 @@ class PostgresGraphStore(GraphStore):
         direction: str,
         depth: int,
         row_limit: int | None = None,
+        inherited_types: tuple[str, ...] = (),
     ) -> list[dict]:
         """Walk edges from ``start_id`` up to ``depth`` hops.
 
@@ -2356,6 +2461,8 @@ class PostgresGraphStore(GraphStore):
         ``row_limit`` the walk stops after ``row_limit + 1`` rows; the extra
         row tells the caller the walk was cut short. The recursion is
         evaluated level by level, so the rows a limit drops are the deepest.
+        For ``inherited_types``, the first hop must have a stored policy
+        that follows succession on the near endpoint (CAS-ADR-063).
         """
         with self._query_timer.measure("traverse"):
             self._check_open()
@@ -2375,9 +2482,11 @@ class PostgresGraphStore(GraphStore):
             if direction == "outbound":
                 seed_follow = recurse_follow = "e.target_id"
                 seed_match, recurse_join = "e.source_id = %(start)s", "e.source_id = t.doc_id"
+                near_policy = "e.resolution_policy = 'transitive_source'"
             elif direction == "inbound":
                 seed_follow = recurse_follow = "e.source_id"
                 seed_match, recurse_join = "e.target_id = %(start)s", "e.target_id = t.doc_id"
+                near_policy = "e.resolution_policy = 'transitive_target'"
             else:  # both -- single self-reference; follow the far endpoint
                 seed_follow = (
                     "CASE WHEN e.source_id = %(start)s THEN e.target_id ELSE e.source_id END"
@@ -2387,12 +2496,22 @@ class PostgresGraphStore(GraphStore):
                 )
                 seed_match = "(e.source_id = %(start)s OR e.target_id = %(start)s)"
                 recurse_join = "(e.source_id = t.doc_id OR e.target_id = t.doc_id)"
+                near_policy = (
+                    "(e.source_id = %(start)s AND e.resolution_policy = 'transitive_source') "
+                    "OR (e.target_id = %(start)s AND e.resolution_policy = 'transitive_target')"
+                )
 
+            inheritance = ""
+            if inherited_types:
+                inheritance = (
+                    " AND (NOT (e.edge_type = ANY(%(inherited_types)s)) "
+                    f"OR e.resolution_policy = 'transitive_both' OR ({near_policy}))"
+                )
             seed = (
                 f"SELECT {edge_cols}, {seed_follow} AS doc_id, 1 AS depth, "  # noqa: S608 -- trusted builders; values are bound
                 f"ARRAY[%(start)s::text, {seed_follow}] AS path, "
                 f"{seed_follow} = %(start)s AS closes "
-                f"FROM edges e WHERE {seed_match}{type_filter} "
+                f"FROM edges e WHERE {seed_match}{type_filter}{inheritance} "
                 f"AND {seed_follow} IS NOT NULL"
             )
             recurse = (
@@ -2411,6 +2530,7 @@ class PostgresGraphStore(GraphStore):
                 "edge_type": edge_type,
                 "depth": depth,
                 "row_limit": None if row_limit is None else row_limit + 1,
+                "inherited_types": list(inherited_types),
             }
 
             sql = (
@@ -2680,7 +2800,7 @@ class PostgresGraphStore(GraphStore):
             id=row["id"],
             source_id=row["source_id"],
             target_id=row["target_id"],
-            edge_type=EdgeType(row["edge_type"]),
+            edge_type=row["edge_type"],
             resolution_policy=ResolutionPolicy(policy_value) if policy_value else None,
             source_valid_from_version=row.get("source_valid_from_version"),
             target_valid_from_version=row.get("target_valid_from_version"),
@@ -2704,7 +2824,7 @@ class PostgresGraphStore(GraphStore):
             id=row["id"],
             source_id=row["source_id"],
             target_id=row["target_id"],
-            edge_type=EdgeType(row["edge_type"]),
+            edge_type=row["edge_type"],
             inference_evidence=row["inference_evidence"],
             confidence_tier=row["confidence_tier"],
             created_at=datetime.fromisoformat(row["created_at"]),

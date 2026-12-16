@@ -271,6 +271,8 @@ paths:
             give the limit and received Unicode code points. Shorten or split the query;
             keyword queries do not use this embedding limit.
 
+            `undeclared_edge_type`: the vault does not define the requested edge type.
+
             `invalid_vault_id`: `vault_id` is not a well-formed vault id.
 
             `invalid_document_id`: a document id in the request is not
@@ -1074,6 +1076,13 @@ paths:
         lands in the metadata-review queue.
 
 
+        The `infer_edges` switch controls only the order-sensitive
+        `version_chain` and `filename_code_match` batch comparisons. Configured
+        identifier-mention rules always run during indexing on batch and single
+        ingest. No request can opt out. Read mention edges or candidates after
+        the response. The batch summary excludes them.
+
+
         `dry_run` asks what the batch would do and persists nothing: the
         summary echoes the flag and carries one IngestPreview in `previews`
         per file that would have been ingested, while a file that would have
@@ -1445,8 +1454,9 @@ paths:
         remains the only satisfying base state.
 
 
-        An anchor field takes a document id, not a version label: each
-        anchor must name a document in its endpoint's `supersedes`
+        Use `list_edge_types` to discover writable names and policies. An anchor field takes
+        a document id, not a version label: each anchor must name a
+        document in its endpoint's `supersedes`
         lineage. To link whole documents, pass the endpoint's own id as
         its anchor.
 
@@ -1464,7 +1474,8 @@ paths:
         Per-item error codes (surfaced inside the response envelope):
         `self_referential_edge`, `edge_anchor_policy_violation`,
         `retract_target_not_edge`, `document_not_found`,
-        `tbd_policy_edge`, `merged_from_validation`,
+        `tbd_policy_edge`, `undeclared_edge_type`, `retired_edge_type`,
+        `merged_from_validation`,
         `synced_from_inapplicable_edge_type`,
         `synced_from_version_not_in_source_chain`.
 
@@ -1557,14 +1568,13 @@ paths:
 
         Traversal honors chain-scoped edge resolution per CAS-ADR-017:
         anchor fields determine which edges are visible from the query
-        version's lineage; `retracts` edges can suppress downstream
-        edges; `merged_from` tombstones suppress predecessor-chain
-        edges downstream of the termination point.
+        version's lineage; `retracts` edges suppress auxiliary and transitive
+        edges from their anchor on the retracting chain; `merged_from` tombstones
+        suppress predecessor-chain edges downstream of the termination point.
 
 
         **Outbound dedup on `transitive_both` edges.** For
-        `transitive_both` edge types (`covers`, `references`,
-        `bundles_with`, `depends_on`, `instantiated_from`), outbound
+        edges with the `transitive_both` policy, outbound
         traversal deduplicates by target document: at most one
         representative edge per (source-chain, target) pair is
         returned, with chain-scoped resolution selecting the winner
@@ -1598,7 +1608,9 @@ paths:
                 $ref: "#/components/schemas/TraverseResponse"
         "400":
           description: >-
-            Invalid edge type or direction.
+            `undeclared_edge_type`: the vault does not define the requested edge type.
+
+            `tbd_policy_edge`: the requested edge type has a reserved policy.
 
             `invalid_vault_id`: `vault_id` is not a well-formed vault id.
 
@@ -1699,7 +1711,7 @@ paths:
                 $ref: "#/components/schemas/ChainResponse"
         "400":
           description: >-
-            Invalid edge type.
+            `undeclared_edge_type`: the vault does not define the requested edge type.
 
             `invalid_vault_id`: `vault_id` is not a well-formed vault id.
 
@@ -2121,9 +2133,8 @@ paths:
       description: >-
         Validates the supplied configuration against the vault config
         schema (`docs/fs/sage/vault_config.schema.json`), creates the
-        vault directory hierarchy, writes the YAML config to disk,
-        initializes services, registers the vault in the running
-        instance, and bootstraps the owner user. The new vault is
+        vault directory hierarchy and initializes services before
+        storing the configuration in PostgreSQL and registering the vault. The new vault is
         usable immediately; no server restart is required.
       tags: [Vault Management]
       requestBody:
@@ -2305,6 +2316,40 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
+  /sage_vaults/{vault_id}/edge-types:
+    get:
+      operationId: list_edge_types
+      description: Each entry carries edge_type, origin, description, resolution_policy and writable.
+      summary: Discover all relationships available in this vault, including unused and read-only names.
+      tags: [Vault Management]
+      parameters:
+        - $ref: "#/components/parameters/VaultId"
+      responses:
+        "200":
+          description: Effective vocabulary for this vault.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/EdgeVocabulary"
+        "400":
+          description: >-
+            `invalid_vault_id`: `vault_id` is not a well-formed vault id.
+
+            `unknown_parameter`: the request carries a body field or query
+            parameter the operation does not declare.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          description: >-
+            `vault_not_found`: no vault registered with that id;
+            `detail.available_vaults` lists the registered vaults.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
   /sage_vaults/{vault_id}/stats:
     get:
       operationId: get_vault_stats
@@ -2379,11 +2424,12 @@ paths:
       operationId: get_vault_config
       summary: Return the full vault configuration.
       description: >-
-        Returns the configuration as a JSON object conforming to
+        Returns the serving configuration. Its sections conform to
         `docs/fs/sage/vault_config.schema.json`. Section structure
         follows the schema: `vault`, `document_types`, `lifecycle`,
         `metadata_extraction`, `edge_inference`, `adapter_defaults`,
-        `abstraction`, `retrieval_health`, `timing`.
+        `abstraction`, `retrieval_health`, `timing`, `edge_type_registry`.
+        The definition table supplies the complete auxiliary set, including retired types.
 
 
         **This is the authoritative source for vault-config-defined
@@ -2415,9 +2461,9 @@ paths:
           `edge_inference.tier_assignments`).
 
 
-        The returned dict is the live in-memory config; on-disk edits
-        to `vault_config.yaml` made outside the running server are not
-        reflected until the vault is reloaded.
+        Stored vaults include `config_version`, the version the serving
+        configuration was built from. Injected configurations omit it.
+        Call `reload_vault` to pick up a version another process committed.
       tags: [Vault Management]
       parameters:
         - $ref: "#/components/parameters/VaultId"
@@ -2429,8 +2475,16 @@ paths:
               schema:
                 type: object
                 description: >-
-                  Vault configuration object. Structure defined by
-                  docs/fs/sage/vault_config.schema.json.
+                  Vault configuration sections defined by
+                  docs/fs/sage/vault_config.schema.json, with their version.
+                properties:
+                  edge_type_registry:
+                    $ref: "#/components/schemas/UpdateVaultConfigRequest/properties/edge_type_registry"
+                    description: Auxiliary edge definitions in the serving configuration, including retired types.
+                  config_version:
+                    type: string
+                    pattern: '^[1-9][0-9]*$'
+                    description: Version of the stored configuration currently served.
                 additionalProperties: true
         "400":
           description: >-
@@ -2455,27 +2509,20 @@ paths:
       operationId: update_vault_config
       summary: Update vault configuration at the section level.
       description: >-
-        Each top-level section provided in the request body replaces
-        the current section wholesale; omitted sections are preserved
-        unchanged. Partial-section merges are not supported -- callers
-        must supply the complete section.
+        Update vault configuration at the section level. Replace complete sections.
+        Omit any section to preserve it. For edge_type_registry, null is invalid.
+        For other sections, null also preserves the section.
+        Supply entries to replace the set. Empty entries requests removal of all
+        auxiliary types. Set vault.id only on create.
 
 
-        The update writes to disk and takes effect at once; if any step
-        fails, the yaml is rolled back and the previous config keeps
-        serving. A separate vault reload is only required when external
-        processes edited `vault_config.yaml` outside the running server.
-
-
-        `unique_keys` changes take effect before the call returns;
-        `tier3_uniqueness_collisions` names entries still unenforced.
-
-
-        Destructive changes (removing a `doc_type` or lifecycle state
-        that still has documents attached) are rejected with 409 and
-        a warnings list unless the caller passes `?force=true`.
-        Changing `vault.id` is never permitted, even with `force`; use
-        `POST /sage_vaults` to create a new vault instead.
+        Force permits removing a doc_type or lifecycle state that still has documents.
+        Uses block auxiliary type removal and policy replacement even with force.
+        Stale versions also block writes.
+        A preview reports these findings as warnings. config_version identifies the
+        committed configuration or the stored configuration on a preview.
+        Unique keys take effect before return. tier3_uniqueness_collisions names
+        unenforced entries.
       tags: [Vault Management]
       parameters:
         - $ref: "#/components/parameters/VaultId"
@@ -2506,7 +2553,8 @@ paths:
           description: >-
             `vault_config_validation_error`: the merged config failed
             schema validation, the request attempts to change `vault.id`,
-            or its `vault` section declares a retired field.
+            its `vault` section declares a retired field,
+            or `expected_config_version` is invalid.
 
             `invalid_vault_id`: `vault_id` is not a well-formed vault id.
 
@@ -2526,6 +2574,17 @@ paths:
                 $ref: "#/components/schemas/ErrorResponse"
         "409":
           description: >-
+            `stale_vault_config`: the expected configuration version is stale;
+            detail carries the expected and current versions.
+
+            `edge_type_in_use`: the update would remove an auxiliary type still used
+            by edges, staging candidates or the merged configuration.
+
+
+            `edge_type_policy_change_refused`: the update would replace the policy
+            of an auxiliary type in use. Detail also carries the two policies.
+            Force does not override either auxiliary type refusal.
+
             `destructive_config_change`: the update would orphan
             documents (removed `doc_type` or lifecycle state still has
             documents attached). Pass `force=true` to proceed; the
@@ -2654,22 +2713,9 @@ paths:
       operationId: list_staging_edges
       summary: List Tier 2 inferred edges awaiting review.
       description: >-
-        SAGE's edge-inference subsystem runs edges through tiers
-        defined in `edge_inference.tier_assignments` of the vault
-        config:
-
-        - **Tier 1** (e.g. `supersedes` via version_chain,
-          `sync_target` via re_ingestion): high-confidence inferences.
-          Created directly as production edges; do not appear here.
-
-        - **Tier 2** (e.g. `references` via identifier_mention or the
-          superseded content_reference placeholder, `covers` via
-          filename_code_match): inferred edges that require human
-          review. Land in the staging-edge table; surfaced by this
-          operation until confirmed or dismissed.
-
-        - **Tier 3**: agent-supplied edges (`derived_from`,
-          `depends_on`); not inferred, so do not pass through staging.
+        Tier 2 filename and identifier-mention rules stage the configured
+        type. Version-chain repairs can also stage candidates. Tier 1 writes
+        production edges and tier 3 leaves creation to the caller.
 
 
         Each staging edge carries the source/target ids, edge_type,
@@ -2711,22 +2757,17 @@ paths:
       operationId: update_staging_edge
       summary: Confirm or dismiss a staging edge.
       description: >-
-        `action="confirm"` promotes the staging edge to production and
-        returns its `production_edge_id`, distinct from the staging id
-        passed in -- staging and production tables do not share an id
-        space. Its `rationale_kind` follows the evidence prefix (else
-        `manual`). `action="dismiss"` deletes the staging edge without
-        creating a production edge; a future re-ingest that re-triggers the
-        inference rule will re-stage the candidate.
+        `action="confirm"` promotes the candidate and returns a
+        `production_edge_id` distinct from its staging id. The evidence prefix
+        sets `rationale_kind` (default `manual`). `action="dismiss"` deletes the
+        candidate without creating an edge. Repeating inference on re-ingest
+        can stage it again.
 
 
-        Confirm is idempotent on the natural-key triple `(source_id,
-        target_id, edge_type)`: if production already holds that edge,
-        confirm returns the existing production edge's id and consumes the
-        staging row either way. Treat confirm as at-least-once: a retry that
-        finds the staging row gone returns `staging_edge_not_found`;
-        `search` with `target="edges"` shows whether the production edge
-        landed.
+        Confirmation is idempotent on `(source_id, target_id, edge_type)`:
+        it returns the existing production id on a match for a writable type
+        and consumes the staging row. A retry after consumption returns
+        `staging_edge_not_found`. Use `search(target="edges")` to check the write.
       tags: [Staging Edges]
       parameters:
         - $ref: "#/components/parameters/VaultId"
@@ -2759,9 +2800,21 @@ paths:
             `invalid_action`: the action is neither confirm nor dismiss;
             `detail.known_actions` names the accepted actions.
 
+
+            `tbd_policy_edge`: the candidate's edge type has a TBD policy.
+
+
+            `undeclared_edge_type`: the vault does not define the candidate's edge type.
+
+
+            `self_referential_edge`: the candidate has the same source and target document.
+
+
             `invalid_vault_id`: `vault_id` is not a well-formed vault id.
 
+
             `invalid_edge_id`: `edge_id` is not a well-formed edge id.
+
 
             `unknown_parameter`: the request carries a body field or query
             parameter the operation does not declare.
@@ -2781,8 +2834,18 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
+        "409":
+          description: >-
+            `retired_edge_type`: the vault has disabled writes of the candidate's type. The candidate remains available for dismissal.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
         "422":
           description: >-
+            A staged `merged_from` or `retracts` candidate cannot be confirmed.
+
+
             `invalid_parameter`: a value in the request failed validation -- a
             wrong type, a bound, a malformed value -- and no more specific
             code reports it. `detail.parameter` locates the value as a dotted
@@ -2838,9 +2901,20 @@ paths:
                 $ref: "#/components/schemas/StagingEdgeConfirmResponse"
         "400":
           description: >-
+            `tbd_policy_edge`: the candidate's edge type has a TBD policy.
+
+
+            `undeclared_edge_type`: the vault does not define the candidate's edge type.
+
+
+            `self_referential_edge`: the candidate has the same source and target document.
+
+
             `invalid_vault_id`: `vault_id` is not a well-formed vault id.
 
+
             `invalid_edge_id`: `edge_id` is not a well-formed edge id.
+
 
             `unknown_parameter`: the request carries a body field or query
             parameter the operation does not declare.
@@ -2860,8 +2934,18 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
+        "409":
+          description: >-
+            `retired_edge_type`: the vault has disabled writes of the candidate's type. The candidate remains available for dismissal.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
         "422":
           description: >-
+            A staged `merged_from` or `retracts` candidate cannot be confirmed.
+
+
             `invalid_parameter`: a value in the request failed validation -- a
             wrong type, a bound, a malformed value -- and no more specific
             code reports it. `detail.parameter` locates the value as a dotted
@@ -3852,18 +3936,10 @@ paths:
       operationId: reload_vault
       summary: Reload a vault by closing its current services and reinitializing.
       description: >-
-        When the vault was loaded from its `vault_config.yaml` declaration,
-        the declaration is re-read through the vault-source store, so edits
-        made outside SAGE take effect; a vault built from an in-memory
-        configuration reuses it. Use this after editing the declaration, or
-        when changes SAGE did not make -- another process, direct database
-        writes -- have left the running services with stale data.
-
-
-        Scope is per-vault, not stack-wide: only the target vault's
-        declaration is re-read. The stack-wide configuration is captured at
-        process start and changes only with a restart; read it with
-        `get_stack_config` if you suspect drift.
+        Reload reads the vault's stored PostgreSQL configuration. Use it
+        when another process has committed a configuration that the current
+        services have yet to load. An injected configuration is reused, and
+        stack-wide configuration is read only at process start.
 
 
         The reload builds the new services before tearing down the old ones.
@@ -3893,9 +3969,8 @@ paths:
                 $ref: "#/components/schemas/ReloadVaultResponse"
         "400":
           description: >-
-            `vault_config_validation_error`: the vault's declaration on the
-            store is not valid YAML, or does not validate as a vault
-            configuration. `detail.errors` names each problem to correct.
+            `vault_config_validation_error`: the stored vault configuration
+            failed validation. `detail.errors` names each problem to correct.
 
             `invalid_vault_id`: `vault_id` is not a well-formed vault id.
 
@@ -4787,20 +4862,48 @@ components:
         Source artifact format. Determines which source adapter processes
         the file during ingestion.
 
+    EdgeVocabulary:
+      description: Effective vocabulary for one vault.
+      type: object
+      required: [entries]
+      properties:
+        read_meta:
+          $ref: "#/components/schemas/ReadMeta"
+        entries:
+          type: array
+          description: >-
+            Every edge type the vault defines: standard, then auxiliary, then reserved,
+            each group ordered by edge_type.
+          items:
+            $ref: "#/components/schemas/EdgeDefinition"
+    EdgeDefinition:
+      description: A standard, auxiliary or reserved relationship.
+      type: object
+      required: [edge_type, description, origin, resolution_policy, writable]
+      properties:
+        edge_type:
+          type: string
+          description: Edge type name, unique within the response.
+        description:
+          type: string
+          pattern: '\S'
+          description: What the relationship means, read from source to target. Never blank.
+        origin:
+          type: string
+          enum: [standard, auxiliary, reserved]
+          description: >-
+            standard (the same in every vault), auxiliary (defined by this vault) or reserved
+            (a held name that cannot be written). For display: do not reject a response over
+            a value you do not know.
+        resolution_policy:
+          $ref: "#/components/schemas/ResolutionPolicy"
+          description: Resolution policy of the type; TBD for a reserved name.
+        writable:
+          type: boolean
+          description: Whether a new edge or staged candidate of this type is accepted.
+
     EdgeType:
       type: string
-      enum:
-        - supersedes
-        - derived_from
-        - instantiated_from
-        - covers
-        - references
-        - bundles_with
-        - authoritative_for
-        - depends_on
-        - sync_target
-        - retracts
-        - merged_from
       description: >-
         Typed, directed relationship between documents. See SAGE
         Architecture Reference Section 4.6 for semantics and traversal
@@ -6238,9 +6341,8 @@ components:
           description: >-
             Edge-only filter. Filter edges by edge_type (e.g.,
             "references", "depends_on"). Valid only when target="edges".
-            Typed against the SAGE EdgeType enum so a typo like
-            "refrences" is rejected at validation time rather than
-            silently returning zero rows.
+            Use list_edge_types to discover the vault's names.
+            An undefined name returns undeclared_edge_type.
 
     SetLifecycleRequest:
       type: object
@@ -9041,7 +9143,8 @@ components:
             written it is validated as a vault configuration, and each
             ``adapter_defaults`` entry is checked by the adapter that reads
             it; a configuration that fails either is refused with
-            ``vault_config_validation_error``.
+            ``vault_config_validation_error``. Optional edge_type_registry.entries
+            declares the vault's auxiliary edge types.
           additionalProperties: true
 
     UpdateVaultConfigRequest:
@@ -9056,7 +9159,7 @@ components:
         vault:
           type: [object, "null"]
           additionalProperties: true
-          description: Replacement for the vault section of vault_config.yaml; structure per vault_config.schema.json. Omit to leave unchanged.
+          description: Replacement for the vault section of the vault configuration; structure per vault_config.schema.json. Omit to leave unchanged.
         document_types:
           type: [object, "null"]
           additionalProperties: true
@@ -9080,29 +9183,59 @@ components:
         abstraction:
           type: [object, "null"]
           additionalProperties: true
-          description: Replacement for the abstraction section of vault_config.yaml. Omit to leave unchanged.
+          description: Replacement for the abstraction section of the vault configuration. Omit to leave unchanged.
         retrieval_health:
           type: [object, "null"]
           additionalProperties: true
-          description: Replacement for the retrieval_health section of vault_config.yaml. Omit to leave unchanged.
+          description: Replacement for the retrieval_health section of the vault configuration. Omit to leave unchanged.
+        timing:
+          type: [object, "null"]
+          additionalProperties: true
+          description: Replacement for the timing section. Omit to leave unchanged.
+        edge_type_registry:
+          type: object
+          required: [entries]
+          additionalProperties: false
+          description: Replace the complete auxiliary edge type set in entries and pass the config_version from get_vault_config as expected_config_version when editing that set.
+          properties:
+            entries:
+              type: array
+              description: Vault declarations, including retired names.
+              items:
+                type: object
+                required: [edge_type, description, resolution_policy]
+                additionalProperties: false
+                properties:
+                  edge_type:
+                    type: string
+                    pattern: '^[a-z][a-z0-9_]{0,63}$'
+                    description: Vault-local relationship name.
+                  description:
+                    type: string
+                    pattern: '\S'
+                    not:
+                      pattern: '\u0000'
+                    description: Nonblank meaning from source to target, with no NUL characters.
+                  resolution_policy:
+                    type: string
+                    enum: [none, transitive_source, transitive_target, transitive_both]
+                    description: Resolution policy of this type.
+                  writable:
+                    type: boolean
+                    default: true
+                    description: Whether new relationships of this type are allowed.
+        expected_config_version:
+          type: string
+          pattern: "^[1-9][0-9]*$"
+          description: Version returned by get_vault_config, as a positive decimal string. Omit to skip the caller's version check.
         dry_run:
           type: boolean
           default: false
           description: >-
-            When true, validate the merged config and
-            compute the would-be projection of which sections would
-            change plus destructive-change warnings, but do NOT write
-            the yaml or reload the registry. The response carries
-            `status='previewed'`, `dry_run=true`, `warnings` (always
-            populated when present), and a `preview` listing which
-            top-level sections would change. Note: vault-config updates
-            are a config mutation, not a document field mutation, so
-            the change surface is the existing `preview.changed_sections`
-            field rather than a separate `changes` block.
-            **On dry-run, `force` is a no-op**: dry-run never raises
-            `destructive_config_change`; warnings are always returned
-            in the response body so the caller can plan a follow-up
-            real-run with `force=true` if appropriate.
+            Validate and preview the merged config without storing it or reloading services.
+            The response carries `status='previewed'`, `dry_run=true`, `warnings` and
+            `preview.changed_sections`. Force has no effect on a preview. Warnings report
+            destructive changes, stale versions and blocked auxiliary changes.
 
     UpdateVaultConfigResponse:
       type: object
@@ -9114,8 +9247,11 @@ components:
           enum: [updated, previewed]
           description: >-
             `updated` on a successful real-run write. `previewed` on a
-            dry-run preview; no yaml or registry state was
+            dry-run preview; no configuration or registry state was
             modified.
+        config_version:
+          type: [string, "null"]
+          description: Committed configuration version, or the stored version for a preview.
         vault_id:
           type: string
           pattern: "^[a-z0-9][a-z0-9_-]{0,63}$"
@@ -9125,7 +9261,9 @@ components:
           items:
             type: string
           description: >-
-            Destructive-change warnings. Populated when `force=true` was
+            Configuration update warnings, including a stale version on a preview
+            or a committed update awaiting reload. Destructive-change warnings are
+            populated when `force=true` was
             used on a real-run to override the 409 rejection, OR when
             `dry_run=true` returned a preview that would trip
             destructive-change detection (dry-run always
@@ -9135,7 +9273,7 @@ components:
           default: false
           description: >-
             True when the request set `dry_run=true`; in that
-            case no yaml or registry state was modified and `preview`
+            case no configuration or registry state was modified and `preview`
             carries the would-be projection of the config sections that
             would change. Note: vault-config updates are a config
             mutation, not a document field mutation, so the change
@@ -10769,9 +10907,11 @@ components:
         infer_edges:
           type: boolean
           description: >-
-            When true, run two-phase edge inference across the batch after
-            ingestion (Tier 1 supersedes via version_chain; Tier 2 covers via
-            filename_code_match). When false, no edges are inferred.
+            Runs the order-sensitive batch comparisons (version_chain and
+            filename_code_match) when true. Configured identifier-mention rules
+            always run during indexing on every batch or single ingest. No request
+            can opt out. Read mention edges or candidates after the response. The
+            batch summary excludes them.
         needs_review:
           type: boolean
           description: >-
@@ -10874,6 +11014,7 @@ components:
             or filename the caller supplied, never a server-side resolved or
             staging location, the same spelling the `errors` entry for that
             file carries in `source_path`.
+            Empty when a rule is skipped before it identifies a pair.
         target:
           type: string
           description: >-
@@ -10884,6 +11025,7 @@ components:
             file carries in `source_path`. Both endpoints are reported as
             file references under that reason, including one that did
             resolve.
+            Empty when a rule is skipped before it identifies a pair.
         edge_type:
           type: string
           description: Edge type of the affected edge (e.g. supersedes).
@@ -11052,10 +11194,10 @@ components:
           items:
             $ref: "#/components/schemas/EdgeWarning"
           description: >-
-            Warnings from post-ingest edge resolution, one entry per
-            affected edge; each names the source, target, edge type, a
-            machine-readable reason, and a human-readable detail. Present
-            only when warnings were produced.
+            Warnings from batch edge planning and resolution. Each names the edge
+            type, a machine-readable reason, and a human-readable detail. Source and
+            target are empty when a rule is skipped before it identifies a pair.
+            Present only when warnings were produced.
         dry_run:
           type: boolean
           default: false
@@ -13133,6 +13275,36 @@ components:
           $ref: '#/components/schemas/MisplacedTopLevelFieldErrorDetail'
       additionalProperties: false
       description: The refusal envelope for this error code.
+    UndeclaredEdgeTypeErrorDetail:
+      type: object
+      additionalProperties: false
+      required:
+      - edge_type
+      properties:
+        edge_type:
+          type: string
+          description: Edge type.
+      description: Additional context for this refusal.
+    UndeclaredEdgeTypeError:
+      type: object
+      required:
+      - code
+      - message
+      - detail
+      properties:
+        code:
+          type: string
+          const: undeclared_edge_type
+          description: Machine-readable error code selecting this envelope.
+        message:
+          type: string
+          description: Human-readable error description.
+        read_meta:
+          $ref: '#/components/schemas/ReadMeta'
+        detail:
+          $ref: '#/components/schemas/UndeclaredEdgeTypeErrorDetail'
+      additionalProperties: false
+      description: The refusal envelope for this error code.
     UndeclaredKeyErrorDetail:
       type: object
       additionalProperties: false
@@ -14086,6 +14258,36 @@ components:
           $ref: '#/components/schemas/RestoreTargetUnresolvedErrorDetail'
       additionalProperties: false
       description: The refusal envelope for this error code.
+    RetiredEdgeTypeErrorDetail:
+      type: object
+      additionalProperties: false
+      required:
+      - edge_type
+      properties:
+        edge_type:
+          type: string
+          description: Edge type.
+      description: Additional context for this refusal.
+    RetiredEdgeTypeError:
+      type: object
+      required:
+      - code
+      - message
+      - detail
+      properties:
+        code:
+          type: string
+          const: retired_edge_type
+          description: Machine-readable error code selecting this envelope.
+        message:
+          type: string
+          description: Human-readable error description.
+        read_meta:
+          $ref: '#/components/schemas/ReadMeta'
+        detail:
+          $ref: '#/components/schemas/RetiredEdgeTypeErrorDetail'
+      additionalProperties: false
+      description: The refusal envelope for this error code.
     RetractTargetNotEdgeErrorDetail:
       type: object
       additionalProperties: false
@@ -14480,6 +14682,140 @@ components:
           $ref: '#/components/schemas/ReadMeta'
         detail:
           $ref: '#/components/schemas/StaleChainHeadErrorDetail'
+      additionalProperties: false
+      description: The refusal envelope for this error code.
+    EdgeTypeInUseErrorDetail:
+      type: object
+      additionalProperties: false
+      required:
+      - edge_type
+      - edge_count
+      - staged_count
+      - config_references
+      properties:
+        edge_type:
+          type: string
+          description: Auxiliary edge type named in the refusal.
+        edge_count:
+          type: integer
+          minimum: 0
+          description: Number of production edges of this type.
+        staged_count:
+          type: integer
+          minimum: 0
+          description: Number of staged candidates of this type.
+        config_references:
+          type: array
+          items:
+            type: string
+          description: Locations in the merged configuration that reference this type.
+      description: Additional context for this refusal.
+    EdgeTypeInUseError:
+      type: object
+      required:
+      - code
+      - message
+      - detail
+      properties:
+        code:
+          type: string
+          const: edge_type_in_use
+          description: Machine-readable error code selecting this envelope.
+        message:
+          type: string
+          description: Human-readable error description.
+        read_meta:
+          $ref: '#/components/schemas/ReadMeta'
+        detail:
+          $ref: '#/components/schemas/EdgeTypeInUseErrorDetail'
+      additionalProperties: false
+      description: The refusal envelope for this error code.
+    EdgeTypePolicyChangeRefusedErrorDetail:
+      type: object
+      additionalProperties: false
+      required:
+      - edge_type
+      - edge_count
+      - staged_count
+      - config_references
+      - current_policy
+      - requested_policy
+      properties:
+        edge_type:
+          type: string
+          description: Auxiliary edge type named in the refusal.
+        edge_count:
+          type: integer
+          minimum: 0
+          description: Number of production edges of this type.
+        staged_count:
+          type: integer
+          minimum: 0
+          description: Number of staged candidates of this type.
+        config_references:
+          type: array
+          items:
+            type: string
+          description: Locations in the merged configuration that reference this type.
+        current_policy:
+          type: string
+          description: The policy stored for this type.
+        requested_policy:
+          type: string
+          description: The replacement policy the request supplied.
+      description: Additional context for this refusal.
+    EdgeTypePolicyChangeRefusedError:
+      type: object
+      required:
+      - code
+      - message
+      - detail
+      properties:
+        code:
+          type: string
+          const: edge_type_policy_change_refused
+          description: Machine-readable error code selecting this envelope.
+        message:
+          type: string
+          description: Human-readable error description.
+        read_meta:
+          $ref: '#/components/schemas/ReadMeta'
+        detail:
+          $ref: '#/components/schemas/EdgeTypePolicyChangeRefusedErrorDetail'
+      additionalProperties: false
+      description: The refusal envelope for this error code.
+    StaleVaultConfigErrorDetail:
+      type: object
+      additionalProperties: false
+      required:
+      - expected_config_version
+      - current_config_version
+      properties:
+        expected_config_version:
+          type: string
+          description: Positive decimal configuration version the update expected.
+        current_config_version:
+          type: string
+          description: Current stored configuration version as a positive decimal string.
+      description: Additional context for this refusal.
+    StaleVaultConfigError:
+      type: object
+      required:
+      - code
+      - message
+      - detail
+      properties:
+        code:
+          type: string
+          const: stale_vault_config
+          description: Machine-readable error code selecting this envelope.
+        message:
+          type: string
+          description: Human-readable error description.
+        read_meta:
+          $ref: '#/components/schemas/ReadMeta'
+        detail:
+          $ref: '#/components/schemas/StaleVaultConfigErrorDetail'
       additionalProperties: false
       description: The refusal envelope for this error code.
     StaleReadErrorDetail:
@@ -15885,6 +16221,9 @@ components:
             - staging_edge_not_found
             - stale_chain_head
             - stale_read
+            - edge_type_in_use
+            - edge_type_policy_change_refused
+            - stale_vault_config
             - statement_timeout
             - semantic_query_too_long
             - storage_query_failed
@@ -15894,6 +16233,8 @@ components:
             - tag_patch_overlap
             - tags_add_conflict
             - tags_remove_conflict
+            - undeclared_edge_type
+            - retired_edge_type
             - tbd_policy_edge
             - tier3_doc_type_change_stale_keys
             - tier3_patch_overlap
@@ -16006,6 +16347,7 @@ components:
         - invalid_vault_id
         - missing_document_identifier
         - statement_timeout
+        - undeclared_edge_type
         - unknown_parameter
         - vault_not_found
         create_edges:
@@ -16025,6 +16367,8 @@ components:
         - statement_timeout
         - synced_from_inapplicable_edge_type
         - synced_from_version_not_in_source_chain
+        - retired_edge_type
+        - undeclared_edge_type
         - tbd_policy_edge
         - undeclared_key
         - unknown_parameter
@@ -16201,6 +16545,13 @@ components:
         - unknown_parameter
         - vault_not_found
         list_staging_edges:
+        - internal_error
+        - invalid_parameter
+        - invalid_vault_id
+        - statement_timeout
+        - unknown_parameter
+        - vault_not_found
+        list_edge_types:
         - internal_error
         - invalid_parameter
         - invalid_vault_id
@@ -16393,6 +16744,7 @@ components:
         - storage_query_failed
         - tier3_schema_violation
         - unknown_filter_key
+        - undeclared_edge_type
         - unknown_parameter
         - vault_not_found
         traverse:
@@ -16405,6 +16757,7 @@ components:
         - missing_document_identifier
         - statement_timeout
         - tbd_policy_edge
+        - undeclared_edge_type
         - unknown_parameter
         - vault_not_found
         update_lifecycles:
@@ -16465,8 +16818,12 @@ components:
         - invalid_edge_id
         - invalid_parameter
         - invalid_vault_id
+        - self_referential_edge
         - staging_edge_not_found
         - statement_timeout
+        - retired_edge_type
+        - undeclared_edge_type
+        - tbd_policy_edge
         - unknown_parameter
         - vault_not_found
         update_vault_config:
@@ -16474,6 +16831,9 @@ components:
         - internal_error
         - invalid_parameter
         - invalid_vault_id
+        - edge_type_in_use
+        - edge_type_policy_change_refused
+        - stale_vault_config
         - statement_timeout
         - tier3_unique_activation_blocked
         - unknown_parameter
@@ -16625,6 +16985,9 @@ components:
       - $ref: '#/components/schemas/StagingEdgeNotFoundError'
       - $ref: '#/components/schemas/StaleChainHeadError'
       - $ref: '#/components/schemas/StaleReadError'
+      - $ref: '#/components/schemas/EdgeTypeInUseError'
+      - $ref: '#/components/schemas/EdgeTypePolicyChangeRefusedError'
+      - $ref: '#/components/schemas/StaleVaultConfigError'
       - $ref: '#/components/schemas/SemanticQueryTooLongError'
       - $ref: '#/components/schemas/StorageQueryFailedError'
       - $ref: '#/components/schemas/SupersedeTargetNotActiveError'
@@ -16633,6 +16996,8 @@ components:
       - $ref: '#/components/schemas/TagPatchOverlapError'
       - $ref: '#/components/schemas/TagsAddConflictError'
       - $ref: '#/components/schemas/TagsRemoveConflictError'
+      - $ref: '#/components/schemas/UndeclaredEdgeTypeError'
+      - $ref: '#/components/schemas/RetiredEdgeTypeError'
       - $ref: '#/components/schemas/TbdPolicyEdgeError'
       - $ref: '#/components/schemas/Tier3DocTypeChangeStaleKeysError'
       - $ref: '#/components/schemas/Tier3PatchOverlapError'
@@ -16760,6 +17125,9 @@ components:
           staging_edge_not_found: '#/components/schemas/StagingEdgeNotFoundError'
           stale_chain_head: '#/components/schemas/StaleChainHeadError'
           stale_read: '#/components/schemas/StaleReadError'
+          edge_type_in_use: '#/components/schemas/EdgeTypeInUseError'
+          edge_type_policy_change_refused: '#/components/schemas/EdgeTypePolicyChangeRefusedError'
+          stale_vault_config: '#/components/schemas/StaleVaultConfigError'
           semantic_query_too_long: '#/components/schemas/SemanticQueryTooLongError'
           storage_query_failed: '#/components/schemas/StorageQueryFailedError'
           supersede_target_not_active: '#/components/schemas/SupersedeTargetNotActiveError'
@@ -16768,6 +17136,8 @@ components:
           tag_patch_overlap: '#/components/schemas/TagPatchOverlapError'
           tags_add_conflict: '#/components/schemas/TagsAddConflictError'
           tags_remove_conflict: '#/components/schemas/TagsRemoveConflictError'
+          undeclared_edge_type: '#/components/schemas/UndeclaredEdgeTypeError'
+          retired_edge_type: '#/components/schemas/RetiredEdgeTypeError'
           tbd_policy_edge: '#/components/schemas/TbdPolicyEdgeError'
           tier3_doc_type_change_stale_keys: '#/components/schemas/Tier3DocTypeChangeStaleKeysError'
           tier3_patch_overlap: '#/components/schemas/Tier3PatchOverlapError'

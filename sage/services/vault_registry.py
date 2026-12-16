@@ -17,7 +17,9 @@ from __future__ import annotations
 import logging
 import shutil
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Awaitable, Callable
+from typing import TYPE_CHECKING, Any, Awaitable, Callable, NoReturn
+
+from psycopg.errors import UniqueViolation
 
 from sage.api.errors import (
     Tier3UniqueActivationBlockedError,
@@ -26,7 +28,8 @@ from sage.api.errors import (
     VaultMigrationInFlightError,
     VaultNotFoundError,
 )
-from sage.config import VaultConfig, without_null_retired_sections
+from sage.config import STORED_CONFIG_CONTEXT, VaultConfig, without_null_retired_sections
+from sage.models.edge_registry import EdgeTypeRegistry
 from sage.models.schemas import (
     CreateVaultRequest,
     ReloadVaultResponse,
@@ -37,20 +40,22 @@ from sage.models.schemas import (
     VaultSummary,
 )
 from sage.services._tier3_uniqueness import activate_unique_pairs, declared_unique_pairs
+from sage.storage_binding import stored_config_document
 from sage.vault_management import (
     CONFIG_FAILURES,
     _assert_roots_within_bound_root,
     _assert_unique_index_names_storable,
-    _atomic_write_bytes,
     _validate_config,
     bound_vault_root,
     config_refusal,
+    plan_auxiliary_definitions,
 )
 
 logger = logging.getLogger(__name__)
 
 if TYPE_CHECKING:
     from sage.mcp_init import SAGEServices
+    from sage.storage_binding import VaultStorageProvisioner
 
 
 def _refuse_reserved_vault_id(vault_id: str) -> None:
@@ -183,18 +188,11 @@ class VaultRegistryService:
         unqualified table names against a later entry, so a torn-down vault's
         queries may keep succeeding against tables that are not its own.
 
-        Self-healing: when the skipped vault is also gone from vault-source
-        discovery (a completed teardown removes both the schema and the config),
-        it is evicted from the live registry so the stale entry does not linger
-        until the next restart. A skipped vault whose config is still present is
-        left in place -- a transient error (or a half-completed teardown, which
-        a restart repairs by re-bootstrapping from the surviving config) must
-        not destroy the registry entry.
+        Self-healing: if durable backing is absent and there is no stored
+        configuration, evict the vault. Failures probing the configuration
+        leave the services in place.
         """
         results: list[VaultSummary] = []
-        # Computed once, lazily, only if a vault is skipped -- discovery can be
-        # a remote round-trip under the document-store binding.
-        discovered_ids: set[str] | None = None
         # Snapshot: an eviction below mutates self._registry mid-iteration.
         for vault_id, services in list(self._registry.items()):
             try:
@@ -219,18 +217,12 @@ class VaultRegistryService:
                 )
             # Best-effort reconcile -- must never re-break the listing.
             try:
-                if discovered_ids is None:
-                    discovered_ids = self._discovered_vault_ids()
-                if vault_id not in discovered_ids:
+                if await self._provisioner().read_vault_config(vault_id) is None:
                     await self._evict(vault_id)
-                    logger.warning(
-                        "Evicted vault %s from the registry: no longer present in "
-                        "vault-source discovery",
-                        vault_id,
-                    )
+                    logger.warning("Evicted vault %s: no stored configuration", vault_id)
             except VaultMigrationInFlightError:
                 logger.warning(
-                    "Vault %s is no longer present in vault-source discovery but "
+                    "Vault %s has no stored configuration but "
                     "migrate_vault is running on it; eviction deferred to a later listing",
                     vault_id,
                 )
@@ -247,23 +239,11 @@ class VaultRegistryService:
         vaults = await self.list_vaults()
         return VaultListResponse(vaults=vaults, count=len(vaults))
 
-    def _discovered_vault_ids(self) -> set[str]:
-        """Ids of the vaults the active profile's vault-source store currently holds.
+    @staticmethod
+    def _provisioner() -> VaultStorageProvisioner:
+        from sage.mcp_init import get_stack_config, resolve_stack_storage_provisioner
 
-        Resolves the store the same way ``create_vault`` does (CAS-ADR-043).
-        ``discover()`` -- not ``config_locator`` -- is the profile-invariant
-        existence signal: the document-store binding returns ``None`` from
-        ``config_locator`` by design, so a config-locator check would wrongly
-        report every cloud vault as gone.
-        """
-        from sage.mcp_init import (
-            get_stack_config,
-            get_vault_root,
-            resolve_stack_vault_source_store,
-        )
-
-        store = resolve_stack_vault_source_store(get_stack_config(), vault_root=get_vault_root())
-        return {d.vault_id for d in store.discover() if d.vault_id}
+        return resolve_stack_storage_provisioner(get_stack_config())
 
     def installed_services(self, vault_id: str) -> "SAGEServices":
         """Return the services currently installed for ``vault_id``.
@@ -299,11 +279,7 @@ class VaultRegistryService:
         await services.close_storage()
 
     async def create_vault(self, body: CreateVaultRequest) -> VaultSummary:
-        """Create a new vault from a full config dict.
-
-        Validates the config, creates the vault directories, writes
-        vault_config.yaml, initializes services, and registers the vault.
-        """
+        """Validate and build a vault, then store and install its configuration."""
         # The request carries the declaration as written, so a caller echoing
         # it back reports what was stored rather than what was sent.
         body.config = without_null_retired_sections(body.config)
@@ -312,58 +288,48 @@ class VaultRegistryService:
         _refuse_reserved_vault_id(vault_id)
         _assert_roots_within_bound_root(config)
         _assert_unique_index_names_storable(config)
+        builtins = [
+            item for item in EdgeTypeRegistry.default().entries() if item.origin != "auxiliary"
+        ]
+        declared = "edge_type_registry" in body.config
+        vocabulary, _, _ = plan_auxiliary_definitions(config, builtins, replace=declared)
 
-        if vault_id in self._registry:
+        provisioner = self._provisioner()
+        schemas = await provisioner.list_vault_schemas()
+        if (
+            vault_id in self._registry
+            or schemas.get(vault_id) is False
+            or await provisioner.read_vault_config(vault_id) is not None
+        ):
             raise VaultAlreadyExistsError(vault_id)
 
-        # CAS-ADR-042/043: thread the active deployment profile's abstraction
-        # binding through (local profile -> the stack-built provider,
-        # CAS-ADR-030), and persist the configuration declaration through the
-        # profile's vault-source store so provisioning is an act against the
-        # store rather than a hard-coded filesystem write.
         from sage.mcp_init import (
+            close_vault_services,
             get_stack_config,
-            get_vault_root,
+            install_vault_in_registry,
             resolve_stack_abstraction_provider,
-            resolve_stack_vault_source_store,
         )
 
-        stack_config = get_stack_config()
-        stack_provider = resolve_stack_abstraction_provider(stack_config)
-        vault_source_store = resolve_stack_vault_source_store(
-            stack_config, vault_root=get_vault_root()
-        )
-
-        config_path = vault_source_store.config_locator(vault_id)
-        # Only the roots this call brings into existence are its to remove if
-        # initialization fails; one that already existed is left as found.
-        created_roots = [
-            root
-            for root in (
-                Path(config.vault.storage_root).expanduser(),
-                Path(config.vault.brain_root).expanduser(),
-            )
-            if not root.exists()
-        ]
-        for root in created_roots:
-            root.mkdir(parents=True, exist_ok=True)
-
-        # Snapshot the pre-write yaml bytes (almost always None, since this
-        # path runs only for a vault_id absent from the registry) so a
-        # failure below can restore the on-disk state without leaving an
-        # orphan yaml in place.
-        old_yaml_bytes = (
-            config_path.read_bytes() if config_path is not None and config_path.exists() else None
-        )
-        vault_source_store.write_config(vault_id, body.config)
-
+        stack_provider = resolve_stack_abstraction_provider(get_stack_config())
+        created_roots: list[Path] = []
+        services = None
         try:
+            for directory in (config.vault.storage_root, config.vault.brain_root):
+                root = Path(directory).expanduser()
+                try:
+                    root.mkdir(parents=True)
+                except FileExistsError:
+                    if not root.is_dir():
+                        raise
+                else:
+                    created_roots.append(root)
+
             services = await self._initialize_services(
                 config,
-                config_path=config_path,
                 from_declaration=True,
                 registry_service=self,
                 abstraction_provider=stack_provider,
+                **({"edge_type_registry": vocabulary} if declared else {}),
             )
             # A schema that survived an eviction can already hold rows that
             # collide; the declaration is then refused like any config write
@@ -385,43 +351,46 @@ class VaultRegistryService:
                         )
                     await activate_unique_pairs(services.graph_store, unenforced)
                 except BaseException:
-                    try:
-                        for doc_type, field in services.tier3_uniqueness_built:
-                            try:
-                                await services.graph_store.drop_tier3_unique_index(doc_type, field)
-                            except Exception:
-                                logger.exception(
-                                    "could not drop the unique index for %s.%s", doc_type, field
-                                )
-                    finally:
-                        services.close_timing()
-                        await services.close_storage()
+                    for doc_type, field in services.tier3_uniqueness_built:
+                        try:
+                            await services.graph_store.drop_tier3_unique_index(doc_type, field)
+                        except Exception:
+                            logger.exception(
+                                "could not drop the unique index for %s.%s", doc_type, field
+                            )
                     raise
-            self._registry[vault_id] = services
         except BaseException:
-            # Restore the on-disk yaml so the user can retry create_vault
-            # cleanly. A failed initialize_services releases what it built
-            # itself, and nothing can fail once the services are registered.
-            # The original exception propagates; rollback failures log and
-            # are swallowed.
-            try:
-                if old_yaml_bytes is None:
-                    vault_source_store.delete_config(vault_id)
-                elif config_path is not None:
-                    _atomic_write_bytes(config_path, old_yaml_bytes)
-                for root in created_roots:
-                    shutil.rmtree(root, ignore_errors=True)
-            except BaseException:
-                logger.exception(
-                    "rollback of vault_config.yaml failed after create_vault "
-                    "failure for vault_id=%s; orphan yaml may exist on disk",
-                    vault_id,
-                )
+            if services is not None:
+                await close_vault_services(services)
+            for root in reversed(created_roots):
+                shutil.rmtree(root, ignore_errors=True)
             raise
 
-        # Read the count rather than assume zero: creation checks only the
-        # in-memory registry, so an id re-created over a schema that survived
-        # an eviction may already hold documents.
+        try:
+            generation = await provisioner.insert_vault_config(
+                vault_id,
+                config,
+                **(
+                    {"auxiliary_definitions": config.edge_type_registry.definitions()}
+                    if declared
+                    else {}
+                ),
+            )
+        except UniqueViolation as exc:
+            await close_vault_services(services)
+            if exc.diag.constraint_name == "vault_config_pkey":
+                raise VaultAlreadyExistsError(vault_id) from exc
+            raise
+        except BaseException:
+            await close_vault_services(services)
+            raise
+        await install_vault_in_registry(self._registry, vault_id, services, generation=generation)
+
+        body.config = stored_config_document(config)
+        if declared:
+            body.config["edge_type_registry"] = services.config.edge_type_registry.model_dump(
+                mode="json"
+            )
         document_count = await services.graph_store.get_total_document_count()
         return self._build_vault_summary(config, services, document_count=document_count)
 
@@ -442,67 +411,77 @@ class VaultRegistryService:
             self._registry, vault_id, new_config, registry_service=self
         )
 
-    async def reload_vault(self, vault_id: str) -> ReloadVaultResponse:
-        """Rebuild a vault's services from its declaration as it now stands.
+    async def build_config_replacement(
+        self, vault_id: str, config: VaultConfig, edge_type_registry: EdgeTypeRegistry
+    ) -> SAGEServices:
+        from sage.mcp_init import build_vault_for_registry
 
-        A vault loaded from a declaration re-reads it through the active
-        profile's vault-source store (CAS-ADR-043), so an edit SAGE did not
-        make takes effect; a vault built from an in-memory config reuses it.
-        Which of the two a vault is was recorded when it was loaded, since a
-        binding with no filesystem path carries no ``config_path`` to tell by.
-        The rebuild is build-new-first: on failure the error propagates and
-        the registry slot keeps the old, still-serving services.
-
-        ``document_count`` is read after the new services are installed. A
-        failure there degrades the count to ``None`` rather than reporting a
-        failed reload, since a caller acting on that error would tear down
-        services that are already correct. The guard is broad because the
-        count reaches the store with no service layer to translate a driver
-        error into a typed one.
-
-        Raises:
-            VaultNotFoundError: No vault with this id is registered.
-            VaultConfigValidationError: The declaration on the store is not
-                valid YAML, or does not validate as a vault configuration.
-            VaultMigrationInFlightError: ``migrate_vault`` is running on the
-                vault; its services are left installed and serving.
-        """
-        from sage.mcp_init import (
-            get_stack_config,
-            reload_vault_in_registry,
-            resolve_stack_vault_source_store,
-        )
-        from sage.vault_source_binding import DiscoveredVault
-
-        old_services = self._registry.get(vault_id)
-        if old_services is None:
-            raise VaultNotFoundError(vault_id, available_vaults=self._registry)
-        config_path = old_services.config_path
-        if old_services.from_declaration:
-            store = resolve_stack_vault_source_store(get_stack_config())
-            try:
-                config = store.load_config(
-                    DiscoveredVault(config_path=config_path, vault_id=vault_id)
-                )
-            except CONFIG_FAILURES as exc:
-                # The declaration this reload exists to pick up is the one a
-                # caller just edited, so a malformed edit is an ordinary
-                # outcome of the operation rather than an internal error. The
-                # refusal names what to correct; the vault keeps serving from
-                # the services it already has, since nothing has been torn
-                # down at this point.
-                raise config_refusal(exc) from exc
-        else:
-            config = old_services.config
-
-        new_services = await reload_vault_in_registry(
+        return await build_vault_for_registry(
             self._registry,
             vault_id,
             config,
-            config_path=config_path,
             registry_service=self,
-            from_declaration=old_services.from_declaration,
+            edge_type_registry=edge_type_registry,
         )
+
+    async def install_config_replacement(
+        self,
+        vault_id: str,
+        services: SAGEServices,
+        generation: int,
+    ) -> None:
+        from sage.mcp_init import install_vault_in_registry
+
+        await install_vault_in_registry(self._registry, vault_id, services, generation=generation)
+
+    async def refuse_missing_config(self, vault_id: str) -> NoReturn:
+        await self._evict(vault_id)
+        raise VaultNotFoundError(vault_id, available_vaults=self._registry)
+
+    def is_installed(self, vault_id: str, services: SAGEServices) -> bool:
+        return self._registry.get(vault_id) is services
+
+    async def reload_vault(self, vault_id: str) -> ReloadVaultResponse:
+        """Rebuild the vault from its stored configuration without writing it."""
+        from sage.mcp_init import (
+            build_vault_for_registry,
+            close_vault_services,
+            install_vault_in_registry,
+        )
+
+        old = self.installed_services(vault_id)
+        config = old.config
+        generation = None
+        vocabulary = None
+        if old.from_declaration:
+            row = await self._provisioner().read_vault_config(vault_id, include_definitions=True)
+            if row is None:
+                await self.refuse_missing_config(vault_id)
+            document, generation, definitions = row
+            vocabulary = EdgeTypeRegistry.from_definitions(definitions)
+            try:
+                config = VaultConfig.model_validate(document, context=STORED_CONFIG_CONTEXT)
+            except CONFIG_FAILURES as exc:
+                raise config_refusal(exc) from exc
+
+        new_services = await build_vault_for_registry(
+            self._registry,
+            vault_id,
+            config,
+            registry_service=self,
+            edge_type_registry=vocabulary,
+        )
+        try:
+            await install_vault_in_registry(
+                self._registry,
+                vault_id,
+                new_services,
+                generation=generation,
+            )
+        except BaseException:
+            if self._registry.get(vault_id) is not new_services:
+                await close_vault_services(new_services)
+            raise
 
         try:
             document_count: int | None = await new_services.graph_store.get_total_document_count()

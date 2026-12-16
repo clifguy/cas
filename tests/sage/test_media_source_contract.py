@@ -32,12 +32,12 @@ from sage.models.schemas import (
     BulkMetadataItem,
     Document,
     DocumentSummary,
-    Edge,
     MediaProperties,
     UpdateMetadataRequest,
 )
 from sage.services.documents import DocumentsService
 from sage.services.retrieval import coverage_limits_discovery
+from tests.sage.conftest import stored_test_edge
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 _MEDIA = {"image", "audio", "video"}
@@ -383,7 +383,7 @@ async def test_media_properties_reach_traversal_results_through_the_query(graph_
         media_properties=_FULL_PROPS,
     )
     await graph_store.insert_edge(
-        Edge(
+        stored_test_edge(
             id=str(uuid.uuid4()),
             source_id=text.id,
             target_id=image.id,

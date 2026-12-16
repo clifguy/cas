@@ -18,7 +18,7 @@ export async function traverse(
 export async function createEdge(
   vaultId: string,
   request: LinkRequest,
-): Promise<Edge> {
+): Promise<{ edge: Edge; created?: boolean }> {
   // CAS-ADR-029 v4 plural-noun: single endpoint POST /sage_vaults/{id}/edges
   // takes an items array; the singleton-shaped caller signature is preserved
   // by wrapping the request as a length-1 items collection and unwrapping
@@ -32,5 +32,5 @@ export async function createEdge(
     const err = item?.error;
     throw new Error(err ? `${err.error}: ${err.message}` : 'create_edge failed');
   }
-  return item.edge;
+  return { edge: item.edge, created: item.created };
 }

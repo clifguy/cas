@@ -18,7 +18,9 @@ from pathlib import Path
 
 import pytest
 from httpx import ASGITransport, AsyncClient
+from jsonschema import Draft202012Validator
 
+from sage.adapters.interfaces import EdgeTypeNotWritable
 from sage.adapters.stubs import (
     StubAbstractionProvider,
     StubContentStore,
@@ -30,7 +32,12 @@ from sage.models.enums import EdgeType, PipelineStatus, RationaleKind, SourceTyp
 from sage.models.schemas import Document, StagingEdge
 from sage.storage.edge_provenance import RATIONALE_PREFIX_TO_KIND
 from tests.helpers.pipeline_wait import drain_vaults
-from tests.sage.conftest import initialize_services_for_test
+from tests.helpers.write_attribution import mcp_call, mcp_running
+from tests.sage.conftest import (
+    define_optional_edge_types,
+    initialize_services_for_test,
+    stored_test_edge,
+)
 
 _DOC_ID_RE = re.compile(r"^[0-9a-f]{8}_[a-z0-9_]+$")
 
@@ -228,6 +235,9 @@ async def multi_vault_app(tmp_path):
                     registry_service=registry_service,
                 )
             )
+            services.graph_ops_service._edge_type_registry = await define_optional_edge_types(
+                services.graph_store
+            )
             app.state.vault_registry[cfg.vault.id] = services
         yield app
 
@@ -255,6 +265,11 @@ async def single_vault_app(tmp_path):
         content_store=StubContentStore(),
         embedding_provider=StubEmbeddingProvider(),
         abstraction_provider=StubAbstractionProvider(),
+    )
+
+    services = app.state.vault_registry[config.vault.id]
+    services.graph_ops_service._edge_type_registry = await define_optional_edge_types(
+        services.graph_store
     )
 
     # Create a source file for ingestion tests
@@ -424,9 +439,7 @@ class TestVaultStatistics:
         await gs.insert_document(doc1)
         await gs.insert_document(doc2)
 
-        from sage.models.schemas import Edge
-
-        edge = Edge(
+        edge = stored_test_edge(
             id=str(uuid.uuid4()),
             source_id=_id("doc-1"),
             target_id=_id("doc-2"),
@@ -811,6 +824,101 @@ class TestHashCheck:
 
 
 class TestStagingEdges:
+    async def test_reserved_staging_write_is_refused(self, multi_vault_app):
+        store = multi_vault_app.state.vault_registry["example_vault"].graph_store
+        await store.insert_document(_make_document("refused-source"))
+        await store.insert_document(_make_document("refused-target"))
+        candidate = _make_staging_edge(
+            _STG_001, "refused-source", "refused-target", EdgeType.AUTHORITATIVE_FOR
+        )
+        with pytest.raises(EdgeTypeNotWritable) as caught:
+            await store.insert_staging_edge(candidate)
+        assert caught.value.edge_type == "authoritative_for"
+        assert await store.get_staging_edge(candidate.id) is None
+
+    @pytest.mark.parametrize(
+        ("edge_type", "status", "code"),
+        [
+            (EdgeType.MERGED_FROM, 422, "invalid_parameter"),
+        ],
+    )
+    async def test_refused_confirmation_keeps_candidate_on_both_surfaces_and_dismissal_works(
+        self, multi_vault_app, multi_client, edge_type, status, code
+    ):
+        vault_id = "example_vault"
+        store = multi_vault_app.state.vault_registry[vault_id].graph_store
+        await store.insert_document(_make_document("refused-source"))
+        await store.insert_document(_make_document("refused-target"))
+        candidate = _make_staging_edge(_STG_001, "refused-source", "refused-target", edge_type)
+        await store.insert_staging_edge(candidate)
+
+        listing_url = f"/sage_vaults/{vault_id}/staging-edges"
+        candidate_url = f"{listing_url}/{candidate.id}"
+        route = await multi_client.post(candidate_url, json={"action": "confirm"})
+        assert route.status_code == status, route.text
+        legacy_route = await multi_client.post(f"{candidate_url}/confirm")
+        assert legacy_route.status_code == status, legacy_route.text
+        async with mcp_running(multi_vault_app):
+            tool = await mcp_call(
+                multi_vault_app,
+                None,
+                "update_staging_edge",
+                {"vault_id": vault_id, "edge_id": candidate.id, "action": "confirm"},
+            )
+        assert route.json()["code"] == legacy_route.json()["code"] == tool["error"] == code
+        assert route.json()["detail"] == legacy_route.json()["detail"] == tool["detail"]
+        listed = await multi_client.get(listing_url)
+        assert candidate.id in {edge["id"] for edge in listed.json()["items"]}
+
+        dismissed = await multi_client.post(candidate_url, json={"action": "dismiss"})
+        assert dismissed.status_code == 200, dismissed.text
+        assert dismissed.json()["dismissed"]
+        assert await store.get_staging_edge(candidate.id) is None
+        assert await store.get_edges_by_source(candidate.source_id) == []
+
+    async def test_self_referential_confirmation_matches_the_published_error_contract(
+        self, multi_vault_app, multi_client
+    ):
+        vault_id = "example_vault"
+        store = multi_vault_app.state.vault_registry[vault_id].graph_store
+        document = _make_document("same-endpoint")
+        await store.insert_document(document)
+        candidate = _make_staging_edge(_STG_001, "same-endpoint", "same-endpoint")
+        await store.insert_staging_edge(candidate)
+
+        listing_url = f"/sage_vaults/{vault_id}/staging-edges"
+        candidate_url = f"{listing_url}/{candidate.id}"
+        for response in (
+            await multi_client.post(candidate_url, json={"action": "confirm"}),
+            await multi_client.post(f"{candidate_url}/confirm"),
+        ):
+            assert response.status_code == 400, response.text
+            assert response.json()["code"] == "self_referential_edge"
+            assert response.json()["detail"] == {"document_id": document.id}
+
+        async with mcp_running(multi_vault_app):
+            envelope = await mcp_call(
+                multi_vault_app,
+                None,
+                "update_staging_edge",
+                {"vault_id": vault_id, "edge_id": candidate.id, "action": "confirm"},
+            )
+        assert envelope["error"] == "self_referential_edge"
+        assert envelope["detail"] == {"document_id": document.id}
+        server = multi_vault_app.state.mcp_mounts["/mcp"]
+        tool = next(
+            tool for tool in await server.list_tools() if tool.name == "update_staging_edge"
+        )
+        Draft202012Validator(tool.meta["org.sage/errorSchema"]).validate(envelope)
+
+        listed = await multi_client.get(listing_url)
+        assert candidate.id in {edge["id"] for edge in listed.json()["items"]}
+        dismissed = await multi_client.post(candidate_url, json={"action": "dismiss"})
+        assert dismissed.status_code == 200, dismissed.text
+        assert dismissed.json()["dismissed"]
+        assert await store.get_staging_edge(candidate.id) is None
+        assert await store.get_edges_by_source(document.id) == []
+
     async def test_be_010_list_staging_edges(self, multi_vault_app, multi_client):
         """GET staging-edges lists Tier 2 staging edges."""
         services = multi_vault_app.state.vault_registry["example_vault"]

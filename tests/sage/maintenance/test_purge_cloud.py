@@ -250,7 +250,7 @@ def test_cloud_builds_bindings_with_managed_identity(monkeypatch):
     monkeypatch.setenv("SAGE_PURGE_DOCUMENT_ID", "deadbeef_doc")
 
     assert pc.main() == 0
-    assert seen["source_mi"] is True
+    assert "source_mi" not in seen
     assert seen["prov_mi"] is True
 
 
@@ -372,5 +372,5 @@ def test_cloud_shutdown_closes_source_store_and_credential(monkeypatch):
 
     assert pc.main() == 0
     assert handle.closed is True
-    assert store.closed is True
+    assert store.closed is False  # Purge resolves configuration via PostgreSQL.
     assert cred.calls == 1

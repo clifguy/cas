@@ -6,7 +6,6 @@ place. Default-config generation lives on VaultRegistryService.
 """
 
 import os
-import tempfile
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
@@ -16,8 +15,14 @@ import yaml
 from pydantic import ValidationError
 
 from sage.adapters.interfaces import GraphStore
-from sage.api.errors import VaultConfigValidationError
-from sage.config import VaultConfig
+from sage.api.errors import (
+    EdgeTypeInUseError,
+    EdgeTypePolicyChangeRefusedError,
+    VaultConfigValidationError,
+)
+from sage.config import STORED_CONFIG_CONTEXT, VaultConfig
+from sage.models.edge_registry import AuxiliaryDefinitionChange, EdgeTypeRegistry
+from sage.models.schemas import EdgeDefinition
 
 _REQUIRED_SECTIONS = (
     "vault",
@@ -30,6 +35,8 @@ _OPTIONAL_SECTIONS = (
     "adapter_defaults",
     "abstraction",
     "retrieval_health",
+    "timing",
+    "edge_type_registry",
 )
 _ALL_SECTIONS = _REQUIRED_SECTIONS + _OPTIONAL_SECTIONS
 
@@ -142,6 +149,62 @@ def _validate_config(config_dict: dict) -> VaultConfig:
         raise config_refusal(exc) from exc
 
 
+def plan_auxiliary_definitions(
+    config: VaultConfig, definitions: list[EdgeDefinition], *, replace: bool
+) -> tuple[EdgeTypeRegistry, list[AuxiliaryDefinitionChange], dict[str, list[str]]]:
+    """Classify changes and validate the merged configuration's references."""
+    current = {item.edge_type: item for item in definitions if item.origin == "auxiliary"}
+    fixed = {item.edge_type: item for item in definitions if item.origin != "auxiliary"}
+    requested = (
+        {item.edge_type: item for item in config.edge_type_registry.definitions()}
+        if replace
+        else current
+    )
+    shadowed = sorted(fixed.keys() & requested.keys())
+    if shadowed:
+        raise VaultConfigValidationError(
+            [f"Standard or reserved edge type {name!r} cannot be declared" for name in shadowed]
+        )
+    changes = [
+        AuxiliaryDefinitionChange(name, current.get(name), requested.get(name))
+        for name in sorted(current.keys() | requested.keys())
+        if current.get(name) != requested.get(name)
+    ]
+    from sage.services.edge_inference_rules import inference_rule_issue
+
+    references = config.edge_type_references()
+    registry = EdgeTypeRegistry.from_definitions([*fixed.values(), *requested.values()])
+    undefined = []
+    for name in sorted(references.keys() - (current.keys() - requested.keys())):
+        issue = inference_rule_issue(name, registry)
+        if issue is not None and issue[0] == "undeclared_edge_type":
+            undefined.extend(
+                f"{location}: undefined edge type {name!r}" for location in references[name]
+            )
+    if undefined:
+        raise VaultConfigValidationError(undefined)
+    return (
+        registry,
+        changes,
+        references,
+    )
+
+
+def auxiliary_use_refusal(
+    change: AuxiliaryDefinitionChange, edge_count: int, staged_count: int, references: list[str]
+) -> EdgeTypeInUseError | EdgeTypePolicyChangeRefusedError:
+    if change.current is not None and change.requested is not None:
+        return EdgeTypePolicyChangeRefusedError(
+            change.name,
+            edge_count,
+            staged_count,
+            references,
+            change.current.resolution_policy,
+            change.requested.resolution_policy,
+        )
+    return EdgeTypeInUseError(change.name, edge_count, staged_count, references)
+
+
 def _assert_unique_index_names_storable(
     config: VaultConfig, previous: VaultConfig | None = None
 ) -> None:
@@ -229,37 +292,6 @@ def _assert_roots_within_bound_root(
         raise VaultConfigValidationError(errors)
 
 
-def _write_config_yaml(config_path: Path, config_dict: dict) -> None:
-    """Atomically write a config dict to YAML (temp file + rename)."""
-    config_path.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp_path = tempfile.mkstemp(dir=str(config_path.parent), suffix=".yaml.tmp")
-    try:
-        with open(fd, "w") as f:
-            yaml.dump(config_dict, f, default_flow_style=False, sort_keys=False)
-        Path(tmp_path).replace(config_path)
-    except BaseException:
-        Path(tmp_path).unlink(missing_ok=True)
-        raise
-
-
-def _atomic_write_bytes(path: Path, data: bytes) -> None:
-    """Write ``data`` to ``path`` via temp-file + rename so a crash
-    mid-write leaves either the prior file or the new file on disk,
-    never a truncated intermediate. Mirrors ``_write_config_yaml``'s
-    atomicity at the byte level so yaml-rollback uses the same shape of
-    operation as the original write.
-    """
-    path.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp = tempfile.mkstemp(dir=str(path.parent), suffix=".yaml.tmp")
-    try:
-        os.write(fd, data)
-        os.close(fd)
-        Path(tmp).replace(path)
-    except BaseException:
-        Path(tmp).unlink(missing_ok=True)
-        raise
-
-
 async def _check_destructive_changes(
     old_config: VaultConfig,
     new_config: VaultConfig,
@@ -316,14 +348,17 @@ async def _check_destructive_changes(
     return warnings
 
 
-def config_path_for_vault(vault_id: str) -> Path:
-    """Return the canonical config file path for a vault, under the root this
-    process is bound to.
+def vault_dir_for_vault(vault_id: str) -> Path:
+    """Return the vault's directory under the bound root."""
+    return bound_vault_root() / vault_id
 
-    Resolves through :func:`bound_vault_root`, so the path tracks the same root
-    authority discovery and the vault-source binding use rather than a fixed
-    location. Callers that want the vault *directory* rather than the config
-    file take ``.parent`` of this result and inherit the same resolution -- the
-    maintenance audit log's writer and reader both do, and must agree.
-    """
-    return bound_vault_root() / vault_id / "vault_config.yaml"
+
+async def load_vault_config_by_id(vault_id: str) -> VaultConfig | None:
+    """Load a vault's configuration using the maintenance process's stack config."""
+    from sage.mcp_init import load_stack_config_or_default, resolve_stack_storage_provisioner
+
+    provisioner = resolve_stack_storage_provisioner(load_stack_config_or_default())
+    row = await provisioner.read_vault_config(vault_id)
+    if row is None:
+        return None
+    return VaultConfig.model_validate(row[0], context=STORED_CONFIG_CONTEXT)

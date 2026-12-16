@@ -12,7 +12,6 @@ tests/app/test_mcp_app_tools.py.
 from pathlib import Path
 
 import pytest
-import yaml
 
 import sage.mcp_server as _mcp
 from sage.config import VaultConfig
@@ -75,6 +74,29 @@ async def update_metadata(vault_id, document_id, **kwargs):
 # ---------------------------------------------------------------------------
 # Fixtures
 # ---------------------------------------------------------------------------
+
+
+def _test_provisioner():
+    from sage.mcp_init import get_stack_config, resolve_stack_storage_provisioner
+
+    return resolve_stack_storage_provisioner(get_stack_config())
+
+
+async def _read_row(vault_id):
+    return await _test_provisioner().read_vault_config(vault_id)
+
+
+async def _write_test_document(vault_id, document):
+    from psycopg import sql
+    from psycopg.types.json import Jsonb
+
+    async with _test_provisioner()._plain_connection() as conn:
+        await conn.execute(
+            sql.SQL("UPDATE {} SET config = %s, generation = generation + 1").format(
+                sql.Identifier(vault_id, "vault_config"),
+            ),
+            (Jsonb(document),),
+        )
 
 
 def _parse(result):
@@ -198,14 +220,12 @@ class TestSageCreateVault:
         ids = {v["id"] for v in vaults_list["vaults"]}
         assert "new_vault" in ids
 
-        # YAML file written on disk
-        yaml_path = vaults_root / "new_vault" / "vault_config.yaml"
-        assert yaml_path.exists()
-        on_disk = yaml.safe_load(yaml_path.read_text())
+        on_disk, generation = await _read_row("new_vault")
+        assert generation == 1
         assert on_disk["vault"]["id"] == "new_vault"
         assert on_disk["vault"]["name"] == "New Vault"
         # The reported storage root must match the config the vault actually
-        # uses -- the YAML the create wrote -- not the dict the tool echoes
+        # uses -- the row that create committed -- not the dict the tool echoes
         # (which is the caller's own object, so equality with it holds for
         # any wiring) nor the dict the test sent (same object).
         assert result["storage_root"] == on_disk["vault"]["storage_root"]
@@ -240,21 +260,20 @@ class TestSageCreateVault:
         # No vault directory created
         assert not (vaults_root / "bad").exists()
 
-    async def test_create_vault_populates_config_path_on_services(
+    async def test_create_vault_can_reload_its_edited_declaration(
         self, vaults_root, empty_registry
     ):
-        """F10 regression — create_vault must populate
-        ``SAGEServices.config_path`` so a subsequent ``reload_vault`` after
-        an on-disk YAML edit re-reads from disk instead of silently no-op'ing
-        on the in-memory ``VaultConfig``.
-        """
+        """A newly created vault rereads changes to its stored declaration."""
         cfg = _make_full_config_dict(vaults_root, "cp_vault", "CP Vault", "testuser")
         result = await create_vault(config=cfg)
         assert "vault_id" in result, f"setup failed: {result}"
 
-        services = _mcp._vaults["cp_vault"]
-        expected_path = vaults_root / "cp_vault" / "vault_config.yaml"
-        assert services.config_path == expected_path
+        edited, _ = await _read_row("cp_vault")
+        edited["vault"]["name"] = "Edited After Create"
+        await _write_test_document("cp_vault", edited)
+
+        assert _parse(await reload_vault("cp_vault"))["reloaded"] is True
+        assert _parse(await get_vault_config("cp_vault"))["vault"]["name"] == "Edited After Create"
 
     async def test_create_drops_null_retired_fields_instead_of_persisting_them(
         self, vaults_root, empty_registry
@@ -267,7 +286,7 @@ class TestSageCreateVault:
         result = _parse(await create_vault(config=cfg))
 
         assert result["vault_id"] == "null_vault"
-        on_disk = yaml.safe_load((vaults_root / "null_vault" / "vault_config.yaml").read_text())
+        on_disk, _ = await _read_row("null_vault")
         assert "access_control_defaults" not in on_disk
         assert "members" not in on_disk["vault"]
         # Positive control: the rest of the declaration was written.
@@ -459,11 +478,10 @@ class TestSageUpdateVaultConfig:
         migration a single tool call per vault. The reload stands in for the
         server reading the stale file at startup.
         """
-        config_path = Path(vaults_root) / "test_vault" / "vault_config.yaml"
-        raw = yaml.safe_load(config_path.read_text())
+        raw, _ = await _read_row("test_vault")
         (raw[section] if section else raw)[key] = value
-        config_path.write_text(yaml.dump(raw, sort_keys=False))
-        stale = yaml.safe_load(config_path.read_text())
+        await _write_test_document("test_vault", raw)
+        stale, _ = await _read_row("test_vault")
         assert key in (stale[section] if section else stale)
         assert "error" not in _parse(await reload_vault("test_vault"))
 
@@ -475,7 +493,7 @@ class TestSageUpdateVaultConfig:
         )
         assert result["status"] == "updated"
 
-        written = yaml.safe_load(config_path.read_text())
+        written, _ = await _read_row("test_vault")
         assert key not in (written[section] if section else written)
         assert written["adapter_defaults"] == {"docx": {"heading_style_map": {"Custom Section": 1}}}
 
@@ -488,8 +506,7 @@ class TestSageUpdateVaultConfig:
         configuration validation, which refuses it rather than persisting a
         value that configures nothing. The stored file is left untouched.
         """
-        config_path = Path(vaults_root) / "test_vault" / "vault_config.yaml"
-        before = config_path.read_bytes()
+        before = await _read_row("test_vault")
         vault = dict(registered_vault["vault"])
         vault["members"] = [{"user_id": "user1", "role": "editor"}]
 
@@ -497,7 +514,7 @@ class TestSageUpdateVaultConfig:
 
         assert result.get("error") == "vault_config_validation_error"
         assert any(e.startswith("'vault.members' is retired") for e in result["detail"]["errors"])
-        assert config_path.read_bytes() == before
+        assert await _read_row("test_vault") == before
         # Control: the same section without the field is accepted.
         del vault["members"]
         assert _parse(await update_vault_config("test_vault", vault=vault))["status"] == "updated"
@@ -511,7 +528,6 @@ class TestSageUpdateVaultConfig:
         placeholder for a field the model no longer declares; a dry run sees no
         change to the section.
         """
-        config_path = Path(vaults_root) / "test_vault" / "vault_config.yaml"
         vault = dict(_parse(await get_vault_config("test_vault"))["vault"])
         assert "members" not in vault
         vault["members"] = None
@@ -522,7 +538,8 @@ class TestSageUpdateVaultConfig:
         result = _parse(await update_vault_config("test_vault", vault=vault))
 
         assert result["status"] == "updated"
-        assert "members" not in yaml.safe_load(config_path.read_text())["vault"]
+        written, _ = await _read_row("test_vault")
+        assert "members" not in written["vault"]
 
     # TEST-APP-MCP-037
     async def test_mcp_037_blocks_destructive_change_without_force(self, registered_vault):

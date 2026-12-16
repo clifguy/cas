@@ -29,10 +29,9 @@ import asyncio
 import sys
 from datetime import datetime, timedelta, timezone
 
-from sage.config import load_vault_config
 from sage.mcp_init import initialize_services
 from sage.services.selective_embedding import reindex_passages
-from sage.vault_management import config_path_for_vault
+from sage.vault_management import load_vault_config_by_id
 
 
 def _truncate(s: str | None, n: int) -> str:
@@ -150,15 +149,13 @@ async def reindex_vault(
     """
     from sage.adapters.stubs import StubAbstractionProvider
 
-    config_path = config_path_for_vault(vault_id)
-    if not config_path.exists():
-        print(f"vault config not found: {config_path}", file=sys.stderr)
+    config = await load_vault_config_by_id(vault_id)
+    if config is None:
+        print(f"vault config not found: vault {vault_id!r}", file=sys.stderr)
         return 2
 
-    config = load_vault_config(config_path)
     services = await initialize_services(
         config,
-        config_path=config_path,
         abstraction_provider=StubAbstractionProvider(),
     )
 

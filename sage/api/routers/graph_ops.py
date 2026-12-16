@@ -126,7 +126,10 @@ async def check_preconditions(
         400: boundary_400(
             path=("invalid_vault_id",),
             request=("invalid_document_id", "unknown_parameter"),
-            extra="Invalid edge type or direction.",
+            extra=(
+                "`undeclared_edge_type`: the vault does not define the requested edge type.\n\n"
+                "`tbd_policy_edge`: the requested edge type has a reserved policy."
+            ),
         ),
         404: {
             "model": ErrorResponse,
@@ -154,7 +157,7 @@ async def traverse(
         400: boundary_400(
             path=("invalid_vault_id",),
             request=("invalid_document_id", "unknown_parameter"),
-            extra="Invalid edge type.",
+            extra="`undeclared_edge_type`: the vault does not define the requested edge type.",
         ),
         404: {
             "model": ErrorResponse,

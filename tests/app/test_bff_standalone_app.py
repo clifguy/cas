@@ -16,6 +16,7 @@ from __future__ import annotations
 import asyncio
 import json
 import time
+from pathlib import Path
 
 import httpx
 import pytest
@@ -167,6 +168,39 @@ async def test_app_006_proxy_forwards_with_delegated_token():
     assert len(recorder) == 1
     assert recorder[0].headers["authorization"] == "Bearer tok-xyz"
     assert recorder[0].url.path == "/sage_vaults/cas/stats"
+
+
+@pytest.mark.asyncio
+async def test_proxy_preserves_vault_edge_vocabulary():
+    example = (
+        Path(__file__).resolve().parents[2] / "docs/fs/sage/examples/edge_vocabulary.example.json"
+    )
+    vocabulary = json.loads(example.read_text(encoding="utf-8"))
+    app = create_bff_app(stack_config=SageCoreConfig(profile="cloud"))
+    recorder: list[httpx.Request] = []
+    oidc = _StubOidc("tok-xyz")
+    settings = _settings()
+    store = InMemorySessionStore()
+    await store.create_session(_session())
+    app.state.bff_auth = BffAuthContext(settings=settings, oidc=oidc, store=store)
+    app.state.sage_transport = HttpSageTransport(
+        DelegatedSageClient(
+            "http://sage.test", oidc, client=_mock_sage(recorder, json_body=vocabulary)
+        )
+    )
+
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app),
+        base_url="http://bff.test",
+        cookies={settings.session_cookie_name: "sid-1"},
+    ) as client:
+        response = await client.get("/sage_vaults/purchases/edge-types")
+
+    assert response.status_code == 200
+    assert response.json() == vocabulary
+    assert len(recorder) == 1
+    assert recorder[0].headers["authorization"] == "Bearer tok-xyz"
+    assert recorder[0].url.path == "/sage_vaults/purchases/edge-types"
 
 
 async def test_app_007_proxy_rejects_without_a_session():
