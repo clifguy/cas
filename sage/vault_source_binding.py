@@ -1,19 +1,8 @@
 """Vault-source-store binding for the SAGE deployment profiles (CAS-ADR-043).
 
-The vault-source store is the durable seam CAS-ADR-042 left bound to the local
-filesystem: it persists the vault's configuration declaration
-(``vault_config.yaml``) and the source files retained from each ingest. On the
-on-box target the filesystem is durable; under a stateless deployment it is
-ephemeral, so a vault's config and sources are lost on restart even though the
-graph and content stores persist. CAS-ADR-043 promotes this seam to a port on
-the same footing as the storage port, with a filesystem binding (today's
-behavior) and a tenant-native document-store binding selectable per profile.
-
-This slice carries the **config + discovery** half of the port (discover, load,
-write, delete the vault configuration declaration) with the filesystem binding
-fully implemented and the document-store binding stubbed; the source-byte
-retention/delivery half lands with the concrete document-store adapter, per the
-ADR's "established thin and extended as the binding lands" clause.
+The vault-source store retains and serves source files. The on-box target
+uses the filesystem and the managed deployment uses a tenant document store.
+Vault declarations are held in PostgreSQL (CAS-ADR-063).
 
 :func:`build_stack_vault_source_store` is the dispatch between bindings.
 Mirroring the storage provisioner's dispatch contract, a test environment
@@ -22,7 +11,7 @@ key, so the test suite can pin the binding while the committed configuration
 selects another.
 
 This module sits in the wiring layer (alongside ``sage.storage_binding``): it
-imports the vault-config helpers and the stack config, and nothing below it
+imports the stack config, and nothing below it
 imports it back.
 """
 
@@ -41,17 +30,10 @@ import sys
 import time
 from abc import ABC, abstractmethod
 from collections.abc import Iterator
-from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import Protocol, runtime_checkable
 
-from sage.config import (
-    STORED_CONFIG_CONTEXT,
-    SageCoreConfig,
-    StackDocumentStoreConfig,
-    VaultConfig,
-    warn_on_retired_sections,
-)
+from sage.config import SageCoreConfig, StackDocumentStoreConfig
 
 logger = logging.getLogger(__name__)
 
@@ -278,59 +260,13 @@ def _disambiguation_token(canonical_hash: str) -> str:
     return canonical_hash.removeprefix("sha256:")[:8]
 
 
-@dataclass(frozen=True)
-class DiscoveredVault:
-    """A vault located by discovery, before its configuration is loaded.
-
-    ``config_path`` is the filesystem locator under the filesystem binding and
-    ``None`` for a binding with no filesystem path (the binding fetches the
-    config from the store itself). ``vault_id`` is the binding-opaque identity a
-    pathless binding loads by: the document-store binding populates it during
-    discovery and ``load_config`` resolves the config from it, since there is no
-    path to thread. The filesystem binding populates it too (from the directory
-    name) for symmetry, though its ``load_config`` resolves from ``config_path``.
-    Discovery enumerates cheaply; the caller loads each config under its own
-    per-vault failure handling via :meth:`VaultSourceStore.load_config`,
-    preserving the lifespans' "skip a malformed vault, keep the rest" behavior.
-    """
-
-    config_path: Path | None
-    vault_id: str | None = None
-
-
 class VaultSourceStore(ABC):
-    """Port for the vault-source-store binding (CAS-ADR-043).
+    """Port for retaining and serving source files (CAS-ADR-043)."""
 
-    One instance serves the whole stack. The layer above it -- vault discovery,
-    configuration load and write -- is binding-invariant; the filesystem and
-    document-store bindings differ only in where the configuration declaration
-    is persisted. SAGE is the sole writer under every binding.
-    """
-
-    @abstractmethod
-    def discover(self) -> list[DiscoveredVault]:
-        """Enumerate the vaults the store holds, without loading their configs."""
-
-    @abstractmethod
-    def load_config(self, discovered: DiscoveredVault) -> VaultConfig:
-        """Load and parse one discovered vault's configuration declaration."""
-
-    @abstractmethod
-    def config_locator(self, vault_id: str) -> Path | None:
-        """Return the filesystem path of a vault's config, or ``None``.
-
-        ``None`` for a binding with no filesystem path. The transport lifespans
-        thread the returned path into ``initialize_services`` as ``config_path``;
-        a ``None`` value is itself a conformant thread (an explicit ``None``).
-        """
-
-    @abstractmethod
-    def write_config(self, vault_id: str, config_dict: dict) -> None:
-        """Persist a vault's configuration declaration (atomically)."""
-
-    @abstractmethod
-    def delete_config(self, vault_id: str) -> None:
-        """Remove a vault's configuration declaration if present (idempotent)."""
+    @property
+    def has_local_tree(self) -> bool:
+        """Whether retained sources are kept in the local filesystem tree."""
+        return False
 
     def close(self) -> None:
         """Release any transport the binding holds. A no-op by default.
@@ -340,11 +276,8 @@ class VaultSourceStore(ABC):
         always call ``close()`` on the port without branching on the backend.
         """
 
-    # -- Source-byte half ---------------------------------------------------
-    #
-    # The store also owns the source files retained from each ingest. These
-    # operations are binding-invariant: retention on ingest, and read-back for
-    # delivery and integrity audit. ``storage_root`` is the per-vault source
+    # The store retains sources on ingest and reads them back for delivery and
+    # integrity audit. ``storage_root`` is the per-vault source
     # root (a filesystem locator under the filesystem binding); ``vault_id``
     # identifies the vault for a binding that addresses sources by vault rather
     # than by path. A binding uses whichever of the two its addressing model
@@ -784,45 +717,14 @@ def remove_tree_tolerating_concurrent_writer(path: Path) -> None:
 
 
 class FilesystemVaultSourceStore(VaultSourceStore):
-    """The filesystem binding: the local vault tree under a single vault root.
-
-    Reproduces today's behavior behind the port, delegating to the existing
-    vault-config helpers: discovery scans ``{vault_root}/<vault_id>/`` for
-    ``vault_config.yaml`` and each vault's config is read, written, and removed
-    at ``{vault_root}/<vault_id>/vault_config.yaml``.
-    """
+    """Retain files in the local vault tree under a single vault root."""
 
     def __init__(self, vault_root: Path) -> None:
         self._vault_root = vault_root
 
-    def discover(self) -> list[DiscoveredVault]:
-        from sage.vault_discovery import discover_vault_configs
-
-        return [
-            DiscoveredVault(config_path=p, vault_id=p.parent.name)
-            for p in discover_vault_configs(self._vault_root)
-        ]
-
-    def load_config(self, discovered: DiscoveredVault) -> VaultConfig:
-        from sage.config import load_vault_config
-
-        if discovered.config_path is None:
-            raise ValueError(
-                "the filesystem vault-source binding requires a config_path on "
-                "the discovered vault; got None."
-            )
-        return load_vault_config(discovered.config_path)
-
-    def config_locator(self, vault_id: str) -> Path:
-        return self._vault_root / vault_id / "vault_config.yaml"
-
-    def write_config(self, vault_id: str, config_dict: dict) -> None:
-        from sage.vault_management import _write_config_yaml
-
-        _write_config_yaml(self.config_locator(vault_id), config_dict)
-
-    def delete_config(self, vault_id: str) -> None:
-        self.config_locator(vault_id).unlink(missing_ok=True)
+    @property
+    def has_local_tree(self) -> bool:
+        return True
 
     @staticmethod
     def _internal_relative(storage_root: Path, source_path: Path) -> str | None:
@@ -1025,12 +927,6 @@ class FilesystemVaultSourceStore(VaultSourceStore):
 class DocumentStoreVaultSourceStore(VaultSourceStore):
     """The cloud document-store binding: a SharePoint library over Graph (CAS-ADR-043).
 
-    Persists each vault's configuration declaration to a Microsoft 365 SharePoint
-    document library under the workload's managed identity, so a cloud vault's
-    config survives the stateless compute's restart. It has no filesystem path:
-    ``config_locator`` returns ``None``, discovery carries each vault's id rather
-    than a path, and ``load_config`` resolves the config from that id.
-
     The Graph adapter (the Azure-SDK import and the raw REST calls) lives in
     ``sage.vault_source_document_store`` and is reached only through this binding,
     keeping this port module free of any Azure import. The client is injected for
@@ -1067,57 +963,6 @@ class DocumentStoreVaultSourceStore(VaultSourceStore):
         client = self._client
         if client is not None and hasattr(client, "close"):
             client.close()
-
-    def discover(self) -> list[DiscoveredVault]:
-        client = self._get_client()
-        return [
-            DiscoveredVault(config_path=None, vault_id=vault_id)
-            for vault_id in client.list_vault_ids()  # type: ignore[attr-defined]
-        ]
-
-    def load_config(self, discovered: DiscoveredVault) -> VaultConfig:
-        if discovered.vault_id is None:
-            raise ValueError(
-                "the document-store vault-source binding requires a vault_id on the "
-                "discovered vault; got None."
-            )
-        client = self._get_client()
-        data = client.read_config_bytes(discovered.vault_id)  # type: ignore[attr-defined]
-        if data is None:
-            raise FileNotFoundError(
-                f"no vault configuration declaration for vault {discovered.vault_id!r} "
-                "in the document store."
-            )
-        import yaml
-
-        raw = yaml.safe_load(data)
-        # Warn on retired sections before validation, matching the filesystem
-        # binding's load path: VaultConfig drops unknown keys, so the raw
-        # mapping is the only place the stale section is still visible
-        # (CAS-ADR-046).
-        warn_on_retired_sections(raw)
-        # A stored configuration is a fact, not a request: it loads under the
-        # same context as load_vault_config (see STORED_CONFIG_CONTEXT).
-        return VaultConfig.model_validate(raw, context=STORED_CONFIG_CONTEXT)
-
-    def config_locator(self, vault_id: str) -> Path | None:
-        return None
-
-    def write_config(self, vault_id: str, config_dict: dict) -> None:
-        import yaml
-
-        # Serialize with the same yaml options as the filesystem binding so the
-        # stored declaration round-trips identically. Validation is the caller's
-        # responsibility under both bindings (the weakest-binding rule); the
-        # service layer validates before persisting.
-        text = yaml.safe_dump(config_dict, default_flow_style=False, sort_keys=False)
-        data = text.encode("utf-8")
-        client = self._get_client()
-        client.write_config_bytes(vault_id, data)  # type: ignore[attr-defined]
-
-    def delete_config(self, vault_id: str) -> None:
-        client = self._get_client()
-        client.delete_config(vault_id)  # type: ignore[attr-defined]
 
     def planned_source_path(self, vault_id: str, storage_root: Path, source_path: Path) -> str:
         # Every source is re-homed under ``imports/``: this binding has no

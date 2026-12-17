@@ -245,6 +245,22 @@ def minimal_vault_config_dict(tmp_vault_dir):
 
 
 @pytest.fixture
+def declare_vault():
+    """Bootstrap and insert a test vault's stored configuration."""
+
+    async def declare(config_dict):
+        from sage.config import STORED_CONFIG_CONTEXT
+        from sage.mcp_init import get_stack_config, resolve_stack_storage_provisioner
+
+        config = VaultConfig.model_validate(config_dict, context=STORED_CONFIG_CONTEXT)
+        provisioner = resolve_stack_storage_provisioner(get_stack_config())
+        await provisioner._bootstrap(config.vault.id)
+        return await provisioner.insert_vault_config(config.vault.id, config)
+
+    return declare
+
+
+@pytest.fixture
 def minimal_config(minimal_vault_config_dict):
     """Parsed VaultConfig from minimal dict."""
     return VaultConfig.model_validate(minimal_vault_config_dict)
@@ -310,7 +326,7 @@ async def postgres_graph_store(pg_dsn, pg_schema):
     await pool.open()
     try:
         async with pool.connection() as conn:
-            await conn.execute(f"TRUNCATE {', '.join(_PG_TABLES)} CASCADE")  # noqa: S608
+            await conn.execute(f"TRUNCATE {', '.join(_MUTABLE_PG_TABLES)} CASCADE")  # noqa: S608
             # The session schema persists across tests: tables truncate but
             # per-vault tier3 unique indexes a prior test created do not. Drop
             # them so each test starts from the bare schema (the SQLite store
@@ -340,6 +356,78 @@ def graph_store(request):
     this fixture exercise the port contract, not Postgres specifics.
     """
     return request.getfixturevalue("postgres_graph_store")
+
+
+def stored_test_edge(**values):
+    """Construct a persisted test edge with the built-in definition's policy."""
+    from sage.models.edge_registry import EdgeTypeRegistry
+    from sage.models.enums import EdgeType
+    from sage.models.schemas import Edge
+    from sage.services.graph_ops import endpoint_anchors
+
+    policy = EdgeTypeRegistry.default().policy_for(EdgeType(values["edge_type"]))
+    values["resolution_policy"] = policy
+    source, target = endpoint_anchors(policy, values["source_id"], values.get("target_id"))
+    if source is not None:
+        values.setdefault("source_valid_from_version", source)
+    if target is not None:
+        values.setdefault("target_valid_from_version", target)
+    return Edge(**values)
+
+
+async def define_optional_edge_types(graph_store, **policies):
+    """Provide explicit optional types for tests that exercise their writes."""
+    from sage.adapters.stubs import StubGraphStore
+    from sage.models.edge_registry import EdgeTypeRegistry
+
+    entries = [
+        entry.model_copy(update={"resolution_policy": policies[entry.edge_type]})
+        if entry.edge_type in policies
+        else entry
+        for entry in EdgeTypeRegistry.default().entries()
+        if entry.origin == "auxiliary"
+    ]
+    if isinstance(graph_store, StubGraphStore):
+        graph_store._edge_type_definitions.update({entry.edge_type: entry for entry in entries})
+    else:
+        async with graph_store._pool.connection() as conn:
+            for entry in entries:
+                await conn.execute(
+                    "INSERT INTO edge_type_definitions "
+                    "(name, resolution_policy, origin, writable, description) "
+                    "VALUES (%s, %s, %s, %s, %s) ON CONFLICT (name) DO NOTHING",
+                    (
+                        entry.edge_type,
+                        entry.resolution_policy.value,
+                        entry.origin,
+                        entry.writable,
+                        entry.description,
+                    ),
+                )
+    return EdgeTypeRegistry.from_definitions(await graph_store.list_edge_type_definitions())
+
+
+@pytest.fixture
+async def define_test_edge_types(graph_store):
+    async def define(**policies):
+        return await define_optional_edge_types(graph_store, **policies)
+
+    yield define
+    async with graph_store._pool.connection() as conn:
+        await conn.execute("TRUNCATE edges, staging_edges")
+        await conn.execute("DELETE FROM edge_type_definitions WHERE origin = 'auxiliary'")
+
+
+@pytest.fixture
+async def optional_edge_types(define_test_edge_types):
+    return await define_test_edge_types()
+
+
+@pytest.fixture
+async def target_edge_registry(define_test_edge_types):
+    from sage.models.enums import ResolutionPolicy
+
+    return await define_test_edge_types(instantiated_from=ResolutionPolicy.TRANSITIVE_TARGET)
 
 
 @pytest.fixture
@@ -511,7 +599,10 @@ _PG_TABLES = (
     "document_tags",
     "chunks",
     "document_surface",
+    "vault_config",
+    "edge_type_definitions",
 )
+_MUTABLE_PG_TABLES = tuple(table for table in _PG_TABLES if table != "edge_type_definitions")
 
 
 @pytest.fixture(scope="session")
@@ -571,7 +662,7 @@ async def pg_pool(pg_dsn, pg_schema):
     await pool.open()
     try:
         async with pool.connection() as conn:
-            await conn.execute(f"TRUNCATE {', '.join(_PG_TABLES)} CASCADE")  # noqa: S608
+            await conn.execute(f"TRUNCATE {', '.join(_MUTABLE_PG_TABLES)} CASCADE")  # noqa: S608
         yield pool
     finally:
         await pool.close()

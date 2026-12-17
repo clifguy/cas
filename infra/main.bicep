@@ -75,6 +75,19 @@ param postgresAadAdminObjectId string = ''
 @description('Serving database generation. Empty selects the original server name, and deployment refuses it once a generation has served. Select a prepared replacement only after verified migration.')
 param postgresGeneration string = ''
 
+@description('Current Postgres server name, resolved from Azure by the recovery workflow. When set, the deployment reuses the database and preserves the migration fence.')
+param rollbackPostgresServerName string = ''
+
+@description('Current database name resolved from the tenant deployment for recovery.')
+param rollbackPostgresDatabaseName string = ''
+
+@description('Existing resource-group tags, read before recovery so the migration fence is preserved.')
+param rollbackResourceGroupTags object = {}
+
+@description('Preserve the already-serving database migration fence during legacy conversion.')
+param preserveMigrationFence bool = false
+
+var imageRollback = !empty(rollbackPostgresServerName)
 var postgresMajor = empty(postgresGeneration)
   ? loadJsonContent('../versions.json').postgres.deploy_major
   : loadJsonContent('../versions.json').postgres.migration.target_major
@@ -105,10 +118,23 @@ var tlsCertSecretUri = '${keyvault.outputs.keyVaultUri}secrets/${keyvault.output
 resource rg 'Microsoft.Resources/resourceGroups@2024-03-01' = {
   name: resourceGroupName
   location: location
-  tags: union(tags, empty(postgresGeneration) ? {} : {
+  tags: (imageRollback || preserveMigrationFence) ? rollbackResourceGroupTags : union(tags, empty(postgresGeneration) ? {} : {
     casPostgresMigration: 'cutover:${postgresGeneration}'
   })
 }
+
+resource existingGroup 'Microsoft.Resources/resourceGroups@2024-03-01' existing = {
+  name: resourceGroupName
+}
+
+resource rollbackServer 'Microsoft.DBforPostgreSQL/flexibleServers@2024-08-01' existing = if (imageRollback) {
+  name: rollbackPostgresServerName
+  scope: existingGroup
+}
+
+var postgresServerFqdn = imageRollback ? rollbackServer!.properties.fullyQualifiedDomainName : postgres!.outputs.postgresServerFqdn
+var postgresDatabaseName = imageRollback ? rollbackPostgresDatabaseName : postgres!.outputs.postgresDatabaseName
+var postgresServerName = imageRollback ? rollbackPostgresServerName : postgres!.outputs.postgresServerName
 
 // Hosting-environment modules deploy into the resource group above, scoped to
 // rg. The foundation module is first: it establishes the shared network and
@@ -160,7 +186,7 @@ module apim 'modules/apim.bicep' = {
 // Entra administrator is the dedicated bootstrap identity (so the bootstrap job's
 // token can administer the database, fully reproducibly with no deploy-time GUID);
 // an operator-supplied `postgresAadAdminObjectId` overrides it when set.
-module postgres 'modules/postgres.bicep' = {
+module postgres 'modules/postgres.bicep' = if (!imageRollback) {
   name: 'postgres'
   scope: rg
   params: {
@@ -260,8 +286,8 @@ module containerApps 'modules/container-apps.bicep' = {
     bffClientSecretName: keyvault.outputs.bffClientSecretName
     ingressKeySecretName: keyvault.outputs.ingressKeySecretName
     keyVaultSecretsLoaded: keyVaultSecretsLoaded
-    postgresServerFqdn: postgres.outputs.postgresServerFqdn
-    postgresDatabaseName: postgres.outputs.postgresDatabaseName
+    postgresServerFqdn: postgresServerFqdn
+    postgresDatabaseName: postgresDatabaseName
     sageAudience: sageAudience
     bffOidcClientId: bffOidcClientId
     mcpClientId: mcpClientId
@@ -298,8 +324,8 @@ module postgresBootstrap 'modules/postgres-bootstrap.bicep' = {
     bootstrapIdentityClientId: identity.outputs.bootstrapIdentityClientId
     bootstrapIdentityPrincipalId: identity.outputs.bootstrapIdentityPrincipalId
     bootstrapIdentityName: identity.outputs.bootstrapIdentityName
-    postgresServerFqdn: postgres.outputs.postgresServerFqdn
-    postgresDatabaseName: postgres.outputs.postgresDatabaseName
+    postgresServerFqdn: postgresServerFqdn
+    postgresDatabaseName: postgresDatabaseName
     sageIdentityId: identity.outputs.sageIdentityId
     bffIdentityId: identity.outputs.bffIdentityId
     updatePgvectorExtension: updatePgvectorExtension
@@ -324,8 +350,8 @@ module maintenanceJob 'modules/maintenance-job.bicep' = {
     sageDigest: sageDigest
     sageIdentityId: identity.outputs.sageIdentityId
     sageIdentityClientId: identity.outputs.sageIdentityClientId
-    postgresServerFqdn: postgres.outputs.postgresServerFqdn
-    postgresDatabaseName: postgres.outputs.postgresDatabaseName
+    postgresServerFqdn: postgresServerFqdn
+    postgresDatabaseName: postgresDatabaseName
     sharepointSiteId: sharepointSiteId
     sharepointDriveId: sharepointDriveId
     vaultSourceRootPath: vaultSourceRootPath
@@ -347,10 +373,10 @@ output acrLoginServer string = foundation.outputs.acrLoginServer
 output apimGatewayUrl string = apim.outputs.apimGatewayUrl
 
 @description('Fully qualified domain name of the Postgres Flexible Server.')
-output postgresServerFqdn string = postgres.outputs.postgresServerFqdn
+output postgresServerFqdn string = postgresServerFqdn
 
 @description('Name of the database SAGE connects to.')
-output postgresDatabaseName string = postgres.outputs.postgresDatabaseName
+output postgresDatabaseName string = postgresDatabaseName
 
 @description('Data-plane URI of the Key Vault, consumed by the cloud profile configuration.')
 output keyVaultUri string = keyvault.outputs.keyVaultUri
@@ -392,7 +418,7 @@ output sageContainerAppName string = containerApps.outputs.sageContainerAppName
 output bffContainerAppName string = containerApps.outputs.bffContainerAppName
 
 @description('Explicit serving server identity for preflight; never inferred from resource-group cardinality.')
-output postgresServerName string = postgres.outputs.postgresServerName
+output postgresServerName string = postgresServerName
 
 @description('Expected major of the selected serving server.')
 output postgresServerMajor string = postgresMajor

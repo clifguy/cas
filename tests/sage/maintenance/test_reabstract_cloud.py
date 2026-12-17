@@ -78,7 +78,7 @@ def _torn_down(fakes) -> bool:
         fakes.services.ingestion_service.stopped
         and fakes.services.storage_closed
         and fakes.services.timing_closed
-        and fakes.source_store.closed
+        and not fakes.source_store.closed
         and fakes.credential_close.calls == 1
     )
 
@@ -115,9 +115,10 @@ def _patch_resolution(monkeypatch, *, services=None, vault_config=object(), sour
     monkeypatch.setattr(
         "sage.mcp_init.resolve_stack_vault_source_store", lambda cfg, **kw: source_store
     )
+    monkeypatch.setattr("sage.mcp_init.resolve_stack_storage_provisioner", lambda cfg: object())
     monkeypatch.setattr("sage.mcp_init.resolve_stack_abstraction_provider", lambda cfg: object())
 
-    def _resolve(source, vault_id):
+    async def _resolve(provisioner, vault_id):
         opened.append(vault_id)
         return vault_config
 

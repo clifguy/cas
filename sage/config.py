@@ -10,7 +10,7 @@ import hashlib
 import json
 import logging
 import re
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Iterator, Mapping
 from pathlib import Path
 from typing import Annotated, Literal
 
@@ -27,6 +27,7 @@ from pydantic import (
 )
 
 from sage.instrumentation.timing import TimingConfig
+from sage.models.edge_registry import AuxiliaryRegistry
 from sage.models.enums import SourceType
 from sage.models.schemas import VaultIdStr
 from sage.source_adapters.base import AdapterConfigError, SourceAdapter
@@ -79,33 +80,47 @@ def pattern_is_discriminating(pattern: dict) -> bool:
     )
 
 
-def enabled_identifier_mention_patterns(edge_inference: object) -> list[dict]:
-    """The identifier_mention patterns a vault's config actually applies.
-
-    One walk of ``tier_assignments`` -> ``references`` -> ``identifier_mention``
-    -> ``patterns``, honoring the per-pattern ``enabled`` flag. Every consumer
-    reads through here -- the resolver that applies the patterns and both
-    config-load warning passes -- so which patterns are live is answered once
-    rather than transcribed per caller. Transcription is what let the warning
-    passes and the resolver disagree about ``enabled``: a per-pattern flag
-    added to one walk and not the others is invisible until a vault sets it.
-
-    Accepts the parsed ``edge_inference`` block or any non-mapping (an absent
-    or malformed section yields no patterns rather than raising).
-    """
+def inference_assignments(edge_inference: object) -> Iterator[dict]:
     if not isinstance(edge_inference, dict):
-        return []
-    patterns: list[dict] = []
-    for assignment in edge_inference.get("tier_assignments", []) or []:
-        if assignment.get("edge_type") != "references":
+        return
+    assignments = edge_inference.get("tier_assignments")
+    if isinstance(assignments, list):
+        yield from (assignment for assignment in assignments if isinstance(assignment, dict))
+
+
+def assigned_method(edge_inference: object, method: str) -> Iterator[tuple[dict, dict]]:
+    for assignment in inference_assignments(edge_inference):
+        rules = assignment.get("inference_rules")
+        if not isinstance(rules, list):
             continue
-        for rule in assignment.get("inference_rules", []) or []:
-            if rule.get("method") != "identifier_mention":
-                continue
-            for pattern in rule.get("patterns", []) or []:
-                if pattern.get("enabled", True):
-                    patterns.append(pattern)
-    return patterns
+        for rule in rules:
+            if isinstance(rule, dict) and rule.get("method") == method:
+                yield assignment, rule
+
+
+def inference_tier(value: object) -> int | None:
+    """Return a valid inference tier without treating booleans as integers."""
+    return value if type(value) is int and value in (1, 2, 3) else None
+
+
+def enabled_patterns(identifier_mention_rule: dict) -> list[dict]:
+    patterns = identifier_mention_rule.get("patterns")
+    if not isinstance(patterns, list):
+        return []
+    return [
+        pattern
+        for pattern in patterns
+        if isinstance(pattern, dict) and pattern.get("enabled", True)
+    ]
+
+
+def enabled_identifier_mention_patterns(edge_inference: object) -> list[dict]:
+    """Collect enabled identifier patterns for configuration diagnostics."""
+    return [
+        pattern
+        for _, rule in assigned_method(edge_inference, "identifier_mention")
+        for pattern in enabled_patterns(rule)
+    ]
 
 
 def identifier_mention_pattern_warnings(edge_inference: dict) -> list[str]:
@@ -1499,10 +1514,8 @@ class StackDocumentStoreConfig(BaseModel):
     root_path: str = Field(
         default="vaults",
         description=(
-            "Folder path within the document library the vault tree is rooted "
-            "at; each vault's configuration declaration is persisted at "
-            "'<root_path>/<vault_id>/vault_config.yaml'. Empty selects the "
-            "library root."
+            "Folder path within the document library the vault tree is rooted at. "
+            "Empty selects the library root."
         ),
     )
     graph_scope: str = Field(
@@ -1949,6 +1962,10 @@ class VaultConfig(BaseModel):
     )
     metadata_extraction: dict = Field(description="Metadata extraction pipeline configuration.")
     edge_inference: dict = Field(description="Edge inference tier assignments and rules.")
+    edge_type_registry: AuxiliaryRegistry = Field(
+        default_factory=lambda: AuxiliaryRegistry(entries=[]),
+        description="The vault's complete auxiliary edge definitions, including retired types.",
+    )
     abstraction: VaultAbstractionConfig = Field(
         default_factory=VaultAbstractionConfig,
         description=(
@@ -2116,6 +2133,25 @@ class VaultConfig(BaseModel):
         the config rather than a type.
         """
         return {state.value for state in self.lifecycle.states}
+
+    def edge_type_references(self) -> dict[str, list[str]]:
+        """Locations that name an edge type in this declaration (CAS-ADR-063)."""
+        references: dict[str, list[str]] = {}
+        for index, transition in enumerate(self.lifecycle.transitions):
+            if transition.creates_edge is not None:
+                references.setdefault(transition.creates_edge, []).append(
+                    f"lifecycle.transitions[{index}].creates_edge"
+                )
+        assignments = self.edge_inference.get("tier_assignments")
+        if isinstance(assignments, list):
+            for index, assignment in enumerate(assignments):
+                if isinstance(assignment, dict) and isinstance(
+                    name := assignment.get("edge_type"), str
+                ):
+                    references.setdefault(name, []).append(
+                        f"edge_inference.tier_assignments[{index}].edge_type"
+                    )
+        return references
 
     def fingerprint(self) -> str:
         """Fingerprint of the effective configuration, as ``sha256:<hex>``.

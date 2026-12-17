@@ -56,12 +56,15 @@ _REQUIRED_ENV: Final[tuple[str, ...]] = (
     "ABSTRACTION_MODEL",
 )
 
-# The per-invocation maintenance request — the command selector and both
-# per-command request families — must NOT be baked into the deployed job. It is
-# supplied by the maintenance workflow as job-start env-var overrides, so the job
-# as deployed cannot delete or purge anything.
+# The maintenance workflow supplies the command and its request variables at
+# dispatch. The deployed job must not have a command or request baked in.
 _FORBIDDEN_BAKED_ENV: Final[tuple[str, ...]] = (
     "SAGE_MAINTENANCE_COMMAND",
+    "SAGE_CONVERT_VAULT_ID",
+    "SAGE_CONVERT_CONFIRM",
+    "SAGE_CONVERT_APPLY",
+    "SAGE_CONVERT_ALL",
+    "SAGE_CONVERT_FIRST",
     "SAGE_DELETE_VAULT_ID",
     "SAGE_DELETE_CONFIRM",
     "SAGE_DELETE_APPLY",
@@ -275,7 +278,7 @@ def test_main_wires_maintenance_module() -> None:
     assert "identity.outputs.sageIdentityId" in block, (
         "the maintenance module must consume the SAGE identity"
     )
-    assert "postgres.outputs.postgresServerFqdn" in block, (
+    assert "postgresServerFqdn: postgresServerFqdn" in block, (
         "the maintenance module must consume the Postgres server FQDN"
     )
     assert "sharepointSiteId: sharepointSiteId" in block, (

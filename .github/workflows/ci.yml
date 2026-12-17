@@ -72,6 +72,7 @@ jobs:
               - 'app/**'
               - '.github/workflows/ci.yml'
               - 'tests/fixtures/ci_cas_vault_config.yaml'
+              - 'docs/fs/sage/examples/edge_vocabulary.example.json'
             image:
               - 'Dockerfile*'
               - '.dockerignore'
@@ -736,9 +737,7 @@ jobs:
     # the Playwright webServer block in app/playwright.config.ts.
     # SAGE_TEST_STUB_PROVIDERS=1 short-circuits the Qwen3 MLX provider
     # (MLX is Apple Silicon-only; the runner is ubuntu-latest). The
-    # bootstrap step seeds ~/sage_vaults/cas/vault_config.yaml from the
-    # checked-in CI fixture so SAGE's lifespan vault-discovery finds a
-    # cas vault to ingest the e2e fixtures into.
+    # Playwright global setup creates the fixture vaults via the API if needed.
     needs: [paths-filter, versions]
     if: needs.paths-filter.outputs.app == 'true'
     runs-on: ubuntu-latest
@@ -839,13 +838,6 @@ jobs:
         if: steps.playwright-cache.outputs.cache-hit == 'true'
         working-directory: app
         run: npx playwright install-deps chromium
-
-      - name: Bootstrap cas and test vaults for SAGE
-        run: |
-          mkdir -p ~/sage_vaults/cas/sources/imports
-          cp tests/fixtures/ci_cas_vault_config.yaml ~/sage_vaults/cas/vault_config.yaml
-          mkdir -p ~/sage_vaults/test/sources/imports
-          cp tests/fixtures/ci_test_vault_config.yaml ~/sage_vaults/test/vault_config.yaml
 
       - name: Run Playwright e2e
         working-directory: app

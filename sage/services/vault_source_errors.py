@@ -14,18 +14,13 @@ how much of the store's own text reaches a caller.
 
 The translation is applied by wrapping the binding where it is resolved, not
 by opening it at each call site. Hand placement covers the calls someone
-remembered; the wrapper covers the source-byte half of the port because that
-half is what it is derived from, so a method added to the port is either
+remembered; the wrapper covers the port because
+its methods are derived from the source-file contract, so a method added to the port is either
 wrapped or fails the seam contract that pins the wrapper's surface against it.
 The alternative -- a wrap per call site and a gate that walks the source
 looking for them -- was tried, and the gate proved able to miss a site and then
 to miss a spelling.
 
-Scope is the source-byte half. The config half (discovery, and the vault-config
-read, write and delete) reaches the same client and can raise the same refusal,
-but what a refusal means for a half-written config, and whether teardown should
-report or absorb one, is a separate question this module does not answer. A
-wrapper spanning the whole port would answer it silently.
 """
 
 from __future__ import annotations
@@ -40,25 +35,15 @@ from pathlib import Path
 from typing import Any
 
 from sage.api.errors import VaultSourceStoreRefusedError, VaultSourceStoreUnavailableError
-from sage.config import VaultConfig
 from sage.vault_source_binding import (
-    DiscoveredVault,
     SupportsSourceDownloadUrl,
     VaultSourceStore,
 )
 
 logger = logging.getLogger(__name__)
 
-#: The config half of the port: the operations that decide whether a vault
-#: exists at all. Named rather than derived because the split is a judgement
-#: about what a refusal *means*, not a property the port exposes.
-CONFIG_METHOD_NAMES = frozenset(
-    {"discover", "load_config", "config_locator", "write_config", "delete_config"}
-)
-
-#: The half the wrapper translates, derived from the port so a source-byte
-#: method added there joins without an edit here.
-SOURCE_BYTE_METHOD_NAMES = frozenset(VaultSourceStore.__abstractmethods__) - CONFIG_METHOD_NAMES
+#: Derived from the port so a source-byte method added there joins without an edit here.
+SOURCE_BYTE_METHOD_NAMES = frozenset(VaultSourceStore.__abstractmethods__)
 
 #: Source-byte methods that return an iterator rather than a value. The store
 #: call happens on the first pull, not at the call, so wrapping the call
@@ -218,31 +203,15 @@ def _install_source_byte_delegates(cls: type) -> type:
 class _TranslatingVaultSourceStore(VaultSourceStore):
     """A binding whose source-byte refusals arrive as typed API errors.
 
-    Delegates the whole port. The config half passes through untouched, which
-    is the scope decision recorded in this module's docstring and is written
-    out here rather than derived so the omission reads as deliberate. The
-    source-byte half is installed by the decorator above.
+    The decorator installs delegates for the binding's source-file operations.
     """
 
     def __init__(self, binding: VaultSourceStore) -> None:
         self.binding = binding
 
-    # -- Config half: delegated, deliberately untranslated -------------------
-
-    def discover(self) -> list[DiscoveredVault]:
-        return self.binding.discover()
-
-    def load_config(self, discovered: DiscoveredVault) -> VaultConfig:
-        return self.binding.load_config(discovered)
-
-    def config_locator(self, vault_id: str) -> Path | None:
-        return self.binding.config_locator(vault_id)
-
-    def write_config(self, vault_id: str, config_dict: dict) -> None:
-        self.binding.write_config(vault_id, config_dict)
-
-    def delete_config(self, vault_id: str) -> None:
-        self.binding.delete_config(vault_id)
+    @property
+    def has_local_tree(self) -> bool:
+        return self.binding.has_local_tree
 
     def close(self) -> None:
         self.binding.close()

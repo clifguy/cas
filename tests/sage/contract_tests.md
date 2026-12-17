@@ -843,83 +843,73 @@ staging_review_grouping: "by_date"
 
 ## edge_type_registry.schema.json
 
-### TEST-SAGE-ER-001: Valid registry covering every EdgeType value
+### TEST-SAGE-ER-001: Complete auxiliary declaration
 
 **Artifact:** `docs/fs/sage/edge_type_registry.schema.json`
 **Category:** valid
-**Constraint:** Registry accepts an entry for every EdgeType with a legal ResolutionPolicy
+**Constraint:** A vault-local name, nonblank meaning, and one of the four usable policies
 
 **Input:**
 ```yaml
 entries:
-  - edge_type: supersedes
+  - edge_type: related_to
+    description: The source records a relationship to the target.
     resolution_policy: none
-  - edge_type: retracts
-    resolution_policy: none
-  - edge_type: merged_from
-    resolution_policy: none
-  - edge_type: derived_from
-    resolution_policy: transitive_source
-  - edge_type: instantiated_from
-    resolution_policy: transitive_both
   - edge_type: covers
+    description: The source addresses the target's requirements.
     resolution_policy: transitive_both
-  - edge_type: references
-    resolution_policy: transitive_both
-  - edge_type: bundles_with
-    resolution_policy: transitive_both
-  - edge_type: depends_on
-    resolution_policy: transitive_both
-  - edge_type: authoritative_for
-    resolution_policy: TBD
-  - edge_type: sync_target
-    resolution_policy: TBD
+    writable: false
 ```
 
-**Expected:** PASS
-**Rationale:** The frozen CAS-ADR-017 assignment set must validate.
+**Expected:** PASS. The service defaults an omitted `writable` to true and accepts an
+explicit false to retire a type.
 
-### TEST-SAGE-ER-002: Invalid edge_type value
+### TEST-SAGE-ER-002: Invalid edge type name
 
 **Artifact:** `docs/fs/sage/edge_type_registry.schema.json`
 **Category:** invalid
-**Constraint:** `edge_type` must match EdgeType enum
+**Constraint:** `edge_type` starts with a lowercase letter and contains at most 64
+lowercase letters, digits and underscores.
 
-**Input:** Entry with `edge_type: "related_to"`.
+**Input:** A complete entry with `edge_type: "Related-To"`.
+
+**Expected:** FAIL -- pattern violation. For syntactically valid names such as
+`references` and `authoritative_for`, the create and update services refuse
+shadowing of a standard or reserved definition.
+
+### TEST-SAGE-ER-003: Invalid resolution policy
+
+**Artifact:** `docs/fs/sage/edge_type_registry.schema.json`
+**Category:** invalid
+**Constraint:** `resolution_policy` is one of `none`, `transitive_source`,
+`transitive_target`, or `transitive_both`.
+
+**Input:** An otherwise complete entry with `resolution_policy: "TBD"`.
 
 **Expected:** FAIL -- enum violation.
-**Rationale:** Registry must stay in sync with the authoritative EdgeType enum.
 
-### TEST-SAGE-ER-003: Invalid resolution_policy value
-
-**Artifact:** `docs/fs/sage/edge_type_registry.schema.json`
-**Category:** invalid
-**Constraint:** `resolution_policy` must be one of [none, transitive_source, transitive_target, transitive_both, TBD]
-
-**Input:** Entry with `edge_type: covers, resolution_policy: "inherit"`.
-
-**Expected:** FAIL -- enum violation.
-
-### TEST-SAGE-ER-004: Missing required fields
+### TEST-SAGE-ER-004: Missing or invalid description
 
 **Artifact:** `docs/fs/sage/edge_type_registry.schema.json`
 **Category:** invalid
-**Constraint:** Each entry requires `edge_type` and `resolution_policy`
+**Constraint:** Each entry requires `edge_type`, `description`, and
+`resolution_policy`. A description must be nonblank and contain no NUL characters.
 
-**Input:** Entry with only `edge_type: covers`.
+**Input:** An entry with `edge_type: related_to` and `resolution_policy: none`,
+tested with its description absent, whitespace-only, and containing an embedded NUL.
 
-**Expected:** FAIL -- `'resolution_policy' is a required property`.
+**Expected:** FAIL in all three cases.
 
-### TEST-SAGE-ER-005: Empty entries array rejected
+### TEST-SAGE-ER-005: Empty replacement
 
 **Artifact:** `docs/fs/sage/edge_type_registry.schema.json`
-**Category:** invalid
-**Constraint:** `entries` has `minItems: 1`
+**Category:** valid
+**Constraint:** `entries` can be empty.
 
-**Input:** `{ "entries": [] }`
+**Input:** `{ "entries": [] }`.
 
-**Expected:** FAIL -- minItems violation.
-**Rationale:** A registry with no entries is a configuration mistake, not a valid vault state.
+**Expected:** PASS. The request removes all auxiliary definitions that can be
+removed together. A config update that omits the whole section keeps the set.
 
 ### TEST-SAGE-ER-006: Additional property on registry entry rejected
 
@@ -927,7 +917,7 @@ entries:
 **Category:** invalid
 **Constraint:** `additionalProperties: false` on entry items
 
-**Input:** Entry with `edge_type: covers, resolution_policy: transitive_both, inherit_from: foo`.
+**Input:** A complete auxiliary entry with `inherit_from: foo` added.
 
 **Expected:** FAIL -- additionalProperties violation.
 
@@ -1067,16 +1057,16 @@ future enumeration of the surface belongs in that module, never here.
 **Expected:** All paths but three start with `/sage_vaults/{vault_id}/`. The exceptions are `/sage_vaults` (the vault collection: list and create) and the transfer endpoints `/upload` and `/download/{transfer_id}`, whose vault binding lives in the one-time transfer token rather than in the URL.
 **Rationale:** Every document, graph, and maintenance operation is scoped to a single vault. `tests/sage/test_openapi_conformance.py::test_only_the_vault_collection_and_transfer_paths_sit_outside_vault_scope` asserts that the set of paths outside the prefix equals exactly these three, so a new top-level path and a dropped exception both fail that gate; `test_specs_respect_url_prefix_boundaries` separately keeps the transfer paths from migrating out of the SAGE Core API spec.
 
-### TEST-SAGE-API-005: EdgeType enum includes chain-resolution meta-edges
+### TEST-SAGE-API-005: EdgeType accepts names defined by each vault
 
 **Artifact:** `docs/fs/sage/sage_core_api.openapi.yaml` (EdgeType schema)
 **Category:** valid
-**Constraint:** EdgeType enum is exactly [supersedes, derived_from, instantiated_from, covers, references, bundles_with, authoritative_for, depends_on, sync_target, retracts, merged_from]
+**Constraint:** The EdgeType component is a string schema without an enum.
 
-**Input:** Load `components.schemas.EdgeType.enum`.
+**Input:** Load `components.schemas.EdgeType` and the references to it.
 
-**Expected:** Enum set equals the constraint list (order-insensitive).
-**Rationale:** CAS-ADR-017 adds `instantiated_from`, `retracts`, `merged_from`. Drift here breaks registry validation.
+**Expected:** The component accepts string edge types, including a name outside the built-in set. Callers use `list_edge_types` to discover names in a particular vault.
+**Rationale:** CAS-ADR-063 uses each vault's definition table as the authority for accepted names. The wire schema accepts names beyond the built-in set while the request is checked against its vault.
 
 ### TEST-SAGE-API-006: ResolutionPolicy enum defined
 

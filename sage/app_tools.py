@@ -471,15 +471,12 @@ def register_app_tools(
         dry_run: Annotated[bool, _DRY_RUN] = False,
         agent: model_param(str | None, BatchIngestUploadMetadata, "agent") = None,
     ) -> dict:
-        """Ingest multiple files with optional edge inference.
+        """Ingest multiple files with optional batch edge comparisons.
 
-        Companion to ``list_directory``: the caller submits the scanned files
-        it chose. Per-file ingest
-        applies the same precedence chain as ``ingest_document``. Unlike
-        ``ingest_document``, the pipeline is awaited inline for each file in
-        turn: the documents have reached a terminal ``pipeline_status`` by
-        the time the summary returns, so no caller-side wait is needed. The
-        cost is duration -- a large batch can exceed a client's RPC timeout.
+        Pass scanned files from ``list_directory``. Each uses the same ingest
+        precedence as ``ingest_document``. The pipeline runs inline, so each
+        document reaches terminal ``pipeline_status`` before the summary.
+        Large batches can exceed the RPC timeout.
 
         The batch is NOT atomic: a per-file failure lands in
         ``summary.errors[]`` carrying its ``code`` and ``detail``, and the

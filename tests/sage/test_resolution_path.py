@@ -15,6 +15,8 @@ import re
 import uuid
 from datetime import datetime, timedelta, timezone
 
+import pytest
+
 from sage.models.enums import (
     EdgeType,
     PipelineStatus,
@@ -119,6 +121,7 @@ async def _seed_ab_worked_example(graph_store, graph_ops_service) -> str:
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.usefixtures("optional_edge_types")
 async def test_cr_037_debug_false_produces_no_resolution_path(graph_store, graph_ops_service):
     await _seed_ab_worked_example(graph_store, graph_ops_service)
 
@@ -151,6 +154,7 @@ async def test_cr_037_debug_false_produces_no_resolution_path(graph_store, graph
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.usefixtures("optional_edge_types")
 async def test_cr_038_debug_records_anchor_hit_on_surfaced_edge(graph_store, graph_ops_service):
     covers_id = await _seed_ab_worked_example(graph_store, graph_ops_service)
 
@@ -182,6 +186,7 @@ async def test_cr_038_debug_records_anchor_hit_on_surfaced_edge(graph_store, gra
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.usefixtures("optional_edge_types")
 async def test_cr_039_debug_records_anchor_miss_on_suppressed_edge(graph_store, graph_ops_service):
     """anchor_miss fires when the stored anchor sits outside its endpoint's
     supersedes lineage. The write-time validator prevents that state for
@@ -235,6 +240,7 @@ async def test_cr_039_debug_records_anchor_miss_on_suppressed_edge(graph_store, 
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.usefixtures("optional_edge_types")
 async def test_cr_040_debug_records_retracts_applied(graph_store, graph_ops_service):
     # Extended chain-A to a8 so we can anchor a retract at a7.
     chain_a = [
@@ -300,6 +306,7 @@ async def test_cr_040_debug_records_retracts_applied(graph_store, graph_ops_serv
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.usefixtures("optional_edge_types")
 async def test_cr_041_debug_records_tombstone_applied(graph_store, graph_ops_service):
     # Build chains A (a1..a8) and B (b1..b4); covers edge at a3/b2.
     chain_a = [
@@ -370,6 +377,7 @@ async def test_cr_041_debug_records_tombstone_applied(graph_store, graph_ops_ser
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.usefixtures("optional_edge_types")
 async def test_cr_042_resolution_path_preserves_event_order(graph_store, graph_ops_service):
     """Mixed scenario: one covers edge that passes anchor (anchor_hit)
     plus one covers edge that fails the target anchor (anchor_miss).

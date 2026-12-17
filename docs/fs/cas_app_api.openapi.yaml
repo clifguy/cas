@@ -34,7 +34,7 @@ openapi: "3.1.0"
 
 info:
   title: CAS Application API
-  version: "3.11"
+  version: "3.12"
   description: >-
     HTTP API for the CAS Application backend. Provides workflow tools
     (directory scan, batch ingest with two-phase edge inference) that
@@ -220,9 +220,9 @@ paths:
         Three-phase pipeline:
 
 
-        - Phase 1: build the edge plan from the supplied parsed_metadata
-          and the existing vault graph (version_chain Tier 1 supersedes,
-          filename_code_match Tier 2 covers).
+        - Phase 1: when `infer_edges` is true, use the supplied parsed_metadata
+          and existing vault graph for the order-sensitive `version_chain`
+          and `filename_code_match` batch comparisons.
 
         - Phase 2: per-file sequential ingestion with metadata application
           and per-file error isolation (one failure does not abort the
@@ -236,6 +236,11 @@ paths:
           the transition. Drops are counted in the summary's
           `edges_dropped` and reported per edge in `edge_warnings`
           (EdgeWarning entries).
+
+
+        Configured identifier-mention rules always run during indexing on batch and single
+        ingest. No request can opt out. Read mention edges or candidates after
+        the response. The batch summary excludes them.
 
 
         Response is `text/event-stream` with two event types:
@@ -622,7 +627,7 @@ components:
       type: object
       additionalProperties: false
       required: [vault_id, files]
-      description: Request body for the batch-ingest endpoint; identifies the target vault and the files to ingest with optional edge inference.
+      description: Request body for the batch-ingest endpoint; identifies the target vault and the files to ingest with optional batch edge comparisons.
       properties:
         vault_id:
           type: string
@@ -637,10 +642,11 @@ components:
           type: boolean
           default: true
           description: >-
-            When true, the post-ingest phase runs version_chain (Tier 1
-            supersedes) and filename_code_match (Tier 2 covers) edge
-            inference. When false, edges are not inferred; ingestion is
-            otherwise unchanged.
+            Runs the order-sensitive batch comparisons (version_chain and
+            filename_code_match) when true. Configured identifier-mention rules
+            always run during indexing on every batch or single ingest. No request
+            can opt out. Read mention edges or candidates after the response. The
+            batch summary excludes them.
         needs_review:
           type: boolean
           default: true
@@ -901,10 +907,10 @@ components:
           items:
             $ref: "#/components/schemas/EdgeWarning"
           description: >-
-            Warnings from post-ingest edge resolution, one entry per
-            affected edge; each names the source, target, edge type, a
-            machine-readable reason, and a human-readable detail. Present
-            only when warnings were produced.
+            Warnings from batch edge planning and resolution. Each names the edge
+            type, a machine-readable reason, and a human-readable detail. Source and
+            target are empty when a rule is skipped before it identifies a pair.
+            Present only when warnings were produced.
         dry_run:
           type: boolean
           default: false
@@ -1134,6 +1140,7 @@ components:
             or filename the caller supplied, never a server-side resolved or
             staging location, the same spelling the `errors` entry for that
             file carries in `source_path`.
+            Empty when a rule is skipped before it identifies a pair.
         target:
           type: string
           description: >-
@@ -1144,6 +1151,7 @@ components:
             file carries in `source_path`. Both endpoints are reported as
             file references under that reason, including one that did
             resolve.
+            Empty when a rule is skipped before it identifies a pair.
         edge_type:
           type: string
           description: Edge type of the affected edge (e.g. supersedes).
@@ -2975,6 +2983,36 @@ components:
           $ref: '#/components/schemas/MisplacedTopLevelFieldErrorDetail'
       additionalProperties: false
       description: The refusal envelope for this error code.
+    UndeclaredEdgeTypeErrorDetail:
+      type: object
+      additionalProperties: false
+      required:
+      - edge_type
+      properties:
+        edge_type:
+          type: string
+          description: Edge type.
+      description: Additional context for this refusal.
+    UndeclaredEdgeTypeError:
+      type: object
+      required:
+      - code
+      - message
+      - detail
+      properties:
+        code:
+          type: string
+          const: undeclared_edge_type
+          description: Machine-readable error code selecting this envelope.
+        message:
+          type: string
+          description: Human-readable error description.
+        read_meta:
+          $ref: '#/components/schemas/ReadMeta'
+        detail:
+          $ref: '#/components/schemas/UndeclaredEdgeTypeErrorDetail'
+      additionalProperties: false
+      description: The refusal envelope for this error code.
     UndeclaredKeyErrorDetail:
       type: object
       additionalProperties: false
@@ -3928,6 +3966,36 @@ components:
           $ref: '#/components/schemas/RestoreTargetUnresolvedErrorDetail'
       additionalProperties: false
       description: The refusal envelope for this error code.
+    RetiredEdgeTypeErrorDetail:
+      type: object
+      additionalProperties: false
+      required:
+      - edge_type
+      properties:
+        edge_type:
+          type: string
+          description: Edge type.
+      description: Additional context for this refusal.
+    RetiredEdgeTypeError:
+      type: object
+      required:
+      - code
+      - message
+      - detail
+      properties:
+        code:
+          type: string
+          const: retired_edge_type
+          description: Machine-readable error code selecting this envelope.
+        message:
+          type: string
+          description: Human-readable error description.
+        read_meta:
+          $ref: '#/components/schemas/ReadMeta'
+        detail:
+          $ref: '#/components/schemas/RetiredEdgeTypeErrorDetail'
+      additionalProperties: false
+      description: The refusal envelope for this error code.
     RetractTargetNotEdgeErrorDetail:
       type: object
       additionalProperties: false
@@ -4322,6 +4390,140 @@ components:
           $ref: '#/components/schemas/ReadMeta'
         detail:
           $ref: '#/components/schemas/StaleChainHeadErrorDetail'
+      additionalProperties: false
+      description: The refusal envelope for this error code.
+    EdgeTypeInUseErrorDetail:
+      type: object
+      additionalProperties: false
+      required:
+      - edge_type
+      - edge_count
+      - staged_count
+      - config_references
+      properties:
+        edge_type:
+          type: string
+          description: Auxiliary edge type named in the refusal.
+        edge_count:
+          type: integer
+          minimum: 0
+          description: Number of production edges of this type.
+        staged_count:
+          type: integer
+          minimum: 0
+          description: Number of staged candidates of this type.
+        config_references:
+          type: array
+          items:
+            type: string
+          description: Locations in the merged configuration that reference this type.
+      description: Additional context for this refusal.
+    EdgeTypeInUseError:
+      type: object
+      required:
+      - code
+      - message
+      - detail
+      properties:
+        code:
+          type: string
+          const: edge_type_in_use
+          description: Machine-readable error code selecting this envelope.
+        message:
+          type: string
+          description: Human-readable error description.
+        read_meta:
+          $ref: '#/components/schemas/ReadMeta'
+        detail:
+          $ref: '#/components/schemas/EdgeTypeInUseErrorDetail'
+      additionalProperties: false
+      description: The refusal envelope for this error code.
+    EdgeTypePolicyChangeRefusedErrorDetail:
+      type: object
+      additionalProperties: false
+      required:
+      - edge_type
+      - edge_count
+      - staged_count
+      - config_references
+      - current_policy
+      - requested_policy
+      properties:
+        edge_type:
+          type: string
+          description: Auxiliary edge type named in the refusal.
+        edge_count:
+          type: integer
+          minimum: 0
+          description: Number of production edges of this type.
+        staged_count:
+          type: integer
+          minimum: 0
+          description: Number of staged candidates of this type.
+        config_references:
+          type: array
+          items:
+            type: string
+          description: Locations in the merged configuration that reference this type.
+        current_policy:
+          type: string
+          description: The policy stored for this type.
+        requested_policy:
+          type: string
+          description: The replacement policy the request supplied.
+      description: Additional context for this refusal.
+    EdgeTypePolicyChangeRefusedError:
+      type: object
+      required:
+      - code
+      - message
+      - detail
+      properties:
+        code:
+          type: string
+          const: edge_type_policy_change_refused
+          description: Machine-readable error code selecting this envelope.
+        message:
+          type: string
+          description: Human-readable error description.
+        read_meta:
+          $ref: '#/components/schemas/ReadMeta'
+        detail:
+          $ref: '#/components/schemas/EdgeTypePolicyChangeRefusedErrorDetail'
+      additionalProperties: false
+      description: The refusal envelope for this error code.
+    StaleVaultConfigErrorDetail:
+      type: object
+      additionalProperties: false
+      required:
+      - expected_config_version
+      - current_config_version
+      properties:
+        expected_config_version:
+          type: string
+          description: Positive decimal configuration version the update expected.
+        current_config_version:
+          type: string
+          description: Current stored configuration version as a positive decimal string.
+      description: Additional context for this refusal.
+    StaleVaultConfigError:
+      type: object
+      required:
+      - code
+      - message
+      - detail
+      properties:
+        code:
+          type: string
+          const: stale_vault_config
+          description: Machine-readable error code selecting this envelope.
+        message:
+          type: string
+          description: Human-readable error description.
+        read_meta:
+          $ref: '#/components/schemas/ReadMeta'
+        detail:
+          $ref: '#/components/schemas/StaleVaultConfigErrorDetail'
       additionalProperties: false
       description: The refusal envelope for this error code.
     StaleReadErrorDetail:
@@ -5727,6 +5929,9 @@ components:
             - staging_edge_not_found
             - stale_chain_head
             - stale_read
+            - edge_type_in_use
+            - edge_type_policy_change_refused
+            - stale_vault_config
             - statement_timeout
             - semantic_query_too_long
             - storage_query_failed
@@ -5736,6 +5941,8 @@ components:
             - tag_patch_overlap
             - tags_add_conflict
             - tags_remove_conflict
+            - undeclared_edge_type
+            - retired_edge_type
             - tbd_policy_edge
             - tier3_doc_type_change_stale_keys
             - tier3_patch_overlap
@@ -5848,6 +6055,7 @@ components:
         - invalid_vault_id
         - missing_document_identifier
         - statement_timeout
+        - undeclared_edge_type
         - unknown_parameter
         - vault_not_found
         create_edges:
@@ -5867,6 +6075,8 @@ components:
         - statement_timeout
         - synced_from_inapplicable_edge_type
         - synced_from_version_not_in_source_chain
+        - retired_edge_type
+        - undeclared_edge_type
         - tbd_policy_edge
         - undeclared_key
         - unknown_parameter
@@ -6043,6 +6253,13 @@ components:
         - unknown_parameter
         - vault_not_found
         list_staging_edges:
+        - internal_error
+        - invalid_parameter
+        - invalid_vault_id
+        - statement_timeout
+        - unknown_parameter
+        - vault_not_found
+        list_edge_types:
         - internal_error
         - invalid_parameter
         - invalid_vault_id
@@ -6235,6 +6452,7 @@ components:
         - storage_query_failed
         - tier3_schema_violation
         - unknown_filter_key
+        - undeclared_edge_type
         - unknown_parameter
         - vault_not_found
         traverse:
@@ -6247,6 +6465,7 @@ components:
         - missing_document_identifier
         - statement_timeout
         - tbd_policy_edge
+        - undeclared_edge_type
         - unknown_parameter
         - vault_not_found
         update_lifecycles:
@@ -6307,8 +6526,12 @@ components:
         - invalid_edge_id
         - invalid_parameter
         - invalid_vault_id
+        - self_referential_edge
         - staging_edge_not_found
         - statement_timeout
+        - retired_edge_type
+        - undeclared_edge_type
+        - tbd_policy_edge
         - unknown_parameter
         - vault_not_found
         update_vault_config:
@@ -6316,6 +6539,9 @@ components:
         - internal_error
         - invalid_parameter
         - invalid_vault_id
+        - edge_type_in_use
+        - edge_type_policy_change_refused
+        - stale_vault_config
         - statement_timeout
         - tier3_unique_activation_blocked
         - unknown_parameter
@@ -6467,6 +6693,9 @@ components:
       - $ref: '#/components/schemas/StagingEdgeNotFoundError'
       - $ref: '#/components/schemas/StaleChainHeadError'
       - $ref: '#/components/schemas/StaleReadError'
+      - $ref: '#/components/schemas/EdgeTypeInUseError'
+      - $ref: '#/components/schemas/EdgeTypePolicyChangeRefusedError'
+      - $ref: '#/components/schemas/StaleVaultConfigError'
       - $ref: '#/components/schemas/SemanticQueryTooLongError'
       - $ref: '#/components/schemas/StorageQueryFailedError'
       - $ref: '#/components/schemas/SupersedeTargetNotActiveError'
@@ -6475,6 +6704,8 @@ components:
       - $ref: '#/components/schemas/TagPatchOverlapError'
       - $ref: '#/components/schemas/TagsAddConflictError'
       - $ref: '#/components/schemas/TagsRemoveConflictError'
+      - $ref: '#/components/schemas/UndeclaredEdgeTypeError'
+      - $ref: '#/components/schemas/RetiredEdgeTypeError'
       - $ref: '#/components/schemas/TbdPolicyEdgeError'
       - $ref: '#/components/schemas/Tier3DocTypeChangeStaleKeysError'
       - $ref: '#/components/schemas/Tier3PatchOverlapError'
@@ -6602,6 +6833,9 @@ components:
           staging_edge_not_found: '#/components/schemas/StagingEdgeNotFoundError'
           stale_chain_head: '#/components/schemas/StaleChainHeadError'
           stale_read: '#/components/schemas/StaleReadError'
+          edge_type_in_use: '#/components/schemas/EdgeTypeInUseError'
+          edge_type_policy_change_refused: '#/components/schemas/EdgeTypePolicyChangeRefusedError'
+          stale_vault_config: '#/components/schemas/StaleVaultConfigError'
           semantic_query_too_long: '#/components/schemas/SemanticQueryTooLongError'
           storage_query_failed: '#/components/schemas/StorageQueryFailedError'
           supersede_target_not_active: '#/components/schemas/SupersedeTargetNotActiveError'
@@ -6610,6 +6844,8 @@ components:
           tag_patch_overlap: '#/components/schemas/TagPatchOverlapError'
           tags_add_conflict: '#/components/schemas/TagsAddConflictError'
           tags_remove_conflict: '#/components/schemas/TagsRemoveConflictError'
+          undeclared_edge_type: '#/components/schemas/UndeclaredEdgeTypeError'
+          retired_edge_type: '#/components/schemas/RetiredEdgeTypeError'
           tbd_policy_edge: '#/components/schemas/TbdPolicyEdgeError'
           tier3_doc_type_change_stale_keys: '#/components/schemas/Tier3DocTypeChangeStaleKeysError'
           tier3_patch_overlap: '#/components/schemas/Tier3PatchOverlapError'

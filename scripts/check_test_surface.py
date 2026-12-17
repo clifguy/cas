@@ -158,6 +158,251 @@ _CONFORMANCE_STREAMS: Final[str] = (
 )
 
 KNOWN_TEST_REMOVALS: Final[dict[str, str]] = {
+    (
+        "tests/sage/test_mcp_self_documentation.py::test_link_edge_type_per_item_field_is_enum"
+    ): "The replacement checks that create_edges accepts a vault-defined string",
+    (
+        "tests/sage/test_mcp_self_documentation.py::"
+        "test_edge_walking_tools_publish_the_edge_type_vocabulary[chain]"
+    ): "The replacement checks that the parameter points to live vault discovery",
+    (
+        "tests/sage/test_mcp_self_documentation.py::"
+        "test_edge_walking_tools_publish_the_edge_type_vocabulary[traverse]"
+    ): "The replacement checks that the parameter points to live vault discovery",
+    (
+        "tests/app/test_sage_api_additions.py::TestStagingEdges::test_refused_confirmation_kee"
+        "ps_candidate_on_both_surfaces_and_dismissal_works[authoritative_for-400-tbd_policy_ed"
+        "ge]"
+    ): "The reserved candidate is now refused at the staging insert and has its own refusal test",
+    (
+        "tests/sage/test_traverse_anchors.py::test_legacy_references_edge_surfaces_without_anchors"
+    ): "Migrated stores require a policy and legacy traversal is covered by conversion tests",
+    (
+        "tests/sage/test_traverse_anchors.py::test_legacy_covers_edge_surfaces_without_anchors"
+    ): "Migrated stores require a policy and legacy traversal is covered by conversion tests",
+    (
+        "tests/sage/test_traverse_anchors.py::test_legacy_and_anchored_edges_coexist_in_traverse"
+    ): "Migrated stores require a policy and legacy traversal is covered by conversion tests",
+    (
+        "tests/sage/maintenance/test_open_vault_stores.py::test_loaded_config_id_confirms_the_match"
+    ): "The database constraint now refuses a stored configuration with a mismatched vault id",
+    (
+        "tests/sage/maintenance/test_open_vault_stores.py::"
+        "test_resolves_under_pathless_document_store_binding"
+    ): "Maintenance no longer resolves configuration through the source store",
+    (
+        "tests/sage/test_mcp_server.py::test_reload_vault_picks_up_yaml_edits"
+    ): "The replacement verifies that reload reads the row rather than the file",
+    (
+        "tests/sage/test_update_vault_config_dry_run.py::"
+        "test_dry_run_returns_preview_without_writing_yaml"
+    ): "The replacement tests the persisted row and generation rather than YAML",
+    (
+        "tests/sage/test_vault_config_api.py::"
+        "test_create_vault_rolls_back_yaml_on_initialize_failure"
+    ): "Create failure now asserts that no config row is stored",
+    (
+        "tests/sage/test_vault_config_api.py::"
+        "test_update_config_happy_path_writes_new_yaml_and_swaps_registry"
+    ): "Successful updates now assert row commit and registry swap",
+    (
+        "tests/sage/test_vault_config_api.py::"
+        "test_update_config_rollback_failure_does_not_mask_original_exception"
+    ): "There is no configuration-file rollback after a build failure",
+    (
+        "tests/sage/test_vault_config_api.py::test_update_config_rolls_back_yaml_on_reload_failure"
+    ): "Build failure now asserts the stored row remains unchanged",
+    (
+        "tests/sage/test_vault_config_api.py::"
+        "test_update_config_rolls_back_yaml_when_inner_initialize_raises_late"
+    ): "Late allocator failure now asserts the stored row remains unchanged",
+    **{
+        node_id: "The configuration row replaces the local config path"
+        for node_id in (
+            "tests/sage/test_vault_config_write_root_binding.py::"
+            "test_config_path_falls_back_to_default_root_when_unbound",
+            "tests/sage/test_vault_config_write_root_binding.py::"
+            "test_config_path_falls_back_to_literal_when_unbound_and_unset",
+            "tests/sage/test_vault_config_write_root_binding.py::"
+            "test_config_path_resolves_under_bound_root",
+            "tests/sage/test_vault_config_write_root_binding.py::"
+            "test_create_vault_writes_config_under_bound_root",
+            "tests/sage/test_vault_config_write_root_binding.py::"
+            "test_update_config_writes_under_bound_root",
+        )
+    },
+    **{
+        node_id: "The server no longer discovers configurations through the vault-source binding"
+        for node_id in (
+            "tests/sage/test_vault_discovery.py::test_discovers_vaults_under_root",
+            "tests/sage/test_vault_discovery.py::test_discovery_order_is_deterministic",
+            "tests/sage/test_vault_discovery.py::test_empty_root_returns_empty_list",
+            "tests/sage/test_vault_discovery.py::test_hidden_directories_are_skipped",
+            "tests/sage/test_vault_discovery.py::"
+            "test_lifespan_discovers_document_store_vault_without_local_tree",
+            "tests/sage/test_vault_discovery.py::test_loose_file_at_root_is_ignored",
+            "tests/sage/test_vault_discovery.py::test_missing_root_returns_empty_list",
+            "tests/sage/test_vault_discovery.py::test_subdirectory_without_config_is_skipped",
+        )
+    },
+    **{
+        node_id: "The row replaces filesystem and document-store reload"
+        for node_id in (
+            "tests/sage/test_vault_registry.py::"
+            "test_reload_rereads_a_declaration_from_a_store_with_no_local_tree",
+            "tests/sage/test_vault_registry.py::"
+            "test_reload_vault_reads_the_declaration_through_the_vault_source_store",
+            "tests/sage/test_vault_registry.py::"
+            "test_reload_vault_refuses_a_declaration_it_cannot_use[fails_to_parse]",
+            "tests/sage/test_vault_registry.py::"
+            "test_reload_vault_refuses_an_unusable_pathless_declaration",
+            "tests/sage/test_vault_registry.py::"
+            "test_reload_vault_rereads_a_pathless_declaration_through_the_store",
+        )
+    },
+    **{
+        node_id: "Filesystem discovery and configuration methods moved out of the source port"
+        for node_id in (
+            "tests/sage/test_vault_source_binding.py::"
+            "test_vsb_003_filesystem_store_discovers_and_loads",
+            "tests/sage/test_vault_source_binding.py::"
+            "test_vsb_004_filesystem_store_write_load_delete_round_trip",
+            "tests/sage/test_vault_source_binding.py::"
+            "test_vsb_005_filesystem_store_rejects_pathless_discovered_vault",
+        )
+    },
+    **{
+        node_id: "The document-store configuration port operations were removed"
+        for node_id in (
+            "tests/sage/test_vault_source_document_store.py::"
+            "test_vsb_ds_001_write_discover_load_round_trip",
+            "tests/sage/test_vault_source_document_store.py::"
+            "test_vsb_ds_002_config_locator_returns_none",
+            "tests/sage/test_vault_source_document_store.py::"
+            "test_vsb_ds_003_delete_removes_and_is_idempotent",
+            "tests/sage/test_vault_source_document_store.py::"
+            "test_vsb_ds_004_load_config_requires_vault_id",
+            "tests/sage/test_vault_source_document_store.py::"
+            "test_vsb_ds_004b_load_config_missing_item_fails_loud",
+        )
+    },
+    **{
+        node_id: "Legacy parsing now runs only in the converter"
+        for node_id in (
+            "tests/sage/test_vault_source_store_seam.py::"
+            "test_vss_b1_load_config_warns_on_retired_section[document_store-access_control_defaults]",
+            "tests/sage/test_vault_source_store_seam.py::"
+            "test_vss_b1_load_config_warns_on_retired_section[document_store-source_adapters]",
+            "tests/sage/test_vault_source_store_seam.py::"
+            "test_vss_b1_load_config_warns_on_retired_section[document_store-vault.members]",
+            "tests/sage/test_vault_source_store_seam.py::"
+            "test_vss_b1_load_config_warns_on_retired_section[filesystem-access_control_defaults]",
+            "tests/sage/test_vault_source_store_seam.py::"
+            "test_vss_b1_load_config_warns_on_retired_section[filesystem-source_adapters]",
+            "tests/sage/test_vault_source_store_seam.py::"
+            "test_vss_b1_load_config_warns_on_retired_section[filesystem-vault.members]",
+        )
+    },
+    **{
+        node_id: "There is no configuration read through the source store"
+        for node_id in (
+            "tests/sage/test_vault_source_store_seam.py::"
+            "test_vss_b2_load_config_loads_refused_adapter_defaults_with_a_warning[document_store]",
+            "tests/sage/test_vault_source_store_seam.py::"
+            "test_vss_b2_load_config_loads_refused_adapter_defaults_with_a_warning[filesystem]",
+        )
+    },
+    **{
+        node_id: "Configuration method removed from the vault-source port"
+        for node_id in (
+            "tests/sage/test_vault_source_store_seam.py::"
+            "test_vss_t5_binding_signature_matches_port[config_locator-DocumentStoreVaultSourceStore]",
+            "tests/sage/test_vault_source_store_seam.py::"
+            "test_vss_t5_binding_signature_matches_port[config_locator-FilesystemVaultSourceStore]",
+            "tests/sage/test_vault_source_store_seam.py::"
+            "test_vss_t5_binding_signature_matches_port[config_locator-_TranslatingVaultSourceStore]",
+            "tests/sage/test_vault_source_store_seam.py::"
+            "test_vss_t5_binding_signature_matches_port[delete_config-DocumentStoreVaultSourceStore]",
+            "tests/sage/test_vault_source_store_seam.py::"
+            "test_vss_t5_binding_signature_matches_port[delete_config-FilesystemVaultSourceStore]",
+            "tests/sage/test_vault_source_store_seam.py::"
+            "test_vss_t5_binding_signature_matches_port[delete_config-_TranslatingVaultSourceStore]",
+            "tests/sage/test_vault_source_store_seam.py::"
+            "test_vss_t5_binding_signature_matches_port[discover-DocumentStoreVaultSourceStore]",
+            "tests/sage/test_vault_source_store_seam.py::"
+            "test_vss_t5_binding_signature_matches_port[discover-FilesystemVaultSourceStore]",
+            "tests/sage/test_vault_source_store_seam.py::"
+            "test_vss_t5_binding_signature_matches_port[discover-_TranslatingVaultSourceStore]",
+            "tests/sage/test_vault_source_store_seam.py::"
+            "test_vss_t5_binding_signature_matches_port[load_config-DocumentStoreVaultSourceStore]",
+            "tests/sage/test_vault_source_store_seam.py::"
+            "test_vss_t5_binding_signature_matches_port[load_config-FilesystemVaultSourceStore]",
+            "tests/sage/test_vault_source_store_seam.py::"
+            "test_vss_t5_binding_signature_matches_port[load_config-_TranslatingVaultSourceStore]",
+            "tests/sage/test_vault_source_store_seam.py::"
+            "test_vss_t5_binding_signature_matches_port[write_config-DocumentStoreVaultSourceStore]",
+            "tests/sage/test_vault_source_store_seam.py::"
+            "test_vss_t5_binding_signature_matches_port[write_config-FilesystemVaultSourceStore]",
+            "tests/sage/test_vault_source_store_seam.py::"
+            "test_vss_t5_binding_signature_matches_port[write_config-_TranslatingVaultSourceStore]",
+        )
+    },
+    (
+        "tests/sage/test_vault_source_store_translation.py::"
+        "test_vsst_004_config_call_table_covers_every_config_method"
+    ): "The source store has no configuration methods",
+    **{
+        node_id: "The configuration operation was removed from the source store"
+        for node_id in (
+            "tests/sage/test_vault_source_store_translation.py::"
+            "test_vsst_005_the_config_half_is_not_typed[config_locator]",
+            "tests/sage/test_vault_source_store_translation.py::"
+            "test_vsst_005_the_config_half_is_not_typed[delete_config]",
+            "tests/sage/test_vault_source_store_translation.py::"
+            "test_vsst_005_the_config_half_is_not_typed[discover]",
+            "tests/sage/test_vault_source_store_translation.py::"
+            "test_vsst_005_the_config_half_is_not_typed[load_config]",
+            "tests/sage/test_vault_source_store_translation.py::"
+            "test_vsst_005_the_config_half_is_not_typed[write_config]",
+        )
+    },
+    **{
+        "tests/sage/test_probe_filter_construction.py::"
+        f"test_a_scripts_retrieval_filter_call_names_only_real_fields[{site}]": (
+            "Config loader consolidation moved the line-identified case for the same probe"
+        )
+        for site in (
+            "scripts/probe_catalog_index_latency.py-151-doc_type",
+            "scripts/probe_catalog_index_latency.py-166-doc_type-lifecycle_status",
+            "scripts/probe_catalog_index_latency.py-180-doc_type-tier3_metadata",
+            "scripts/probe_semantic_tier3_latency.py-145-doc_type-tier3_metadata",
+            "scripts/probe_tag_filter_latency.py-91-tags",
+        )
+    },
+    (
+        "tests/app/test_mcp_vault_management.py::"
+        "TestSageCreateVault::test_create_vault_populates_config_path_on_services"
+    ): ("Verify create followed by reload through the stored declaration"),
+    (
+        "tests/sage/maintenance/test_delete_vault.py::"
+        "test_delete_source_tree_called_when_config_locator_returns_none"
+    ): ("The source tree predicate is independent of config locator"),
+    (
+        "tests/sage/test_vault_discovery.py::"
+        "test_f10_reload_round_trips_on_disk_yaml_edit_through_lifespan"
+    ): ("The bound-root reload characterization names the behavior it verifies"),
+    (
+        "tests/sage/test_vault_discovery.py::"
+        "test_lifespan_forwards_config_path_to_initialize_services"
+    ): ("Pin declaration provenance carried from discovery"),
+    (
+        "tests/sage/test_vault_discovery.py::"
+        "test_lifespan_in_memory_config_branches_omit_config_path"
+    ): ("Pin in-memory configuration provenance"),
+    (
+        "tests/sage/test_vault_registry.py::"
+        "test_reload_vault_rereads_the_declaration_and_threads_its_path"
+    ): ("Keep the reread assertion after removing the transported path"),
     ("tests/sage/test_dependency_pins.py::test_transformers_upper_bound_pinned"): (
         "The native NomicBert loader no longer needs the legacy Transformers ceiling"
     ),
@@ -366,6 +611,10 @@ KNOWN_TEST_REMOVALS: Final[dict[str, str]] = {
         "the pair came clean and was enrolled, so it is now held by the enrolled-pair "
         "claim and identifier tests instead of a pin"
     ),
+    (
+        "tests/sage/test_mcp_docstring_disclosure_parity.py::"
+        "test_unenrolled_pins_are_not_stale[sage_core-update_vault_config]"
+    ): "the config update descriptions agree and their pair is held by the enrolled parity tests",
     "tests/sage/test_mcp_tool_description_budget.py::test_known_unconverted_is_not_stale": (
         "retired with the list it guarded: every registered tool now satisfies the "
         "description budget, so the budget gate holds each one unconditionally and "

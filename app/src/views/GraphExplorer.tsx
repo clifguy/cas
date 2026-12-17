@@ -1,10 +1,13 @@
+import { EdgeRefresh } from '../components/EdgeRefresh';
+import { edgeHint, useEdgeVocabulary } from '../useEdgeVocabulary';
 import { useEffect, useRef, useState, useCallback, useMemo } from 'react';
 import { useParams, useNavigate, useOutletContext } from 'react-router';
 import { Network } from 'vis-network';
 import { DataSet } from 'vis-data';
 import type { VaultContext } from '../App';
 import type { DocumentSummary, TraversalNode, ResolutionPathEntry } from '../api/types';
-import { traverse } from '../api/graph';
+import { AdditionalRelationships } from '../components/AdditionalRelationships';
+import { relationships, type AdditionalCount } from '../api/relationships';
 import { getDocument as fetchDocument } from '../api/documents';
 import { pickEdgeEndpoint } from '../utils/graph';
 
@@ -36,6 +39,10 @@ const edgeStyles: Record<string, { dashes: boolean | number[]; color: string }> 
   merged_from: { dashes: [12, 6], color: '#4527a0' },
 };
 
+function styleFor(name: string) {
+  return Object.hasOwn(edgeStyles, name) ? edgeStyles[name] : { dashes: false, color: '#666' };
+}
+
 const lifecycleOpacity: Record<string, number> = {
   active: 1.0,
   draft: 0.8,
@@ -43,6 +50,12 @@ const lifecycleOpacity: Record<string, number> = {
 };
 
 export default function GraphExplorer() {
+  const { vaultId } = useOutletContext<VaultContext>();
+  const { id } = useParams<{ id: string }>();
+  return <GraphExplorerContent key={JSON.stringify([vaultId, id])} />;
+}
+
+function GraphExplorerContent() {
   const { id } = useParams<{ id: string }>();
   const { vaultId, vault } = useOutletContext<VaultContext>();
   const navigate = useNavigate();
@@ -51,11 +64,8 @@ export default function GraphExplorer() {
 
   const [depth, setDepth] = useState(2);
   const [layout, setLayout] = useState<'hierarchical' | 'force'>('hierarchical');
-  const [edgeTypeFilters, setEdgeTypeFilters] = useState<Record<string, boolean>>(() => {
-    const filters: Record<string, boolean> = {};
-    for (const t of Object.keys(edgeStyles)) filters[t] = true;
-    return filters;
-  });
+  const vocabulary = useEdgeVocabulary(vaultId);
+  const [hiddenTypes, setHiddenTypes] = useState(new Set<string>());
   const [lifecycleFilterOverrides, setLifecycleFilterOverrides] =
     useState<Record<string, boolean> | null>(null);
   // Default every lifecycle state to visible once the vault is known; a user
@@ -72,6 +82,7 @@ export default function GraphExplorer() {
   const [centerNodeId, setCenterNodeId] = useState(id);
   const [traversalData, setTraversalData] = useState<TraversalNode[]>([]);
   const [centerDoc, setCenterDoc] = useState<DocumentSummary | null>(null);
+  const [counts, setCounts] = useState<AdditionalCount[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   // Chain-scoped resolution debug trace (CAS-ADR-017). Off by default.
@@ -80,16 +91,19 @@ export default function GraphExplorer() {
 
   // Fetch traversal data from API
   useEffect(() => {
+    let current = true;
     async function load() {
       if (!centerNodeId) return;
       setLoading(true);
       setError('');
       try {
         const [resp, doc] = await Promise.all([
-          traverse(vaultId, { start_id: centerNodeId, direction: 'both', depth, debug: debugMode }),
+          relationships(vaultId, { start_id: centerNodeId, direction: 'both', depth, debug: debugMode }),
           fetchDocument(vaultId, centerNodeId),
         ]);
+        if (!current) return;
         setTraversalData(resp.nodes);
+        setCounts(resp.counts);
         setResolutionPath(resp.resolution_path ?? []);
         setCenterDoc({
           id: doc.id,
@@ -110,6 +124,7 @@ export default function GraphExplorer() {
         });
         setLoading(false);
       } catch (err) {
+        if (!current) return;
         setError(err instanceof Error ? err.message : 'Failed to load graph');
         setTraversalData([]);
         setResolutionPath([]);
@@ -117,20 +132,18 @@ export default function GraphExplorer() {
       }
     }
     load();
+    return () => { current = false; };
   }, [vaultId, centerNodeId, depth, debugMode]);
 
-  // Build and render vis-network from traversal data
-  const renderGraph = useCallback(() => {
-    if (!containerRef.current || loading) return;
-
-    // Build node and edge sets, applying client-side filters
+  // Share one filtered population between the canvas and the readable list.
+  const { nodeMap, documents, anchors, visEdgeData, pairs } = useMemo(() => {
     const nodeMap = new Map<string, DocumentSummary>();
     if (centerDoc && lifecycleFilters[centerDoc.lifecycle_status]) {
       nodeMap.set(centerDoc.id, centerDoc);
     }
 
     const filteredEdges = traversalData.filter(n => {
-      if (!edgeTypeFilters[n.edge.edge_type]) return false;
+      if (hiddenTypes.has(n.edge.edge_type)) return false;
       if (!lifecycleFilters[n.document.lifecycle_status]) return false;
       return true;
     });
@@ -139,7 +152,21 @@ export default function GraphExplorer() {
       nodeMap.set(n.document.id, n.document);
     }
 
-    const visNodes = new DataSet(Array.from(nodeMap.values()).map(doc => {
+    // A chain-scoped walk can return an edge anchored on a version
+    // outside the visible documents. Keep that literal endpoint distinct
+    // from the center and respect lifecycle filters on known documents.
+    const known = new Map(traversalData.map(n => [n.document.id, n.document]));
+    if (centerDoc) known.set(centerDoc.id, centerDoc);
+    const anchors = new Set<string>();
+    for (const { edge } of filteredEdges) {
+      if (edge.target_id == null) continue;
+      for (const endpoint of [edge.source_id, edge.target_id]) {
+        const doc = known.get(endpoint);
+        if (!doc) anchors.add(endpoint);
+        else if (lifecycleFilters[doc.lifecycle_status]) nodeMap.set(endpoint, doc);
+      }
+    }
+    const documents = Array.from(nodeMap.values()).map(doc => {
       const versionSuffix = doc.version_label ? ` (${doc.version_label})` : '';
       const fullLabel = doc.title + versionSuffix;
       return {
@@ -152,7 +179,8 @@ export default function GraphExplorer() {
         title: `${doc.title}${versionSuffix}\nType: ${doc.doc_type ?? 'unset'}\nStatus: ${doc.lifecycle_status}`,
         borderWidth: doc.id === centerNodeId ? 3 : 1,
       };
-    }));
+    });
+    const visible = (id: string) => nodeMap.has(id) || anchors.has(id);
 
     // Deduplicate edges and filter to edges where both endpoints are in nodeMap.
     // `retracts` edges have null target_id (target is an edge, not a doc); they
@@ -163,10 +191,10 @@ export default function GraphExplorer() {
         if (seenEdges.has(n.edge.id)) return false;
         seenEdges.add(n.edge.id);
         if (n.edge.target_id == null) return false;
-        return nodeMap.has(n.edge.source_id) && nodeMap.has(n.edge.target_id);
+        return visible(n.edge.source_id) && visible(n.edge.target_id);
       })
       .map(n => {
-        const style = edgeStyles[n.edge.edge_type] ?? { dashes: false, color: '#999' };
+        const style = styleFor(n.edge.edge_type);
         const tombstoned = n.edge.valid_until_version != null;
         return {
           id: n.edge.id,
@@ -177,12 +205,58 @@ export default function GraphExplorer() {
           dashes: tombstoned ? [1, 4] as number[] : style.dashes,
           color: { color: style.color, opacity: tombstoned ? 0.35 : 1 },
           arrows: 'to',
+          name: n.edge.edge_type + (tombstoned ? ' (tombstoned)' : ''),
           label: n.edge.edge_type.replace(/_/g, ' ') + (tombstoned ? ' (tombstoned)' : ''),
           font: { size: 9, color: tombstoned ? '#bbb' : '#999', strokeWidth: 0 },
         };
       });
 
-    const visEdges = new DataSet(visEdgeData);
+    // Distribute edges around a canonical endpoint order. Reversing an
+    // arrow also reverses which side a clockwise curve occupies.
+    const pairs = new Map<string, typeof visEdgeData>();
+    for (const edge of visEdgeData) {
+      const key = JSON.stringify([edge.from, edge.to].sort());
+      if (!pairs.has(key)) pairs.set(key, []);
+      pairs.get(key)!.push(edge);
+    }
+    return { nodeMap, documents, anchors, visEdgeData, pairs };
+  }, [traversalData, centerDoc, centerNodeId, hiddenTypes, lifecycleFilters]);
+
+  const parallel = Array.from(pairs.values()).filter(group => group.length > 1).flat();
+  function endpoint(id: string) {
+    const doc = nodeMap.get(id);
+    return doc ? `${doc.title} (${id})` : `Version ${id}`;
+  }
+
+  const renderGraph = useCallback(() => {
+    if (!containerRef.current || loading) return;
+    const visNodes = new DataSet([
+      ...documents,
+      ...Array.from(anchors, id => ({ id, label: 'Version ' + id, shape: 'box', color: '#eee' })),
+    ]);
+    const visEdges = new DataSet(Array.from(pairs.values()).flatMap(group =>
+      group.map((edge, index) => {
+        if (group.length === 1) return edge;
+        // Layout, zoom and arbitrary name lengths defeat fixed label offsets.
+        // Keep every arrow interactive and put its full name in normal flow.
+        const title = document.createElement('span');
+        title.textContent = edge.name;
+        const arrow = { ...edge, label: '', title };
+        if (edge.from === edge.to) {
+          return { ...arrow, selfReference: { size: 35, angle: 2 * Math.PI * index / group.length } };
+        }
+        const offset = (2 * index - group.length + 1) / (group.length - 1);
+        const clockwise = (offset > 0) === (edge.from < edge.to);
+        return {
+          ...arrow,
+          smooth: {
+            enabled: offset !== 0,
+            type: clockwise ? 'curvedCW' : 'curvedCCW',
+            roundness: Math.abs(offset) * 0.65,
+          },
+        };
+      }),
+    ));
 
     const options: Record<string, unknown> = {
       interaction: { hover: true, tooltipDelay: 200 },
@@ -228,12 +302,16 @@ export default function GraphExplorer() {
     });
 
     return () => network.destroy();
-  }, [traversalData, centerDoc, centerNodeId, layout, edgeTypeFilters, lifecycleFilters, navigate, loading]);
+  }, [nodeMap, documents, anchors, visEdgeData, pairs, centerNodeId, layout, navigate, loading]);
 
   useEffect(() => {
     const cleanup = renderGraph();
     return () => cleanup?.();
   }, [renderGraph]);
+
+  const names = new Set(vocabulary.entries.keys());
+  for (const node of traversalData) names.add(node.edge.edge_type);
+  for (const row of counts) names.add(row.type);
 
   if (!vault) return <div>Vault not found.</div>;
   if (loading) return <div>Loading graph...</div>;
@@ -265,11 +343,17 @@ export default function GraphExplorer() {
 
         <div>
           <label style={controlLabelStyle}>Edge types</label>
+          <EdgeRefresh vocabulary={vocabulary} onRefresh={() => setHiddenTypes(new Set())} />
           <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-            {Object.keys(edgeStyles).map(et => (
+            {Array.from(names, et => (
               <label key={et} style={{ fontSize: 11, display: 'flex', alignItems: 'center', gap: 2 }}>
-                <input type="checkbox" checked={edgeTypeFilters[et]} onChange={e => setEdgeTypeFilters({ ...edgeTypeFilters, [et]: e.target.checked })} />
-                <span style={{ color: edgeStyles[et].color }}>{et.replace(/_/g, ' ')}</span>
+                <input type="checkbox" checked={!hiddenTypes.has(et)} onChange={e => {
+                  const next = new Set(hiddenTypes);
+                  if (e.target.checked) next.delete(et);
+                  else next.add(et);
+                  setHiddenTypes(next);
+                }} />
+                <span style={{ color: styleFor(et).color }}>{et} · {edgeHint(vocabulary.entries.get(et))}</span>
               </label>
             ))}
           </div>
@@ -313,6 +397,19 @@ export default function GraphExplorer() {
         </div>
       </div>
 
+      {parallel.length > 0 && (
+        <div style={{ fontSize: 12, marginBlock: 8, overflowWrap: 'anywhere' }}>
+          Parallel relationships
+          <ul aria-label="Parallel relationships">
+            {parallel.map(edge => (
+              <li key={edge.id}>{endpoint(edge.from)} → <strong>{edge.name}</strong> → {endpoint(edge.to)}</li>
+            ))}
+          </ul>
+        </div>
+      )}
+      <AdditionalRelationships counts={counts.filter(row =>
+        !hiddenTypes.has(row.type) && lifecycleFilters[row.document.lifecycle_status],
+      )} />
       <div style={{ display: 'flex', gap: 16 }}>
         <div ref={containerRef} style={{ flex: 1, height: 500, border: '1px solid #ddd', borderRadius: 4, background: '#fff' }} />
 

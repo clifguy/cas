@@ -16,19 +16,12 @@
 # Override config at deploy time via SAGE_CONFIG_PATH. See
 # docs/process/container-image.md.
 
-# Base images are digest-pinned so two builds of one commit resolve the same
-# bases. The deploy path leans on that: the image the deploy pushes is not
-# smoke-tested itself, but is accepted on the strength of the CI run for that
-# commit having built from the same bases and the same locked dependency sets.
-#
-# Note what this does and does not buy. It does not make the build byte-identical
-# -- the runtime stage's apt layer resolves from moving indexes -- so that layer
-# is identical across two builds only while the layer cache serves it, and
-# rebuilt when it does not. The image workflow passes the date as the
-# APT_REFRESH build arg, so its same-day builds can share that layer and none
-# serves it more than a day stale.
-# The embedder uses a model snapshot pinned to a commit and the installed
-# Transformers implementation selected by the Python lockfile.
+# Digest pins and lockfiles keep base images and application dependencies
+# consistent across builds. Both runtimes resolve Debian updates from moving
+# indexes. APT_REFRESH keys the package layers by UTC date, so a rebuild can
+# produce different bytes. CI smoke-tests its build. The deployment workflow
+# scans the exact pushed digests separately before apply.
+# SAGE also pins the model revision and locks the Transformers package.
 # Keep the readable tag ahead of the digest when bumping.
 #
 # Every pin below sits on a FROM line, and has to stay on one. Dependabot's
@@ -83,6 +76,19 @@ RUN .venv/bin/python -c "from sage.adapters.embedding_nomic import NomicEmbeddin
 # --------------------------------------------------------------------------
 FROM python-base AS runtime
 
+# Debian DSA-6714-1, shadow (CVE-2026-150246).
+ARG APT_REFRESH
+RUN set -eux; \
+    : "shadow security refresh: ${APT_REFRESH:-unset}"; \
+    apt-get update; \
+    apt-get install -y --no-install-recommends --only-upgrade login.defs passwd; \
+    for package in login.defs passwd; do \
+      installed="$(dpkg-query -W -f='${Version}' "$package")"; \
+      dpkg --compare-versions "$installed" ge '1:4.17.5-0+deb13u1'; \
+    done; \
+    rm -rf /var/lib/apt/lists/*
+# End shadow security update
+
 RUN groupadd --system sage \
     && useradd --system --gid sage --create-home --home-dir /home/sage sage
 
@@ -107,7 +113,6 @@ RUN groupadd --system sage \
 # serving the packages it first resolved. APT_REFRESH is the moving input: the
 # build passes the current UTC date, and a new value re-resolves this layer
 # (and rebuilds the layers after it) while the builder stage stays cached.
-ARG APT_REFRESH
 RUN set -eux; \
     : "apt refresh key: ${APT_REFRESH:-unset}"; \
     apt-get update; \

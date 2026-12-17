@@ -45,10 +45,9 @@ from sage.adapters.abstraction_utils import (  # noqa: E402
     find_unattested_acronym_glosses,
 )
 from sage.adapters.stubs import StubAbstractionProvider  # noqa: E402
-from sage.config import load_vault_config  # noqa: E402
 from sage.mcp_init import initialize_services  # noqa: E402
 from sage.services.maintenance_log import MAINTENANCE_LOG_FILENAME  # noqa: E402
-from sage.vault_management import config_path_for_vault  # noqa: E402
+from sage.vault_management import load_vault_config_by_id, vault_dir_for_vault  # noqa: E402
 from scripts.audit_abstraction_glosses import AuditEntry, build_entries  # noqa: E402
 
 
@@ -131,12 +130,11 @@ def _append_maintenance_record(
 
 
 async def run(args: argparse.Namespace) -> int:
-    config_path = config_path_for_vault(args.vault_id)
-    if not config_path.exists():
-        print(f"vault config not found: {config_path}", file=sys.stderr)
+    config = await load_vault_config_by_id(args.vault_id)
+    if config is None:
+        print(f"vault config not found: vault {args.vault_id!r}", file=sys.stderr)
         return 2
 
-    config = load_vault_config(config_path)
     lifecycles = frozenset(part.strip() for part in args.lifecycle.split(",") if part.strip())
 
     # Stub abstraction provider during services init so the production
@@ -144,7 +142,6 @@ async def run(args: argparse.Namespace) -> int:
     print(f"Loading SAGE services for vault {args.vault_id!r}...", flush=True)
     services = await initialize_services(
         config,
-        config_path=config_path,
         abstraction_provider=StubAbstractionProvider(),
     )
 
@@ -171,7 +168,7 @@ async def run(args: argparse.Namespace) -> int:
             repaired += 1
             collapsed += len(plan.glosses)
 
-        _append_maintenance_record(config_path.parent, repaired, collapsed)
+        _append_maintenance_record(vault_dir_for_vault(args.vault_id), repaired, collapsed)
         print()
         print(f"Repaired {repaired} document(s); collapsed {collapsed} gloss(es).")
     finally:

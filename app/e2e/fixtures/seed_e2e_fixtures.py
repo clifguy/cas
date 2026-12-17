@@ -31,6 +31,8 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
+import yaml
+
 VAULT_ID = "cas"
 FIXTURE_TAG = "e2e-bulk-fixture"
 FIXTURE_DOC_TYPE = "misc"
@@ -293,6 +295,21 @@ def seed_maintenance_fixture(backend: str) -> None:
             set_abstraction_enabled(backend, True)
 
 
+def ensure_fixture_vaults(backend: str) -> None:
+    status, listing = http_request("GET", f"{backend}/sage_vaults")
+    if status != 200 or not isinstance(listing, dict):
+        raise SystemExit(f"vault listing failed: {status} {listing!r}")
+    existing = {vault["id"] for vault in listing["vaults"]}
+    fixtures = Path(__file__).resolve().parents[3] / "tests" / "fixtures"
+    for vault_id in (VAULT_ID, MAINTENANCE_VAULT_ID):
+        if vault_id in existing:
+            continue
+        declaration = yaml.safe_load((fixtures / f"ci_{vault_id}_vault_config.yaml").read_text())
+        status, result = http_request("POST", f"{backend}/sage_vaults", {"config": declaration})
+        if status != 201:
+            raise SystemExit(f"fixture vault {vault_id} creation failed: {status} {result!r}")
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--backend", default="http://localhost:8000")
@@ -302,6 +319,7 @@ def main() -> int:
     print(f"seeding fixtures via {backend}")
     print(f"  bulk fixtures (tag={FIXTURE_TAG}) → vault={VAULT_ID}")
     print(f"  maintenance fixture (tag={MAINTENANCE_FIXTURE_TAG}) → vault={MAINTENANCE_VAULT_ID}")
+    ensure_fixture_vaults(backend)
     archive_prior_fixtures(backend)
     seed_maintenance_fixture(backend)
     ingest_fresh_fixtures(backend)

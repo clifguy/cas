@@ -24,6 +24,7 @@ import copy
 import logging
 
 import pytest
+import yaml
 
 from sage.adapters.stubs import StubContentStore
 from sage.api.errors import VaultNotFoundError
@@ -88,6 +89,10 @@ class _Provisioner:
     def __init__(self, on_exists=None) -> None:
         self.dropped: list[str] = []
         self._on_exists = on_exists
+        self.config = None
+
+    async def read_vault_config(self, vault_id):
+        return (self.config, 1) if self.config is not None else None
 
     async def schema_exists(self, vault_id: str) -> bool:
         if self._on_exists is not None:
@@ -106,12 +111,15 @@ def declared(tmp_path, minimal_vault_config_dict):
     cfg["vault"]["storage_root"] = str(vault_root / VAULT / "sources")
     cfg["vault"]["brain_root"] = str(vault_root / VAULT / "brain")
     store = FilesystemVaultSourceStore(vault_root)
-    store.write_config(VAULT, cfg)
-    return store, vault_root, tmp_path / "deletions"
+    legacy = vault_root / VAULT / "vault_config.yaml"
+    legacy.parent.mkdir(parents=True)
+    legacy.write_text(yaml.safe_dump(cfg))
+    return store, vault_root, tmp_path / "deletions", cfg
 
 
 def _delete_kwargs(declared, vaults: dict, provisioner: _Provisioner) -> dict:
-    store, vault_root, snapshot_dir = declared
+    store, vault_root, snapshot_dir, config = declared
+    provisioner.config = config
     return dict(
         vault_id=VAULT,
         source_store=store,
@@ -126,14 +134,23 @@ def _delete_kwargs(declared, vaults: dict, provisioner: _Provisioner) -> dict:
     )
 
 
-async def test_delete_refused_mid_migration_then_admitted(registry, declared, capsys):
+async def test_delete_refused_mid_migration_then_admitted(
+    registry, declared, declare_vault, capsys, monkeypatch
+):
     """Rival: an eviction that stops the worker and closes the storage the
     migration is writing through, then drops the schema under it."""
     _, vaults = registry
     services = vaults[VAULT]
-    store, _, snapshot_dir = declared
-    task, backfill, _ = await hold_migration(services)
+    from sage.mcp_init import get_stack_config, resolve_stack_storage_provisioner
+
+    _, vault_root, snapshot_dir, config = declared
+    await declare_vault(config)
+    storage = resolve_stack_storage_provisioner(get_stack_config())
     provisioner = _Provisioner()
+    monkeypatch.setattr(provisioner, "read_vault_config", storage.read_vault_config)
+    before = await provisioner.read_vault_config(VAULT)
+    assert before is not None
+    task, backfill, _ = await hold_migration(services)
 
     rc = await delete_vault(**_delete_kwargs(declared, vaults, provisioner))
 
@@ -142,7 +159,8 @@ async def test_delete_refused_mid_migration_then_admitted(registry, declared, ca
     assert provisioner.dropped == []
     # Refused before the snapshot and the audit record: nothing was written.
     assert not snapshot_dir.exists()
-    assert store.config_locator(VAULT).exists()
+    assert (vault_root / VAULT / "vault_config.yaml").exists()
+    assert await provisioner.read_vault_config(VAULT) == before
     await _assert_serving_the_migration(services, vaults)
 
     await release_migration(task, backfill)
@@ -236,7 +254,13 @@ def _vanish(registry_service, services, monkeypatch) -> None:
         return False
 
     monkeypatch.setattr(services.graph_store, "storage_present", absent)
-    monkeypatch.setattr(registry_service, "_discovered_vault_ids", lambda: set())
+    provisioner = registry_service._provisioner()
+
+    async def no_row(_vault_id):
+        return None
+
+    monkeypatch.setattr(provisioner, "read_vault_config", no_row)
+    monkeypatch.setattr(registry_service, "_provisioner", lambda: provisioner)
 
 
 async def test_listing_defers_eviction_mid_migration(registry, monkeypatch, caplog):

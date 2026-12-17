@@ -6,34 +6,41 @@ tool:
 - POST /staging-edges/{edge_id} -- resolve a staging edge by ``action``; the
   dispatch both request surfaces share (CAS-ADR-052).
 - POST /staging-edges/{edge_id}/confirm -- promote a staging edge to
-  production (BE-011): mint UUID, construct Edge, insert + delete sequence.
+  production through the ordinary edge write (CAS-ADR-063).
 - POST /staging-edges/{edge_id}/dismiss -- delete a staging edge without
   promotion (BE-012).
 """
 
-import uuid
-from datetime import datetime, timezone
-
 from sage.adapters.interfaces import GraphStore
-from sage.api.errors import InvalidActionError, StagingEdgeNotFoundError
+from sage.api.errors import (
+    InvalidActionError,
+    InvalidParameterError,
+    RetiredEdgeTypeError,
+    StagingEdgeNotFoundError,
+    UndeclaredEdgeTypeError,
+)
 from sage.config import VaultConfig
+from sage.models.enums import EdgeType, ResolutionPolicy
 from sage.models.schemas import (
-    Edge,
+    LinkRequest,
     StagingEdgeConfirmResponse,
     StagingEdgeDismissResponse,
     StagingEdgeListResponse,
 )
-from sage.request_identity import asserted_agent, edge_attribution
-from sage.storage.edge_provenance import derive_rationale_kind
+from sage.request_identity import asserted_agent
+from sage.services.graph_ops import GraphOpsService, endpoint_anchors
 
 #: The actions that resolve a staging edge; any other is refused.
 STAGING_EDGE_ACTIONS: tuple[str, ...] = ("confirm", "dismiss")
 
 
 class StagingEdgesService:
-    def __init__(self, graph_store: GraphStore, config: VaultConfig) -> None:
+    def __init__(
+        self, graph_store: GraphStore, config: VaultConfig, graph_ops_service: GraphOpsService
+    ) -> None:
         self._store = graph_store
         self._config = config
+        self._graph_ops = graph_ops_service
 
     async def list_staging_edges(self) -> StagingEdgeListResponse:
         """Return all Tier 2 suggested edges awaiting review.
@@ -55,60 +62,49 @@ class StagingEdgesService:
         ``agent``, when given, is the asserted agent recorded on the
         production edge in place of the one the request's User-Agent names.
 
-        Mints a new production-edge UUID, copies source/target/edge_type
-        from the staging record, sequences insert + delete. The staging
-        evidence becomes the edge's rationale, and its ``rationale_kind``
-        is derived from the evidence prefix, as ``create_edges`` derives
-        it; evidence with no recognized prefix yields ``manual``.
+        The ordinary edge write freezes the policy and uses each endpoint
+        as its own anchor where the policy requires one (CAS-ADR-063).
+        Staging evidence becomes the production edge rationale and its
+        prefix determines the rationale kind.
 
-        Confirm idempotency on natural-key collision:
-        If the staging edge's natural-key triple
-        ``(source_id, target_id, edge_type)`` already exists in the
-        production edges table -- for example, because a parallel
-        ``GraphOpsService._create_edge_strict`` call or an earlier auto-inference path
-        already created the production edge -- the underlying
-        ``insert_edge`` invocation passes ``on_conflict="noop"``, which
-        returns the existing production edge's id rather than raising
-        ``NaturalKeyConflict``. The staging row is then consumed in either
-        case. Callers cannot distinguish "this confirm caused the
-        production edge to be created" from "the production edge
-        pre-existed; this confirm only consumed the staging row" by
-        inspecting the response.
-
-        Insert-then-delete atomicity gap:
-        ``insert_edge`` and ``delete_staging_edge`` are sequenced without
-        a wrapping transaction. If the delete fails after the insert
-        succeeds, the staging row persists alongside the production edge;
-        the natural-key triple then exists in both tables until a
-        subsequent confirm consumes the orphaned staging row (which is
-        itself a silent-idempotent no-op per the rule above).
-        Callers should treat confirm as "at-least-once" for the
-        production-edge insert and rely on the natural-key UNIQUE
-        constraint plus idempotency to absorb retries.
+        A refusal leaves the staging row available for dismissal. After a
+        successful write, the staging row is deleted. If the natural key
+        already exists for a writable type, including on retry after a failed staging delete,
+        confirmation returns the existing production edge's id and keeps
+        its stored fields.
         """
         staging = await self._store.get_staging_edge(edge_id)
         if staging is None:
             raise StagingEdgeNotFoundError(edge_id)
 
-        with asserted_agent(agent):
-            attribution = edge_attribution(self._config.vault.owner)
-        candidate = Edge(
-            id=str(uuid.uuid4()),
+        if staging.edge_type in (EdgeType.MERGED_FROM, EdgeType.RETRACTS):
+            raise InvalidParameterError(
+                "edge_id",
+                edge_id,
+                f"a staged {staging.edge_type} candidate cannot be confirmed",
+                "Dismiss the candidate and create the edge with create_edges.",
+            )
+
+        definition = self._graph_ops._edge_type_registry.definition_for(staging.edge_type)
+        if definition is None:
+            raise UndeclaredEdgeTypeError(staging.edge_type)
+        policy = definition.resolution_policy
+        if policy != ResolutionPolicy.TBD and not definition.writable:
+            raise RetiredEdgeTypeError(staging.edge_type)
+        source_anchor, target_anchor = endpoint_anchors(
+            policy, staging.source_id, staging.target_id
+        )
+        request = LinkRequest(
             source_id=staging.source_id,
             target_id=staging.target_id,
             edge_type=staging.edge_type,
-            created_at=datetime.now(timezone.utc),
             notes=f"Confirmed from staging edge {edge_id}",
             rationale=staging.inference_evidence,
-            rationale_kind=derive_rationale_kind(staging.inference_evidence),
-            **attribution,
+            source_valid_from_version=source_anchor,
+            target_valid_from_version=target_anchor,
         )
-        # If the natural-key triple already exists in production
-        # (e.g., a parallel create_edge or earlier auto-inference path
-        # already created the edge), confirm-staging is idempotent:
-        # consume the staging row and surface the existing production
-        # edge's id rather than raising NaturalKeyConflict to the caller.
-        stored, _created = await self._store.insert_edge(candidate, on_conflict="noop")
+        with asserted_agent(agent):
+            stored, _created = await self._graph_ops._create_edge(request)
         await self._store.delete_staging_edge(edge_id)
 
         return StagingEdgeConfirmResponse(

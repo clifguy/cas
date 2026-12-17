@@ -1539,14 +1539,14 @@ class _MockGraphState:
         return [
             e
             for e in self.edges.values()
-            if e.source_id == source_id and (edge_type is None or e.edge_type.value == edge_type)
+            if e.source_id == source_id and (edge_type is None or e.edge_type == edge_type)
         ]
 
     async def get_edges_by_target(self, target_id: str, edge_type: str | None = None) -> list[Edge]:
         return [
             e
             for e in self.edges.values()
-            if e.target_id == target_id and (edge_type is None or e.edge_type.value == edge_type)
+            if e.target_id == target_id and (edge_type is None or e.edge_type == edge_type)
         ]
 
     async def get_edge(self, edge_id: str) -> Edge | None:
@@ -1608,7 +1608,7 @@ class _MockGraphState:
                 and existing.target_id == edge.target_id
                 and existing.edge_type == edge.edge_type
             ):
-                raise NaturalKeyConflict(edge.source_id, edge.target_id, edge.edge_type.value)
+                raise NaturalKeyConflict(edge.source_id, edge.target_id, edge.edge_type)
         await self.update_document(predecessor_id, predecessor_updates)
         self.edges[edge.id] = edge
         self.superseded_commits.append((predecessor_id, predecessor_updates, edge))

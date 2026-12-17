@@ -1007,6 +1007,138 @@ SCHEMAS = json.loads(
     ],
     "type": "object"
   },
+  "EdgeTypeInUseError": {
+    "additionalProperties": false,
+    "description": "The refusal envelope for this error code.",
+    "properties": {
+      "code": {
+        "const": "edge_type_in_use",
+        "description": "Machine-readable error code selecting this envelope.",
+        "type": "string"
+      },
+      "detail": {
+        "$ref": "#/components/schemas/EdgeTypeInUseErrorDetail"
+      },
+      "message": {
+        "description": "Human-readable error description.",
+        "type": "string"
+      },
+      "read_meta": {
+        "$ref": "#/components/schemas/ReadMeta"
+      }
+    },
+    "required": [
+      "code",
+      "message",
+      "detail"
+    ],
+    "type": "object"
+  },
+  "EdgeTypeInUseErrorDetail": {
+    "additionalProperties": false,
+    "description": "Additional context for this refusal.",
+    "properties": {
+      "config_references": {
+        "description": "Locations in the merged configuration that reference this type.",
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      },
+      "edge_count": {
+        "description": "Number of production edges of this type.",
+        "minimum": 0,
+        "type": "integer"
+      },
+      "edge_type": {
+        "description": "Auxiliary edge type named in the refusal.",
+        "type": "string"
+      },
+      "staged_count": {
+        "description": "Number of staged candidates of this type.",
+        "minimum": 0,
+        "type": "integer"
+      }
+    },
+    "required": [
+      "edge_type",
+      "edge_count",
+      "staged_count",
+      "config_references"
+    ],
+    "type": "object"
+  },
+  "EdgeTypePolicyChangeRefusedError": {
+    "additionalProperties": false,
+    "description": "The refusal envelope for this error code.",
+    "properties": {
+      "code": {
+        "const": "edge_type_policy_change_refused",
+        "description": "Machine-readable error code selecting this envelope.",
+        "type": "string"
+      },
+      "detail": {
+        "$ref": "#/components/schemas/EdgeTypePolicyChangeRefusedErrorDetail"
+      },
+      "message": {
+        "description": "Human-readable error description.",
+        "type": "string"
+      },
+      "read_meta": {
+        "$ref": "#/components/schemas/ReadMeta"
+      }
+    },
+    "required": [
+      "code",
+      "message",
+      "detail"
+    ],
+    "type": "object"
+  },
+  "EdgeTypePolicyChangeRefusedErrorDetail": {
+    "additionalProperties": false,
+    "description": "Additional context for this refusal.",
+    "properties": {
+      "config_references": {
+        "description": "Locations in the merged configuration that reference this type.",
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      },
+      "current_policy": {
+        "description": "The policy stored for this type.",
+        "type": "string"
+      },
+      "edge_count": {
+        "description": "Number of production edges of this type.",
+        "minimum": 0,
+        "type": "integer"
+      },
+      "edge_type": {
+        "description": "Auxiliary edge type named in the refusal.",
+        "type": "string"
+      },
+      "requested_policy": {
+        "description": "The replacement policy the request supplied.",
+        "type": "string"
+      },
+      "staged_count": {
+        "description": "Number of staged candidates of this type.",
+        "minimum": 0,
+        "type": "integer"
+      }
+    },
+    "required": [
+      "edge_type",
+      "edge_count",
+      "staged_count",
+      "config_references",
+      "current_policy",
+      "requested_policy"
+    ],
+    "type": "object"
+  },
   "EmptyFileListError": {
     "additionalProperties": false,
     "description": "The refusal envelope for this error code.",
@@ -1065,6 +1197,8 @@ SCHEMAS = json.loads(
         "duplicate_content": "#/components/schemas/DuplicateContentError",
         "edge_anchor_policy_violation": "#/components/schemas/EdgeAnchorPolicyViolationError",
         "edge_not_found": "#/components/schemas/EdgeNotFoundError",
+        "edge_type_in_use": "#/components/schemas/EdgeTypeInUseError",
+        "edge_type_policy_change_refused": "#/components/schemas/EdgeTypePolicyChangeRefusedError",
         "empty_file_list": "#/components/schemas/EmptyFileListError",
         "expected_head_version_requires_predecessor": "#/components/schemas/ExpectedHeadVersionRequiresPredecessorError",
         "force_reingest_path_mismatch": "#/components/schemas/ForceReingestPathMismatchError",
@@ -1124,6 +1258,7 @@ SCHEMAS = json.loads(
         "restore_provenance_mismatch": "#/components/schemas/RestoreProvenanceMismatchError",
         "restore_source_not_absolute": "#/components/schemas/RestoreSourceNotAbsoluteError",
         "restore_target_unresolved": "#/components/schemas/RestoreTargetUnresolvedError",
+        "retired_edge_type": "#/components/schemas/RetiredEdgeTypeError",
         "retract_target_not_edge": "#/components/schemas/RetractTargetNotEdgeError",
         "route_not_found": "#/components/schemas/RouteNotFoundError",
         "sage_upstream_timeout": "#/components/schemas/SageUpstreamTimeoutError",
@@ -1137,6 +1272,7 @@ SCHEMAS = json.loads(
         "staging_edge_not_found": "#/components/schemas/StagingEdgeNotFoundError",
         "stale_chain_head": "#/components/schemas/StaleChainHeadError",
         "stale_read": "#/components/schemas/StaleReadError",
+        "stale_vault_config": "#/components/schemas/StaleVaultConfigError",
         "statement_timeout": "#/components/schemas/StatementTimeoutError",
         "storage_query_failed": "#/components/schemas/StorageQueryFailedError",
         "supersede_target_not_active": "#/components/schemas/SupersedeTargetNotActiveError",
@@ -1159,6 +1295,7 @@ SCHEMAS = json.loads(
         "transfer_refusal_limit_reached": "#/components/schemas/TransferRefusalLimitReachedError",
         "transfer_token_already_used": "#/components/schemas/TransferTokenAlreadyUsedError",
         "transfer_token_invalid": "#/components/schemas/TransferTokenInvalidError",
+        "undeclared_edge_type": "#/components/schemas/UndeclaredEdgeTypeError",
         "undeclared_key": "#/components/schemas/UndeclaredKeyError",
         "unexpected_relocated_to": "#/components/schemas/UnexpectedRelocatedToError",
         "unexpected_successor_id": "#/components/schemas/UnexpectedSuccessorIdError",
@@ -1463,6 +1600,15 @@ SCHEMAS = json.loads(
         "$ref": "#/components/schemas/StaleReadError"
       },
       {
+        "$ref": "#/components/schemas/EdgeTypeInUseError"
+      },
+      {
+        "$ref": "#/components/schemas/EdgeTypePolicyChangeRefusedError"
+      },
+      {
+        "$ref": "#/components/schemas/StaleVaultConfigError"
+      },
+      {
         "$ref": "#/components/schemas/SemanticQueryTooLongError"
       },
       {
@@ -1485,6 +1631,12 @@ SCHEMAS = json.loads(
       },
       {
         "$ref": "#/components/schemas/TagsRemoveConflictError"
+      },
+      {
+        "$ref": "#/components/schemas/UndeclaredEdgeTypeError"
+      },
+      {
+        "$ref": "#/components/schemas/RetiredEdgeTypeError"
       },
       {
         "$ref": "#/components/schemas/TbdPolicyEdgeError"
@@ -1670,6 +1822,7 @@ SCHEMAS = json.loads(
         "invalid_vault_id",
         "missing_document_identifier",
         "statement_timeout",
+        "undeclared_edge_type",
         "unknown_parameter",
         "vault_not_found"
       ],
@@ -1690,6 +1843,8 @@ SCHEMAS = json.loads(
         "statement_timeout",
         "synced_from_inapplicable_edge_type",
         "synced_from_version_not_in_source_chain",
+        "retired_edge_type",
+        "undeclared_edge_type",
         "tbd_policy_edge",
         "undeclared_key",
         "unknown_parameter",
@@ -1852,6 +2007,14 @@ SCHEMAS = json.loads(
         "caller_filesystem_unavailable",
         "internal_error",
         "invalid_directory",
+        "invalid_parameter",
+        "invalid_vault_id",
+        "statement_timeout",
+        "unknown_parameter",
+        "vault_not_found"
+      ],
+      "list_edge_types": [
+        "internal_error",
         "invalid_parameter",
         "invalid_vault_id",
         "statement_timeout",
@@ -2084,6 +2247,7 @@ SCHEMAS = json.loads(
         "storage_query_failed",
         "tier3_schema_violation",
         "unknown_filter_key",
+        "undeclared_edge_type",
         "unknown_parameter",
         "vault_not_found"
       ],
@@ -2097,6 +2261,7 @@ SCHEMAS = json.loads(
         "missing_document_identifier",
         "statement_timeout",
         "tbd_policy_edge",
+        "undeclared_edge_type",
         "unknown_parameter",
         "vault_not_found"
       ],
@@ -2160,8 +2325,12 @@ SCHEMAS = json.loads(
         "invalid_edge_id",
         "invalid_parameter",
         "invalid_vault_id",
+        "self_referential_edge",
         "staging_edge_not_found",
         "statement_timeout",
+        "retired_edge_type",
+        "undeclared_edge_type",
+        "tbd_policy_edge",
         "unknown_parameter",
         "vault_not_found"
       ],
@@ -2170,6 +2339,9 @@ SCHEMAS = json.loads(
         "internal_error",
         "invalid_parameter",
         "invalid_vault_id",
+        "edge_type_in_use",
+        "edge_type_policy_change_refused",
+        "stale_vault_config",
         "statement_timeout",
         "tier3_unique_activation_blocked",
         "unknown_parameter",
@@ -2365,6 +2537,9 @@ SCHEMAS = json.loads(
             "staging_edge_not_found",
             "stale_chain_head",
             "stale_read",
+            "edge_type_in_use",
+            "edge_type_policy_change_refused",
+            "stale_vault_config",
             "statement_timeout",
             "semantic_query_too_long",
             "storage_query_failed",
@@ -2374,6 +2549,8 @@ SCHEMAS = json.loads(
             "tag_patch_overlap",
             "tags_add_conflict",
             "tags_remove_conflict",
+            "undeclared_edge_type",
+            "retired_edge_type",
             "tbd_policy_edge",
             "tier3_doc_type_change_stale_keys",
             "tier3_patch_overlap",
@@ -5073,6 +5250,47 @@ SCHEMAS = json.loads(
     ],
     "type": "object"
   },
+  "RetiredEdgeTypeError": {
+    "additionalProperties": false,
+    "description": "The refusal envelope for this error code.",
+    "properties": {
+      "code": {
+        "const": "retired_edge_type",
+        "description": "Machine-readable error code selecting this envelope.",
+        "type": "string"
+      },
+      "detail": {
+        "$ref": "#/components/schemas/RetiredEdgeTypeErrorDetail"
+      },
+      "message": {
+        "description": "Human-readable error description.",
+        "type": "string"
+      },
+      "read_meta": {
+        "$ref": "#/components/schemas/ReadMeta"
+      }
+    },
+    "required": [
+      "code",
+      "message",
+      "detail"
+    ],
+    "type": "object"
+  },
+  "RetiredEdgeTypeErrorDetail": {
+    "additionalProperties": false,
+    "description": "Additional context for this refusal.",
+    "properties": {
+      "edge_type": {
+        "description": "Edge type.",
+        "type": "string"
+      }
+    },
+    "required": [
+      "edge_type"
+    ],
+    "type": "object"
+  },
   "RetractTargetNotEdgeError": {
     "additionalProperties": false,
     "description": "The refusal envelope for this error code.",
@@ -5680,6 +5898,52 @@ SCHEMAS = json.loads(
       "document_id",
       "expected_version",
       "current_version"
+    ],
+    "type": "object"
+  },
+  "StaleVaultConfigError": {
+    "additionalProperties": false,
+    "description": "The refusal envelope for this error code.",
+    "properties": {
+      "code": {
+        "const": "stale_vault_config",
+        "description": "Machine-readable error code selecting this envelope.",
+        "type": "string"
+      },
+      "detail": {
+        "$ref": "#/components/schemas/StaleVaultConfigErrorDetail"
+      },
+      "message": {
+        "description": "Human-readable error description.",
+        "type": "string"
+      },
+      "read_meta": {
+        "$ref": "#/components/schemas/ReadMeta"
+      }
+    },
+    "required": [
+      "code",
+      "message",
+      "detail"
+    ],
+    "type": "object"
+  },
+  "StaleVaultConfigErrorDetail": {
+    "additionalProperties": false,
+    "description": "Additional context for this refusal.",
+    "properties": {
+      "current_config_version": {
+        "description": "Current stored configuration version as a positive decimal string.",
+        "type": "string"
+      },
+      "expected_config_version": {
+        "description": "Positive decimal configuration version the update expected.",
+        "type": "string"
+      }
+    },
+    "required": [
+      "expected_config_version",
+      "current_config_version"
     ],
     "type": "object"
   },
@@ -6756,6 +7020,47 @@ SCHEMAS = json.loads(
     "required": [
       "code",
       "message"
+    ],
+    "type": "object"
+  },
+  "UndeclaredEdgeTypeError": {
+    "additionalProperties": false,
+    "description": "The refusal envelope for this error code.",
+    "properties": {
+      "code": {
+        "const": "undeclared_edge_type",
+        "description": "Machine-readable error code selecting this envelope.",
+        "type": "string"
+      },
+      "detail": {
+        "$ref": "#/components/schemas/UndeclaredEdgeTypeErrorDetail"
+      },
+      "message": {
+        "description": "Human-readable error description.",
+        "type": "string"
+      },
+      "read_meta": {
+        "$ref": "#/components/schemas/ReadMeta"
+      }
+    },
+    "required": [
+      "code",
+      "message",
+      "detail"
+    ],
+    "type": "object"
+  },
+  "UndeclaredEdgeTypeErrorDetail": {
+    "additionalProperties": false,
+    "description": "Additional context for this refusal.",
+    "properties": {
+      "edge_type": {
+        "description": "Edge type.",
+        "type": "string"
+      }
+    },
+    "required": [
+      "edge_type"
     ],
     "type": "object"
   },

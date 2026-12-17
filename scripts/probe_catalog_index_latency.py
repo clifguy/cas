@@ -50,7 +50,6 @@ import time
 from pathlib import Path
 
 from sage.adapters.stubs import StubAbstractionProvider, StubEmbeddingProvider
-from sage.config import load_vault_config
 from sage.instrumentation.timing import TimingConfig
 from sage.mcp_init import initialize_services
 from sage.models.enums import EdgeType, RetrievalMode
@@ -59,7 +58,7 @@ from sage.models.schemas import (
     RetrievalFilters,
     TraverseRequest,
 )
-from sage.vault_management import bound_vault_root, config_path_for_vault
+from sage.vault_management import bound_vault_root, load_vault_config_by_id
 
 DOC_TYPES = ("ticket", "adr", "failure_record", "tooling_entry", "steering_document")
 
@@ -116,12 +115,11 @@ def _percentile(values: list[float], pct: float) -> float:
 
 
 async def _run_probes(label: str, reps: int) -> None:
-    config_path = config_path_for_vault("cas")
-    if not config_path.exists():
-        print(f"cas vault config not found at {config_path}", file=sys.stderr)
+    config = await load_vault_config_by_id("cas")
+    if config is None:
+        print("Vault config not found for vault 'cas'", file=sys.stderr)
         raise SystemExit(2)
 
-    config = load_vault_config(config_path)
     # Force every storage / content / retrieval call to emit its own
     # log record (no fast-path suppression) so the A/B comparison sees
     # the full per-call distribution rather than coalesced summaries.
@@ -135,7 +133,6 @@ async def _run_probes(label: str, reps: int) -> None:
 
     services = await initialize_services(
         config,
-        config_path=config_path,
         embedding_provider=StubEmbeddingProvider(),
         abstraction_provider=StubAbstractionProvider(),
     )
@@ -200,7 +197,7 @@ async def _run_probes(label: str, reps: int) -> None:
                 durations.append((time.perf_counter() - t0) * 1000.0)
             print(
                 _stats(
-                    f"traverse {edge_type.value} {direction} from {start_id.split('_', 1)[0]}",
+                    f"traverse {edge_type} {direction} from {start_id.split('_', 1)[0]}",
                     durations,
                 )
             )

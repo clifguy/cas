@@ -38,7 +38,6 @@ from sage.config import DocTypeEntry, VaultConfig
 from sage.models.enums import EdgeType, ResolutionPolicy, SourceType
 from sage.models.schemas import (
     Document,
-    Edge,
     IngestRequest,
     RationaleKind,
 )
@@ -50,6 +49,7 @@ from sage.storage.tier3_uniqueness import (
     Tier3UniqueViolation,
     tier3_unique_index_name,
 )
+from tests.sage.conftest import stored_test_edge
 
 # ---------------------------------------------------------------------------
 # Fixtures: vault config with declared unique_keys
@@ -726,7 +726,7 @@ async def test_t14_migration_scan_treats_supersession_chain_as_one_artifact(
     # B supersedes A, C supersedes B. The trigger
     # `trg_tier3_chain_head_on_supersedes` flips the target's
     # `is_chain_head` to 0 on each edge insert.
-    edge_b_a = Edge(
+    edge_b_a = stored_test_edge(
         id=str(uuid.uuid4()),
         source_id=b.id,
         target_id=a.id,
@@ -735,7 +735,7 @@ async def test_t14_migration_scan_treats_supersession_chain_as_one_artifact(
         created_at=now,
         rationale_kind=RationaleKind.VERSION_CHAIN,
     )
-    edge_c_b = Edge(
+    edge_c_b = stored_test_edge(
         id=str(uuid.uuid4()),
         source_id=c.id,
         target_id=b.id,

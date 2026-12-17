@@ -28,12 +28,12 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from sage.config import STORED_CONFIG_CONTEXT, VaultConfig
+
 if TYPE_CHECKING:
     from sage.adapters.interfaces import ContentStore, GraphStore
-    from sage.config import VaultConfig
     from sage.models.schemas import Document
     from sage.storage_binding import PurgeAuditSink, VaultStorageHandle, VaultStorageProvisioner
-    from sage.vault_source_binding import VaultSourceStore
 
 
 @dataclass(frozen=True)
@@ -241,58 +241,29 @@ def _order_chain_from_head(
 # ─── Store acquisition ──────────────────────────────────────────────
 
 
-def resolve_vault_config(source_store: VaultSourceStore, vault_id: str) -> VaultConfig | None:
-    """Locate and load ``vault_id``'s declaration through the vault-source store.
-
-    Returns the loaded config, or ``None`` when no discovered vault matches.
-
-    Resolution iterates ``discover()`` rather than asking for a filesystem
-    locator, so it works under a pathless vault-source binding (CAS-ADR-043).
-    Discovery's binding-opaque ``vault_id`` prefilters the candidates -- only a
-    discovered vault that may match is config-loaded, so a sibling vault's load
-    cost (or load failure) never touches the target's resolution -- and the
-    loaded config's own id confirms the match.
-    """
-    for discovered in source_store.discover():
-        if discovered.vault_id not in (None, vault_id):
-            continue
-        candidate = source_store.load_config(discovered)
-        if candidate.vault.id == vault_id:
-            return candidate
-    return None
+async def resolve_vault_config(
+    provisioner: VaultStorageProvisioner,
+    vault_id: str,
+) -> VaultConfig | None:
+    """Load validation-ready configuration from the vault's PostgreSQL row."""
+    row = await provisioner.read_vault_config(vault_id)
+    if row is None:
+        return None
+    return VaultConfig.model_validate(row[0], context=STORED_CONFIG_CONTEXT)
 
 
 async def open_vault_stores(
     vault_id: str,
     *,
-    source_store: VaultSourceStore | None = None,
     provisioner: VaultStorageProvisioner | None = None,
 ) -> tuple[GraphStore, ContentStore, PurgeAuditSink, VaultStorageHandle] | None:
-    """Open a live graph/content store pair plus the audit sink for ``vault_id``.
+    """Open the stores for a vault with a row. The caller closes the handle."""
+    if provisioner is None:
+        from sage.mcp_init import load_stack_config_or_default, resolve_stack_storage_provisioner
 
-    Returns ``(graph_store, content_store, audit_sink, handle)``, or ``None``
-    when no discovered vault matches. The caller owns ``handle`` and must
-    ``await handle.close()`` when done. The vault declaration is located and
-    loaded through the vault-source store (CAS-ADR-043); the stores and the
-    purge-audit sink are opened through the storage provisioner (CAS-ADR-042).
-    Both bindings default to the active profile's stack resolution; a caller
-    with no populated stack singleton (the in-cloud job entrypoints) injects
-    its own. The declaration itself is located by ``resolve_vault_config``.
-    """
-    if source_store is None or provisioner is None:
-        from sage.mcp_init import (
-            get_stack_config,
-            resolve_stack_storage_provisioner,
-            resolve_stack_vault_source_store,
-        )
+        provisioner = resolve_stack_storage_provisioner(load_stack_config_or_default())
 
-        stack_config = get_stack_config()
-        if source_store is None:
-            source_store = resolve_stack_vault_source_store(stack_config)
-        if provisioner is None:
-            provisioner = resolve_stack_storage_provisioner(stack_config)
-
-    config = resolve_vault_config(source_store, vault_id)
+    config = await resolve_vault_config(provisioner, vault_id)
     if config is None:
         return None
     brain_root = Path(config.vault.brain_root).expanduser()
@@ -301,5 +272,4 @@ async def open_vault_stores(
     handle = await provisioner.open_vault_storage(
         vault_id, brain_root, need_graph=True, need_content=True
     )
-    # need_graph/need_content are True, so both stores are present.
     return handle.graph_store, handle.content_store, audit_sink, handle

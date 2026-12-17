@@ -17,7 +17,7 @@ from collections.abc import Callable
 from typing import Annotated, Any, Literal
 
 from mcp.server.fastmcp import FastMCP
-from pydantic import BaseModel, Field, TypeAdapter, ValidationError
+from pydantic import MISSING, BaseModel, Field, TypeAdapter, ValidationError, WithJsonSchema
 
 from sage._mcp_item_schema import published_item_list
 from sage._mcp_param import (
@@ -44,7 +44,6 @@ from sage.api.errors import (
 from sage.mcp_init import SAGEServices
 from sage.models.enums import (
     CatalogSortBy,
-    EdgeType,
     ResponseMode,
     RetrievalMode,
     SortOrder,
@@ -161,15 +160,14 @@ _LINK_ITEMS = published_item_list(
         mcp=(
             f"{_BATCH_SHAPE_NOTE} A per-item error surfaces in the response's "
             "per-item error envelope rather than as a batch-level 400. "
-            "Per-item anchor fields by edge_type policy "
-            "bucket: ``none`` (supersedes, retracts, merged_from) takes no "
+            "Use `list_edge_types` to discover writable names and policies. "
+            "Per-item anchor fields by policy: ``none`` takes no "
             "anchor fields, except that ``retracts`` takes a one-sided "
             "``source_valid_from_version`` and ``retracted_edge_id`` (no "
-            "``target_id``); ``transitive_source`` (derived_from) requires "
-            "``source_valid_from_version`` only; ``transitive_both`` (covers, "
-            "references, bundles_with, depends_on, instantiated_from) requires "
-            "both ``source_valid_from_version`` and "
-            "``target_valid_from_version``. An anchor field takes a document "
+            "``target_id``); ``transitive_source`` requires "
+            "``source_valid_from_version`` only; ``transitive_target`` requires "
+            "``target_valid_from_version`` only; ``transitive_both`` requires both. "
+            "An anchor field takes a document "
             "id, not a version label: each anchor must name a document in its "
             "endpoint's ``supersedes`` lineage. To link whole documents, pass "
             "the endpoint's own id as its anchor. For example: "
@@ -260,9 +258,7 @@ _DEPTH_NOTE = f"Range {_DEPTH_BOUNDS['Ge'].ge}-{_DEPTH_BOUNDS['Le'].le}."
 #: A bare-string ``response_mode`` names its closed set from ``ResponseMode``.
 _RESPONSE_MODE_NOTE = "One of " + " or ".join(f'"{m.value}"' for m in ResponseMode) + "."
 
-#: The edge-walking tools take ``edge_type`` as a bare string; its closed set is
-#: named from the enum their request models validate.
-_EDGE_TYPE_NOTE = "One of " + ", ".join(f'"{e.value}"' for e in EdgeType) + "."
+_EDGE_TYPE_NOTE = "Use `list_edge_types` to discover this vault's edge types."
 
 # Collection parameters carry the alias on the element type, so the adapter
 # wraps the sequence rather than the alias. Validation is whole-argument: one
@@ -422,9 +418,9 @@ _SEARCH_FILTERS = _discover_param(
         'filters={"doc_type": "adr", "lifecycle_status": "active"}; a '
         "top-level key is refused with misplaced_filters, not dropped. "
         "``source_type`` takes one of markdown, docx, pdf, email, onenote, "
-        "teams_chat, xlsx, pptx, structured_data, image, audio, video, and "
-        "``edge_type`` is closed the same way; anything else is refused with "
-        "invalid_filter_value. ``exclude_terminal_lifecycle`` drops documents "
+        "teams_chat, xlsx, pptx, structured_data, image, audio, or video "
+        "(invalid_filter_value on miss). For ``edge_type``, use `list_edge_types`. "
+        "``exclude_terminal_lifecycle`` drops documents "
         "in a vault-declared terminal state. ``tier3_metadata`` takes field-to-value pairs that "
         "must all match; null matches a null or absent field. A field "
         'declared as a list of scalars also takes {"contains": v} or {"any"|"all"|"none": '
@@ -683,7 +679,17 @@ def _config_section(field: str) -> object:
     return model_param(dict | None, UpdateVaultConfigRequest, field)
 
 
+_UPDATE_CONFIG_EDGE_TYPE_REGISTRY = model_param(
+    Annotated[object, WithJsonSchema({"type": "object"})],
+    UpdateVaultConfigRequest,
+    "edge_type_registry",
+)
 _UPDATE_CONFIG_DRY_RUN = model_param(bool, UpdateVaultConfigRequest, "dry_run")
+_EXPECTED_CONFIG_VERSION = model_param(
+    Annotated[object, WithJsonSchema({"type": "string"})],
+    UpdateVaultConfigRequest,
+    "expected_config_version",
+)
 _UPDATE_CONFIG_FORCE = Annotated[
     bool,
     Field(
@@ -1212,12 +1218,12 @@ def register_sage_tools(
         ``error_count``. Empty ``items`` is valid: empty ``results``, all
         counts zero.
 
-        Per-item error modes (inside the response envelope):
-        ``self_referential_edge`` (400), ``document_not_found`` (404),
-        ``tbd_policy_edge`` (400), ``edge_anchor_policy_violation`` (400),
-        ``retract_target_not_edge`` (400), ``merged_from_validation`` (400),
-        ``synced_from_inapplicable_edge_type`` (400),
-        ``synced_from_version_not_in_source_chain`` (404).
+        Per-item errors:
+        - 400: ``self_referential_edge``, ``tbd_policy_edge``, ``undeclared_edge_type``,
+          ``edge_anchor_policy_violation``, ``retract_target_not_edge``, ``merged_from_validation``,
+          ``synced_from_inapplicable_edge_type``
+        - 404: ``document_not_found``, ``synced_from_version_not_in_source_chain``
+        - 409: ``retired_edge_type``
 
         Error modes:
         - ``vault_not_found`` (404)
@@ -1477,13 +1483,12 @@ def register_sage_tools(
 
         Traversal honors chain-scoped edge resolution: anchor fields
         determine which edges are visible from the query version's lineage;
-        `retracts` edges can suppress downstream edges; `merged_from`
-        tombstones suppress predecessor-chain edges downstream of the
-        termination point.
+        `retracts` edges suppress auxiliary and transitive edges from their
+        anchor on the retracting chain; `merged_from` tombstones suppress
+        predecessor-chain edges downstream of the termination point.
 
         **Outbound dedup on ``transitive_both`` edges.** For
-        ``transitive_both`` edge types (``covers``, ``references``,
-        ``bundles_with``, ``depends_on``, ``instantiated_from``), outbound
+        edges with the ``transitive_both`` policy, outbound
         traversal deduplicates by target document: at most one
         representative edge per (source-chain, target) pair is returned,
         chain-scoped resolution selecting the winner from the query
@@ -1501,6 +1506,8 @@ def register_sage_tools(
         - ``invalid_vault_id`` (400)
         - ``vault_not_found`` (404)
         - ``invalid_document_id`` (400)
+        - ``undeclared_edge_type`` (400)
+        - ``tbd_policy_edge`` (400)
         """
         try:
             # Validate each id-bearing parameter by its literal
@@ -1604,6 +1611,7 @@ def register_sage_tools(
         - ``vault_not_found`` (404)
         - ``invalid_document_id`` (400)
         - ``document_not_found`` (404)
+        - ``undeclared_edge_type`` (400)
         """
         try:
             # See get_document: validate each id param by literal name for the
@@ -1717,6 +1725,7 @@ def register_sage_tools(
         - ``invalid_mode`` (400)
         - ``unknown_filter_key`` (400)
         - ``invalid_filter_value`` (400)
+        - ``undeclared_edge_type`` (400)
         - ``invalid_filter_shape`` (400)
         - ``invalid_document_id`` (400)
         - ``mode_parameter_mismatch`` (400)
@@ -2047,6 +2056,22 @@ def register_sage_tools(
     # SAGE API tools for CAS Application (MCP-001 through MCP-014)
     # -------------------------------------------------------------------
 
+    @mcp.tool(name="list_edge_types", annotations=READ_ONLY)
+    async def list_edge_types(vault_id: VaultIdParam) -> dict:
+        """Discover all relationships available in this vault, including unused and read-only names.
+
+        Each entry carries edge_type, origin, description, resolution_policy and writable.
+
+        Error modes:
+        - ``invalid_vault_id`` (400)
+        - ``vault_not_found`` (404)
+        """
+        try:
+            vault_id = _VAULT_ID_ADAPTER.validate_python(vault_id)
+            return serialize(await get_vault(vault_id).graph_ops_service.edge_types())
+        except (SAGEError, ValueError) as e:
+            return error_response(e)
+
     @mcp.tool(name="list_vaults", annotations=READ_ONLY)
     async def list_vaults() -> dict:
         """Enumerate all configured vaults. No vault_id parameter -- operates
@@ -2082,12 +2107,9 @@ def register_sage_tools(
     async def create_vault(config: _CREATE_VAULT_CONFIG) -> dict:
         """Create a new vault and register it with the running SAGE instance.
 
-        The config is validated against the vault config schema, directories
-        are created, ``vault_config.yaml`` is written under the vault root
-        (default ``~/sage_vaults/<vault_id>/``), services are initialized,
-        and the vault is registered immediately (no restart). The full
-        written config is echoed back so the caller can follow up with
-        ``update_vault_config`` without a separate read.
+        The config is validated, its directories and services are built, and
+        the configuration is stored in PostgreSQL. The vault is registered
+        immediately, and the supplied configuration is echoed in the response.
 
         The new vault inherits the running process's abstraction provider;
         the config's ``abstraction`` section governs only enable/disable and
@@ -2096,11 +2118,6 @@ def register_sage_tools(
 
         A doc_type's ``metadata_schema`` is compiled at create time, not
         first ingest, so a malformed schema is refused here.
-
-        Creation is not atomic: a mid-sequence failure can leave
-        ``~/sage_vaults/{vault_id}/`` present with a partial yaml while the
-        registry has no entry; recovery is to remove the directory and
-        re-call.
 
         Error modes:
         - ``vault_already_exists`` (409)
@@ -2128,7 +2145,8 @@ def register_sage_tools(
         Section structure follows the schema: ``vault``, ``document_types``,
         ``lifecycle``, ``metadata_extraction``, ``edge_inference``,
         ``adapter_defaults``, ``abstraction``, ``retrieval_health``,
-        ``timing``.
+        ``timing``, ``edge_type_registry``.
+        The definition table supplies the complete auxiliary set, including retired types.
 
         This is the authoritative source for vault-config-defined
         vocabulary that other tools depend on. Read this when you need:
@@ -2151,9 +2169,9 @@ def register_sage_tools(
           relevant to ``list_staging_edges`` (under
           ``edge_inference.tier_assignments``).
 
-        The returned dict is the live in-memory config; on-disk edits
-        to ``vault_config.yaml`` are not picked up until
-        ``reload_vault`` is called.
+        Stored vaults include ``config_version``, the version the serving
+        configuration was built from. Injected configurations omit it.
+        Call ``reload_vault`` to pick up a version another process committed.
 
         Error modes:
         - ``invalid_vault_id`` (400)
@@ -2177,41 +2195,39 @@ def register_sage_tools(
         edge_inference: _config_section("edge_inference") = None,
         abstraction: _config_section("abstraction") = None,
         retrieval_health: _config_section("retrieval_health") = None,
+        timing: _config_section("timing") = None,
+        edge_type_registry: _UPDATE_CONFIG_EDGE_TYPE_REGISTRY = MISSING,
+        expected_config_version: _EXPECTED_CONFIG_VERSION = MISSING,
         force: _UPDATE_CONFIG_FORCE = False,
         dry_run: _UPDATE_CONFIG_DRY_RUN = False,
     ) -> dict:
-        """Update vault configuration at the section level.
+        """Update vault configuration at the section level. Replace complete sections.
+        Omit any section to preserve it. For edge_type_registry, null is invalid.
+        For other sections, null also preserves the section.
+        Supply entries to replace the set. Empty entries requests removal of all
+        auxiliary types. Set vault.id only on create.
 
-        Each non-null section argument replaces that top-level section
-        wholesale, so include every key you want to keep; sections left None
-        are preserved.
-
-        If the merged config would remove a doc_type or lifecycle state that
-        still has documents attached, the update is rejected with
-        ``destructive_config_change`` and the affected counts in the detail.
-        Pass ``force=True`` to proceed anyway; the warnings then appear in
-        the success response. Changing ``vault.id`` is never permitted
-        regardless of force — use ``create_vault`` for a new vault.
-
-        The update writes to disk and takes effect at once; if any step
-        fails, the yaml is rolled back and the previous config keeps
-        serving.
-
-        ``unique_keys`` changes take effect before the call returns;
-        ``tier3_uniqueness_collisions`` names entries still unenforced.
+        Force permits removing a doc_type or lifecycle state that still has documents.
+        Uses block auxiliary type removal and policy replacement even with force.
+        Stale versions also block writes.
+        A preview reports these findings as warnings. config_version identifies the
+        committed configuration or the stored configuration on a preview.
+        Unique keys take effect before return. tier3_uniqueness_collisions names
+        unenforced entries.
 
         Error modes:
         - ``invalid_vault_id`` (400)
         - ``vault_not_found`` (404)
-        - ``destructive_config_change`` (409): see above
-        - ``vault_config_validation_error`` (400): the merged config fails
-          validation, changes ``vault.id``, or its ``vault`` section declares
-          a retired field
-        - ``tier3_unique_activation_blocked`` (409): an added ``unique_keys``
-          entry collides; nothing is written
-        - ``vault_migration_in_flight`` (409): ``migrate_vault`` is running;
-          ``dry_run`` still answers
+        - ``vault_config_validation_error`` (400): invalid configuration or version
+        - ``stale_vault_config`` (409): configuration version changed
+        - ``edge_type_in_use`` (409): removing a referenced auxiliary type
+        - ``edge_type_policy_change_refused`` (409): replacing its policy while in use
+        - ``destructive_config_change`` (409): an in-use doc_type or state needs force
+        - ``tier3_unique_activation_blocked`` (409): a unique_keys collision
+        - ``vault_migration_in_flight`` (409): preview still answers
         """
+        from sage.services.vault_config import config_update_request_refusal
+
         try:
             vault_id = _VAULT_ID_ADAPTER.validate_python(vault_id)
             services = get_vault(vault_id)
@@ -2224,11 +2240,24 @@ def register_sage_tools(
                 edge_inference=edge_inference,
                 abstraction=abstraction,
                 retrieval_health=retrieval_health,
+                timing=timing,
                 dry_run=dry_run,
+                **(
+                    {"edge_type_registry": edge_type_registry}
+                    if edge_type_registry is not MISSING
+                    else {}
+                ),
+                **(
+                    {"expected_config_version": expected_config_version}
+                    if expected_config_version is not MISSING
+                    else {}
+                ),
             )
             return serialize(
                 await services.vault_config_service.update_config(vault_id, body, force)
             )
+        except ValidationError as e:
+            return error_response(config_update_request_refusal(e.errors()) or e)
         except (SAGEError, ValueError) as e:
             return error_response(e)
 
@@ -2334,19 +2363,9 @@ def register_sage_tools(
     async def list_staging_edges(vault_id: VaultIdParam) -> dict:
         """List Tier 2 suggested edges awaiting review.
 
-        SAGE's edge-inference subsystem runs edges through tiers
-        defined in ``edge_inference.tier_assignments``:
-
-        - **Tier 1** (e.g. ``supersedes`` via version_chain, ``sync_target``
-          via re_ingestion): high-confidence inferences. Created
-          directly as production edges; do not appear here.
-        - **Tier 2** (e.g. ``references`` via identifier_mention or the
-          superseded content_reference placeholder, ``covers`` via
-          filename_code_match): inferred edges that require human review.
-          Land in the staging-edge table; surfaced by this tool until
-          confirmed or dismissed.
-        - **Tier 3**: agent-supplied edges (``derived_from``,
-          ``depends_on``); not inferred, so do not pass through staging.
+        Tier 2 filename and identifier-mention rules stage their configured
+        type. Version-chain repairs can also stage candidates. Tier 1 writes
+        production edges and tier 3 leaves creation to the caller.
 
         Each staging edge carries the source/target ids, edge_type,
         and the inference rule + evidence that produced it. The result
@@ -2397,21 +2416,16 @@ def register_sage_tools(
     ) -> dict:
         """Confirm or dismiss a staging edge.
 
-        ``action="confirm"`` promotes the staging edge to production and
-        returns its ``production_edge_id``, distinct from the staging id
-        passed in — staging and production tables do not share an id space.
-        Its ``rationale_kind`` follows the evidence prefix (else ``manual``).
-        ``action="dismiss"`` deletes the staging edge without creating a
-        production edge; a future re-ingest that re-triggers the inference
-        rule will re-stage the candidate.
+        ``action="confirm"`` promotes the candidate and returns a
+        ``production_edge_id`` distinct from its staging id. The evidence prefix
+        sets ``rationale_kind`` (default ``manual``). ``action="dismiss"`` deletes the
+        candidate without creating an edge. Repeating inference on re-ingest
+        can stage it again.
 
-        Confirm is idempotent on the natural-key triple ``(source_id,
-        target_id, edge_type)``: if production already holds that edge,
-        confirm returns the existing production edge's id and consumes the
-        staging row either way. Treat confirm as at-least-once: a retry that
-        finds the staging row gone returns ``staging_edge_not_found``;
-        ``search`` with ``target="edges"`` shows whether the production edge
-        landed.
+        Confirmation is idempotent on ``(source_id, target_id, edge_type)``:
+        it returns the existing production id on a match for a writable type
+        and consumes the staging row. A retry after consumption returns
+        ``staging_edge_not_found``. Use ``search(target="edges")`` to check the write.
 
         Error modes:
         - ``invalid_vault_id`` (400)
@@ -2419,6 +2433,11 @@ def register_sage_tools(
         - ``invalid_edge_id`` (400)
         - ``staging_edge_not_found`` (404): already confirmed, already dismissed, or never existed
         - ``invalid_action`` (400): ``detail.known_actions`` names the accepted verbs
+        - ``tbd_policy_edge`` (400): the candidate's edge type has a TBD policy
+        - ``undeclared_edge_type`` (400): the vault does not define the candidate's edge type
+        - ``retired_edge_type`` (409): retired type; candidate kept for dismissal
+        - ``self_referential_edge`` (400): the candidate has the same source and target document
+        - ``invalid_parameter`` (422): a staged ``merged_from`` or ``retracts`` cannot be confirmed
         """
         try:
             vault_id = _VAULT_ID_ADAPTER.validate_python(vault_id)
@@ -2990,17 +3009,10 @@ def register_sage_tools(
     async def reload_vault(vault_id: VaultIdParam) -> dict:
         """Reload a vault by closing its current services and reinitializing.
 
-        When the vault was loaded from its ``vault_config.yaml`` declaration,
-        the declaration is re-read through the vault-source store, so edits
-        made outside SAGE take effect; a vault built from an in-memory
-        configuration reuses it. Use this after editing the declaration, or
-        when changes SAGE did not make -- another process, direct database
-        writes -- have left the running services with stale data.
-
-        Scope is per-vault, not stack-wide: only the target vault's
-        declaration is re-read. The stack-wide configuration is captured at
-        process start and changes only with a restart; read it with
-        ``get_stack_config`` if you suspect drift.
+        Reload reads the vault's stored PostgreSQL configuration. Use it
+        when another process has committed a configuration that the current
+        services have yet to load. An injected configuration is reused, and
+        stack-wide configuration is read only at process start.
 
         The reload builds the new services before tearing down the old ones.
         If construction fails, the error is returned and the vault keeps
@@ -3202,6 +3214,7 @@ def register_sage_tools(
         "read_section": read_section,
         "list_headings": list_headings,
         "recompute_views": recompute_views,
+        "list_edge_types": list_edge_types,
         "list_vaults": list_vaults,
         "create_vault": create_vault,
         "get_vault_config": get_vault_config,

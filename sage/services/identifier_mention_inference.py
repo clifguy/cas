@@ -1,7 +1,7 @@
 """Identifier-mention edge inference.
 
 Scans a document's projected body text for vault-config-declared identifier
-patterns and writes Tier-1 ``references`` edges to the resolved targets.
+patterns and writes or stages edges of the configured types and tiers.
 Invoked by ``IngestionService`` after Stage 2 (indexing) completes so all
 ingest pathways -- bulk ingest and per-document ``ingest_document`` -- honor
 the same vault behavior.
@@ -13,7 +13,7 @@ Two public entry points:
   by the backfill script's dry-run mode and by tests that want to inspect
   the planner output.
 * ``infer_identifier_mentions_for_document`` -- runs the planner and
-  writes each resulting edge via ``GraphOpsService._create_edge`` so
+  uses the shared ordinary edge writer or stages a candidate so
   re-ingest does not duplicate edges. Manual edges with the same natural
   key are preserved by ``_create_edge``'s noop-on-conflict semantics.
   This is what ``IngestionService._infer_identifier_mention_edges``
@@ -25,12 +25,23 @@ from __future__ import annotations
 import logging
 import re
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from uuid import uuid4
 
 from sage.adapters.interfaces import GraphStore
-from sage.config import enabled_identifier_mention_patterns, pattern_is_discriminating
+from sage.config import (
+    assigned_method,
+    enabled_patterns,
+    pattern_is_discriminating,
+)
+from sage.models.edge_registry import EdgeTypeRegistry
 from sage.models.enums import EdgeType, RationaleKind
-from sage.models.schemas import LinkRequest
-from sage.services.graph_ops import GraphOpsService
+from sage.models.schemas import EdgeWarning, LinkRequest, StagingEdge
+from sage.services.edge_inference_rules import (
+    effective_rules,
+    inference_write_warning,
+)
+from sage.services.graph_ops import GraphOpsService, endpoint_anchors
 
 logger = logging.getLogger(__name__)
 
@@ -49,6 +60,8 @@ class PlannedIdentifierMention:
     target_doc_id: str
     identifier: str
     evidence: str
+    edge_type: str
+    tier: int
 
 
 @dataclass
@@ -59,6 +72,8 @@ class IdentifierMentionResult:
     edges_existing: int = 0
     unresolved: list[str] = field(default_factory=list)
     failures: int = 0
+    edges_staged: int = 0
+    warnings: list[EdgeWarning] = field(default_factory=list)
 
 
 def plan_reference_reconcile(
@@ -94,23 +109,6 @@ def plan_reference_reconcile(
     targets_to_delete = inferred_targets - planned
     targets_to_create = planned - all_targets
     return targets_to_delete, targets_to_create
-
-
-def _identifier_mention_rules(edge_inference_config: object) -> list[dict]:
-    """Extract identifier-mention pattern dicts from vault config.
-
-    Accepts either the parsed ``edge_inference`` block (dict) or the raw
-    None/empty case. Returns a flat list of pattern dicts across every
-    ``references`` tier_assignment whose ``inference_rules`` use the
-    ``identifier_mention`` method. Empty list when the vault doesn't
-    configure the rule.
-
-    Delegates to ``sage.config``, which the config-load warning passes read
-    through as well, so which patterns are live is decided in one place. The
-    alias is retained because this is the name the ingest path and the suite
-    already call.
-    """
-    return enabled_identifier_mention_patterns(edge_inference_config)
 
 
 def _format_tag(template: str, *, identifier: str) -> str:
@@ -203,31 +201,107 @@ async def _resolve_identifier(
     return pool[0].id
 
 
+type MentionCacheKey = tuple[str, str, tuple[str, ...], tuple[tuple[str, str], ...], str | None]
+
+
+def effective_mention_patterns(
+    edge_inference_config: object,
+    registry: EdgeTypeRegistry,
+    warnings: list[EdgeWarning],
+    *,
+    source: str = "",
+) -> list[tuple[str, int, dict]]:
+    """Select patterns using the same rules as identifier-mention planning."""
+    return [
+        (edge_type, tier, pattern)
+        for edge_type, tier, rule in effective_rules(
+            edge_inference_config, "identifier_mention", registry, warnings, source=source
+        )
+        for pattern in enabled_patterns(rule)
+    ]
+
+
 async def plan_identifier_mention_edges(
     *,
     source_doc_id: str,
     body_text: str,
     edge_inference_config: object,
     graph_store: GraphStore,
+    registry: EdgeTypeRegistry,
     resolution_states: frozenset[str],
-    resolution_cache: dict[str, str | None] | None = None,
+    resolution_cache: dict[MentionCacheKey, str | None] | None = None,
+    warnings: list[EdgeWarning] | None = None,
 ) -> list[PlannedIdentifierMention]:
-    """Resolve identifier mentions in body text without writing edges.
+    """Resolve configured identifier mentions without writing edges."""
+    diagnostics: list[EdgeWarning] = []
+    patterns = effective_mention_patterns(
+        edge_inference_config, registry, diagnostics, source=source_doc_id
+    )
+    for warning in diagnostics:
+        logger.warning(
+            "Skipped %s in %s (%s): %s",
+            warning.edge_type,
+            source_doc_id,
+            warning.reason,
+            warning.detail,
+        )
+    if warnings is not None:
+        warnings.extend(diagnostics)
+    return await _resolve_patterns(
+        source_doc_id,
+        body_text,
+        patterns,
+        graph_store,
+        resolution_states,
+        resolution_cache,
+    )
 
-    Pure planner: returns the list of edges that *would* be written by
-    ``infer_identifier_mentions_for_document``. Self-references and
-    duplicate target resolutions within a single document are filtered
-    out. Unresolved identifiers are logged at INFO level and omitted
-    from the result.
+
+async def plan_reference_repair_targets(
+    *,
+    source_doc_id: str,
+    body_text: str,
+    edge_inference_config: object,
+    graph_store: GraphStore,
+    resolution_states: frozenset[str],
+    resolution_cache: dict[MentionCacheKey, str | None],
+) -> list[PlannedIdentifierMention]:
+    """Resolve legacy references for backfill's existing repair sweep only.
+
+    The targets let the sweep compare current and previously inferred
+    references. Only the effective inference plan authorizes fresh writes.
     """
+    patterns = [
+        (EdgeType.REFERENCES, 1, pattern)
+        for assignment, rule in assigned_method(edge_inference_config, "identifier_mention")
+        if assignment.get("edge_type") == EdgeType.REFERENCES
+        for pattern in enabled_patterns(rule)
+    ]
+    return await _resolve_patterns(
+        source_doc_id,
+        body_text,
+        patterns,
+        graph_store,
+        resolution_states,
+        resolution_cache,
+    )
+
+
+async def _resolve_patterns(
+    source_doc_id: str,
+    body_text: str,
+    patterns: list[tuple[str, int, dict]],
+    graph_store: GraphStore,
+    resolution_states: frozenset[str],
+    resolution_cache: dict[MentionCacheKey, str | None] | None,
+) -> list[PlannedIdentifierMention]:
     plans: list[PlannedIdentifierMention] = []
-    patterns = _identifier_mention_rules(edge_inference_config)
     if not patterns or not body_text:
         return plans
-    cache: dict[str, str | None] = resolution_cache if resolution_cache is not None else {}
-    seen_targets: set[str] = set()
+    cache = resolution_cache if resolution_cache is not None else {}
+    seen_targets: set[tuple[str, str]] = set()
 
-    for pattern in patterns:
+    for edge_type, tier, pattern in patterns:
         regex = pattern.get("regex")
         if not regex:
             continue
@@ -236,9 +310,12 @@ async def plan_identifier_mention_edges(
         except re.error:
             logger.exception("Invalid identifier_mention regex %r; skipping", regex)
             continue
+        tags = tuple(pattern.get("target_tags") or ())
+        metadata = tuple(sorted((pattern.get("target_tier3") or {}).items()))
+        doc_type = pattern.get("target_doc_type")
         matches = {m.group(0) for m in compiled.finditer(body_text)}
         for identifier in matches:
-            cache_key = f"{regex}::{identifier}"
+            cache_key = (regex, identifier, tags, metadata, doc_type)
             if cache_key in cache:
                 target_id = cache[cache_key]
             else:
@@ -256,9 +333,10 @@ async def plan_identifier_mention_edges(
                     source_doc_id,
                 )
                 continue
-            if target_id == source_doc_id or target_id in seen_targets:
+            natural_key = (edge_type, target_id)
+            if target_id == source_doc_id or natural_key in seen_targets:
                 continue
-            seen_targets.add(target_id)
+            seen_targets.add(natural_key)
             evidence = f"{IDENTIFIER_MENTION_RATIONALE_PREFIX} {identifier!r} mentioned in body"
             plans.append(
                 PlannedIdentifierMention(
@@ -266,9 +344,47 @@ async def plan_identifier_mention_edges(
                     target_doc_id=target_id,
                     identifier=identifier,
                     evidence=evidence,
+                    edge_type=edge_type,
+                    tier=tier,
                 )
             )
     return plans
+
+
+async def write_identifier_mention(
+    plan: PlannedIdentifierMention,
+    graph_store: GraphStore,
+    graph_ops_service: GraphOpsService,
+) -> bool:
+    """Write one resolved automatic edge or staged candidate."""
+    if plan.tier == 2:
+        _, created = await graph_store.insert_staging_edge(
+            StagingEdge(
+                id=str(uuid4()),
+                source_id=plan.source_doc_id,
+                target_id=plan.target_doc_id,
+                edge_type=plan.edge_type,
+                inference_evidence=plan.evidence,
+                confidence_tier=2,
+                created_at=datetime.now(timezone.utc),
+            ),
+            on_conflict="noop",
+        )
+        return created
+    policy = graph_ops_service._edge_type_registry.policy_for(plan.edge_type)
+    source_anchor, target_anchor = endpoint_anchors(policy, plan.source_doc_id, plan.target_doc_id)
+    _, created = await graph_ops_service._create_edge(
+        LinkRequest(
+            source_id=plan.source_doc_id,
+            target_id=plan.target_doc_id,
+            edge_type=plan.edge_type,
+            source_valid_from_version=source_anchor,
+            target_valid_from_version=target_anchor,
+            rationale=plan.evidence,
+            rationale_kind=RationaleKind.REFERENCES_MENTION,
+        )
+    )
+    return created
 
 
 async def infer_identifier_mentions_for_document(
@@ -279,59 +395,39 @@ async def infer_identifier_mentions_for_document(
     graph_store: GraphStore,
     graph_ops_service: GraphOpsService,
     resolution_states: frozenset[str],
-    resolution_cache: dict[str, str | None] | None = None,
+    resolution_cache: dict[MentionCacheKey, str | None] | None = None,
 ) -> IdentifierMentionResult:
-    """Plan and write identifier-mention edges in one pass.
-
-    Tier 1, edge_type ``references``, method ``identifier_mention``.
-    Anchor fields are populated with the source and target doc ids so the
-    ``TRANSITIVE_BOTH`` policy on ``references`` is satisfied at write
-    time.
-
-    Edges are written via ``GraphOpsService._create_edge``: a duplicate
-    natural-key triple (source, target, references) returns the existing
-    edge with ``created=False``, so re-ingest does not produce duplicates
-    and pre-existing manual edges are preserved.
-
-    Returns an ``IdentifierMentionResult`` for observability; the caller
-    typically does not act on it.
-    """
+    """Plan and write identifier mentions, preserving existing natural keys."""
     result = IdentifierMentionResult()
     plans = await plan_identifier_mention_edges(
         source_doc_id=source_doc_id,
         body_text=body_text,
         edge_inference_config=edge_inference_config,
         graph_store=graph_store,
+        registry=graph_ops_service._edge_type_registry,
         resolution_states=resolution_states,
         resolution_cache=resolution_cache,
+        warnings=result.warnings,
     )
-    # plan_identifier_mention_edges already logs unresolved identifiers;
-    # we don't have visibility into which specific identifiers fell out
-    # here, so the result's `unresolved` list stays empty in this path.
-    # Callers needing the unresolved set should use plan_identifier_mention_edges
-    # directly and inspect logs.
     for plan in plans:
         try:
-            _edge, created = await graph_ops_service._create_edge(
-                LinkRequest(
-                    source_id=plan.source_doc_id,
-                    target_id=plan.target_doc_id,
-                    edge_type=EdgeType.REFERENCES,
-                    source_valid_from_version=plan.source_doc_id,
-                    target_valid_from_version=plan.target_doc_id,
-                    rationale=plan.evidence,
-                    rationale_kind=RationaleKind.REFERENCES_MENTION,
-                )
-            )
-            if created:
-                result.edges_created += 1
-            else:
+            created = await write_identifier_mention(plan, graph_store, graph_ops_service)
+            if not created:
                 result.edges_existing += 1
-        except Exception:
-            logger.exception(
-                "identifier_mention: _create_edge failed for %s -> %s",
-                plan.source_doc_id,
-                plan.target_doc_id,
-            )
+            elif plan.tier == 2:
+                result.edges_staged += 1
+            else:
+                result.edges_created += 1
+        except Exception as error:
             result.failures += 1
+            warning = inference_write_warning(
+                plan.source_doc_id, plan.target_doc_id, plan.edge_type, error
+            )
+            result.warnings.append(warning)
+            logger.exception(
+                "Identifier mention write failed for %s -> %s (%s)",
+                warning.source,
+                warning.target,
+                warning.reason,
+            )
     return result

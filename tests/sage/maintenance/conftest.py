@@ -19,6 +19,7 @@ from sage.adapters.interfaces import Chunk
 from sage.adapters.stubs import StubContentStore, StubGraphStore
 from sage.models.enums import EdgeType, PipelineStatus, ResolutionPolicy, SourceType
 from sage.models.schemas import Document, Edge, StagingEdge
+from tests.sage.conftest import stored_test_edge
 
 
 def did(name: str) -> str:
@@ -94,7 +95,7 @@ def make_doc():
 @pytest.fixture
 def make_edge():
     def _make(src: str, tgt: str, edge_type: EdgeType = EdgeType.REFERENCES) -> Edge:
-        return Edge(
+        return stored_test_edge(
             id=str(uuid.uuid4()),
             source_id=src,
             target_id=tgt,

@@ -1113,6 +1113,7 @@ EXPECTED_ANNOTATIONS: dict[str, tuple[bool, bool, bool]] = {
     "read_projection": (True, False, False),
     # Reads the caller-local filesystem; side-effect free w.r.t. the vault.
     "list_directory": (True, False, False),
+    "list_edge_types": (True, False, False),
     "list_vaults": (True, False, False),
     "get_vault_config": (True, False, False),
     "get_vault_stats": (True, False, False),

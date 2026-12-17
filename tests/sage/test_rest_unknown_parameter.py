@@ -327,7 +327,7 @@ async def test_unknown_item_field_is_not_an_unknown_parameter(client):
     assert body["detail"]["aliases"] == {"doc_id": "document_id"}
 
 
-async def test_open_mapping_fields_accept_any_key(client):
+async def test_open_mapping_fields_accept_any_key(client, declare_vault, minimal_vault_config_dict):
     """A field typed as an open mapping keeps accepting keys it does not name.
 
     Each request is asserted to get past validation entirely, not merely to
@@ -336,6 +336,7 @@ async def test_open_mapping_fields_accept_any_key(client):
     would let through. The ingest names a source that does not exist, so
     reaching that lookup is the evidence the body was accepted.
     """
+    await declare_vault(minimal_vault_config_dict)
     ingest = await client.post(
         f"{VS}/documents",
         json={

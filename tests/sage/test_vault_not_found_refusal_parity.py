@@ -196,6 +196,7 @@ _MINIMAL_ARGS: Final[dict[str, dict[str, Any]]] = {
     "get_document": {"document_id": _DOCUMENT_ID},
     "get_filename_metadata": {"filename": "note.md", "source_type": "markdown"},
     "get_vault_config": {},
+    "list_edge_types": {},
     "get_vault_stats": {},
     "ingest_document": {"source": "note.md"},
     "list_directory": {"directory": "/nonexistent"},

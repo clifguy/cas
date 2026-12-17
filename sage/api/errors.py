@@ -22,7 +22,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from sage._tool_naming import SERVER_ASSIGNMENT
 from sage.config import render_state_set
-from sage.models.enums import EdgeType, SourceType
+from sage.models.enums import SourceType
 from sage.models.schemas import (
     BATCH_ITEM_MODELS,
     ErrorResponse,
@@ -2076,6 +2076,23 @@ class DestructiveConfigChangeError(SAGEError):
         )
 
 
+class StaleVaultConfigError(SAGEError):
+    """409: the configuration version changed before an update committed."""
+
+    def __init__(self, expected_config_version: str, current_config_version: str) -> None:
+        super().__init__(
+            "stale_vault_config",
+            f"Vault configuration version {expected_config_version} is stale "
+            f"(current version {current_config_version}); read the configuration again and retry; "
+            "if the read still returns the old version, call reload_vault first",
+            409,
+            {
+                "expected_config_version": expected_config_version,
+                "current_config_version": current_config_version,
+            },
+        )
+
+
 class EdgeNotFoundError(SAGEError):
     """404: production edge not found."""
 
@@ -2668,6 +2685,76 @@ class EdgeAnchorPolicyViolationError(SAGEError):
         )
 
 
+class UndeclaredEdgeTypeError(SAGEError):
+    """400: the vault has no matching definition for the edge type."""
+
+    def __init__(self, edge_type: str, *, policy_mismatch: bool = False) -> None:
+        message = (
+            "the definition changed; read the vocabulary again"
+            if policy_mismatch
+            else f"Vault does not define edge type '{edge_type}'"
+        )
+        super().__init__("undeclared_edge_type", message, 400, {"edge_type": edge_type})
+
+
+class RetiredEdgeTypeError(SAGEError):
+    """409: the vault has disabled writes of this edge type."""
+
+    def __init__(self, edge_type: str) -> None:
+        super().__init__(
+            "retired_edge_type",
+            f"Edge type '{edge_type}' is retired",
+            409,
+            {"edge_type": edge_type},
+        )
+
+
+class EdgeTypeInUseError(SAGEError):
+    """409: an edge, staged candidate, or configuration still uses the type."""
+
+    def __init__(
+        self, edge_type: str, edge_count: int, staged_count: int, config_references: list[str]
+    ) -> None:
+        super().__init__(
+            "edge_type_in_use",
+            f"Cannot remove edge type '{edge_type}' while it is in use",
+            409,
+            {
+                "edge_type": edge_type,
+                "edge_count": edge_count,
+                "staged_count": staged_count,
+                "config_references": config_references,
+            },
+        )
+
+
+class EdgeTypePolicyChangeRefusedError(SAGEError):
+    """409: the policy of a type in use cannot be replaced."""
+
+    def __init__(
+        self,
+        edge_type: str,
+        edge_count: int,
+        staged_count: int,
+        config_references: list[str],
+        current_policy: str,
+        requested_policy: str,
+    ) -> None:
+        super().__init__(
+            "edge_type_policy_change_refused",
+            f"Cannot change the policy of edge type '{edge_type}' while it is in use",
+            409,
+            {
+                "edge_type": edge_type,
+                "edge_count": edge_count,
+                "staged_count": staged_count,
+                "config_references": config_references,
+                "current_policy": current_policy,
+                "requested_policy": requested_policy,
+            },
+        )
+
+
 class TBDPolicyEdgeError(SAGEError):
     """400: attempted to create an edge whose registry policy is TBD (CAS-ADR-017)."""
 
@@ -2846,7 +2933,6 @@ class MissingDocumentIdentifierError(SAGEError):
 # their accepted set is not knowable at validation time.
 _ENUM_TYPED_FILTER_FIELDS: dict[str, type[StrEnum]] = {
     "source_type": SourceType,
-    "edge_type": EdgeType,
 }
 
 # Field-annotation strings used in InvalidFilterShapeError detail.
@@ -2870,6 +2956,7 @@ _FILTER_FIELD_TYPE_NAMES: dict[str, str] = {
     "pipeline_status": "str",
     "source_id": "DocumentIdStr",
     "target_id": "DocumentIdStr",
+    "edge_type": "str",
     "tier3_metadata": "dict",
     "provenance": "ProvenanceFilter",
 }

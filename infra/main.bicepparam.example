@@ -109,3 +109,8 @@ param sharepointDriveId = 'REPLACE-WITH-SHAREPOINT-DRIVE-ID'
 // generation; keep the same value in the environment POSTGRES_GENERATION.
 // See docs/process/postgres-cloud-recovery.md for cutover and recovery.
 // param postgresGeneration = ''
+
+// The hosted recovery workflow populates rollbackPostgresServerName,
+// rollbackPostgresDatabaseName and rollbackResourceGroupTags from the existing
+// tenant deployment. preserveMigrationFence keeps that serving tag at conversion.
+// Leave their defaults for a standard deployment.

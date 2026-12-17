@@ -10,17 +10,23 @@ PUT  /sage_vaults/{vault_id}/config   -- update vault configuration (section-lev
 POST /sage_vaults                     -- create a new vault with config
 """
 
-from fastapi import APIRouter, Depends
+from collections.abc import Awaitable, Callable
+
+from fastapi import APIRouter, Depends, Request, Response
+from fastapi.exceptions import RequestValidationError
 
 from sage.api.dependencies import (
+    get_graph_ops_service,
     get_vault_config_service,
     get_vault_id,
     get_vault_registry_service,
 )
+from sage.api.errors import unknown_parameter_names
 from sage.api.response_docs import boundary_400, invalid_parameter_422
 from sage.api.wire_route import WireRoute
 from sage.models.schemas import (
     CreateVaultRequest,
+    EdgeVocabulary,
     ErrorResponse,
     HashCheckRequest,
     HashCheckResponse,
@@ -31,11 +37,31 @@ from sage.models.schemas import (
     VaultStatsResponse,
     VaultSummary,
 )
+from sage.services.graph_ops import GraphOpsService
 from sage.services.stack_config import get_stack_config_report
-from sage.services.vault_config import VaultConfigService
+from sage.services.vault_config import VaultConfigService, config_update_request_refusal
 from sage.services.vault_registry import VaultRegistryService
 
-router = APIRouter(route_class=WireRoute, tags=["vaults"])
+
+class _VaultWireRoute(WireRoute):
+    def get_route_handler(self) -> Callable[[Request], Awaitable[Response]]:
+        handle = super().get_route_handler()
+        if self.name != "update_vault_config":
+            return handle
+
+        async def update(request: Request) -> Response:
+            try:
+                return await handle(request)
+            except RequestValidationError as exc:
+                refusal = config_update_request_refusal(exc.errors(), path=("body",))
+                if refusal is not None and not unknown_parameter_names(exc):
+                    raise refusal from exc
+                raise
+
+        return update
+
+
+router = APIRouter(route_class=_VaultWireRoute, tags=["vaults"])
 
 
 @router.get(
@@ -86,6 +112,29 @@ async def get_default_vault_config(
 async def get_stack_config() -> dict:
     """Return the stack-wide configuration the running process loaded."""
     return get_stack_config_report()
+
+
+@router.get(
+    "/sage_vaults/{vault_id}/edge-types",
+    operation_id="list_edge_types",
+    response_model=EdgeVocabulary,
+    responses={
+        400: boundary_400(path=("invalid_vault_id",), request=("unknown_parameter",)),
+        404: {
+            "model": ErrorResponse,
+            "description": (
+                "`vault_not_found`: no vault registered with that id; `detail.available_vaults` "
+                "lists the registered vaults."
+            ),
+        },
+    },
+)
+async def list_edge_types(
+    vault_id: VaultIdStr = Depends(get_vault_id),
+    service: GraphOpsService = Depends(get_graph_ops_service),
+) -> EdgeVocabulary:
+    """Each entry carries edge_type, origin, description, resolution_policy and writable."""
+    return await service.edge_types()
 
 
 @router.get(
@@ -153,7 +202,7 @@ async def get_vault_config(
     vault_id: VaultIdStr = Depends(get_vault_id),
     service: VaultConfigService = Depends(get_vault_config_service),
 ) -> dict:
-    """Return the full vault configuration as JSON."""
+    """Return the full vault configuration, including the auxiliary edge definitions."""
     return service.get_config()
 
 
@@ -166,7 +215,8 @@ async def get_vault_config(
             request=("unknown_parameter",),
             extra="`vault_config_validation_error`: the merged config failed "
             "schema validation, the request attempts to change `vault.id`, "
-            "or its `vault` section declares a retired field.",
+            "its `vault` section declares a retired field, "
+            "or `expected_config_version` is invalid.",
         ),
         404: {
             "model": ErrorResponse,
@@ -178,6 +228,13 @@ async def get_vault_config(
         409: {
             "model": ErrorResponse,
             "description": (
+                "`stale_vault_config`: the expected configuration version is stale; "
+                "detail carries the expected and current versions.\n\n"
+                "`edge_type_in_use`: the update would remove an auxiliary type still used "
+                "by edges, staging candidates or the merged configuration.\n\n"
+                "`edge_type_policy_change_refused`: the update would replace the policy "
+                "of an auxiliary type in use. Detail also carries the two policies. "
+                "Force does not override either auxiliary type refusal.\n\n"
                 "`destructive_config_change`: the update would orphan "
                 "documents (removed `doc_type` or lifecycle state still has "
                 "documents attached). Pass `force=true` to proceed; the "
@@ -211,6 +268,9 @@ async def update_vault_config(
     destructive_config_change error unless the caller passes
     ?force=true. With force=true, the update proceeds and the warnings
     are returned in the response.
+
+    The complete auxiliary edge definition set is supplied in edge_type_registry.entries.
+    In-use types cannot be removed or change policy, even with force.
     """
     return await service.update_config(vault_id, body, force)
 
@@ -247,7 +307,7 @@ async def create_vault(
 ) -> VaultSummary:
     """Create a new vault from a full config dict.
 
-    Creates the vault directory, writes vault_config.yaml, initializes
-    services, and registers the vault in the running instance.
+    Builds the vault and its services, stores the configuration in PostgreSQL,
+    and registers the vault in the running instance.
     """
     return await service.create_vault(body)

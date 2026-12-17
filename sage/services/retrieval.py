@@ -51,6 +51,7 @@ from sage.api.errors import (
     SemanticQueryTooLongError,
     StorageQueryFailedError,
     Tier3SchemaViolationError,
+    UndeclaredEdgeTypeError,
 )
 from sage.config import VaultConfig, document_scope
 from sage.instrumentation.performance import observe_operation
@@ -62,6 +63,7 @@ from sage.instrumentation.timing import (
     _NullPhaseCollector,
 )
 from sage.models.coverage import ProcessingCoverage
+from sage.models.edge_registry import AuxiliaryRegistry
 from sage.models.enums import (
     LIGHT_DEFAULT_THRESHOLD,
     FacetField,
@@ -1280,7 +1282,6 @@ class RetrievalService:
             if request.target == RetrievalTarget.EDGES:
                 response = await self._catalog_edges(request, phases)
                 self._apply_warnings(response, request)
-                self._stamp(response)
                 _apply_catalog_budget_hint(response)
                 return response
 
@@ -1659,15 +1660,21 @@ class RetrievalService:
         ``retracted_at`` / ``retracted_by_edge_id`` retraction state.
         """
         edge_filters: dict[str, object] = {}
+        effective_config = self._config
         if request.filters is not None:
             if request.filters.source_id:
                 edge_filters["source_id"] = request.filters.source_id
             if request.filters.target_id:
                 edge_filters["target_id"] = request.filters.target_id
-            if request.filters.edge_type:
-                # EdgeType enum -> SQL string (storage table stores the
-                # string value, not the Python enum object).
-                edge_filters["edge_type"] = request.filters.edge_type.value
+            name = request.filters.edge_type
+            if name is not None:
+                definitions = await self._graph.list_edge_type_definitions()
+                if all(definition.edge_type != name for definition in definitions):
+                    raise UndeclaredEdgeTypeError(name)
+                edge_filters["edge_type"] = name
+                effective_config = self._config.model_copy(
+                    update={"edge_type_registry": AuxiliaryRegistry.from_definitions(definitions)}
+                )
 
         with phases.phase("query_edges"):
             rows, total_count = await self._graph.query_edges(
@@ -1684,12 +1691,14 @@ class RetrievalService:
 
         hits: list[EdgeHit] = [self._hydrate_edge_hit(row, effective_mode) for row in rows]
 
-        return DiscoverResponse(
+        response = DiscoverResponse(
             mode=RetrievalMode.CATALOG,
             target=RetrievalTarget.EDGES,
             results=hits,
             total_available=total_count,
         )
+        response.read_meta = response.read_meta.stamped(effective_config.fingerprint())
+        return response
 
     @staticmethod
     def _hydrate_edge_hit(row: EdgeQueryRow, mode: ResponseMode) -> EdgeHit:

@@ -79,7 +79,7 @@ async def _run_cloud(
     from sage.mcp_init import (
         initialize_services,
         resolve_stack_abstraction_provider,
-        resolve_stack_vault_source_store,
+        resolve_stack_storage_provisioner,
         set_stack_config,
     )
 
@@ -89,10 +89,10 @@ async def _run_cloud(
     # construction reaches for, and the abstraction provider -- would otherwise
     # assemble the default local profile's bindings instead of the cloud ones.
     set_stack_config(stack_config)
-    source_store = resolve_stack_vault_source_store(stack_config)
+    provisioner = resolve_stack_storage_provisioner(stack_config)
 
     try:
-        config = resolve_vault_config(source_store, vault_id)
+        config = await resolve_vault_config(provisioner, vault_id)
         if config is None:
             print(f"error: vault config not found for vault {vault_id!r}", file=sys.stderr)
             return 2
@@ -116,10 +116,6 @@ async def _run_cloud(
             services.close_timing()
             await services.close_storage()
     finally:
-        # Short-lived job: release the source store's Graph client and the cached
-        # Entra credential's aiohttp session at shutdown, so neither surfaces an
-        # unclosed-session warning on exit. Runs even on the config-not-found path.
-        source_store.close()
         from sage.storage.postgres.managed_identity import close_postgres_credential
 
         await close_postgres_credential()

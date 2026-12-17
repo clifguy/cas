@@ -267,8 +267,8 @@ def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="python -m sage",
         description=(
-            "Start the SAGE Core API server. Vaults are auto-discovered "
-            "from the vault root (every directory containing vault_config.yaml)."
+            "Start the SAGE Core API server. Vaults are discovered from stored "
+            "PostgreSQL configurations."
         ),
     )
     parser.add_argument(

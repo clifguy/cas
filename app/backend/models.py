@@ -227,10 +227,10 @@ class IngestRequest(BaseModel):
     infer_edges: bool = Field(
         default=True,
         description=(
-            "When true, the post-ingest phase runs version_chain (Tier 1 "
-            "supersedes) and filename_code_match (Tier 2 covers) edge "
-            "inference. When false, edges are not inferred; ingestion is "
-            "otherwise unchanged."
+            "Runs the order-sensitive batch comparisons (version_chain and "
+            "filename_code_match) when true. Configured identifier-mention rules always run "
+            "during indexing on every batch or single ingest. No request can opt out. Read "
+            "mention edges or candidates after the response. The batch summary excludes them."
         ),
     )
     needs_review: bool = Field(

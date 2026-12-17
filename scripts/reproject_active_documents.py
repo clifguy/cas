@@ -56,7 +56,7 @@ vault config.
 
 Usage::
 
-    # Dry run across every vault under the bound vault root, all source types
+    # Dry run across every migrated vault configured in the database, all source types
     .venv/bin/python -m scripts.reproject_active_documents
 
     # Apply across every vault
@@ -93,13 +93,19 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from sage.adapters.stubs import StubAbstractionProvider
-from sage.config import load_vault_config
-from sage.mcp_init import SAGEServices, initialize_services
+from sage.config import SageCoreConfig
+from sage.mcp_init import (
+    SAGEServices,
+    initialize_services,
+    load_stack_config_or_default,
+    resolve_stack_storage_provisioner,
+    set_stack_config,
+)
 from sage.models.coverage import canonical_configuration_hash
 from sage.models.enums import TERMINAL_PIPELINE_STATUSES, SourceType
 from sage.models.schemas import canonicalize_sha256
 from sage.services.ingestion import _run_inspected_projection
-from sage.vault_management import bound_vault_root, config_path_for_vault
+from sage.vault_management import load_vault_config_by_id
 
 
 def _truncate(s: str | None, n: int) -> str:
@@ -108,21 +114,21 @@ def _truncate(s: str | None, n: int) -> str:
     return s if len(s) <= n else s[: n - 1] + "…"
 
 
-def discover_vault_ids() -> list[str]:
-    """Return sorted vault ids found under the root this process is bound to.
+def discover_vault_ids(stack_config: SageCoreConfig | None = None) -> list[str]:
+    """Return the writable database's configured and migrated vaults."""
+    stack_config = stack_config if stack_config is not None else load_stack_config_or_default()
 
-    A vault directory qualifies if it contains a ``vault_config.yaml`` file.
-    Discovery resolves the root the same way ``config_path_for_vault`` does, so
-    a vault this function reports is one whose config the loader below can then
-    actually find; resolving the two differently would surface every discovered
-    vault as a missing config under a redirected root.
-    """
-    root = bound_vault_root()
-    if not root.exists():
-        return []
-    return sorted(
-        p.name for p in root.iterdir() if p.is_dir() and (p / "vault_config.yaml").exists()
-    )
+    async def discover() -> list[str]:
+        provisioner = resolve_stack_storage_provisioner(stack_config)
+        schemas = await provisioner.list_vault_schemas()
+        vault_ids = [
+            vault_id
+            for vault_id, migrated in schemas.items()
+            if migrated and await provisioner.read_vault_config(vault_id) is not None
+        ]
+        return sorted(vault_ids)
+
+    return asyncio.run(discover())
 
 
 async def reproject_vault_with_services(
@@ -335,15 +341,13 @@ async def reproject_vault(
     Uses ``StubAbstractionProvider`` so Qwen3 / MLX is not loaded — this
     script does not invoke Stage 3 abstraction anywhere.
     """
-    config_path = config_path_for_vault(vault_id)
-    if not config_path.exists():
-        print(f"[{vault_id}] vault config not found: {config_path}", file=sys.stderr)
+    config = await load_vault_config_by_id(vault_id)
+    if config is None:
+        print(f"[{vault_id}] vault config not found: vault {vault_id!r}", file=sys.stderr)
         return (0, 0, 1)
 
-    config = load_vault_config(config_path)
     services = await initialize_services(
         config,
-        config_path=config_path,
         abstraction_provider=StubAbstractionProvider(),
     )
     try:
@@ -406,11 +410,7 @@ def main() -> None:
     )
     parser.add_argument(
         "--vault",
-        help=(
-            "Single vault id (e.g. example_vault). Default: every vault discovered "
-            "under the vault root this process is bound to ($SAGE_VAULT_ROOT, "
-            "else ~/sage_vaults/)."
-        ),
+        help="Single vault id (e.g. example_vault). Default: every migrated vault in the database.",
     )
     parser.add_argument(
         "--execute",
@@ -437,13 +437,15 @@ def main() -> None:
         ),
     )
     args = parser.parse_args()
+    stack_config = load_stack_config_or_default()
+    set_stack_config(stack_config)
 
     if args.vault:
         vault_ids = [args.vault]
     else:
-        vault_ids = discover_vault_ids()
+        vault_ids = discover_vault_ids(stack_config)
         if not vault_ids:
-            print(f"No vaults discovered under {bound_vault_root()}", file=sys.stderr)
+            print("No vaults discovered in the database", file=sys.stderr)
             raise SystemExit(2)
         print(f"Discovered vaults: {', '.join(vault_ids)}")
 

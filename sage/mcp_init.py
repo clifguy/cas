@@ -225,6 +225,7 @@ def _build_vault_timers(
 
 
 if TYPE_CHECKING:
+    from sage.models.edge_registry import EdgeTypeRegistry
     from sage.services.vault_registry import VaultRegistryService
 
 
@@ -249,7 +250,6 @@ class SAGEServices:
     # was called without a registry_service (test paths that bypass the
     # lifespan); the production lifespan always supplies one.
     maintenance_service: MaintenanceService | None = None
-    config_path: Path | None = None
     # Declared ``unique_keys`` values the load found already shared by more
     # than one chain head, so their indexes were not built (CAS-ADR-031 §5).
     # Writes those declarations govern are refused until they are resolved.
@@ -259,10 +259,7 @@ class SAGEServices:
     tier3_uniqueness_activations: list[Tier3UniquenessActivation] = field(default_factory=list)
     # The (doc_type, field) pairs whose index this load built rather than found.
     tier3_uniqueness_built: list[tuple[str, str]] = field(default_factory=list)
-    # Whether the configuration was loaded from a declaration in the
-    # vault-source store, which a reload re-reads. Recorded rather than read
-    # off ``config_path``: a binding with no filesystem path declares vaults
-    # too, and carries ``config_path=None`` for every one of them.
+    # Whether a reload reads the vault's stored configuration.
     from_declaration: bool = False
     # Test-only hook: when set, reload paths (reload_vault,
     # reload_vault_in_registry) re-invoke this factory with the vault's
@@ -305,6 +302,15 @@ class SAGEServices:
         await self.graph_store.close()
         if self.storage is not None:
             await self.storage.close()
+
+    @property
+    def config_generation(self) -> int | None:
+        """Generation of the configuration these services were built from."""
+        return self.vault_config_service.config_generation
+
+    @config_generation.setter
+    def config_generation(self, value: int | None) -> None:
+        self.vault_config_service.config_generation = value
 
     def close_timing(self) -> None:
         """Stop the timing flusher and release this vault's timing.log handle.
@@ -902,9 +908,7 @@ def resolve_stack_auth_validator(stack_config: SageCoreConfig) -> TokenValidator
 # test-injection defaults that no transport-reachable code must override.
 # Presence is the contract: an explicit ``registry_service=None`` satisfies
 # the gate because the key is present; silent omission does not.
-REQUIRED_TRANSPORT_KWARGS: frozenset[str] = frozenset(
-    {"config_path", "from_declaration", "registry_service"}
-)
+REQUIRED_TRANSPORT_KWARGS: frozenset[str] = frozenset({"from_declaration", "registry_service"})
 
 
 async def initialize_services(
@@ -917,9 +921,9 @@ async def initialize_services(
     embedding_provider: EmbeddingProvider | None = None,
     abstraction_provider: AbstractionProvider | None = None,
     migrate: bool = False,
-    config_path: Path | None = None,
     from_declaration: bool = False,
     registry_service: "VaultRegistryService | None" = None,
+    edge_type_registry: "EdgeTypeRegistry | None" = None,
 ) -> SAGEServices:
     """Initialize all SAGE services for a vault configuration.
 
@@ -963,14 +967,10 @@ async def initialize_services(
             port symmetry; the Postgres bindings provision their schema
             externally and treat every initialization statement as
             replace-or-create, so the flag does not change behavior.
-        config_path: Source path of the vault_config.yaml file. Stored on
-            the returned ``SAGEServices`` so that ``reload_vault`` can
-            re-read the file from disk to pick up edits made externally.
         from_declaration: Whether ``config`` was loaded from a declaration
             in the vault-source store. Stored on the returned
             ``SAGEServices`` so that ``reload_vault`` re-reads the
-            declaration under every binding, including one with no
-            ``config_path`` to thread.
+            declaration under every binding.
         registry_service: Singleton VaultRegistryService used by
             VaultConfigService.update_config to perform the registry-mutation
             step of a config reload. Optional in test fixtures that never
@@ -1080,13 +1080,21 @@ async def initialize_services(
         source_adapters = build_source_adapter_registry()
 
         # Services
+        from sage.models.edge_registry import EdgeTypeRegistry
+
+        registry = edge_type_registry or EdgeTypeRegistry.from_definitions(
+            await graph_store.list_edge_type_definitions()
+        )
+        auxiliary_section = registry.auxiliary_section()
+        if auxiliary_section != config.edge_type_registry:
+            config = config.model_copy(update={"edge_type_registry": auxiliary_section})
         lifecycle_service = LifecycleService(graph_store, lock_manager, config, content_store)
         metadata_service = MetadataService(graph_store, lock_manager, config, content_store)
         documents_service = DocumentsService(graph_store, config)
         # GraphOpsService is constructed before IngestionService so the
         # ingestion pipeline can run identifier_mention inference (which writes
         # edges via _create_edge) inside its Stage-2 → Stage-3 transition.
-        graph_ops_service = GraphOpsService(graph_store, config)
+        graph_ops_service = GraphOpsService(graph_store, config, registry)
         ingestion_service = IngestionService(
             graph_store=graph_store,
             lock_manager=lock_manager,
@@ -1111,7 +1119,7 @@ async def initialize_services(
             embedding_provider=embedding_provider,
             config=config,
         )
-        staging_edges_service = StagingEdgesService(graph_store, config)
+        staging_edges_service = StagingEdgesService(graph_store, config, graph_ops_service)
         vault_config_service = VaultConfigService(
             graph_store,
             content_store,
@@ -1147,17 +1155,6 @@ async def initialize_services(
             activation = await activate_unique_pairs(
                 graph_store, unique_pairs, tolerate_errors=True
             )
-        try:
-            withdrawn = await drop_undeclared_unique_indexes(graph_store, config)
-        except Exception as exc:
-            _logger.warning(
-                "vault %s: undeclared unique indexes were not reconciled: %s",
-                config.vault.id,
-                exc,
-            )
-        else:
-            for name in withdrawn:
-                _logger.info("vault %s: dropped undeclared index %s", config.vault.id, name)
         tier3_collisions = activation.collisions
         if tier3_collisions:
             for collision in tier3_collisions:
@@ -1170,7 +1167,7 @@ async def initialize_services(
                     ", ".join(collision.document_ids),
                 )
 
-        return SAGEServices(
+        services = SAGEServices(
             tier3_uniqueness_collisions=tier3_collisions,
             tier3_uniqueness_built=activation.built,
             tier3_uniqueness_activations=activation.activations,
@@ -1188,7 +1185,6 @@ async def initialize_services(
             staging_edges_service=staging_edges_service,
             vault_config_service=vault_config_service,
             maintenance_service=maintenance_service,
-            config_path=config_path,
             from_declaration=from_declaration,
             content_store_factory=content_store_factory,
             graph_store_factory=graph_store_factory,
@@ -1196,6 +1192,9 @@ async def initialize_services(
             timing_handler=timing_handler,
             storage=storage_handle,
         )
+        if not from_declaration:
+            await reconcile_vault_unique_indexes(services)
+        return services
     except BaseException:
         # Release partially-allocated resources without
         # masking the original exception. BaseException (not Exception) is
@@ -1236,46 +1235,19 @@ async def initialize_services(
         raise
 
 
-async def reload_vault_in_registry(
+async def build_vault_for_registry(
     registry: dict[str, SAGEServices],
     vault_id: str,
     config: VaultConfig,
-    config_path: Path | None = None,
     registry_service: "VaultRegistryService | None" = None,
     from_declaration: bool | None = None,
+    edge_type_registry: "EdgeTypeRegistry | None" = None,
 ) -> SAGEServices:
-    """Atomically swap a vault's services in the registry.
-
-    Build-new-first ordering: constructs the new services completely, then
-    installs them in the registry and closes the old ones. If
-    new-service construction raises, the registry is left unchanged — the
-    old services remain installed and functional (graph store still open,
-    timing thread still running). The caller can retry the reload after
-    addressing the underlying cause; the exception propagates with no
-    rollback ceremony required.
-
-    Partial-allocation cleanup inside ``initialize_services`` is best-effort
-    (see ``initialize_services``'s transactional cleanup block).
-
-    Carries the predecessor's ``content_store_factory`` / ``graph_store_factory``
-    and (when the caller does not supply them) ``config_path`` and
-    ``from_declaration`` forward so hermetic-lifespan-test setups survive
-    reload and a declared vault stays declared, re-read by the next reload.
-
-    A vault on which ``migrate_vault`` is running is not reloaded: the call
-    raises ``VaultMigrationInFlightError`` and the old services keep serving.
-    The migration's exclusion of pipeline work lives on the ingestion service
-    a reload replaces, and its backfills hold the storage a reload closes.
-    The check runs before the build and again after it, since a migration
-    may begin while the new services are being built; services built for a
-    refused reload are closed.
-    """
+    """Build replacement services without installing them."""
     old = registry.get(vault_id)
     content_store_factory = None
     graph_store_factory = None
     if old is not None:
-        if config_path is None:
-            config_path = old.config_path
         if from_declaration is None:
             from_declaration = old.from_declaration
         old.ingestion_service.refuse_during_migration()
@@ -1294,30 +1266,92 @@ async def reload_vault_in_registry(
     # exception propagates; partial-allocation cleanup inside
     # initialize_services releases timing_thread / graph_store /
     # internally-constructed content_store on the failed path.
-    new_services = await initialize_services(
+    return await initialize_services(
         config,
-        config_path=config_path,
         from_declaration=bool(from_declaration),
         registry_service=registry_service,
         graph_store_factory=graph_store_factory,
         content_store_factory=content_store_factory,
         abstraction_provider=stack_provider,
+        **({"edge_type_registry": edge_type_registry} if edge_type_registry is not None else {}),
     )
 
-    # New services built successfully. A migration may have begun on the old
-    # services during the build; check again, then install the new services
-    # with no await in between, and only then tear the old ones down.
+
+async def reconcile_vault_unique_indexes(services: SAGEServices) -> None:
+    """Drop indexes only for the configuration that has been accepted."""
+    config = services.config
+    try:
+        withdrawn = await drop_undeclared_unique_indexes(services.graph_store, services.config)
+    except Exception as exc:
+        _logger.warning(
+            "vault %s: undeclared unique indexes were not reconciled: %s",
+            config.vault.id,
+            exc,
+        )
+    else:
+        for name in withdrawn:
+            _logger.info("vault %s: dropped undeclared index %s", config.vault.id, name)
+
+
+async def close_vault_services(services: SAGEServices) -> None:
+    """Release a complete vault service bundle."""
+    try:
+        await services.ingestion_service.stop_worker()
+    finally:
+        services.close_timing()
+        await services.close_storage()
+
+
+async def install_vault_in_registry(
+    registry: dict[str, SAGEServices],
+    vault_id: str,
+    new_services: SAGEServices,
+    *,
+    generation: int | None,
+) -> None:
+    """Install a built vault and close its predecessor after the swap."""
+    old = registry.get(vault_id)
     if old is not None:
-        try:
-            old.ingestion_service.refuse_during_migration()
-        except BaseException:
-            await new_services.ingestion_service.stop_worker()
-            new_services.close_timing()
-            await new_services.close_storage()
-            raise
+        old.ingestion_service.refuse_during_migration()
+    new_services.config_generation = generation
+    if (
+        generation is not None
+        and old is not None
+        and old.config_generation is not None
+        and old.config_generation > generation
+    ):
+        await close_vault_services(new_services)
+        return
     registry[vault_id] = new_services
-    if old is not None:
-        await old.ingestion_service.stop_worker()
-        old.close_timing()
-        await old.close_storage()
-    return new_services
+    try:
+        if generation is not None:
+            await reconcile_vault_unique_indexes(new_services)
+    finally:
+        if old is not None:
+            await close_vault_services(old)
+
+
+async def reload_vault_in_registry(
+    registry: dict[str, SAGEServices],
+    vault_id: str,
+    config: VaultConfig,
+    registry_service: "VaultRegistryService | None" = None,
+    from_declaration: bool | None = None,
+) -> SAGEServices:
+    """Rebuild the current configuration without writing it."""
+    old = registry.get(vault_id)
+    generation = old.config_generation if old is not None else None
+    services = await build_vault_for_registry(
+        registry,
+        vault_id,
+        config,
+        registry_service,
+        from_declaration,
+    )
+    try:
+        await install_vault_in_registry(registry, vault_id, services, generation=generation)
+    except BaseException:
+        if registry.get(vault_id) is not services:
+            await close_vault_services(services)
+        raise
+    return services

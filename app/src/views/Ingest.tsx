@@ -384,10 +384,11 @@ export default function Ingest() {
             <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 13 }}>
               <input
                 type="checkbox"
+                title="Controls version-chain and filename comparisons. Configured identifier mentions always run during indexing. Read their edges after the response. They are excluded from the batch summary."
                 checked={inferEdges}
                 onChange={e => setInferEdges(e.target.checked)}
               />
-              Infer edges during ingest
+              Compare files for inferred edges
             </label>
           </div>
           <div style={{ marginTop: 8, display: 'flex', gap: 8 }}>
@@ -452,10 +453,11 @@ export default function Ingest() {
             <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 13 }}>
               <input
                 type="checkbox"
+                title="Controls version-chain and filename comparisons. Configured identifier mentions always run during indexing. Read their edges after the response. They are excluded from the batch summary."
                 checked={inferEdges}
                 onChange={e => setInferEdges(e.target.checked)}
               />
-              Infer edges during ingest
+              Compare files for inferred edges
             </label>
           </div>
           <div style={{ marginTop: 8, display: 'flex', gap: 8 }}>

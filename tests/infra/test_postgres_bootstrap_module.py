@@ -294,7 +294,7 @@ def test_main_wires_bootstrap_module() -> None:
     assert "identity.outputs.bootstrapIdentityId" in block, (
         "the bootstrap module must consume the bootstrap identity"
     )
-    assert "postgres.outputs.postgresServerFqdn" in block, (
+    assert "postgresServerFqdn: postgresServerFqdn" in block, (
         "the bootstrap module must consume the Postgres server FQDN"
     )
 
@@ -316,7 +316,7 @@ def test_bootstrap_and_app_share_one_database_name() -> None:
     assert re.search(r"name:\s*'PG_DATABASE'\s+value:\s*postgresDatabaseName", module), (
         "the bootstrap job must inject PG_DATABASE from the postgresDatabaseName parameter"
     )
-    wiring = "postgresDatabaseName: postgres.outputs.postgresDatabaseName"
+    wiring = "postgresDatabaseName: postgresDatabaseName"
     assert wiring in _main_module_block("postgres-bootstrap.bicep"), (
         "the bootstrap job's database name must come from postgres.outputs.postgresDatabaseName"
     )

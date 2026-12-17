@@ -16,6 +16,8 @@ import re
 import uuid
 from datetime import datetime, timedelta, timezone
 
+import pytest
+
 from sage.models.enums import (
     EdgeType,
     PipelineStatus,
@@ -29,6 +31,7 @@ from sage.models.schemas import (
     LinkRequest,
     TraverseRequest,
 )
+from tests.sage.conftest import stored_test_edge
 
 
 def _id(name: str) -> str:
@@ -127,6 +130,7 @@ async def _seed_ab_worked_example(graph_store, graph_ops_service):
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.usefixtures("optional_edge_types")
 async def test_cr_013_covers_surfaces_from_chain_heads(graph_store, graph_ops_service):
     await _seed_ab_worked_example(graph_store, graph_ops_service)
 
@@ -156,6 +160,7 @@ async def test_cr_013_covers_surfaces_from_chain_heads(graph_store, graph_ops_se
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.usefixtures("optional_edge_types")
 async def test_cr_014_covers_suppressed_when_source_anchor_ahead_of_start(
     graph_store, graph_ops_service
 ):
@@ -177,6 +182,7 @@ async def test_cr_014_covers_suppressed_when_source_anchor_ahead_of_start(
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.usefixtures("optional_edge_types")
 async def test_cr_015_covers_suppressed_when_target_anchor_ahead_of_start(
     graph_store, graph_ops_service
 ):
@@ -198,6 +204,7 @@ async def test_cr_015_covers_suppressed_when_target_anchor_ahead_of_start(
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.usefixtures("optional_edge_types")
 async def test_cr_016_anchors_exactly_match_start(graph_store, graph_ops_service):
     await _seed_ab_worked_example(graph_store, graph_ops_service)
 
@@ -217,6 +224,7 @@ async def test_cr_016_anchors_exactly_match_start(graph_store, graph_ops_service
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.usefixtures("optional_edge_types")
 async def test_cr_017_supersedes_ignores_anchor_logic(graph_store, graph_ops_service):
     await _seed_ab_worked_example(graph_store, graph_ops_service)
 
@@ -329,6 +337,7 @@ async def test_cr_019_transitive_source_target_frozen_after_target_chain_advance
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.usefixtures("optional_edge_types")
 async def test_cr_020_mixed_traverse_per_edge_policy(graph_store, graph_ops_service):
     await _seed_ab_worked_example(graph_store, graph_ops_service)
 
@@ -350,6 +359,7 @@ async def test_cr_020_mixed_traverse_per_edge_policy(graph_store, graph_ops_serv
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.usefixtures("optional_edge_types")
 async def test_cr_021_anchor_document_missing_suppresses_with_warn(
     graph_store, graph_ops_service, caplog
 ):
@@ -388,6 +398,7 @@ async def test_cr_021_anchor_document_missing_suppresses_with_warn(
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.usefixtures("optional_edge_types")
 async def test_cr_022_per_request_lineage_cache_coalesces_lookups(graph_store, graph_ops_service):
     """Wrap get_supersedes_lineage to count invocations across a traverse.
 
@@ -450,31 +461,12 @@ async def test_cr_022_per_request_lineage_cache_coalesces_lookups(graph_store, g
 # Section: transitive_target (mirror of transitive_source)
 #
 # The built-in registry has no transitive_target edge types. These tests
-# construct a custom EdgeTypeRegistry mapping AUTHORITATIVE_FOR to
+# construct a custom EdgeTypeRegistry mapping INSTANTIATED_FROM to
 # transitive_target so the traversal paths (seed determination, anchor
 # filter) are exercised.
 # ===========================================================================
 
-from sage.models.edge_registry import EdgeTypeRegistry  # noqa: E402
 from sage.services.graph_ops import GraphOpsService  # noqa: E402
-
-
-def _tt_registry() -> EdgeTypeRegistry:
-    return EdgeTypeRegistry(
-        {
-            EdgeType.SUPERSEDES: ResolutionPolicy.NONE,
-            EdgeType.RETRACTS: ResolutionPolicy.NONE,
-            EdgeType.MERGED_FROM: ResolutionPolicy.NONE,
-            EdgeType.DERIVED_FROM: ResolutionPolicy.TRANSITIVE_SOURCE,
-            EdgeType.INSTANTIATED_FROM: ResolutionPolicy.TRANSITIVE_BOTH,
-            EdgeType.REFERENCES: ResolutionPolicy.TRANSITIVE_BOTH,
-            EdgeType.COVERS: ResolutionPolicy.TRANSITIVE_BOTH,
-            EdgeType.BUNDLES_WITH: ResolutionPolicy.TRANSITIVE_BOTH,
-            EdgeType.DEPENDS_ON: ResolutionPolicy.TRANSITIVE_BOTH,
-            EdgeType.AUTHORITATIVE_FOR: ResolutionPolicy.TRANSITIVE_TARGET,
-            EdgeType.SYNC_TARGET: ResolutionPolicy.TBD,
-        }
-    )
 
 
 async def _seed_transitive_target_example(graph_store, service) -> None:
@@ -501,7 +493,7 @@ async def _seed_transitive_target_example(graph_store, service) -> None:
         LinkRequest(
             source_id=_id("a3"),
             target_id=_id("b2"),
-            edge_type=EdgeType.AUTHORITATIVE_FOR,
+            edge_type=EdgeType.INSTANTIATED_FROM,
             target_valid_from_version=_id("b2"),
         )
     )
@@ -513,16 +505,16 @@ async def _seed_transitive_target_example(graph_store, service) -> None:
 
 
 async def test_cr_050_transitive_target_target_anchor_in_lineage_surfaces(
-    graph_store, minimal_config
+    graph_store, minimal_config, target_edge_registry
 ):
-    service = GraphOpsService(graph_store, minimal_config, edge_type_registry=_tt_registry())
+    service = GraphOpsService(graph_store, minimal_config, edge_type_registry=target_edge_registry)
     await _seed_transitive_target_example(graph_store, service)
 
     # Outbound from the frozen source a3: seeds = [a3].
     out = await service.traverse(
         TraverseRequest(
             start_id=_id("a3"),
-            edge_type=EdgeType.AUTHORITATIVE_FOR,
+            edge_type=EdgeType.INSTANTIATED_FROM,
             direction=TraversalDirection.OUTBOUND,
             depth=2,
         )
@@ -533,7 +525,7 @@ async def test_cr_050_transitive_target_target_anchor_in_lineage_surfaces(
     inbound = await service.traverse(
         TraverseRequest(
             start_id=_id("b3"),
-            edge_type=EdgeType.AUTHORITATIVE_FOR,
+            edge_type=EdgeType.INSTANTIATED_FROM,
             direction=TraversalDirection.INBOUND,
             depth=2,
         )
@@ -547,16 +539,16 @@ async def test_cr_050_transitive_target_target_anchor_in_lineage_surfaces(
 
 
 async def test_cr_051_transitive_target_target_anchor_not_in_lineage_suppressed(
-    graph_store, minimal_config
+    graph_store, minimal_config, target_edge_registry
 ):
-    service = GraphOpsService(graph_store, minimal_config, edge_type_registry=_tt_registry())
+    service = GraphOpsService(graph_store, minimal_config, edge_type_registry=target_edge_registry)
     await _seed_transitive_target_example(graph_store, service)
 
     # b1 is upstream of the anchor b2: anchor check fails.
     out = await service.traverse(
         TraverseRequest(
             start_id=_id("b1"),
-            edge_type=EdgeType.AUTHORITATIVE_FOR,
+            edge_type=EdgeType.INSTANTIATED_FROM,
             direction=TraversalDirection.INBOUND,
             depth=2,
         )
@@ -571,9 +563,9 @@ async def test_cr_051_transitive_target_target_anchor_not_in_lineage_suppressed(
 
 
 async def test_cr_052_transitive_target_source_frozen_not_seed_expanded(
-    graph_store, minimal_config
+    graph_store, minimal_config, target_edge_registry
 ):
-    service = GraphOpsService(graph_store, minimal_config, edge_type_registry=_tt_registry())
+    service = GraphOpsService(graph_store, minimal_config, edge_type_registry=target_edge_registry)
     await _seed_transitive_target_example(graph_store, service)
 
     # a2 is an ancestor of a3 (the frozen source) on the source chain.
@@ -582,7 +574,7 @@ async def test_cr_052_transitive_target_source_frozen_not_seed_expanded(
     out = await service.traverse(
         TraverseRequest(
             start_id=_id("a2"),
-            edge_type=EdgeType.AUTHORITATIVE_FOR,
+            edge_type=EdgeType.INSTANTIATED_FROM,
             direction=TraversalDirection.OUTBOUND,
             depth=2,
         )
@@ -594,123 +586,12 @@ async def test_cr_052_transitive_target_source_frozen_not_seed_expanded(
     out4 = await service.traverse(
         TraverseRequest(
             start_id=_id("a4"),
-            edge_type=EdgeType.AUTHORITATIVE_FOR,
+            edge_type=EdgeType.INSTANTIATED_FROM,
             direction=TraversalDirection.OUTBOUND,
             depth=2,
         )
     )
     assert out4.nodes == []
-
-
-# ---------------------------------------------------------------------------
-# Legacy (pre-ADR-017) edges: NULL resolution_policy must stay visible
-# ---------------------------------------------------------------------------
-#
-# Edges written before CAS-ADR-017 have no resolution_policy column value
-# and no anchor fields. The resolver's pre-fix fallback promoted NULL to
-# the registry's declared policy (e.g. transitive_both for references),
-# which then required anchors the legacy row could not provide -- every
-# legacy references/covers/derived_from edge was silently suppressed.
-# Now we treat NULL policy as "legacy; apply no chain filtering," so the
-# edge is returned as if we were running pre-ADR-017 semantics. When a
-# data migration backfills resolution_policy + anchors, full ADR-017
-# filtering will apply automatically.
-
-
-async def test_legacy_references_edge_surfaces_without_anchors(graph_store, graph_ops_service):
-    """A legacy references edge (no policy, no anchors) must be visible."""
-    now = datetime.now(timezone.utc)
-    await _seed_docs(graph_store, _id("x"), _id("y"))
-    await graph_store.insert_edge(
-        Edge(
-            id=str(uuid.uuid4()),
-            source_id=_id("x"),
-            target_id=_id("y"),
-            edge_type=EdgeType.REFERENCES,
-            created_at=now,
-        )
-    )
-
-    out = await graph_ops_service.traverse(
-        TraverseRequest(
-            start_id=_id("x"),
-            edge_type=EdgeType.REFERENCES,
-            direction=TraversalDirection.OUTBOUND,
-            depth=1,
-        )
-    )
-    assert [n.document.id for n in out.nodes] == [_id("y")]
-
-    inbound = await graph_ops_service.traverse(
-        TraverseRequest(
-            start_id=_id("y"),
-            edge_type=EdgeType.REFERENCES,
-            direction=TraversalDirection.INBOUND,
-            depth=1,
-        )
-    )
-    assert [n.document.id for n in inbound.nodes] == [_id("x")]
-
-
-async def test_legacy_covers_edge_surfaces_without_anchors(graph_store, graph_ops_service):
-    """A legacy covers edge (no policy, no anchors) must be visible."""
-    now = datetime.now(timezone.utc)
-    await _seed_docs(graph_store, _id("p"), _id("q"))
-    await graph_store.insert_edge(
-        Edge(
-            id=str(uuid.uuid4()),
-            source_id=_id("p"),
-            target_id=_id("q"),
-            edge_type=EdgeType.COVERS,
-            created_at=now,
-        )
-    )
-
-    out = await graph_ops_service.traverse(
-        TraverseRequest(
-            start_id=_id("p"),
-            edge_type=EdgeType.COVERS,
-            direction=TraversalDirection.OUTBOUND,
-            depth=1,
-        )
-    )
-    assert [n.document.id for n in out.nodes] == [_id("q")]
-
-
-async def test_legacy_and_anchored_edges_coexist_in_traverse(graph_store, graph_ops_service):
-    """Mixed query: legacy edges plus new anchored edges both surface."""
-    now = datetime.now(timezone.utc)
-    await _seed_docs(graph_store, _id("s"), _id("t1"), _id("t2"))
-    # Legacy: no policy, no anchors
-    await graph_store.insert_edge(
-        Edge(
-            id=str(uuid.uuid4()),
-            source_id=_id("s"),
-            target_id=_id("t1"),
-            edge_type=EdgeType.REFERENCES,
-            created_at=now,
-        )
-    )
-    # Modern: anchored, written via link()
-    await graph_ops_service._create_edge_strict(
-        LinkRequest(
-            source_id=_id("s"),
-            target_id=_id("t2"),
-            edge_type=EdgeType.REFERENCES,
-            source_valid_from_version=_id("s"),
-            target_valid_from_version=_id("t2"),
-        )
-    )
-
-    out = await graph_ops_service.traverse(
-        TraverseRequest(
-            start_id=_id("s"),
-            edge_type=EdgeType.REFERENCES,
-            direction=TraversalDirection.OUTBOUND,
-            depth=1,
-        )
-    )
-    assert sorted(n.document.id for n in out.nodes) == sorted([_id("t1"), _id("t2")])
 
 
 # ---------------------------------------------------------------------------
@@ -751,7 +632,7 @@ async def _seed_simple_ref_pair(graph_store, target_doc_date: str | None):
     await graph_store.insert_document(src)
     await graph_store.insert_document(tgt)
     await graph_store.insert_edge(
-        Edge(
+        stored_test_edge(
             id=str(uuid.uuid4()),
             source_id=_id("src"),
             target_id=_id("tgt"),

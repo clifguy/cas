@@ -157,7 +157,6 @@ async def _run_cloud(
             vault_id=vault_id,
             source_store=source_store,
             provisioner=provisioner,
-            # unused under the document-store binding (config_locator -> None)
             vault_root=snapshot_dir,
             snapshot_dir=snapshot_dir,
             reason=reason,

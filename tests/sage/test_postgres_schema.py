@@ -21,7 +21,7 @@ from sage.storage.postgres import schema as pgschema
 
 
 def test_every_ddl_statement_is_idempotent():
-    """Every DDL statement the bootstrap runs carries IF NOT EXISTS.
+    """Every DDL statement the bootstrap runs can be repeated.
 
     Anti-coincidental-pass: there ARE both CREATE and ALTER statements (two
     positive controls), and each must be idempotent. Dropping an IF NOT EXISTS
@@ -36,7 +36,9 @@ def test_every_ddl_statement_is_idempotent():
     assert creates, "expected CREATE statements in the bootstrap"
     assert alters, "expected ALTER statements in the bootstrap (additive column DDL)"
     for stmt in [*creates, *alters]:
-        assert "IF NOT EXISTS" in stmt, f"non-idempotent statement: {stmt!r}"
+        assert "IF NOT EXISTS" in stmt or stmt.strip().startswith(
+            ("CREATE OR REPLACE FUNCTION", "CREATE OR REPLACE TRIGGER")
+        ), f"non-idempotent statement: {stmt!r}"
 
 
 def test_no_bootstrap_statement_is_destructive():
@@ -324,6 +326,9 @@ class _VersionReportingConnection:
         version = self.version
 
         class _Cursor:
+            async def fetchall(self):
+                return []
+
             async def fetchone(self):
                 if "pg_available_extensions" not in statement:
                     return None
@@ -421,6 +426,8 @@ _EXPECTED_TABLES = {
     "document_tags",
     "chunks",
     "document_surface",
+    "vault_config",
+    "edge_type_definitions",
 }
 
 
@@ -483,7 +490,7 @@ async def test_bootstrap_indexes_the_retained_copy_digest(pg_dsn):
 
 async def test_bootstrap_is_idempotent(pg_dsn):
     """Running the bootstrap twice on one schema raises nothing and leaves the
-    same six tables -- the headline idempotency acceptance criterion."""
+    same tables -- the headline idempotency acceptance criterion."""
     import psycopg
 
     from sage.storage.postgres.schema import assert_disposable_target, bootstrap_schema
@@ -558,6 +565,7 @@ async def test_bootstrap_adds_a_new_column_to_an_already_provisioned_schema(
         try:
             await conn.execute(f'CREATE SCHEMA IF NOT EXISTS "{schema}"')  # noqa: S608
             await conn.execute(f'SET search_path TO "{schema}", public')  # noqa: S608
+            await conn.execute(pg.vault_config_table_ddl(schema))
             await conn.execute(legacy_documents)
 
             before = await _columns(conn)
@@ -595,6 +603,7 @@ async def test_a_document_written_before_the_version_token_existed_is_at_version
         try:
             await conn.execute(f'CREATE SCHEMA IF NOT EXISTS "{schema}"')  # noqa: S608
             await conn.execute(f'SET search_path TO "{schema}", public')  # noqa: S608
+            await conn.execute(pg.vault_config_table_ddl(schema))
             await conn.execute(legacy_documents)
             await conn.execute(
                 "INSERT INTO documents (id, title, source_type, source_path, "
@@ -654,7 +663,9 @@ async def test_bootstrap_adds_a_new_edges_column_to_an_already_provisioned_schem
         try:
             await conn.execute(f'CREATE SCHEMA IF NOT EXISTS "{schema}"')  # noqa: S608
             await conn.execute(f'SET search_path TO "{schema}", public')  # noqa: S608
+            await conn.execute(pg.vault_config_table_ddl(schema))
             await conn.execute(pg.DOCUMENTS_TABLE)
+            await conn.execute(pg.EDGE_TYPE_DEFINITIONS_TABLE)
             await conn.execute(legacy_edges)
 
             before = await _columns(conn)
@@ -689,9 +700,11 @@ async def test_schema_is_usable_end_to_end(pg_pool):
             ("doc2", "Other", "markdown", "imports/e.md", "sha256:y", "1", "c", "t", "c", "t"),
         )
         await conn.execute(
-            "INSERT INTO edges (id, source_id, target_id, edge_type, created_at) "
-            "VALUES (%s, %s, %s, %s, %s)",
-            ("e1", "doc1", "doc2", "references", "t"),
+            "INSERT INTO edges (id, source_id, target_id, edge_type, created_at, "
+            "resolution_policy, "
+            "source_valid_from_version, target_valid_from_version) "
+            "VALUES (%s, %s, %s, %s, %s, %s, %s, %s)",
+            ("e1", "doc1", "doc2", "references", "t", "transitive_both", "doc1", "doc2"),
         )
         embedding = [0.1] * 768
         await conn.execute(
@@ -743,8 +756,10 @@ async def test_natural_key_uniqueness_enforced(pg_pool):
         "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)"
     )
     insert_edge = (
-        "INSERT INTO edges (id, source_id, target_id, edge_type, created_at) "
-        "VALUES (%s, %s, %s, %s, %s)"
+        "INSERT INTO edges (id, source_id, target_id, edge_type, created_at, "
+        "resolution_policy, "
+        "source_valid_from_version, target_valid_from_version) "
+        "VALUES (%s, %s, %s, %s, %s, %s, %s, %s)"
     )
     async with pg_pool.connection() as conn:
         for did in ("d1", "d2"):
@@ -752,9 +767,13 @@ async def test_natural_key_uniqueness_enforced(pg_pool):
                 insert_doc,
                 (did, "T", "markdown", "imports/" + did, "sha256:x", "1", "c", "t", "c", "t"),
             )
-        await conn.execute(insert_edge, ("e1", "d1", "d2", "references", "t"))
+        await conn.execute(
+            insert_edge, ("e1", "d1", "d2", "references", "t", "transitive_both", "d1", "d2")
+        )
         with pytest.raises(psycopg.errors.UniqueViolation):
-            await conn.execute(insert_edge, ("e2", "d1", "d2", "references", "t"))
+            await conn.execute(
+                insert_edge, ("e2", "d1", "d2", "references", "t", "transitive_both", "d1", "d2")
+            )
 
 
 async def test_drop_schema_removes_a_provisioned_schema(pg_dsn):

@@ -34,18 +34,15 @@ from datetime import datetime
 from pathlib import Path
 
 import pytest
-import yaml
 
 from sage import mcp_init, vault_management
 from sage.adapters.stubs import StubContentStore, StubGraphStore
 from sage.config import SageCoreConfig, VaultConfig
-from sage.models.schemas import CreateVaultRequest, UpdateVaultConfigRequest
 from sage.services.maintenance import MaintenanceService
 from sage.services.maintenance_log import MAINTENANCE_LOG_FILENAME
 from sage.services.vault_config import VaultConfigService
 from sage.services.vault_registry import VaultRegistryService
-from sage.vault_management import config_path_for_vault
-from sage.vault_source_binding import DocumentStoreVaultSourceStore, FilesystemVaultSourceStore
+from sage.vault_source_binding import DocumentStoreVaultSourceStore
 
 # ---------------------------------------------------------------------------
 # Fakes: minimal surface the write paths touch, so no storage is provisioned.
@@ -53,6 +50,9 @@ from sage.vault_source_binding import DocumentStoreVaultSourceStore, FilesystemV
 
 
 class _FakeIngestionService:
+    def refuse_during_migration(self):
+        pass
+
     # _build_vault_summary iterates registered_adapters.items().
     registered_adapters: dict = {}
 
@@ -74,7 +74,19 @@ class _FakeServices:
 
 
 class _FakeRegistryService:
-    async def reload(self, vault_id: str, new_config: VaultConfig) -> _FakeServices:
+    def installed_services(self, vault_id):
+        return _FakeServices()
+
+    @staticmethod
+    def _provisioner():
+        return mcp_init.resolve_stack_storage_provisioner(mcp_init.get_stack_config())
+
+    async def install_config_replacement(self, vault_id, services, generation):
+        pass
+
+    async def build_config_replacement(
+        self, vault_id: str, new_config: VaultConfig
+    ) -> _FakeServices:
         # update_config delegates the registry-mutation step here; a stand-in
         # keeps the test off initialize_services (and therefore off Postgres).
         return _FakeServices()
@@ -105,7 +117,7 @@ def roots(tmp_path, monkeypatch):
     monkeypatch.setenv("SAGE_TEST_STUB_PROVIDERS", "1")
     monkeypatch.delenv("SAGE_TEST_VAULT_SOURCE_BACKEND", raising=False)
     monkeypatch.setattr(vault_management, "_VAULTS_ROOT", literal)
-    monkeypatch.setattr(mcp_init, "_stack_config", SageCoreConfig())
+    monkeypatch.setattr(mcp_init, "_stack_config", mcp_init.get_stack_config())
     monkeypatch.setattr(mcp_init, "_vault_root", bound)
     return bound, default, literal
 
@@ -133,78 +145,9 @@ async def test_get_set_vault_root_roundtrip(tmp_path, monkeypatch):
 # ---------------------------------------------------------------------------
 
 
-async def test_create_vault_writes_config_under_bound_root(roots):
-    """create_vault persists vault_config.yaml under the published bound root,
-    never under the default root.
-
-    Trap (anti-coincidental): the pre-fix call site omits ``vault_root=`` and
-    resolves the filesystem binding at ``default_vault_root()`` (the distinct
-    default root here), so the config lands there. The not-under-default
-    assertion is what fails on the pre-fix code.
-    """
-    bound, default, _literal = roots
-
-    async def fake_init(config, **kwargs):
-        return _FakeServices()
-
-    registry: dict = {}
-    svc = VaultRegistryService(registry=registry, initialize_services=fake_init)
-
-    config = VaultRegistryService.get_default_config("bound_vault", "Bound Vault", "owner")
-    # Keep storage/brain under the bound root too, so create_vault's mkdirs stay
-    # inside tmp_path; only the config *path* is governed by the resolved root.
-    config["vault"]["storage_root"] = str(bound / "bound_vault" / "sources")
-    config["vault"]["brain_root"] = str(bound / "bound_vault" / "brain")
-
-    await svc.create_vault(CreateVaultRequest(config=config))
-
-    assert (bound / "bound_vault" / "vault_config.yaml").exists()
-    assert not (default / "bound_vault" / "vault_config.yaml").exists()
-    assert "bound_vault" in registry
-
-
 # ---------------------------------------------------------------------------
 # update_config write path
 # ---------------------------------------------------------------------------
-
-
-async def test_update_config_writes_under_bound_root(roots):
-    """update_config persists the merged vault_config.yaml under the bound root,
-    never under the default root.
-
-    Trap (anti-coincidental): same missing ``vault_root=`` on the update call
-    site; the merged config would land under the default root. The change is
-    non-destructive (only vault.name), so _check_destructive_changes never
-    queries the (unused) graph store — keeping the test off Postgres.
-    """
-    bound, default, _literal = roots
-    vault_id = "upd_vault"
-
-    config_dict = VaultRegistryService.get_default_config(vault_id, "Original", "owner")
-    config_dict["vault"]["storage_root"] = str(bound / vault_id / "sources")
-    config_dict["vault"]["brain_root"] = str(bound / vault_id / "brain")
-
-    # Seed the existing declaration under the bound root via the production writer.
-    FilesystemVaultSourceStore(bound).write_config(vault_id, config_dict)
-    assert (bound / vault_id / "vault_config.yaml").exists()
-
-    loaded = VaultConfig.model_validate(config_dict)
-    svc = VaultConfigService(
-        graph_store=object(),  # never touched by a non-destructive update
-        content_store=object(),
-        config=loaded,
-        registry_service=_FakeRegistryService(),
-    )
-
-    new_vault_section = dict(config_dict["vault"])
-    new_vault_section["name"] = "Renamed"
-    body = UpdateVaultConfigRequest(vault=new_vault_section, dry_run=False)
-
-    await svc.update_config(vault_id, body, force=False)
-
-    written = yaml.safe_load((bound / vault_id / "vault_config.yaml").read_text())
-    assert written["vault"]["name"] == "Renamed"
-    assert not (default / vault_id / "vault_config.yaml").exists()
 
 
 # ---------------------------------------------------------------------------
@@ -238,59 +181,6 @@ def test_document_store_backend_ignores_vault_root(tmp_path, monkeypatch):
 # ---------------------------------------------------------------------------
 # config_path_for_vault: the shared root-resolution chain
 # ---------------------------------------------------------------------------
-
-
-def test_config_path_resolves_under_bound_root(roots):
-    """config_path_for_vault resolves against the published bound root.
-
-    Trap (anti-coincidental): the three roots are distinct directories, so a
-    resolution that reaches the module-level literal (the pre-fix body) lands
-    under ``literal`` and a resolution that honors only ``SAGE_VAULT_ROOT``
-    lands under ``default``. Both negative assertions fail those two shapes;
-    only the full chain satisfies all three.
-    """
-    bound, default, literal = roots
-
-    path = config_path_for_vault("v")
-
-    assert path == bound / "v" / "vault_config.yaml"
-    assert not path.is_relative_to(default)
-    assert not path.is_relative_to(literal)
-
-
-def test_config_path_falls_back_to_default_root_when_unbound(roots, monkeypatch):
-    """With no bound root published, resolution falls through to
-    ``default_vault_root()`` and honors ``SAGE_VAULT_ROOT``.
-
-    Trap (anti-coincidental): an implementation that consults only the bound
-    root returns nothing usable here -- the fallback leg is what this pins.
-    """
-    _bound, default, literal = roots
-    monkeypatch.setattr(mcp_init, "_vault_root", None)
-
-    path = config_path_for_vault("v")
-
-    assert path == default / "v" / "vault_config.yaml"
-    assert not path.is_relative_to(literal)
-
-
-def test_config_path_falls_back_to_literal_when_unbound_and_unset(roots, monkeypatch):
-    """With neither a bound root nor ``SAGE_VAULT_ROOT``, resolution reaches the
-    module-level literal.
-
-    This leg is what keeps the suite-wide root redirection effective: the
-    autouse fixture that steers writes away from the real vault tree patches
-    that literal, so dropping the leg would send every test's config write to
-    the operator's own vaults.
-    """
-    _bound, default, literal = roots
-    monkeypatch.setattr(mcp_init, "_vault_root", None)
-    monkeypatch.delenv("SAGE_VAULT_ROOT")
-
-    path = config_path_for_vault("v")
-
-    assert path == literal / "v" / "vault_config.yaml"
-    assert not path.is_relative_to(default)
 
 
 # ---------------------------------------------------------------------------

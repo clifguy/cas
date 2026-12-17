@@ -117,16 +117,9 @@ def test_ignore_inverts_sage_for_frontend() -> None:
 def test_base_images_are_digest_pinned() -> None:
     """Every external image this Dockerfile resolves is pinned to a digest.
 
-    A floating tag lets two builds of the same commit start from different
-    bases. That matters here beyond ordinary reproducibility: the deploy
-    pipeline no longer smokes the image it pushes, resting instead on the CI run
-    for that commit having built from the same bases and the same locked
-    dependency sets.
-
-    This image installs no apt packages and bakes no model weights, so the pins
-    plus the two lockfiles cover every input its build resolves -- byte-equality
-    holds here whether or not the layer cache is warm, which is more than the
-    SAGE image can say. A moving base would give that up silently.
+    Digest pins keep the bases consistent between CI and deployment.
+    Debian package updates can still vary with the build date and cache.
+    The tenant workflow separately scans the pushed digests.
     """
     refs = external_image_refs(_dockerfile_text())
 

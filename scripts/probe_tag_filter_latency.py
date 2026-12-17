@@ -23,12 +23,11 @@ import time
 from pathlib import Path
 
 from sage.adapters.stubs import StubAbstractionProvider, StubEmbeddingProvider
-from sage.config import load_vault_config
 from sage.instrumentation.timing import TimingConfig
 from sage.mcp_init import initialize_services
 from sage.models.enums import RetrievalMode
 from sage.models.schemas import DiscoverRequest, RetrievalFilters
-from sage.vault_management import bound_vault_root, config_path_for_vault
+from sage.vault_management import bound_vault_root, load_vault_config_by_id
 
 TAG_PROBES = (
     ["ticket"],
@@ -59,12 +58,11 @@ def _percentile(values: list[float], pct: float) -> float:
 
 
 async def _run_probes(label: str, reps: int) -> None:
-    config_path = config_path_for_vault("cas")
-    if not config_path.exists():
-        print(f"cas vault config not found at {config_path}", file=sys.stderr)
+    config = await load_vault_config_by_id("cas")
+    if config is None:
+        print("Vault config not found for vault 'cas'", file=sys.stderr)
         raise SystemExit(2)
 
-    config = load_vault_config(config_path)
     config.timing = TimingConfig(
         enabled=True,
         emit_threshold_ms=0.0,
@@ -75,7 +73,6 @@ async def _run_probes(label: str, reps: int) -> None:
 
     services = await initialize_services(
         config,
-        config_path=config_path,
         embedding_provider=StubEmbeddingProvider(),
         abstraction_provider=StubAbstractionProvider(),
     )

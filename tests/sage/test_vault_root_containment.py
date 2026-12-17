@@ -13,12 +13,12 @@ from __future__ import annotations
 import pytest
 
 from sage import mcp_init, vault_management
+from sage.adapters.stubs import StubGraphStore
 from sage.api.errors import VaultConfigValidationError
-from sage.config import SageCoreConfig, VaultConfig
+from sage.config import VaultConfig
 from sage.models.schemas import CreateVaultRequest, UpdateVaultConfigRequest
 from sage.services.vault_config import VaultConfigService
 from sage.services.vault_registry import VaultRegistryService
-from sage.vault_source_binding import FilesystemVaultSourceStore
 from tests.sage.test_vault_config_write_root_binding import (
     _FakeRegistryService,
     _FakeServices,
@@ -36,14 +36,18 @@ def roots(tmp_path, monkeypatch):
     monkeypatch.setenv("SAGE_TEST_STUB_PROVIDERS", "1")
     monkeypatch.delenv("SAGE_TEST_VAULT_SOURCE_BACKEND", raising=False)
     monkeypatch.setattr(vault_management, "_VAULTS_ROOT", literal)
-    monkeypatch.setattr(mcp_init, "_stack_config", SageCoreConfig())
+
     monkeypatch.setattr(mcp_init, "_vault_root", bound)
     return bound, default, literal
 
 
 def _registry() -> tuple[VaultRegistryService, dict]:
     async def fake_init(config, **kwargs):
-        return _FakeServices()
+        provisioner = mcp_init.resolve_stack_storage_provisioner(mcp_init.get_stack_config())
+        await provisioner._bootstrap(config.vault.id)
+        services = _FakeServices()
+        services.config = config
+        return services
 
     registry: dict = {}
     return VaultRegistryService(registry=registry, initialize_services=fake_init), registry
@@ -109,13 +113,15 @@ async def test_create_vault_accepts_roots_under_the_bound_root(roots):
     assert (bound / "ok_vault" / "sources").is_dir()
 
 
-def _config_service(bound, vault_id: str, storage_root: str) -> tuple[VaultConfigService, dict]:
+async def _config_service(
+    bound, vault_id: str, storage_root: str, declare_vault
+) -> tuple[VaultConfigService, dict]:
     config_dict = VaultRegistryService.get_default_config(vault_id, "Original", "owner")
     config_dict["vault"]["storage_root"] = storage_root
     config_dict["vault"]["brain_root"] = str(bound / vault_id / "brain")
-    FilesystemVaultSourceStore(bound).write_config(vault_id, config_dict)
+    await declare_vault(config_dict)
     svc = VaultConfigService(
-        graph_store=object(),
+        graph_store=StubGraphStore(),
         content_store=object(),
         config=VaultConfig.model_validate(config_dict),
         registry_service=_FakeRegistryService(),
@@ -123,12 +129,14 @@ def _config_service(bound, vault_id: str, storage_root: str) -> tuple[VaultConfi
     return svc, config_dict
 
 
-async def test_update_config_refuses_moving_a_root_outside(roots, tmp_path):
+async def test_update_config_refuses_moving_a_root_outside(roots, tmp_path, declare_vault):
     """TEST-SAGE-BH-157: ``update_config`` refuses a vault section that moves
     ``storage_root`` outside the bound root, on a dry run as well.
     """
     bound, _default, _literal = roots
-    svc, config_dict = _config_service(bound, "upd_roots", str(bound / "upd_roots" / "sources"))
+    svc, config_dict = await _config_service(
+        bound, "upd_roots", str(bound / "upd_roots" / "sources"), declare_vault
+    )
     section = dict(config_dict["vault"])
     section["storage_root"] = str(tmp_path / "elsewhere")
 
@@ -139,7 +147,7 @@ async def test_update_config_refuses_moving_a_root_outside(roots, tmp_path):
             )
 
 
-async def test_update_config_tolerates_an_unchanged_legacy_root(roots, tmp_path):
+async def test_update_config_tolerates_an_unchanged_legacy_root(roots, tmp_path, declare_vault):
     """TEST-SAGE-BH-158 (control): a vault already declared with a root
     outside the bound root still accepts an edit that leaves that root alone.
 
@@ -149,7 +157,7 @@ async def test_update_config_tolerates_an_unchanged_legacy_root(roots, tmp_path)
     bound, _default, _literal = roots
     legacy = tmp_path / "legacy_sources"
     legacy.mkdir()
-    svc, config_dict = _config_service(bound, "legacy_roots", str(legacy))
+    svc, config_dict = await _config_service(bound, "legacy_roots", str(legacy), declare_vault)
     section = dict(config_dict["vault"])
     section["name"] = "Renamed"
 
