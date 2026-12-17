@@ -1105,8 +1105,8 @@ vault_delay() {
   vault_remaining || return 1
   # Warm-up accepts fractional seconds. Never evaluate an environment
   # value as shell arithmetic or let a long interval exceed the deadline.
-  [[ "$1" =~ ^[0-9]+([.][0-9]+)?$ ]] || return 1
-  if awk -v delay="$1" -v left="$vault_left" 'BEGIN {exit !(delay * 1000 > left)}'; then
+  [[ "$1" =~ ^([0-9]+([.][0-9]*)?|[.][0-9]+)([eE][+-]?[0-9]+)?$ ]] || return 1
+  if LC_ALL=C awk -v delay="$1" -v left="$vault_left" 'BEGIN {exit !(delay * 1000 > left)}'; then
     "$PREFLIGHT_SLEEP_CMD" "$(vault_seconds "$vault_left")"
   else
     "$PREFLIGHT_SLEEP_CMD" "$1"

@@ -27,6 +27,7 @@ def _probe(
     expected: str = "ready",
     *,
     transfer_exit: int = 0,
+    interval: str | None = None,
 ) -> tuple[CompletedProcess[str], list[str]]:
     """Replay status, payload and elapsed milliseconds. A zero status fails transport."""
     (tmp_path / "now").write_text("0")
@@ -80,6 +81,7 @@ esac
     proc = _run(
         _base_env(
             "https://stub.invalid",
+            **({"PREFLIGHT_WARMUP_INTERVAL_SECONDS": interval} if interval is not None else {}),
             STATE=str(tmp_path),
             TRANSFER_EXIT=str(transfer_exit),
             PREFLIGHT_CHECKS="vault_load,retrieval_pg",
@@ -202,3 +204,20 @@ def test_incomplete_transfer_with_http_status_is_terminal(tmp_path: Path, status
     assert str(status) in detail and "curl 18" in detail
     assert _verdicts(proc.stdout) == {"vault_load": "FAIL", "retrieval_pg": "SKIP"}
     assert proc.returncode == 1
+
+
+@pytest.mark.parametrize("interval", [".1", "0.1"])
+def test_fractional_warmup_preserves_inventory_cadence(tmp_path: Path, interval: str) -> None:
+    proc, trace = _probe(
+        tmp_path, [(200, _PARTIAL, 0), (0, "-", 0), (200, _READY, 0)], interval=interval
+    )
+    assert proc.returncode == 0, proc.stdout
+    assert trace == [
+        "get 0 180.000",
+        "sleep 5",
+        "get 5000 175.000",
+        f"sleep {interval}",
+        "get 5100 174.900",
+        "https://stub.invalid/sage_vaults/ready/discover",
+        "https://stub.invalid/sage_vaults/ready/discover",
+    ]
