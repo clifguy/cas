@@ -19,7 +19,7 @@ and trust them over anything you remember. This skill deliberately does not
 repeat them. It carries only the decisions that span tools, which no single
 description can state.
 
-## Five rules
+## Six rules
 
 1. **Orient before acting.** Never filter, ingest, or answer on a vocabulary
    you assumed.
@@ -36,6 +36,12 @@ description can state.
    when the question goes beyond text, or ends in a claim that something is
    missing or broken, read the source. Never reconstruct a document by
    stitching search results together.
+6. **Combine search and graph traversal for substantive research.** Even
+   when search seems sufficient, check both directions from the principal
+   sources. When a document connects several topics, extract the evidence
+   for **each** link and carry its distinct contribution into the answer.
+   Follow the
+   [research procedure](reference/retrieval.md#researching-with-search-and-traversal).
 
 ## Orienting
 
@@ -80,11 +86,11 @@ for against the descriptions from `list_vaults`.
 
 | What the person wants | What to do |
 |---|---|
-| "What do we know about X" | Orient, then semantic search, then read the promising results in full |
+| "What do we know about X", "collect their views", "compare these", or "trace how this developed" | Combine search and traversal using the [research procedure](reference/retrieval.md#researching-with-search-and-traversal) |
 | "Find the doc about X" or "the one called Y" | Catalog mode with filters when the metadata is known; semantic search when it is not |
 | "List all X" or "every open Y" | Catalog mode with filters. Never use semantic search to enumerate; it will miss records and say nothing |
 | "An exact phrase or an identifier" | Keyword mode. Read its description first; its matching rules repay the minute |
-| "The latest version of X" | Find any member of the chain, then follow the supersedes edge to the head |
+| "The latest version of X" | Find any member of the chain, then use the chain call to resolve the head |
 | "What replaced this" or "what did this replace" | The chain call, not traversal |
 | "What relates to this" | Traversal |
 | "Are this document's dependencies met" | The preconditions check, rather than walking edges yourself |
@@ -95,8 +101,10 @@ for against the descriptions from `list_vaults`.
 
 ## Reading
 
-Read [retrieval guidance](reference/retrieval.md) for enumeration, version identity,
-literal edge anchors, large results, or retained binary source retrieval.
+Read [retrieval guidance](reference/retrieval.md) for substantive research,
+enumeration, version identity, literal edge anchors, large results, or retained
+binary source retrieval. A direct document or quotation lookup can stop once
+the requested source or passage is verified.
 
 - Whole document, text only: the projection call.
 - Links, formatting, styles, images, or any judgment about how a document is
