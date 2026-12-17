@@ -41,6 +41,8 @@ def job(name, number, steps):
 
 def github():
     path = args[1].split("/", 3)[3]
+    if path != "actions/jobs/2/logs":
+        assert "--allow-escape-sequences" not in args
     if path.startswith("deployments?"):
         sha = re.search(r"sha=([0-9a-f]+)", path)[1]
         return dump([dict(id=1 if sha == state["source"] else 2, environment="test-prod", sha=sha)])
@@ -51,10 +53,18 @@ def github():
             url = "https://example.test/job/99"
         return dump([dict(environment="test-prod", state="success", log_url=url)])
     if path == "actions/jobs/2/logs":
-        print(
-            "Recovery evidence commitment "
-            + ("0" * 64 if case == "wrong-commitment" else (commands / "commitment").read_text())
-        )
+        log = "\x1b[36mrun 20 preparation log marker\x1b[0m\n"
+        if case != "missing-commitment":
+            commitment = (
+                "0" * 64 if case == "wrong-commitment" else (commands / "commitment").read_text()
+            )
+            line = f"Recovery evidence commitment {commitment}\n"
+            log += line * (2 if case == "duplicate-commitment" else 1)
+        if "\x1b" in log and "--allow-escape-sequences" not in args:
+            print("response contains terminal escape sequences", file=sys.stderr)
+            raise SystemExit(1)
+        assert args[2:] == ["--allow-escape-sequences"]
+        sys.stdout.write(log)
         return
     if path.startswith("actions/workflows/ci.yml/runs?"):
         sha = os.environ["GITHUB_SHA"] if case != "wrong-ci" else "9" * 40

@@ -462,7 +462,12 @@ def prepared_roots(source: dict) -> dict[str, str]:
     verify_environment(detail["head_sha"], job)
     step = next(row for row in job["steps"] if row["name"] == step_name)
     records = private_records(run_id, attempt, "recovery", step)
-    log = run("gh", "api", f"repos/{env['GITHUB_REPOSITORY']}/actions/jobs/{job['id']}/logs")
+    log = run(
+        "gh",
+        "api",
+        f"repos/{env['GITHUB_REPOSITORY']}/actions/jobs/{job['id']}/logs",
+        "--allow-escape-sequences",
+    )
     if (
         len(re.findall(r"Recovery evidence commitment " + record_hash(records) + r"(?:\s|$)", log))
         != 1

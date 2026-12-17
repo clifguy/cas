@@ -291,6 +291,7 @@ class RecoveryRunner:
             timeout=25,
             check=False,
         )
+        assert "run 20 preparation log marker" not in result.stdout + result.stderr
         for line in (
             Path(self.env["GITHUB_ENV"]).read_text().splitlines()
             if Path(self.env["GITHUB_ENV"]).exists()
@@ -424,7 +425,17 @@ def test_prepared_pair_in_preview_apply_and_jobs(tmp_path, preparation, action, 
         ("rollback", "serving-drift", "Select deployment images and verify recovery eligibility"),
         (
             "rollback",
+            "missing-commitment",
+            "Select deployment images and verify recovery eligibility",
+        ),
+        (
+            "rollback",
             "wrong-commitment",
+            "Select deployment images and verify recovery eligibility",
+        ),
+        (
+            "rollback",
+            "duplicate-commitment",
             "Select deployment images and verify recovery eligibility",
         ),
         (
@@ -470,6 +481,10 @@ def test_recovery_workflow_refuses_before_apply(tmp_path, preparation, action, c
     failed, result = runner.event(action, case)
     assert failed == step, (failed, result)
     assert not (tmp_path / "create").exists()
+    if case in {"missing-commitment", "wrong-commitment", "duplicate-commitment"}:
+        assert result.stderr.strip() == (
+            "Recovery selection or eligibility failed. No rollout was approved by this step."
+        )
     if case == "unreviewed-source":
         assert not any(call[:3] == ["docker", "buildx", "build"] for call in runner.calls())
     if case == "preparation-scan-failed":
