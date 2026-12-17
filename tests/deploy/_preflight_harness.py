@@ -36,6 +36,7 @@ import os
 import re
 import shutil
 import subprocess
+import tempfile
 from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
@@ -155,13 +156,26 @@ def _run(
     """
     base = {"PATH": os.environ.get("PATH", ""), "HOME": os.environ.get("HOME", "")}
     base.update(env)
-    return subprocess.run(
-        [bash_bin or _BASH or "bash", str(_SCRIPT), *args],
-        capture_output=True,
-        text=True,
-        env=base,
-        timeout=timeout,
-    )
+    with tempfile.TemporaryDirectory() as directory:
+        # Existing literal-ID and empty-registry cases exercise a persistent
+        # shortfall. Advance to expiry on their first delay, never in real time.
+        if "vault_load" in base.get("PREFLIGHT_CHECKS", "").split(",") and not (
+            "PREFLIGHT_CLOCK_CMD" in base or "PREFLIGHT_SLEEP_CMD" in base
+        ):
+            root = Path(directory)
+            base["PREFLIGHT_CLOCK_CMD"] = _write_stub_cmd(
+                root, "clock", 'if [ -f "$0.done" ]; then echo 180000; else echo 0; fi\n'
+            )
+            base["PREFLIGHT_SLEEP_CMD"] = _write_stub_cmd(
+                root, "expire", 'touch "$PREFLIGHT_CLOCK_CMD.done"\n'
+            )
+        return subprocess.run(
+            [bash_bin or _BASH or "bash", str(_SCRIPT), *args],
+            capture_output=True,
+            text=True,
+            env=base,
+            timeout=timeout,
+        )
 
 
 def _verdicts(stdout: str) -> dict[str, str]:

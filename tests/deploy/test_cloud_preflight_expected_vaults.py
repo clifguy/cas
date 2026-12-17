@@ -293,26 +293,9 @@ def test_vault_load_does_not_trim_whitespace_around_ids(expected: str, bash_bin:
 def test_vault_load_requires_a_whole_id_not_a_substring(expected: str, bash_bin: str) -> None:
     """Only a whole advertised *id* satisfies the gate.
 
-    Three shapes that must not be credited, each pinning a different part of the
-    lookup pattern, and each verified by the mutation that admits it:
-
-    * ``ca``, a prefix of the advertised ``cas`` -- held by the closing quote.
-      Dropping it admits the prefix while the other two shapes stay green.
-    * ``as``, a suffix of the same id -- held by the left bound as a whole.
-      Reducing the pattern to a bare ``$v"`` admits the suffix while the prefix
-      stays green.
-    * ``Test``, which is no id at all: it is the *name* of the advertised ``test``
-      vault. Held by the pattern being keyed on ``"id"``. A rival matching any
-      quoted value, ``grep -qE "\\"$v\\""``, passes every other scenario in this
-      section and credits this expectation through ``"name":"Test"`` -- so without
-      this shape nothing pins that the gate reads ids rather than whatever the
-      registry happens to quote.
-
-    One rival is deliberately *not* claimed as excluded by any single shape here.
-    Dropping only the opening quote (``…:[[:space:]]*$v"``) leaves a pattern that
-    cannot match any JSON string value, since the quote opening the advertised
-    value still sits between the colon and the id; it is caught by the happy-path
-    and null-element scenarios above rather than by this one.
+    The decoded inventory advertises the ID ``cas``. Neither its prefix ``ca``
+    nor its suffix ``as`` is a complete ID. The second vault has name ``Test``
+    and ID ``test``. Matching the name or ignoring case would credit ``Test``.
     """
     with serve(_green) as url:
         proc = _run(
@@ -339,37 +322,10 @@ def test_vault_load_requires_a_whole_id_not_a_substring(expected: str, bash_bin:
 def test_vault_load_treats_a_metacharacter_id_as_a_literal(expected: str, bash_bin: str) -> None:
     """An expected id is compared as a string, never evaluated as a pattern.
 
-    The lookup has to assert the surrounding JSON shape, and a regular
-    expression is how it does so -- but an expected id interpolated into that
-    expression is read as pattern syntax too. An id carrying a metacharacter
-    then matches an advertised id it is not equal to, and the gate credits a
-    vault that never loaded. That is the one direction of error a preflight
-    cannot afford: an operator reads a green vault_load as proof the named vault
-    is serving.
-
-    None of these shapes is an id anyone means to type; they are what an
-    operator-edited list can acquire by accident. Each pins a different escape
-    class, so no partial fix passes the set:
-
-    * ``c.s`` -- an unescaped ``.`` spans the advertised ``cas``. Excluded by
-      escaping ``.`` alone.
-    * ``.*`` -- the same defect at its widest: satisfied by *whatever* loaded,
-      so a gate naming a specific vault stops naming one at all. Also excluded
-      by escaping ``.``, and carried because it shows the severity rather than
-      the mechanism.
-    * ``cas|test`` -- alternation, whose left branch matches through the
-      advertised ``cas``. Survives an escape covering only ``.`` and ``*``, so
-      it separates a partial escape from a literal comparison.
-    * ``ca[s]`` -- a bracket expression. Survives an escape covering ``.``,
-      ``*`` and ``|``, and is the shape a hand-rolled character-class escape is
-      likeliest to mangle.
-
-    Every shape is credited by an unescaped interpolation, so the set is red
-    against a pattern-matching lookup and green only once the comparison is
-    literal. The scenario is a differential in the same sense as its siblings:
-    a lookup that simply failed everything would satisfy it, and what excludes
-    that is the happy-path scenario above, which can only stay green if a
-    genuine id still resolves.
+    The registry advertises ``cas`` and ``test``. A regular expression could
+    match those IDs using a dot, wildcard, alternation or bracket expression.
+    None of the four expected strings occurs as a complete ID here. The
+    positive case below supplies a registry that actually advertises ``c.s``.
     """
     with serve(_green) as url:
         proc = _run(
@@ -693,10 +649,8 @@ def test_vault_load_credits_an_advertised_id_that_carries_a_metacharacter(bash_b
     separates them, and they part in the direction that matters: a rule keyed on
     the characters in an id reports a vault absent while it is serving.
 
-    Unlike its siblings this scenario is not red against the pattern-matching
-    lookup it replaces -- a regular expression also matches its own literal
-    text. It is a guard rather than a detector, and the mutation it answers is
-    a comparison narrowed to slug-shaped ids rather than one made literal.
+    A lookup that restricts IDs to slug characters would reject ``c.s``
+    even when the decoded inventory contains that exact ID.
     """
     with serve(_green_metacharacter_vault) as url:
         proc = _run(
