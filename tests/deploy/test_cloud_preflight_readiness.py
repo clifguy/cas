@@ -28,6 +28,7 @@ def _probe(
     *,
     transfer_exit: int = 0,
     interval: str | None = None,
+    checks: str = "vault_load,retrieval_pg",
 ) -> tuple[CompletedProcess[str], list[str]]:
     """Replay status, payload and elapsed milliseconds. A zero status fails transport."""
     (tmp_path / "now").write_text("0")
@@ -52,8 +53,12 @@ echo $(( $(cat now) + ms )) > now
         "request",
         r"""
 cd "$STATE"
+authenticated=no
 while [ "$#" -gt 1 ]; do
   case "$1" in
+    -H)
+      if [ "$2" = "Authorization: Bearer test-token" ]; then authenticated=yes; fi
+      shift ;;
     -o) out=$2; shift ;;
     --max-time) cap=$2; shift ;;
     --data) data=$2; shift ;;
@@ -62,6 +67,11 @@ while [ "$#" -gt 1 ]; do
 done
 case "$1" in
   */sage_vaults)
+    if [ "$authenticated" != yes ]; then
+      echo unauthorized >> trace
+      echo 401
+      exit 0
+    fi
     echo "get $(cat now) $cap" >> trace
     read -r status cost body < steps || exit 7
     tail -n +2 steps > rest && mv rest steps
@@ -84,7 +94,7 @@ esac
             **({"PREFLIGHT_WARMUP_INTERVAL_SECONDS": interval} if interval is not None else {}),
             STATE=str(tmp_path),
             TRANSFER_EXIT=str(transfer_exit),
-            PREFLIGHT_CHECKS="vault_load,retrieval_pg",
+            PREFLIGHT_CHECKS=checks,
             PREFLIGHT_EXPECTED_VAULTS=expected,
             PREFLIGHT_CURL_CMD=curl,
             PREFLIGHT_SLEEP_CMD=sleep,
@@ -221,3 +231,22 @@ def test_fractional_warmup_preserves_inventory_cadence(tmp_path: Path, interval:
         "https://stub.invalid/sage_vaults/ready/discover",
         "https://stub.invalid/sage_vaults/ready/discover",
     ]
+
+
+def test_failed_inventory_skips_every_vault_reader(tmp_path: Path) -> None:
+    """Even if another request would succeed, a failed gate stops dependent reads."""
+    readers = (
+        "retrieval_pg",
+        "core_api_vault_reads",
+        "core_api_document_reads",
+        "core_api_parse_filename",
+    )
+    proc, trace = _probe(
+        tmp_path,
+        [(403, "private-body", 0), (200, _READY, 0)],
+        checks=",".join(("vault_load", *readers)),
+    )
+    assert proc.returncode == 1
+    assert "403" in _detail(proc.stdout, "vault_load")
+    assert trace == ["get 0 180.000"]
+    assert _verdicts(proc.stdout) == {"vault_load": "FAIL", **dict.fromkeys(readers, "SKIP")}
