@@ -5,6 +5,40 @@ pagination and response fields. Use catalog enumeration for every matching recor
 semantic search discovers relevance and cannot establish completeness. Use keyword
 search for exact text, then read projections or exact stored heading paths.
 
+## Researching with search and traversal
+
+Use this procedure for substantive topical research, thorough collection of
+evidence, reconstruction of a person's views, comparison, intellectual history,
+or synthesis. Direct document and quotation lookups can use search and a source
+read alone. Use catalog enumeration for exhaustive lists and the chain operation
+for version history.
+
+1. **Discover the vocabulary and find primary sources.** Use `list_edge_types`
+   on the target vault to learn the declared types, meanings and resolution
+   policies. Use semantic, keyword and catalog retrieval as appropriate to
+   establish primary sources independently for each topic. Read the principal
+   sources and resolve the versions relevant to the question. Distinguish
+   historical evidence from the author's current position.
+2. **Walk one hop in both directions from each principal source.** Check the
+   inbound and outbound results for edge type, direction, rationale and version
+   context. If relevant revisions could have different neighborhoods, compare
+   them using the specific versions. Apply the served traversal contract for
+   effective edges, masking and truncation. See
+   [effective edges versus stored anchors](#effective-edges-versus-stored-anchors)
+   when literal anchors or masked relationships matter. Report material gaps if
+   traversal is unavailable or results remain incomplete.
+3. **Compare neighborhoods and follow promising paths.** Look for shared sources
+   and connections between principal sources. Follow evidence of development,
+   revision, influence, application, exemplification, documentary support or
+   tension when it could change the account. Use the selected vault's vocabulary
+   and stop expanding once further hops add no material evidence.
+4. **Read and reconcile the evidence before drafting.** Read connected documents
+   to verify what they contribute. Reconcile additions, qualifications and
+   contradictions with the primary sources. Attribute the author's testimony
+   to the author and identify your interpretations as such. A defensible new
+   synthesis can go beyond recorded edges. Explain its evidentiary basis and
+   identify connections the records explicitly establish.
+
 ## Enumerating and identifying current documents
 
 Request light records for large sweeps, paginate through the declared total/cursor,
