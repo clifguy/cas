@@ -33,11 +33,16 @@ for version history.
    tension when it could change the account. Use the selected vault's vocabulary
    and stop expanding once further hops add no material evidence.
 4. **Read and reconcile the evidence before drafting.** Read connected documents
-   to verify what they contribute. Reconcile additions, qualifications and
-   contradictions with the primary sources. Attribute the author's testimony
-   to the author and identify your interpretations as such. A defensible new
-   synthesis can go beyond recorded edges. Explain its evidentiary basis and
-   identify connections the records explicitly establish.
+   to verify what they contribute. For a shared source, check each connection
+   separately. A passage that explains one link may leave another unexplained.
+   Compare the evidence for each topic with its primary sources. Distinguish
+   where an idea came from, how it changed and how people used or received it.
+   Keep the author's testimony distinct from your interpretation. Explain
+   which connections the records establish and what supports any new
+   synthesis you propose.
+5. **Check the draft against those findings.** Make sure each material
+   addition, qualification or contradiction survives in the answer with
+   its attribution intact. If the evidence leaves a conflict open, say so.
 
 ## Enumerating and identifying current documents
 
