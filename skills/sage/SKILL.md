@@ -38,7 +38,9 @@ description can state.
    stitching search results together.
 6. **Combine search and graph traversal for substantive research.** Even
    when search seems sufficient, check both directions from the principal
-   sources and verify the connected evidence. Follow the
+   sources. When a document connects several topics, extract the evidence
+   for **each** link and carry its distinct contribution into the answer.
+   Follow the
    [research procedure](reference/retrieval.md#researching-with-search-and-traversal).
 
 ## Orienting

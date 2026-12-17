@@ -32,17 +32,23 @@ for version history.
    revision, influence, application, exemplification, documentary support or
    tension when it could change the account. Use the selected vault's vocabulary
    and stop expanding once further hops add no material evidence.
-4. **Read and reconcile the evidence before drafting.** Read connected documents
-   to verify what they contribute. For a shared source, check each connection
-   separately. A passage that explains one link may leave another unexplained.
-   Compare the evidence for each topic with its primary sources. Distinguish
-   where an idea came from, how it changed and how people used or received it.
-   Keep the author's testimony distinct from your interpretation. Explain
-   which connections the records establish and what supports any new
-   synthesis you propose.
-5. **Check the draft against those findings.** Make sure each material
-   addition, qualification or contradiction survives in the answer with
-   its attribution intact. If the evidence leaves a conflict open, say so.
+4. **Read connected documents and match passages to links.** For a source
+   shared by several topics, make a short evidence list before moving on.
+   Give each link its own entry with the topic, the supporting passage and
+   what it adds or changes. Look through the whole source for each topic.
+   If the first passage explains only one link, search within the document
+   for the other topic's terms, titles and distinctive phrases. Flag any
+   link the text does not substantiate.
+5. **Reconcile the evidence for each topic.** Trace a recurring phrase or
+   idea back to its earliest documented source. Distinguish who originated
+   it, who conveyed it and who later shaped its interpretation or use.
+   Credit only the roles the evidence supports. Keep firsthand testimony
+   distinct from your interpretation and leave unresolved conflicts open.
+6. **Use the evidence list when writing.** Include each material finding
+   from a shared source where it bears on that topic, with its attribution.
+   Check the finished answer against each entry for lost qualifications,
+   contradictions or changes of mind. Explain which connections the
+   records establish and what supports any new synthesis you propose.
 
 ## Enumerating and identifying current documents
 
