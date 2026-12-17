@@ -138,7 +138,11 @@ Use this procedure after the skill source merges. Follow the
    and compare their manifests and upload archives. Record the source commit,
    release stamp, manifest SHA-256 and ZIP SHA-256 separately.
 3. Rebuild each [workflow bundle](../development/distribution/README.md) that
-   selects the personal skill. For a skill-only update, retain the reviewed
+   selects the personal skill. Review the step 2 manifest against the approved
+   source commit, release stamp and file hashes. Use that verified package for
+   `--sage-personal-manifest` and its reviewed digest for `--sage-manifest-sha256`.
+   The example still pins the prior release until step 6.
+   For a skill-only update, retain the reviewed
    workflow sources and confirm that only the SAGE selection changed. Rehearse
    installation, verification and rollback on copies of each target type.
 4. During the authorized upgrade, pause affected workflows. Apply and verify
