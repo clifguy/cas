@@ -195,6 +195,10 @@ _curl_once() { # curl-arg...
   else
     rc=$?
   fi
+  # Preserve both signals for readiness. Curl may receive an HTTP status
+  # before the body transfer fails. Other checks keep their original policy.
+  CURL_STATUS="$code"
+  CURL_EXIT="$rc"
   if [ "$rc" -ne 0 ]; then
     HTTP_CODE=000
     HTTP_DIAG="$(curl_exit_reason "$rc")"
@@ -212,6 +216,10 @@ _warmup_request() {
   if [ "$bounded" = yes ]; then
     vault_remaining || return 1
     _curl_once --max-time "$(vault_seconds "$vault_left")" "$@"
+    if [ "$CURL_EXIT" -ne 0 ] && [[ "$CURL_STATUS" =~ ^[1-5][0-9][0-9]$ ]]; then
+      HTTP_CODE="$CURL_STATUS"
+      HTTP_DIAG="incomplete transfer (curl $CURL_EXIT)"
+    fi
   else
     _curl_once "$@"
   fi
@@ -1121,7 +1129,8 @@ def unique(items):
     return obj
 
 try:
-    data = json.load(sys.stdin, parse_constant=reject, object_pairs_hook=unique)
+    body = sys.stdin.buffer.read().decode("utf-8")
+    data = json.loads(body, parse_constant=reject, object_pairs_hook=unique)
     rows = data["vaults"]
     if not isinstance(rows, list) or type(data["count"]) is not int or data["count"] != len(rows):
         raise ValueError
@@ -1147,6 +1156,10 @@ check_vault_load() {
     vault_remaining || break
     printf 'preflight: vault_load attempt=%s elapsed=%ss HTTP %s\n' \
       "$attempt" "$(vault_seconds "$vault_elapsed")" "$HTTP_CODE" >&2
+    if [ "$CURL_EXIT" -ne 0 ] && [ "$HTTP_CODE" != 000 ]; then
+      DETAIL_MSG="/sage_vaults HTTP $HTTP_CODE with incomplete transfer"
+      return 1
+    fi
     if [ "$HTTP_CODE" != 200 ]; then
       DETAIL_MSG="expected 200 from /sage_vaults, got $HTTP_CODE"
       return 1
@@ -1973,9 +1986,9 @@ run_check() { # id fn
     2) status=SKIP ;;
     *) status=FAIL ;;
   esac
-  # A connection-level failure (000) leaves HTTP_DIAG naming curl's decoded exit
+  # A failed transfer leaves HTTP_DIAG naming curl's decoded exit
   # reason; surface it on the FAIL line so an opaque 000 becomes a diagnosis.
-  # Empty on a real HTTP status, so a genuine 4xx/5xx is never mislabeled.
+  # Empty for completed transfers, including intact 4xx/5xx responses.
   if [ "$status" = FAIL ] && [ -n "$HTTP_DIAG" ]; then
     DETAIL_MSG="$DETAIL_MSG [last probe: $HTTP_DIAG]"
   fi

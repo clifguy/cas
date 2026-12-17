@@ -1287,7 +1287,7 @@ def test_retrieval_pg_fails_on_postgres_down() -> None:
 
 @_NEEDS_RUNTIME
 def test_kv_anthropic_skips_when_vault_load_fails() -> None:
-    """/health green but /sage_vaults empty == startup aborted: vault_load FAILs,
+    """A green /health with an empty inventory through expiry fails vault_load,
     and its downstream qualifiers SKIP (not FAIL) so one root cause does not
     over-paint the matrix.
     """
@@ -1301,6 +1301,7 @@ def test_kv_anthropic_skips_when_vault_load_fails() -> None:
     with serve(empty_vaults) as url:
         proc = _run(_base_env(url, PREFLIGHT_CHECKS=checks))
     verdicts = _verdicts(proc.stdout)
+    assert "elapsed=180.000s" in proc.stderr
     assert proc.returncode != 0, "an empty registry must fail the run via vault_load"
     assert verdicts.get("liveness") == "PASS", verdicts
     assert verdicts.get("vault_load") == "FAIL", verdicts

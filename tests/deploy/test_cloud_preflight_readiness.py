@@ -16,18 +16,24 @@ from tests.deploy._preflight_harness import (
 
 pytestmark = _NEEDS_BASH
 
-_EMPTY = '{"vaults":[],"count":0}'
-_PARTIAL = '{"vaults":[{"id":"early"}],"count":1}'
-_READY = '{"vaults":[{"id":"ready"},{"id":"early"}],"count":2}'
+_EMPTY = '{"vaults":[],"count":0,"note":"private-body"}'
+_PARTIAL = '{"vaults":[{"id":"early","description":"private-body"}],"count":1}'
+_READY = '{"vaults":[{"id":"ready","description":"private-body"},{"id":"early"}],"count":2}'
 
 
 def _probe(
-    tmp_path: Path, steps: list[tuple[int, str, int]], expected: str = "ready"
+    tmp_path: Path,
+    steps: list[tuple[int, str, int]],
+    expected: str = "ready",
+    *,
+    transfer_exit: int = 0,
 ) -> tuple[CompletedProcess[str], list[str]]:
     """Replay status, payload and elapsed milliseconds. A zero status fails transport."""
     (tmp_path / "now").write_text("0")
-    (tmp_path / "steps").write_text(
-        "".join(f"{status} {cost} {body}\n" for status, body, cost in steps)
+    (tmp_path / "steps").write_bytes(
+        "".join(f"{status} {cost} {body}\n" for status, body, cost in steps).encode(
+            "utf-8", "surrogateescape"
+        )
     )
     clock = _write_stub_cmd(tmp_path, "clock", 'cat "$STATE/now"\n')
     sleep = _write_stub_cmd(
@@ -61,7 +67,8 @@ case "$1" in
     echo $(( $(cat now) + cost )) > now
     [ "$status" != 0 ] || exit 7
     printf '%s' "$body" > "$out"
-    echo "$status" ;;
+    echo "$status"
+    exit "$TRANSFER_EXIT" ;;
   */discover)
     echo "$1" >> trace
     echo '{"total_available":3}' > "$out"
@@ -74,6 +81,7 @@ esac
         _base_env(
             "https://stub.invalid",
             STATE=str(tmp_path),
+            TRANSFER_EXIT=str(transfer_exit),
             PREFLIGHT_CHECKS="vault_load,retrieval_pg",
             PREFLIGHT_EXPECTED_VAULTS=expected,
             PREFLIGHT_CURL_CMD=curl,
@@ -173,3 +181,24 @@ def test_late_success_cannot_pass(tmp_path: Path) -> None:
     assert trace == ["get 0 180.000", "sleep 5", "get 5000 175.000"]
     assert "missing expected id(s): ready" in _detail(proc.stdout, "vault_load")
     assert _verdicts(proc.stdout)["retrieval_pg"] == "SKIP"
+
+
+def test_invalid_utf8_ends_readiness(tmp_path: Path) -> None:
+    # surrogateescape writes a literal 0xff inside an otherwise valid inventory.
+    invalid = _EMPTY.replace("private-body", "private-body\udcff")
+    proc, trace = _probe(tmp_path, [(200, invalid, 0)])
+    assert trace == ["get 0 180.000"]
+    assert "malformed" in _detail(proc.stdout, "vault_load")
+    assert _verdicts(proc.stdout) == {"vault_load": "FAIL", "retrieval_pg": "SKIP"}
+    assert proc.returncode == 1
+
+
+@pytest.mark.parametrize("status", [200, 403, 503])
+def test_incomplete_transfer_with_http_status_is_terminal(tmp_path: Path, status: int) -> None:
+    # Curl can receive a complete status line and still exit 18 (short body).
+    proc, trace = _probe(tmp_path, [(status, _READY, 0)], transfer_exit=18)
+    assert trace == ["get 0 180.000"]
+    detail = _detail(proc.stdout, "vault_load")
+    assert str(status) in detail and "curl 18" in detail
+    assert _verdicts(proc.stdout) == {"vault_load": "FAIL", "retrieval_pg": "SKIP"}
+    assert proc.returncode == 1
