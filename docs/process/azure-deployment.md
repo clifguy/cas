@@ -882,6 +882,20 @@ discovery-`200` control proves the edge is genuinely live, not a blanket edge
 failure that makes everything look "as predicted"). It **reports; it never
 fixes** — a verification artifact, not a deploy step.
 
+For ordinary and migration deployments, Azure convergence can precede vault
+discovery. The `vault_load` check probes immediately and polls every five
+seconds only when a valid HTTP 200 inventory is empty or lacks an expected
+ID from the configured list. Without a list, one vault suffices.
+A single 180-second deadline includes requests and connection warm-up.
+HTTP errors (including 401 and 403) and malformed inventories fail immediately.
+The probe uses Python 3 for JSON validation and monotonic time. Check the
+attempt and elapsed-time log for missing IDs or an empty inventory. On timeout
+the matrix reports the last shortfall and dependent checks skip. Only the
+successful inventory supplies the vault for subsequent reads.
+
+A manual pass cannot make a failed workflow eligible for recovery. Verify the
+successful workflow and its recovery evidence before selecting a source run.
+
 The deploy pipeline runs it as the final stage, minting the bearer token from the
 deploy identity. It signs in to Azure again immediately before the preflight: the
 federated sign-in's client assertion is accepted for only a few minutes, every

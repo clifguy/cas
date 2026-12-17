@@ -90,9 +90,9 @@
 #   PREFLIGHT_EXPECTED_PG_MAJOR  the declared Postgres major the live server is
 #                              held to, and PREFLIGHT_RESOURCE_GROUP the group to
 #                              probe. Passed in rather than read from
-#                              versions.json here, so this script parses no JSON
-#                              and stays seamable offline.
-#   PREFLIGHT_SLEEP_CMD        warm-up retry delay command (default: sleep)
+#                              versions.json here.
+#   PREFLIGHT_SLEEP_CMD        retry delay command (default: sleep)
+#   PREFLIGHT_CLOCK_CMD        offline readiness clock in monotonic milliseconds
 #   PREFLIGHT_WARMUP_MAX_ATTEMPTS   shared budget of connection-level (000) probe
 #                              retries before the gate fails (default: 36)
 #   PREFLIGHT_WARMUP_INTERVAL_SECONDS  seconds between warm-up retries
@@ -206,10 +206,26 @@ _curl_once() { # curl-arg...
   HTTP_HEADERS="$(cat "$WORKDIR/headers" 2>/dev/null || true)"
 }
 
+# Only the inventory gate opts in. Its dynamically scoped clock is shared
+# across polls; the run-wide 000 retry counter still belongs to the transport.
+_warmup_request() {
+  if [ "$bounded" = yes ]; then
+    vault_remaining || return 1
+    _curl_once --max-time "$(vault_seconds "$vault_left")" "$@"
+  else
+    _curl_once "$@"
+  fi
+}
+
 # Probe with the warm-up retry. Returns as soon as any real status arrives;
 # retries only a connection-level 000, drawing on the shared budget.
 _probe_with_warmup() { # curl-arg...
-  _curl_once "$@"
+  local bounded=no
+  if [ "$1" = --vault-readiness ]; then
+    bounded=yes
+    shift
+  fi
+  _warmup_request "$@" || return 1
   [ "$HTTP_CODE" != 000 ] && return 0
   if [ -z "$WARMUP_BUDGET_REMAINING" ]; then
     WARMUP_BUDGET_REMAINING="$PREFLIGHT_WARMUP_MAX_ATTEMPTS"
@@ -222,8 +238,12 @@ _probe_with_warmup() { # curl-arg...
   fi
   while [ "$WARMUP_BUDGET_REMAINING" -gt 0 ]; do
     WARMUP_BUDGET_REMAINING=$((WARMUP_BUDGET_REMAINING - 1))
-    $PREFLIGHT_SLEEP_CMD "$PREFLIGHT_WARMUP_INTERVAL_SECONDS"
-    _curl_once "$@"
+    if [ "$bounded" = yes ]; then
+      vault_delay "$PREFLIGHT_WARMUP_INTERVAL_SECONDS" || return 1
+    else
+      $PREFLIGHT_SLEEP_CMD "$PREFLIGHT_WARMUP_INTERVAL_SECONDS"
+    fi
+    _warmup_request "$@" || return 1
     [ "$HTTP_CODE" != 000 ] && return 0
   done
   return 0
@@ -1050,24 +1070,112 @@ stack_config_abstraction_provider() {
     | head -1 | sed -E 's/.*"([^"]*)"$/\1/'
 }
 
+# Monotonic milliseconds. The offline harness advances its clock on simulated
+# requests and sleeps, including the transport retries inside a single poll.
+vault_now() {
+  if [ -n "${PREFLIGHT_CLOCK_CMD:-}" ]; then
+    "$PREFLIGHT_CLOCK_CMD"
+  else
+    python3 -c 'import time; print(time.monotonic_ns() // 1000000)'
+  fi
+}
+
+vault_remaining() {
+  local now
+  now="$(vault_now)" || return 1
+  [[ "$now" =~ ^[0-9]+$ ]] || return 1
+  vault_elapsed=$((now - vault_start))
+  vault_left=$((180000 - vault_elapsed))
+  [ "$vault_left" -gt 0 ]
+}
+
+vault_seconds() {
+  printf '%d.%03d' "$(($1 / 1000))" "$(($1 % 1000))"
+}
+
+vault_delay() {
+  vault_remaining || return 1
+  # Warm-up accepts fractional seconds. Never evaluate an environment
+  # value as shell arithmetic or let a long interval exceed the deadline.
+  [[ "$1" =~ ^[0-9]+([.][0-9]+)?$ ]] || return 1
+  if awk -v delay="$1" -v left="$vault_left" 'BEGIN {exit !(delay * 1000 > left)}'; then
+    "$PREFLIGHT_SLEEP_CMD" "$(vault_seconds "$vault_left")"
+  else
+    "$PREFLIGHT_SLEEP_CMD" "$1"
+  fi
+}
+
+# Read the original bytes. A stray "id" elsewhere in a response is not a
+# vault, and malformed data must never be mistaken for a loading registry.
+vault_ids() {
+  python3 -c '
+import json, sys
+
+def reject(value):
+    raise ValueError
+
+def unique(items):
+    obj = dict(items)
+    if len(obj) != len(items):
+        raise ValueError
+    return obj
+
+try:
+    data = json.load(sys.stdin, parse_constant=reject, object_pairs_hook=unique)
+    rows = data["vaults"]
+    if not isinstance(rows, list) or type(data["count"]) is not int or data["count"] != len(rows):
+        raise ValueError
+    ids = [row["id"] for row in rows]
+    if any(not isinstance(v, str) or not v or any(ord(c) < 32 or ord(c) == 127 for c in v)
+           for v in ids) or len(set(ids)) != len(ids):
+        raise ValueError
+    print("\n".join(ids))
+except (KeyError, TypeError, ValueError, RecursionError):
+    sys.exit(1)
+' < "$WORKDIR/body" 2>/dev/null
+}
+
 check_vault_load() {
-  http_get "$SAGE_BASE_URL/sage_vaults" "$AUTH_TOKEN"
-  if [ "$HTTP_CODE" != 200 ]; then
-    DETAIL_MSG="expected 200 from /sage_vaults, got $HTTP_CODE"
+  local vault_start vault_elapsed=0 vault_left attempt=0 ids shortfall=""
+  if ! vault_start="$(vault_now)" || ! [[ "$vault_start" =~ ^[0-9]+$ ]]; then
+    DETAIL_MSG="readiness clock unavailable"
     return 1
   fi
-  local count ids missing v advertised found
-  count="$(printf '%s' "$HTTP_BODY" | grep -o '"id"' | wc -l | tr -d ' ')"
-  # The advertised ids, one per line. The JSON shape is asserted here, against
-  # the body, and nowhere near an operator-supplied value.
-  ids="$(printf '%s' "$HTTP_BODY" \
-    | grep -oE '"id"[[:space:]]*:[[:space:]]*"[^"]*"' \
-    | sed -E 's/.*"([^"]*)"$/\1/')"
-  VAULT_FIRST_ID="$(printf '%s\n' "$ids" | head -1)"
-  if [ "$count" -lt 1 ]; then
-    DETAIL_MSG="/sage_vaults 200 but zero vaults (startup likely aborted -- contrast with /health green)"
+  while :; do
+    _probe_with_warmup --vault-readiness -H "Authorization: Bearer $AUTH_TOKEN" "$SAGE_BASE_URL/sage_vaults" || break
+    attempt=$((attempt + 1))
+    vault_remaining || break
+    printf 'preflight: vault_load attempt=%s elapsed=%ss HTTP %s\n' \
+      "$attempt" "$(vault_seconds "$vault_elapsed")" "$HTTP_CODE" >&2
+    if [ "$HTTP_CODE" != 200 ]; then
+      DETAIL_MSG="expected 200 from /sage_vaults, got $HTTP_CODE"
+      return 1
+    fi
+    if ! ids="$(vault_ids)"; then
+      DETAIL_MSG="malformed /sage_vaults inventory"
+      return 1
+    fi
+    if vault_inventory_ready "$ids"; then
+      vault_remaining || break
+      VAULT_FIRST_ID="${ids%%$'\n'*}"
+      return 0
+    fi
+    shortfall="$DETAIL_MSG"
+    printf 'preflight: vault_load %s\n' "$shortfall" >&2
+    vault_delay 5 || break
+  done
+  DETAIL_MSG="vault readiness stopped after $(vault_seconds "$vault_elapsed")s: ${shortfall:-no successful inventory}"
+  printf 'preflight: vault_load attempts=%s elapsed=%ss %s\n' "$attempt" "$(vault_seconds "$vault_elapsed")" "$DETAIL_MSG" >&2
+  return 1
+}
+
+vault_inventory_ready() {
+  local ids="$1" count missing v advertised found
+  if [ -z "$ids" ]; then
+    DETAIL_MSG="/sage_vaults 200 but zero vaults"
     return 1
   fi
+  count="$(printf '%s\n' "$ids" | wc -l | tr -d ' ')"
   missing=""
   local IFS=','
   # The list is split on the comma alone. Pathname expansion is suppressed for
@@ -1105,13 +1213,8 @@ check_vault_load() {
 
 check_retrieval_pg() {
   local vid total ctrl
-  vid="$VAULT_FIRST_ID"
-  if [ -z "$vid" ]; then
-    http_get "$SAGE_BASE_URL/sage_vaults" "$AUTH_TOKEN"
-    vid="$(printf '%s' "$HTTP_BODY" \
-      | grep -oE '"id"[[:space:]]*:[[:space:]]*"[^"]*"' | head -1 \
-      | sed -E 's/.*"([^"]*)"$/\1/')"
-  fi
+  resolve_probe_vault
+  vid="$PROBE_VAULT_ID"
   if [ -z "$vid" ]; then
     DETAIL_MSG="skipped: no vault id available to probe (vault_load produced none)"
     return 2
@@ -1181,7 +1284,7 @@ SWEEP_TOLERATED=""
 # registry is vault_load's failure to name, not theirs.
 resolve_probe_vault() {
   PROBE_VAULT_ID="$VAULT_FIRST_ID"
-  [ -n "$PROBE_VAULT_ID" ] && return 0
+  [ -n "$(get_result vault_load)" ] && return 0
   http_get "$SAGE_BASE_URL/sage_vaults" "$AUTH_TOKEN"
   [ "$HTTP_CODE" = 200 ] || return 0
   PROBE_VAULT_ID="$(printf '%s' "$HTTP_BODY" \
@@ -1679,7 +1782,7 @@ register transfer_download_gate check_transfer_download_gate \
   "410 (not 401/404) proves the templated operation + no-base policy + app token gate together"
 register vault_load check_vault_load \
   "/sage_vaults lists >=1 vault including the expected ids" \
-  "contrast with /health-green: empty here means startup aborted"
+  "contrast with /health-green: an empty registry after 180s fails readiness"
 register retrieval_pg check_retrieval_pg \
   "catalog discover 200 with total_available (a real SQL query ran)" \
   "a deterministic probe must be rejected 4xx, proving requests are processed not blanket-statused"

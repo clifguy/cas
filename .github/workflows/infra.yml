@@ -542,7 +542,7 @@ jobs:
           # is rejected at the edge.
           #
           # The declared Postgres major is read here rather than inside the
-          # preflight script, which parses no JSON so it stays seamable offline.
+          # preflight script, so the probe needs no repository version manifest.
           # The check it feeds is the one gate that asks the deployed server
           # rather than comparing tracked files with each other: the repository
           # can be entirely self-consistent about a major the live server does
