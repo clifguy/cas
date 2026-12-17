@@ -125,6 +125,39 @@ files were present and the stamp was correct. `SKILL.md` had lost one blank line
 frontmatter, so its hash did not match the manifest; the other six files did. Check that
 file by its stamp and a text comparison.
 
+## Releasing an update to existing consumers
+
+Use this procedure after the skill source merges. Follow the
+[migration and acceptance gates](migration.md) for authorization and testing.
+
+1. Inventory both personal roots, each managed workflow installation (including
+   active worktrees), and each account with an uploaded skill. Record the approved
+   targets, current receipts and rollback package. Flag mismatched pins, local
+   changes and historical snapshots separately.
+2. Build twice from the same clean commit with release tags. Verify both packages
+   and compare their manifests and upload archives. Record the source commit,
+   release stamp, manifest SHA-256 and ZIP SHA-256 separately.
+3. Rebuild each [workflow bundle](../development/distribution/README.md) that
+   selects the personal skill. For a skill-only update, retain the reviewed
+   workflow sources and confirm that only the SAGE selection changed. Rehearse
+   installation, verification and rollback on copies of each target type.
+4. During the authorized upgrade, pause affected workflows. Apply and verify
+   the personal packages first. Refresh each workflow plan against the resulting
+   inventory, especially when both installers share a skills directory. Review
+   any drift before applying. Verify every bundle and run its capability check
+   for each supported runtime, then perform live read-only discovery in fresh
+   sessions. Record transaction IDs and refresh applicable activation receipts.
+5. Replace the existing skill in each approved Gemini and Claude account with
+   the same verified ZIP. Check the saved copy using the host guidance above.
+   Record each account separately, including any pending verification.
+6. Update the distribution guide's source commit, release stamp and both
+   manifest digest occurrences in a follow-up PR. Keep generated packages and
+   local receipts out of Git. Obtain separate merge authorization.
+
+If reverting, restore workflow bundles before personal packages using the
+recorded transactions. Restore the prior receipts and uploaded copies, repeat
+verification, and reconcile the published pin before resuming affected workflows.
+
 ## Later cutover gate
 
 This source change prepares packages and trials only. Active installation, pointer
