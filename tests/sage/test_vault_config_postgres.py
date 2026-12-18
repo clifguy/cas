@@ -724,6 +724,7 @@ async def test_config_update_locks_documents_before_definitions(
         ):
             update = tasks.create_task(client.put(f"/sage_vaults/{VAULT}/config", json=body))
             await paused.wait()
+            assert not resume.is_set() and not update.done()
             async with connection.transaction():
                 await connection.execute("SET LOCAL lock_timeout = '2s'")
                 await connection.execute("LOCK TABLE b3_vault.documents IN ACCESS EXCLUSIVE MODE")

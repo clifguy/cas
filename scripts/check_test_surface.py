@@ -158,6 +158,10 @@ _CONFORMANCE_STREAMS: Final[str] = (
 )
 
 KNOWN_TEST_REMOVALS: Final[dict[str, str]] = {
+    "tests/sage/test_tier3_unique_activation.py::"
+    "test_create_vault_retries_a_build_that_failed_at_load": (
+        "Unique indexes are built once inside the creation transaction (CAS-ADR-063)"
+    ),
     **{
         "tests/infra/test_job_poll_budgets.py::"
         + name: "The infrastructure workflow no longer polls conversion (CAS-ADR-063)"

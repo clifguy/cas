@@ -17,6 +17,7 @@ imports the storage adapters and the stack config, and nothing below
 
 from __future__ import annotations
 
+import logging
 from abc import ABC, abstractmethod
 from collections.abc import AsyncIterator, Mapping, Sequence
 from contextlib import asynccontextmanager
@@ -38,6 +39,11 @@ from sage.config import (
 from sage.instrumentation.timing import NULL_QUERY_TIMER, NullQueryTimer, QueryTimer
 from sage.models.edge_registry import AuxiliaryDefinitionChange
 from sage.models.schemas import EdgeDefinition
+from sage.storage.tier3_uniqueness import (
+    Tier3UniqueIndexBlockedError,
+    stored_index_name,
+    tier3_unique_index_name,
+)
 
 if TYPE_CHECKING:
     from psycopg import AsyncConnection
@@ -100,6 +106,26 @@ class PurgeAuditSink(Protocol):
     async def append(self, record: Mapping[str, Any]) -> None:
         """Persist one audit record. Must complete before any removal runs."""
         ...
+
+
+logger = logging.getLogger(__name__)
+
+
+@dataclass(frozen=True)
+class UniqueIndexChanges:
+    build: tuple[tuple[str, str], ...]
+    keep: tuple[tuple[str, str], ...]
+
+
+@dataclass(frozen=True)
+class UniqueIndexReconciliation:
+    applied: bool
+    active: list[tuple[str, str]]
+    dropped: list[str]
+
+
+def _index_name(pair: tuple[str, str]) -> str:
+    return stored_index_name(tier3_unique_index_name(*pair))
 
 
 class VaultStorageProvisioner(ABC):
@@ -176,12 +202,31 @@ class VaultStorageProvisioner(ABC):
         """Count edge and staging uses without relying on an installed vault service."""
 
     @abstractmethod
+    async def count_documents_by_type_and_state(
+        self, vault_id: str
+    ) -> list[tuple[str | None, str | None, int]]:
+        """Count documents without relying on the installed services."""
+
+    @abstractmethod
+    async def find_unique_key_collisions(
+        self, vault_id: str, pairs: Sequence[tuple[str, str]]
+    ) -> list[tuple[str, str, object, list[str]]]:
+        """Report duplicate chain heads for pairs without an index."""
+
+    @abstractmethod
+    async def reconcile_unique_indexes(
+        self, vault_id: str, expected_generation: int | None, pairs: Sequence[tuple[str, str]]
+    ) -> UniqueIndexReconciliation:
+        """Repair only a matching generation, otherwise observe existing indexes."""
+
+    @abstractmethod
     async def insert_vault_config(
         self,
         vault_id: str,
         config: VaultConfig,
         *,
         auxiliary_definitions: Sequence[EdgeDefinition] = (),
+        unique_pairs_to_build: Sequence[tuple[str, str]] = (),
     ) -> int:
         """Commit a new singleton config row and return its generation."""
 
@@ -193,6 +238,7 @@ class VaultStorageProvisioner(ABC):
         expected_generation: int,
         *,
         definition_changes: Sequence[AuxiliaryDefinitionChange] = (),
+        unique_index_changes: UniqueIndexChanges | None = None,
     ) -> tuple[bool, int | None]:
         """Return whether committed and the current generation, or None if absent."""
 
@@ -433,14 +479,109 @@ class PostgresVaultStorageProvisioner(VaultStorageProvisioner):
         async with self._plain_connection() as conn:
             return await count_edge_type_uses_on(conn, vault_id, name)
 
+    async def count_documents_by_type_and_state(
+        self, vault_id: str
+    ) -> list[tuple[str | None, str | None, int]]:
+        from sage.storage.postgres.graph_store import document_counts_by_type_and_state_on
+
+        async with self._plain_connection() as conn:
+            return await document_counts_by_type_and_state_on(conn, vault_id)
+
+    async def find_unique_key_collisions(
+        self, vault_id: str, pairs: Sequence[tuple[str, str]]
+    ) -> list[tuple[str, str, object, list[str]]]:
+        from sage.storage.postgres.graph_store import (
+            chain_heads_with_tier3_value_on,
+            tier3_unique_index_names_on,
+        )
+
+        if not pairs:
+            return []
+        collisions = []
+        async with self._plain_connection() as conn:
+            existing = await tier3_unique_index_names_on(conn, vault_id)
+            for pair in pairs:
+                if _index_name(pair) in existing:
+                    continue
+                groups = await chain_heads_with_tier3_value_on(conn, vault_id, *pair)
+                collisions.extend(
+                    (*pair, value, sorted(ids)) for value, ids in groups if len(ids) > 1
+                )
+        return collisions
+
+    async def reconcile_unique_indexes(
+        self, vault_id: str, expected_generation: int | None, pairs: Sequence[tuple[str, str]]
+    ) -> UniqueIndexReconciliation:
+        from sage.storage.postgres.graph_store import (
+            TIER3_INDEX_LOCK_TIMEOUT,
+            build_tier3_unique_index_on,
+            chain_heads_with_tier3_value_on,
+            drop_tier3_unique_index_named_on,
+            tier3_unique_index_names_on,
+        )
+
+        dropped = []
+        applied = False
+        async with self._plain_connection() as conn, conn.transaction():
+            if expected_generation is not None:
+                try:
+                    async with conn.transaction():
+                        result = await conn.execute(
+                            sql.SQL("SELECT generation FROM {} FOR UPDATE").format(
+                                _vault_config_table(vault_id)
+                            )
+                        )
+                        row = await result.fetchone()
+                        applied = row is not None and row[0] == expected_generation
+                except UndefinedTable:
+                    pass
+            if applied:
+                await conn.execute(f"SET LOCAL lock_timeout = '{TIER3_INDEX_LOCK_TIMEOUT}'")
+                existing = await tier3_unique_index_names_on(conn, vault_id)
+                for pair in pairs:
+                    if _index_name(pair) in existing:
+                        continue
+                    groups = await chain_heads_with_tier3_value_on(conn, vault_id, *pair)
+                    if any(len(ids) > 1 for _, ids in groups):
+                        continue
+                    try:
+                        async with conn.transaction():
+                            await build_tier3_unique_index_on(conn, vault_id, *pair)
+                    except Tier3UniqueIndexBlockedError:
+                        continue
+                    except Exception:
+                        logger.exception(
+                            "unique_keys %s.%s could not be activated; "
+                            "writes setting it are refused",
+                            *pair,
+                        )
+                for name in sorted(existing - {_index_name(pair) for pair in pairs}):
+                    try:
+                        async with conn.transaction():
+                            await drop_tier3_unique_index_named_on(conn, vault_id, name)
+                    except Exception as exc:
+                        logger.warning(
+                            "vault %s: could not drop undeclared index %s: %s", vault_id, name, exc
+                        )
+                    else:
+                        dropped.append(name)
+            names = await tier3_unique_index_names_on(conn, vault_id)
+            active = [pair for pair in pairs if _index_name(pair) in names]
+        return UniqueIndexReconciliation(applied, active, dropped)
+
     async def insert_vault_config(
         self,
         vault_id: str,
         config: VaultConfig,
         *,
         auxiliary_definitions: Sequence[EdgeDefinition] = (),
+        unique_pairs_to_build: Sequence[tuple[str, str]] = (),
     ) -> int:
-        from sage.storage.postgres.graph_store import insert_edge_type_definition
+        from sage.storage.postgres.graph_store import (
+            TIER3_INDEX_LOCK_TIMEOUT,
+            build_tier3_unique_index_on,
+            insert_edge_type_definition,
+        )
 
         table = _vault_config_table(vault_id)
         async with self._plain_connection() as conn, conn.transaction():
@@ -449,6 +590,11 @@ class PostgresVaultStorageProvisioner(VaultStorageProvisioner):
                 (Jsonb(stored_config_document(config)),),
             )
             (generation,) = await result.fetchone()
+            if unique_pairs_to_build:
+                await conn.execute(f"SET LOCAL lock_timeout = '{TIER3_INDEX_LOCK_TIMEOUT}'")
+                for pair in unique_pairs_to_build:
+                    await build_tier3_unique_index_on(conn, vault_id, *pair)
+                await conn.execute("SET LOCAL lock_timeout TO DEFAULT")
             for definition in auxiliary_definitions:
                 await insert_edge_type_definition(conn, vault_id, definition)
         return generation
@@ -460,12 +606,17 @@ class PostgresVaultStorageProvisioner(VaultStorageProvisioner):
         expected_generation: int,
         *,
         definition_changes: Sequence[AuxiliaryDefinitionChange] = (),
+        unique_index_changes: UniqueIndexChanges | None = None,
     ) -> tuple[bool, int | None]:
         from sage.storage.postgres.graph_store import (
+            TIER3_INDEX_LOCK_TIMEOUT,
+            build_tier3_unique_index_on,
             count_edge_type_uses_on,
             delete_edge_type_definition,
+            drop_tier3_unique_index_named_on,
             insert_edge_type_definition,
             is_edge_type_use_violation,
+            tier3_unique_index_names_on,
             update_edge_type_definition,
         )
         from sage.vault_management import auxiliary_use_refusal
@@ -483,6 +634,17 @@ class PostgresVaultStorageProvisioner(VaultStorageProvisioner):
                     generation = row[0] if row is not None else None
                     if generation != expected_generation:
                         raise Rollback(transaction)
+                    # Match bootstrap lock order: documents before edge definitions.
+                    if unique_index_changes is not None:
+                        await conn.execute(f"SET LOCAL lock_timeout = '{TIER3_INDEX_LOCK_TIMEOUT}'")
+                        existing = await tier3_unique_index_names_on(conn, vault_id)
+                        keep = {_index_name(pair) for pair in unique_index_changes.keep}
+                        for name in sorted(existing - keep):
+                            await drop_tier3_unique_index_named_on(conn, vault_id, name)
+                        for pair in unique_index_changes.build:
+                            if _index_name(pair) not in existing:
+                                await build_tier3_unique_index_on(conn, vault_id, *pair)
+                        await conn.execute("SET LOCAL lock_timeout TO DEFAULT")
                     for change in definition_changes:
                         if change.removes_row:
                             deleting = change
