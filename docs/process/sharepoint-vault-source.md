@@ -111,21 +111,26 @@ SITES_SELECTED_ROLE_ID="$(az ad sp show --id "${GRAPH_SP_ID}" \
 
 Mint the `Sites.FullControl.All` token for step 3, signed in as a
 SharePoint Administrator (or higher) once the scope has been consented (see
-"Privilege required"), and keep it in a private file for `az` to
-read. Run from the repository root with its environment installed (`uv sync`).
+"Privilege required"). Run from the repository root with its environment
+installed (`uv sync`).
 Add `--device-code` to sign in on another device when this machine has no
 browser:
 
 ```bash
 TENANT_ID="$(az account show --query tenantId -o tsv)"
 GRAPH_SITES_TOKEN="$(.venv/bin/python deploy/bootstrap/graph_sites_token.py mint --tenant "${TENANT_ID}")"
+```
+
+Create a fresh private authorization file before each site's step 3:
+
+```bash
 graph_auth="$(mktemp)"
 printf 'Bearer %s' "${GRAPH_SITES_TOKEN}" >"${graph_auth}"
 ```
 
-`mktemp` creates the file readable only by you. Delete it when you finish
-(`rm -f "${graph_auth}"`). The token expires within about an hour; mint a new
-one if step 3 runs after the token expires.
+`mktemp` creates the file readable only by you. Step 3 deletes it after
+the grant. The token expires within about an hour. Mint a new token before
+creating the file if the previous token has expired.
 
 ## Steps
 
@@ -203,9 +208,9 @@ fi
 rm -f "${graph_auth}"
 ```
 
-This is the step that actually confers access, and it confers it to exactly one
-site. Repeat steps 1 and 3 per site only if the deployment ever hosts vault trees
-on more than one site; the default is a single site.
+The grant applies to a single site. For each additional site, repeat step 1
+to resolve its coordinates, recreate the private authorization file using the
+prerequisites above, then run step 3.
 
 ### 5. Deploy and verify
 
@@ -451,5 +456,6 @@ The grant follows the managed identity: deleting the SAGE identity removes the
 service principal and with it the app-role assignment. To revoke access to a site
 without deleting the identity, remove the per-site permission (the inverse of
 step 3) — the `Sites.Selected` role alone then grants nothing. Deleting a site
-permission needs the same `Sites.FullControl.All` token as step 3; pass it the
-same way (`--headers "Authorization=@${graph_auth}"`).
+permission requires a `Sites.FullControl.All` token. Create a fresh private
+authorization file as described in the prerequisites and pass it with
+`--headers "Authorization=@${graph_auth}"`. Delete the file after the operation.

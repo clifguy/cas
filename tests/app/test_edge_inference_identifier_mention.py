@@ -94,14 +94,7 @@ from tests.helpers.pipeline_wait import await_pipeline_idle
 from tests.sage.conftest import initialize_services_for_test
 
 # ---------------------------------------------------------------------------
-# Fixture: vault config with the new identifier_mention rule
-#
-# These three patterns are not illustrative. They are the cas vault's own
-# identifier_mention patterns, and `test_cas_vault_config_matches_canonical_
-# patterns` below holds them to that config literal-for-literal, so a change
-# on either side fails here rather than drifting silently. Editing one of
-# them to make a test pass is therefore a claim about production, not a
-# fixture tweak.
+# Identifier-mention fixtures for ADRs, tickets, and failure records
 #
 # The three are deliberately asymmetric and must stay so. `CAS-ADR-\d{3}` and
 # `T-\d{4}` are fixed-width by their own conventions; only the failure-record
@@ -126,9 +119,7 @@ FAILURE_PATTERN = {
     "target_doc_type": "failure_record",
 }
 
-# The full pattern set the cas vault declares, in one place. Every fixture and
-# assertion below reads this rather than re-listing the three constants, so
-# there is exactly one copy to compare against production.
+# Shared pattern set used by the fixture and its assertions.
 CAS_IDENTIFIER_MENTION_PATTERNS = [ADR_PATTERN, TICKET_PATTERN, FAILURE_PATTERN]
 
 
@@ -213,22 +204,10 @@ def test_identifier_mention_regexes_span_the_cas_id_space(
 
 
 def _patterns_the_engine_would_apply(config: dict) -> list[dict]:
-    """Return the vault's identifier_mention patterns as the engine reads them.
+    """Read reference patterns from the supplied configuration using the engine.
 
-    Selection is delegated to the engine's own reader rather than
-    re-implemented, so the pin compares against what production actually
-    applies. Two behaviours a private re-implementation kept getting wrong,
-    both of which the reader has: it accumulates across every
-    ``identifier_mention`` rule (``inference_rules`` is a list and nothing
-    forbids two, so a first-match read leaves the second free to hold a
-    stale pattern), and it honours each pattern's ``enabled`` flag, which
-    the schema defaults to true and the engine uses to skip a pattern
-    without removing it.
-
-    ``enabled`` is then dropped from what is returned. A disabled pattern is
-    already gone, so the key that survives is always true and carries no
-    information — leaving it in would red the pin on a config that spells
-    out a default the engine treats as identical.
+    The reader filters disabled patterns. The result omits the enabled flag
+    so implicit and explicit enabled values can be compared together.
     """
     patterns = effective_mention_patterns(
         config.get("edge_inference"), EdgeTypeRegistry.default(), []

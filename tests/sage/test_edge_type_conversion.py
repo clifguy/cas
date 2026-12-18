@@ -15,6 +15,7 @@ from sage.storage.postgres.schema import bootstrap_schema, vault_config_table_dd
 from tests.sage.test_vault_config_postgres import (
     VAULT,
     create,
+    legacy_file,
     serving,
 )
 from tests.sage.test_vault_config_postgres import (
@@ -126,6 +127,20 @@ async def test_reproject_default_run_discovers_a_stored_vault(
     assert not list(tmp_path.rglob("vault_config.yaml"))
     monkeypatch.setenv("SAGE_VAULT_ROOT", str(tmp_path))
     await seed_legacy_schema(connection, LEGACY)
+    file_only_id = "b4_file_only"
+    legacy_file(
+        tmp_path,
+        {
+            **config,
+            "vault": {
+                **config["vault"],
+                "id": file_only_id,
+                "storage_root": str(tmp_path / file_only_id / "sources"),
+                "brain_root": str(tmp_path / file_only_id / "brain"),
+            },
+        },
+        file_only_id,
+    )
     assert await asyncio.to_thread(command.discover_vault_ids) == [VAULT]
     seen = []
 
