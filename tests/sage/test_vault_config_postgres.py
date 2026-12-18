@@ -744,6 +744,10 @@ async def test_config_update_locks_documents_before_definitions(
                 )
         assert update.result().status_code == 200, update.result().text
         assert await _vaults[VAULT].graph_store.tier3_unique_index_exists("ticket", "ticket_id")
+        definition = await connection.execute(
+            "SELECT origin FROM b3_vault.edge_type_definitions WHERE name = 'custom'"
+        )
+        assert await definition.fetchone() == ("auxiliary",)
 
 
 async def test_losing_create_builds_no_unique_index(connection, config, tmp_path):
