@@ -1412,7 +1412,10 @@ class GraphStore(ABC):
     async def supersede_atomic(
         self, predecessor_id: str, predecessor_updates: dict, edge: Edge
     ) -> Document | None:
-        """Atomically mark a predecessor superseded and insert the supersedes edge."""
+        """Atomically mark a predecessor superseded and insert the supersedes edge.
+
+        Raises ValueError before opening a transaction if the edge endpoints are equal.
+        """
 
     @abstractmethod
     async def insert_with_supersede_atomic(
@@ -1426,6 +1429,7 @@ class GraphStore(ABC):
     ) -> tuple[Document, Document]:
         """Insert and supersede atomically; return both rows from that transaction.
 
+        Raises ValueError before opening a transaction if the edge endpoints are equal.
         Snapshots include edge effects and this insertion's own admission fence.
         Return only after commit succeeds; later hydration must not substitute a
         newer operation's processing attempt.

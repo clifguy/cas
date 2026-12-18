@@ -2283,6 +2283,7 @@ SCHEMAS = json.loads(
         "missing_successor_id",
         "relocated_to_provenance_mismatch",
         "reserved_transition",
+        "self_referential_edge",
         "statement_timeout",
         "supersede_target_not_active",
         "undeclared_key",

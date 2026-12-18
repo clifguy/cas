@@ -334,6 +334,9 @@ class BatchIngestService:
         removals the same way, so a repair never leaves the graph
         holding fewer supersedes edges than it found.
 
+        For a repeated file path, inference uses only the first entry and
+        warns once, while ingestion processes every entry.
+
         A transition-carrying supersession commits its edge and its
         lifecycle write as one database transaction, under the same
         per-predecessor lock the explicit lifecycle and ingest
@@ -420,11 +423,18 @@ class BatchIngestService:
         # service retains pre-ingest plan construction (Phase 1) and Tier-2
         # staging-edge orchestration (Phase 3) only.
         path_to_id: dict[str, str] = {}
-        # Built from the descriptors rather than from the loop below: the
-        # files this spelling has to be recovered for are precisely the ones
-        # that fail, so the success path never sees them.
-        path_to_declared = {fd.file_path: fd.declared_source for fd in files if fd.declared_source}
+        path_to_declared: dict[str, str] = {}
+        seen_paths: set[str] = set()
         for i, fd in enumerate(files):
+            first_entry = fd.file_path not in seen_paths
+            if first_entry:
+                seen_paths.add(fd.file_path)
+                if fd.declared_source:
+                    path_to_declared[fd.file_path] = fd.declared_source
+            elif fd.file_path not in path_to_id:
+                # Keep the failed first entry identifiable as a file even
+                # when its vault-relative path has no directory separator.
+                path_to_declared.setdefault(fd.file_path, fd.file_path)
             filename = Path(fd.file_path).name
 
             if on_file_start is not None:
@@ -450,7 +460,8 @@ class BatchIngestService:
                         await on_file_done(i, total, filename, None)
                     continue
 
-                path_to_id[fd.file_path] = ingest_result.document.id
+                if first_entry:
+                    path_to_id[fd.file_path] = ingest_result.document.id
 
                 if ingest_result.is_new:
                     summary.docs_new += 1
@@ -519,7 +530,12 @@ class BatchIngestService:
         SAGE substrate (``sage.services.batch_inference``).
         """
         scan_items: list[InferenceItem] = []
+        counts: dict[str, int] = {}
+        first: dict[str, FileDescriptor] = {}
         for fd in files:
+            counts[fd.file_path] = counts.get(fd.file_path, 0) + 1
+            first.setdefault(fd.file_path, fd)
+        for fd in first.values():
             pm = fd.parsed_metadata
             if pm:
                 parsed = ParsedMetadata(
@@ -540,7 +556,20 @@ class BatchIngestService:
                 )
             )
 
-        return await plan_batch_edges(scan_items=scan_items, vault_services=vault_services)
+        plan = await plan_batch_edges(scan_items=scan_items, vault_services=vault_services)
+        for path, count in counts.items():
+            if count > 1:
+                plan.warnings.append(
+                    EdgeWarning(
+                        source="",
+                        target="",
+                        edge_type="",
+                        reason="duplicate_batch_entry",
+                        detail=f"{first[path].declared_source or path} is listed {count} times "
+                        "in this batch; edge inference read its first entry only.",
+                    )
+                )
+        return plan
 
 
 # ---------------------------------------------------------------------------

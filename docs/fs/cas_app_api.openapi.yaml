@@ -873,7 +873,8 @@ components:
           type: integer
           description: >-
             Planned edges dropped rather than created or staged. Causes: a
-            referenced file failed to ingest (`ingestion_failed`); a Tier-1
+            referenced file failed to ingest (`ingestion_failed`);
+            both endpoints resolved to one document (`self_referential_edge`); a Tier-1
             supersession was refused (`supersede_target_read_failed`,
             `supersede_target_missing`, or
             `supersede_target_not_transitionable`); a chain-repair
@@ -1171,7 +1172,12 @@ components:
             write raised); `lifecycle_transition_failed` (the edge was
             created but the target's lifecycle write failed);
             `chunk_lifecycle_sync_failed` (the target's lifecycle write
-            succeeded but the chunk-store lifecycle sync failed). The
+            succeeded but the chunk-store lifecycle sync failed);
+            `self_referential_edge` (both endpoints resolved to one document,
+            so nothing was written or staged); `duplicate_batch_entry` (one
+            file was listed more than once in the batch and edge inference
+            read its first entry only; `source`, `target` and `edge_type` are
+            empty and `detail` names the file as the caller did). The
             vocabulary is extensible; consumers should tolerate unknown
             reasons.
         detail:
@@ -6486,6 +6492,7 @@ components:
         - missing_successor_id
         - relocated_to_provenance_mismatch
         - reserved_transition
+        - self_referential_edge
         - statement_timeout
         - supersede_target_not_active
         - undeclared_key

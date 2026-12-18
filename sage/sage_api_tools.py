@@ -1148,7 +1148,7 @@ def register_sage_tools(
         ``invalid_lifecycle_transition``, ``missing_successor_id``,
         ``missing_relocated_to``, ``unexpected_successor_id``,
         ``unexpected_relocated_to``, ``relocated_to_provenance_mismatch``,
-        ``reserved_transition``.
+        ``reserved_transition``, ``self_referential_edge``.
 
         Error modes:
         - ``invalid_vault_id`` (400)

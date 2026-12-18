@@ -1478,9 +1478,17 @@ class PostgresGraphStore(GraphStore):
 
     # --- Compound atomic operations ---
 
+    @staticmethod
+    def _check_supersede_endpoints(edge: Edge) -> None:
+        if edge.source_id == edge.target_id:
+            raise ValueError(
+                f"supersedes edge endpoints must be different documents: {edge.source_id}"
+            )
+
     async def supersede_atomic(
         self, predecessor_id: str, predecessor_updates: dict, edge: Edge
     ) -> Document | None:
+        self._check_supersede_endpoints(edge)
         updates_with_chain_head = {**predecessor_updates, "is_chain_head": False}
         try:
             async with observed_context(
@@ -1508,6 +1516,7 @@ class PostgresGraphStore(GraphStore):
         *,
         processing_stage: str | None = None,
     ) -> tuple[Document, Document]:
+        self._check_supersede_endpoints(edge)
         updates_with_chain_head = {**predecessor_updates, "is_chain_head": False}
         try:
             async with observed_context(

@@ -18518,6 +18518,44 @@
                 ],
                 "type": "object"
               },
+              "SelfReferentialEdgeError": {
+                "additionalProperties": false,
+                "description": "The refusal envelope for this error code.",
+                "properties": {
+                  "detail": {
+                    "$ref": "#/$defs/SelfReferentialEdgeErrorDetail"
+                  },
+                  "error": {
+                    "const": "self_referential_edge",
+                    "description": "Machine-readable error code selecting this envelope.",
+                    "type": "string"
+                  },
+                  "message": {
+                    "description": "Human-readable error description.",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "error",
+                  "message",
+                  "detail"
+                ],
+                "type": "object"
+              },
+              "SelfReferentialEdgeErrorDetail": {
+                "additionalProperties": false,
+                "description": "Additional context for this refusal.",
+                "properties": {
+                  "document_id": {
+                    "description": "Document id.",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "document_id"
+                ],
+                "type": "object"
+              },
               "StatementTimeoutError": {
                 "additionalProperties": false,
                 "description": "The refusal envelope for this error code.",
@@ -18917,6 +18955,7 @@
                 "missing_successor_id": "#/$defs/MissingSuccessorIdError",
                 "relocated_to_provenance_mismatch": "#/$defs/RelocatedToProvenanceMismatchError",
                 "reserved_transition": "#/$defs/ReservedTransitionError",
+                "self_referential_edge": "#/$defs/SelfReferentialEdgeError",
                 "statement_timeout": "#/$defs/StatementTimeoutError",
                 "supersede_target_not_active": "#/$defs/SupersedeTargetNotActiveError",
                 "undeclared_key": "#/$defs/UndeclaredKeyError",
@@ -18980,6 +19019,9 @@
                 "$ref": "#/$defs/ReservedTransitionError"
               },
               {
+                "$ref": "#/$defs/SelfReferentialEdgeError"
+              },
+              {
                 "$ref": "#/$defs/StatementTimeoutError"
               },
               {
@@ -19008,7 +19050,7 @@
           "openWorldHint": false,
           "readOnlyHint": false
         },
-        "description": "Apply one or more lifecycle state transitions to documents.\n\nAccepts ``items`` as a list of N>=1 per-item transition requests;\n``items=[{...}]`` is the single-transition form. This is the sole\nMCP entry point for lifecycle transitions.\n\nThe ``action`` vocabulary is vault-config-defined, not a fixed\nSAGE-wide set. Call with ``dry_run=true`` to learn it without\nwriting: an action the vault does not offer the document's doc_type\ncomes back as ``invalid_action`` carrying ``known_actions``, and a\nknown action illegal from the document's current state comes back as\n``invalid_lifecycle_transition`` carrying ``valid_actions``. For the\nfull (from_state, action, to_state, creates_edge, doc_types) table\nrather than either answer, read ``lifecycle.transitions`` in the\nvault config via ``get_vault_config``.\n\n**``supersede`` is the canonical atomic form for replacing one\ndocument with another:** it transitions the predecessor AND creates\nthe ``supersedes`` edge (new -> old) in one operation. ``relocate``\nis the origin half of a move to another vault.\n\nA non-terminal ``pipeline_status`` is not a refusal, on ``complete``\nor on any other action: the transition applies and the item's\n``warnings`` carries the pipeline-still-in-progress advisory.\n\n**The batch is NOT atomic.** Inspect each\n``BulkLifecycleItemResult.status`` and the aggregate\n``success_count`` / ``error_count``. Empty ``items`` is valid: empty\n``results``, all counts zero.\n\nPer-item error modes (inside the response envelope):\n``missing_document_identifier``, ``ambiguous_document_identifier``,\n``document_not_found``, ``invalid_action``,\n``invalid_lifecycle_transition``, ``missing_successor_id``,\n``missing_relocated_to``, ``unexpected_successor_id``,\n``unexpected_relocated_to``, ``relocated_to_provenance_mismatch``,\n``reserved_transition``.\n\nError modes:\n- ``invalid_vault_id`` (400)\n- ``vault_not_found`` (404)\n- ``undeclared_key`` (400): ``detail.parameter`` locates the object\n- ``invalid_document_id`` (400)\n- ``invalid_sha256`` (400)\n",
+        "description": "Apply one or more lifecycle state transitions to documents.\n\nAccepts ``items`` as a list of N>=1 per-item transition requests;\n``items=[{...}]`` is the single-transition form. This is the sole\nMCP entry point for lifecycle transitions.\n\nThe ``action`` vocabulary is vault-config-defined, not a fixed\nSAGE-wide set. Call with ``dry_run=true`` to learn it without\nwriting: an action the vault does not offer the document's doc_type\ncomes back as ``invalid_action`` carrying ``known_actions``, and a\nknown action illegal from the document's current state comes back as\n``invalid_lifecycle_transition`` carrying ``valid_actions``. For the\nfull (from_state, action, to_state, creates_edge, doc_types) table\nrather than either answer, read ``lifecycle.transitions`` in the\nvault config via ``get_vault_config``.\n\n**``supersede`` is the canonical atomic form for replacing one\ndocument with another:** it transitions the predecessor AND creates\nthe ``supersedes`` edge (new -> old) in one operation. ``relocate``\nis the origin half of a move to another vault.\n\nA non-terminal ``pipeline_status`` is not a refusal, on ``complete``\nor on any other action: the transition applies and the item's\n``warnings`` carries the pipeline-still-in-progress advisory.\n\n**The batch is NOT atomic.** Inspect each\n``BulkLifecycleItemResult.status`` and the aggregate\n``success_count`` / ``error_count``. Empty ``items`` is valid: empty\n``results``, all counts zero.\n\nPer-item error modes (inside the response envelope):\n``missing_document_identifier``, ``ambiguous_document_identifier``,\n``document_not_found``, ``invalid_action``,\n``invalid_lifecycle_transition``, ``missing_successor_id``,\n``missing_relocated_to``, ``unexpected_successor_id``,\n``unexpected_relocated_to``, ``relocated_to_provenance_mismatch``,\n``reserved_transition``, ``self_referential_edge``.\n\nError modes:\n- ``invalid_vault_id`` (400)\n- ``vault_not_found`` (404)\n- ``undeclared_key`` (400): ``detail.parameter`` locates the object\n- ``invalid_document_id`` (400)\n- ``invalid_sha256`` (400)\n",
         "inputSchema": {
           "additionalProperties": false,
           "properties": {
