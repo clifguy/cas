@@ -32,7 +32,10 @@ Before offering a relationship, call `GET /sage_vaults/{vault_id}/edge-types`
 the write. The schema tells you how to make the call. Only that vault can
 tell you which names it accepts. For example, a workflow may use `covers`
 in one vault and have no such relationship in another. Refresh discovery
-when the vault changes and use the returned policy to supply the anchors.
+when the vault changes. Offer only entries with `writable: true` for new
+writes. Use `resolution_policy` to determine the required anchors. For
+`retracts`, supply `source_valid_from_version` and `retracted_edge_id`
+even though the policy is `none`.
 See [Edge vocabulary](edge-vocabulary.md) for refusals and replacement.
 
 ## There is more than one deployment

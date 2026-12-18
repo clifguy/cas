@@ -75,10 +75,12 @@ to rules for `references`.
 
 The built-in filename match stages `covers` at tier 2 only in vaults that define
 it as writable. An undefined or retired `covers` produces no candidate or warning
-from the built-in rule. Declare `covers` to receive suggestions. Migration gives
-it only to vaults that already stored, staged, or referenced that name. A
-configured filename rule for `covers` replaces the built-in rule and uses its
-configured tier.
+from the built-in rule. Declare `covers` to receive suggestions. By default,
+the 3.12 conversion added `covers` only to vaults that already stored, staged,
+or referenced that name. Operators could also request it with `--define covers`.
+
+A configured filename rule for `covers` replaces the built-in rule and uses
+its configured tier.
 A rule skipped for an unsupported selector does not replace the built-in rule.
 
 An unimplemented selector makes the whole rule skip with a warning. A

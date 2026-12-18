@@ -97,7 +97,8 @@ From there, ask for what you want in plain language ("list the documents in the
 `cas-adr` vault", "search for X and show the top hits") — Claude reads the
 operation it needs from the document and makes the call.
 
-For relationship work, include this instruction in your request.
+Existing relationships remain readable even when their type is retired.
+When asking Claude to create a relationship, include this instruction.
 
 > Before choosing an edge type, call `list_edge_types` for the target vault
 > (`GET /sage_vaults/{vault_id}/edge-types` over REST). Show me the matching
