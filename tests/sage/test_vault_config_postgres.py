@@ -522,13 +522,16 @@ async def test_no_runtime_read_of_a_legacy_config(
     tmp_path,
     monkeypatch,
 ):
-    with monkeypatch.context() as patch:
-        reads = forbid_legacy_reads(patch)
-        async with serving(tmp_path) as client:
-            assert _vaults.get(VAULT) is None
-            assert (await client.get(f"/sage_vaults/{VAULT}/config")).status_code == 404
-        assert reads == []
-    assert await row(connection) is None
+    for legacy_present in (False, True):
+        if legacy_present:
+            legacy_file(tmp_path, config)
+        with monkeypatch.context() as patch:
+            reads = forbid_legacy_reads(patch)
+            async with serving(tmp_path) as client:
+                assert _vaults.get(VAULT) is None
+                assert (await client.get(f"/sage_vaults/{VAULT}/config")).status_code == 404
+            assert reads == []
+        assert await row(connection) is None
 
     scratch_root = tmp_path / "scratch"
     scratch_root.mkdir()

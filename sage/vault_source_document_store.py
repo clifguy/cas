@@ -200,9 +200,8 @@ class SharePointGraphClient:
         """Content URL for a drive-root-relative path, NOT under the vault root.
 
         Unlike :meth:`_content_url` this does not prepend ``root_path``, so it
-        addresses a sibling of the vault tree (e.g. a ``_teardown_archives`` folder)
-        that vault discovery -- which enumerates only ``root_path``'s children --
-        never sees. Still site/drive-scoped, so the site-scoped grant suffices.
+        addresses a sibling of the vault tree, such as ``_teardown_archives``.
+        The same site-scoped grant applies.
         """
         rel = "/".join(p for p in parts if p)
         return f"{self._drive_root()}:/{rel}:/content"
@@ -312,8 +311,8 @@ class SharePointGraphClient:
 
         Used by the teardown snapshot to write a schema dump + manifest to a
         ``_teardown_archives/...`` folder that is a sibling of the vault tree, so the
-        archive survives the vault-folder delete and is invisible to vault
-        discovery. A direct create-or-replace upload; fails closed on a Graph error.
+        archive survives the vault-folder delete. The direct create-or-replace
+        upload fails closed on a Graph error.
         """
         resp = self._request(
             "PUT",
@@ -328,8 +327,7 @@ class SharePointGraphClient:
     #
     # A retained source lives at ``<root>/<vault_id>/<vault-relative path>`` in
     # the same site/drive; the vault-relative path (e.g. ``imports/x.md``) is
-    # split into Graph path segments. A direct create-or-replace upload and a
-    # streamed read mirror the config surface's mechanics.
+    # split into Graph path segments for retained-source operations.
 
     def source_item(self, vault_id: str, source_path: str) -> dict | None:
         """Return a retained source's item metadata, or ``None`` when absent.

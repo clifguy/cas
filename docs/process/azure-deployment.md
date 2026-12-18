@@ -639,81 +639,32 @@ forward dispatch omits all recovery inputs.
 ### Data compatibility for image recovery
 
 Use recovery images that support PostgreSQL vault configuration (CAS-ADR-063).
-The original landing rollback to a legacy-file build depended on a separate
-data-compatibility procedure and is retired.
+Recoveries must preserve the current vault configuration and graph data.
 
-When planning a recovery across the edge vocabulary transition, do not declare a new edge type, declare an
-optional built-in type with a resolution policy other than `transitive_both`,
-retire an optional built-in type or create a vault.
+### Historical compatibility notes for the retired rollback
 
-The pre-CAS-ADR-063 edge reader understood only these built-in names: `supersedes`,
-`derived_from`, `instantiated_from`, `covers`, `references`, `bundles_with`,
+The retired rollback targeted a reader that used file-backed configuration. It
+understood only these edge type names: `supersedes`, `derived_from`,
+`instantiated_from`, `covers`, `references`, `bundles_with`,
 `authoritative_for`, `depends_on`, `sync_target`, `retracts` and `merged_from`.
-To inventory those compatibility differences, check each vault in
-`list_vaults` for any newer name:
+A vault created with only PostgreSQL configuration was invisible to that build.
 
-1. Read `get_vault_stats` (`GET /sage_vaults/{vault_id}/stats`). Every key of
-   `by_edge_type` outside that list is a name with stored edges, and its value
-   is their count.
-2. Read `list_staging_edges` and note every item whose `edge_type` is outside
-   that list.
+Rollback preparation at the time used `get_vault_stats` and
+`list_staging_edges` to inventory other types. `list_edge_types` reported
+definitions without counts, including the built-ins `covers`, `bundles_with`
+and `instantiated_from` when their origin was `auxiliary`. The old cleanup
+procedure removed configuration references, deleted stored edges, dismissed
+staged candidates and removed their registry entries in that order. A
+remaining reference caused `edge_type_in_use`. The cleanup also depended on
+preventing new edges from being written during the transition.
 
-Do not use `list_edge_types` for this check. It returns no counts, and its
-`auxiliary` origin also marks `covers`, `bundles_with` and `instantiated_from`,
-which the previous build reads. `get_vault_stats`, `get_vault_config` and
-`update_vault_config` are on the maintenance surface (`/mcp_maint`). The other
-tools named here are on `/mcp`.
-
-For each name found, either do not roll back or remove it in this order:
-
-1. Read `get_vault_config`. With `update_vault_config`, send back the complete
-   `edge_inference` section without any `tier_assignments` entry whose
-   `edge_type` is the name, and the complete `lifecycle` section with
-   `creates_edge` set to null on any transition that names it. Each section is
-   replaced whole. An inference rule that still names the type writes or
-   stages it again at a later ingest or `recompute_pipeline`, and any
-   reference that remains blocks step 4.
-2. List its edges with `search` (`target: "edges"`,
-   `filters: {"edge_type": "<name>"}`, `limit: 100`; the default is 10). Remove
-   each with `delete_edge` and repeat until `total_available` is 0.
-3. Dismiss each of its staged candidates. Pass the item's `id` from
-   `list_staging_edges` to `update_staging_edge` as `edge_id`, with
-   `action: "dismiss"`. Do not confirm them.
-4. Read `edge_type_registry.entries` from `get_vault_config` and send the list
-   back with `update_vault_config`, less the entry for the name. If
-   `list_edge_types` shows an `auxiliary` type that this read lacks, call
-   `reload_vault` first. The update replaces the whole list, so keep every
-   other entry, including `covers`, `bundles_with` and `instantiated_from`
-   where present. An entry left out is removed without a warning when nothing
-   uses it. The server refuses with `edge_type_in_use` while any edge, staged
-   candidate or configuration reference of the name remains. Once the update
-   succeeds, no new row of that name can be stored.
-
-Apply steps 1 and 4 to every other vault-declared name as well, even one with
-no rows yet. Those are the `edge_type_registry.entries` entries other than
-`covers`, `bundles_with` and `instantiated_from`. The landing build accepts
-writes until the previous build takes over, and a row stored after the check
-has the same effect as one found by it.
-
-If any step cannot be completed, do not roll back. Nothing can be cleaned up
-afterwards without landing again.
-
-On the previous build, an edge whose name is outside that list fails any edge
-search page that contains it and cannot be deleted. A single staged candidate
-with such a name fails the entire staged-edge list and cannot be dismissed or
-confirmed. Traversals omit those edges, with a warning only in the server
-log. Vaults created on the landing build have no legacy configuration and are
-invisible to the previous build.
-
-If a vault retired an optional built-in type, the new trigger rejects the
-previous build's writes of that type, edges and staged candidates alike. If a
-vault declares an optional built-in type with a resolution policy other than
-`transitive_both`, a foreign key rejects the previous build's edge writes of
-that type, because the previous build always writes that policy. A rejected
-edge write reaches the caller as an internal error (HTTP 500 over REST). The
-database message is in the server log. `list_edge_types` shows each type's
-`resolution_policy` and `writable` state. Before rollback, send a retired
-optional type's entry back with `writable: true`.
+On the old reader, unrecognized types failed edge-search and staging-list
+pages. Traversal omitted unrecognized edges and logged a warning. Restoring
+writes from that reader also depended on the optional built-in's definition
+being writable and using `transitive_both`; the PostgreSQL trigger and
+foreign key otherwise refused the write, which reached REST callers as HTTP
+500. These historical limitations explain the retirement. Preserve edges,
+staging data and edge-type configuration during current image recovery.
 
 ## Post-deploy preflight gate
 

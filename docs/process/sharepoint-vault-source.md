@@ -245,9 +245,7 @@ workflow scoped to a per-tenant GitHub Environment that mints the token as the
 deploy identity and runs §6.1–§6.4 in one job (pre-restart, then a revision roll
 and liveness wait, then post-restart). The steps below remain the authoritative
 description of what each phase does; run them by hand only for an out-of-band
-investigation. The least-privilege probe (§6.5) is **not** in the harness — it
-needs an un-granted site and a throwaway config staged into the library — and
-stays a manual step.
+investigation. The separate least-privilege probe remains unverified (§6.5).
 
 ### 6.1 Prerequisites
 
@@ -381,7 +379,7 @@ python3 deploy/sharepoint_validate.py --phase post-restart --expect-rewritten ye
 
 Expected: a final `result=pass`, with `check=rediscover`, `check=readback`,
 `check=provenance`, and `check=source_audit` all `status=PASS` — the vault
-reloaded its configuration from the library, and both probes' bytes are re-read,
+reloaded its configuration from PostgreSQL. Both probes' bytes are re-read,
 re-checked and re-audited from the document store. The `provenance` check earns
 its keep twice here: the digests it reads survived the restart on the record, and
 its re-delivery proves the fresh container still recognises the content as
@@ -391,19 +389,15 @@ SAGE container log while a document is first re-read and look for the
 port-mediated staging path; running `recompute_pipeline` on a probe document id
 is an explicit way to trigger it.
 
-### 6.5 Least-privilege probe — an un-granted site is rejected
+### 6.5 Least-privilege probe (deferred)
 
-Use a tenant-approved test workload running as the SAGE managed identity.
-Set `$UNGRANTED_SITE_ID` to a comparison site where that identity has no
-grant. Using the workload's Microsoft Graph app token, read the granted and
-comparison sites. Expect HTTP 200 for the granted site and HTTP 403 for the
-comparison site. Stop validation and investigate the identity's grants if
-the comparison site returns HTTP 200. Record both results without the token.
+Access to an ungranted site remains unverified. Validation of this boundary
+requires a separate procedure for the current SharePoint binding.
 
 ### 6.6 Record the run
 
-Capture the `result=pass` verdict lines from 6.2 and 6.4, together with the
-least-privilege outcome from 6.5, as the validation evidence.
+Capture the `result=pass` verdict lines from 6.2 and 6.4. Record the
+least-privilege result as unverified.
 
 ## Caller-local files against the cloud-hosted vault
 

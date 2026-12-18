@@ -127,16 +127,11 @@ jobs:
             python3 deploy/sharepoint_validate.py --phase post-restart --timeout 180 \
               --expect-rewritten yes
 
-      - name: Least-privilege probe (deferred -- manual)
+      - name: Record deferred least-privilege probe
         if: always()
-        # The least-privilege probe (an un-granted site must be rejected) is not
-        # automated: it needs an un-granted site plus a throwaway vault config staged
-        # into the library. Recorded here so the deferral is auditable, not silent.
         run: |
           {
-            echo "## Least-privilege probe -- deferred"
+            echo "## Least-privilege probe"
             echo ""
-            echo "The least-privilege probe (an un-granted site must be rejected) is **not** automated here."
-            echo "It needs an un-granted SharePoint site plus a throwaway vault config staged into the library."
-            echo "Run it manually per the runbook: docs/process/sharepoint-vault-source.md §6.5."
+            echo "Access to an ungranted site remains unverified. See docs/process/sharepoint-vault-source.md §6.5."
           } >> "$GITHUB_STEP_SUMMARY"

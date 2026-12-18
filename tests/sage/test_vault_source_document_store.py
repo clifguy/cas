@@ -3,8 +3,7 @@
 Two layers are exercised:
 
 * The binding (:class:`DocumentStoreVaultSourceStore`) against an in-memory fake
-  Graph client, proving the config + discovery surface round-trips a vault's
-  declaration without a filesystem path.
+  Graph client, exercising retained files, their metadata, and vault-tree deletion.
 * The raw Graph client (:class:`SharePointGraphClient`) against an
   ``httpx.MockTransport``, proving it issues site/drive-scoped, authenticated
   requests, fails closed on Graph errors, tolerates a missing item on delete, and
@@ -620,19 +619,19 @@ def test_vsb_ds_012_single_retry_on_throttle():
     def transient(request: httpx.Request) -> httpx.Response:
         calls["n"] += 1
         if calls["n"] == 1:
-            return httpx.Response(429, headers={"Retry-After": "0"})
+            return httpx.Response(429, headers={"Retry-After": "2"})
         return httpx.Response(200, content=b"ok")
 
     client = _client(transient, sleep=sleeps.append)
     assert client.read_source_bytes("v", "imports/source.md") == b"ok"
     assert calls["n"] == 2
-    assert sleeps == [0.0]
+    assert sleeps == [2.0]
 
     persistent = {"n": 0}
 
     def always_429(request: httpx.Request) -> httpx.Response:
         persistent["n"] += 1
-        return httpx.Response(429, headers={"Retry-After": "0"})
+        return httpx.Response(429, headers={"Retry-After": "2"})
 
     client2 = _client(always_429)
     with pytest.raises(SourceStoreRefusalError, match="429"):

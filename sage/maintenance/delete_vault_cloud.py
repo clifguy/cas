@@ -62,8 +62,7 @@ _ENV_SNAPSHOT = "SAGE_DELETE_SNAPSHOT"
 _ENV_REASON = "SAGE_DELETE_REASON"
 
 # The drive-root folder the snapshot is archived under -- a sibling of the vault
-# tree (root_path), so it survives the vault-folder delete and is invisible to
-# vault discovery (which enumerates only root_path's children).
+# tree (root_path), so the archive survives the vault-folder delete.
 _ARCHIVE_ROOT = "_teardown_archives"
 
 

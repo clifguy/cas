@@ -981,8 +981,7 @@ class DocumentStoreVaultSourceStore(VaultSourceStore):
         # Every retain uploads to the document store: under this binding the
         # local tree is ephemeral, so the filesystem binding's "already-internal,
         # no copy" optimization is meaningless here. ``storage_root`` is unused --
-        # the source is addressed by vault id and vault-relative path, mirroring
-        # how the config surface ignores the filesystem locator. UI-invisibility
+        # the source is addressed by vault id and vault-relative path. UI-invisibility
         # stripping is a macOS-filesystem concern; a Graph upload of raw bytes
         # carries no xattr/chflag, so there is nothing to strip.
         #
