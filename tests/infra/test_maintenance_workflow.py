@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import inspect
 import re
+import subprocess
 from pathlib import Path
 from typing import Final
 
@@ -292,6 +293,26 @@ def test_failure_log_fetch_names_the_container() -> None:
     assert "--container maintenance" in logs, (
         "the log fetch must name the deployed container explicitly"
     )
+
+    start = run.index('if [ "$MAINTENANCE_SUCCEEDED"')
+    failure_tail = run[start:]
+    stub = """
+az() {
+  if [[ "$*" == "containerapp job logs show "* ]]; then
+    echo console-read
+  fi
+}
+"""
+    result = subprocess.run(
+        ["/bin/bash", "-ec", stub + failure_tail],
+        env={"PATH": "", "COMMAND": "delete_vault", "MAINTENANCE_SUCCEEDED": "false"},
+        capture_output=True,
+        text=True,
+        timeout=10,
+        check=False,
+    )
+    assert result.returncode == 1, result
+    assert result.stdout.splitlines().count("console-read") == 1
 
 
 def test_failure_path_dumps_the_execution_detail() -> None:

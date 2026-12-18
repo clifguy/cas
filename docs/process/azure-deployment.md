@@ -409,9 +409,7 @@ can separately rebuild the earlier source with the reviewed package update.
 
 The deploy skill normally checks CI for the current main revision before
 dispatch. A direct workflow dispatch can reach the push build without that
-check. Landing independently requires successful push CI for the exact main
-revision, including both scans, smoke tests and the embedding trial. It checks
-this after the forward build and before applying infrastructure.
+check.
 
 **Smoke tests run on non-push builds.** The pinned base images and lockfiles
 keep application dependencies consistent. SAGE also pins its model revision.

@@ -109,7 +109,7 @@ SITES_SELECTED_ROLE_ID="$(az ad sp show --id "${GRAPH_SP_ID}" \
   --query "appRoles[?value=='Sites.Selected'].id" -o tsv)"
 ```
 
-Mint the `Sites.FullControl.All` token for steps 3 and 4, signed in as a
+Mint the `Sites.FullControl.All` token for step 3, signed in as a
 SharePoint Administrator (or higher) once the scope has been consented (see
 "Privilege required"), and keep it in a private file for `az` to
 read. Run from the repository root with its environment installed (`uv sync`).
@@ -125,7 +125,7 @@ printf 'Bearer %s' "${GRAPH_SITES_TOKEN}" >"${graph_auth}"
 
 `mktemp` creates the file readable only by you. Delete it when you finish
 (`rm -f "${graph_auth}"`). The token expires within about an hour; mint a new
-one if steps 3 and 4 run later than that.
+one if step 3 runs after the token expires.
 
 ## Steps
 
@@ -226,10 +226,9 @@ Step 5 verifies the validation vault still serves after a restart. This step
 proves the full source-byte path end to end against the deployed edge: a document
 ingested through SAGE lands its bytes in the SharePoint library, reads back
 through the vault-source port, passes the source-file integrity audit, survives a
-container restart with no local copy, and — the inverse — that the site-scoped
-grant actually rejects a site the identity was never granted. It is pure
-validation: per the CAS-ADR-043 weakest-binding rule it adds no capability;
-`deploy/sharepoint_validate.py` drives only endpoints that already exist.
+container restart with no local copy. The separate least-privilege check
+remains deferred (see §6.5). The driver uses existing endpoints to verify the
+vault-source binding (CAS-ADR-043).
 
 Run it against the deployed `cloud_validation` vault — never a canonical vault. The driver is
 standard-library only and phase-aware; it writes both probe documents' identity

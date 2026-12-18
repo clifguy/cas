@@ -1640,7 +1640,7 @@ def test_vault_seed_rerun_is_idempotent(tmp_path: Path, bash: str) -> None:
 
 
 def _site_calls(calls: list[list[str]]) -> list[list[str]]:
-    """The calls on a site's permissions or a drive upload -- steps 3 and 4."""
+    """Identify site permission and drive-content calls for token checks."""
     return [c for c in calls if any("/permissions" in a or ":/content" in a for a in c)]
 
 

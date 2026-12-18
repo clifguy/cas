@@ -19,6 +19,17 @@ ROOT = Path(__file__).resolve().parents[2]
 SERVICES = ("sage", "bff")
 
 
+def test_operator_watch_budget_covers_deploy_and_build() -> None:
+    """The operator's monitor allows the deploy timeout plus time for the image build."""
+    doc = (ROOT / "docs" / "development" / "operations" / "deploy.md").read_text()
+    monitor = doc.split("### Step 4 — Monitor to completion", 1)[1].split("### Step 5", 1)[0]
+    limit = re.search(r"monitor ceiling to (\d+) minutes \((\d+) seconds\)", monitor)
+    assert limit, "the deploy procedure must give the monitor's executable deadline"
+    minutes, seconds = (int(value) for value in limit.groups())
+    assert minutes == workflow("infra")["jobs"]["deploy"]["timeout-minutes"] + 5
+    assert seconds == minutes * 60
+
+
 def test_recovery_workflow_binds_dispatch_inputs_and_outputs():
     infra = workflow("infra")
     input_bindings = {

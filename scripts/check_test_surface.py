@@ -214,10 +214,12 @@ KNOWN_TEST_REMOVALS: Final[dict[str, str]] = {
             "test_deploy_job_timeout_covers_both_poll_budgets",
             "test_every_conversion_dispatch_writes_the_whole_request_family",
             "test_first_vaults_input_is_an_optional_string_defaulting_to_empty",
-            "test_maintenance_convert_vault_prints_the_console_excerpt",
-            "test_operator_watch_budget_covers_deploy_and_build",
         )
     },
+    (
+        "tests/infra/test_landing_conversion.py::"
+        "test_maintenance_convert_vault_prints_the_console_excerpt"
+    ): "Conversion reporting was removed; maintenance failure coverage is retained",
     **{
         "tests/infra/test_recovery_images.py::"
         + name: "Recovery dispatch dropped conversion parameters (CAS-ADR-063)"

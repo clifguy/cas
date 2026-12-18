@@ -2,14 +2,13 @@ name: build-images
 
 # CI and the daily image-cache workflow build and smoke-test both images
 # without pushing. The daily workflow also refreshes the shared layer cache.
-# For forward deployment, initial image preparation and landing, infra calls
+# For forward deployment and initial image preparation, infra calls
 # this workflow with push enabled. It publishes the version and short SHA tag
 # plus latest to the tenant registry. Rollback skips this build. Recovery
 # preparation can build the reviewed earlier source in a separate job.
 #
-# Operator tooling normally checks main CI before dispatch. Landing also
-# requires successful CI on the exact main revision after this build and
-# before apply. The push build itself does not enforce that prerequisite.
+# Operator tooling normally checks main CI before dispatching infra.
+# The reusable build runs its own scans and verification.
 on:
   workflow_call:
     inputs:

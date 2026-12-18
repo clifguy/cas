@@ -129,7 +129,7 @@ before checking readiness or dispatching.
 ### Step 2 — Dispatch (fire on invocation)
 
 **Dry-run:** print the resolved `env`, the `origin/main` SHA + subject, and the exact command that
-*would* run, including any selected pgvector and conversion inputs, then stop. Do not dispatch.
+*would* run, including any selected pgvector or recovery inputs, then stop. Do not dispatch.
 
 **Revalidate immediately before dispatch.** Fetch `origin/main` again and compare its full SHA with the one checked. If it changed, report the new SHA/subject and repeat Step 1.3 for that revision within the original wait deadline. Do not dispatch a new main using an older SHA's green run. Revalidate the exact-SHA newest CI run/attempt even when main is unchanged. If the deadline has elapsed, report pending and stop; do not dispatch. An explicit `--allow-red-main` still requires a fresh known-state warning for the new SHA.
 
@@ -174,7 +174,7 @@ may establish its eventual outcome, clearly separated from checked-revision succ
 Launch a **silent** polling loop through the selected host adapter execution/session mechanisms described
 in Step 1.3, mirroring the `/merge` wait-loop discipline: zero stdout on non-terminal ticks, exactly one terminal line. Poll
 `gh run view "$RUN_ID" --json status,conclusion` every ~30s. The deploy job allows 150 minutes,
-including bootstrap and conversion. Add five minutes for the build and set the
+including bootstrap. Add five minutes for the build and set the
 monitor ceiling to 155 minutes (9300 seconds). For recovery preparation,
 allow the preparation job its full 80-minute limit plus ten minutes for
 dispatch validation and scheduling. Report preparation success with its exact
@@ -199,9 +199,9 @@ does not cancel the remote deployment.
 
 - **`DONE success`** — report: ✅ deploy succeeded, the run URL, and that the preflight gate passed
   (cite the observed preflight step result and its per-layer report). For `cor-prod`, note the live-proof signal the
-  preflight asserts: SAGE loads its seeded vault with no `OperationalError`.
+  preflight asserts: SAGE loads the expected validation vault with no `OperationalError`.
   For preparation, report success only after the selected pair scans and the
-  preparation job succeeds. Record its run and attempt for conversion or rollback.
+  preparation job succeeds. Record its run and attempt for rollback.
 - **`DONE failure`** — identify the failing job and step from
   `gh -R "$repo" run view "$RUN_ID" --json jobs` (find the job/step whose `conclusion == "failure"`),
   and tail the failing logs: `gh -R "$repo" run view "$RUN_ID" --log-failed`. Surface the failing
@@ -243,7 +243,7 @@ for an authorized read-only comparison. Never paste receipts into a PR.
   the deploy emits the records to publish but never scripts a provider.
 - **Editing infra or application code.** Changes to `infra/`, `deploy/`, or app code land through
   `/kickoff → /commit → /merge`; `/deploy` only ships what is already on `origin/main`.
-- **Data restore.** Image recovery leaves committed conversion and subsequent writes in place. Review stored-data compatibility before applying it.
+- **Data restore.** Image recovery leaves current database and source data in place. Review stored-data compatibility before applying it.
 - **Vector-index compatibility.** Older software that creates vector indexes can rebuild them at
   startup in vaults where `migrate_vault` removed them, or in vaults created under software that
   no longer creates those indexes. The service waits for every rebuild before serving vaults.
