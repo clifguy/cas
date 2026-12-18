@@ -5,6 +5,24 @@ names a vault accepts, their policies, and whether they allow new writes. The
 vocabulary includes standard, auxiliary, and reserved entries. The auxiliary
 entries belong to this vault.
 
+For example, `covers`, `bundles_with` and `instantiated_from` are auxiliary.
+A vault can define any subset, including none. Show stored relationships
+even when the type is retired. For new writes, check `writable` and use the
+returned `resolution_policy`. For `retracts`, supply the source anchor and
+the retracted edge ID even though the policy is `none`. Refresh discovery
+before retrying a refusal.
+
+| Refusal | What to do |
+| --- | --- |
+| `undeclared_edge_type` | Check the target vault and the spelling. Ask the owner to declare the type if it belongs there. |
+| `retired_edge_type` | Stop new writes. Existing edges remain readable. A refused staging confirmation leaves the candidate in place. |
+| `tbd_policy_edge` | The name is reserved. It has no writable policy. |
+| `edge_type_in_use` | Resolve the remaining edges, candidates and configuration references before removing the definition. |
+| `edge_type_policy_change_refused` | Replace the type using the steps below so existing edges keep their original meaning. |
+
+See the [3.12 release supplement](edge-vocabulary-release-3.12.md) for the
+change to previously available names and the limits of rollback.
+
 ## Declare or retire an auxiliary type
 
 Set `edge_type_registry.entries` in `create_vault` or `update_vault_config` to
@@ -57,10 +75,12 @@ to rules for `references`.
 
 The built-in filename match stages `covers` at tier 2 only in vaults that define
 it as writable. An undefined or retired `covers` produces no candidate or warning
-from the built-in rule. Declare `covers` to receive suggestions. Migration gives
-it only to vaults that already stored, staged, or referenced that name. A
-configured filename rule for `covers` replaces the built-in rule and uses its
-configured tier.
+from the built-in rule. Declare `covers` to receive suggestions. By default,
+the 3.12 conversion added `covers` only to vaults that already stored, staged,
+or referenced that name. Operators could also request it with `--define covers`.
+
+A configured filename rule for `covers` replaces the built-in rule and uses
+its configured tier.
 A rule skipped for an unsupported selector does not replace the built-in rule.
 
 An unimplemented selector makes the whole rule skip with a warning. A
