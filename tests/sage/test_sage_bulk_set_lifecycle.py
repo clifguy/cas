@@ -87,6 +87,33 @@ async def test_mcp_tool_unknown_vault_returns_error_envelope(empty_registry):
     assert result.get("error") == "vault_not_found"
 
 
+async def test_mcp_tool_self_supersede_is_per_item_error(seeded_mcp_vault):
+    from sage.models._error_contract import SCHEMAS
+
+    vault_id, ids = seeded_mcp_vault
+    result = await mcp_server.update_lifecycles(
+        vault_id=vault_id,
+        items=[
+            {"document_id": ids[0], "action": "archive"},
+            {"document_id": ids[1], "action": "supersede", "successor_id": ids[1]},
+        ],
+    )
+    assert "error" not in result
+    response = BulkLifecycleResponse.model_validate(result)
+    assert response.success_count == 1
+    assert response.error_count == 1
+    error = response.results[1].error
+    assert error["error"] == "self_referential_edge"
+    assert error["detail"] == {"document_id": ids[1]}
+    store = mcp_server._vaults[vault_id].graph_store
+    assert (await store.get_document(ids[0])).lifecycle_status == "archived"
+    assert (await store.get_document(ids[1])).lifecycle_status == "active"
+    assert (
+        "self_referential_edge"
+        in SCHEMAS["ErrorResponse"]["x-mcp-tool-errors"]["update_lifecycles"]
+    )
+
+
 async def test_mcp_tool_missing_identifier_is_per_item_error(seeded_mcp_vault):
     """An item supplying neither ``document_id`` nor ``doc_id`` yields a
     per-item ``missing_document_identifier`` envelope; the sibling item

@@ -212,6 +212,24 @@ async def test_complete_with_nonterminal_pipeline_is_not_refused(graph_store, li
 # ---------------------------------------------------------------------------
 
 
+async def test_supersede_naming_the_document_as_its_own_successor_is_refused(
+    graph_store, lifecycle_service
+):
+    from sage.api.errors import SelfReferentialEdgeError
+
+    doc = _make_doc(_id("self"))
+    await graph_store.insert_document(doc)
+    request = SetLifecycleRequest(action="supersede", successor_id=doc.id)
+    with pytest.raises(SelfReferentialEdgeError) as real:
+        await lifecycle_service._set_lifecycle(doc.id, request)
+
+    assert real.value.status_code == 400
+    assert real.value.code == "self_referential_edge"
+    assert real.value.detail == {"document_id": doc.id}
+    assert (await graph_store.get_document(doc.id)).lifecycle_status == "active"
+    assert await graph_store.get_edges_by_source(doc.id, edge_type="supersedes") == []
+
+
 async def test_bh_016_supersede_requires_existing_version(graph_store, lifecycle_service):
     doc_old = _make_doc(_id("doc_old"))
     await graph_store.insert_document(doc_old)

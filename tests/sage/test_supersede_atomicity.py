@@ -387,3 +387,43 @@ async def test_batch_supersede_race_lands_exactly_one_settlement(
     assert pred_after.lifecycle_status == "archived"
     inbound = await graph_store.get_edges_by_target(pred.id, "supersedes")
     assert len(inbound) == 1, f"the chain forked: {[(e.source_id, e.target_id) for e in inbound]}"
+
+
+async def test_supersede_atomic_refuses_an_edge_whose_endpoints_are_equal(graph_store):
+    pred = _make_doc(_id("pred"))
+    await graph_store.insert_document(pred)
+    edge = stored_test_edge(
+        id="00000000-0000-4000-8000-00000000e001",
+        source_id=pred.id,
+        target_id=pred.id,
+        edge_type="supersedes",
+        created_at=datetime.now(timezone.utc),
+    )
+    updates = {"lifecycle_status": "archived"}
+
+    with pytest.raises(ValueError, match="supersedes edge endpoints must be different documents"):
+        await graph_store.supersede_atomic(pred.id, updates, edge)
+
+    assert (await graph_store.get_document(pred.id)).lifecycle_status == "active"
+    assert await graph_store.get_edges_by_source(pred.id) == []
+
+
+async def test_insert_with_supersede_atomic_refuses_an_edge_whose_endpoints_are_equal(graph_store):
+    pred = _make_doc(_id("pred"))
+    await graph_store.insert_document(pred)
+    edge = stored_test_edge(
+        id="00000000-0000-4000-8000-00000000e001",
+        source_id=pred.id,
+        target_id=pred.id,
+        edge_type="supersedes",
+        created_at=datetime.now(timezone.utc),
+    )
+    updates = {"lifecycle_status": "archived"}
+
+    new = _make_doc(_id("new"))
+    with pytest.raises(ValueError, match="supersedes edge endpoints must be different documents"):
+        await graph_store.insert_with_supersede_atomic(new, pred.id, updates, edge)
+    assert await graph_store.get_document(new.id) is None
+
+    assert (await graph_store.get_document(pred.id)).lifecycle_status == "active"
+    assert await graph_store.get_edges_by_source(pred.id) == []
