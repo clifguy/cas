@@ -5,6 +5,24 @@ names a vault accepts, their policies, and whether they allow new writes. The
 vocabulary includes standard, auxiliary, and reserved entries. The auxiliary
 entries belong to this vault.
 
+For example, `covers`, `bundles_with` and `instantiated_from` are auxiliary.
+A vault can define any subset, including none. Show stored relationships
+even when the type is retired. For new writes, check `writable` and use the
+returned `resolution_policy`. For `retracts`, supply the source anchor and
+the retracted edge ID even though the policy is `none`. Refresh discovery
+before retrying a refusal.
+
+| Refusal | What to do |
+| --- | --- |
+| `undeclared_edge_type` | Check the target vault and the spelling. Ask the owner to declare the type if it belongs there. |
+| `retired_edge_type` | Stop new writes. Existing edges remain readable. A refused staging confirmation leaves the candidate in place. |
+| `tbd_policy_edge` | The name is reserved. It has no writable policy. |
+| `edge_type_in_use` | Resolve the remaining edges, candidates and configuration references before removing the definition. |
+| `edge_type_policy_change_refused` | Replace the type using the steps below so existing edges keep their original meaning. |
+
+See the [3.12 release supplement](edge-vocabulary-release-3.12.md) for the
+change to previously available names and the limits of rollback.
+
 ## Declare or retire an auxiliary type
 
 Set `edge_type_registry.entries` in `create_vault` or `update_vault_config` to

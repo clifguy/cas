@@ -25,6 +25,16 @@ file repeats it, and nothing here is needed in order to read it.
 - The rendered explorers (`/docs`, `/redoc`) do require a token. The schema
   document itself does not.
 
+## Choosing an edge type
+
+Before offering a relationship, call `GET /sage_vaults/{vault_id}/edge-types`
+(operation `list_edge_types`) on the deployment and vault that will receive
+the write. The schema tells you how to make the call. Only that vault can
+tell you which names it accepts. For example, a workflow may use `covers`
+in one vault and have no such relationship in another. Refresh discovery
+when the vault changes and use the returned policy to supply the anchors.
+See [Edge vocabulary](edge-vocabulary.md) for refusals and replacement.
+
 ## There is more than one deployment
 
 The schema document tells you to resolve the tenant, endpoints, and scope

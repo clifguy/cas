@@ -97,6 +97,17 @@ From there, ask for what you want in plain language ("list the documents in the
 `cas-adr` vault", "search for X and show the top hits") — Claude reads the
 operation it needs from the document and makes the call.
 
+For relationship work, include this instruction in your request.
+
+> Before choosing an edge type, call `list_edge_types` for the target vault
+> (`GET /sage_vaults/{vault_id}/edge-types` over REST). Show me the matching
+> descriptions and use only a writable entry with the required anchors.
+> If the requested relationship is missing or retired, keep my input and
+> report the refusal. Never silently substitute another relationship.
+
+The [edge vocabulary guide](edge-vocabulary.md) explains how a vault owner
+can declare or replace a type.
+
 ## 3. When something returns an error
 
 The document lists the error codes per operation; two auth cases are worth
