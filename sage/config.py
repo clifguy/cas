@@ -980,8 +980,8 @@ class LifecycleConfig(BaseModel):
         bad edit gets an interactive error while the vault keeps its
         previous configuration. A validation context of
         ``{"lifecycle_validation": "warn"}`` (passed by
-        ``load_vault_config`` for configurations already on disk) logs
-        each problem and loads anyway: rejecting an existing file would
+        stored validation) logs each problem and loads anyway: rejecting
+        an existing configuration would
         drop the vault from the registry, unreachable by the very
         surfaces that could repair it (see the retired-sections handling
         below for the same lenient-load posture, per CAS-ADR-046).
@@ -1746,9 +1746,8 @@ class SageCoreConfig(BaseModel):
         default="filesystem",
         description=(
             "Vault-source-store binding selector (CAS-ADR-043). The "
-            "vault-source store persists the vault's configuration declaration "
-            "and the source files retained from each ingest -- the one durable "
-            "seam CAS-ADR-042 left on the local filesystem. 'filesystem' (the "
+            "vault-source store persists the source files retained from each "
+            "ingest. 'filesystem' (the "
             "default) binds it to the local vault tree under the vault root: "
             "today's behavior, durable on the on-box target. 'document_store' "
             "selects the tenant-native external binding for a stateless "
@@ -1996,8 +1995,7 @@ class VaultConfig(BaseModel):
 
         A retired section configures nothing, so a caller declaring one would
         believe it had taken effect. A stored configuration is loaded instead,
-        with the section ignored and a warning from
-        :func:`warn_on_retired_sections`, under the context
+        with the section ignored under the context
         ``{"retired_sections": "warn"}``.
         """
         if (info.context or {}).get("retired_sections", "strict") == "warn":
@@ -2105,9 +2103,7 @@ class VaultConfig(BaseModel):
         """Build the tier3 validator cache on every construction.
 
         Called by Pydantic v2 after ``model_validate`` finishes. Keeps the
-        cache symmetric whether the config was constructed via
-        ``load_vault_config`` (production path) or ``model_validate``
-        directly (test fixtures, vault-management code).
+        cache symmetric across stored configurations and API requests.
         """
         self.build_tier3_validators()
         for warning in identifier_mention_pattern_warnings(self.edge_inference):
@@ -2174,8 +2170,8 @@ class VaultConfig(BaseModel):
         ``date-time`` formats; any other declared format is an annotation.
 
         Raises jsonschema.SchemaError if any declared metadata_schema is not
-        itself valid JSON Schema. ``load_vault_config`` and
-        ``vault_management._validate_config`` catch and wrap the error
+        itself valid JSON Schema. ``vault_management._validate_config``
+        catches and wraps the error
         with vault-config context.
         """
         self._tier3_validators.clear()
@@ -2397,51 +2393,6 @@ def without_null_retired_sections(raw: dict) -> dict:
         if isinstance(node, dict) and leaf in node and node[leaf] is None:
             del node[leaf]
     return cleaned
-
-
-def warn_on_retired_sections(raw: object) -> None:
-    """Log one WARNING per retired section a raw vault config still carries.
-
-    Operates on the raw mapping rather than the parsed model because
-    ``VaultConfig`` ignores unknown keys, so by the time a model exists the
-    stale section is already gone. Silent on a config that carries none.
-    """
-    if not isinstance(raw, dict):
-        return
-    vault_id = (
-        raw.get("vault", {}).get("id", "<unknown>")
-        if isinstance(raw.get("vault"), dict)
-        else "<unknown>"
-    )
-    for section in retired_sections_in(raw):
-        logger.warning(
-            "vault '%s': config section '%s' is retired and ignored; %s",
-            vault_id,
-            section,
-            _RETIRED_SECTIONS[section],
-        )
-
-
-def load_vault_config(config_path: Path) -> VaultConfig:
-    """Load and validate vault config from a YAML file.
-
-    The tier3 validator cache is built by ``VaultConfig.model_post_init``
-    during ``model_validate``; a malformed ``metadata_schema`` therefore
-    surfaces as ``jsonschema.SchemaError`` propagating from
-    ``model_validate``. Callers in upper layers (e.g.
-    ``sage.vault_management._validate_config``) wrap the error as
-    ``VaultConfigValidationError`` for the SAGE API error surface.
-    ``sage.config`` cannot import ``sage.api.errors`` directly per the
-    repository's import-linter contract (storage / config / adapters
-    layer must not depend on the api layer).
-    """
-    with open(config_path) as f:
-        raw = yaml.safe_load(f)
-    warn_on_retired_sections(raw)
-    # An on-disk configuration is a fact, not a request: see
-    # STORED_CONFIG_CONTEXT. Direct validation on the create/update paths
-    # stays strict.
-    return VaultConfig.model_validate(raw, context=STORED_CONFIG_CONTEXT)
 
 
 def build_transition_table(config: VaultConfig) -> TransitionTable:

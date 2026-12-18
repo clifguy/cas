@@ -5,31 +5,28 @@ import copy
 import pytest
 
 from deploy import release_images
-from tests.infra.test_landing_conversion import workflow
+from tests.infra._workflow import workflow
 
 
 @pytest.mark.parametrize(
-    ("run", "attempt", "prepare", "convert", "order", "update", "prepared", "rebuild", "expected"),
+    ("run", "attempt", "prepare", "update", "prepared", "rebuild", "expected"),
     [
-        ("", "", False, False, "", False, "", False, "forward"),
-        ("15", "2", False, False, "", False, "", False, "rollback"),
-        ("15", "2", True, False, "", False, "", True, "prepare"),
-        ("15", "2", False, True, "a,b", False, "38-1", False, "landing"),
-        ("15", "2", False, True, "a,b", False, "", False, None),
-        ("", "", False, True, "a,b", False, "", False, None),
-        ("15", "", False, False, "", False, "", False, None),
-        ("15", "0", False, False, "", False, "", False, None),
-        ("15", "2", False, False, "", True, "", False, None),
-        ("15", "2", False, False, "a", False, "", False, None),
-        ("15", "2", False, False, "", False, "", True, None),
-        ("15", "2", False, True, "", True, "38-1", False, None),
-        ("15", "2", True, True, "", False, "38-1", False, None),
+        ("", "", False, False, "", False, "forward"),
+        ("15", "2", False, False, "", False, "rollback"),
+        ("15", "2", False, False, "38-1", False, "rollback"),
+        ("15", "2", True, False, "", True, "prepare"),
+        ("15", "", False, False, "", False, None),
+        ("15", "0", False, False, "", False, None),
+        ("15", "2", False, True, "", False, None),
+        ("15", "2", False, False, "", True, None),
+        ("", "", False, False, "38-1", False, None),
+        ("15", "2", True, False, "38-1", False, None),
     ],
 )
-def test_dispatch_mode(run, attempt, prepare, convert, order, update, prepared, rebuild, expected):
+def test_dispatch_mode(run, attempt, prepare, update, prepared, rebuild, expected):
     from deploy.recovery_images import dispatch_mode
 
-    args = (run, attempt, prepare, convert, order, update, prepared, rebuild)
+    args = (run, attempt, prepare, update, prepared, rebuild)
     if expected is None:
         with pytest.raises(ValueError):
             dispatch_mode(*args)
@@ -329,10 +326,9 @@ def test_workflow_helpers_parse_with_runner_python():
         ("original-preparation", ["registry", "target", "historical", "prepare"]),
         ("patched-preparation", ["registry", "target", "historical", "patch", "build", "prepare"]),
         ("rollback", ["registry", "target", "historical", "preserve", "selection"]),
-        ("landing", ["registry", "target", "historical", "prepared", "preserve", "ci", "fresh"]),
         (
-            "failed-eligibility",
-            ["registry", "target", "historical", "prepared", "preserve", "ci", "fresh"],
+            "prepared-rollback",
+            ["registry", "target", "historical", "prepared", "preserve", "selection"],
         ),
         ("stale-preparation", ["registry", "target", "historical", "prepared"]),
         ("bad-attempt", []),
@@ -344,17 +340,15 @@ def test_selected_mode_controls_eligibility_and_apply_inputs(monkeypatch, tmp_pa
 
     target_env = tmp_path / "apply"
     prepare = case.endswith("-preparation") and case != "stale-preparation"
-    landing = case in {"landing", "failed-eligibility", "stale-preparation"}
+    prepared = case in {"prepared-rollback", "stale-preparation"}
     options = {
         "GITHUB_REF": "refs/heads/recovery" if case == "branch" else "refs/heads/main",
         "GITHUB_ENV": str(target_env),
         "RECOVERY_RUN": "" if case == "forward" else "15",
         "RECOVERY_ATTEMPT": "" if case in {"forward", "bad-attempt"} else "2",
-        "RECOVERY_PREPARATION": "20-1" if landing else "",
+        "RECOVERY_PREPARATION": "20-1" if prepared else "",
         "REBUILD_RECOVERY": "true" if case == "patched-preparation" else "false",
         "PREPARE_ONLY": "true" if prepare else "false",
-        "LANDING_CONVERSION": "true" if landing else "false",
-        "LANDING_ORDER": "",
         "VECTOR_UPDATE": "false",
     }
     for key, value in options.items():
@@ -381,7 +375,6 @@ def test_selected_mode_controls_eligibility_and_apply_inputs(monkeypatch, tmp_pa
     monkeypatch.setattr(recovery, "rebuild", stage("build", new_roots))
     monkeypatch.setattr(recovery, "preparation", stage("prepare"))
     monkeypatch.setattr(recovery, "preserve_database", stage("preserve"))
-    monkeypatch.setattr(recovery, "green_forward_ci", stage("ci"))
     monkeypatch.setattr(
         recovery,
         "prepared_roots",
@@ -391,32 +384,22 @@ def test_selected_mode_controls_eligibility_and_apply_inputs(monkeypatch, tmp_pa
             "preparation is stale" if case == "stale-preparation" else None,
         ),
     )
-    monkeypatch.setattr(
-        recovery,
-        "fresh_scan",
-        stage(
-            "fresh",
-            failure="scan failed" if case == "failed-eligibility" else None,
-        ),
-    )
-
-    if case in {"bad-attempt", "branch", "failed-eligibility", "stale-preparation"}:
+    if case in {"bad-attempt", "branch", "stale-preparation"}:
         with pytest.raises(ValueError):
             recovery.main("deploy")
     else:
         recovery.main("prepare" if prepare else "deploy")
     assert [name for name, _ in calls] == expected
-    if case == "rollback":
+    if case in {"rollback", "prepared-rollback"}:
+        selected_roots = new_roots if prepared else roots
         assert target_env.read_text().splitlines() == [
             "RELEASE_HISTORICAL=true",
             "IMAGE_TAG=",
-            f"SAGE_ROOT={roots['sage']}",
-            f"BFF_ROOT={roots['bff']}",
+            f"SAGE_ROOT={selected_roots['sage']}",
+            f"BFF_ROOT={selected_roots['bff']}",
         ]
     else:
         assert not target_env.exists()
-    if landing and case != "stale-preparation":
-        assert calls[-1] == ("fresh", (new_roots, "recovery-eligibility"))
     if prepare:
         selected_roots = new_roots if case == "patched-preparation" else roots
         expected_patch = "security patch" if case == "patched-preparation" else ""

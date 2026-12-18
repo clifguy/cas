@@ -1,22 +1,6 @@
 # Minimal smoke-test vault config for the GitHub Actions Playwright e2e job.
-#
-# Copied into ~/sage_vaults/test/vault_config.yaml on the CI runner before
-# SAGE starts, so SAGE's lifespan vault-discovery picks up the smoke-test
-# vault alongside cas. The maintenance e2e spec
-# (app/e2e/maintenance.spec.ts) ingests its deferred-abstract fixture
-# here so the cas vault stays free of test sediment across runs (SAGE
-# has no hard-delete; archived predecessors persist in the graph store).
-#
-# Shape mirrors VaultRegistryService.get_default_config in
-# sage/services/vault_registry.py, pruned to the minimum the maintenance
-# fixture exercises: markdown ingest of doc_type="document", lifecycle
-# archive transition, tag/lifecycle/pipeline_status-filtered discover,
-# and vault-config GET. Abstraction is disabled at vault scope so the
-# maintenance seed produces an abstraction_skipped fixture directly
-# (BH-025) without exercising the toggle dance the script runs in dev,
-# and so MLX/Qwen3 is never touched on the Linux runner
-# (SAGE_TEST_STUB_PROVIDERS=1 is the belt-and-suspenders fallback set
-# by the workflow env).
+# create_vault request body used by the Playwright fixture seeder.
+
 vault:
   id: test
   name: Smoke-test vault

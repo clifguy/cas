@@ -1,6 +1,6 @@
 """In-memory stand-in for ``SharePointGraphClient``.
 
-Holds config bytes per vault_id and retained source bytes per vault-relative
+Holds one vault’s retained source bytes per vault-relative
 path, with per-operation counters so a test can prove a cheap stat did not
 pull content, a reuse did not re-upload, and a streamed delivery did not fall
 back to a whole-file read. Shared across the document-store binding tests and
@@ -28,12 +28,9 @@ STAMPED_SUFFIXES = (".docx", ".dotx", ".xlsx", ".pptx")
 
 
 class FakeGraphClient:
-    """In-memory fake of the Graph client's config and source-byte surface."""
+    """In-memory fake of the Graph client's retained-source surface."""
 
     def __init__(self) -> None:
-        self.store: dict[str, bytes] = {}
-        self.uploads = 0
-        self.deletes = 0
         self.tree_deletes = 0
         self.deleted_trees: list[str] = []
         self.archives: dict[str, bytes] = {}
@@ -73,26 +70,11 @@ class FakeGraphClient:
             return slot
         return slot(vault_id, source_path)
 
-    def list_vault_ids(self) -> list[str]:
-        return sorted(self.store)
-
-    def read_config_bytes(self, vault_id: str) -> bytes | None:
-        return self.store.get(vault_id)
-
-    def write_config_bytes(self, vault_id: str, data: bytes) -> None:
-        self.uploads += 1
-        self.store[vault_id] = data
-
-    def delete_config(self, vault_id: str) -> None:
-        self.deletes += 1
-        self.store.pop(vault_id, None)
-
     def delete_tree(self, vault_id: str) -> None:
-        # A folder delete removes the whole vault folder: its config and every
-        # retained source. Idempotent -- an absent vault is tolerated.
+        # This fake represents one vault's retained-source tree.
         self.tree_deletes += 1
         self.deleted_trees.append(vault_id)
-        self.store.pop(vault_id, None)
+        self.sources.clear()
 
     def list_sources(self, vault_id: str) -> list[dict]:
         return [{"path": p, "size": len(d)} for p, d in sorted(self.sources.items())]

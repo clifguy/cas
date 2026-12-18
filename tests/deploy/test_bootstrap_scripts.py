@@ -1206,39 +1206,24 @@ def test_kv_secrets_script_rejects_leaf_only_pfx() -> None:
 
 def test_vault_seed_script_grants_and_seeds() -> None:
     """The vault-seed script grants the site-scoped Microsoft Graph permission
-    and seeds the committed test-vault config into the document library, with no
-    site/drive GUID baked in (CAS-ADR-043).
+    for the document library and resolves the site and drive (CAS-ADR-043).
     """
     text = _text(VAULT_SEED)
     assert "Sites.Selected" in text, "seed script must assign the Sites.Selected app role"
     assert "appRoleAssignments" in text, "seed script must POST the app-role assignment"
     assert "/permissions" in text, "seed script must grant the per-site write permission"
-    # Anchor the seed upload on its command lines, not the prose that describes
-    # it: a comment mentioning the config path or :/content must not pass alone.
-    body_lines = [line for line in text.splitlines() if "--body" in line]
-    uri_lines = [line for line in text.splitlines() if "--uri" in line]
-    assert any("deploy/test-vault/vault_config.yaml" in line for line in body_lines), (
-        "seed script must PUT the committed test-vault config as the request body"
-    )
-    assert any(":/content" in line for line in uri_lines), (
-        "seed upload uri must target :/content (create-or-replace)"
-    )
+    assert not re.search(r"^\s*az rest --method PUT\b", text, re.MULTILINE)
     assert not _GUID_RE.search(text), "seed script hardcodes a GUID; resolve site/drive at run time"
 
 
 def test_vault_seed_script_is_idempotent() -> None:
-    """The seed upload is create-or-replace and each grant is looked up before it
-    is posted, so a re-run converges without swallowing a failed call.
+    """Each grant is looked up before posting so a repeat run is idempotent.
 
     A ``|| true`` guard would make a refused grant indistinguishable from one
     already in place; the executed tests below hold the behaviour, this one
     holds the shape: every POST is preceded by a GET of the collection it writes.
     """
     text = _text(VAULT_SEED)
-    uri_lines = [line for line in text.splitlines() if "--uri" in line]
-    assert any(":/content" in line for line in uri_lines), (
-        "seed upload must be the create-or-replace :/content PUT"
-    )
     assert "|| true" not in text, "seed script must not tolerate a failed call with `|| true`"
     lines = text.splitlines()
     for i, line in enumerate(lines):
@@ -1731,7 +1716,7 @@ def test_fake_graph_refuses_site_calls_without_full_control(
 def test_vault_seed_site_steps_use_the_sites_token_off_the_command_line(
     tmp_path: Path, bash: str
 ) -> None:
-    """Steps 3 and 4 carry the Sites.FullControl.All token; nothing else does.
+    """Site permission calls use the Sites.FullControl.All token.
 
     The token reaches ``az`` through a private file the CLI expands
     (``Authorization=@path``), never as an argument any local process can read,
@@ -1742,7 +1727,7 @@ def test_vault_seed_site_steps_use_the_sites_token_off_the_command_line(
     result, calls, _ = _run_seed(tmp_path, _seed_tenant(), bash, token)
     assert result.returncode == 0, result.stderr
     site_calls = _site_calls(calls)
-    assert {c[c.index("--method") + 1] for c in site_calls} == {"GET", "POST", "PUT"}
+    assert {c[c.index("--method") + 1] for c in site_calls} == {"GET", "POST"}
     headers = {_auth_header(c) for c in site_calls}
     assert len(headers) == 1 and next(iter(headers), "").startswith("Authorization=@"), headers
     token_file = Path(next(iter(headers)).split("@", 1)[1])

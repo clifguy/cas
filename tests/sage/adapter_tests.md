@@ -3132,7 +3132,7 @@ create registers no vault, and a readable value saves.
 
 ### TEST-SAGE-AD-189: A stored adapter-defaults problem loads with a warning
 
-**Artifact:** `load_vault_config`; `VaultSourceStore.load_config` (both bindings)
+**Artifact:** Stored `VaultConfig` validation; YAML fixtures through `tests.helpers.vault_config_file`
 **Category:** lifecycle
 **Decision:** A stored configuration loads under `STORED_CONFIG_CONTEXT`: a refused
 parameter, a markdown dialect none reads, a key naming no source type and a

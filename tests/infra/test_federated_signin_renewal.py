@@ -236,12 +236,3 @@ def test_coordinates_detector_rejects_a_missing_or_wrong_coordinate() -> None:
         assert _coordinates_problem({"env": missing}) is not None
         wrong = {**COORDINATES, key: "${{ vars.SOMETHING_ELSE }}"}
         assert _coordinates_problem({"env": wrong}) is not None
-
-
-def test_landing_conversion_poll_loop_renews_the_sign_in() -> None:
-    [step] = [step for step in _job("infra.yml", "deploy")["steps"] if step.get("id") == "convert"]
-    assert STATUS_CALL in step["run"]
-    problem = _poll_loop_problem(step["run"])
-    assert problem is None, problem
-    problem = _coordinates_problem(step)
-    assert problem is None, problem

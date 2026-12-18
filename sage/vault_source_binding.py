@@ -1091,8 +1091,8 @@ class DocumentStoreVaultSourceStore(VaultSourceStore):
 
     def delete_source_tree(self, vault_id: str, storage_root: Path | None) -> None:
         # The document store addresses the vault's tree by id, not by a filesystem
-        # path: a single Graph folder delete removes the whole vault folder (its
-        # config and every retained source) server-side. ``storage_root`` is unused
+        # path: a single Graph folder delete removes the whole vault folder and
+        # every retained source server-side. ``storage_root`` is unused
         # (None under this binding, which has no filesystem locator). Idempotent --
         # a missing folder is tolerated by the client.
         self._get_client().delete_tree(vault_id)  # type: ignore[attr-defined]
@@ -1128,8 +1128,8 @@ def build_stack_vault_source_store(
          binding (stubbed in this slice)
 
     An unrecognized env value fails loud: a typo'd override silently falling
-    through to the configured backend could persist a vault's config to the
-    wrong store.
+    through to the configured backend could send retained source files to
+    the wrong store.
 
     ``vault_root`` is the filesystem binding's root. The transport lifespans
     pass the root they resolved from ``--vault-root`` / ``SAGE_VAULT_ROOT`` / the

@@ -32,7 +32,8 @@ import pytest
 import yaml
 from pydantic import ValidationError
 
-from sage.config import VaultConfig, load_vault_config
+from sage.config import VaultConfig
+from tests.helpers.vault_config_file import load_vault_config
 
 _LIFECYCLE_SCHEMA = json.loads(
     (

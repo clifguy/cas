@@ -46,10 +46,11 @@ import yaml
 import sage.app as sage_app
 import sage.mcp_init as sage_mcp_init
 import sage.mcp_server as mcp_server
-from sage.config import VaultConfig, load_vault_config
+from sage.config import VaultConfig
 from sage.mcp_init import REQUIRED_TRANSPORT_KWARGS, initialize_services
 from sage.models.schemas import CreateVaultRequest
 from sage.services.vault_registry import VaultRegistryService
+from tests.helpers.vault_config_file import load_vault_config
 
 # ---------------------------------------------------------------------------
 # Helpers (local copies of the minimum machinery from

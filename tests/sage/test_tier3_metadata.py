@@ -252,7 +252,7 @@ def test_load_vault_config_propagates_schema_error(tmp_vault_dir, tmp_path):
     import jsonschema
     import yaml
 
-    from sage.config import load_vault_config
+    from tests.helpers.vault_config_file import load_vault_config
 
     config_dict = _config_dict_with_tier3(tmp_vault_dir)
     config_dict["document_types"]["doc_types"][0]["metadata_schema"]["type"] = "not_a_real_type"

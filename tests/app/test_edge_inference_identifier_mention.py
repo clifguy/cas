@@ -69,7 +69,6 @@ from types import SimpleNamespace
 
 import jsonschema
 import pytest
-import yaml
 
 from sage.adapters.stubs import (
     StubAbstractionProvider,
@@ -91,7 +90,6 @@ from sage.services.identifier_mention_inference import (
     infer_identifier_mentions_for_document,
     plan_reference_reconcile,
 )
-from sage.vault_management import default_vault_root
 from tests.helpers.pipeline_wait import await_pipeline_idle
 from tests.sage.conftest import initialize_services_for_test
 
@@ -214,46 +212,6 @@ def test_identifier_mention_regexes_span_the_cas_id_space(
         )
 
 
-# ---------------------------------------------------------------------------
-# The pin to production
-#
-# The check above establishes what the constants do; this one establishes
-# that they are the constants production runs. Without it the suite proves
-# the engine behaves correctly *given a pattern* and says nothing about
-# whether the pattern in the vault is the intended one -- the gap that let
-# the vault's mention regex and this file's copy of it drift apart
-# unnoticed until a live mention of a three-digit failure id failed to
-# resolve.
-#
-# The cas vault config is machine-local (``$SAGE_VAULT_ROOT`` or
-# ``~/sage_vaults``, outside any repository), so this test skips where the
-# file is absent, which is every CI runner. That is a narrow skip rather
-# than a hole: a vault config is edited on a workstation, where the file is
-# present and the pre-push suite run is the occasion this fires on. The skip
-# is keyed on the file's absence alone -- a config that is present but has
-# dropped the rule fails here rather than skipping, since that is exactly
-# the silent regression this exists to catch.
-#
-# Resolving the root is the one subtlety. The root conftest's autouse
-# ``_redirect_vaults_root`` repoints ``_VAULTS_ROOT`` at a tmp directory for
-# every test, so a ``default_vault_root()`` call inside the test body returns
-# the redirect and the pin skips everywhere -- gate presence without
-# coverage. The root is therefore resolved once at module import, before any
-# fixture runs, and still through ``default_vault_root`` so ``$SAGE_VAULT_ROOT``
-# is honored rather than a second resolution chain being invented here.
-#
-# That deliberately steps outside the redirect, so it is worth being exact
-# about what the redirect protects: it exists to keep tests from *writing*
-# YAML into the operator's real vault tree and leaving orphan vault
-# directories behind. This reads one file and writes nothing, under a vault
-# id fixed to ``cas`` that no argument can redirect. No other test in this
-# module resolves the root, so the guard remains in force everywhere it was.
-# ---------------------------------------------------------------------------
-
-# Resolved at import, ahead of the autouse redirect -- see above.
-_REAL_VAULT_ROOT = default_vault_root()
-
-
 def _patterns_the_engine_would_apply(config: dict) -> list[dict]:
     """Return the vault's identifier_mention patterns as the engine reads them.
 
@@ -287,59 +245,13 @@ def test_canonical_pattern_selection_requires_a_usable_references_assignment():
     assignment = {"edge_type": "references", "tier": 1, "inference_rules": [rule]}
     config = {"edge_inference": {"tier_assignments": [assignment]}}
     assert _patterns_the_engine_would_apply(config) == CAS_IDENTIFIER_MENTION_PATTERNS
+    rule["patterns"] = [
+        {**pattern, "enabled": index != 1}
+        for index, pattern in enumerate(CAS_IDENTIFIER_MENTION_PATTERNS)
+    ]
+    assert _patterns_the_engine_would_apply(config) == [ADR_PATTERN, FAILURE_PATTERN]
     assignment["edge_type"] = "retracts"
     assert _patterns_the_engine_would_apply(config) == []
-
-
-def test_cas_vault_config_matches_canonical_patterns() -> None:
-    """The cas vault's identifier_mention patterns equal this file's copy.
-
-    The config file's own text is the input, read rather than loaded
-    through ``VaultConfig.model_validate``: the question is what the vault
-    declares, and a loader that expands paths or normalises shapes would
-    answer a slightly different one. Which patterns that text *applies* is
-    a separate question, and the engine's reader answers it -- see
-    ``_patterns_the_engine_would_apply``.
-    """
-    config_path = _REAL_VAULT_ROOT / "cas" / "vault_config.yaml"
-    if not config_path.exists():
-        pytest.skip(
-            f"cas vault config not present at {config_path}; this pin runs "
-            f"where the vault lives (a workstation), not on a CI runner."
-        )
-
-    config = yaml.safe_load(config_path.read_text(encoding="utf-8"))
-    live_patterns = _patterns_the_engine_would_apply(config)
-    assert live_patterns, (
-        f"{config_path} applies no identifier_mention pattern at all -- the "
-        f"rule is absent from its `references` tier assignment, or every "
-        f"pattern it declares is `enabled: false`. Every mention in the vault "
-        f"has stopped producing edges; repair with `update_vault_config`."
-    )
-
-    by_regex = sorted(live_patterns, key=lambda p: p["regex"])
-    expected = sorted(CAS_IDENTIFIER_MENTION_PATTERNS, key=lambda p: p["regex"])
-    live_regexes = [p["regex"] for p in by_regex]
-    expected_regexes = [p["regex"] for p in expected]
-    assert live_regexes == expected_regexes, (
-        f"Identifier-mention regexes diverge between {config_path} and this "
-        f"file's CAS_IDENTIFIER_MENTION_PATTERNS. A regex present here and "
-        f"missing from the vault list is either absent from the config or "
-        f"disabled there.\n"
-        f"  vault: {live_regexes}\n"
-        f"  suite: {expected_regexes}\n"
-        f"Whichever is stale is a repair, not a fixture edit: correct the "
-        f"vault with `update_vault_config`, or correct the constant here -- "
-        f"and check the id space each pattern's `target_doc_type` admits "
-        f"before deciding which."
-    )
-    assert by_regex == expected, (
-        f"Identifier-mention pattern bodies diverge between {config_path} and "
-        f"this file's CAS_IDENTIFIER_MENTION_PATTERNS while their regexes "
-        f"agree -- a target_doc_type or target_tier3 filter has moved.\n"
-        f"  vault: {by_regex}\n"
-        f"  suite: {expected}"
-    )
 
 
 def _vault_config_dict(

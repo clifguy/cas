@@ -1276,7 +1276,6 @@ class GraphOpsService:
         if not rows:
             return rows
 
-        # The conversion preview also reads unstamped legacy rows.
         auxiliary_names = self._edge_type_registry.auxiliary_names()
         candidate_ids = [
             row["edge_id"]

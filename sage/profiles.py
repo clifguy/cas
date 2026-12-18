@@ -69,8 +69,7 @@ ABSTRACTION_SEAM = "abstraction_provider"
 STORAGE_SEAM = "storage_provisioner"
 
 # Seam name for the vault-source-store binding (CAS-ADR-043): the store that
-# persists the vault configuration declaration and the retained ingest source
-# files -- the durable seam CAS-ADR-042 left on the local filesystem. The
+# persists each vault's retained ingest source files. The
 # filesystem binding (today's behavior) or a tenant-native document-store
 # binding, selected by the stack config's ``vault_source_backend`` key, on the
 # same swappable-per-profile footing as the storage seam.

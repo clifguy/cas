@@ -35,9 +35,10 @@ from pydantic import ValidationError
 
 from sage.api.errors import VaultConfigValidationError
 from sage.app import create_app
-from sage.config import SageCoreConfig, VaultConfig, VaultIdentity, load_vault_config
+from sage.config import SageCoreConfig, VaultConfig, VaultIdentity
 from sage.models.schemas import UpdateVaultConfigRequest
 from sage.vault_management import _validate_config
+from tests.helpers.vault_config_file import load_vault_config
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 _FS = _REPO_ROOT / "docs" / "fs"

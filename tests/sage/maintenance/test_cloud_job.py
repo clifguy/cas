@@ -82,15 +82,8 @@ def test_the_refusal_names_every_known_command(monkeypatch, capsys):
         "purge_chain",
         "purge_batch",
         "reabstract",
-        "convert_vault",
     ):
         assert command in err
-
-
-def test_routes_convert_vault_to_the_configuration_import_entrypoint(monkeypatch):
-    monkeypatch.setenv("SAGE_MAINTENANCE_COMMAND", "convert_vault")
-    monkeypatch.setattr("sage.maintenance.convert_vault_cloud.main", lambda: 7)
-    assert main() == 7
 
 
 def test_cloud_job_refuses_convert_vault_as_unknown(monkeypatch, capsys):

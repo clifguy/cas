@@ -277,12 +277,11 @@ def _rest_commands(text: str) -> list[str]:
 
 
 def _is_site_step(command: str) -> bool:
-    return "/permissions" in command or ":/content" in command
+    return "/permissions" in command
 
 
 def test_site_steps_carry_the_full_control_token_in_both_files() -> None:
-    """Steps 3 and 4 run on the Sites.FullControl.All token, in the script and
-    in the runbook alike, and no other call does.
+    """Step 3 uses the Sites.FullControl.All token in the script and runbook.
 
     Graph admits the site-permission calls only for a delegated token carrying
     that scope, which the Azure CLI's own client can never obtain; the token
@@ -293,11 +292,11 @@ def test_site_steps_carry_the_full_control_token_in_both_files() -> None:
     for text, name in ((script, "script"), (runbook, "runbook")):
         commands = _rest_commands(text)
         site = [c for c in commands if _is_site_step(c)]
-        assert len(site) >= 3, f"{name}: expected the permission GET/POST and the upload"
+        assert len(site) == 2, f"{name}: expected the permission GET and POST"
         for command in site:
             assert _SITES_AUTH in command, f"{name}: a site step lacks the token: {command!r}"
         for command in commands:
-            if not _is_site_step(command) and "/drives/" not in command:
+            if not _is_site_step(command):
                 assert "Authorization" not in command, f"{name}: {command!r}"
         assert "az account show --query tenantId" in text, name
         assert re.search(r'graph_sites_token\.py"? mint --tenant "\$\{TENANT_ID\}"', text), name
@@ -305,8 +304,8 @@ def test_site_steps_carry_the_full_control_token_in_both_files() -> None:
 
 
 def test_runbook_states_the_privilege_the_site_steps_need() -> None:
-    """The privilege section names what Graph actually requires for steps 3 and
-    4 -- the delegated Sites.FullControl.All scope held by a SharePoint
+    """The privilege section names the delegated Sites.FullControl.All scope
+    Step 3 requires, held by a SharePoint
     Administrator or higher, through a client that can carry it -- and no
     longer claims a site owner or member suffices.
     """

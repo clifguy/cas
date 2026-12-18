@@ -41,12 +41,7 @@ from sage.api.errors import (
     VaultConfigValidationError,
 )
 from sage.app import _initialize_services, create_app
-from sage.config import (
-    VaultConfig,
-    build_transition_table,
-    document_scope,
-    load_vault_config,
-)
+from sage.config import VaultConfig, build_transition_table, document_scope
 from sage.models.enums import PipelineStatus, SourceType
 from sage.models.schemas import (
     BulkMetadataRequest,
@@ -61,6 +56,7 @@ from sage.services.vault_registry import VaultRegistryService
 from sage.source_adapters.markdown_adapter import MarkdownAdapter
 from sage.vault_management import _validate_config
 from tests.helpers.pipeline_wait import drain_abstraction_queue
+from tests.helpers.vault_config_file import load_vault_config
 from tests.sage.test_lifecycle import _id, _sha
 
 REPO_ROOT = Path(__file__).resolve().parents[2]

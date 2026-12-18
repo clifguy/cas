@@ -335,14 +335,9 @@ def _isolated_vault_registry():
 def _redirect_vaults_root(tmp_path_factory, monkeypatch):
     """Redirect ``_VAULTS_ROOT`` away from ``~/sage_vaults/`` for every test.
 
-    ``sage.vault_management.config_path_for_vault`` (used by both REST
-    create-vault and update-config paths) resolves the on-disk
-    ``vault_config.yaml`` location from a module-level ``_VAULTS_ROOT``
-    constant that points at ``~/sage_vaults`` in production. Tests that
-    exercise those endpoints (e.g. tests/sage/test_vault_config_api.py)
-    would otherwise write YAML into the real user vault tree and leave
-    orphan vault directories behind, which then show up in
-    ``list_vaults`` after the server restarts.
+    Tests can create vault runtime directories under the path selected through
+    the module-level ``_VAULTS_ROOT`` constant. Use a temporary root so those
+    directories stay out of the operator's vault tree.
 
     ``VaultRegistryService.get_default_config`` resolves the scaffold's
     storage and brain roots through the same chain, one level below the

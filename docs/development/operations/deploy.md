@@ -25,16 +25,10 @@ For recovery preparation and rollout:
 
 `/deploy <domain> --recovery-run <id> --recovery-attempt <n> [--recovery-preparation <run-id>-<attempt> | --prepare-images-only [--rebuild-recovery]] [--dry-run]`
 
-For landing conversion:
-
-`/deploy <domain> --convert-legacy-vaults --recovery-run <id> --recovery-attempt <n> --recovery-preparation <run-id>-<attempt> [--convert-first-vaults <ids>] [--dry-run]`
-
 - `<domain>` — the tenant domain. Resolved to a GitHub Environment via the map below.
 - `--dry-run` — inspect preconditions once, report CI readiness and the would-be command, then stop without waiting or dispatching.
 - `--allow-red-main` — explicitly bypass a known non-success, pending or absent CI run with a visible warning. It does not bypass failed API/auth reads or other preconditions.
 - `--update-pgvector-extension` — set the workflow's `update_pgvector_extension` input, so this deploy's database bootstrap job updates the `vector` extension to the library on the server. Use it only as part of the procedure in `docs/process/postgres-entra-bootstrap.md` (Updating the pgvector extension); the deploy without it never updates the extension.
-- `--convert-legacy-vaults` — enable the one-time legacy vault conversion for an authorized landing deploy. Supply `--recovery-run <id> --recovery-attempt <n> --recovery-preparation <run-id>-<attempt>` and leave the extension update disabled. The workflow requires successful exact-main CI in this mode.
-- `--convert-first-vaults <ids>` — supply one comma-separated argument in priority order for the landing conversion. With conversion enabled and no list, the vaults convert in id order.
 
 ### Selecting previous images
 
@@ -87,9 +81,7 @@ Parse `<domain>` from the arguments and look it up in the map. On a miss, halt:
 `Unknown tenant domain '<domain>'. Known: resurrection.church, cor.org.` Detect the `--dry-run` flag.
 
 Resolve `env` (e.g., `resurrection.church` → `cor-prod`). Detect `--allow-red-main`,
-`--update-pgvector-extension`, and `--convert-legacy-vaults` alongside `--dry-run`.
-When conversion is selected, read the optional argument to `--convert-first-vaults`
-as a single comma-separated value and preserve its order in `first_vaults`.
+`--update-pgvector-extension` alongside `--dry-run`.
 Read `--recovery-run`, `--recovery-attempt`, `--recovery-preparation`,
 `--prepare-images-only` and `--rebuild-recovery` when supplied. Apply the
 input combinations in [selecting previous images](#selecting-previous-images)
@@ -158,19 +150,7 @@ to `-f recovery_run="$source_run"`, `-f recovery_attempt="$source_attempt"`
 and `-f recovery_preparation="$prepared_run_attempt"` when supplied. Map
 `--prepare-images-only` and `--rebuild-recovery` to their corresponding Boolean
 inputs. Include each resolved selection in the dry-run command. Report the
-planned action as preparation, rollback, landing or forward rollout.
-
-With `--convert-legacy-vaults`, append `-f convert_legacy_vaults=true`.
-When the caller also supplies `--convert-first-vaults`, append
-`-f convert_first_vaults="$first_vaults"`. Include both selected inputs in the
-dry-run command. An empty list converts in vault-id order. The list only takes
-effect when conversion is enabled. Use the tenant's existing `POSTGRES_GENERATION`.
-See the [landing procedure](../../process/azure-deployment.md#legacy-vault-conversion-at-landing)
-for report and recovery instructions. If the report shows an unexpected traversal
-difference, explain it before dispatching again. The affected vault has already
-committed, and a later run skips it without repeating the comparison.
-If the run fails after a vault commits and before comparison completes,
-it reports that vault as converted and not compared.
+planned action as preparation, rollback or forward rollout.
 
 ### Step 3 — Resolve the run id
 

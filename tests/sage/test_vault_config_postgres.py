@@ -6,12 +6,9 @@ import ast
 import asyncio
 import importlib.util
 import json
-import os
-import sys
 from contextlib import asynccontextmanager
 from copy import deepcopy
 from pathlib import Path
-from uuid import uuid4
 
 import httpx
 import psycopg
@@ -178,6 +175,7 @@ async def test_startup_serves_exactly_the_schemas_holding_a_row(
     assert (await row(connection))[1] == 1
     await bootstrap_schema(connection, schema=EMPTY)
     await legacy_schema(connection)
+    await connection.execute("INSERT INTO b3_legacy.documents (id) VALUES ('retained')")
     caplog.clear()
 
     async with serving(tmp_path):
@@ -189,7 +187,7 @@ async def test_startup_serves_exactly_the_schemas_holding_a_row(
     ]
     assert len(diagnostics) == 1, diagnostics
     assert (
-        "no stored configuration; the vault is not served "
+        "no stored configuration or missing required edge keys; the vault is not served "
         "(remove the schema with delete_vault or restore it from a backup)"
     ) in diagnostics[0]
     assert "convert_vault" not in diagnostics[0]
@@ -524,7 +522,6 @@ async def test_no_runtime_read_of_a_legacy_config(
     tmp_path,
     monkeypatch,
 ):
-    legacy_file(tmp_path, config)
     with monkeypatch.context() as patch:
         reads = forbid_legacy_reads(patch)
         async with serving(tmp_path) as client:
@@ -641,245 +638,6 @@ async def test_maintenance_command_refuses_a_schema_with_no_row(
         == 2
     )
     assert capsys.readouterr().err.count(VAULT) == 2
-
-
-async def convert(path, *, apply=False, legacy_reader=None):
-    from importlib.util import find_spec
-
-    assert find_spec("sage.maintenance.convert_vault"), "the base has no conversion command"
-    from sage.maintenance.convert_vault import convert_vault
-
-    provisioner = mcp_init.resolve_stack_storage_provisioner(mcp_init.get_stack_config())
-    return await convert_vault(
-        provisioner,
-        VAULT,
-        legacy_reader or path.read_bytes,
-        source=str(path),
-        apply=apply,
-    )
-
-
-async def test_config_import_dry_run_changes_nothing(connection, config, tmp_path):
-    await legacy_storage_schema(connection, VAULT)
-    path = legacy_file(tmp_path, config)
-    before = path.read_bytes()
-    result = await convert(path)
-    assert result.config_action == "would store"
-    assert (
-        result.fingerprint_before
-        == result.fingerprint_after
-        == VaultConfig.model_validate(config).fingerprint()
-    )
-    assert (
-        await (await connection.execute("SELECT to_regclass('b3_vault.vault_config')")).fetchone()
-    )[0] is None
-    assert path.read_bytes() == before
-
-
-async def test_config_import_stores_a_config_with_the_same_fingerprint(
-    connection,
-    config,
-    tmp_path,
-):
-    await bootstrap_schema(connection, schema=VAULT)
-    await connection.execute("DROP TABLE IF EXISTS b3_vault.vault_config")
-    path = legacy_file(tmp_path, config)
-    result = await convert(path, apply=True)
-    assert result.config_action == "stored"
-    document, generation = await row(connection)
-    assert generation == 1
-    assert (
-        VaultConfig.model_validate(document).fingerprint()
-        == VaultConfig.model_validate(config).fingerprint()
-    )
-    async with serving(tmp_path) as client:
-        assert (await read(client))["config_version"] == "1"
-
-
-@pytest.mark.parametrize("problem", ["different_id", "different_fingerprint"])
-async def test_config_import_refuses_a_document_that_does_not_round_trip(
-    problem,
-    connection,
-    config,
-    tmp_path,
-    monkeypatch,
-):
-    from importlib.util import find_spec
-
-    assert find_spec("sage.maintenance.convert_vault"), "the base has no conversion command"
-    from sage.maintenance import convert_vault
-
-    await legacy_storage_schema(connection, VAULT)
-    if problem == "different_id":
-        config["vault"]["id"] = "wrong_vault"
-    else:
-        build_document = convert_vault.stored_config_document
-
-        def wrong_document(validated):
-            stored = build_document(validated)
-            stored["vault"]["name"] = "Different effective config"
-            return stored
-
-        monkeypatch.setattr(convert_vault, "stored_config_document", wrong_document)
-    path = legacy_file(tmp_path, config)
-    with pytest.raises(ValueError, match="fingerprint|vault.id"):
-        await convert(path, apply=True)
-    assert await row(connection) is None
-
-
-async def test_convert_vault_leaves_the_legacy_config_in_place(connection, config, tmp_path):
-    await legacy_storage_schema(connection, VAULT)
-    path = legacy_file(tmp_path, config)
-    before = (path.read_bytes(), path.stat().st_mtime_ns)
-    for apply, action in ((False, "would store"), (True, "stored"), (True, "already stored")):
-        flags = ["--apply"] if apply else []
-        process = await asyncio.create_subprocess_exec(
-            sys.executable,
-            "-m",
-            "sage.maintenance.convert_vault",
-            "--vault",
-            VAULT,
-            *flags,
-            env={**os.environ, "SAGE_VAULT_ROOT": str(tmp_path)},
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE,
-        )
-        out, err = await asyncio.wait_for(process.communicate(), timeout=15)
-        assert process.returncode == 0, (out, err)
-        report = json.loads(out)
-        assert report["config_action"] == action
-        expected_schema_action = {
-            "would store": "would migrate",
-            "stored": "migrated",
-            "already stored": "already migrated",
-        }[action]
-        assert report["schema_action"] == expected_schema_action
-        assert (path.read_bytes(), path.stat().st_mtime_ns) == before
-        assert list(path.parent.iterdir()) == [path]
-
-
-async def test_convert_vault_repeat_run_ignores_the_legacy_config(connection, config, tmp_path):
-    await legacy_storage_schema(connection, VAULT)
-    path = legacy_file(tmp_path, config)
-    await convert(path, apply=True)
-    before = await row(connection)
-    path.write_text("changed: legacy")
-
-    def refuse():
-        pytest.fail("read the legacy file for a vault with a stored row")
-
-    for action in ("changed", "missing"):
-        if action == "missing":
-            path.unlink()
-        replay = await convert(path, legacy_reader=refuse, apply=True)
-        assert replay.config_action == "already stored"
-        assert replay.schema_action == "already migrated"
-        assert replay.legacy_sha256 is None
-        assert await row(connection) == before
-
-
-async def test_convert_vault_never_opens_the_vault_trees(
-    connection, config, pg_dsn, tmp_path, monkeypatch
-):
-    from builtins import open as builtin_open
-    from os import scandir
-
-    from sage.storage.postgres.graph_store import PostgresGraphStore
-    from sage.storage.postgres.pool import pool_from_conninfo
-    from tests.sage.test_traverse_anchors import _id, _seed_docs
-
-    await legacy_storage_schema(connection, VAULT)
-    path = legacy_file(tmp_path, config)
-    source, target = _id("conversion_source"), _id("conversion_target")
-    async with pool_from_conninfo(pg_dsn, search_path=f"{VAULT},public") as pool:
-        await _seed_docs(PostgresGraphStore(pool), source, target)
-        async with pool.connection() as conn:
-            await conn.execute(
-                "INSERT INTO edges (id, source_id, target_id, edge_type, created_at) "
-                "VALUES (%s, %s, %s, 'references', %s)",
-                (str(uuid4()), source, target, "2026-12-14T00:00:00+00:00"),
-            )
-    forbidden = {Path(config["vault"][key]) for key in ("storage_root", "brain_root")}
-
-    def guard(original):
-        def checked(candidate, *args, **kwargs):
-            if isinstance(candidate, (Path, str)):
-                assert not any(Path(candidate).is_relative_to(root) for root in forbidden), (
-                    candidate
-                )
-            return original(candidate, *args, **kwargs)
-
-        return checked
-
-    with monkeypatch.context() as patches:
-        patches.setattr("builtins.open", guard(builtin_open))
-        patches.setattr("os.scandir", guard(scandir))
-        for method in ("open", "mkdir", "iterdir", "stat"):
-            patches.setattr(Path, method, guard(getattr(Path, method)))
-        result = await convert(path, apply=True)
-    assert result.config_action == "stored"
-    assert len(result.samples) == 2
-    assert all(sample["status"] == "matched" for sample in result.samples)
-    assert all(not path.exists() for path in forbidden)
-    assert await (
-        await connection.execute("SELECT to_regclass('b3_vault.edge_type_definitions')")
-    ).fetchone() == ("b3_vault.edge_type_definitions",)
-
-
-async def test_hosted_config_import_reads_the_config_item_and_leaves_it(
-    connection,
-    config,
-    tmp_path,
-    monkeypatch,
-    capsys,
-):
-    from importlib.util import find_spec
-
-    assert find_spec("sage.maintenance.convert_vault_cloud"), "the base has no hosted conversion"
-    from sage.maintenance import convert_vault_cloud
-
-    await legacy_storage_schema(connection, VAULT)
-    provisioner = mcp_init.resolve_stack_storage_provisioner(mcp_init.get_stack_config())
-    legacy = legacy_file(tmp_path, config).read_bytes()
-
-    class Graph:
-        def __init__(self):
-            self.reads = []
-            self.items = {VAULT: (legacy, 1)}
-
-        def read_config_bytes(self, vault_id):
-            self.reads.append(vault_id)
-            return self.items[vault_id][0]
-
-    graph = Graph()
-    env = {"SAGE_CONVERT_VAULT_ID": VAULT}
-
-    async def run():
-        return await convert_vault_cloud.run_with_bindings(
-            env,
-            provisioner=provisioner,
-            client=graph,
-        )
-
-    assert await run() == 0
-    assert "would store" in capsys.readouterr().out
-    assert graph.reads == [VAULT]
-    assert await row(connection) is None
-    env["SAGE_CONVERT_APPLY"] = "true"
-    assert await run() != 0
-    assert VAULT in capsys.readouterr().out
-    assert graph.reads == [VAULT]
-    env["SAGE_CONVERT_CONFIRM"] = VAULT
-    assert await run() == 0
-    assert "stored" in capsys.readouterr().out
-    assert graph.reads == [VAULT, VAULT]
-    stored = await row(connection)
-    assert stored[1] == 1
-    assert await run() == 0
-    assert json.loads(capsys.readouterr().out)["config_action"] == "already stored"
-    assert await row(connection) == stored
-    assert graph.reads == [VAULT, VAULT]
-    assert graph.items == {VAULT: (legacy, 1)}
 
 
 @pytest.mark.parametrize("module", ["convert_vault", "convert_vault_cloud"])

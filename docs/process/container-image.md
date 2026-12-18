@@ -108,11 +108,10 @@ booting a half-configured stack.
 | `HF_HUB_OFFLINE` / `TRANSFORMERS_OFFLINE` | Force offline model loading (weights are baked) | `1` |
 
 > `SAGE_VAULT_ROOT` is the local vault tree the **filesystem** vault-source
-> binding discovers and writes (CAS-ADR-043). Under the cloud profile the
-> container filesystem is ephemeral, so the cloud config selects
-> `vault_source_backend: document_store`: each vault's configuration declaration
-> is persisted to a SharePoint document library over Microsoft Graph and survives
-> a restart, and the vault root is no longer the durable seam. See
+> binding reads and writes for retained files (CAS-ADR-043). The cloud profile
+> uses `vault_source_backend: document_store` to persist retained source files
+> in a SharePoint document library over Microsoft Graph. Vault configuration
+> is stored in PostgreSQL. See
 > `docs/process/sharepoint-vault-source.md`.
 
 ## Health check

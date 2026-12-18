@@ -23,7 +23,7 @@ from typing import Final
 import pytest
 import yaml
 
-from deploy.recovery_images import dispatch_mode
+from deploy import recovery_images
 from tests.infra._job_start import overrides, shell_flags
 
 REPO_ROOT: Final[Path] = Path(__file__).resolve().parents[2]
@@ -42,7 +42,6 @@ _REQUIRED_INPUTS: Final[tuple[str, ...]] = (
 
 _COMMANDS: Final[tuple[str, ...]] = (
     "delete_vault",
-    "convert_vault",
     "purge_document",
     "purge_chain",
     "purge_batch",
@@ -193,11 +192,6 @@ def test_request_applied_via_update_then_plain_start() -> None:
         "SAGE_DELETE_VAULT_ID",
         "SAGE_DELETE_CONFIRM",
         "SAGE_DELETE_APPLY",
-        "SAGE_CONVERT_VAULT_ID",
-        "SAGE_CONVERT_CONFIRM",
-        "SAGE_CONVERT_APPLY",
-        "SAGE_CONVERT_ALL",
-        "SAGE_CONVERT_FIRST",
         "SAGE_PURGE_VAULT_ID",
         "SAGE_PURGE_CONFIRM",
         "SAGE_PURGE_APPLY",
@@ -427,7 +421,7 @@ def test_workflows_offer_no_conversion(name):
         assert "recovery_preparation" in inputs
         for job in workflow["jobs"].values():
             assert "landing" not in job.get("if", "")
-            for step in job["steps"]:
+            for step in job.get("steps", []):
                 assert step.get("id") != "convert"
                 assert "steps.convert." not in step.get("if", "")
     assert not re.search(
@@ -438,5 +432,6 @@ def test_workflows_offer_no_conversion(name):
 
 
 def test_dispatcher_has_no_landing_branch():
-    assert not {"convert", "order"} & inspect.signature(dispatch_mode).parameters.keys()
-    assert not re.search(r"""['"]landing['"]""", inspect.getsource(dispatch_mode))
+    parameters = inspect.signature(recovery_images.dispatch_mode).parameters
+    assert not {"convert", "order"} & parameters.keys()
+    assert not re.search(r"""['"]landing['"]""", inspect.getsource(recovery_images))

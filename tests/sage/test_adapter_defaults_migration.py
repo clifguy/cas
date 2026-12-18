@@ -23,7 +23,8 @@ import pytest
 import yaml
 from pydantic import ValidationError
 
-from sage.config import STORED_CONFIG_CONTEXT, VaultConfig, load_vault_config
+from sage.config import STORED_CONFIG_CONTEXT, VaultConfig
+from tests.helpers.vault_config_file import load_vault_config
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 _VAULT_CONFIG_SCHEMA_PATH = _REPO_ROOT / "docs" / "fs" / "sage" / "vault_config.schema.json"

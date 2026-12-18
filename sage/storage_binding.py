@@ -147,11 +147,12 @@ class VaultStorageProvisioner(ABC):
 
     @abstractmethod
     async def list_vault_schemas(self) -> dict[str, bool | None]:
-        """Classify schemas containing documents as candidates, unmigrated, or empty.
+        """Classify vault schemas by stored configuration and edge constraints.
 
-        True is a schema with the config table and edge keys. False identifies
-        an unmigrated vault. None identifies an empty legacy config table.
-        The caller still checks that a candidate has a valid config row.
+        True identifies a candidate with a config table and edge keys. False
+        identifies a schema missing the config table or required edge keys.
+        None identifies an empty config table without edge keys. The caller
+        still checks that a candidate has a valid config row.
         """
 
     @overload

@@ -125,13 +125,13 @@ from sage.config import (
     VaultConfig,
     _sample_identifiers_from_schema_pattern,
     identifier_mention_id_space_warnings,
-    load_vault_config,
 )
 from tests.app.test_edge_inference_identifier_mention import (
     CAS_IDENTIFIER_MENTION_PATTERNS,
     _edge_inference_block_with_pattern,
     _load_edge_inference_schema,
 )
+from tests.helpers.vault_config_file import load_vault_config
 
 # ---------------------------------------------------------------------------
 # Id spaces, as their doc_types declare them
