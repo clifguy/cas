@@ -198,8 +198,9 @@ does not cancel the remote deployment.
 ### Step 5 — Report
 
 - **`DONE success`** — report: ✅ deploy succeeded, the run URL, and that the preflight gate passed
-  (cite the observed preflight step result and its per-layer report). For `cor-prod`, note the live-proof signal the
-  preflight asserts: SAGE loads the expected validation vault with no `OperationalError`.
+  (cite the observed preflight step result and its per-layer report). Report
+  the served-vault inventory check and whether it included the expected IDs.
+  Verify startup errors separately by inspecting the startup logs.
   For preparation, report success only after the selected pair scans and the
   preparation job succeeds. Record its run and attempt for rollback.
 - **`DONE failure`** — identify the failing job and step from

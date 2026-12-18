@@ -7,12 +7,9 @@ retired section did carry that was live -- the per-adapter projection
 parameters that supply the vault-level base under a per-request ``config``
 -- moves to the ``adapter_defaults`` object, keyed by source type.
 
-The migration posture is tolerance, not rejection: vault configurations
-live outside the repository and are cleaned operationally after the code
-change deploys, so a loader that rejected the stale section would make a
-vault silently unavailable during the transition. These tests pin the
-tolerance, the warning that makes the stale section visible, and the fact
-that the stale section is genuinely inert rather than quietly still read.
+Stored configuration validation tolerates the retired section and drops it.
+The YAML fixture helper also warns when a fixture still carries the section.
+Separate tests exercise the validated ``adapter_defaults`` values.
 """
 
 import json
@@ -91,12 +88,9 @@ def test_legacy_source_adapters_section_is_ignored_not_rejected(minimal_vault_co
 def test_legacy_source_adapters_section_logs_a_migration_warning(
     minimal_vault_config_dict, tmp_path, caplog
 ):
-    """Loading a stale config warns once; loading a clean one stays silent.
+    """The YAML fixture helper warns once for the retired section.
 
-    The clean-config control is what gives the test teeth: a warning
-    emitted unconditionally on every load would satisfy the positive
-    assertion while telling an operator nothing about which vault needs
-    migrating.
+    A clean fixture produces no retired-section warning.
     """
     clean_path = _write_config(tmp_path / "clean.yaml", minimal_vault_config_dict)
 
@@ -326,7 +320,7 @@ _STORED_PROBLEMS = [
 def test_stored_adapter_defaults_problem_loads_with_a_warning(
     minimal_vault_config_dict, tmp_path, caplog, defaults, path
 ):
-    """A stored configuration holding a refused value loads, and says so.
+    """The YAML fixture exercises warnings from stored-context model validation.
 
     A stored configuration is a fact, not a request: refusing it would drop the
     vault from discovery, unreachable by the surfaces that could repair it

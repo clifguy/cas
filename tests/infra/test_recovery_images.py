@@ -374,7 +374,7 @@ def test_selected_mode_controls_eligibility_and_apply_inputs(monkeypatch, tmp_pa
     monkeypatch.setattr(recovery, "patch", stage("patch", "security patch"))
     monkeypatch.setattr(recovery, "rebuild", stage("build", new_roots))
     monkeypatch.setattr(recovery, "preparation", stage("prepare"))
-    monkeypatch.setattr(recovery, "preserve_database", stage("preserve"))
+    monkeypatch.setattr(recovery, "preserve_rollback_database", stage("preserve"))
     monkeypatch.setattr(
         recovery,
         "prepared_roots",
@@ -391,6 +391,7 @@ def test_selected_mode_controls_eligibility_and_apply_inputs(monkeypatch, tmp_pa
         recovery.main("prepare" if prepare else "deploy")
     assert [name for name, _ in calls] == expected
     if case in {"rollback", "prepared-rollback"}:
+        assert ("preserve", ()) in calls
         selected_roots = new_roots if prepared else roots
         assert target_env.read_text().splitlines() == [
             "RELEASE_HISTORICAL=true",

@@ -655,7 +655,7 @@ def require_database_jobs_idle() -> None:
             raise ValueError("a tenant maintenance or bootstrap execution is active or unknown")
 
 
-def preserve_database(change: str) -> None:
+def preserve_rollback_database() -> None:
     require_database_jobs_idle()
     server, database = existing_database()
     tags = json.loads(
@@ -677,12 +677,11 @@ def preserve_database(change: str) -> None:
     state = tags.get("casPostgresMigration")
     if state != (f"serving:{generation}" if generation else None):
         raise ValueError("recovery requires an already-serving database with no active cutover")
-    parameters = {"rollbackResourceGroupTags": {"value": tags}}
-    if change == "rollback":
-        parameters["rollbackPostgresServerName"] = {"value": server}
-        parameters["rollbackPostgresDatabaseName"] = {"value": database}
-    else:
-        parameters["preserveMigrationFence"] = {"value": True}
+    parameters = {
+        "rollbackResourceGroupTags": {"value": tags},
+        "rollbackPostgresServerName": {"value": server},
+        "rollbackPostgresDatabaseName": {"value": database},
+    }
     path = Path(env["RUNNER_TEMP"]) / "release-existing-parameters.json"
     path.write_text(
         json.dumps(
@@ -719,7 +718,7 @@ def main(action: str) -> None:
         return
     if env["RECOVERY_PREPARATION"]:
         roots = prepared_roots(source)
-    preserve_database(change)
+    preserve_rollback_database()
     release.retain(
         [{"source": source, "selected_roots": roots, "preparation": env["RECOVERY_PREPARATION"]}],
         "selection",

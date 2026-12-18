@@ -379,10 +379,13 @@ def test_prepared_pair_in_preview_apply_and_jobs(tmp_path, preparation, action, 
     apply = json.loads((tmp_path / "create").read_text())
     preview = json.loads((tmp_path / "what-if").read_text())
     assert apply["params"] == preview["params"]
-    assert (
-        apply["params"]["rollbackResourceGroupTags"]["value"]["casPostgresMigration"]
-        == "serving:pg17"
-    )
+    assert apply["params"] == {
+        "rollbackResourceGroupTags": {
+            "value": {"project": "CAS", "casPostgresMigration": "serving:pg17"}
+        },
+        "rollbackPostgresServerName": {"value": "psql-test-pg17"},
+        "rollbackPostgresDatabaseName": {"value": "sage"},
+    }
     selected = runner.state["patched"]
     for service, root in selected.items():
         parameter = f"{service}Digest={runner.state['images'][root]}"
@@ -393,8 +396,6 @@ def test_prepared_pair_in_preview_apply_and_jobs(tmp_path, preparation, action, 
         for call in calls
         if call[:4] == ["az", "containerapp", "job", "start"]
     ]
-    assert apply["params"]["rollbackPostgresServerName"] == {"value": "psql-test-pg17"}
-    assert apply["params"]["rollbackPostgresDatabaseName"] == {"value": "sage"}
     assert starts == []
     scans = [call[-1] for call in calls if call[0] == "trivy"]
     assert len(scans) == 2

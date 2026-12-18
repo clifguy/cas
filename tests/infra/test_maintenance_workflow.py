@@ -455,4 +455,6 @@ def test_workflows_offer_no_conversion(name):
 def test_dispatcher_has_no_landing_branch():
     parameters = inspect.signature(recovery_images.dispatch_mode).parameters
     assert not {"convert", "order"} & parameters.keys()
-    assert not re.search(r"""['"]landing['"]""", inspect.getsource(recovery_images))
+    source = inspect.getsource(recovery_images)
+    assert not re.search(r"""['"]landing['"]""", source)
+    assert "preserveMigrationFence" not in source

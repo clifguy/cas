@@ -112,5 +112,6 @@ param sharepointDriveId = 'REPLACE-WITH-SHAREPOINT-DRIVE-ID'
 
 // The hosted recovery workflow populates rollbackPostgresServerName,
 // rollbackPostgresDatabaseName and rollbackResourceGroupTags from the existing
-// tenant deployment. preserveMigrationFence keeps that serving tag at conversion.
+// tenant deployment. Setting preserveMigrationFence uses the supplied
+// rollbackResourceGroupTags as the resource-group tags.
 // Leave their defaults for a standard deployment.

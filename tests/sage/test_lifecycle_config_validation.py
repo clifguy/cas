@@ -14,9 +14,9 @@ a base action through extra or different states (extra supersede sources,
 a non-`active` ingest landing state) without tripping the validator.
 
 Strictness is contextual: direct validation (the create/update API paths)
-rejects a violating configuration, while `load_vault_config` validates
-on-disk files leniently — warning and loading — so an existing vault stays
-registered and reachable for repair rather than silently disappearing.
+rejects a violating configuration. Stored validation warns and loads it so
+an existing vault stays available for repair. The YAML fixture helper
+exercises the same stored validation context.
 The structural subset of the invariants is also expressed in
 `docs/fs/sage/lifecycle.schema.json`; the schema-parity tests here keep
 the two surfaces from drifting apart.
@@ -213,12 +213,12 @@ def _schema_errors(lifecycle: dict) -> list[str]:
 def test_schema_expresses_the_new_row_invariants(minimal_vault_config_dict):
     """The JSON Schema carries the structural `(new)`-row invariants.
 
-    Parity guard between the two authorities: the loader enforces the
+    Parity guard between the two authorities: the model enforces the
     invariants in Pydantic, and the schema must express the structural
     subset (exactly one `(new)` row, `ingest` reserved to it) rather than
-    silently accepting what the loader rejects. Each case asserts the
+    silently accepting what the model rejects. Each case asserts the
     schema itself fires, so a schema that dropped the constraints while
-    the loader kept them turns this red.
+    the model kept them turns this red.
     """
     base = _lifecycle_variant(minimal_vault_config_dict)["lifecycle"]
     assert _schema_errors(base) == []
@@ -285,7 +285,7 @@ def test_to_state_may_not_be_the_new_pseudo_state(minimal_vault_config_dict):
 def test_endpoint_violation_loads_leniently_with_warning(
     minimal_vault_config_dict, tmp_path, caplog
 ):
-    """An undeclared endpoint already on disk warns rather than dropping the vault.
+    """An undeclared endpoint in the fixture warns under stored validation.
 
     Paired assertions, as with the base-action case: the same dict fails
     direct validation, so an implementation that simply stopped checking
@@ -384,9 +384,7 @@ def test_schema_expresses_transition_endpoint_patterns(minimal_vault_config_dict
     for transition in undeclared["transitions"]:
         if transition["from_state"] == "active" and transition["action"] == "archive":
             transition["to_state"] = "archved"
-    assert _schema_errors(undeclared) == [], (
-        "endpoint declaration is a loader-only invariant; the schema cannot express it"
-    )
+    assert _schema_errors(undeclared) == [], "endpoint declaration is checked by the model"
 
 
 def test_schema_expresses_doc_type_scoping_shape(minimal_vault_config_dict):
@@ -422,7 +420,7 @@ def test_schema_expresses_doc_type_scoping_shape(minimal_vault_config_dict):
     assert _schema_errors(scoped_ingest), "the '(new)' row must not carry doc_types"
 
     assert _schema_errors(_with_scope(["ghost"])) == [], (
-        "doc_type declaration is a loader-only invariant; the schema cannot express it"
+        "doc_type declaration is checked by the model"
     )
 
 
