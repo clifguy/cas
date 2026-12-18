@@ -1738,6 +1738,40 @@ class TestChainRepair:
         assert state.docs[second].lifecycle_status == "active"
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("version", ["v1", "v3"])
+    async def test_failed_first_entry_leaves_repeated_bare_filename_unresolved(self, version):
+        v2 = _make_document(
+            "cccccccc_v2",
+            title=CHAIN_KW["title"],
+            project=CHAIN_KW["project"],
+            doc_type=CHAIN_KW["doc_type"],
+            tags=CHAIN_KW["codes"],
+            version_label="v2",
+        )
+        services, state = _make_chain_services([v2], [])
+        ingest = services.ingestion_service.ingest
+        succeed = ingest.side_effect
+
+        async def fail_once(*args, **kwargs):
+            ingest.side_effect = succeed
+            raise ValueError("first entry refused")
+
+        ingest.side_effect = fail_once
+        files = [_fd("claims.md", version=version, **CHAIN_KW) for _ in range(2)]
+        result = await BatchIngestService().run(
+            files=files, vault_services=services, infer_edges=True
+        )
+
+        assert result.docs_new == result.error_count == 1
+        assert result.edges_dropped == 1
+        assert [warning.reason for warning in result.edge_warnings] == [
+            "duplicate_batch_entry",
+            "ingestion_failed",
+        ]
+        assert not state.edges
+        assert [doc.lifecycle_status for doc in state.docs.values()] == ["active", "active"]
+
+    @pytest.mark.asyncio
     async def test_cr_001_intermediate_arrival_repairs_chain(self):
         """v2 arriving after v1/v3 fixes the chain to v1<-v2<-v3."""
         V1_ID = "cccccccc_v1"
