@@ -35,6 +35,7 @@ from sage.models.schemas import (
     HashCheckRequest,
     HashCheckResponse,
     HealthIndicators,
+    Tier3UniquenessActivation,
     UpdateVaultConfigRequest,
     UpdateVaultConfigResponse,
     VaultConfigPreview,
@@ -408,6 +409,13 @@ class VaultConfigService:
                 await close_vault_services(replacement)
             raise
 
+        # A later generation may have withdrawn a key before installation.
+        # This commit enforced every addition. Only older declarations can
+        # have remained inactive because of a collision.
+        added = set(added_pairs)
+        active = added.union(
+            (entry.doc_type, entry.field) for entry in replacement.tier3_uniqueness_activations
+        )
         return UpdateVaultConfigResponse(
             status="updated",
             vault_id=vault_id,
@@ -415,6 +423,14 @@ class VaultConfigService:
             dry_run=False,
             preview=None,
             config_version=str(current),
-            tier3_uniqueness_activations=replacement.tier3_uniqueness_activations,
-            tier3_uniqueness_collisions=replacement.tier3_uniqueness_collisions,
+            tier3_uniqueness_activations=[
+                Tier3UniquenessActivation(doc_type=doc_type, field=field)
+                for doc_type, field in new_pairs
+                if (doc_type, field) in active
+            ],
+            tier3_uniqueness_collisions=[
+                entry
+                for entry in replacement.tier3_uniqueness_collisions
+                if (entry.doc_type, entry.field) not in added
+            ],
         )
