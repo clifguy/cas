@@ -733,3 +733,7 @@ def test_seed_config_rejects_missing_required_section(section: str) -> None:
     del data[section]
     with pytest.raises(ValidationError):
         VaultConfig.model_validate(data)
+
+
+def test_runbook_has_no_configuration_upload():
+    assert not _RUNBOOK_GRAPH_PATH_RE.search(RUNBOOK_PATH.read_text())

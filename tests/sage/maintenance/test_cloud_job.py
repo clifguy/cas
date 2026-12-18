@@ -6,6 +6,9 @@ routes — each entrypoint owns its own env contract and envelope — so these
 tests pin exact command→entrypoint routing and the unknown-command refusal.
 """
 
+import sys
+from types import SimpleNamespace
+
 from sage.maintenance.cloud_job import main
 
 
@@ -88,3 +91,19 @@ def test_routes_convert_vault_to_the_configuration_import_entrypoint(monkeypatch
     monkeypatch.setenv("SAGE_MAINTENANCE_COMMAND", "convert_vault")
     monkeypatch.setattr("sage.maintenance.convert_vault_cloud.main", lambda: 7)
     assert main() == 7
+
+
+def test_cloud_job_refuses_convert_vault_as_unknown(monkeypatch, capsys):
+    monkeypatch.setenv("SAGE_MAINTENANCE_COMMAND", "arbitrary_unknown")
+    assert main() == 2
+    unknown = capsys.readouterr().err
+    reason, separator, echoed = unknown.partition("; got ")
+    assert separator and echoed == "'arbitrary_unknown'.\n"
+
+    monkeypatch.setitem(
+        sys.modules, "sage.maintenance.convert_vault_cloud", SimpleNamespace(main=lambda: 7)
+    )
+    monkeypatch.setenv("SAGE_MAINTENANCE_COMMAND", "convert_vault")
+    assert main() == 2
+    assert capsys.readouterr().err == f"{reason}; got 'convert_vault'.\n"
+    assert "convert_vault" not in reason

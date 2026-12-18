@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import ast
 import asyncio
+import importlib.util
 import json
 import os
 import sys
@@ -180,14 +182,17 @@ async def test_startup_serves_exactly_the_schemas_holding_a_row(
 
     async with serving(tmp_path):
         assert set(_vaults) == {VAULT}
-    diagnostics = [entry.message for entry in caplog.records if entry.levelname == "ERROR"]
+    diagnostics = [
+        entry.message
+        for entry in caplog.records
+        if entry.levelname == "ERROR" and LEGACY in entry.message
+    ]
+    assert len(diagnostics) == 1, diagnostics
     assert (
-        sum(
-            LEGACY in message and "python -m sage.maintenance.convert_vault" in message
-            for message in diagnostics
-        )
-        == 1
-    )
+        "no stored configuration; the vault is not served "
+        "(remove the schema with delete_vault or restore it from a backup)"
+    ) in diagnostics[0]
+    assert "convert_vault" not in diagnostics[0]
 
 
 async def test_startup_with_an_unreachable_database_serves_no_vaults(
@@ -875,3 +880,28 @@ async def test_hosted_config_import_reads_the_config_item_and_leaves_it(
     assert await row(connection) == stored
     assert graph.reads == [VAULT, VAULT]
     assert graph.items == {VAULT: (legacy, 1)}
+
+
+@pytest.mark.parametrize("module", ["convert_vault", "convert_vault_cloud"])
+def test_conversion_command_is_gone(module):
+    assert importlib.util.find_spec(f"sage.maintenance.{module}") is None
+
+
+def test_no_sage_module_reads_a_vault_config_file():
+    root = Path(__file__).resolve().parents[2] / "sage"
+    violations = []
+    for path in sorted(root.rglob("*.py")):
+        for node in ast.walk(ast.parse(path.read_bytes(), filename=str(path))):
+            if (
+                isinstance(node, ast.Constant)
+                and isinstance(node.value, str)
+                and "vault_config.yaml" in node.value
+            ) or (
+                isinstance(node, ast.ImportFrom)
+                and any(
+                    alias.name in {"load_vault_config", "warn_on_retired_sections"}
+                    for alias in node.names
+                )
+            ):
+                violations.append(f"{path.relative_to(root)}:{node.lineno}")
+    assert not violations, violations

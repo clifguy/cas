@@ -1498,7 +1498,7 @@ def _write_grants(state: dict) -> list[dict]:
 @SEED_BASHES
 def test_vault_seed_converges_on_a_fresh_tenant(tmp_path: Path, bash: str) -> None:
     """A first run grants Sites.Selected on Graph, grants write on the one site,
-    seeds the committed config, and emits the site and drive coordinates.
+    and emits the site and drive coordinates without uploading a config.
     """
     state = _seed_tenant()
     result, _, final = _run_seed(tmp_path, state, bash)
@@ -1511,14 +1511,7 @@ def test_vault_seed_converges_on_a_fresh_tenant(tmp_path: Path, bash: str) -> No
     assert len(_write_grants(final)) == 1
     site = final["sites"][0]
     library = next(d for d in site["drives"] if d["name"] == _SEED_LIBRARY)
-    seed = (REPO_ROOT / "deploy" / "test-vault" / "vault_config.yaml").read_text()
-    assert final["uploads"] == [
-        {
-            "drive": library["id"],
-            "path": "vaults/cloud_validation/vault_config.yaml",
-            "content": seed,
-        }
-    ]
+    assert final["uploads"] == []
     assert f"param sharepointSiteId = '{site['id']}'" in result.stdout
     assert f"param sharepointDriveId = '{library['id']}'" in result.stdout
 
@@ -1658,7 +1651,7 @@ def test_vault_seed_rerun_is_idempotent(tmp_path: Path, bash: str) -> None:
     assert _grant_posts(calls) == [], "a converged tenant must not be granted again"
     assert final["assignments"] == built["assignments"]
     assert final["sites"][0]["permissions"] == built["sites"][0]["permissions"]
-    assert len(final["uploads"]) == 2, "the config upload is create-or-replace on every run"
+    assert final["uploads"] == []
 
 
 def _site_calls(calls: list[list[str]]) -> list[list[str]]:

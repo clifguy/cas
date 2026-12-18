@@ -1686,3 +1686,8 @@ def test_vsb_ds_091_a_refused_fragment_on_its_merits_stays_non_retryable(tmp_pat
 
     assert excinfo.value.retryable is False
     assert excinfo.value.status == 507
+
+
+@pytest.mark.parametrize("method", ["list_vault_ids", "_has_config", "read_config_bytes"])
+def test_document_store_client_has_no_configuration_surface(method):
+    assert not hasattr(SharePointGraphClient, method)

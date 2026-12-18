@@ -15,12 +15,15 @@ These checks read the tracked workflow YAML only; no Azure tooling.
 
 from __future__ import annotations
 
+import inspect
 import re
 from pathlib import Path
 from typing import Final
 
+import pytest
 import yaml
 
+from deploy.recovery_images import dispatch_mode
 from tests.infra._job_start import overrides, shell_flags
 
 REPO_ROOT: Final[Path] = Path(__file__).resolve().parents[2]
@@ -409,3 +412,31 @@ def test_all_invocations_returns_each_occurrence() -> None:
     assert "--query a" in got[0]
     assert "--output json" not in got[0]
     assert "--output json" in got[1]
+
+
+@pytest.mark.parametrize("name", ["infra", "maintenance"])
+def test_workflows_offer_no_conversion(name):
+    path = WORKFLOW.with_name(f"{name}.yml")
+    text = path.read_text()
+    workflow = yaml.safe_load(text)
+    inputs = _on_block(workflow)["workflow_dispatch"]["inputs"]
+    if name == "maintenance":
+        assert "convert_vault" not in inputs["command"]["options"]
+    else:
+        assert not {"convert_legacy_vaults", "convert_first_vaults"} & inputs.keys()
+        assert "recovery_preparation" in inputs
+        for job in workflow["jobs"].values():
+            assert "landing" not in job.get("if", "")
+            for step in job["steps"]:
+                assert step.get("id") != "convert"
+                assert "steps.convert." not in step.get("if", "")
+    assert not re.search(
+        r"\b(?:convert_vault|convert-vault-report|convert_legacy_vaults|"
+        r"convert_first_vaults|LANDING_CONVERSION|LANDING_ORDER|landing)\b",
+        text,
+    )
+
+
+def test_dispatcher_has_no_landing_branch():
+    assert not {"convert", "order"} & inspect.signature(dispatch_mode).parameters.keys()
+    assert not re.search(r"""['"]landing['"]""", inspect.getsource(dispatch_mode))
