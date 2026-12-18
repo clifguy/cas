@@ -84,7 +84,7 @@ param rollbackPostgresDatabaseName string = ''
 @description('Existing resource-group tags, read before recovery so the migration fence is preserved.')
 param rollbackResourceGroupTags object = {}
 
-@description('Preserve the already-serving database migration fence during legacy conversion.')
+@description('Use the supplied rollbackResourceGroupTags as the resource-group tags.')
 param preserveMigrationFence bool = false
 
 var imageRollback = !empty(rollbackPostgresServerName)

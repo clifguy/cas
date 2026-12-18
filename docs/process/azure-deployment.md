@@ -323,18 +323,13 @@ gh variable set SHAREPOINT_SITE_ID    --env "$ENVIRONMENT" --body "<site-id>"
 gh variable set SHAREPOINT_DRIVE_ID   --env "$ENVIRONMENT" --body "<drive-id>"
 # Preflight expectations. The list names every vault the deploy gate requires
 # discovery to have loaded, and the gate fails closed on a missing one. Name only
-# vaults this tenant actually has: at bring-up that is exactly `cloud_validation`,
-# the one vault seed-vault-source.sh creates. Vaults added later through the
+# vaults this tenant actually has. The example expects exactly `cloud_validation`. Vaults added later through the
 # maintenance surface can be appended once they exist; a vault that only exists in
 # a local development environment must never appear here, because the gate would
 # then fail closed on every deploy forever. Separate appended ids with a bare
 # comma and no spaces -- the gate splits on the comma alone, so a leading space
 # becomes part of the id and the vault reads as missing.
-# Set this only after the validation vault's config has actually been seeded into
-# the document library (sharepoint-vault-source.md §4). Knowing the SHAREPOINT_*
-# coordinates above is a weaker condition and does not imply it: the bootstrap
-# script seeds before emitting them, but the manual runbook resolves them three
-# steps earlier, at §1.
+# Set this expectation once the validation vault has a stored configuration.
 gh variable set PREFLIGHT_EXPECTED_VAULTS --env "$ENVIRONMENT" --body "cloud_validation"
 gh variable set PREFLIGHT_VAULT_SOURCE    --env "$ENVIRONMENT" --body "document_store"
 # Optional. Days before the wildcard certificate's expiry at which the
@@ -407,16 +402,14 @@ workflow with the push **disabled** — CI is the regression gate, not a publish
 The daily [image-cache](../../.github/workflows/image-cache.yml) workflow
 also builds and smoke-tests both images without publishing them.
 
-For forward deployments, initial image preparation and landing, the
+For forward deployments and initial image preparation, the
 `infra` build job calls the same workflow with push enabled for the selected
 tenant. Rollback skips that build. [Recovery preparation](#image-based-recovery)
 can separately rebuild the earlier source with the reviewed package update.
 
 The deploy skill normally checks CI for the current main revision before
 dispatch. A direct workflow dispatch can reach the push build without that
-check. Landing independently requires successful push CI for the exact main
-revision, including both scans, smoke tests and the embedding trial. It checks
-this after the forward build and before applying infrastructure.
+check.
 
 **Smoke tests run on non-push builds.** The pinned base images and lockfiles
 keep application dependencies consistent. SAGE also pins its model revision.
@@ -618,8 +611,8 @@ tenant evidence store.
 A canceled workflow can leave an Azure job running. Before preparing vault
 data for rollback, check the tenant's maintenance and bootstrap execution
 histories. Wait for any running execution to finish and reconcile its effects.
-Keep the write freeze if the outcome is unknown. Both rollback and landing
-refuse active or unverified job state.
+Keep the write freeze if the outcome is unknown. Rollback refuses
+active or unverified job state.
 
 Dispatch rollback only after the operator verifies data compatibility and
 authorizes the rollout. Omit `recovery_preparation` to scan and roll out the
@@ -636,228 +629,40 @@ The rollout rechecks the pair using current scan policy before Bicep apply.
 The what-if gate rejects database changes. The workflow preserves the
 already-serving database generation and migration fence, updates the
 bootstrap and maintenance job image references, and skips bootstrap
-execution, conversion and extension updates on rollback. Check preflight and
-the serving receipts, then verify legacy configuration discovery, reads and
-traversal for each vault. If conversion started, reconcile the conversion
-report and the current database before resuming forward deployment. An image
-change leaves committed conversions and subsequent source and database writes
-in place. The normal forward dispatch omits all recovery inputs.
+execution and extension updates on rollback. Check preflight, the serving
+receipts and representative reads and traversals for each vault. An image
+change leaves subsequent source and database writes in place. The normal
+forward dispatch omits all recovery inputs.
 
-Before enabling legacy conversion, require a successful preparation of the
-named historical deployment. Supply its source run, source attempt and
-preparation run-attempt alongside the conversion inputs. The workflow
-requires successful exact-main CI, independently rescans the recovery pair,
-then scans the forward pair. Any failed eligibility check stops before apply.
+### Data compatibility for image recovery
 
+Use recovery images that support PostgreSQL vault configuration (CAS-ADR-063).
+Recoveries must preserve the current vault configuration and graph data.
 
-## Legacy vault conversion at landing
+### Historical compatibility notes for the retired rollback
 
-The CAS-ADR-063 landing build reads vault declarations from Postgres. Merging it
-to `main` only runs infrastructure validation. To deploy it, dispatch `infra`
-from `main` for the tenant Environment with `convert_legacy_vaults=true`.
-`convert_first_vaults` optionally supplies a comma-separated list in conversion
-order. Other vaults follow in vault-id order. Keep `POSTGRES_GENERATION` at its
-current value throughout this deploy.
-
-1. The workflow builds and scans the landing images, applies Bicep with the
-   approved digests, and waits for the in-VNet Postgres bootstrap job.
-2. It renews the Azure sign-in and waits up to five minutes for the approved
-   SAGE revision to be the sole active revision. It then updates the maintenance
-   job's conversion request and starts one execution with retries disabled.
-3. The job dry-runs every vault. If all pass, it applies each conversion in its
-   own transaction and compares sampled traversals after that vault commits.
-   A schema with neither a legacy declaration nor a stored configuration table
-   gets one report with its document count and a summary of
-   `skipped: no configuration`. The job leaves it untouched and continues.
-   If it skips any such schema and finds no legacy declarations at all, it
-   fails before applying any changes. Check the vault root and its binding.
-4. After a successful conversion job, convergence restarts the approved SAGE
-   revision so startup loads the committed vault declarations. Preflight
-   verifies that at least one vault loaded and that the tenant's
-   [configured expected vaults](#4-create-the-environment-and-set-its-variables)
-   are served. The job's result gates every vault it attempts. Read the summary
-   for skipped schema ids, which the job does not gate. The workflow then checks
-   serving revisions and releases the migration fence, when applicable.
-5. The deploy logs show a best-effort console excerpt and retrieve the full
-   conversion execution report from Log Analytics after preflight. On a
-   failed conversion, the report step still runs if the workflow was not
-   cancelled. Log ingestion can lag.
-
-### Landing failures and recovery
-
-- **Eligibility refuses before apply.** Read the failing condition and retain
-  the private evidence for both pairs. The running images and vault data
-  remain as they were. Resolve the refusal before dispatching again.
-- **Conversion input omitted.** The new build starts with no legacy vaults
-  loaded. Preflight fails on zero vaults. Dispatch again with the input enabled.
-- **The offline guard refuses.** No conversion request was sent to the
-  maintenance job. Investigate why the approved revision did not become the
-  sole active revision before dispatching again.
-- **Phase 1 refuses.** Every dry-run report is printed and no vault changes.
-  Convergence, preflight and fence release are skipped. The landing service
-  serves no vault. To restore service, dispatch the prepared previous images
-  using [image-based recovery](#image-based-recovery).
-- **A schema was skipped.** Neither build serves it. If the job otherwise
-  succeeded, the other vaults are already converted. For an expected vault,
-  restore its missing legacy declaration to its folder. Dispatch `infra`
-  again with conversion enabled or run the single-vault conversion. Already
-  converted vaults are skipped. For a leftover schema, use `delete_vault`.
-- **Deleting an unconverted hosted vault.** On the landing build,
-  `delete_vault` removes its folder and legacy declaration along with the schema.
-- **Phase 2 fails or reaches the one-hour execution ceiling.** Earlier vaults
-  stay converted and later vaults stay untouched. A failure before commit
-  rolls back the transaction (`apply failed`). If the summary says
-  `converted, not compared: failed after the commit`, the vault is converted.
-  Check it by hand before relying on it. A later run skips the converted
-  vault without comparing it. An unexpected traversal difference stops
-  the run after the affected vault has committed. Its report lists the difference. Explain that
-  difference before dispatching again. A later run reports this vault as already
-  converted and skips it without repeating the comparison. Fix the cause and
-  dispatch again with conversion enabled, or follow the checks below before
-  dispatching the prepared previous images. Conversion is additive and
-  leaves legacy config files in place. Recovery does not restore data.
-- **Preflight reports zero vaults after a successful conversion.** It may
-  have reached a replica that started before the conversion. Run [preflight
-  by hand](#post-deploy-preflight-gate) to verify the restarted service before
-  deciding on recovery. A zero count alone does not establish a conversion
-  failure.
-
-The conversion request stays on the maintenance job until a deploy resets the
-template or a single-vault conversion dispatch overwrites the request. Both workflows share the tenant concurrency group.
-Conversion and maintenance dispatch cannot overlap for that tenant.
-
-### Single-vault conversion and rollback preparation
-
-Use the `maintenance` workflow on `main` with command `convert_vault` and
-the vault id. By default it dry-runs. Set `apply=true` and retype the vault id
-in `confirm` to apply. Put any optional edge names to define in `target`,
-separated by spaces. The workflow surfaces the full execution report on success
-and failure. A later run skips an already converted vault without repeating
-the comparison, unless `target` names an optional edge type (`covers`,
-`bundles_with` or `instantiated_from`). As a dry run, that run reports the
-definition it would add and compares nothing. Applied, it adds each named
-definition the vault lacks and samples traversals again. Both sides of that
-comparison are read after the conversion, so it does not replace the original
-report.
-Explain an unexpected traversal difference in the original report before
-dispatching either workflow again.
-
-The workflow does not reload or restart the serving revision. For a vault the
-revision already serves, a definition added this way is not picked up until
-the vault is reloaded. Until then `list_edge_types` lists the new type as
-writable, writes of it are refused with `undeclared_edge_type`, and the
-built-in `covers` suggestion stays off without a warning. `get_vault_config`
-does not list the new type, and an `edge_type_registry` update built from
-that read removes the definition without a warning. After the workflow
-succeeds, call `reload_vault` for that vault before any other change to its
-configuration. It is on the maintenance surface (`/mcp_maint`, or
-`POST /sage_vaults/{vault_id}/maintenance/reload`). Reload when no ingest is
-in flight for that vault: abstraction in flight settles at
-`abstraction_interrupted` and is not run again until the next restart. A
-restart of the revision has the same effect as the reload. A vault the
-revision is not serving, such as one converted after the revision started, is
-loaded only by a restart. `reload_vault` answers `vault_not_found` for it.
-Restart the active revision with `az containerapp revision restart`.
-
-Until you give up rollback, do not declare a new edge type, declare an
-optional built-in type with a resolution policy other than `transitive_both`,
-retire an optional built-in type or create a vault.
-
-The previous build reads only these edge type names: `supersedes`,
-`derived_from`, `instantiated_from`, `covers`, `references`, `bundles_with`,
+The retired rollback targeted a reader that used file-backed configuration. It
+understood only these edge type names: `supersedes`, `derived_from`,
+`instantiated_from`, `covers`, `references`, `bundles_with`,
 `authoritative_for`, `depends_on`, `sync_target`, `retracts` and `merged_from`.
-Before rollback, while the landing build still serves, check each vault in
-`list_vaults` for any other name:
+A vault created with only PostgreSQL configuration was invisible to that build.
 
-1. Read `get_vault_stats` (`GET /sage_vaults/{vault_id}/stats`). Every key of
-   `by_edge_type` outside that list is a name with stored edges, and its value
-   is their count.
-2. Read `list_staging_edges` and note every item whose `edge_type` is outside
-   that list.
+Rollback preparation at the time used `get_vault_stats` and
+`list_staging_edges` to inventory other types. `list_edge_types` reported
+definitions without counts, including the built-ins `covers`, `bundles_with`
+and `instantiated_from` when their origin was `auxiliary`. The old cleanup
+procedure removed configuration references, deleted stored edges, dismissed
+staged candidates and removed their registry entries in that order. A
+remaining reference caused `edge_type_in_use`. The cleanup also depended on
+preventing new edges from being written during the transition.
 
-Do not use `list_edge_types` for this check. It returns no counts, and its
-`auxiliary` origin also marks `covers`, `bundles_with` and `instantiated_from`,
-which the previous build reads. `get_vault_stats`, `get_vault_config` and
-`update_vault_config` are on the maintenance surface (`/mcp_maint`). The other
-tools named here are on `/mcp`.
-
-For each name found, either do not roll back or remove it in this order:
-
-1. Read `get_vault_config`. With `update_vault_config`, send back the complete
-   `edge_inference` section without any `tier_assignments` entry whose
-   `edge_type` is the name, and the complete `lifecycle` section with
-   `creates_edge` set to null on any transition that names it. Each section is
-   replaced whole. An inference rule that still names the type writes or
-   stages it again at a later ingest or `recompute_pipeline`, and any
-   reference that remains blocks step 4.
-2. List its edges with `search` (`target: "edges"`,
-   `filters: {"edge_type": "<name>"}`, `limit: 100`; the default is 10). Remove
-   each with `delete_edge` and repeat until `total_available` is 0.
-3. Dismiss each of its staged candidates. Pass the item's `id` from
-   `list_staging_edges` to `update_staging_edge` as `edge_id`, with
-   `action: "dismiss"`. Do not confirm them.
-4. Read `edge_type_registry.entries` from `get_vault_config` and send the list
-   back with `update_vault_config`, less the entry for the name. If
-   `list_edge_types` shows an `auxiliary` type that this read lacks, call
-   `reload_vault` first. The update replaces the whole list, so keep every
-   other entry, including `covers`, `bundles_with` and `instantiated_from`
-   where present. An entry left out is removed without a warning when nothing
-   uses it. The server refuses with `edge_type_in_use` while any edge, staged
-   candidate or configuration reference of the name remains. Once the update
-   succeeds, no new row of that name can be stored.
-
-Apply steps 1 and 4 to every other vault-declared name as well, even one with
-no rows yet. Those are the `edge_type_registry.entries` entries other than
-`covers`, `bundles_with` and `instantiated_from`. The landing build accepts
-writes until the previous build takes over, and a row stored after the check
-has the same effect as one found by it.
-
-If any step cannot be completed, do not roll back. Nothing can be cleaned up
-afterwards without landing again.
-
-On the previous build, an edge whose name is outside that list fails any edge
-search page that contains it and cannot be deleted. A single staged candidate
-with such a name fails the entire staged-edge list and cannot be dismissed or
-confirmed. Traversals omit those edges, with a warning only in the server
-log. Vaults created on the landing build have no legacy configuration and are
-invisible to the previous build.
-
-If a vault retired an optional built-in type, the new trigger rejects the
-previous build's writes of that type, edges and staged candidates alike. If a
-vault declares an optional built-in type with a resolution policy other than
-`transitive_both`, a foreign key rejects the previous build's edge writes of
-that type, because the previous build always writes that policy. A rejected
-edge write reaches the caller as an internal error (HTTP 500 over REST). The
-database message is in the server log. `list_edge_types` shows each type's
-`resolution_policy` and `writable` state. Before rollback, send a retired
-optional type's entry back with `writable: true`.
-
-Even if you have used none of these new features, these limits remain:
-
-- It cannot write optional edge types missing from the vault's definitions.
-  Define the needed types via the single-vault maintenance workflow before
-  deploying the previous images. Run this maintenance operation while the
-  landing image still serves.
-- Its staged-edge confirmation writes without a resolution policy, so the
-  converted schema rejects the write. Leave staged edges unconfirmed while
-  running the previous build.
-- Its batch ingest, with edge inference on (the default), stages a `covers`
-  candidate for a workflow file and a content file that share a filename code
-  when at least one of the two is in the batch. In a vault that does not
-  define `covers`, or that retired it, the converted schema rejects each
-  candidate. The files are still ingested, and the batch reports an
-  `edge_creation_failed` warning for each candidate.
-- It reads the legacy config. Read any changes made since landing via
-  `get_vault_config` before rollback and reapply them to the legacy config
-  as needed.
-- A second landing does not read the legacy config of a vault that is already
-  converted. Configuration changes made under the previous build are not
-  carried forward. Reapply them with `update_vault_config` after landing again.
-
-After preparing for those limits, dispatch the verified previous images. Check
-legacy configuration discovery, reads and traversal before resuming normal
-traffic. Reconcile converted and unconverted vaults before dispatching the
-forward images again.
+On the old reader, unrecognized types failed edge-search and staging-list
+pages. Traversal omitted unrecognized edges and logged a warning. Restoring
+writes from that reader also depended on the optional built-in's definition
+being writable and using `transitive_both`; the PostgreSQL trigger and
+foreign key otherwise refused the write, which reached REST callers as HTTP
+500. These historical limitations explain the retirement. Preserve edges,
+staging data and edge-type configuration during current image recovery.
 
 ## Post-deploy preflight gate
 

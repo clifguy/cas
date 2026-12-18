@@ -1,6 +1,6 @@
 # SharePoint document-store vault-source binding — operator runbook
 
-The cloud deployment profile persists each vault's configuration declaration to a
+The cloud deployment profile persists each vault's retained source files to a
 Microsoft 365 SharePoint document library over the Microsoft Graph API, reached
 under the SAGE workload's managed identity (CAS-ADR-043). This is the durable
 vault-source seam for the stateless cloud compute: with it in place, a cloud
@@ -53,9 +53,8 @@ Azure RBAC the deploy identity holds (`azure-deployment.md`):
   `servicePrincipals/.../appRoleAssignments` therefore requires a directory role
   that can consent to application permissions: **Privileged Role
   Administrator**, **Application Administrator**, or **Global Administrator**.
-- **The per-site permission (step 3) and the seed upload (step 4)** call the
-  site's permissions and its drive through Microsoft Graph. Listing or creating a
-  site's application permissions requires a delegated token carrying
+- **The per-site permission (step 3)** uses Microsoft Graph. Listing or creating
+  a site's application permissions requires a delegated token carrying
   **`Sites.FullControl.All`**. Microsoft documents the delegated call as also
   requiring the signed-in user to hold an administrator role: **SharePoint
   Administrator** or higher (Global Administrator also qualifies). Site
@@ -64,7 +63,7 @@ Azure RBAC the deploy identity holds (`azure-deployment.md`):
   calls with the CLI's own first-party client, which Microsoft preauthorizes for
   a fixed set of Graph scopes that does not include `Sites.FullControl.All`. A
   request for that scope on it fails with `AADSTS65002`, so `az login --scope`
-  cannot produce one. Steps 3 and 4 therefore use a token minted by
+  cannot produce one. Step 3 therefore uses a token minted by
   [`deploy/bootstrap/graph_sites_token.py`](../../deploy/bootstrap/graph_sites_token.py)
   through Microsoft Graph PowerShell's public client, which accepts the scope
   on request. Microsoft marks `Sites.FullControl.All` as requiring admin
@@ -110,23 +109,28 @@ SITES_SELECTED_ROLE_ID="$(az ad sp show --id "${GRAPH_SP_ID}" \
   --query "appRoles[?value=='Sites.Selected'].id" -o tsv)"
 ```
 
-Mint the `Sites.FullControl.All` token for steps 3 and 4, signed in as a
+Mint the `Sites.FullControl.All` token for step 3, signed in as a
 SharePoint Administrator (or higher) once the scope has been consented (see
-"Privilege required"), and keep it in a private file for `az` to
-read. Run from the repository root with its environment installed (`uv sync`).
+"Privilege required"). Run from the repository root with its environment
+installed (`uv sync`).
 Add `--device-code` to sign in on another device when this machine has no
 browser:
 
 ```bash
 TENANT_ID="$(az account show --query tenantId -o tsv)"
 GRAPH_SITES_TOKEN="$(.venv/bin/python deploy/bootstrap/graph_sites_token.py mint --tenant "${TENANT_ID}")"
+```
+
+Create a fresh private authorization file before each site's step 3:
+
+```bash
 graph_auth="$(mktemp)"
 printf 'Bearer %s' "${GRAPH_SITES_TOKEN}" >"${graph_auth}"
 ```
 
-`mktemp` creates the file readable only by you. Delete it when you finish
-(`rm -f "${graph_auth}"`). The token expires within about an hour; mint a new
-one if steps 3 and 4 run later than that.
+`mktemp` creates the file readable only by you. Step 3 deletes it after
+the grant. The token expires within about an hour. Mint a new token before
+creating the file if the previous token has expired.
 
 ## Steps
 
@@ -146,8 +150,7 @@ consume:
 
 The library is the root of the vault tree; each vault lives at
 `<vaultSourceRootPath>/<vault_id>/` within it (the `vaultSourceRootPath` default
-is `vaults`). No vault folders are created here by hand beyond the seed in
-step 4 — SAGE is the sole writer of the tree thereafter (CAS-ADR-043).
+is `vaults`). SAGE is the sole writer of the tree (CAS-ADR-043).
 
 ### 1. Resolve the SharePoint site and library coordinates
 
@@ -202,67 +205,35 @@ if [ -z "${existing_grant}" ]; then
     --headers "Authorization=@${graph_auth}" \
     --body "{\"roles\":[\"write\"],\"grantedToIdentities\":[{\"application\":{\"id\":\"${SAGE_MI_CLIENT_ID}\"}}]}"
 fi
-```
-
-This is the step that actually confers access, and it confers it to exactly one
-site. Repeat steps 1 and 3 per site only if the deployment ever hosts vault trees
-on more than one site; the default is a single site.
-
-### 4. Seed the validation vault's configuration
-
-Provisioning a cloud vault is an act against the store (CAS-ADR-043): place a
-schema-valid `vault_config.yaml` directly into the library at
-`<vaultSourceRootPath>/<vault_id>/vault_config.yaml` by an authorized writer, so
-the sole-writer posture holds and the declaration is canonical on first
-discovery. The committed seed for the disposable `cloud_validation` vault is
-[`deploy/test-vault/vault_config.yaml`](../../deploy/test-vault/vault_config.yaml);
-its schema validity is gated by `tests/sage/test_cloud_test_vault_seed_config.py`.
-
-```bash
-az rest --method PUT \
-  --uri "https://graph.microsoft.com/v1.0/drives/${DRIVE_ID}/root:/vaults/cloud_validation/vault_config.yaml:/content" \
-  --headers "Authorization=@${graph_auth}" "Content-Type=text/yaml" \
-  --body "@deploy/test-vault/vault_config.yaml"
-
-# Confirm it landed:
-az rest --method GET \
-  --uri "https://graph.microsoft.com/v1.0/drives/${DRIVE_ID}/root:/vaults/cloud_validation/vault_config.yaml" \
-  --headers "Authorization=@${graph_auth}" \
-  --query name -o tsv
 rm -f "${graph_auth}"
 ```
 
-The `:/path:/content` upload creates the intermediate `vaults/cloud_validation/` folders
-implicitly. No source-hash or chain-head provenance attaches to the config
-declaration itself — provenance tracks ingested documents, not the vault config.
-(The path above assumes the default `vaults` root; adjust if `vaultSourceRootPath`
-is overridden.)
+The grant applies to a single site. For each additional site, repeat step 1
+to resolve its coordinates, recreate the private authorization file using the
+prerequisites above, then run step 3.
 
 ### 5. Deploy and verify
 
 Deploy with the resolved coordinates (`sharepointSiteId = ${SITE_ID}`,
 `sharepointDriveId = ${DRIVE_ID}`) so the SAGE config selects
-`vault_source_backend: document_store`. At startup SAGE enumerates the library,
-finds `vaults/cloud_validation/`, and loads its `vault_config.yaml` — the seeded vault is
-discovered with no local vault root involved. Confirm:
+`vault_source_backend: document_store`. For a tenant with a provisioned
+validation vault, confirm:
 
 - `list_vaults` includes `cloud_validation`, and `get_vault_config` returns its
   configuration.
-- Restart (or roll a new revision of) the SAGE container app and confirm `cloud_validation`
-  is rediscovered — the live proof that the vault survives the stateless
-  compute's restart, read back from the document store rather than an ephemeral
-  local root.
+- Restart the SAGE container app or roll a new revision and confirm
+  `cloud_validation` is still served. Startup loads the vault's configuration
+  from PostgreSQL.
 
 ## 6. Live end-to-end validation
 
-Step 5 proves the seeded vault is discovered and survives a restart. This step
+Step 5 verifies the validation vault still serves after a restart. This step
 proves the full source-byte path end to end against the deployed edge: a document
 ingested through SAGE lands its bytes in the SharePoint library, reads back
 through the vault-source port, passes the source-file integrity audit, survives a
-container restart with no local copy, and — the inverse — that the site-scoped
-grant actually rejects a site the identity was never granted. It is pure
-validation: per the CAS-ADR-043 weakest-binding rule it adds no capability;
-`deploy/sharepoint_validate.py` drives only endpoints that already exist.
+container restart with no local copy. The separate least-privilege check
+remains deferred (see §6.5). The driver uses existing endpoints to verify the
+vault-source binding (CAS-ADR-043).
 
 Run it against the deployed `cloud_validation` vault — never a canonical vault. The driver is
 standard-library only and phase-aware; it writes both probe documents' identity
@@ -278,9 +249,7 @@ workflow scoped to a per-tenant GitHub Environment that mints the token as the
 deploy identity and runs §6.1–§6.4 in one job (pre-restart, then a revision roll
 and liveness wait, then post-restart). The steps below remain the authoritative
 description of what each phase does; run them by hand only for an out-of-band
-investigation. The least-privilege probe (§6.5) is **not** in the harness — it
-needs an un-granted site and a throwaway config staged into the library — and
-stays a manual step.
+investigation. The separate least-privilege probe remains unverified (§6.5).
 
 ### 6.1 Prerequisites
 
@@ -289,7 +258,7 @@ stays a manual step.
 export AUTH_TOKEN="$(az account get-access-token \
   --scope "${SAGE_AUDIENCE}/.default" --query accessToken -o tsv)"
 export SAGE_BASE_URL="https://${SAGE_FQDN}"           # the deployed SAGE host
-export SP_VALIDATE_VAULT_ID=cloud_validation                      # the seeded validation vault
+export SP_VALIDATE_VAULT_ID=cloud_validation                      # the provisioned validation vault
 export SP_VALIDATE_STATE_FILE="$(mktemp -t spvalidate)"
 export SP_VALIDATE_EXPECT_REWRITTEN=yes               # this tenant's store rewrites at rest
 ```
@@ -414,7 +383,7 @@ python3 deploy/sharepoint_validate.py --phase post-restart --expect-rewritten ye
 
 Expected: a final `result=pass`, with `check=rediscover`, `check=readback`,
 `check=provenance`, and `check=source_audit` all `status=PASS` — the vault
-reloaded its configuration from the library, and both probes' bytes are re-read,
+reloaded its configuration from PostgreSQL. Both probes' bytes are re-read,
 re-checked and re-audited from the document store. The `provenance` check earns
 its keep twice here: the digests it reads survived the restart on the record, and
 its re-delivery proves the fresh container still recognises the content as
@@ -424,35 +393,15 @@ SAGE container log while a document is first re-read and look for the
 port-mediated staging path; running `recompute_pipeline` on a probe document id
 is an explicit way to trigger it.
 
-### 6.5 Least-privilege probe — an un-granted site is rejected
+### 6.5 Least-privilege probe (deferred)
 
-Deferred from the CI harness (it needs an un-granted site and a throwaway config
-staged into the library); run it manually.
-
-The `Sites.Selected` grant (step 3) is scoped to one site. Prove the scope is
-real: point a throwaway vault config at a site the SAGE identity was never granted
-and confirm SAGE cannot reach it.
-
-```bash
-# A SharePoint site the SAGE identity holds NO per-site permission on.
-export UNGRANTED_SITE_ID=...           # resolved at run time; never committed
-```
-
-Seed a disposable `vault_config.yaml` whose `document_store.site_id` is
-`$UNGRANTED_SITE_ID` (under any throwaway vault id), roll a revision, and confirm:
-
-- The throwaway vault is **absent** from `list_vaults` / `GET /sage_vaults`.
-- The SAGE container log shows a Microsoft Graph `403 Forbidden` for that site at
-  discovery.
-
-Expected: absent + `403`. A `200` (the vault loads from `$UNGRANTED_SITE_ID`)
-means the identity reaches an un-granted site — the site-scoping is broken; stop
-and revoke. Remove the throwaway vault config afterwards.
+Access to an ungranted site remains unverified. Validation of this boundary
+requires a separate procedure for the current SharePoint binding.
 
 ### 6.6 Record the run
 
-Capture the `result=pass` verdict lines from 6.2 and 6.4, together with the
-least-privilege outcome from 6.5, as the validation evidence.
+Capture the `result=pass` verdict lines from 6.2 and 6.4. Record the
+least-privilege result as unverified.
 
 ## Caller-local files against the cloud-hosted vault
 
@@ -507,5 +456,6 @@ The grant follows the managed identity: deleting the SAGE identity removes the
 service principal and with it the app-role assignment. To revoke access to a site
 without deleting the identity, remove the per-site permission (the inverse of
 step 3) — the `Sites.Selected` role alone then grants nothing. Deleting a site
-permission needs the same `Sites.FullControl.All` token as step 3; pass it the
-same way (`--headers "Authorization=@${graph_auth}"`).
+permission requires a `Sites.FullControl.All` token. Create a fresh private
+authorization file as described in the prerequisites and pass it with
+`--headers "Authorization=@${graph_auth}"`. Delete the file after the operation.

@@ -21,6 +21,7 @@ on prose, so a paraphrasing comment cannot satisfy a stage gate.
 from __future__ import annotations
 
 import re
+import subprocess
 from pathlib import Path
 from typing import Final
 
@@ -291,19 +292,21 @@ def test_phase_steps_declare_the_rewrite_expectation() -> None:
         )
 
 
-def test_least_privilege_probe_deferral_documented() -> None:
-    """The least-privilege probe is explicitly deferred with a note surfaced in the job
-    summary, pointing at the manual runbook procedure.
-
-    Automating it needs an un-granted site plus a throwaway vault config staged into
-    the library, so it stays a manual runbook step; the harness records the deferral so
-    the gap is auditable rather than silent.
-    """
-    raw = WORKFLOW.read_text(encoding="utf-8")
-    assert "GITHUB_STEP_SUMMARY" in raw, "the deferral note must be surfaced in the job summary"
-    assert re.search(r"least-privilege", raw, re.IGNORECASE), (
-        "the harness must note the deferred least-privilege probe"
+def test_least_privilege_probe_deferral_documented(tmp_path: Path) -> None:
+    """Execute the report step and verify which coverage it records."""
+    steps = _load()["jobs"]["validate"]["steps"]
+    [step] = [step for step in steps if step.get("name") == "Record deferred least-privilege probe"]
+    assert step["if"] == "always()"
+    summary = tmp_path / "summary.md"
+    subprocess.run(
+        ["bash", "-e", "-c", step["run"]],
+        env={"GITHUB_STEP_SUMMARY": str(summary)},
+        check=True,
+        timeout=10,
     )
-    assert "sharepoint-vault-source.md" in raw, (
-        "the deferral note must point at the runbook with the manual procedure"
-    )
+    assert summary.read_text().splitlines() == [
+        "## Least-privilege probe",
+        "",
+        "Access to an ungranted site remains unverified. "
+        "See docs/process/sharepoint-vault-source.md §6.5.",
+    ]

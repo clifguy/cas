@@ -3132,17 +3132,16 @@ create registers no vault, and a readable value saves.
 
 ### TEST-SAGE-AD-189: A stored adapter-defaults problem loads with a warning
 
-**Artifact:** `load_vault_config`; `VaultSourceStore.load_config` (both bindings)
+**Artifact:** Stored `VaultConfig` validation; YAML fixtures through `tests.helpers.vault_config_file`
 **Category:** lifecycle
 **Decision:** A stored configuration loads under `STORED_CONFIG_CONTEXT`: a refused
 parameter, a markdown dialect none reads, a key naming no source type and a
 non-mapping entry are each logged and loaded, since a rejected declaration drops its
 vault from discovery (CAS-ADR-047: lenient on load).
 
-**Expected:** Each of the four problems, stored and loaded, returns a configuration
-holding the value as stored and logs exactly one `loaded leniently` warning naming
-its path; the filesystem and document-store bindings behave identically, and the
-same mapping validated directly is refused.
+**Expected:** For each YAML fixture, validation under the stored context keeps
+the value and logs one `loaded leniently` warning with its path. The request
+path refuses the same value, as covered by the strict-validation cases above.
 
 AD-183 and AD-184 hold their refused vault default the one way it still reaches a
 running vault after AD-188: stored before the refusal existed and loaded under

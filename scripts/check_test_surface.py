@@ -158,6 +158,250 @@ _CONFORMANCE_STREAMS: Final[str] = (
 )
 
 KNOWN_TEST_REMOVALS: Final[dict[str, str]] = {
+    **{
+        "tests/infra/test_job_poll_budgets.py::"
+        + name: "The infrastructure workflow no longer polls conversion (CAS-ADR-063)"
+        for name in (
+            "test_budget_is_derived_from_the_replica_settings[infra.yml:deploy:convert]",
+            "test_declared_replica_timeout_matches_the_module[infra.yml:deploy:convert]",
+            "test_job_timeout_outlasts_budget_and_diagnostics[infra.yml:deploy:convert]",
+            "test_poll_budget_covers_a_retried_execution[infra.yml:deploy:convert]",
+            "test_poll_budget_is_wall_clock_not_iteration_count[infra.yml:deploy:convert]",
+            "test_workflow_retry_limit_not_below_the_deployed_default[infra.yml:deploy:convert]",
+        )
+    },
+    **{
+        "tests/app/test_edge_inference_identifier_mention.py::"
+        + name: "The workstation-only comparison read a retired configuration file (CAS-ADR-063)"
+        for name in ("test_cas_vault_config_matches_canonical_patterns",)
+    },
+    **{
+        "tests/infra/test_federated_signin_renewal.py::"
+        + name: "The one-time vault conversion was removed (CAS-ADR-063)"
+        for name in ("test_landing_conversion_poll_loop_renews_the_sign_in",)
+    },
+    **{
+        "tests/infra/test_job_start_overrides.py::"
+        + name: "The infrastructure workflow no longer starts a conversion job (CAS-ADR-063)"
+        for name in (
+            (
+                "test_cli_and_argv_starts_carry_no_override[.github/workflows/infra.yml-"
+                "start 2-flags7]"
+            ),
+        )
+    },
+    **{
+        "tests/infra/test_landing_conversion.py::"
+        + name: "The one-time vault conversion was removed (CAS-ADR-063)"
+        for name in (
+            "test_conversion_report_step_cannot_fail_the_deploy",
+            "test_conversion_step_gates_the_update_and_deploy[deadline]",
+            "test_conversion_step_gates_the_update_and_deploy[empty]",
+            "test_conversion_step_gates_the_update_and_deploy[failed]",
+            "test_conversion_step_gates_the_update_and_deploy[listing-error]",
+            "test_conversion_step_gates_the_update_and_deploy[old]",
+            "test_conversion_step_gates_the_update_and_deploy[succeeded]",
+            "test_conversion_step_renews_sign_in_then_guards_then_updates_then_starts",
+            "test_conversion_step_sits_between_bootstrap_and_convergence",
+            "test_convert_input_is_an_optional_boolean_defaulting_to_false",
+            "test_convert_input_reaches_the_step_through_the_environment_only",
+            "test_convert_vault_report_prints_the_latest_nonempty_ordered_response[False]",
+            "test_convert_vault_report_prints_the_latest_nonempty_ordered_response[True]",
+            "test_convert_vault_report_script_always_exits_zero[args0]",
+            "test_convert_vault_report_script_always_exits_zero[args1]",
+            "test_convert_vault_report_script_always_exits_zero[args2]",
+            "test_convert_vault_report_script_always_exits_zero[args3]",
+            "test_deploy_job_timeout_covers_both_poll_budgets",
+            "test_every_conversion_dispatch_writes_the_whole_request_family",
+            "test_first_vaults_input_is_an_optional_string_defaulting_to_empty",
+        )
+    },
+    (
+        "tests/infra/test_landing_conversion.py::"
+        "test_maintenance_convert_vault_prints_the_console_excerpt"
+    ): "Conversion reporting was removed; maintenance failure coverage is retained",
+    **{
+        "tests/infra/test_recovery_images.py::"
+        + name: "Recovery dispatch dropped conversion parameters (CAS-ADR-063)"
+        for name in (
+            "test_dispatch_mode[--False-False--False--False-forward]",
+            "test_dispatch_mode[15--False-False--False--False-None]",
+            "test_dispatch_mode[15-0-False-False--False--False-None]",
+            "test_dispatch_mode[15-2-False-False--False--False-rollback]",
+            "test_dispatch_mode[15-2-False-False--False--True-None]",
+            "test_dispatch_mode[15-2-False-False--True--False-None]",
+            "test_dispatch_mode[15-2-True-False--False--True-prepare]",
+        )
+    },
+    **{
+        "tests/infra/test_recovery_images.py::"
+        + name: "The one-time vault conversion was removed (CAS-ADR-063)"
+        for name in (
+            "test_dispatch_mode[--False-True-a,b-False--False-None]",
+            "test_dispatch_mode[15-2-False-False-a-False--False-None]",
+            "test_dispatch_mode[15-2-False-True--True-38-1-False-None]",
+            "test_dispatch_mode[15-2-False-True-a,b-False--False-None]",
+            "test_dispatch_mode[15-2-False-True-a,b-False-38-1-False-landing]",
+            "test_dispatch_mode[15-2-True-True--False-38-1-False-None]",
+            (
+                "test_selected_mode_controls_eligibility_and_apply_inputs[failed-"
+                "eligibility-expected5]"
+            ),
+            "test_selected_mode_controls_eligibility_and_apply_inputs[landing-expected4]",
+        )
+    },
+    **{
+        "tests/infra/test_recovery_images.py::"
+        + name: "Recovery matrix case reindexed after landing removal (CAS-ADR-063)"
+        for name in (
+            "test_selected_mode_controls_eligibility_and_apply_inputs[bad-attempt-expected7]",
+            "test_selected_mode_controls_eligibility_and_apply_inputs[branch-expected8]",
+            (
+                "test_selected_mode_controls_eligibility_and_apply_inputs[stale-preparation-"
+                "expected6]"
+            ),
+        )
+    },
+    **{
+        "tests/infra/test_recovery_workflow.py::"
+        + name: "The one-time vault conversion was removed (CAS-ADR-063)"
+        for name in (
+            "test_prepared_pair_in_preview_apply_and_jobs[landing-ok]",
+            (
+                "test_recovery_workflow_refuses_before_apply[landing-scan-failed-"
+                "Select deployment images and verify recovery eligibility]"
+            ),
+            (
+                "test_recovery_workflow_refuses_before_apply[landing-skipped-smoke-"
+                "Select deployment images and verify recovery eligibility]"
+            ),
+            (
+                "test_recovery_workflow_refuses_before_apply[landing-wrong-ci-"
+                "Select deployment images and verify recovery eligibility]"
+            ),
+        )
+    },
+    **{
+        "tests/sage/maintenance/test_cloud_job.py::"
+        + name: "The one-time vault conversion was removed (CAS-ADR-063)"
+        for name in ("test_routes_convert_vault_to_the_configuration_import_entrypoint",)
+    },
+    **{
+        "tests/sage/test_cloud_test_vault_seed_config.py::"
+        + name: "Tenant bootstrap and its runbook no longer upload configuration (CAS-ADR-063)"
+        for name in (
+            (
+                "test_every_occurrenc"
+                "e_of_the_vault_id_is_anchored_to_the_seed[deploy/bootstrap/seed-vault-source.sh]"
+            ),
+            "test_runbook_commands_address_the_seeded_vault_under_the_default_root",
+            "test_seed_script_uploads_to_the_folder_the_seed_config_declares",
+        )
+    },
+    **{
+        "tests/sage/test_convert_all.py::"
+        + name: "The one-time vault conversion was removed (CAS-ADR-063)"
+        for name in (
+            "test_convert_all_changes_nothing_when_any_vault_is_refused",
+            "test_convert_all_converts_the_first_named_vaults_first",
+            "test_convert_all_covers_legacy_configs_and_classified_schemas",
+            "test_convert_all_fails_when_no_legacy_declaration_is_listed",
+            "test_convert_all_is_not_refused_by_a_legacy_edge_type_registry_section",
+            "test_convert_all_labels_a_failure_after_the_commit[False]",
+            "test_convert_all_labels_a_failure_after_the_commit[True]",
+            "test_convert_all_leaves_every_legacy_config_in_place",
+            "test_convert_all_refuses_config_with_no_schema",
+            "test_convert_all_refuses_define",
+            "test_convert_all_refuses_first_naming_a_skipped_schema",
+            "test_convert_all_refuses_unknown_first",
+            "test_convert_all_refuses_unreadable_unmigrated_schema_by_name",
+            "test_convert_all_reports_and_skips_a_converted_vault",
+            "test_convert_all_skips_a_schema_without_configuration",
+            "test_convert_all_stops_at_the_first_failure[transaction]",
+            "test_convert_all_stops_at_the_first_failure[traversal]",
+            "test_convert_all_without_apply_changes_nothing",
+            "test_convert_vault_ignores_a_legacy_edge_type_registry_section[5-False]",
+            "test_convert_vault_ignores_a_legacy_edge_type_registry_section[5-True]",
+            "test_convert_vault_ignores_a_legacy_edge_type_registry_section[section0-False]",
+            "test_convert_vault_ignores_a_legacy_edge_type_registry_section[section0-True]",
+            "test_convert_vault_ignores_a_legacy_edge_type_registry_section[section1-False]",
+            "test_convert_vault_ignores_a_legacy_edge_type_registry_section[section1-True]",
+            "test_convert_vault_preserves_binding_specific_legacy_encoding",
+            "test_hosted_convert_all_maps_the_request_family",
+            (
+                "test_hosted_convert_refuses_a_contradictory_request[SAGE_CONVERT_CONFIRM--"
+                "SAGE_CONVERT_CONFIRM]"
+            ),
+            (
+                "test_hosted_convert_refuses_a_contradictory_request[SAGE_CONVERT_DEFINE-"
+                "covers-SAGE_CONVERT_DEFINE]"
+            ),
+            (
+                "test_hosted_convert_refuses_a_contradictory_request[SAGE_CONVERT_VAULT_ID-"
+                "h1_a-SAGE_CONVERT_VAULT_ID]"
+            ),
+            "test_hosted_listing_follows_every_continuation_page[failed-page]",
+            "test_hosted_listing_follows_every_continuation_page[first-page]",
+            "test_hosted_listing_follows_every_continuation_page[foreign-link]",
+            "test_hosted_listing_follows_every_continuation_page[later-page]",
+            "test_hosted_listing_follows_every_continuation_page[missing-collection]",
+            "test_hosted_listing_follows_every_continuation_page[redirected-page]",
+            "test_hosted_listing_follows_every_continuation_page[repeated-link]",
+            "test_local_cli_threads_all_first_and_apply",
+            "test_single_vault_without_configuration_is_refused",
+        )
+    },
+    **{
+        "tests/sage/test_edge_type_conversion.py::"
+        + name: "The one-time vault conversion was removed (CAS-ADR-063)"
+        for name in (
+            "test_conversion_locks_schema_and_edge_tables_before_ddl",
+            "test_legacy_auxiliary_retraction_applies_only_after_policy_is_stamped",
+            "test_migrated_schema_equals_fresh_schema",
+            "test_migration_defines_only_optional_names_in_use[False]",
+            "test_migration_defines_only_optional_names_in_use[True]",
+            "test_migration_defines_only_optional_names_in_use[stored_edge]",
+            "test_migration_defines_only_optional_names_in_use[tier_assignment]",
+            "test_migration_dry_run_changes_nothing",
+            "test_migration_refuses_each_listed_condition[R1]",
+            "test_migration_refuses_each_listed_condition[R2]",
+            "test_migration_refuses_each_listed_condition[R4]",
+            "test_migration_refuses_each_listed_condition[R5]",
+            "test_migration_refuses_policy_disagreement",
+            "test_migration_report_lists_counts_and_retractions_taking_effect[none]",
+            "test_migration_report_lists_counts_and_retractions_taking_effect[truncated]",
+            "test_migration_report_lists_counts_and_retractions_taking_effect[unexpected]",
+            (
+                "test_migration_report_lists_counts_and_retractions_taking_effect[unknown-"
+                "and-reserved]"
+            ),
+            "test_migration_rolls_back_whole_on_failure",
+            "test_migration_stamps_endpoint_anchors",
+            "test_migration_twice_reports_no_change",
+        )
+    },
+    **{
+        "tests/sage/test_vault_config_postgres.py::"
+        + name: "The one-time vault conversion was removed (CAS-ADR-063)"
+        for name in (
+            "test_config_import_dry_run_changes_nothing",
+            (
+                "test_config_import_r"
+                "efuses_a_document_that_does_not_round_trip[different_fingerprint]"
+            ),
+            "test_config_import_refuses_a_document_that_does_not_round_trip[different_id]",
+            "test_config_import_stores_a_config_with_the_same_fingerprint",
+            "test_convert_vault_leaves_the_legacy_config_in_place",
+            "test_convert_vault_never_opens_the_vault_trees",
+            "test_convert_vault_repeat_run_ignores_the_legacy_config",
+            "test_hosted_config_import_reads_the_config_item_and_leaves_it",
+        )
+    },
+    **{
+        "tests/sage/test_vault_source_document_store.py::"
+        + name: "Graph vault discovery was removed with the legacy reader (CAS-ADR-063)"
+        for name in ("test_vsb_ds_005_list_vault_ids_skips_folders_without_config",)
+    },
     (
         "tests/sage/test_mcp_self_documentation.py::test_link_edge_type_per_item_field_is_enum"
     ): "The replacement checks that create_edges accepts a vault-defined string",
@@ -176,13 +420,13 @@ KNOWN_TEST_REMOVALS: Final[dict[str, str]] = {
     ): "The reserved candidate is now refused at the staging insert and has its own refusal test",
     (
         "tests/sage/test_traverse_anchors.py::test_legacy_references_edge_surfaces_without_anchors"
-    ): "Migrated stores require a policy and legacy traversal is covered by conversion tests",
+    ): "Stored edges require a policy and the legacy traversal path was removed",
     (
         "tests/sage/test_traverse_anchors.py::test_legacy_covers_edge_surfaces_without_anchors"
-    ): "Migrated stores require a policy and legacy traversal is covered by conversion tests",
+    ): "Stored edges require a policy and the legacy traversal path was removed",
     (
         "tests/sage/test_traverse_anchors.py::test_legacy_and_anchored_edges_coexist_in_traverse"
-    ): "Migrated stores require a policy and legacy traversal is covered by conversion tests",
+    ): "Stored edges require a policy and the legacy traversal path was removed",
     (
         "tests/sage/maintenance/test_open_vault_stores.py::test_loaded_config_id_confirms_the_match"
     ): "The database constraint now refuses a stored configuration with a mismatched vault id",
@@ -287,7 +531,7 @@ KNOWN_TEST_REMOVALS: Final[dict[str, str]] = {
         )
     },
     **{
-        node_id: "Legacy parsing now runs only in the converter"
+        node_id: "The runtime legacy parsing path was removed"
         for node_id in (
             "tests/sage/test_vault_source_store_seam.py::"
             "test_vss_b1_load_config_warns_on_retired_section[document_store-access_control_defaults]",

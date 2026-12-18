@@ -1,50 +1,11 @@
-"""Schema validation for the committed cloud validation-vault seed config.
+"""Validate the hosted validation-vault request and deployment defaults.
 
-The cloud profile bootstraps its first vault by seeding a ``vault_config.yaml``
-directly into the SharePoint document library (CAS-ADR-043); a deployed SAGE
-discovers it at startup and loads it with ``VaultConfig.model_validate``. This
-suite guards the committed seed so a config SAGE would reject can never be
-uploaded -- a defect that would otherwise surface only at runtime, in the
-cloud, as a discovery failure.
+The request body declares the vault id used by the validation driver, workflow,
+preflight examples, runbooks and request paths. An inventory checks that these
+references agree and that each tracked occurrence has a matching check.
 
-The seed's ``vault.id`` is also replicated as a bare literal in artifacts that
-no schema check reaches: the document-library folder the bootstrap script
-uploads into, the validation driver's fallback ``--vault-id``, the CI harness's
-``SP_VALIDATE_VAULT_ID``, the deploy gate's documented
-``PREFLIGHT_EXPECTED_VAULTS`` list, the operator runbooks' worked commands and
-prose, and the seed config's own header comment and storage roots. Nothing
-reconciles them at runtime: discovery enumerates the library's folder names but
-registers each vault under the ``vault.id`` its own config declares
-(``sage/app.py``), and a vault's sources are then addressed at
-``<root>/<registered id>/``. A divergence therefore does not fail -- it splits.
-The vault registers and serves normally while its declaration sits in one folder
-and its sources are addressed to another, so the split is invisible to
-discovery, to the preflight vault check, and to any read that only asks whether
-the vault is present. The coupling tests below hold every replica to the config,
-before that state can be created.
-
-The replicas are held by an *inventory* rather than one test per site: every
-tracked file that names the id is listed with the forms it names it in, each
-form is anchored on structure where structure exists (a Graph path, an export
-line, a YAML key, the startup banner's own log line) and on a narrowly pinned
-phrase where only prose does, and two completeness controls close the sweep --
-every occurrence of the id in a listed file must fall inside an anchored form,
-and every tracked file naming the id must be listed. A replica added anywhere
-in the tree therefore fails here rather than surfacing later as a stale
-document.
-
-The *root* segment of the same path is replicated the same way: the bootstrap
-script's ``VAULT_SOURCE_ROOT_PATH`` default, the IaC parameter defaults, the
-engine's ``root_path`` model default and its JSON-schema mirror, the maintenance
-job's environment fallback, and the "defaults to" statements in the operator
-docs. That divergence has the opposite shape: discovery lists vault folders
-within the root, so a config seeded under one root and served under another is
-never enumerated at all -- an absent vault rather than a split one.
-
-Each replica has its own structural gate elsewhere asserting a different property
-of it -- that the harness targets a disposable vault rather than ``cas``, that
-the seed config is schema-valid. Those answer "is this value acceptable?"; these
-answer "is it the same value?", and a literal-against-literal check cannot.
+The source root has its own consistency check across Bicep, the runtime model
+and schema, the maintenance job's environment fallback and operator docs.
 """
 
 import json
@@ -62,7 +23,6 @@ from sage.maintenance._cloud_env import config_from_env
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 
 SEED_CONFIG_PATH = _REPO_ROOT / "deploy" / "test-vault" / "vault_config.yaml"
-SEED_SCRIPT_PATH = _REPO_ROOT / "deploy" / "bootstrap" / "seed-vault-source.sh"
 VALIDATE_DRIVER_PATH = _REPO_ROOT / "deploy" / "sharepoint_validate.py"
 DEPLOYMENT_DOC_PATH = _REPO_ROOT / "docs" / "process" / "azure-deployment.md"
 VALIDATE_WORKFLOW_PATH = _REPO_ROOT / ".github" / "workflows" / "sharepoint-validate.yml"
@@ -76,22 +36,14 @@ MAIN_BICEP_PATH = INFRA_DIR / "main.bicep"
 BICEPPARAM_EXAMPLE_PATH = INFRA_DIR / "main.bicepparam.example"
 BICEPPARAM_PATH = INFRA_DIR / "main.bicepparam"
 
-# The bootstrap script's root default, anchored on the whole parameter-expansion
-# line: the operator may override the root through the environment, and the
-# default is the value that applies when they do not.
-_SEED_SCRIPT_ROOT_DEFAULT_RE = re.compile(
-    r"^VAULT_SOURCE_ROOT_PATH=\"\$\{VAULT_SOURCE_ROOT_PATH:-([^}\"]*)\}\"\s*$", re.MULTILINE
-)
-
 # A Bicep declaration of vaultSourceRootPath *with* a default. A declaration
 # without one (a module that is always handed the value) is not a replica.
 _BICEP_ROOT_DEFAULT_RE = re.compile(
     r"^param\s+vaultSourceRootPath\s+string\s*=\s*'([^']*)'\s*$", re.MULTILINE
 )
 
-# The runbook's worked Graph paths -- the `az rest` commands an operator copies
-# verbatim -- capturing the root and vault-id segments together.
-_RUNBOOK_GRAPH_PATH_RE = re.compile(r"root:/([^/\"`<>\s]+)/([^/\"`<>\s]+)/vault_config\.yaml")
+# Match a configuration upload target regardless of the configured source root.
+_RUNBOOK_CONFIG_UPLOAD_RE = re.compile(r"""root:/(?:[^/"'`\r\n]+/)+vault_config\.yaml:/content\b""")
 
 
 # The runbook's backticked `<root>/<vault_id>/` folder mentions, anchored on the
@@ -142,13 +94,8 @@ _MENTION_EXACTLY_RE = re.compile(r"\bexactly\s+`([^`\s]+)`")
 # The hosted deployment row names the grant target, independently of the local row.
 _SMOKE_HOSTED_VAULT_RE = re.compile(r"^\| Hosted SAGE[^|]*\| `([^`\s]+)` \|", re.MULTILINE)
 
-# The seed config's own replicas of its vault.id: the header comment that spells
-# the library path the file is seeded to, and the storage roots, which sit at
-# <...>/<vault_id>/<leaf>. The id line itself anchors the declaration.
+# Check the request body's id and the paths under that vault.
 _SEED_ID_LINE_RE = re.compile(r"^\s*id:\s*(\S+)\s*$", re.MULTILINE)
-_SEED_HEADER_PATH_RE = re.compile(
-    r"^#.*<vaultSourceRootPath>/([^/\s]+)/vault_config\.yaml", re.MULTILINE
-)
 _SEED_ROOTS_RE = re.compile(
     r"^\s*(?:storage_root|brain_root):\s*\S*/([^/\s]+)/[^/\s]+\s*$", re.MULTILINE
 )
@@ -166,12 +113,6 @@ _VAULTS_LOADED_RE = re.compile(r"vaults loaded \(\d+\):\s*([^\s,]+)")
 
 # The CI harness's job-level SP_VALIDATE_VAULT_ID, as a YAML key.
 _WORKFLOW_ENV_VAULT_RE = re.compile(r"^\s*SP_VALIDATE_VAULT_ID:\s*(\S+)\s*$", re.MULTILINE)
-
-# The folder segment the bootstrap script PUTs the seed config into, anchored on
-# the surrounding URI so the capture cannot drift onto an unrelated path.
-_SEED_UPLOAD_FOLDER_RE = re.compile(
-    r"root:/\$\{VAULT_SOURCE_ROOT_PATH\}/([^/\"]+)/vault_config\.yaml:/content"
-)
 
 # The driver's fallback --vault-id, anchored on the environment variable name.
 _DRIVER_DEFAULT_VAULT_RE = re.compile(
@@ -202,13 +143,11 @@ def _vault_id_anchors(root_default: str) -> dict[Path, tuple[tuple[re.Pattern[st
     return {
         SMOKE_PROCEDURE_PATH: ((_SMOKE_HOSTED_VAULT_RE, 1),),
         SAGE_MIGRATION_PATH: ((_MENTION_VAULT_RE, 1),),
-        SEED_CONFIG_PATH: ((_SEED_ID_LINE_RE, 1), (_SEED_HEADER_PATH_RE, 1), (_SEED_ROOTS_RE, 1)),
-        SEED_SCRIPT_PATH: ((_SEED_UPLOAD_FOLDER_RE, 1),),
+        SEED_CONFIG_PATH: ((_SEED_ID_LINE_RE, 1), (_SEED_ROOTS_RE, 1)),
         VALIDATE_DRIVER_PATH: ((_DRIVER_DEFAULT_VAULT_RE, 1), (_DRIVER_HELP_VAULT_RE, 1)),
         VALIDATE_WORKFLOW_PATH: ((_WORKFLOW_ENV_VAULT_RE, 1), (_MENTION_VAULT_RE, 1)),
         DEPLOYMENT_DOC_PATH: ((_PREFLIGHT_VALUE_RE, 1), (_MENTION_EXACTLY_RE, 1)),
         RUNBOOK_PATH: (
-            (_RUNBOOK_GRAPH_PATH_RE, 2),
             (_runbook_folder_re(root_default), 1),
             (_RUNBOOK_EXPORT_VAULT_RE, 1),
             (_MENTION_VAULT_RE, 1),
@@ -246,16 +185,6 @@ def _seeded_vault_id() -> str:
     return VaultConfig.model_validate(_load_seed_dict()).vault.id
 
 
-def _seed_script_root_default() -> str:
-    matches = _SEED_SCRIPT_ROOT_DEFAULT_RE.findall(SEED_SCRIPT_PATH.read_text())
-    assert len(matches) == 1, (
-        f"{SEED_SCRIPT_PATH.name} must default the root exactly once, as "
-        'VAULT_SOURCE_ROOT_PATH="${VAULT_SOURCE_ROOT_PATH:-<root>}"; '
-        f"found {len(matches)} such line(s)"
-    )
-    return matches[0]
-
-
 def _bicep_root_defaults() -> dict[Path, str]:
     """Every Bicep file under ``infra/`` that declares a ``vaultSourceRootPath``
     default, mapped to that default. Walks the whole tree so a module default
@@ -271,7 +200,7 @@ def _bicep_root_defaults() -> dict[Path, str]:
 
 def _root_default_replicas() -> dict[str, str]:
     """Every declared default for the vault-source root, keyed by where it lives:
-    the bootstrap script, each Bicep file declaring one, the engine's config
+    each Bicep file declaring one, the engine's config
     model and its JSON-schema mirror, and the maintenance job's environment
     fallback (exercised by building the config with the root unset, so the
     fallback is read as behaviour rather than as source text).
@@ -280,7 +209,7 @@ def _root_default_replicas() -> dict[str, str]:
     def rel(path: Path) -> str:
         return path.relative_to(_REPO_ROOT).as_posix()
 
-    replicas = {rel(SEED_SCRIPT_PATH): _seed_script_root_default()}
+    replicas = {}
     for path, default in _bicep_root_defaults().items():
         replicas[rel(path)] = default
     replicas["sage.config.StackDocumentStoreConfig.root_path"] = (
@@ -356,36 +285,9 @@ def _tracked_files() -> list[Path]:
 
 
 def test_seed_config_is_schema_valid() -> None:
-    """The committed seed validates through the exact call SAGE discovery uses."""
+    """The committed seed validates as a vault declaration."""
     cfg = VaultConfig.model_validate(_load_seed_dict())
     assert cfg.vault.id == "cloud_validation"
-
-
-def test_seed_script_uploads_to_the_folder_the_seed_config_declares() -> None:
-    """The bootstrap upload folder and the seed's ``vault.id`` are the same name.
-
-    The two are independent literals in different files and different languages,
-    held together only by convention. Discovery reads the config out of whatever
-    folder it finds and registers the vault under the id that config declares, so
-    a divergence produces a vault that loads and serves while its declaration and
-    its source tree live at different paths -- not a visible failure, which is why
-    this has to be checked here rather than observed later.
-    """
-    folders = _SEED_UPLOAD_FOLDER_RE.findall(SEED_SCRIPT_PATH.read_text())
-    assert folders, (
-        f"{SEED_SCRIPT_PATH.name} must PUT the seed config to "
-        "root:/${VAULT_SOURCE_ROOT_PATH}/<vault_id>/vault_config.yaml:/content"
-    )
-    seeded = _seeded_vault_id()
-    # Every upload, not just the first: a second config PUT into a different
-    # folder is the same divergence, and checking only one would not see it.
-    for folder in folders:
-        assert folder == seeded, (
-            f"{SEED_SCRIPT_PATH.name} seeds into folder {folder!r} but "
-            f"{SEED_CONFIG_PATH.name} declares vault.id {seeded!r}; the vault "
-            "would register under the declared id with its declaration left in "
-            "the other folder"
-        )
 
 
 def test_validate_driver_defaults_to_the_seeded_vault() -> None:
@@ -503,20 +405,7 @@ def test_validation_workflow_targets_the_seeded_vault() -> None:
 
 
 def test_every_root_default_is_the_bicep_default() -> None:
-    """Every declared default for the vault-source root is the IaC parameter's.
-
-    The seed upload roots the vault tree at the bootstrap script's default; a
-    deployed SAGE roots discovery at whatever it is handed, which under the IaC
-    is the Bicep default, and outside it -- a hand-built job environment, a
-    config that omits ``root_path`` -- is the engine's own default or the
-    maintenance job's fallback. Discovery lists vault folders *within* the root,
-    so a config seeded under one root and served under another is never
-    enumerated: the vault is simply absent, with nothing to say that two halves
-    of the bootstrap disagreed about where to look. Each default is a bare
-    literal in its own language. The Bicep parameter is the one a tenant
-    overrides, so it is the referent; this holds the *defaults* together and
-    says nothing about a tenant that overrides one of them.
-    """
+    """The storage bindings and maintenance job default to the Bicep source root."""
     replicas = _root_default_replicas()
     referent_key = MAIN_BICEP_PATH.relative_to(_REPO_ROOT).as_posix()
     assert referent_key in replicas, (
@@ -529,54 +418,6 @@ def test_every_root_default_is_the_bicep_default() -> None:
             f"{where} defaults the vault-source root to {default!r} but {referent_key} "
             f"defaults vaultSourceRootPath to {referent!r}; a vault seeded under one "
             "root and served under the other is absent rather than split"
-        )
-
-
-def test_runbook_commands_address_the_seeded_vault_under_the_default_root() -> None:
-    """Every worked path in the operator runbook names the seeded vault under
-    the default root.
-
-    The runbook is the hand-run bring-up procedure -- the one path with no gate
-    behind it -- and its ``az rest`` commands are copied verbatim, so a stale
-    path there seeds the wrong folder as surely as a stale script would. Both
-    segments are checked: the vault id against the committed seed, and the
-    root against the Bicep default the runbook says its paths assume.
-
-    Anchored on the path forms (the Graph ``root:/…/vault_config.yaml`` command
-    and the backticked ``<root>/<id>/`` folder mention), not on the prose around
-    them, so an unrelated edit does not trip it.
-    """
-    text = RUNBOOK_PATH.read_text()
-    root_default = _main_bicep_root_default()
-    graph_paths = list(_RUNBOOK_GRAPH_PATH_RE.finditer(text))
-    folder_mentions = list(_runbook_folder_re(root_default).finditer(text))
-    assert graph_paths, f"{RUNBOOK_PATH.name} must carry a worked root:/…/vault_config.yaml command"
-    assert folder_mentions, f"{RUNBOOK_PATH.name} must name the `{root_default}/<vault_id>/` folder"
-    # Completeness: every Graph path in the runbook must have parsed, or a site
-    # written in a form the pattern does not cover is skipped rather than checked.
-    assert len(graph_paths) == text.count("root:/"), (
-        f"{RUNBOOK_PATH.name} carries {text.count('root:/')} root:/ paths but this "
-        f"check parsed {len(graph_paths)}; an unparsed site is an unchecked site"
-    )
-    seeded = _seeded_vault_id()
-    for match in graph_paths:
-        root, vault_id = match.group(1), match.group(2)
-        line = _line_at(text, match.start())
-        assert vault_id == seeded, (
-            f"{RUNBOOK_PATH.name}:{line} addresses vault {vault_id!r} but "
-            f"{SEED_CONFIG_PATH.name} declares vault.id {seeded!r}; an operator "
-            "following the runbook seeds a folder the config does not name"
-        )
-        assert root == root_default, (
-            f"{RUNBOOK_PATH.name}:{line} assumes root {root!r} but "
-            f"{MAIN_BICEP_PATH.name} defaults vaultSourceRootPath to {root_default!r}; "
-            "the runbook's paths claim to assume the default root"
-        )
-    for match in folder_mentions:
-        assert match.group(1) == seeded, (
-            f"{RUNBOOK_PATH.name}:{_line_at(text, match.start())} names folder "
-            f"{root_default}/{match.group(1)}/ but {SEED_CONFIG_PATH.name} declares "
-            f"vault.id {seeded!r}"
         )
 
 
@@ -651,7 +492,7 @@ def test_every_occurrence_of_the_vault_id_is_anchored_to_the_seed(path: Path) ->
     inventory reads for that file, and every such form names the seeded vault.
 
     The per-site tests above assert each replica's own stronger property (the
-    upload folder, the driver default and its help text, the preflight list's
+    driver default and its help text, the preflight list's
     exact membership, the harness env). This one is the sweep behind them: it
     reads the same value at every site the inventory lists, so a stale replica
     is reported by file and line, and it refuses an occurrence that no listed
@@ -733,3 +574,18 @@ def test_seed_config_rejects_missing_required_section(section: str) -> None:
     del data[section]
     with pytest.raises(ValidationError):
         VaultConfig.model_validate(data)
+
+
+def test_runbook_has_no_configuration_upload():
+    assert not _RUNBOOK_CONFIG_UPLOAD_RE.search(RUNBOOK_PATH.read_text())
+
+
+@pytest.mark.parametrize(
+    "root", ["", "vaults", "production/vaults"], ids=["empty-root", "default-root", "nested-root"]
+)
+def test_runbook_configuration_upload_guard_recognizes_supported_root_paths(root: str):
+    vault_path = "/".join(part for part in (root, "${SP_VALIDATE_VAULT_ID}") if part)
+    upload = 'az rest --method PUT --uri "https://graph.microsoft.com/v1.0/drives/id/root:/'
+    target = f"{vault_path}/vault_config.yaml:/content"
+    assert _RUNBOOK_CONFIG_UPLOAD_RE.search(f'{upload}{target}"')
+    assert not _RUNBOOK_CONFIG_UPLOAD_RE.search(f'{upload}{vault_path}/imports/source.md:/content"')

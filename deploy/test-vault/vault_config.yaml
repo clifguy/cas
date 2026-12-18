@@ -1,13 +1,6 @@
-# Cloud validation-vault seed — the bootstrap vault_config.yaml for the cloud profile.
-#
-# Under the cloud profile a vault's configuration declaration lives in a
-# SharePoint document library, not on the container filesystem (CAS-ADR-043).
-# The first cloud vault cannot be created through SAGE's maintenance surface
-# (that needs a running SAGE already pointed at a configured library), so this
-# file is seeded directly into the library at
-# <vaultSourceRootPath>/cloud_validation/vault_config.yaml by an authorized
-# writer; a deployed SAGE discovers and loads it at startup. See
-# docs/process/sharepoint-vault-source.md.
+# Request body for creating the hosted validation vault.
+# Vault configuration is stored in PostgreSQL (CAS-ADR-063). The SharePoint
+# source store holds retained ingest files (CAS-ADR-043).
 #
 # The id is distinct from the `test` vault on a workstation or a CI runner:
 # `test` denotes an ephemeral, disposable instance, which the local teardown CLI

@@ -1,10 +1,8 @@
 """Tests for the vault-source-store binding of the deployment profiles (CAS-ADR-043).
 
-The binding is a store per backend: the filesystem store reproduces today's
-on-disk vault tree (discover/load/write/delete the ``vault_config.yaml``
-declaration under the vault root), and the document-store binding persists the
-same declaration to a SharePoint library over Microsoft Graph (its own behavior
-is exercised in ``test_vault_source_document_store.py``).
+The filesystem binding uses the vault's local retained-source tree.
+The document-store binding uses a SharePoint library over Microsoft Graph,
+exercised in ``test_vault_source_document_store.py``.
 ``build_stack_vault_source_store`` is the dispatch between them: the
 ``SAGE_TEST_VAULT_SOURCE_BACKEND`` environment override first, then the stack
 config's ``vault_source_backend`` key — mirroring the storage binding's

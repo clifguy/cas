@@ -46,7 +46,7 @@ _SHELL_SUFFIXES: Final[frozenset[str]] = frozenset({".yml", ".yaml", ".sh", ".ps
 # start site must be added here deliberately, after it passes the plain-form
 # checks below.
 EXPECTED_SITES: Final[dict[tuple[str, str], int]] = {
-    (".github/workflows/infra.yml", "cli"): 2,
+    (".github/workflows/infra.yml", "cli"): 1,
     (".github/workflows/maintenance.yml", "cli"): 1,
     ("docs/process/postgres-entra-bootstrap.md", "cli"): 1,
     ("deploy/postgres-migration.py", "argv"): 3,
@@ -119,12 +119,9 @@ def test_discovered_start_sites_match_inventory() -> None:
     )
 
 
-# Pytest's generated flagsN suffix uses the parameter's position. The landing
-# conversion adds a second infra site; put it last to retain existing node IDs.
-_CLI_AND_ARGV_SITES = sorted(
-    ((path, label, flags) for path, form, label, flags in _SITES if form in {"cli", "argv"}),
-    key=lambda site: site[:2] == (".github/workflows/infra.yml", "start 2"),
-)
+_CLI_AND_ARGV_SITES = [
+    (path, label, flags) for path, form, label, flags in _SITES if form in {"cli", "argv"}
+]
 
 
 @pytest.mark.parametrize(

@@ -1,6 +1,6 @@
 """Microsoft Graph / SharePoint adapter for the document-store vault-source binding (CAS-ADR-043).
 
-The cloud vault-source binding persists each vault's configuration declaration to
+The cloud vault-source binding persists each vault's retained sources to
 a Microsoft 365 SharePoint document library, reached over the Microsoft Graph API
 under the workload's managed identity. This module owns the two cloud-only
 dependencies that adapter needs -- the ``azure-identity`` credential and the raw
@@ -56,10 +56,6 @@ _TRANSIENT_STATUSES = frozenset({429, 503, 504})
 # ``PUT``: the same codes against an item path say the item is missing or
 # conflicted, which retrying does not fix.
 _SESSION_GONE_STATUSES = frozenset({404, 409, 410})
-
-# The fixed name of every vault's configuration declaration within its folder,
-# identical to the filesystem binding's on-disk name.
-_CONFIG_FILENAME = "vault_config.yaml"
 
 # Read size for streamed source hashing, so a large source is never loaded whole
 # into memory to compute its digest. Matches the filesystem binding's chunk size.
@@ -145,11 +141,9 @@ class SharePointGraphClient:
     """Thin Microsoft Graph client for one SharePoint drive (CAS-ADR-043).
 
     Addresses a single site/drive under a managed-identity bearer token and
-    carries only the four operations the vault-source binding's config surface
-    needs: enumerate vault folders, read a vault's config bytes, create-or-replace
-    them, and delete them. Every path is rooted at the configured site, drive, and
-    root folder, so the site-scoped application permission is sufficient and no
-    tenant-wide path is ever addressed.
+    manages retained source files and vault folders. Each source path is rooted
+    at the configured site, drive, and root folder. The site-scoped permission
+    suffices for these paths.
     """
 
     def __init__(
@@ -206,9 +200,8 @@ class SharePointGraphClient:
         """Content URL for a drive-root-relative path, NOT under the vault root.
 
         Unlike :meth:`_content_url` this does not prepend ``root_path``, so it
-        addresses a sibling of the vault tree (e.g. a ``_teardown_archives`` folder)
-        that vault discovery -- which enumerates only ``root_path``'s children --
-        never sees. Still site/drive-scoped, so the site-scoped grant suffices.
+        addresses a sibling of the vault tree, such as ``_teardown_archives``.
+        The same site-scoped grant applies.
         """
         rel = "/".join(p for p in parts if p)
         return f"{self._drive_root()}:/{rel}:/content"
@@ -272,73 +265,11 @@ class SharePointGraphClient:
 
     # -- operations --------------------------------------------------------
 
-    def list_vault_ids(self) -> list[str]:
-        """Return the sorted ids of vault folders under the root that hold a config.
-
-        A folder is included only if it carries a legacy declaration. An absent
-        root has no vault folders.
-        """
-        root_url = self._children_url()
-        target = self._rel() or "<root>"
-        graph_origin = httpx.URL(_GRAPH_BASE)
-        origin = (graph_origin.scheme, graph_origin.host, graph_origin.port)
-        seen: set[httpx.URL] = set()
-        names: set[str] = set()
-        url = root_url
-        while True:
-            page_url = httpx.URL(url)
-            # The store supplies the opaque page URL. Keep the bearer on Graph.
-            if (
-                (page_url.scheme, page_url.host, page_url.port) != origin
-                or page_url.userinfo
-                or page_url.fragment
-                or page_url in seen
-            ):
-                self._refuse("returned an invalid continuation URL", "list children", target)
-            seen.add(page_url)
-
-            resp = self._request("GET", url, follow_redirects=False)
-            if url == root_url and resp.status_code == 404:
-                return []
-            if not resp.is_success:
-                self._fail(resp, "list children", target)
-            page = resp.json()
-            entries = page.get("value") if isinstance(page, dict) else None
-            if not isinstance(entries, list):
-                self._refuse("returned no children list", "list children", target)
-            names.update(child["name"] for child in entries if "folder" in child)
-
-            if "@odata.nextLink" not in page:
-                break
-            url = page["@odata.nextLink"]
-            if not isinstance(url, str) or not url:
-                self._refuse("returned an invalid continuation URL", "list children", target)
-        return [name for name in sorted(names) if self._has_config(name)]
-
-    def _has_config(self, vault_id: str) -> bool:
-        resp = self._request("GET", self._item_url(vault_id, _CONFIG_FILENAME))
-        if resp.status_code == 404:
-            return False
-        if resp.status_code >= 400:
-            self._fail(resp, "stat config", f"{vault_id}/{_CONFIG_FILENAME}")
-        return True
-
-    def read_config_bytes(self, vault_id: str) -> bytes | None:
-        """Return the vault's config bytes, or ``None`` when it is absent."""
-        resp = self._request("GET", self._content_url(vault_id, _CONFIG_FILENAME))
-        if resp.status_code == 404:
-            return None
-        if resp.status_code >= 400:
-            self._fail(resp, "read config", f"{vault_id}/{_CONFIG_FILENAME}")
-        return resp.content
-
     def delete_tree(self, vault_id: str) -> None:
         """Delete the vault's whole folder tree; a missing folder is tolerated.
 
-        A ``DELETE`` on the vault folder removes it and everything under it -- the
-        config and every retained source -- server-side (Graph cascades a folder
-        delete), so the out-of-band teardown's source-tree removal is one
-        site/drive-scoped request. Idempotent: a 404 (already gone) is tolerated;
+        A ``DELETE`` on the vault folder removes it and every retained source
+        server-side in one site/drive-scoped request. A 404 (already gone) is tolerated;
         any other failure fails closed.
         """
         resp = self._request("DELETE", self._item_url(vault_id))
@@ -380,8 +311,8 @@ class SharePointGraphClient:
 
         Used by the teardown snapshot to write a schema dump + manifest to a
         ``_teardown_archives/...`` folder that is a sibling of the vault tree, so the
-        archive survives the vault-folder delete and is invisible to vault
-        discovery. A direct create-or-replace upload; fails closed on a Graph error.
+        archive survives the vault-folder delete. The direct create-or-replace
+        upload fails closed on a Graph error.
         """
         resp = self._request(
             "PUT",
@@ -396,8 +327,7 @@ class SharePointGraphClient:
     #
     # A retained source lives at ``<root>/<vault_id>/<vault-relative path>`` in
     # the same site/drive; the vault-relative path (e.g. ``imports/x.md``) is
-    # split into Graph path segments. A direct create-or-replace upload and a
-    # streamed read mirror the config surface's mechanics.
+    # split into Graph path segments for retained-source operations.
 
     def source_item(self, vault_id: str, source_path: str) -> dict | None:
         """Return a retained source's item metadata, or ``None`` when absent.

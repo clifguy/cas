@@ -13,10 +13,21 @@ from pathlib import Path
 import pytest
 
 from deploy import recovery_images, release_images
-from tests.infra.test_landing_conversion import workflow
+from tests.infra._workflow import workflow
 
 ROOT = Path(__file__).resolve().parents[2]
 SERVICES = ("sage", "bff")
+
+
+def test_operator_watch_budget_covers_deploy_and_build() -> None:
+    """The operator's monitor allows the deploy timeout plus time for the image build."""
+    doc = (ROOT / "docs" / "development" / "operations" / "deploy.md").read_text()
+    monitor = doc.split("### Step 4 — Monitor to completion", 1)[1].split("### Step 5", 1)[0]
+    limit = re.search(r"monitor ceiling to (\d+) minutes \((\d+) seconds\)", monitor)
+    assert limit, "the deploy procedure must give the monitor's executable deadline"
+    minutes, seconds = (int(value) for value in limit.groups())
+    assert minutes == workflow("infra")["jobs"]["deploy"]["timeout-minutes"] + 5
+    assert seconds == minutes * 60
 
 
 def test_recovery_workflow_binds_dispatch_inputs_and_outputs():
@@ -24,8 +35,6 @@ def test_recovery_workflow_binds_dispatch_inputs_and_outputs():
     input_bindings = {
         "DEPLOY_ENVIRONMENT": "environment",
         "PREPARE_ONLY": "prepare_images_only",
-        "LANDING_CONVERSION": "convert_legacy_vaults",
-        "LANDING_ORDER": "convert_first_vaults",
         "VECTOR_UPDATE": "update_pgvector_extension",
         "RECOVERY_RUN": "recovery_run",
         "RECOVERY_ATTEMPT": "recovery_attempt",
@@ -46,8 +55,6 @@ def test_recovery_workflow_binds_dispatch_inputs_and_outputs():
 
     deploy = infra["jobs"]["deploy"]
     for variable, input_name in {
-        "CONVERT_LEGACY_VAULTS": "convert_legacy_vaults",
-        "CONVERT_FIRST_VAULTS": "convert_first_vaults",
         "UPDATE_PGVECTOR_EXTENSION": "update_pgvector_extension",
     }.items():
         assert deploy["env"][variable] == f"${{{{ inputs.{input_name} }}}}"
@@ -94,10 +101,7 @@ def test_recovery_jobs_read_mode_and_build_outputs():
 def test_recovery_job_and_step_gates():
     jobs = workflow("infra")["jobs"]
     assert set(jobs["build"]["needs"]) == {"validate", "dispatch"}
-    assert (
-        jobs["build"]["if"]
-        == "needs.dispatch.outputs.mode == 'forward' || needs.dispatch.outputs.mode == 'landing'"
-    )
+    assert jobs["build"]["if"] == "needs.dispatch.outputs.mode == 'forward'"
     job_conditions = {
         "prepare": (
             "!cancelled() && inputs.prepare_images_only "
@@ -148,7 +152,6 @@ def test_recovery_job_and_step_gates():
             "env.DEPLOYMENT_MODE != 'rollback'",
             "bootstrap",
         ),
-        ("Convert legacy vaults", "env.CONVERT_LEGACY_VAULTS == 'true'", "convert"),
         (
             "Release verified migration fence after preflight",
             "env.DEPLOYMENT_MODE != 'rollback'",
@@ -187,11 +190,10 @@ class RecoveryRunner:
             "scanner": release_images.VERSION,
             "original": pair("a", "b"),
             "patched": pair("c", "d"),
-            "forward": pair("e", "f"),
             "images": dict(
                 zip(
-                    (*pair("a", "b").values(), *pair("c", "d").values(), *pair("e", "f").values()),
-                    (*pair("1", "2").values(), *pair("3", "4").values(), *pair("5", "6").values()),
+                    (*pair("a", "b").values(), *pair("c", "d").values()),
+                    (*pair("1", "2").values(), *pair("3", "4").values()),
                     strict=True,
                 )
             ),
@@ -306,18 +308,14 @@ class RecoveryRunner:
             FAKE_CASE=case,
             GITHUB_RUN_ID="20" if action == "prepare" else "30",
             PREPARE_ONLY=str(action == "prepare").lower(),
-            LANDING_CONVERSION=str(action == "landing").lower(),
-            CONVERT_LEGACY_VAULTS=str(action == "landing").lower(),
             REBUILD_RECOVERY=str(action == "prepare").lower(),
-            LANDING_ORDER="",
-            CONVERT_FIRST_VAULTS="",
             VECTOR_UPDATE="false",
             RECOVERY_RUN="15",
             RECOVERY_ATTEMPT="1",
-            RECOVERY_PREPARATION="20-1" if action in {"rollback", "landing"} else "",
-            IMAGE_TAG="1.0.0-fffffff" if action == "landing" else "",
-            SAGE_ROOT=self.state["forward"]["sage"] if action == "landing" else "",
-            BFF_ROOT=self.state["forward"]["bff"] if action == "landing" else "",
+            RECOVERY_PREPARATION="20-1" if action == "rollback" else "",
+            IMAGE_TAG="",
+            SAGE_ROOT="",
+            BFF_ROOT="",
         )
         for path in (self.runner / "env", self.runner / "output"):
             path.unlink(missing_ok=True)
@@ -370,9 +368,7 @@ def preparation(tmp_path_factory):
     return [(name, (runner.temp / name).read_bytes()) for name in ("20-1-recovery", "commitment")]
 
 
-@pytest.mark.parametrize(
-    ("action", "case"), [("rollback", "ok"), ("rollback", "unchanged-group"), ("landing", "ok")]
-)
+@pytest.mark.parametrize(("action", "case"), [("rollback", "ok"), ("rollback", "unchanged-group")])
 def test_prepared_pair_in_preview_apply_and_jobs(tmp_path, preparation, action, case):
     runner = RecoveryRunner(tmp_path)
     for name, content in preparation:
@@ -382,11 +378,14 @@ def test_prepared_pair_in_preview_apply_and_jobs(tmp_path, preparation, action, 
     apply = json.loads((tmp_path / "create").read_text())
     preview = json.loads((tmp_path / "what-if").read_text())
     assert apply["params"] == preview["params"]
-    assert (
-        apply["params"]["rollbackResourceGroupTags"]["value"]["casPostgresMigration"]
-        == "serving:pg17"
-    )
-    selected = runner.state["patched" if action == "rollback" else "forward"]
+    assert apply["params"] == {
+        "rollbackResourceGroupTags": {
+            "value": {"project": "CAS", "casPostgresMigration": "serving:pg17"}
+        },
+        "rollbackPostgresServerName": {"value": "psql-test-pg17"},
+        "rollbackPostgresDatabaseName": {"value": "sage"},
+    }
+    selected = runner.state["patched"]
     for service, root in selected.items():
         parameter = f"{service}Digest={runner.state['images'][root]}"
         assert parameter in apply["args"] and parameter in preview["args"]
@@ -396,16 +395,9 @@ def test_prepared_pair_in_preview_apply_and_jobs(tmp_path, preparation, action, 
         for call in calls
         if call[:4] == ["az", "containerapp", "job", "start"]
     ]
-    if action == "rollback":
-        assert apply["params"]["rollbackPostgresServerName"] == {"value": "psql-test-pg17"}
-        assert apply["params"]["rollbackPostgresDatabaseName"] == {"value": "sage"}
-        assert starts == []
-    else:
-        assert apply["params"]["preserveMigrationFence"] == {"value": True}
-        assert "rollbackPostgresServerName" not in apply["params"]
-        assert starts == ["job-pg-bootstrap-test", "job-maintenance-test"]
+    assert starts == []
     scans = [call[-1] for call in calls if call[0] == "trivy"]
-    assert len(scans) == (2 if action == "rollback" else 4)
+    assert len(scans) == 2
     assert {scan.split("@")[1] for scan in scans[:2]} == {
         runner.state["images"][root] for root in runner.state["patched"].values()
     }
@@ -462,14 +454,11 @@ def test_prepared_pair_in_preview_apply_and_jobs(tmp_path, preparation, action, 
         ),
         ("rollback", "fence-drift", "What-if gate (preview; blocks on a Bicep error)"),
         ("rollback", "delete-group", "What-if gate (preview; blocks on a Bicep error)"),
-        ("landing", "wrong-ci", "Select deployment images and verify recovery eligibility"),
         ("rollback", "incompatible", "dispatch"),
         ("rollback", "mixed-pair", "Select deployment images and verify recovery eligibility"),
         ("rollback", "scan-failed", "Scan final production images"),
         ("rollback", "unknown-group", "What-if gate (preview; blocks on a Bicep error)"),
         ("rollback", "contradictory-group", "What-if gate (preview; blocks on a Bicep error)"),
-        ("landing", "skipped-smoke", "Select deployment images and verify recovery eligibility"),
-        ("landing", "scan-failed", "Select deployment images and verify recovery eligibility"),
     ],
 )
 def test_recovery_workflow_refuses_before_apply(tmp_path, preparation, action, case, step):

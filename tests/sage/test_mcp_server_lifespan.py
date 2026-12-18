@@ -146,7 +146,7 @@ async def test_sage_reload_vault_threads_registry_service_into_initialize_servic
     # Seed the registry with a fake services entry to satisfy the reload
     # preconditions (content_store_factory + graph_store_factory
     # + graph_store.close).
-    from sage.config import load_vault_config
+    from tests.helpers.vault_config_file import load_vault_config
 
     config = load_vault_config(config_path)
     old_services = _FakeServices(config)

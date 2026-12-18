@@ -981,8 +981,7 @@ class DocumentStoreVaultSourceStore(VaultSourceStore):
         # Every retain uploads to the document store: under this binding the
         # local tree is ephemeral, so the filesystem binding's "already-internal,
         # no copy" optimization is meaningless here. ``storage_root`` is unused --
-        # the source is addressed by vault id and vault-relative path, mirroring
-        # how the config surface ignores the filesystem locator. UI-invisibility
+        # the source is addressed by vault id and vault-relative path. UI-invisibility
         # stripping is a macOS-filesystem concern; a Graph upload of raw bytes
         # carries no xattr/chflag, so there is nothing to strip.
         #
@@ -1091,8 +1090,8 @@ class DocumentStoreVaultSourceStore(VaultSourceStore):
 
     def delete_source_tree(self, vault_id: str, storage_root: Path | None) -> None:
         # The document store addresses the vault's tree by id, not by a filesystem
-        # path: a single Graph folder delete removes the whole vault folder (its
-        # config and every retained source) server-side. ``storage_root`` is unused
+        # path: a single Graph folder delete removes the whole vault folder and
+        # every retained source server-side. ``storage_root`` is unused
         # (None under this binding, which has no filesystem locator). Idempotent --
         # a missing folder is tolerated by the client.
         self._get_client().delete_tree(vault_id)  # type: ignore[attr-defined]
@@ -1128,8 +1127,8 @@ def build_stack_vault_source_store(
          binding (stubbed in this slice)
 
     An unrecognized env value fails loud: a typo'd override silently falling
-    through to the configured backend could persist a vault's config to the
-    wrong store.
+    through to the configured backend could send retained source files to
+    the wrong store.
 
     ``vault_root`` is the filesystem binding's root. The transport lifespans
     pass the root they resolved from ``--vault-root`` / ``SAGE_VAULT_ROOT`` / the

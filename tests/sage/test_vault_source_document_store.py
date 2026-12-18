@@ -3,8 +3,7 @@
 Two layers are exercised:
 
 * The binding (:class:`DocumentStoreVaultSourceStore`) against an in-memory fake
-  Graph client, proving the config + discovery surface round-trips a vault's
-  declaration without a filesystem path.
+  Graph client, exercising retained files, their metadata, and vault-tree deletion.
 * The raw Graph client (:class:`SharePointGraphClient`) against an
   ``httpx.MockTransport``, proving it issues site/drive-scoped, authenticated
   requests, fails closed on Graph errors, tolerates a missing item on delete, and
@@ -476,22 +475,20 @@ def test_vsb_ds_051_download_url_none_when_source_absent(tmp_path):
 
 def test_vsb_ds_060_delete_source_tree_removes_the_vault_folder(minimal_vault_config_dict):
     """``delete_source_tree`` delegates to the client's folder delete (by vault id),
-    removing the whole vault folder so ``discover`` no longer lists it.
+    removing every retained source in the folder.
     ``storage_root`` is unused under this binding (passed ``None`` by the core).
 
     Anti-coincidental-pass: assert both the recorded ``delete_tree`` call *and* that
-    discovery drops the vault -- a delegate that deleted only the config item, or
-    nothing, would fail one or the other.
+    no retained source remains in the fake.
     """
     fake = _FakeGraphClient()
     store = _binding(fake)
-    fake.store["v"] = b"legacy declaration"
-    assert fake.list_vault_ids() == ["v"]
+    fake.sources["imports/source.md"] = b"retained source"
 
     store.delete_source_tree("v", None)
 
     assert fake.deleted_trees == ["v"]
-    assert fake.store == {}
+    assert fake.sources == {}
 
 
 def test_vsb_ds_061_delete_source_tree_idempotent(minimal_vault_config_dict):
@@ -499,13 +496,13 @@ def test_vsb_ds_061_delete_source_tree_idempotent(minimal_vault_config_dict):
     the client tolerates a missing folder."""
     fake = _FakeGraphClient()
     store = _binding(fake)
-    fake.store["v"] = b"legacy declaration"
+    fake.sources["imports/source.md"] = b"retained source"
 
     store.delete_source_tree("v", None)
     store.delete_source_tree("v", None)  # idempotent second pass
 
     assert fake.deleted_trees == ["v", "v"]
-    assert fake.store == {}
+    assert fake.sources == {}
 
 
 # --------------------------------------------------------------------------
@@ -556,12 +553,8 @@ def test_vsb_ds_010_client_issues_scoped_authenticated_requests(tmp_path):
     def handler(request: httpx.Request) -> httpx.Response:
         seen.append(request)
         url = str(request.url)
-        if request.method == "GET" and url.endswith(":/children"):
-            return httpx.Response(200, json={"value": [{"name": "vault_a", "folder": {}}]})
-        if request.method == "GET" and url.endswith("vault_config.yaml:/content"):
-            return httpx.Response(200, content=b"vault:\n  id: vault_a\n")
-        if request.method == "GET" and url.endswith("vault_config.yaml"):
-            return httpx.Response(200, json={"name": "vault_config.yaml"})
+        if request.method == "GET" and url.endswith("source.txt:/content"):
+            return httpx.Response(200, content=b"source")
         if request.method == "PUT":
             return httpx.Response(201, json={})
         if request.method == "DELETE":
@@ -570,8 +563,7 @@ def test_vsb_ds_010_client_issues_scoped_authenticated_requests(tmp_path):
 
     client = _client(handler)
 
-    assert client.list_vault_ids() == ["vault_a"]
-    assert client.read_config_bytes("vault_a") == b"vault:\n  id: vault_a\n"
+    assert client.read_source_bytes("vault_a", "source.txt") == b"source"
     source = tmp_path / "source.txt"
     source.write_bytes(b"source")
     client.upload_source("vault_a", "source.txt", source)
@@ -592,37 +584,6 @@ def test_vsb_ds_010_client_issues_scoped_authenticated_requests(tmp_path):
     assert str(put.url).endswith("/vaults/vault_a/source.txt:/content")
 
 
-def test_vsb_ds_005_list_vault_ids_skips_folders_without_config():
-    """``list_vault_ids`` returns only folders that carry a ``vault_config.yaml``;
-    a stray folder and a non-folder child are skipped.
-
-    Anti-coincidental-pass: include both a config-less folder and a file child, so
-    a client that returned every child (or every folder) would fail.
-    """
-
-    def handler(request: httpx.Request) -> httpx.Response:
-        url = str(request.url)
-        if url.endswith(":/children"):
-            return httpx.Response(
-                200,
-                json={
-                    "value": [
-                        {"name": "real_vault", "folder": {}},
-                        {"name": "stray", "folder": {}},
-                        {"name": "notes.txt", "file": {}},
-                    ]
-                },
-            )
-        if url.endswith("/real_vault/vault_config.yaml"):
-            return httpx.Response(200, json={"name": "vault_config.yaml"})
-        if url.endswith("/stray/vault_config.yaml"):
-            return httpx.Response(404)
-        return httpx.Response(500, text="unexpected")
-
-    client = _client(handler)
-    assert client.list_vault_ids() == ["real_vault"]
-
-
 def test_vsb_ds_011_fail_closed_and_404_tolerant():
     """A Graph 4xx/5xx fails closed as a ``SourceStoreRefusalError`` naming the status; a 404
     on read is the absent case (``None``); a 404 on delete is tolerated.
@@ -633,10 +594,10 @@ def test_vsb_ds_011_fail_closed_and_404_tolerant():
     """
     denied = _client(lambda r: httpx.Response(403, text="denied"))
     with pytest.raises(SourceStoreRefusalError, match="403"):
-        denied.read_config_bytes("v")
+        denied.source_item("v", "imports/source.md")
 
     absent = _client(lambda r: httpx.Response(404))
-    assert absent.read_config_bytes("v") is None
+    assert absent.source_item("v", "imports/source.md") is None
     absent.delete_tree("v")  # 404 on delete is tolerated, no raise
 
     broken = _client(lambda r: httpx.Response(500, text="boom"))
@@ -658,23 +619,23 @@ def test_vsb_ds_012_single_retry_on_throttle():
     def transient(request: httpx.Request) -> httpx.Response:
         calls["n"] += 1
         if calls["n"] == 1:
-            return httpx.Response(429, headers={"Retry-After": "0"})
+            return httpx.Response(429, headers={"Retry-After": "2"})
         return httpx.Response(200, content=b"ok")
 
     client = _client(transient, sleep=sleeps.append)
-    assert client.read_config_bytes("v") == b"ok"
+    assert client.read_source_bytes("v", "imports/source.md") == b"ok"
     assert calls["n"] == 2
-    assert sleeps == [0.0]
+    assert sleeps == [2.0]
 
     persistent = {"n": 0}
 
     def always_429(request: httpx.Request) -> httpx.Response:
         persistent["n"] += 1
-        return httpx.Response(429, headers={"Retry-After": "0"})
+        return httpx.Response(429, headers={"Retry-After": "2"})
 
     client2 = _client(always_429)
     with pytest.raises(SourceStoreRefusalError, match="429"):
-        client2.read_config_bytes("v")
+        client2.read_source_bytes("v", "imports/source.md")
     assert persistent["n"] == 2  # original attempt + one retry, then give up
 
 
@@ -694,7 +655,7 @@ def test_vsb_ds_013_client_requires_configured_site_and_drive():
         http_client=httpx.Client(transport=httpx.MockTransport(lambda r: httpx.Response(200))),
     )
     with pytest.raises(RuntimeError, match="site_id"):
-        client.list_vault_ids()
+        client.list_sources("v")
 
 
 class _StubToken:
@@ -735,21 +696,11 @@ def test_vsb_ds_021_content_reads_follow_graph_302_redirect(monkeypatch):
     """Graph's ``.../:/content`` endpoint answers a content GET with a 302 to a
     short-lived download URL; the built client must follow it and return the body.
 
-    Reproduces the live cloud failure: a deployed SAGE *discovered* a seeded vault
-    (the children and metadata endpoints answer 200 JSON with no redirect) but every
-    content GET -- config and source bytes -- received the empty-bodied 302, whose
-    302 status clears both the ``== 404`` and ``>= 400`` guards, so the reads
-    returned ``b""`` and config loading parsed an empty document. The happy-path
-    mocked-Graph tests missed it because they answer the content endpoint with the
-    body directly, never a redirect.
-
     Anti-coincidental-pass: the client is built through the production builder with
     the redirect served by the transport, so a builder that does not enable
-    ``follow_redirects`` yields the empty 302 body and every assertion fails. Drives
-    all three content reads -- ``read_config_bytes``, ``read_source_bytes``, and the
-    streamed ``hash_source_bytes``.
+    ``follow_redirects`` yields the empty 302 body and both assertions fail.
     """
-    body = b"vault:\n  id: vault_a\n  name: Vault A\n"
+    body = b"# Retained source\n"
     download_host = "download.sharepoint.example"
 
     def handler(request: httpx.Request) -> httpx.Response:
@@ -765,7 +716,6 @@ def test_vsb_ds_021_content_reads_follow_graph_302_redirect(monkeypatch):
 
     client = _built_client(handler, monkeypatch)
 
-    assert client.read_config_bytes("vault_a") == body
     assert client.read_source_bytes("vault_a", "imports/x.md") == body
     assert client.hash_source_bytes("vault_a", "imports/x.md") == (
         "sha256:" + hashlib.sha256(body).hexdigest()
@@ -1686,3 +1636,8 @@ def test_vsb_ds_091_a_refused_fragment_on_its_merits_stays_non_retryable(tmp_pat
 
     assert excinfo.value.retryable is False
     assert excinfo.value.status == 507
+
+
+@pytest.mark.parametrize("method", ["list_vault_ids", "_has_config", "read_config_bytes"])
+def test_document_store_client_has_no_configuration_surface(method):
+    assert not hasattr(SharePointGraphClient, method)

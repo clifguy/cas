@@ -245,14 +245,15 @@ def test_malformed_metadata_schema_surfaces_at_construction(tmp_vault_dir):
 
 
 def test_load_vault_config_propagates_schema_error(tmp_vault_dir, tmp_path):
-    """A malformed metadata_schema surfaces as jsonschema.SchemaError from
-    load_vault_config. The wrapping into VaultConfigValidationError happens
-    one layer up in sage.vault_management._validate_config (covered by
-    test_vault_management_wraps_schema_error)."""
+    """The YAML fixture helper propagates the model's jsonschema.SchemaError.
+
+    The API validates request mappings independently, with error wrapping
+    covered by test_vault_management_wraps_schema_error.
+    """
     import jsonschema
     import yaml
 
-    from sage.config import load_vault_config
+    from tests.helpers.vault_config_file import load_vault_config
 
     config_dict = _config_dict_with_tier3(tmp_vault_dir)
     config_dict["document_types"]["doc_types"][0]["metadata_schema"]["type"] = "not_a_real_type"

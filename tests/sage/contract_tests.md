@@ -159,16 +159,17 @@ abstraction:
 
 ### TEST-SAGE-VC-008: Retired section in a request vs. a stored config
 
-**Artifact:** `docs/fs/sage/vault_config.schema.json`, `sage/config.py`
+**Artifact:** `docs/fs/sage/vault_config.schema.json`, `sage/config.py`,
+`tests/helpers/vault_config_file.py`
 **Category:** invalid (request) / valid (stored)
 **Constraint:** `access_control_defaults`, `vault.members` and `source_adapters` are retired
 
 **Input:** `vault.members: [{user_id: "u1", role: "editor"}]`
 
-**Expected:** a `create_vault` or `update_vault_config` request FAILS with
-`vault_config_validation_error` naming `vault.members`; the same content read
-back from a stored `vault_config.yaml` loads with the field ignored and one
-WARNING naming the vault and the field.
+**Expected:** a `create_vault` or `update_vault_config` request fails with
+`vault_config_validation_error` naming `vault.members`. Stored validation
+ignores the retired field. The YAML fixture helper emits one warning naming
+the vault and field when loading that fixture.
 **Rationale:** SAGE keeps no member roles or document editors (CAS-ADR-044,
 CAS-ADR-056). A request declaring one would configure nothing, so it is
 refused; a stored configuration is a fact, and refusing it would drop the

@@ -726,17 +726,13 @@ async def test_cloud_delete_removes_the_source_folder_without_a_config_row(
 
     def respond(request):
         path = request.url.path
-        if request.method == "DELETE":
-            assert path.endswith("/" + name)
-            deleted.append(name)
-            if name not in folders:
-                return httpx.Response(404)
-            folders.remove(name)
-            return httpx.Response(204)
-        if path.endswith("/children"):
-            return httpx.Response(200, json={"value": [{"folder": {}, "name": n} for n in folders]})
-        assert path.endswith("/vault_config.yaml")
-        return httpx.Response(200)
+        assert request.method == "DELETE"
+        assert path.endswith("/" + name)
+        deleted.append(name)
+        if name not in folders:
+            return httpx.Response(404)
+        folders.remove(name)
+        return httpx.Response(204)
 
     with httpx.Client(transport=httpx.MockTransport(respond)) as http:
         graph = SharePointGraphClient(
@@ -746,7 +742,6 @@ async def test_cloud_delete_removes_the_source_folder_without_a_config_row(
             token_provider=lambda: "fixture",
             http_client=http,
         )
-        assert graph.list_vault_ids() == ([name] if present else [])
         args = _common(
             built_vault,
             source_store=vsb.DocumentStoreVaultSourceStore(None, client=graph),
@@ -755,7 +750,7 @@ async def test_cloud_delete_removes_the_source_folder_without_a_config_row(
         args["provisioner"].config = None
         assert await delete_vault(**args) == 0
         assert deleted == [name]
-        assert graph.list_vault_ids() == []
+        assert folders == set()
     assert args["provisioner"].dropped == [name]
     assert "only the schema" not in capsys.readouterr().out
     for filename in ("deletion_audit.jsonl", "receipt.json"):

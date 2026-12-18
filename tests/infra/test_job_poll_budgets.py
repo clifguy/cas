@@ -98,14 +98,6 @@ _ARMS: Final[tuple[PollingArm, ...]] = (
         step_id="bootstrap",
     ),
     PollingArm(
-        label="infra.yml:deploy:convert",
-        workflow=WORKFLOWS_DIR / "infra.yml",
-        job="deploy",
-        module=MODULES_DIR / "maintenance-job.bicep",
-        diagnostics_reserve_seconds=300,
-        step_id="convert",
-    ),
-    PollingArm(
         label="maintenance.yml:maintenance",
         workflow=WORKFLOWS_DIR / "maintenance.yml",
         job="maintenance",

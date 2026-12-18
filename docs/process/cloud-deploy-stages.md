@@ -86,8 +86,8 @@ before the subscription deployment. Existing tenants keep their current seed.
   the certificate's expiry notice to `CERT_EXPIRY_CONTACTS`, the certificate
   owner's addresses, which it requires.
 - `deploy/bootstrap/seed-vault-source.sh` — grants the SAGE identity the
-  site-scoped Microsoft Graph permission and seeds the validation vault's
-  configuration into the document library (CAS-ADR-043); **emits
+  site-scoped Microsoft Graph permission for the document library (CAS-ADR-043).
+  It **emits
   `sharepointSiteId` and `sharepointDriveId`**.
 
 Supply both IDs to the first full apply and the GitHub Environment so the

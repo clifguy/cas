@@ -33,13 +33,13 @@ TS2 -- The corrected regex is silent.
   Why: TS1 alone is passed by a check that warns on everything.
 
 TS3 -- The canonical pattern set is silent.
-  Inputs: the three patterns the suite pins to the vault they mirror,
-           against doc_type schemas carrying those vaults' id spaces.
+  Inputs: representative ADR, ticket and failure-record patterns,
+           against doc_type schemas declaring those identifier spaces.
   Expect: no warnings, and constructing a whole config from them logs
            nothing.
   Why: a production config must not be reported as broken. The second arm
            is the silence half of TS9: a divergent config can only show
-           that the loader reports a divergence, never that it stays quiet
+           that model construction reports a divergence, never that it stays quiet
            when there is none, and that arm has to read what construction
            logged rather than call the check again afterwards.
 
@@ -95,7 +95,7 @@ TS8 -- What is measured, and what is skipped.
            first agrees with all of them.
 
 TS9 -- The check is wired into the load path.
-  Inputs: a divergent config written to disk and loaded.
+  Inputs: a divergent YAML fixture validated under the stored context.
   Expect: the warning is logged on the config logger; the vault still
            loads.
   Why: every other test calls the function directly, so nothing else
@@ -106,7 +106,7 @@ TS10 -- The division of labor with the formal substrate.
   Expect: the schema raises nothing.
   Why: the invariant joins two sibling config sections, and the schema for
            one cannot see the other. Recording that here keeps a later
-           schema edit from quietly overlapping the loader check.
+           schema edit from quietly overlapping the model check.
 """
 
 from __future__ import annotations
@@ -125,13 +125,13 @@ from sage.config import (
     VaultConfig,
     _sample_identifiers_from_schema_pattern,
     identifier_mention_id_space_warnings,
-    load_vault_config,
 )
 from tests.app.test_edge_inference_identifier_mention import (
     CAS_IDENTIFIER_MENTION_PATTERNS,
     _edge_inference_block_with_pattern,
     _load_edge_inference_schema,
 )
+from tests.helpers.vault_config_file import load_vault_config
 
 # ---------------------------------------------------------------------------
 # Id spaces, as their doc_types declare them
@@ -699,14 +699,10 @@ def test_ts8_every_tier3_key_is_measured_not_only_the_first() -> None:
 def test_ts9_divergence_is_surfaced_on_the_load_path(
     minimal_vault_config_dict, tmp_path, caplog
 ) -> None:
-    """The check reaches the loader, and the vault still loads.
+    """The YAML fixture exercises the advisory during model construction.
 
-    Every other test in this module calls the function directly, so a
-    correct function that nothing invokes would leave them all green. The
-    second assertion carries the lenient-load posture: a divergent config is
-    a fact to surface, not a request to refuse -- refusing would drop the
-    vault from the registry and with it every surface that could repair the
-    configuration.
+    Model construction must log the divergence and keep the configuration
+    available for repair.
     """
     mutated = copy.deepcopy(minimal_vault_config_dict)
     mutated["document_types"]["doc_types"].append(
@@ -737,7 +733,7 @@ def test_ts9_divergence_is_surfaced_on_the_load_path(
 
 
 def test_ts10_the_substrate_schema_cannot_express_this_invariant() -> None:
-    """Id-space spanning is a loader invariant, and this records why.
+    """Id-space spanning is an advisory from model validation.
 
     The relation joins an ``edge_inference`` pattern to the
     ``metadata_schema`` of a doc_type declared in a sibling section. The
@@ -745,27 +741,27 @@ def test_ts10_the_substrate_schema_cannot_express_this_invariant() -> None:
     way to reach the other, so it accepts the divergent pattern cleanly.
     Asserting that here keeps the division visible: a later schema edit that
     appeared to cover this would fail this test rather than silently
-    duplicating -- or contradicting -- the loader check.
+    duplicating the model advisory.
     """
     block = _edge_inference_block_with_pattern(_failure_pattern(NARROW_FAILURE_REGEX))
     validator = jsonschema.Draft202012Validator(_load_edge_inference_schema())
     schema_errors = list(validator.iter_errors(block))
     assert schema_errors == [], (
         "the structural schema must accept the divergent pattern; if it has "
-        "started rejecting it, the invariant has moved and the loader check "
+        "started rejecting it, the invariant has moved and the model advisory "
         "needs revisiting rather than both surfaces enforcing it"
     )
     assert identifier_mention_id_space_warnings(
         _edge_inference(_failure_pattern(NARROW_FAILURE_REGEX)),
         [_doc_type("failure_record", "failure_id", FAILURE_ID_PATTERN)],
-    ), "the loader check is the surface that does catch it"
+    ), "the model advisory detects the divergence"
 
 
 def test_ts3_constructing_a_canonical_config_logs_no_id_space_warning(caplog) -> None:
     """Construction is silent on a config whose patterns do span their spaces.
 
-    TS9's config diverges, so it can only show that the loader reports a
-    divergence; it cannot show that the loader stays quiet when there is none.
+    TS9 exercises construction with a divergent configuration. This case
+    checks that construction stays quiet for a configuration that agrees.
     This is that arm, and it has to observe construction rather than call the
     function again afterwards: a re-call would re-derive the answer from the
     same inputs and say nothing about what ``model_post_init`` did with them.

@@ -24,7 +24,7 @@ tests/             Test suite and test specifications
 scripts/           One-off operational scripts
 ```
 
-SAGE vault configurations live outside the repository at `~/sage_vaults/{vault_id}/vault_config.yaml`. Each vault is self-describing.
+SAGE stores each vault's configuration in its PostgreSQL schema.
 
 ## Local development
 

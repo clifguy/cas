@@ -60,11 +60,6 @@ _REQUIRED_ENV: Final[tuple[str, ...]] = (
 # dispatch. The deployed job must not have a command or request baked in.
 _FORBIDDEN_BAKED_ENV: Final[tuple[str, ...]] = (
     "SAGE_MAINTENANCE_COMMAND",
-    "SAGE_CONVERT_VAULT_ID",
-    "SAGE_CONVERT_CONFIRM",
-    "SAGE_CONVERT_APPLY",
-    "SAGE_CONVERT_ALL",
-    "SAGE_CONVERT_FIRST",
     "SAGE_DELETE_VAULT_ID",
     "SAGE_DELETE_CONFIRM",
     "SAGE_DELETE_APPLY",

@@ -754,14 +754,10 @@ async def test_the_service_holds_the_reservation_a_lenient_config_broke(
 ):
     """A vault already serving a reserved-breaking table is refused at the service.
 
-    The configuration validator refuses these tables, but that is not the
-    whole barrier and it was wrong to treat it as one: ``load_vault_config``
-    validates every on-disk configuration leniently, because rejecting a
-    file would drop its vault from the registry and put it out of reach of
-    the surfaces that could repair it. So a vault can be serving one of
-    these tables right now, and the service is the only thing standing
-    between it and a broken document. The lenient context below is exactly
-    the one that path uses.
+    Request validation refuses these tables. Startup validates a stored
+    PostgreSQL configuration with the lenient context used below, keeping
+    the vault available for repair. The service must refuse the invalid
+    transition while that stored configuration is still active.
 
     Three shapes, and the third is why this test exists. A and B are the
     two the earlier review probed, and they distinguish a guard keyed on
@@ -864,11 +860,8 @@ async def test_ingest_is_refused_by_a_configuration_that_lands_it_in_relocated(
     it. That is the one shape the state exists to rule out, reached
     without any relocation having happened.
 
-    Refused at the service rather than left to the configuration
-    validator, for the reason the sibling test states: an on-disk
-    configuration loads leniently, because rejecting the file would drop
-    its vault out of reach of the surfaces that could fix it. So a vault
-    can be serving this table now.
+    Stored validation can keep serving this configuration. The service
+    must therefore refuse the invalid ingest transition.
 
     The control arm is the same service over the ordinary table, which
     ingests. Without it a guard written as "refuse when the vault

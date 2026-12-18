@@ -5,9 +5,8 @@ the vault uses. The policy is consulted at edge creation time (write-time
 invariant enforcement) and frozen onto the edge row; later registry edits
 do not retroactively change resolution behavior for existing edges.
 
-The built-in policies are used to initialize vault definitions and by
-legacy conversion. Running vaults load their definitions from PostgreSQL
-(CAS-ADR-063).
+The built-in policies initialize vault definitions. Running vaults load their
+definitions from PostgreSQL (CAS-ADR-063).
 """
 
 from collections.abc import Iterable

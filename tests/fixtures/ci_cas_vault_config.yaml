@@ -1,20 +1,6 @@
 # Minimal cas vault config for the GitHub Actions Playwright e2e job.
-#
-# Copied into ~/sage_vaults/cas/vault_config.yaml on the CI runner before
-# SAGE starts, so SAGE's lifespan vault-discovery picks it up and the
-# bulk-actions e2e spec (app/e2e/bulk-actions.spec.ts, hardcoding
-# VAULT_ID="cas") finds a vault to ingest fixture docs into. The
-# maintenance spec uses the smoke-test vault instead — see
-# ci_test_vault_config.yaml.
-#
-# Shape mirrors VaultRegistryService.get_default_config in
-# sage/services/vault_registry.py, pruned to the minimum the seed script
-# (app/e2e/fixtures/seed_e2e_fixtures.py) and the bulk-actions spec
-# exercise: markdown ingest, lifecycle archive transition, and
-# tag/lifecycle-filtered discover. Abstraction is disabled at vault
-# scope so MLX/Qwen3 is never touched on the Linux runner
-# (SAGE_TEST_STUB_PROVIDERS=1 is the belt-and-suspenders fallback set
-# by the workflow env).
+# create_vault request body used by the Playwright fixture seeder.
+
 vault:
   id: cas
   name: CAS Documentation

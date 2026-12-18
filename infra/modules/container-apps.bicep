@@ -173,11 +173,8 @@ var clientNameLines = concat(
 var sageConfigLines = concat([
   'profile: cloud'
   'storage_backend: postgres'
-  // CAS-ADR-043: the cloud profile persists each vault's configuration
-  // declaration to a SharePoint document library over Microsoft Graph, so a
-  // vault survives the stateless compute's restart. This removes the prior
-  // reliance on the ephemeral local vault root: the durable vault-source seam is
-  // now the document store, not the container filesystem.
+  // CAS-ADR-043: the cloud profile keeps retained vault source files in a
+  // SharePoint document library over Microsoft Graph.
   'vault_source_backend: document_store'
   'abstraction:'
   '  provider: anthropic'

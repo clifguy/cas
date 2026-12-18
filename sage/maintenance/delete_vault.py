@@ -17,12 +17,12 @@ the local-profile CLI here (``main``) and the cloud in-VNet teardown job
 (``sage.maintenance.delete_vault_cloud``), which injects the document-store binding
 (a SharePoint library over Microsoft Graph) and the managed-identity Postgres
 provisioner (CAS-ADR-043). A binding with no filesystem locator has its source tree
-removed through the port by vault id, like the config; the filesystem removals below
+removed through the port by vault id; the filesystem removals below
 apply only to the local binding's on-disk trees.
 
 Safeguards:
 - Dry-run is the default. ``--apply`` is required for any state change; it prints
-  the exact schema, trees, and config it would remove.
+  the exact schema and trees it would remove.
 - The Postgres teardown is ``DROP SCHEMA IF EXISTS ... CASCADE`` against the shared
   database -- schema-scoped by construction, structurally incapable of
   ``DROP DATABASE`` (which would destroy every vault).
@@ -30,7 +30,7 @@ Safeguards:
   descendant of the process-bound vault root (``get_vault_root``, CAS-ADR-043)
   before any ``rmtree``. The guard is per-target: a target resolving outside the
   root is refused for that target only -- left in place and recorded as skipped in
-  the receipt -- while the in-root work (schema drop, config and enclosing-directory
+  the receipt -- while the in-root work (schema drop and enclosing-directory
   removal) still runs. An out-of-root tree is never deleted.
 - ``--apply`` requires typed confirmation of the vault_id at the prompt. The only
   auto-confirm carve-out is the literal ``test`` vault -- the ephemeral, disposable
@@ -49,7 +49,7 @@ Safeguards:
   drop and the filesystem removals are separate coordinated operations with no
   cross-store atomicity (CAS-ADR-042 weakest-binding).
 - Idempotent and resumable: already-missing pieces are tolerated (``IF EXISTS``
-  drop, guarded-but-skipped removal, ``missing_ok`` config unlink); each recursive
+  drop and guarded-but-skipped removal); each recursive
   removal tolerates a concurrent writer repopulating a directory mid-removal
   (bounded retry, CAS-ADR-016); and a resume with the default snapshot ON tolerates
   an already-dropped schema (the schema dump is skipped). A deletion receipt is
@@ -481,7 +481,7 @@ def main(argv: list[str] | None = None) -> int:
         prog="sage.maintenance.delete_vault",
         description=(
             "Permanently delete one SAGE vault under the local profile: drop its "
-            "Postgres schema, remove its filesystem trees and config, evict it from "
+            "Postgres schema, remove its filesystem trees, evict it from "
             "a live registry. Operator-only; dry-run by default."
         ),
     )

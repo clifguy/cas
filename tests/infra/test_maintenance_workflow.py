@@ -15,12 +15,16 @@ These checks read the tracked workflow YAML only; no Azure tooling.
 
 from __future__ import annotations
 
+import inspect
 import re
+import subprocess
 from pathlib import Path
 from typing import Final
 
+import pytest
 import yaml
 
+from deploy import recovery_images
 from tests.infra._job_start import overrides, shell_flags
 
 REPO_ROOT: Final[Path] = Path(__file__).resolve().parents[2]
@@ -39,7 +43,6 @@ _REQUIRED_INPUTS: Final[tuple[str, ...]] = (
 
 _COMMANDS: Final[tuple[str, ...]] = (
     "delete_vault",
-    "convert_vault",
     "purge_document",
     "purge_chain",
     "purge_batch",
@@ -190,11 +193,6 @@ def test_request_applied_via_update_then_plain_start() -> None:
         "SAGE_DELETE_VAULT_ID",
         "SAGE_DELETE_CONFIRM",
         "SAGE_DELETE_APPLY",
-        "SAGE_CONVERT_VAULT_ID",
-        "SAGE_CONVERT_CONFIRM",
-        "SAGE_CONVERT_APPLY",
-        "SAGE_CONVERT_ALL",
-        "SAGE_CONVERT_FIRST",
         "SAGE_PURGE_VAULT_ID",
         "SAGE_PURGE_CONFIRM",
         "SAGE_PURGE_APPLY",
@@ -295,6 +293,26 @@ def test_failure_log_fetch_names_the_container() -> None:
     assert "--container maintenance" in logs, (
         "the log fetch must name the deployed container explicitly"
     )
+
+    start = run.index('if [ "$MAINTENANCE_SUCCEEDED"')
+    failure_tail = run[start:]
+    stub = """
+az() {
+  if [[ "$*" == "containerapp job logs show "* ]]; then
+    echo console-read
+  fi
+}
+"""
+    result = subprocess.run(
+        ["/bin/bash", "-ec", stub + failure_tail],
+        env={"PATH": "", "COMMAND": "delete_vault", "MAINTENANCE_SUCCEEDED": "false"},
+        capture_output=True,
+        text=True,
+        timeout=10,
+        check=False,
+    )
+    assert result.returncode == 1, result
+    assert result.stdout.splitlines().count("console-read") == 1
 
 
 def test_failure_path_dumps_the_execution_detail() -> None:
@@ -409,3 +427,34 @@ def test_all_invocations_returns_each_occurrence() -> None:
     assert "--query a" in got[0]
     assert "--output json" not in got[0]
     assert "--output json" in got[1]
+
+
+@pytest.mark.parametrize("name", ["infra", "maintenance"])
+def test_workflows_offer_no_conversion(name):
+    path = WORKFLOW.with_name(f"{name}.yml")
+    text = path.read_text()
+    workflow = yaml.safe_load(text)
+    inputs = _on_block(workflow)["workflow_dispatch"]["inputs"]
+    if name == "maintenance":
+        assert "convert_vault" not in inputs["command"]["options"]
+    else:
+        assert not {"convert_legacy_vaults", "convert_first_vaults"} & inputs.keys()
+        assert "recovery_preparation" in inputs
+        for job in workflow["jobs"].values():
+            assert "landing" not in job.get("if", "")
+            for step in job.get("steps", []):
+                assert step.get("id") != "convert"
+                assert "steps.convert." not in step.get("if", "")
+    assert not re.search(
+        r"\b(?:convert_vault|convert-vault-report|convert_legacy_vaults|"
+        r"convert_first_vaults|LANDING_CONVERSION|LANDING_ORDER|landing)\b",
+        text,
+    )
+
+
+def test_dispatcher_has_no_landing_branch():
+    parameters = inspect.signature(recovery_images.dispatch_mode).parameters
+    assert not {"convert", "order"} & parameters.keys()
+    source = inspect.getsource(recovery_images)
+    assert not re.search(r"""['"]landing['"]""", source)
+    assert "preserveMigrationFence" not in source

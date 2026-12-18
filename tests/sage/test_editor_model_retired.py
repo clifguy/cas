@@ -7,17 +7,16 @@ request-derived principal, client and asserted agent. The vault member roles
 that nothing enforced; they are retired from the schema, the model, the
 contracts and the ROOT Harness agent-registration surface.
 
-A configuration read back from storage that still carries a retired key loads
-with the key ignored and a warning naming it; a request carrying one is
-refused, so a caller cannot believe it configured something that is dropped.
+Stored configuration validation ignores a retired key. The YAML fixture
+helper also logs a warning for the key. A request carrying the key is refused.
 
 Anti-coincidental-pass discipline:
 
 * Each absence check carries a positive control on a field that must still be
   present, so a check reading the wrong model, schema path or document passes
   nothing.
-* The stored-path tests assert the retired key is in the file before loading,
-  so a fixture that never held it cannot pass them.
+* The YAML tests confirm that the fixture carries the retired key before
+  validating it.
 * The refusal tests validate the same dict without the key as a control, and
   require the error to name the key, so a refusal for any other reason fails.
 """
@@ -35,9 +34,10 @@ from pydantic import ValidationError
 
 from sage.api.errors import VaultConfigValidationError
 from sage.app import create_app
-from sage.config import SageCoreConfig, VaultConfig, VaultIdentity, load_vault_config
+from sage.config import SageCoreConfig, VaultConfig, VaultIdentity
 from sage.models.schemas import UpdateVaultConfigRequest
 from sage.vault_management import _validate_config
+from tests.helpers.vault_config_file import load_vault_config
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 _FS = _REPO_ROOT / "docs" / "fs"
@@ -110,6 +110,7 @@ def test_schema_declares_no_member_roles_or_access_defaults() -> None:
 def test_stored_config_with_retired_keys_loads(
     minimal_vault_config_dict: dict, tmp_path: Path, keys: tuple[str, ...]
 ) -> None:
+    """The YAML helper validates under the stored context and drops retired keys."""
     stale = minimal_vault_config_dict
     for key in keys:
         stale = _with_retired(stale, key)
@@ -128,6 +129,7 @@ def test_stored_config_with_retired_keys_loads(
 def test_stored_retired_keys_log_one_warning_each(
     minimal_vault_config_dict: dict, tmp_path: Path, caplog: pytest.LogCaptureFixture
 ) -> None:
+    """Loading a stale YAML fixture logs one warning per retired key."""
     clean = tmp_path / "clean.yaml"
     clean.write_text(yaml.dump(minimal_vault_config_dict, sort_keys=False))
     with caplog.at_level(logging.WARNING, logger="sage.config"):
@@ -263,11 +265,10 @@ def _with_null_placeholders(config: dict) -> dict:
 def test_null_placeholders_are_not_retired_sections(
     minimal_vault_config_dict: dict, tmp_path: Path, caplog: pytest.LogCaptureFixture
 ) -> None:
-    """A null retired field configures nothing, so it neither warns nor refuses.
+    """The YAML helper skips warnings for null retired fields and requests accept them.
 
-    Every configuration updated before the retirement was written from a model
-    dump that recorded both unset fields as explicit nulls. Control: the same
-    fields with a value still warn and refuse.
+    Older configuration dumps recorded unset fields as explicit nulls. A
+    non-null value still warns in the fixture loader and is refused on requests.
     """
     written = _with_null_placeholders(minimal_vault_config_dict)
     path = tmp_path / "vault_config.yaml"

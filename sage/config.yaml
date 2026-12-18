@@ -25,7 +25,7 @@ profile: local
 storage_backend: postgres
 
 # Vault-source-store binding selector (CAS-ADR-043). `filesystem` persists each
-# vault's configuration declaration and retained ingest source files under the
+# vault's retained ingest source files under the
 # vault root on local disk -- the on-box default, durable here. `document_store`
 # selects the tenant-native external binding for a stateless deployment where the
 # local filesystem is ephemeral. Independently selectable from either profile;

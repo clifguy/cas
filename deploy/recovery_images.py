@@ -34,8 +34,6 @@ def dispatch_mode(
     source_run: str,
     attempt: str,
     prepare: bool,
-    convert: bool,
-    order: str,
     update: bool,
     prepared: str,
     rebuild: bool,
@@ -45,17 +43,7 @@ def dispatch_mode(
         raise ValueError("select one successful deployment run and attempt")
     if prepared and not re.fullmatch(f"{ID}-{ID}", prepared):
         raise ValueError("select one recovery preparation run and attempt")
-    if convert:
-        if prepare or update or rebuild or not (selected and prepared):
-            raise ValueError(
-                "conversion requires a prepared recovery pair and no other database change"
-            )
-        return "landing"
-    if (
-        order
-        or (prepared and (not selected or prepare))
-        or (rebuild and not (selected and prepare))
-    ):
+    if (prepared and (not selected or prepare)) or (rebuild and not (selected and prepare)):
         raise ValueError("incompatible recovery options")
     if selected and update:
         raise ValueError("recovery cannot change the database extension")
@@ -69,8 +57,6 @@ def mode() -> str:
         env["RECOVERY_RUN"],
         env["RECOVERY_ATTEMPT"],
         env["PREPARE_ONLY"] == "true",
-        env["LANDING_CONVERSION"] == "true",
-        env["LANDING_ORDER"],
         env["VECTOR_UPDATE"] == "true",
         env["RECOVERY_PREPARATION"],
         env["REBUILD_RECOVERY"] == "true",
@@ -516,30 +502,6 @@ def fresh_scan(roots: dict[str, str], stage: str) -> tuple[dict[str, str], list[
                 env[key] = value
 
 
-def green_forward_ci() -> None:
-    sha = env["GITHUB_SHA"]
-    path = f"actions/workflows/ci.yml/runs?event=push&branch=main&head_sha={sha}&per_page=1"
-    (latest,) = gh_json(path)["workflow_runs"]
-    if (
-        latest["head_sha"] != sha
-        or latest["conclusion"] != "success"
-        or latest["head_branch"] != "main"
-        or latest["event"] != "push"
-    ):
-        raise ValueError("conversion requires successful CI for the exact forward main revision")
-    attempt = f"actions/runs/{latest['id']}/attempts/{latest['run_attempt']}"
-    jobs = gh_json(attempt + "/jobs?per_page=100")["jobs"]
-    successful_job(
-        jobs,
-        "container / build",
-        (
-            "Scan images for OS-package vulnerabilities",
-            "Run container smoke tests (SAGE + BFF)",
-            "Real embedding contention and interrupted recovery at production allocation",
-        ),
-    )
-
-
 def existing_database() -> tuple[str, str]:
     deployment = json.loads(
         run(
@@ -693,7 +655,7 @@ def require_database_jobs_idle() -> None:
             raise ValueError("a tenant maintenance or bootstrap execution is active or unknown")
 
 
-def preserve_database(change: str) -> None:
+def preserve_rollback_database() -> None:
     require_database_jobs_idle()
     server, database = existing_database()
     tags = json.loads(
@@ -715,12 +677,11 @@ def preserve_database(change: str) -> None:
     state = tags.get("casPostgresMigration")
     if state != (f"serving:{generation}" if generation else None):
         raise ValueError("recovery requires an already-serving database with no active cutover")
-    parameters = {"rollbackResourceGroupTags": {"value": tags}}
-    if change == "rollback":
-        parameters["rollbackPostgresServerName"] = {"value": server}
-        parameters["rollbackPostgresDatabaseName"] = {"value": database}
-    else:
-        parameters["preserveMigrationFence"] = {"value": True}
+    parameters = {
+        "rollbackResourceGroupTags": {"value": tags},
+        "rollbackPostgresServerName": {"value": server},
+        "rollbackPostgresDatabaseName": {"value": database},
+    }
     path = Path(env["RUNNER_TEMP"]) / "release-existing-parameters.json"
     path.write_text(
         json.dumps(
@@ -757,11 +718,7 @@ def main(action: str) -> None:
         return
     if env["RECOVERY_PREPARATION"]:
         roots = prepared_roots(source)
-    preserve_database(change)
-    if change == "landing":
-        green_forward_ci()
-        fresh_scan(roots, "recovery-eligibility")
-        return
+    preserve_rollback_database()
     release.retain(
         [{"source": source, "selected_roots": roots, "preparation": env["RECOVERY_PREPARATION"]}],
         "selection",
