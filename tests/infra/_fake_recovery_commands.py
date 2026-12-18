@@ -66,51 +66,12 @@ def github():
         assert args[2:] == ["--allow-escape-sequences"]
         sys.stdout.write(log)
         return
-    if path.startswith("actions/workflows/ci.yml/runs?"):
-        sha = os.environ["GITHUB_SHA"] if case != "wrong-ci" else "9" * 40
-        return dump(
-            {
-                "workflow_runs": [
-                    dict(
-                        id=44,
-                        run_attempt=1,
-                        head_sha=sha,
-                        conclusion="success",
-                        head_branch="main",
-                        event="push",
-                    )
-                ]
-            }
-        )
     match = re.fullmatch(r"actions/runs/(\d+)/attempts/(\d+)(/jobs\?per_page=100)?", path)
     assert match, path
     run_id, attempt, jobs = match.groups()
+    assert run_id in {"15", "20"}, path
     historical = run_id == "15"
     if jobs:
-        if run_id == "44":
-            return dump(
-                {
-                    "jobs": [
-                        job(
-                            "container / build",
-                            44,
-                            [
-                                step("Scan images for OS-package vulnerabilities"),
-                                {
-                                    **step("Run container smoke tests (SAGE + BFF)"),
-                                    "conclusion": "skipped"
-                                    if case == "skipped-smoke"
-                                    else "success",
-                                },
-                                step(
-                                    "Real embedding contention and interrupted recovery "
-                                    "at production allocation"
-                                ),
-                            ],
-                        )
-                    ]
-                }
-            )
         if historical:
             return dump(
                 {
@@ -207,7 +168,7 @@ def azure():
                 }
             )
         else:
-            print(state["forward"][image.split(":")[0]])
+            raise AssertionError(args)
     elif prefix == ("deployment", "group", "list"):
         dump(["foundation"])
     elif prefix == ("deployment", "group", "show"):
@@ -230,10 +191,6 @@ def azure():
             print("job-pg-bootstrap-test")
         elif "maintenanceJobName" in query:
             print("job-maintenance-test")
-        elif "sageContainerAppName" in query:
-            print("ca-sage-test")
-        elif "sageContainerAppRevision" in query:
-            print("ca-sage-test--active")
         else:
             raise AssertionError(args)
     elif prefix == ("postgres", "flexible-server", "show"):
@@ -304,10 +261,6 @@ def azure():
                 "containers": [f"{state['registry']}/{service}@{digest}"],
             }
         )
-    elif prefix == ("containerapp", "revision", "list"):
-        print("ca-sage-test--active")
-    elif prefix in {("containerapp", "job", "update"), ("containerapp", "job", "logs")}:
-        pass
     elif prefix == ("containerapp", "job", "start"):
         print("test-execution")
     elif args[0] == "login":

@@ -190,11 +190,10 @@ class RecoveryRunner:
             "scanner": release_images.VERSION,
             "original": pair("a", "b"),
             "patched": pair("c", "d"),
-            "forward": pair("e", "f"),
             "images": dict(
                 zip(
-                    (*pair("a", "b").values(), *pair("c", "d").values(), *pair("e", "f").values()),
-                    (*pair("1", "2").values(), *pair("3", "4").values(), *pair("5", "6").values()),
+                    (*pair("a", "b").values(), *pair("c", "d").values()),
+                    (*pair("1", "2").values(), *pair("3", "4").values()),
                     strict=True,
                 )
             ),

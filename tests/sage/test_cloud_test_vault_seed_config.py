@@ -42,9 +42,8 @@ _BICEP_ROOT_DEFAULT_RE = re.compile(
     r"^param\s+vaultSourceRootPath\s+string\s*=\s*'([^']*)'\s*$", re.MULTILINE
 )
 
-# The runbook's worked Graph paths -- the `az rest` commands an operator copies
-# verbatim -- capturing the root and vault-id segments together.
-_RUNBOOK_GRAPH_PATH_RE = re.compile(r"root:/([^/\"`<>\s]+)/([^/\"`<>\s]+)/vault_config\.yaml")
+# Match a configuration upload target regardless of the configured source root.
+_RUNBOOK_CONFIG_UPLOAD_RE = re.compile(r"""root:/(?:[^/"'`\r\n]+/)+vault_config\.yaml:/content\b""")
 
 
 # The runbook's backticked `<root>/<vault_id>/` folder mentions, anchored on the
@@ -578,4 +577,15 @@ def test_seed_config_rejects_missing_required_section(section: str) -> None:
 
 
 def test_runbook_has_no_configuration_upload():
-    assert not _RUNBOOK_GRAPH_PATH_RE.search(RUNBOOK_PATH.read_text())
+    assert not _RUNBOOK_CONFIG_UPLOAD_RE.search(RUNBOOK_PATH.read_text())
+
+
+@pytest.mark.parametrize(
+    "root", ["", "vaults", "production/vaults"], ids=["empty-root", "default-root", "nested-root"]
+)
+def test_runbook_configuration_upload_guard_recognizes_supported_root_paths(root: str):
+    vault_path = "/".join(part for part in (root, "${SP_VALIDATE_VAULT_ID}") if part)
+    upload = 'az rest --method PUT --uri "https://graph.microsoft.com/v1.0/drives/id/root:/'
+    target = f"{vault_path}/vault_config.yaml:/content"
+    assert _RUNBOOK_CONFIG_UPLOAD_RE.search(f'{upload}{target}"')
+    assert not _RUNBOOK_CONFIG_UPLOAD_RE.search(f'{upload}{vault_path}/imports/source.md:/content"')
