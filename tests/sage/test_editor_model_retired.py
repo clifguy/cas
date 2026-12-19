@@ -295,3 +295,69 @@ def test_null_placeholders_are_not_retired_sections(
     ] != []
     with pytest.raises(VaultConfigValidationError):
         _validate_config(valued)
+
+
+@pytest.mark.parametrize(
+    "paths",
+    [
+        (key,)
+        for key in (
+            "bogus_section",
+            "vault.timezon",
+            "vault.zz",
+            "document_types.zz",
+            "document_types.doc_types.0.zz",
+            "lifecycle.zz",
+            "lifecycle.states.0.zz",
+            "lifecycle.transitions.0.zz",
+            "abstraction.zz",
+            "timing.zz",
+            "retrieval_health.zz",
+        )
+    ]
+    + [("vault.timezon", "bogus_section")],
+)
+def test_request_validation_refuses_an_unknown_key_at_every_model_level(
+    minimal_vault_config_dict, paths
+):
+    config = minimal_vault_config_dict
+    for section in ("metadata_extraction", "edge_inference"):
+        config[section]["custom"] = 1
+    _validate_config(config)
+    for path in paths:
+        target = config
+        *parts, key = path.split(".")
+        for part in parts:
+            target = target[int(part)] if part.isdigit() else target.setdefault(part, {})
+        target[key] = None if path == "vault.zz" else 1
+    with pytest.raises(VaultConfigValidationError) as exc:
+        _validate_config(config)
+    assert exc.value.detail["errors"] == [
+        f"{path}: Extra inputs are not permitted" for path in paths
+    ]
+
+
+def test_stored_and_legacy_reads_ignore_unknown_keys(tmp_path, minimal_vault_config_dict):
+    from sage.config import STORED_CONFIG_CONTEXT
+
+    config = minimal_vault_config_dict
+    config["bogus_section"] = {}
+    config["vault"]["legacy_field"] = 1
+    config["abstraction"]["provider"] = "old"
+    path = tmp_path / "config.yaml"
+    path.write_text(yaml.safe_dump(config))
+    for model in (
+        VaultConfig.model_validate(config, context=STORED_CONFIG_CONTEXT),
+        load_vault_config(path),
+    ):
+        data = model.model_dump()
+        assert "bogus_section" not in data
+        assert "legacy_field" not in data["vault"]
+        assert "provider" not in data["abstraction"]
+
+
+def test_a_retired_section_is_named_retired_not_unknown(minimal_vault_config_dict):
+    with pytest.raises(VaultConfigValidationError) as exc:
+        _validate_config(_with_retired(minimal_vault_config_dict, "source_adapters"))
+    [message] = exc.value.detail["errors"]
+    assert "'source_adapters' is retired" in message and "Extra inputs" not in message

@@ -347,7 +347,13 @@ async def test_open_mapping_fields_accept_any_key(client, declare_vault, minimal
     )
     config = await client.put(
         f"{VS}/config",
-        json={"abstraction": {"enabled": False, "an_undeclared_key": 1}, "dry_run": True},
+        json={
+            "metadata_extraction": {
+                **minimal_vault_config_dict["metadata_extraction"],
+                "an_undeclared_key": 1,
+            },
+            "dry_run": True,
+        },
     )
 
     assert ingest.status_code == 404, ingest.text

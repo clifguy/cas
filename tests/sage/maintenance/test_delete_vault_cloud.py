@@ -650,3 +650,36 @@ def test_teardown_job_import_closure_excludes_the_api_layer():
         [sys.executable, "-c", probe], capture_output=True, text=True, check=True
     ).stdout.strip()
     assert out == "[]"
+
+
+@pytest.mark.parametrize("fail_second", [False, True])
+def test_teardown_archive_holds_a_complete_manifest_or_nothing(tmp_path, fail_second):
+    import httpx
+
+    from tests.sage.test_vault_source_document_store import (
+        _PAGED_FILES,
+        SourceStoreRefusalError,
+        _client,
+        _paged_listing,
+    )
+
+    uploads = []
+
+    def handler(request):
+        if request.method == "PUT":
+            uploads.append((request.url.path, json.loads(request.content)))
+            return httpx.Response(201, json={})
+        return _paged_listing(request, fail_second=fail_second)
+
+    client = _client(handler)
+    manifest = tmp_path / "sources_manifest.json"
+    if fail_second:
+        with pytest.raises(SourceStoreRefusalError):
+            upload_teardown_archive(client, "v", tmp_path)
+        assert not manifest.exists()
+        assert uploads == []
+    else:
+        upload_teardown_archive(client, "v", tmp_path)
+        assert json.loads(manifest.read_text()) == _PAGED_FILES
+        [(path, data)] = uploads
+        assert "sources_manifest.json" in path and data == _PAGED_FILES
