@@ -85,9 +85,10 @@ async def _rename_stored(provisioner, vault_id, name: str) -> None:
     """Commit the new display name from another connection."""
     raw, generation = await provisioner.read_vault_config(vault_id)
     raw["vault"]["name"] = name
-    assert await provisioner.update_vault_config(
+    updated = await provisioner.update_vault_config(
         vault_id, VaultConfig.model_validate(raw), generation
-    ) == (True, generation + 1)
+    )
+    assert updated[:2] == (True, generation + 1)
 
 
 async def _ingest(services: SAGEServices, tmp_vault_dir: Path, name: str) -> str:

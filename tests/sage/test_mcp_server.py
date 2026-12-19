@@ -2543,9 +2543,10 @@ async def test_reload_vault_picks_up_stored_edits(
             # Edit the row on another connection.
             edited = _copy_dict(initial_config_dict)
             edited["abstraction"]["enabled"] = False
-            assert await provisioner.update_vault_config(
+            updated = await provisioner.update_vault_config(
                 "row_reload_vault", VaultConfig.model_validate(edited), generation
-            ) == (True, 2)
+            )
+            assert updated[:2] == (True, 2)
 
             # Reload
             result = _parse(await reload_vault("row_reload_vault"))
