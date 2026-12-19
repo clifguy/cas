@@ -1,9 +1,0 @@
-classification: minor
-category: [operator-adaptation]
-summary: >-
-  Retire the one-time vault configuration conversion after both deployments
-  moved their vault configuration into PostgreSQL (CAS-ADR-063).
-for_callers: >-
-  Remove the conversion command and its inputs from local maintenance automation,
-  hosted maintenance dispatches and infrastructure dispatches. The supported
-  maintenance commands and ordinary infrastructure dispatch remain available.
