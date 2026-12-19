@@ -17,7 +17,7 @@ protected behavior to show the expected failure, then restore exactly. Prose che
 need observed disposable decisions/effects; string presence proves retention only.
 
 Apply the canonical `.claude/skills/cas-code-review/SKILL.md` to the complete candidate,
-visiting F1–F5, G1 and P1. Retain that binding; do not relocate its content here.
+visiting every section it lists. Retain that binding; do not relocate its content here.
 Azure surfaces additionally require the existing Azure review. Run applicable Ruff,
 pre-commit, instruction-pointer/public-posture checks, owning-package TypeScript lint
 and build, schema/model and shared-version parity, and the required CI checks.
