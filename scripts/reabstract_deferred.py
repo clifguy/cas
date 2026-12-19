@@ -79,7 +79,7 @@ import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
-from sage.mcp_init import initialize_services
+from sage.mcp_init import bind_process_stack_config, initialize_services
 from sage.models.enums import TERMINAL_PIPELINE_STATUS_VALUES, PipelineStatus, ReabstractOutcome
 from sage.models.schemas import Document
 from sage.vault_management import load_vault_config_by_id
@@ -233,6 +233,7 @@ async def run(
     poll_interval: float,
     document_ids: list[str] | None = None,
 ) -> int:
+    bind_process_stack_config()
     config = await load_vault_config_by_id(vault_id)
     if config is None:
         print(f"vault config not found: vault {vault_id!r}", file=sys.stderr)

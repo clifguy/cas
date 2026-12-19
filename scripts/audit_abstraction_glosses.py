@@ -30,7 +30,7 @@ from dataclasses import dataclass
 
 from sage.adapters.abstraction_utils import AcronymGloss, find_unattested_acronym_glosses
 from sage.adapters.stubs import StubAbstractionProvider
-from sage.mcp_init import initialize_services
+from sage.mcp_init import bind_process_stack_config, initialize_services
 from sage.services.passage_split import join_passages
 from sage.vault_management import load_vault_config_by_id
 
@@ -125,6 +125,7 @@ def _print_report(findings: list[AuditFinding], total_audited: int) -> None:
 
 
 async def run(args: argparse.Namespace) -> int:
+    bind_process_stack_config()
     config = await load_vault_config_by_id(args.vault_id)
     if config is None:
         print(f"vault config not found: vault {args.vault_id!r}", file=sys.stderr)

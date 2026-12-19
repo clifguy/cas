@@ -7,6 +7,9 @@ documents using the same planner and writer as ingestion. Rules write or stage
 their configured edge type at the assigned tier. Repeating the command
 preserves existing edges and candidates.
 
+A failed write is logged, counted and listed in the audit without stopping
+the run. The exit code is 0 when no write failed and 1 when at least one did.
+
 Usage::
 
     .venv/bin/python scripts/backfill_references_mentions.py
@@ -46,9 +49,8 @@ from sage.adapters.stubs import (  # noqa: E402
 )
 from sage.config import VaultConfig  # noqa: E402
 from sage.mcp_init import (  # noqa: E402
+    bind_process_stack_config,
     initialize_services,
-    load_stack_config_or_default,
-    set_stack_config,
 )
 from sage.models.enums import RationaleKind  # noqa: E402
 from sage.services.edge_inference_rules import inference_write_warning  # noqa: E402
@@ -72,10 +74,10 @@ class DocReport:
     edges_planned: int
     edge_targets: list[tuple[str, str]] = field(default_factory=list)
     # (identifier_literal, target_doc_id)
-    # Reconcile-mode only: inferred edges whose target the plan no longer
-    # includes (deleted) and planned targets not yet linked (created).
+    # Only reconciliation deletes stale inferred edges.
     targets_deleted: list[str] = field(default_factory=list)
     targets_created: list[str] = field(default_factory=list)
+    targets_failed: list[dict[str, str]] = field(default_factory=list)
 
 
 async def _load_vault_config(vault_id: str) -> VaultConfig:
@@ -104,7 +106,9 @@ async def _enumerate_active_documents(services, *, doc_type: str | None, limit: 
         offset += page_size
 
 
-async def _create_planned_edge(services, plan: PlannedIdentifierMention) -> bool:
+async def _create_planned_edge(
+    services, plan: PlannedIdentifierMention, report: DocReport | None = None
+) -> bool:
     try:
         return await write_identifier_mention(
             plan, services.graph_store, services.graph_ops_service
@@ -121,6 +125,15 @@ async def _create_planned_edge(services, plan: PlannedIdentifierMention) -> bool
             warning.reason,
             warning.detail,
         )
+        if report is not None:
+            report.targets_failed.append(
+                {
+                    "target": warning.target,
+                    "edge_type": warning.edge_type,
+                    "reason": warning.reason,
+                    "detail": warning.detail,
+                }
+            )
         return False
 
 
@@ -180,7 +193,7 @@ async def _process_document(
                 if edge is not None:
                     await services.graph_store.delete_edge(edge.id)
             for tgt in sorted(to_create):
-                if await _create_planned_edge(services, plan_by_target[tgt]):
+                if await _create_planned_edge(services, plan_by_target[tgt], report):
                     report.targets_created.append(tgt)
         else:
             report.targets_created = sorted(to_create)
@@ -188,13 +201,14 @@ async def _process_document(
 
     if execute and planned:
         for p in planned:
-            await _create_planned_edge(services, p)
+            if await _create_planned_edge(services, p, report):
+                report.targets_created.append(p.target_doc_id)
     return report
 
 
 async def run(args: argparse.Namespace) -> int:
     os.environ.setdefault("SAGE_TEST_STUB_PROVIDERS", "1")
-    set_stack_config(load_stack_config_or_default())
+    bind_process_stack_config()
     config = await _load_vault_config(args.vault)
     services = await initialize_services(
         config,
@@ -225,6 +239,7 @@ async def run(args: argparse.Namespace) -> int:
                 reports.append(report)
                 for ident, _ in report.edge_targets:
                     by_pattern[ident.split("-")[0] + "-*"] += 1
+        failed = sum(len(r.targets_failed) for r in reports)
         summary = {
             "vault": args.vault,
             "execute": args.execute,
@@ -235,6 +250,7 @@ async def run(args: argparse.Namespace) -> int:
             "edges_planned_total": sum(r.edges_planned for r in reports),
             "edges_deleted_total": sum(len(r.targets_deleted) for r in reports),
             "edges_created_total": sum(len(r.targets_created) for r in reports),
+            "edges_failed_total": failed,
             "by_pattern": dict(by_pattern),
         }
         print("[backfill] summary:")
@@ -249,6 +265,14 @@ async def run(args: argparse.Namespace) -> int:
                 encoding="utf-8",
             )
             print(f"[backfill] audit JSON written to {audit_path}")
+        if failed:
+            documents = sum(bool(r.targets_failed) for r in reports)
+            print(
+                f"[backfill] FAILED: {failed} write(s) failed in {documents} document(s). "
+                "Re-run the same command to retry them.",
+                file=sys.stderr,
+            )
+            return 1
         return 0
     finally:
         await services.graph_store.close()

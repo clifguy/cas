@@ -465,6 +465,17 @@ def load_stack_config_or_default(path: Path | None = None) -> SageCoreConfig:
     return load_sage_core_config(resolved)
 
 
+def bind_process_stack_config(path: Path | None = None) -> SageCoreConfig:
+    """Publish the configured stack for a process without a transport lifespan.
+
+    Bind before reading vault configuration or building services so both use
+    the same stack (CAS-ADR-030, CAS-ADR-042).
+    """
+    stack = load_stack_config_or_default(path)
+    set_stack_config(stack)
+    return stack
+
+
 def _reject_context_window_for_non_local(abstraction: StackAbstractionConfig) -> None:
     """Fail loud when ``context_window`` is set against a non-local provider.
 

@@ -38,7 +38,7 @@ from pathlib import Path
 
 from sage.adapters.abstraction_utils import TypeRestatingOpener, find_type_restating_opener
 from sage.adapters.stubs import StubAbstractionProvider
-from sage.mcp_init import initialize_services
+from sage.mcp_init import bind_process_stack_config, initialize_services
 from sage.vault_management import load_vault_config_by_id
 from scripts.audit_abstraction_glosses import AuditEntry, build_entries
 
@@ -146,6 +146,7 @@ def _print_report(findings: list[TypeOpenerAuditFinding], total_audited: int) ->
 
 
 async def run(args: argparse.Namespace) -> int:
+    bind_process_stack_config()
     config = await load_vault_config_by_id(args.vault_id)
     if config is None:
         print(f"vault config not found: vault {args.vault_id!r}", file=sys.stderr)

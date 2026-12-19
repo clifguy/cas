@@ -45,7 +45,7 @@ from sage.adapters.abstraction_utils import (  # noqa: E402
     find_unattested_acronym_glosses,
 )
 from sage.adapters.stubs import StubAbstractionProvider  # noqa: E402
-from sage.mcp_init import initialize_services  # noqa: E402
+from sage.mcp_init import bind_process_stack_config, initialize_services  # noqa: E402
 from sage.services.maintenance_log import MAINTENANCE_LOG_FILENAME  # noqa: E402
 from sage.vault_management import load_vault_config_by_id, vault_dir_for_vault  # noqa: E402
 from scripts.audit_abstraction_glosses import AuditEntry, build_entries  # noqa: E402
@@ -130,6 +130,7 @@ def _append_maintenance_record(
 
 
 async def run(args: argparse.Namespace) -> int:
+    bind_process_stack_config()
     config = await load_vault_config_by_id(args.vault_id)
     if config is None:
         print(f"vault config not found: vault {args.vault_id!r}", file=sys.stderr)

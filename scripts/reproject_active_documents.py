@@ -96,10 +96,10 @@ from sage.adapters.stubs import StubAbstractionProvider
 from sage.config import SageCoreConfig
 from sage.mcp_init import (
     SAGEServices,
+    bind_process_stack_config,
     initialize_services,
     load_stack_config_or_default,
     resolve_stack_storage_provisioner,
-    set_stack_config,
 )
 from sage.models.coverage import canonical_configuration_hash
 from sage.models.enums import TERMINAL_PIPELINE_STATUSES, SourceType
@@ -437,8 +437,7 @@ def main() -> None:
         ),
     )
     args = parser.parse_args()
-    stack_config = load_stack_config_or_default()
-    set_stack_config(stack_config)
+    stack_config = bind_process_stack_config()
 
     if args.vault:
         vault_ids = [args.vault]

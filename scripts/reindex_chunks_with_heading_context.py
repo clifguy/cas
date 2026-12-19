@@ -29,7 +29,7 @@ import asyncio
 import sys
 from datetime import datetime, timedelta, timezone
 
-from sage.mcp_init import initialize_services
+from sage.mcp_init import bind_process_stack_config, initialize_services
 from sage.services.selective_embedding import reindex_passages
 from sage.vault_management import load_vault_config_by_id
 
@@ -149,6 +149,7 @@ async def reindex_vault(
     """
     from sage.adapters.stubs import StubAbstractionProvider
 
+    bind_process_stack_config()
     config = await load_vault_config_by_id(vault_id)
     if config is None:
         print(f"vault config not found: vault {vault_id!r}", file=sys.stderr)
