@@ -90,13 +90,15 @@ activation existed. The route never applied to ordinary work using the selected
 workflow, never supplied a receipt, and never authorized installation or live
 supersession. Source publication remained distinct from cutover.
 
-The activation and rollback procedures in the neighboring sections remain in force
-for any later re-activation or rollback of the coordinated transition.
+The "Activation and rollback" section above remains in force for any later
+re-activation or rollback of the coordinated transition. The cutover-receipt
+section below is history only.
 
 ## Cutover receipt (history)
 
 Retired with the receipt gate and kept as a record of the original cutover. No
-current operation requires or rechecks the receipt this section describes.
+current operation reads the receipt this section describes, and its rollback
+paragraph is superseded by "Activation and rollback" above.
 
 Before authorizing activation, review the coordinated repository/package bytes and
 concrete live review and ticket-conventions successors, including the ticket D4
