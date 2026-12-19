@@ -39,7 +39,9 @@ Origin is judged against the merge base of the reviewed candidate, never against
 earlier round. A finding is `pre-existing` when the same failure is reachable and
 reproduces unchanged at the merge base; every other established case is `introduced`,
 including a defect the branch adds, alters, worsens, newly exposes or copies to a new
-site, and a defect in the branch's own commits that an earlier round missed. Cite the
+site, a defect in the branch's own commits that an earlier round missed, and a failure the
+branch set out to fix that still reproduces, since the branch's claim to fix it is new.
+Cite the
 evidence either way. Use `unknown` only when neither could be established, and say
 what is missing. This field is separate from the shared evidence contract's attribution
 of a later finding to an earlier round's fix: that attribution is still recorded, and
@@ -113,10 +115,8 @@ disposition: repaired, declined, or ticketed under the deferral conditions above
 failure-record nomination is still made and recorded, and does not by itself continue
 the cycle. A finding's surface (production code, tests, gates, CI or prose) does not
 affect the decision. The rule reads what the review reported, not whether the
-disposition repaired it. One exception: when the disposition left the reviewed
-candidate unchanged, another round would review the same bytes, so the round
-converges; a declined blocking recommendation or qualifying finding then still needs
-the reviewer's assessment of the decline, and a contest goes to the owner.
+disposition repaired it. A finding the reviewer withdraws when assessing a decline is
+read as `REFUTED`; a decline the reviewer does not accept leaves the finding as reported.
 
 A missing severity, origin or blocking recommendation is unknown, never `low`,
 `pre-existing` or "no". Resolve it before applying the rule. Severity and the blocking
@@ -125,9 +125,10 @@ author establishes it from the merge base with cited evidence; when the author
 establishes `pre-existing` for a `medium` or `high` finding, the reviewer assesses it as
 for a decline. Until then the round is undecided and the cycle is not ready.
 
-A cycle already in progress when this rule took effect finishes under the rule it
-started under unless the owner elects otherwise for that cycle; findings in reviews
-posted before then carry no `Origin` line and are not treated as unknown.
+This rule takes effect when it reaches the default branch. A cycle already in progress
+then finishes under the rule it started under unless the owner elects this rule for
+that cycle. If the owner does, the origin of each finding from earlier reviews is
+established as described above before the rule is applied.
 
 Every finding is still reported with its severity and origin, and dispositioned.
 Account for and test every disposition fix, including fixes that no further round
@@ -141,32 +142,35 @@ Worked cases:
 | Round | What the review reported | Decision |
 |---|---|---|
 | 2 | One `low` finding, `introduced`, on production code | Converged |
-| 2 | One `medium` finding, `pre-existing` | Converged; the finding is repaired or ticketed |
+| 2 | One `medium` finding, `pre-existing` | Converged; the finding is repaired, declined or ticketed |
 | 2 | One `medium` finding, `introduced` | Another round |
-| Any | A blocking recommendation, repaired at disposition, and no `medium`/`high` `introduced` finding | Another round |
+| Any | A blocking recommendation and no `medium`/`high` `introduced` finding | Another round |
 | 2 | A finding whose origin was not established | Undecided until the origin is established |
 | 1 | Only `low` findings, all `introduced`, fixed at disposition | Converged |
 | 2 | One `high` finding, `introduced`, in a test | Another round |
 | 2 | One `medium` finding in the branch's first commit that round 1 missed | `introduced`; another round |
-| 1 | One `medium` finding, `introduced`, declined with the reviewer's agreement; candidate unchanged | Converged |
+| 2 | One `high` finding: the failure the branch set out to fix still reproduces | `introduced`; another round |
 | 2 | One `medium` `REFUTED` entry | Converged; the entry is declined |
 
 ### Cycle state
 
-Every disposition ends with one of these lines. Where more than one signal applies,
-name each, separated by `; `, and list every qualifying finding number.
+Every disposition ends with one of these lines. Where more than one signal or unknown
+applies, name each, separated by `; `, and list every finding number it covers.
 
 - `**Cycle state:** converged — no signal.`
-- `**Cycle state:** converged — candidate unchanged.`
 - `**Cycle state:** not settled — blocking recommendation.`
 - `**Cycle state:** not settled — introduced <medium | high> finding (#<N>[, #<N>…]).`
-- `**Cycle state:** not settled — <prerequisite> pending.` (no signal, but a convergence
-  prerequisite of the shared contract is unmet: a pending reviewer assessment, an owner
-  decision or a failing check)
-- `**Cycle state:** undecided — <severity | origin | blocking recommendation> unknown (#<N>).`
+- `**Cycle state:** undecided — <severity | origin> unknown (#<N>[, #<N>…]).`
+- `**Cycle state:** undecided — blocking recommendation unknown.`
+- `**Cycle state:** blocked — <prerequisite> pending.`
 
-When an earlier fix in the same cycle introduced a CONFIRMED defect and the round
-converges, disclose it as `**Cycle state:** converged — no signal (self-introduced defect at pass <N>).`
+`not settled` is the only state that runs another round. `blocked` means no signal is
+present but a convergence prerequisite of the shared contract is unmet, such as a
+pending reviewer assessment, owner decision or failing check; no round runs, and the
+line is rewritten once the prerequisite is met. When an earlier fix in the same cycle
+introduced a CONFIRMED defect and the round converges, append
+` (self-introduced defect at pass <N>)` before the final period, as in
+`**Cycle state:** converged — no signal (self-introduced defect at pass <N>).`
 On a not-settled round, CONFIRMED findings that repeat a class from the previous round at
 a different site also carry
 `**Class:** <class> — the fix addressed <the instance | the class>.`
