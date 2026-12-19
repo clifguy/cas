@@ -278,6 +278,41 @@ class SharePointGraphClient:
         if resp.status_code >= 400:
             self._fail(resp, "delete tree", vault_id)
 
+    def _list_children(self, root_url: str, target: str) -> list[dict]:
+        graph_origin = httpx.URL(_GRAPH_BASE)
+        origin = (graph_origin.scheme, graph_origin.host, graph_origin.port)
+        seen: set[httpx.URL] = set()
+        children: list[dict] = []
+        url = root_url
+        while True:
+            page_url = httpx.URL(url)
+            # The store supplies the opaque page URL. Keep the bearer on Graph.
+            if (
+                (page_url.scheme, page_url.host, page_url.port) != origin
+                or page_url.userinfo
+                or page_url.fragment
+                or page_url in seen
+            ):
+                self._refuse("returned an invalid continuation URL", "list sources", target)
+            seen.add(page_url)
+
+            resp = self._request("GET", url, follow_redirects=False)
+            if url == root_url and resp.status_code == 404:
+                return []
+            if not resp.is_success:
+                self._fail(resp, "list sources", target)
+            page = resp.json()
+            entries = page.get("value") if isinstance(page, dict) else None
+            if not isinstance(entries, list):
+                self._refuse("returned no children list", "list sources", target)
+            children.extend(entries)
+
+            if "@odata.nextLink" not in page:
+                return children
+            url = page["@odata.nextLink"]
+            if not isinstance(url, str) or not url:
+                self._refuse("returned an invalid continuation URL", "list sources", target)
+
     def list_sources(self, vault_id: str) -> list[dict]:
         """Enumerate the vault folder's files recursively (path + size).
 
@@ -289,12 +324,8 @@ class SharePointGraphClient:
         entries: list[dict] = []
 
         def _walk(*parts: str) -> None:
-            resp = self._request("GET", self._children_url(vault_id, *parts))
-            if resp.status_code == 404:
-                return
-            if resp.status_code >= 400:
-                self._fail(resp, "list sources", "/".join((vault_id, *parts)))
-            for child in resp.json().get("value", []):
+            url = self._children_url(vault_id, *parts)
+            for child in self._list_children(url, "/".join((vault_id, *parts))):
                 child_parts = (*parts, child["name"])
                 if "folder" in child:
                     _walk(*child_parts)

@@ -143,7 +143,7 @@ def _validate_config(config_dict: dict) -> VaultConfig:
     warned about: this path validates a request, not a stored configuration.
     """
     try:
-        return VaultConfig.model_validate(config_dict)
+        return VaultConfig.model_validate(config_dict, extra="forbid")
     except (ValidationError, jsonschema.SchemaError) as exc:
         raise config_refusal(exc) from exc
 

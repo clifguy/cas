@@ -284,6 +284,7 @@ class VaultRegistryService:
         # The request carries the declaration as written, so a caller echoing
         # it back reports what was stored rather than what was sent.
         body.config = without_null_retired_sections(body.config)
+        body.config = {key: value for key, value in body.config.items() if key != "config_version"}
         config = _validate_config(body.config)
         vault_id = config.vault.id
         _refuse_reserved_vault_id(vault_id)

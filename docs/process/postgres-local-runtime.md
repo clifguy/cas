@@ -220,7 +220,7 @@ carrying a retired value (e.g. `embedded`) fails loud at startup.
 
 Each vault's rows live in a schema named by its vault id, bootstrapped
 idempotently at vault open. The vault id must therefore be a valid schema
-identifier (`^[a-z_][a-z0-9_]*$`); a vault whose id is not fails loud at
+identifier of at most 63 bytes (`^[a-z_][a-z0-9_]*$`); a vault whose id is not fails loud at
 startup and is skipped. Each vault opens its own connection pool
 (`min_pool_size`/`max_pool_size` from the `postgres:` block), so N vaults hold
 at least N idle connections and up to N×`max_pool_size` under load — comfortable
