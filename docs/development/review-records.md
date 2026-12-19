@@ -31,15 +31,20 @@ cumulative candidate and dispatch provenance. Each numbered finding uses:
 ### <N>. <CONFIRMED | PLAUSIBLE | REFUTED | NO VERDICT> — <claim>
 
 **Severity:** <low | medium | high>
-**Origin:** <introduced | pre-existing | unknown>
+**Origin:** <introduced | pre-existing | unknown | none>
 Category: <category>
 ```
 
-Origin is judged against the merge base of the reviewed candidate. A finding is
-`introduced` when its defect is absent at the merge base, including a pre-existing
-defect the branch newly exposes or copies to a new site; it is `pre-existing` when the
-same defect reproduces unchanged at the merge base. Cite the evidence either way. Use
-`unknown` only when neither could be established, and say what is missing.
+Origin is judged against the merge base of the reviewed candidate, never against an
+earlier round. A finding is `pre-existing` when the same failure is reachable and
+reproduces unchanged at the merge base; every other established case is `introduced`,
+including a defect the branch adds, alters, worsens, newly exposes or copies to a new
+site, and a defect in the branch's own commits that an earlier round missed. Cite the
+evidence either way. Use `unknown` only when neither could be established, and say
+what is missing. This field is separate from the shared evidence contract's attribution
+of a later finding to an earlier round's fix: that attribution is still recorded, and
+does not change `Origin`. A `REFUTED` or `NO VERDICT` entry asserts no defect and
+carries `**Origin:** none`.
 
 Follow with concrete file:line evidence. CONFIRMED means exercised or verified;
 PLAUSIBLE names an unexercised mechanism. Close with deliberately excluded work.
@@ -99,19 +104,30 @@ After every round's disposition, round 1 included, another full independent revi
 round runs only when the review just completed:
 
 - made a blocking recommendation, or
-- reported a finding of `medium` or `high` severity whose origin is `introduced`.
+- reported a `CONFIRMED` or `PLAUSIBLE` finding of `medium` or `high` severity whose
+  origin is `introduced`.
 
-Nothing else continues the cycle. Low-severity findings, and findings of any severity
-that are `pre-existing`, are settled at disposition: repaired, or ticketed under the
-deferral conditions above. A failure-record nomination is still made and recorded, and
-does not by itself continue the cycle. A finding's surface (production code, tests,
-gates, CI or prose) does not affect the decision. The rule reads what the review
-reported, not whether the disposition repaired it.
+Nothing else continues the cycle. `REFUTED` and `NO VERDICT` entries, low-severity
+findings, and findings of any severity that are `pre-existing` are settled at
+disposition: repaired, declined, or ticketed under the deferral conditions above. A
+failure-record nomination is still made and recorded, and does not by itself continue
+the cycle. A finding's surface (production code, tests, gates, CI or prose) does not
+affect the decision. The rule reads what the review reported, not whether the
+disposition repaired it. One exception: when the disposition left the reviewed
+candidate unchanged, another round would review the same bytes, so the round
+converges; a declined blocking recommendation or qualifying finding then still needs
+the reviewer's assessment of the decline, and a contest goes to the owner.
 
-A missing severity or origin is unknown, never `low` or `pre-existing`. Resolve it
-before applying the rule: the reviewer supplies it, or the author establishes it from
-the merge base with cited evidence that the reviewer may contest. Until then the round
-is undecided and the cycle is not ready.
+A missing severity, origin or blocking recommendation is unknown, never `low`,
+`pre-existing` or "no". Resolve it before applying the rule. Severity and the blocking
+recommendation come from the reviewer only. Origin comes from the reviewer, or the
+author establishes it from the merge base with cited evidence; when the author
+establishes `pre-existing` for a `medium` or `high` finding, the reviewer assesses it as
+for a decline. Until then the round is undecided and the cycle is not ready.
+
+A cycle already in progress when this rule took effect finishes under the rule it
+started under unless the owner elects otherwise for that cycle; findings in reviews
+posted before then carry no `Origin` line and are not treated as unknown.
 
 Every finding is still reported with its severity and origin, and dispositioned.
 Account for and test every disposition fix, including fixes that no further round
@@ -127,19 +143,27 @@ Worked cases:
 | 2 | One `low` finding, `introduced`, on production code | Converged |
 | 2 | One `medium` finding, `pre-existing` | Converged; the finding is repaired or ticketed |
 | 2 | One `medium` finding, `introduced` | Another round |
-| Any | A blocking recommendation and no `medium`/`high` `introduced` finding | Another round |
+| Any | A blocking recommendation, repaired at disposition, and no `medium`/`high` `introduced` finding | Another round |
 | 2 | A finding whose origin was not established | Undecided until the origin is established |
 | 1 | Only `low` findings, all `introduced`, fixed at disposition | Converged |
 | 2 | One `high` finding, `introduced`, in a test | Another round |
+| 2 | One `medium` finding in the branch's first commit that round 1 missed | `introduced`; another round |
+| 1 | One `medium` finding, `introduced`, declined with the reviewer's agreement; candidate unchanged | Converged |
+| 2 | One `medium` `REFUTED` entry | Converged; the entry is declined |
 
 ### Cycle state
 
-Every disposition ends with one of:
+Every disposition ends with one of these lines. Where more than one signal applies,
+name each, separated by `; `, and list every qualifying finding number.
 
 - `**Cycle state:** converged — no signal.`
+- `**Cycle state:** converged — candidate unchanged.`
 - `**Cycle state:** not settled — blocking recommendation.`
-- `**Cycle state:** not settled — introduced <medium | high> finding (#<N>).`
-- `**Cycle state:** undecided — <severity | origin> unknown (#<N>).`
+- `**Cycle state:** not settled — introduced <medium | high> finding (#<N>[, #<N>…]).`
+- `**Cycle state:** not settled — <prerequisite> pending.` (no signal, but a convergence
+  prerequisite of the shared contract is unmet: a pending reviewer assessment, an owner
+  decision or a failing check)
+- `**Cycle state:** undecided — <severity | origin | blocking recommendation> unknown (#<N>).`
 
 When an earlier fix in the same cycle introduced a CONFIRMED defect and the round
 converges, disclose it as `**Cycle state:** converged — no signal (self-introduced defect at pass <N>).`
