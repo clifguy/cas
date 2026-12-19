@@ -1015,3 +1015,14 @@ async def test_update_prechecks_survive_a_competing_install(
         assert await _vaults[VAULT].graph_store.tier3_unique_index_exists(
             "ticket", "ticket_id"
         ) is (change == "key" and competitor == "reload")
+
+
+def test_edge_type_use_counts_have_one_port() -> None:
+    from sage.adapters.interfaces import GraphStore
+    from sage.adapters.stubs import StubGraphStore
+    from sage.storage.postgres.graph_store import PostgresGraphStore
+    from sage.storage_binding import PostgresVaultStorageProvisioner
+
+    for store in (GraphStore, PostgresGraphStore, StubGraphStore):
+        assert not hasattr(store, "count_edge_type_uses")
+    assert hasattr(PostgresVaultStorageProvisioner, "count_edge_type_uses")

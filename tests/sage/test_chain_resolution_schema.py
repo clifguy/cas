@@ -590,3 +590,13 @@ async def test_retracts_missing_source_anchor_rejected(graph_store, graph_ops_se
             )
         )
     assert "source_valid_from_version" in exc_info.value.detail["offending_fields"]
+
+
+def test_tbd_policy_edge_message_names_no_remedy_the_server_refuses() -> None:
+    error = TBDPolicyEdgeError("sync_target")
+    assert "'sync_target'" in error.message and "reserved" in error.message
+    for phrase in ("edge_type_registry", "Freeze", "Cannot create"):
+        assert phrase not in error.message
+    assert error.code == "tbd_policy_edge"
+    assert error.status_code == 400
+    assert error.detail == {"edge_type": "sync_target"}

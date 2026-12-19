@@ -915,3 +915,13 @@ async def test_a_stored_configuration_with_unknown_keys_still_loads_and_updates(
         assert await row(connection) == (stale, generation)
         assert (await update(client, body)).json()["status"] == "updated"
         check((await row(connection))[0])
+
+
+async def test_a_vault_section_without_its_id_is_refused(config: dict, tmp_path: Path) -> None:
+    async with serving(tmp_path) as client:
+        await create(client, config)
+        vault = (await read(client))["vault"]
+        del vault["id"]
+        result = await update(client, {"vault": vault})
+        assert result.status_code == 400, result.text
+        assert "vault.id cannot be changed" in result.text

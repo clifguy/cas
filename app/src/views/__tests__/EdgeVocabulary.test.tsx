@@ -301,7 +301,21 @@ it('shows an entry with an unknown origin and keeps creation enabled', async () 
   await screen.findByText(/Created here/);
 });
 
+it('keeps the vocabulary when a description is blank only to JavaScript', async () => {
+  server([{ ...definition, description: '\uFEFF' }]);
+  render(view());
+  const select = await open();
+  await waitFor(() => {
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(select).toBeEnabled();
+  });
+  const option = within(select).getByRole('option', { name: /^pays/ });
+  expect(option).toHaveValue('pays');
+  expect(option).toBeEnabled();
+});
+
 it.each([
+  ['no-break space description', [{ ...definition, description: '\u00A0' }]],
   ['duplicate name', [definition, { ...definition, writable: false }]],
   ['blank description', [{ ...definition, description: ' ' }]],
   ['missing description', [{ ...definition, description: undefined }]],

@@ -1533,3 +1533,12 @@ def test_both_stack_config_readers_report_why_the_fetch_failed(tmp_path: Path) -
     for check in ("kv_anthropic", "sharepoint_discovery"):
         assert verdicts.get(check) == "FAIL", out
         assert "curl 7" in _detail(out, check), out
+
+
+@_NEEDS_RUNTIME
+def test_sharepoint_discovery_pass_text_claims_no_discovery() -> None:
+    verdicts, out = _startup_run(_green)
+    assert verdicts.get("sharepoint_discovery") == "PASS", out
+    detail = _detail(out, "sharepoint_discovery")
+    assert "discovered" not in detail
+    assert "not probed" in detail

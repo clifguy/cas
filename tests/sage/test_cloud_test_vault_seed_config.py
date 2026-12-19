@@ -327,15 +327,16 @@ def test_documented_preflight_expectation_names_exactly_the_seeded_vault() -> No
     than membership:
 
     - *Omitting* the seeded vault leaves the deploy green when that vault failed
-      to load for any reason at all -- a seed that never ran, a config the schema
+      to load for any reason at all -- a creation request that never ran, a config the schema
       rejected, a binding misconfigured for the tenant.
-    - *Naming a vault the bootstrap does not create* is worse, because it fails
+    - *Naming a vault the procedure does not create* is worse, because it fails
       closed forever rather than passing wrongly once. A local-only vault id
       documented here is unsatisfiable on every real tenant, and an operator
       following the runbook literally cannot get a green deploy.
 
     The runbook is bring-up documentation, and at bring-up the tenant has exactly
-    the one vault ``seed-vault-source.sh`` seeds. A tenant that later adds vaults
+    the one vault created through the maintenance surface from the committed file.
+    A tenant that later adds vaults
     through the maintenance surface can extend its own live variable; the
     documented example must stay the reproducible minimum.
 
@@ -577,7 +578,9 @@ def test_seed_config_rejects_missing_required_section(section: str) -> None:
 
 
 def test_runbook_has_no_configuration_upload():
-    assert not _RUNBOOK_CONFIG_UPLOAD_RE.search(RUNBOOK_PATH.read_text())
+    text = RUNBOOK_PATH.read_text()
+    assert not _RUNBOOK_CONFIG_UPLOAD_RE.search(text)
+    assert "root:/" not in text
 
 
 @pytest.mark.parametrize(
@@ -589,3 +592,19 @@ def test_runbook_configuration_upload_guard_recognizes_supported_root_paths(root
     target = f"{vault_path}/vault_config.yaml:/content"
     assert _RUNBOOK_CONFIG_UPLOAD_RE.search(f'{upload}{target}"')
     assert not _RUNBOOK_CONFIG_UPLOAD_RE.search(f'{upload}{vault_path}/imports/source.md:/content"')
+
+
+def test_committed_config_passes_create_checks_under_the_image_vault_root(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from sage import vault_management
+    from sage.api.errors import VaultConfigValidationError
+
+    [root] = re.findall(r"^\s*SAGE_VAULT_ROOT=(\S+)", (_REPO_ROOT / "Dockerfile").read_text(), re.M)
+    monkeypatch.setattr(vault_management, "bound_vault_root", lambda: Path(root))
+    data = _load_seed_dict()
+    vault_management._assert_roots_within_bound_root(vault_management._validate_config(data))
+    data["vault"]["storage_root"] = str(Path(root).parent / "outside")
+    config = vault_management._validate_config(data)
+    with pytest.raises(VaultConfigValidationError):
+        vault_management._assert_roots_within_bound_root(config)

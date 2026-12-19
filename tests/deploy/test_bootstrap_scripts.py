@@ -1206,13 +1206,18 @@ def test_kv_secrets_script_rejects_leaf_only_pfx() -> None:
 
 def test_vault_seed_script_grants_and_seeds() -> None:
     """The vault-seed script grants the site-scoped Microsoft Graph permission
-    for the document library and resolves the site and drive (CAS-ADR-043).
+    for the document library and uploads nothing (CAS-ADR-043).
     """
     text = _text(VAULT_SEED)
     assert "Sites.Selected" in text, "seed script must assign the Sites.Selected app role"
     assert "appRoleAssignments" in text, "seed script must POST the app-role assignment"
     assert "/permissions" in text, "seed script must grant the per-site write permission"
     assert not re.search(r"^\s*az rest --method PUT\b", text, re.MULTILINE)
+    for line in text.splitlines():
+        if any(flag in line for flag in ("--uri", "--body", "--method")):
+            assert ":/content" not in line
+            assert "--method PUT" not in line
+            assert "deploy/test-vault/vault_config.yaml" not in line
     assert not _GUID_RE.search(text), "seed script hardcodes a GUID; resolve site/drive at run time"
 
 
