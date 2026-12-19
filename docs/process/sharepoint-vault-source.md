@@ -278,11 +278,15 @@ except urllib.error.HTTPError as refusal:
 PY
 ```
 
-Expected: `201`. A `409` whose body carries `vault_already_exists` means
-the vault is already there, and nothing changed. Any other status is
-printed with the server's answer. SAGE stores the configuration in
-Postgres and keeps the vault's source files under `vaults/cloud_validation/`
-in the library. (The path above assumes the default `vaults` root; adjust
+Expected: `201`. A `409` with `vault_already_exists` means the id is
+occupied. A schema without a stored configuration can also cause this
+refusal. Before treating the vault as provisioned, check that `list_vaults`
+includes the id and `get_vault_config` returns its configuration as described
+below. If either check fails, stop and investigate the conflict. The request
+prints the status and response body for HTTP errors.
+
+SAGE stores the configuration in Postgres and keeps the vault's source
+files under `vaults/cloud_validation/` in the library. (The path above assumes the default `vaults` root; adjust
 if `vaultSourceRootPath` is overridden.)
 
 Confirm:
