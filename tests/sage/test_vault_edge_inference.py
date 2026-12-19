@@ -845,6 +845,8 @@ async def _new_source_version(services):
             created_at=datetime.now(timezone.utc),
         )
     )
+    predecessors = await store.get_edges_by_source(newer, EdgeType.SUPERSEDES)
+    assert [edge.target_id for edge in predecessors] == [SOURCE]
     return newer
 
 
@@ -879,7 +881,22 @@ async def test_reindexing_step_does_not_restage_a_confirmed_candidate(
         await infer(SOURCE)
         _, (candidate,) = await _rows(services)
         response = await services.staging_edges_service.confirm_staging_edge(candidate.id)
+        # Ingestion discards the result and tolerates inference failures.
+        results = []
+
+        async def observe(**kwargs):
+            result = await infer_identifier_mentions_for_document(**kwargs)
+            results.append(result)
+            return result
+
+        monkeypatch.setattr(
+            "sage.services.ingestion.infer_identifier_mentions_for_document", observe
+        )
         await infer(SOURCE)
+        (result,) = results
+        assert result.edges_existing == 1
+        assert result.failures == 0
+        assert not result.warnings
         edges, candidates = await _rows(services)
         assert [edge.id for edge in edges] == [response.production_edge_id]
         assert not candidates
@@ -908,7 +925,7 @@ async def test_only_the_same_source_target_and_type_suppress_a_candidate(
     async with provision_client() as client:
         await set_entries(client, declaration())
         services = await _seed()
-        await _confirm_mention(services, _mention_rule())
+        confirmed_id = await _confirm_mention(services, _mention_rule())
         source, target, name = SOURCE, TARGET, "references"
         pattern = PATTERN
         if different == "type":
@@ -926,7 +943,13 @@ async def test_only_the_same_source_target_and_type_suppress_a_candidate(
             source = await _new_source_version(services)
         rule = _assignment(name, 2, "identifier_mention", patterns=[pattern])
         assert (await _mention(services, rule, source_id=source)).edges_staged == 1
-        _, (candidate,) = await _rows(services)
+        (confirmed,), (candidate,) = await _rows(services)
+        assert confirmed.id == confirmed_id
+        assert (confirmed.source_id, confirmed.target_id, confirmed.edge_type) == (
+            SOURCE,
+            TARGET,
+            "references",
+        )
         assert (candidate.source_id, candidate.target_id, candidate.edge_type) == (
             source,
             target,
