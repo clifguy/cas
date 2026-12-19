@@ -1,6 +1,6 @@
 # CAS publication procedure
 
-Selected procedure. Operational use requires a verified `.development-skills/activation-receipt.md` in the intended worktree; see [authority transition](authority-transition.md).
+Selected procedure.
 
 ## Push
 

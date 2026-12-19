@@ -132,7 +132,7 @@ Use this procedure after the skill source merges. Follow the
 
 1. Inventory both personal roots, each managed workflow installation (including
    active worktrees), and each account with an uploaded skill. Record the approved
-   targets, current receipts and rollback package. Flag mismatched pins, local
+   targets, current installer transactions and rollback package. Flag mismatched pins, local
    changes and historical snapshots separately.
 2. Build twice from the same clean commit with release tags. Verify both packages
    and compare their manifests and upload archives. Record the source commit,
@@ -150,17 +150,18 @@ Use this procedure after the skill source merges. Follow the
    inventory, especially when both installers share a skills directory. Review
    any drift before applying. Verify every bundle and run its capability check
    for each supported runtime, then perform live read-only discovery in fresh
-   sessions. Record transaction IDs and refresh applicable activation receipts.
+   sessions. Record transaction IDs and rollback steps as a new entry in the
+   checkout's installation log, `.development-skills/installation-log.md`.
 5. Replace the existing skill in each approved Gemini and Claude account with
    the same verified ZIP. Check the saved copy using the host guidance above.
    Record each account separately, including any pending verification.
 6. Update the distribution guide's source commit, release stamp and both
    manifest digest occurrences in a follow-up PR. Keep generated packages and
-   local receipts out of Git. Obtain separate merge authorization.
+   the local installation log out of Git. Obtain separate merge authorization.
 
 If reverting, restore workflow bundles before personal packages using the
-recorded transactions. Restore the prior receipts and uploaded copies, repeat
-verification, and reconcile the published pin before resuming affected workflows.
+recorded transactions. Restore the prior uploaded copies, add the rollback as a
+new entry in the installation log, repeat verification, and reconcile the published pin before resuming affected workflows.
 
 ## Later cutover gate
 

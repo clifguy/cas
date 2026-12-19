@@ -960,6 +960,12 @@ KNOWN_TEST_REMOVALS: Final[dict[str, str]] = {
         "test_candidate_selection_is_explicit_and_live_activation_fails_closed and "
         "test_policy_conformance_accepts_both_activation_states."
     ),
+    "tests/test_development_policy_proposal.py::"
+    "test_candidate_selection_is_explicit_and_live_activation_fails_closed": (
+        "renamed test_candidate_selection_is_explicit_and_needs_no_activation_receipt "
+        "when the activation-receipt binding was retired and the test began asserting "
+        "its absence"
+    ),
     "tests/test_specialized_source_package.py::"
     "test_declared_local_references_survive_source_and_target_layouts": (
         "Canonical repository procedures no longer ship through the historical overlay; "

@@ -1,6 +1,6 @@
 # CAS release classification procedure
 
-Selected procedure. Operational use requires a verified `.development-skills/activation-receipt.md` in the intended worktree; see [authority transition](authority-transition.md).
+Selected procedure.
 
 This is a required CAS supplement for kickoff, commit, disposition and authorized
 merge. Its existence does not configure other projects. Read the current live CAS

@@ -86,7 +86,8 @@ Scope — trees excluded from T1/T3/T4/T12/T13/T14/T19:
 
   T17. The tracked ``.gitignore`` alone ignores the files that commonly
        hold local credentials or machine-specific settings (local Claude
-       settings, the workflow activation receipt, ``.env.*``, ``*.pem``,
+       settings, the workflow installation log and its former
+       activation-receipt name, ``.env.*``, ``*.pem``,
        ``*.key``, ``.mcp.json``), so a fresh clone with no machine-level
        excludes cannot commit them. Checked with ``git check-ignore`` in a
        scratch repository holding only that file.
@@ -351,6 +352,7 @@ _GUID_RE: Final[re.Pattern[str]] = re.compile(
 _IGNORED_SENTINELS: Final[tuple[str, ...]] = (
     ".claude/settings.local.json",
     ".development-skills/activation-receipt.md",
+    ".development-skills/installation-log.md",
     ".env",
     ".env.local",
     ".env.production",

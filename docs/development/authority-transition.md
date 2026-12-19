@@ -1,11 +1,14 @@
 # Development authority transition
 
 **Adopted.** The owner-authorized coordinated cutover is complete: guide and profile
-selection are live, and `.development-skills/activation-receipt.md` records the
-owner's decision, the installed bundle identity and the live authority readbacks.
-The receipt is ignored by Git, so it lives only in a checkout that was given one;
-a worktree without a verified receipt fails closed for the selected operational
-routes. No installation or SAGE supersession is performed by repository edits.
+selection are live. The local activation receipt that gated each operation during
+the changeover was retired in December 2026; no operation reads it and a new
+worktree needs nothing supplied before work starts. Its entries continue as the
+checkout's git-ignored installation log, `.development-skills/installation-log.md`,
+which records each installation, upgrade and rollback. The installer's
+verification still refuses an installed bundle whose files differ from its package
+manifest, and the build still refuses a personal SAGE dependency that does not match
+the pinned digest in [workflow distribution](distribution/README.md). No installation or SAGE supersession is performed by repository edits.
 
 ## Selected candidate bindings
 
@@ -87,10 +90,15 @@ activation existed. The route never applied to ordinary work using the selected
 workflow, never supplied a receipt, and never authorized installation or live
 supersession. Source publication remained distinct from cutover.
 
-The activation, rollback and receipt procedures in the neighboring sections remain
-in force for any later re-activation, rollback or receipt refresh.
+The "Activation and rollback" section above remains in force for any later
+re-activation or rollback of the coordinated transition. The cutover-receipt
+section below is history only.
 
-## Cutover receipt
+## Cutover receipt (history)
+
+Retired with the receipt gate and kept as a record of the original cutover. No
+current operation reads the receipt this section describes, and its rollback
+paragraph is superseded by "Activation and rollback" above.
 
 Before authorizing activation, review the coordinated repository/package bytes and
 concrete live review and ticket-conventions successors, including the ticket D4

@@ -1,7 +1,7 @@
 # Specialized procedure dependency contract
 
-Selected candidate dependency contract. The required activation receipt gates
-operational use; distribution alone does not activate policy.
+Selected dependency contract. Distribution alone does not change policy: the
+profile and the procedures it binds do.
 
 Local procedure files and runtime references are retained at canonical repository paths. The skill-folder composition is
 `docs/development/distribution/composition.json`. Resolve all repository paths from the intended project root.
@@ -43,6 +43,6 @@ All specialized consumers enter [runtime selection](runtime.md). Deliver that fi
 [Codex mechanics](codex-runtime.md) and [Claude mechanics](claude-runtime.md) with
 the canonical repository revision. The selected compatible shared bundle must include
 its actual-host selector, both workflow adapters and reviewer asset. Read only the
-actual host adapter; missing closure blocks the affected operation. A selected existing
-activation receipt is not permission to replace the active package. Replacement and
+actual host adapter; missing closure blocks the affected operation. An existing
+installation is not permission to replace the active package. Replacement and
 rollback require their named authorization and fresh destination drift verification.

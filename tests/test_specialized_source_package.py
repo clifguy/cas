@@ -177,7 +177,7 @@ def test_installable_composition_uses_one_shared_smoke_and_unversioned_batch() -
         component = components[name]
         assert component["kind"] == "project-skill"
         source = (ROOT / component["path"] / "SKILL.md").read_text()
-        assert "coordinated activation receipt" in source
+        assert "activation receipt" not in source
         assert "project-policy" in source
         assert "docs/development/operations/" in source
     assert not (ROOT / "docs/development/distribution/skills/smoke-test").exists()
