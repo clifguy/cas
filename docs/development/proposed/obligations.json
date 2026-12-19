@@ -81,7 +81,7 @@
       "kind": "file",
       "path": "docs/development/operations/cohort.md",
       "revision": "working-tree",
-      "sha256": "2e23a894442f165b154ae9ba9ef1e1ff9ee4729e0e1abe33e0cfa6f5bb3c294e",
+      "sha256": "6a9dfa04e423d40c687331e210798b8afbcb148b4e8c33ee64809bce487286ef",
       "sha256_tracking": "untracked: adoption-time snapshot of a live procedure; not refreshed when the procedure is edited",
       "section": "Cohort"
     },

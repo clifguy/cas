@@ -33,8 +33,9 @@ bundle there.
 
 Initiation follows the live *CAS Invocation Authority*. Plan and run are local and reversible,
 so they run under the plan approval and the launch message. Land runs to `ready_for_merge` on
-the same footing. It merges only when that cohort's launch message explicitly grants merge;
-otherwise it halts at `ready_for_merge` and the owner runs merge. Ticket closure, restarting
+the same footing: the one launch message governs both the run and the land phase. It merges
+only when that cohort's launch message explicitly grants merge; otherwise it halts at
+`ready_for_merge` and the owner runs merge. Ticket closure, restarting
 the local SAGE server, deployment and live smoke tests are never granted to a cohort.
 
 ## Cohort directory
@@ -48,7 +49,7 @@ git-ignored, so the files survive worktree removal and are visible to every phas
 | `decisions.md` | plan | owner decisions with recommendations, and the owner's answers |
 | `briefs/<slice>.md` | plan | one brief per slice: scope, files, tests, acceptance |
 | `worker.md` | plan | the worker's standing rules for this cohort |
-| `launch.md` | plan | the launch message enumerating the authority granted for the run |
+| `launch.md` | plan | the launch message enumerating the authority granted for the run and the land phase |
 | `landing.md` | plan | the landing plan |
 | `ledger.md` | plan, then run and land | progress, one section per phase and per slice |
 | `check.md` | plan | the independent pre-launch check of the briefs |
@@ -98,9 +99,10 @@ repository and changes nothing in any vault.
    open; an answer that differs from a recommendation reopens the briefs it touches and their
    check.
 7. **Write the worker rules, launch message and landing plan** from their templates. The launch
-   message enumerates every grant for this cohort: setup, publication, the review settings, the
-   merge grant (granted or withheld, never implied), and the standing halts. It names the
-   cohort directory, the run worktree and the cache root by absolute path. Until the owner
+   message enumerates every grant for this cohort, for the run and the land phase alike: setup,
+   publication (including the landing pull request and its review records), the review
+   settings, the merge grant (granted or withheld, never implied), and the standing halts. It
+   names the cohort directory, the run and land worktrees and the cache root by absolute path. Until the owner
    decides, each owner-only choice is marked `OWNER CHOICE` with its recommendation, and the
    launch message is marked not ready to send.
 8. **Start the ledger** with the header for the plan phase: host, model, effort, base, and the
@@ -119,13 +121,17 @@ the only writer for the whole run. It follows the cohort worker lifecycle in the
 **Setup.** Save the launch message verbatim into the ledger with its SHA-256 and re-read it at
 every resume. Resolve policy for kickoff and commit in the run worktree. Pin `main`, create the
 integration branch `cohort/<slug>` from it with one push, and record both commits. Prepare the
-locked environment. Give the run a writable cache root under the run's scratch folder and point
-every tool cache at it (`XDG_CACHE_HOME`, `UV_CACHE_DIR`, `npm_config_cache`, `HF_HOME`,
-`GH_CONFIG_DIR` where the gh cache needs it), so a cache denial never stops the run.
+locked environment. Give the run a writable cache root under the run's scratch folder. Point a
+tool cache at it (`XDG_CACHE_HOME`, `UV_CACHE_DIR`, `npm_config_cache`, `HF_HOME`) only when
+its default location is not writable, so a cache denial never stops the run. A moved cache
+starts empty: when the run has no network access, first copy the populated default into it,
+since the gates read the embedding model and the package caches. Configuration directories,
+such as the GitHub CLI's, are not caches and stay where they are.
 
 **Per slice.**
 
 1. Confirm the worktree is on the integration branch at the previous slice's recorded head.
+   Open the slice's ledger section as in progress, with that start head.
 2. Write the brief's tests first, commit them, and show each fails at that head for the
    brief's stated reason. An import or collection error is not that reason.
 3. Implement inside the fence. Run the gates the brief lists and the [checks](../checks.md) the
@@ -156,15 +162,21 @@ them.
 A stop writes the halt report from its template into the ledger and leaves the run resumable.
 The worker never answers for the owner.
 
+A change that needs a mechanism no brief or decision names, such as a new lock, flag, retry,
+error code, table or column, is a design mismatch.
+
 **Not stops.** Repair these and record them: a cache or temporary-file write denied by the
 sandbox; a local tracking ref that failed to update after a successful push (fetch to repair);
-one failed CI job (rerun once, then test the same job at the base and record a base defect if it
-fails there too); a review that cannot be dispatched with the requested settings when the
-launch message names a fallback.
+a review that cannot be dispatched with the requested settings when the launch message names a
+fallback. CI does not run on the integration branch; the run's gates are the local ones each
+brief lists.
 
 **Resume.** On compaction, restart or a new session, read the launch message and the ledger,
 verify the integration branch head against the last settled slice, and continue with the next
-unsettled slice. Never rebuild a settled slice.
+unsettled slice. When a slice is in progress, the head may be ahead of its start head by that
+slice's own commits, identified by the slice id in their subjects: verify that, then continue
+the slice from its first step not yet evidenced in the ledger or the commits. Any other head is
+a stop. Never rebuild a settled slice.
 
 The run ends when every slice is settled, or at a stop. The worker writes the completion report
 from its template: the stack, findings carried, mismatches recorded, base defects, and what was
@@ -172,14 +184,23 @@ not verified.
 
 ## Land phase
 
-Land runs in a fresh session that has none of the run's conversation. It reads only the cohort
-directory, the repository and the forge.
+Land runs in a fresh session that has none of the run's conversation. The owner opens it with
+`cohort land <cohort-dir>`; the launch message saved in the ledger is its authority. It reads
+only the cohort directory, the repository and the forge. Once the run has ended and its worker
+has stopped writing, the land session is the only writer of the integration branch.
 
-1. **Preflight.** Read `landing.md`, `report.md` and the ledger. Verify the integration branch
-   head equals the last settled slice head, and that `main` contains the base.
+1. **Preflight.** Read the verbatim launch message from the ledger and verify its SHA-256.
+   Where `landing.md` or `launch.md` differs from it, the ledger copy governs; record the
+   difference. Read `landing.md`, `report.md` and the ledger. Verify that every slice in
+   `cohort.md` is settled, unless `decisions.md` records the owner's cut of the rest; that the
+   integration branch head equals the last settled slice head; and that `main` contains the
+   base. A run that ended at a stop without such a cut is not landed.
 2. **Open the landing pull request** from the integration branch to `main` as a draft, through
    the commit procedure. Its body lists the tickets, the slices and the release classification.
-3. **Checks.** Wait for the full CI run on the landing head.
+3. **Checks.** Wait for the full CI run on the landing head; it must pass. A failed job is
+   rerun once; if it fails again, run the same check at the base and record a base defect when
+   it fails there too. A defect in the change is repaired on the integration branch under the
+   commit procedure, and the checks run again.
 4. **Whole-change review.** Run converge-review on the landing pull request: a fresh reviewer
    over the entire change, in addition to any per-slice review. This review cannot be waived.
 5. **Deployment review.** When the change touches deployment, infrastructure or a migration, by
@@ -206,7 +227,9 @@ has; such a feature is an optional accelerator.
 The ledger records which host, model and effort ran each phase, and which ran each review,
 requested and observed separately. Reviewing on the other host from the one that wrote the code
 is the recommended default for per-slice and whole-change review; the launch message may
-override it.
+override it. Neither host adapter names a way for one host to dispatch a reviewer on the other,
+so a cross-host review is a review session the owner opens on the other host against the
+recorded range, and the launch message names a same-host fallback for when it is not opened.
 
 ## Never
 
@@ -219,7 +242,7 @@ exist.
 
 This procedure replaced the batch procedure in December 2026. Batch ran independent tickets of
 one shape in parallel and had not been used since May 2026. The cohort shape was proven twice
-by hand that month, on a dependent cohort, and its hand-built files are the models for the
+by hand in December 2026, on a dependent cohort, and its hand-built files are the models for the
 templates.
 
 The name was checked before it was fixed: neither Claude Code 2.1.300 nor the Codex CLI

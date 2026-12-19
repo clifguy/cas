@@ -89,6 +89,25 @@ def test_specialized_obligation_roster_covers_procedure_sections() -> None:
             assert migrated["proposed_authority"] == f"docs/development/operations/{procedure}.md"
 
 
+def test_cohort_roster_covers_every_procedure_heading() -> None:
+    roster = json.loads((PROPOSED / "required-obligations.json").read_text())
+    rostered = {
+        row["source_section"]
+        for row in roster["required_obligations"]
+        if row["source_id"] == "specialized-cohort"
+    }
+    text = (ROOT / "docs/development/operations/cohort.md").read_text()
+    headings = {
+        line.lstrip("#").strip() for line in text.splitlines() if re.match(r"#{1,2} \S", line)
+    }
+    assert headings == rostered
+
+
+def test_staged_profile_copy_matches_the_selected_profile() -> None:
+    selected = (ROOT / ".development-skills/project.json").read_bytes()
+    assert (PROPOSED / "project.json").read_bytes() == selected
+
+
 def _markdown_headings(text: str) -> set[str]:
     """ATX heading texts outside fenced code blocks, per CommonMark's indentation limits."""
     headings: set[str] = set()
@@ -227,13 +246,23 @@ def test_historical_declaration_conformance_is_independent_of_installation(
 
 RETIRED_BATCH_REFERENCES = re.compile(
     r"operations/batch\.md|batch-history\.md|skills/batch\b|specialized-batch|cas-batch"
+    r"|batch-procedure|(?<![\w.-])/batch\b"
 )
+LIVE_WORKFLOW_ROOTS = [
+    "docs/development",
+    "docs/process",
+    ".development-skills",
+    ".claude",
+    "CLAUDE.md",
+    "AGENTS.md",
+    "README.md",
+]
 
 
 def test_no_live_reference_names_the_retired_batch_procedure() -> None:
     """Live workflow sources point at the cohort procedure, never at removed batch files."""
     listed = subprocess.run(
-        ["git", "ls-files", "docs/development", ".development-skills", "CLAUDE.md", "AGENTS.md"],
+        ["git", "ls-files", *LIVE_WORKFLOW_ROOTS],
         cwd=ROOT,
         check=True,
         capture_output=True,

@@ -54,6 +54,22 @@ def test_cohort_contract_preserves_writer_and_completion_boundaries() -> None:
     assert "Fresh Codex" not in cohort
 
 
+def test_cohort_merge_and_closure_stay_with_the_launch_grant_and_the_owner() -> None:
+    cohort = (OPS / "cohort.md").read_text()
+    land = cohort.split("## Land phase", 1)[1].split("\n## ", 1)[0]
+    assert "It merges\nonly when that cohort's launch message explicitly grants merge" in cohort
+    assert "When the launch message grants merge, merge through the merge procedure" in land
+    assert "Otherwise halt there and report." in land
+    assert "Landing never closes a ticket." in land
+    assert "or closes a ticket." in cohort.split("## Never", 1)[1]
+    templates = (OPS / "references/cohort-templates.md").read_text()
+    launch = templates.split("## launch.md", 1)[1].split("\n## ", 1)[0]
+    assert "governs the run and the land phase" in launch
+    assert "the draft landing pull request" in launch
+    assert "4. Merge. <Merge is granted" in launch
+    assert "Merge is not granted; landing halts at ready_for_merge.>" in launch
+
+
 def test_deploy_uses_selected_wait_mechanics() -> None:
     source = (OPS / "deploy.md").read_text()
     assert "Silent-loop mechanics for Codex" not in source

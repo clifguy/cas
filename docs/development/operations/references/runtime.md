@@ -45,7 +45,7 @@ Host adapters realize it with exposed tools only.
    terminal result. Running, interrupted or unknown state is incomplete, regardless of elapsed
    time.
 3. A dispatched context returns a complete `STATUS`, `SLICE`, `HEAD`, `REVIEW` and `NOTES`
-   block. Missing STATUS, a wrong head or an unresolved record is not success. Verify the
+   block, as the [cohort templates](cohort-templates.md) define it. Missing STATUS, a wrong head or an unresolved record is not success. Verify the
    reported head against Git before recording it in the ledger.
 4. Use a focused continuation on the same supported handle for a completed-but-incomplete
    result. Reconcile uncertain external outcomes before repeating any action. Never duplicate
@@ -54,8 +54,9 @@ Host adapters realize it with exposed tools only.
    sessions have stopped** writing. A timeout is not stopped-writer evidence. If state is
    unknown, park the run; no second writer. Resume reads the launch message and the ledger and
    never rebuilds a settled slice.
-6. Point tool caches at the run's writable cache root before the first gate, so a cache denial
-   is repaired rather than reported.
+6. Before the first gate, point a tool cache whose default location is not writable at the
+   run's cache root, seeded from the populated default when there is no network, so a cache
+   denial is repaired rather than reported.
 
 ## Independent review handoff
 
