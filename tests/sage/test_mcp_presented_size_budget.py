@@ -46,13 +46,13 @@ TOOL_CEILINGS: Final[dict[str, int]] = {
     "update_lifecycles": 9_000,
     "update_metadata": 8_000,
     "restore_vault_source_file": 5_000,
-    "update_vault_config": 4_512,
+    "update_vault_config": 4_718,
 }
 
 #: Ceiling on the summed presented size of every tool a surface registers.
 SURFACE_CEILINGS: Final[dict[str, int]] = {
     "sage": 107_082,
-    "sage_maint": 34_207,
+    "sage_maint": 34_571,
 }
 
 #: A named or surface ceiling further than this above its measurement is slack.

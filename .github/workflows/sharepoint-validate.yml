@@ -1,9 +1,7 @@
 # Live validation of the SharePoint vault-source store against a deployed tenant.
 #
-# The authenticated SAGE edge is machine-to-machine (CAS-ADR-043): only the
-# OIDC-federated deploy identity holds the Sage.Access grant, so the validation
-# driver (deploy/sharepoint_validate.py) cannot run from a workstation. This
-# manually-dispatched workflow gives it a home — it mints an edge token as the
+# This manually-dispatched workflow is the run home of the validation driver
+# (deploy/sharepoint_validate.py, CAS-ADR-043): it mints an edge token as the
 # deploy identity, runs the pre-restart phase against the deployed disposable
 # `cloud_validation` vault, rolls the SAGE revision, waits for liveness, then runs the
 # post-restart phase, proving the vault sources survive a restart with no local

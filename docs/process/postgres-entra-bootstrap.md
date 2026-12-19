@@ -154,8 +154,7 @@ only copies data.
 ## Verify
 
 Roll (or restart) the SAGE container app so it opens fresh connections under its
-now-provisioned role, then confirm it authenticates and loads the seeded vault end
-to end:
+now-provisioned role, then confirm it authenticates and loads its vaults end to end:
 
 ```bash
 az containerapp logs show -g "$RG" -n "ca-sage-${ENVIRONMENT_NAME}" --tail 200 \
@@ -164,5 +163,8 @@ az containerapp logs show -g "$RG" -n "ca-sage-${ENVIRONMENT_NAME}" --tail 200 \
 ```
 
 `list_vaults` then includes `cloud_validation`, and `get_vault_config` returns its
-configuration read back from the document store (CAS-ADR-043). This is the live proof
-the cloud profile authenticates to Postgres and serves the seeded vault.
+configuration read back from Postgres (CAS-ADR-063). This is the live proof
+the cloud profile authenticates to Postgres and serves its vault. On a new
+tenant whose validation vault has not been created yet
+(`sharepoint-vault-source.md` step 5) the banner reads `vaults loaded (0)`;
+the absence of an `OperationalError` is the proof at that point.

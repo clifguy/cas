@@ -1715,6 +1715,7 @@ _MAINTENANCE_REQUEST_FIELDS: Final[dict[tuple[str, str], tuple[type, str]]] = {
 #: prefix match cannot see: dropping one leaves the field's text intact.
 _MCP_SUPPLEMENT_MARKERS: Final[dict[tuple[str, str], str]] = {
     ("create_vault", "config"): "get_default_vault_config",
+    ("update_vault_config", "edge_type_registry"): "resolution_policy",
     ("restore_vault_source_file", "source"): "refused deliveries",
     ("restore_vault_source_file", "transfer_token"): "no second upload",
     ("restore_vault_source_file", "sha256"): "completion call",

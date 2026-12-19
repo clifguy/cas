@@ -1304,10 +1304,10 @@ class Edge(BaseModel):
     resolution_policy: ResolutionPolicy | None = Field(
         default=None,
         description=(
-            "Effective resolution policy, copied from the vault's "
-            "edge_type_registry at edge creation time. Frozen on the "
-            "row so later registry edits do not retroactively change "
-            "resolution behavior for existing edges. Null when an Edge "
+            "Effective resolution policy, copied from the edge type's definition "
+            "in the vault at edge creation time. Frozen on the row so later "
+            "definition changes do not retroactively change resolution "
+            "behavior for existing edges. Null when an Edge "
             "is constructed without policy resolution (e.g., the "
             "traversal-node Edge views returned by traverse)."
         ),
@@ -7234,7 +7234,12 @@ class StagingEdgeConfirmResponse(BaseModel):
     staging_edge_id: EdgeIdStr = Field(
         description="Id of the staging edge that was promoted (now deleted)."
     )
-    production_edge_id: EdgeIdStr = Field(description="Id of the production edge created.")
+    production_edge_id: EdgeIdStr = Field(
+        description=(
+            "Id of the production edge: the one created, or "
+            "the existing edge the confirmation matched."
+        )
+    )
 
 
 class StagingEdgeDismissResponse(BaseModel):

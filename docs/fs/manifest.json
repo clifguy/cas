@@ -74,10 +74,10 @@
     },
     {
       "path": "sage/edge_type_registry.schema.json",
-      "title": "SAGE Edge Type Registry",
+      "title": "SAGE Auxiliary Edge Type Registry",
       "status": "draft",
       "version": "3.12",
-      "role": "Per-vault registry assigning a resolution_policy to every edge type used by the vault. Consulted at edge creation for write-time invariant enforcement and at traversal for chain-scoped resolution. See CAS-ADR-017.",
+      "role": "Per-vault declaration of the auxiliary edge types a vault adds to the fixed standard and reserved names: each entry's name, meaning, resolution_policy and whether it accepts new edges. Carried as the edge_type_registry section of the vault configuration. See CAS-ADR-017 and CAS-ADR-063.",
       "instantiation_checklist_items": []
     },
     {

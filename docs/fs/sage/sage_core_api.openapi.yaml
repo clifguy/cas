@@ -2513,7 +2513,8 @@ paths:
         Omit any section to preserve it. For edge_type_registry, null is invalid.
         For other sections, null also preserves the section.
         Supply entries to replace the set. Empty entries requests removal of all
-        auxiliary types. Set vault.id only on create.
+        auxiliary types. A vault section must include the current vault.id,
+        which cannot change.
 
 
         Force permits removing a doc_type or lifecycle state that still has documents.
@@ -2867,15 +2868,17 @@ paths:
         operation may be removed from 2027-02-01.
 
 
-        Inserts a production `Edge` with a fresh id mirroring the
-        staging edge's `source_id`, `target_id`, and `edge_type`,
-        copies `inference_evidence` into the new edge's `rationale`
-        and derives its `rationale_kind` from that text's prefix
-        (`manual` when none is recognized), then deletes the staging
-        edge. The returned response carries
-        the `production_edge_id`, which is **distinct from the staging
-        id passed in** -- staging and production tables do not share
-        an id space.
+        Writes a production `Edge` mirroring the staging edge's `source_id`,
+        `target_id`, and `edge_type`, with `inference_evidence` as its
+        `rationale` and a `rationale_kind` derived from that text's prefix
+        (`manual` when none is recognized), then deletes the staging edge. If
+        a production edge with the same `source_id`, `target_id` and
+        `edge_type` already exists for a writable type, no edge is created:
+        that edge's id is returned, its stored fields are kept, and the
+        staging edge is deleted. A repeat after the staging edge is gone
+        returns `staging_edge_not_found`. The returned `production_edge_id` is
+        **distinct from the staging id passed in** -- staging and production
+        tables do not share an id space.
       tags: [Staging Edges]
       parameters:
         - $ref: "#/components/parameters/VaultId"
@@ -2894,7 +2897,10 @@ paths:
               $ref: "#/components/schemas/StagingEdgeConfirmRequest"
       responses:
         "200":
-          description: Staging edge confirmed; production edge created.
+          description: >-
+            Staging edge confirmed. `production_edge_id` names the new
+            production edge, or the existing edge with the same source, target
+            and type.
           content:
             application/json:
               schema:
@@ -4909,13 +4915,16 @@ components:
     EdgeType:
       type: string
       description: >-
-        Typed, directed relationship between documents. See SAGE
-        Architecture Reference Section 4.6 for semantics and traversal
-        use cases. Each edge type has a resolution_policy declared in
-        the vault's edge_type_registry controlling how chain-scoped
-        resolution treats it during traversal (CAS-ADR-017).
+        Typed, directed relationship between documents. See SAGE Architecture
+        Reference Section 4.6 for semantics and traversal use cases. Each edge
+        type has a resolution_policy controlling how chain-scoped resolution
+        treats it during traversal (CAS-ADR-017). Standard and reserved names
+        and their policies are fixed. A vault declares its auxiliary names and
+        their policies in its configuration's edge_type_registry section
+        (CAS-ADR-063); list_edge_types returns every name a vault accepts.
 
-        `instantiated_from` models live-tracking derivation (e.g., a
+        `instantiated_from`, in a vault that defines it, models live-tracking
+        derivation (e.g., a
         checklist instantiated from a template that should propagate
         template updates). `retracts` is a meta-edge pointing at an
         earlier edge instance that the retracting chain now disclaims.
@@ -4956,8 +4965,10 @@ components:
         How the chain-scoped edge resolver treats an edge type during
         traversal (CAS-ADR-017).
 
-        `none`: the edge is a lineage fact, not a propagating relationship
-        (meta-edges: supersedes, retracts, merged_from).
+        `none`: the edge is a lineage fact, not a propagating relationship: it
+        is found only from the documents it names and is not inherited along a
+        version chain. The meta-edges (supersedes, retracts, merged_from) have
+        this policy, and a vault may declare an auxiliary type with it.
 
         `transitive_source`: the edge's source anchor must lie in the
         queried document's supersedes lineage; target endpoint is frozen
@@ -5916,10 +5927,10 @@ components:
             - $ref: "#/components/schemas/ResolutionPolicy"
             - type: "null"
           description: >-
-            Effective resolution policy, copied from the vault's
-            edge_type_registry at edge creation time. Frozen on the
-            row so later registry edits do not retroactively change
-            resolution behavior for existing edges. Null when an Edge
+            Effective resolution policy, copied from the edge type's definition
+            in the vault at edge creation time. Frozen on the row so later
+            definition changes do not retroactively change resolution
+            behavior for existing edges. Null when an Edge
             is constructed without policy resolution (e.g., the
             traversal-node Edge views returned by traverse).
         source_valid_from_version:
@@ -9493,7 +9504,9 @@ components:
         production_edge_id:
           type: string
           format: uuid
-          description: Id of the production edge created.
+          description: >-
+            Id of the production edge: the one created, or the existing edge
+            the confirmation matched.
 
     StagingEdgeDismissResponse:
       type: object

@@ -16,7 +16,7 @@ non-secret coordinates (`sharepointSiteId`, `sharepointDriveId`,
 `vaultSourceRootPath`), threaded into the SAGE cloud config by the container-apps
 module.
 
-**Codified as [`deploy/bootstrap/seed-vault-source.sh`](../../deploy/bootstrap/seed-vault-source.sh).** That script is the executable substance of this procedure (CAS Cloud Deployment Discipline, Principle 3); this runbook documents it.
+**Codified as [`deploy/bootstrap/seed-vault-source.sh`](../../deploy/bootstrap/seed-vault-source.sh).** That script is the executable substance of steps 1 to 3 (CAS Cloud Deployment Discipline, Principle 3); this runbook documents it. Steps 4 and 5 follow it.
 
 ## Why a runbook, not Bicep
 
@@ -93,7 +93,7 @@ the managed identity and needs no standing elevation afterward.
 Each lookup below must return exactly one value. Stop if one returns nothing
 or several -- and stop on any failed command -- rather than carrying an empty or
 ambiguous id into a grant. [`deploy/bootstrap/seed-vault-source.sh`](../../deploy/bootstrap/seed-vault-source.sh)
-is the executable form of this runbook and enforces exactly that.
+is the executable form of steps 1 to 3 and enforces exactly that.
 
 ```bash
 # Resolve identity coordinates at run time (no GUID is baked into this runbook).
@@ -212,18 +212,87 @@ The grant applies to a single site. For each additional site, repeat step 1
 to resolve its coordinates, recreate the private authorization file using the
 prerequisites above, then run step 3.
 
-### 5. Deploy and verify
+### 4. Deploy
 
 Deploy with the resolved coordinates (`sharepointSiteId = ${SITE_ID}`,
 `sharepointDriveId = ${DRIVE_ID}`) so the SAGE config selects
-`vault_source_backend: document_store`. For a tenant with a provisioned
-validation vault, confirm:
+`vault_source_backend: document_store`.
+
+Nothing in steps 0 to 3 creates a vault, and a file placed in the library
+does not create one: SAGE registers the vaults whose configuration is
+stored in Postgres (CAS-ADR-063) and reads no configuration from the
+library. A new deployment therefore starts with no vault, and the deploy
+preflight's `vault_load` check fails on zero vaults until step 5 is done.
+
+### 5. Create the validation vault and verify
+
+Create the disposable `cloud_validation` vault through the served
+maintenance surface, once the deployment answers. Its configuration is the
+committed
+[`deploy/test-vault/vault_config.yaml`](../../deploy/test-vault/vault_config.yaml);
+`tests/sage/test_cloud_test_vault_seed_config.py` holds it valid and
+inside the image's vault root. Any caller the edge admits can do it: an
+MCP client on the maintenance surface calls `create_vault` with the
+file's content as `config`, or a script posts it to the REST route. The
+edge admits a member of the SAGE access group and an application that
+holds the `Sage.Reader` role
+([`entra-app-registrations.md`](entra-app-registrations.md), *Gating the
+SAGE resource*); a signed-in member mints the token with the Azure CLI,
+which that bootstrap pre-authorizes. For the REST route, mint a bearer
+token for the SAGE edge (the same mint as the deploy preflight) and run
+the request from the repository root:
+
+```bash
+export AUTH_TOKEN="$(az account get-access-token \
+  --scope "${SAGE_AUDIENCE}/.default" --query accessToken -o tsv)"
+export SAGE_BASE_URL="https://${SAGE_FQDN}"
+```
+
+```bash
+.venv/bin/python - <<'PY'
+import json
+import os
+import sys
+import urllib.error
+import urllib.request
+
+import yaml
+
+with open("deploy/test-vault/vault_config.yaml", encoding="utf-8") as handle:
+    body = json.dumps({"config": yaml.safe_load(handle)}).encode()
+request = urllib.request.Request(
+    os.environ["SAGE_BASE_URL"] + "/sage_vaults",
+    data=body,
+    method="POST",
+    headers={
+        "Authorization": "Bearer " + os.environ["AUTH_TOKEN"],
+        "Content-Type": "application/json",
+    },
+)
+try:
+    with urllib.request.urlopen(request) as response:
+        print(response.status)
+except urllib.error.HTTPError as refusal:
+    print(refusal.code, refusal.read().decode("utf-8", "replace"))
+    sys.exit(1)
+PY
+```
+
+Expected: `201`. A `409` whose body carries `vault_already_exists` means
+the vault is already there, and nothing changed. Any other status is
+printed with the server's answer. SAGE stores the configuration in
+Postgres and keeps the vault's source files under `vaults/cloud_validation/`
+in the library. (The path above assumes the default `vaults` root; adjust
+if `vaultSourceRootPath` is overridden.)
+
+Confirm:
 
 - `list_vaults` includes `cloud_validation`, and `get_vault_config` returns its
   configuration.
-- Restart the SAGE container app or roll a new revision and confirm
-  `cloud_validation` is still served. Startup loads the vault's configuration
-  from PostgreSQL.
+- Restart (or roll a new revision of) the SAGE container app and confirm `cloud_validation`
+  is registered again: its configuration is read back from Postgres, and its
+  source files from the document store rather than an ephemeral local root.
+- Dispatch `infra` again. The preflight's `vault_load` check now passes.
 
 ## 6. Live end-to-end validation
 
@@ -241,10 +310,8 @@ and bytes to a state file between the two phases, so the restart happens in
 between and the post-restart phase can re-deliver the same content to a container
 that has forgotten everything but what the library holds.
 
-**Authorized execution.** The authenticated edge is machine-to-machine
-(CAS-ADR-043): only the OIDC-federated deploy identity can mint the token §6.1
-needs, so this validation cannot run from a workstation. Its run home is the CI
-harness `.github/workflows/sharepoint-validate.yml` — a `workflow_dispatch`
+**Authorized execution.** This validation’s run home is the CI harness
+`.github/workflows/sharepoint-validate.yml` — a `workflow_dispatch`
 workflow scoped to a per-tenant GitHub Environment that mints the token as the
 deploy identity and runs §6.1–§6.4 in one job (pre-restart, then a revision roll
 and liveness wait, then post-restart). The steps below remain the authoritative
@@ -395,8 +462,12 @@ is an explicit way to trigger it.
 
 ### 6.5 Least-privilege probe (deferred)
 
-Access to an ungranted site remains unverified. Validation of this boundary
-requires a separate procedure for the current SharePoint binding.
+Access to an ungranted site remains unverified. Record this probe as
+not run. Staging a vault configuration for an ungranted site
+(`$UNGRANTED_SITE_ID`) cannot test the grant. The site is a deployment-wide
+setting (`sharepointSiteId`), and startup reads configurations from Postgres.
+A file staged in the library would leave the vault absent whether the grant
+was scoped or not. Step 3 grants access to one site.
 
 ### 6.6 Record the run
 

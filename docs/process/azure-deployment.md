@@ -322,14 +322,20 @@ gh variable set POSTGRES_AAD_ADMIN_PRINCIPAL_NAME --env "$ENVIRONMENT" --body "<
 gh variable set SHAREPOINT_SITE_ID    --env "$ENVIRONMENT" --body "<site-id>"
 gh variable set SHAREPOINT_DRIVE_ID   --env "$ENVIRONMENT" --body "<drive-id>"
 # Preflight expectations. The list names every vault the deploy gate requires
-# discovery to have loaded, and the gate fails closed on a missing one. Name only
-# vaults this tenant actually has. The example expects exactly `cloud_validation`. Vaults added later through the
+# the server to have registered, and the gate fails closed on a missing one.
+# Name only vaults this tenant actually has: at bring-up that is exactly
+# `cloud_validation`, the one vault the bring-up procedure creates.
+# Vaults added later through the
 # maintenance surface can be appended once they exist; a vault that only exists in
 # a local development environment must never appear here, because the gate would
 # then fail closed on every deploy forever. Separate appended ids with a bare
 # comma and no spaces -- the gate splits on the comma alone, so a leading space
 # becomes part of the id and the vault reads as missing.
-# Set this expectation once the validation vault has a stored configuration.
+# Set this only after the validation vault has actually been created through
+# the maintenance surface (sharepoint-vault-source.md §5). Knowing the
+# SHAREPOINT_* coordinates above is a weaker condition and does not imply it:
+# the bootstrap script emits them without creating any vault, and until a
+# vault exists the gate fails on zero vaults whatever this list holds.
 gh variable set PREFLIGHT_EXPECTED_VAULTS --env "$ENVIRONMENT" --body "cloud_validation"
 gh variable set PREFLIGHT_VAULT_SOURCE    --env "$ENVIRONMENT" --body "document_store"
 # Optional. Days before the wildcard certificate's expiry at which the
@@ -788,8 +794,12 @@ in the repository and no workflow edit.
    after obtaining the application coordinates. Confirm the seeded site and
    drive IDs are in the Environment and complete the deploy identity's
    `Sage.Reader` grant (step 5) before preflight.
-4. Dispatch the normal workflow with preparation off. Confirm the [post-deploy preflight gate](#post-deploy-preflight-gate) reports
-   every layer green before treating the tenant as live.
+4. Dispatch the normal workflow with preparation off. A new tenant has no
+   vault yet, so this first run's [post-deploy preflight gate](#post-deploy-preflight-gate)
+   fails its `vault_load` check on zero vaults. Create the validation vault
+   ([`sharepoint-vault-source.md`](sharepoint-vault-source.md) step 5),
+   dispatch again, and confirm the gate reports every layer green before
+   treating the tenant as live.
 
 
 ## Retiring the MCP Admin alias from an existing deployment

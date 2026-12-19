@@ -87,8 +87,10 @@ before the subscription deployment. Existing tenants keep their current seed.
   owner's addresses, which it requires.
 - `deploy/bootstrap/seed-vault-source.sh` — grants the SAGE identity the
   site-scoped Microsoft Graph permission for the document library (CAS-ADR-043).
-  It **emits
-  `sharepointSiteId` and `sharepointDriveId`**.
+  It **emits `sharepointSiteId` and `sharepointDriveId`**. It creates no vault:
+  the validation vault is created through the maintenance surface once the
+  deployment answers ([`sharepoint-vault-source.md`](sharepoint-vault-source.md)
+  step 5), and Stage 5 cannot pass before that.
 
 Supply both IDs to the first full apply and the GitHub Environment so the
 SAGE configuration binds the same vault source on subsequent deployments.
@@ -240,6 +242,5 @@ one-time sequence:
 
 Every stage is idempotent. A re-run of any script reconciles rather than
 duplicating: the Entra script looks up before creating, the secret load sets a
-new version, the vault seed tolerates a pre-existing grant and replaces the
-config in place, and the DNS emitter only reads and prints. Re-running the whole
+new version, the vault-source bootstrap tolerates a pre-existing grant, and the DNS emitter only reads and prints. Re-running the whole
 sequence on an already-converged tenant is a no-op that re-proves convergence.

@@ -490,9 +490,9 @@ async def document_counts_by_type_and_state_on(
     return await rows.fetchall()
 
 
-def _type_uses_query(schema: str | None = None) -> pg_sql.Composed:
+def _type_uses_query(schema: str) -> pg_sql.Composed:
     def table(name: str) -> pg_sql.Identifier:
-        return pg_sql.Identifier(schema, name) if schema is not None else pg_sql.Identifier(name)
+        return pg_sql.Identifier(schema, name)
 
     return pg_sql.SQL(
         "SELECT (SELECT count(*) FROM {} WHERE edge_type = %s) AS edge_count, "
@@ -1435,10 +1435,6 @@ class PostgresGraphStore(GraphStore):
             "FROM edge_type_definitions ORDER BY name"
         )
         return [EdgeDefinition.model_validate(row) for row in rows]
-
-    async def count_edge_type_uses(self, name: str) -> tuple[int, int]:
-        row = await self._fetch_one(_type_uses_query(), (name, name))
-        return row["edge_count"], row["staged_count"]
 
     @staticmethod
     def _raise_edge_type_refusal(exc: pg_errors.IntegrityError, edge_type: str) -> None:

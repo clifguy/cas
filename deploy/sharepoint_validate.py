@@ -80,7 +80,7 @@ _DEFAULT_STATE_FILE = os.path.join(tempfile.gettempdir(), "sharepoint-validate-s
 #: The checks each phase runs, in order. The post-restart phase re-runs the
 #: readback, provenance and audit checks against the same probe documents the
 #: pre-restart phase ingested, plus a re-discovery check that the vault itself
-#: reloaded its configuration from the store after the restart.
+#: is registered again after the restart.
 PHASE_CHECKS: dict[str, list[str]] = {
     "pre-restart": ["ingest", "readback", "provenance", "source_audit"],
     "post-restart": ["rediscover", "readback", "provenance", "source_audit"],
@@ -646,8 +646,8 @@ def _check_source_audit(ctx: _Context) -> tuple[str, str]:
 
 
 def _check_rediscover(ctx: _Context) -> tuple[str, str]:
-    """Confirm the vault reloaded its configuration from the store after the
-    restart -- it is present in the vault listing.
+    """Confirm the vault is registered again after the restart -- it is present in the
+    vault listing.
     """
     status, raw = _http(ctx, "GET", f"{ctx.base_url}/sage_vaults")
     if status != 200:

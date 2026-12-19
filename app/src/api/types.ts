@@ -480,7 +480,7 @@ export interface ChainResponse {
 
 export interface TraverseRequest {
   start_id: string;
-  edge_type?: string | string[];
+  edge_type?: string;
   direction?: 'outbound' | 'inbound' | 'both';
   depth?: number;
   // Opt-in chain-scoped resolution trace (CAS-ADR-017).

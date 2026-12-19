@@ -38,7 +38,7 @@
 # Optional environment (tenant parameters and operator/test seams):
 #   CAS_FQDN                   public BFF host (default cas.<BASE_DOMAIN>)
 #   SAGE_BASE_URL/CAS_BASE_URL override scheme+host (default https://<fqdn>)
-#   PREFLIGHT_EXPECTED_VAULTS  comma-list of vault ids expected from discovery
+#   PREFLIGHT_EXPECTED_VAULTS  comma-list of vault ids the server must have registered
 #   PREFLIGHT_EXPECTED_ASUID   expected asuid TXT verification token
 #   PREFLIGHT_VAULT_SOURCE     asserted vault_source_backend (default document_store),
 #                              compared with the one the stack config serves
@@ -1702,11 +1702,14 @@ check_dns_asuid_txt() {
 }
 
 check_sharepoint_discovery() {
-  # Registered vaults prove discovery ran; the served stack configuration names
-  # the binding it ran against. A tenant still on the filesystem binding
-  # registers its vaults just the same, so the binding is compared, not assumed.
+  # The expected vaults are registered (vault_load) and the served stack
+  # configuration names the vault-source binding their source files use. A
+  # tenant still on the filesystem binding registers its vaults just the
+  # same, so the binding is compared, not assumed. Vaults are registered
+  # from the database, so this check does not show that the server can
+  # reach SharePoint.
   if [ "$(get_result vault_load)" != PASS ]; then
-    DETAIL_MSG="skipped: depends on vault_load (SharePoint discovery is a startup-time fact observed via /sage_vaults)"
+    DETAIL_MSG="skipped: depends on vault_load (the binding is compared only once the expected vaults are registered)"
     return 2
   fi
   local served asserted
@@ -1729,7 +1732,7 @@ check_sharepoint_discovery() {
     DETAIL_MSG="skipped: the tenant is on the $served binding, not SharePoint (vault_source_backend=$served served and asserted)"
     return 2
   fi
-  DETAIL_MSG="expected vaults present at last container start, discovered through the served vault_source_backend=document_store binding; startup-time fact via a request-time endpoint"
+  DETAIL_MSG="expected vaults registered; the served vault_source_backend=document_store binding matches the tenant's; SharePoint reachability is not probed"
   return 0
 }
 
@@ -1839,7 +1842,7 @@ register dns_asuid_txt check_dns_asuid_txt \
   "asuid TXT domain-verification record resolves" \
   "a bogus control name must NXDOMAIN; value matched against the operator-supplied token"
 register sharepoint_discovery check_sharepoint_discovery \
-  "expected vaults discovered from the SharePoint source at last start" \
+  "expected vaults registered and served on the SharePoint document-store binding" \
   "the served vault_source_backend must be document_store and match PREFLIGHT_VAULT_SOURCE; SKIP if vault_load did not pass or the tenant asserts the filesystem binding"
 
 # --------------------------------------------------------------------------- #

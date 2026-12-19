@@ -1395,10 +1395,6 @@ class GraphStore(ABC):
         """Return the durable definitions from this vault."""
 
     @abstractmethod
-    async def count_edge_type_uses(self, name: str) -> tuple[int, int]:
-        """Return production and staged row counts for an edge type."""
-
-    @abstractmethod
     async def insert_edge(self, edge: Edge, on_conflict: OnConflict = "raise") -> tuple[Edge, bool]:
         """Insert an edge; return (edge, created). on_conflict picks raise vs no-op."""
 
