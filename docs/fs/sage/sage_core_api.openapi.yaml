@@ -3858,6 +3858,10 @@ paths:
         404. After deletion, traversal results no longer include the
         edge, and dependent operations (chain walks, precondition
         checks) proceed as if the edge had never existed.
+
+
+        An edge written by an identifier-mention rule is written again the
+        next time its source document is indexed, while the rule still matches.
       tags: [Graph]
       parameters:
         - $ref: "#/components/parameters/VaultId"

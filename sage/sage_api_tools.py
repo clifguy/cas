@@ -1364,6 +1364,9 @@ def register_sage_tools(
         target="edges", filters={"source_id": "...", "edge_type": "..."})``.
         The returned ``edge_id`` is the value to pass here.
 
+        An edge written by an identifier-mention rule is written again the
+        next time its source document is indexed, while the rule still matches.
+
         Error modes:
         - ``invalid_vault_id`` (400)
         - ``vault_not_found`` (404)
