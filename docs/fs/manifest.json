@@ -2,7 +2,7 @@
   "title": "CAS Formal Substrate Manifest",
   "description": "Inventory and version tracking for the CAS Formal Substrate (CAS-ADR-008). Each artifact's version is the release MAJOR.MINOR in which it last changed, or null until a release first publishes it; no counter is assigned when a change is authored. revision_history is assembled per release: a change adds a numberless change record under changes/unreleased/, and the release step folds every unreleased record into one entry for the new release, newest first. Entries written before this scheme, which carry a substrate counter in their version field, follow the release entries and are kept verbatim.",
   "manifest_version": "1.0",
-  "manifest_date": "2026-12-16",
+  "manifest_date": "2026-12-19",
   "json_schema_dialect": "https://json-schema.org/draft/2020-12/schema",
   "organization": {
     "description": "The formal substrate is organized by component (SAGE, ROOT Harness) with domain-specific configuration files produced by domain instantiation documents. Each component directory contains configuration schemas (JSON Schema), API operation contracts (OpenAPI 3.1.0), and data model schemas (JSON Schema) as appropriate.",
@@ -28,7 +28,7 @@
       "path": "sage/sage_core_config.schema.json",
       "title": "SAGE Core API Configuration",
       "status": "draft",
-      "version": "3.12",
+      "version": "3.13",
       "role": "Stack-wide configuration for the SAGE Core API process (CAS-ADR-030, CAS-ADR-042, CAS-ADR-043). Loaded once at process startup before any vault is registered; carries resources whose enforcement spans the whole SAGE process (the abstraction provider, its model, and the local provider's optional context-window override and clause (f) opener constraint), the deployment-profile marker that co-binds the adapter-port implementations for one deployment target, the durable-storage binding selector (postgres, the storage port's sole binding), the vault-source-store binding selector (filesystem default, tenant document-store alternative), the Postgres storage-engine connection parameters (non-secret; password from the environment), the optional OAuth resource-server auth binding (absent by default; non-secret issuer/audience coordinates when a deployment authenticates its callers), and the caller-local transfer channel block (the public endpoint base minted recipes embed, the one-time token lifetime, and how many refused deliveries an upload token survives; omitted by deployments that never mint recipes). The on-disk file is sage/config.yaml at the repo root.",
       "instantiation_checklist_items": []
     },
@@ -84,7 +84,7 @@
       "path": "sage/sage_core_api.openapi.yaml",
       "title": "SAGE Core API",
       "status": "draft",
-      "version": "3.12",
+      "version": "3.13",
       "role": "OpenAPI 3.1.0 specification for the SAGE Core API. Defines the REST surface for discovery, ingestion, lifecycle management, graph operations, access control, utilities, and the token-gated transfer endpoints (the byte legs of the caller-local transfer channel), plus the transfer recipe schemas the MCP tools return. Consumed by the ROOT Harness Integration Layer, MCP adapter, and CAS Application. Source authority: SAGE Architecture Reference Section 7.",
       "instantiation_checklist_items": []
     },
@@ -92,7 +92,7 @@
       "path": "cas_app_api.openapi.yaml",
       "title": "CAS Application API",
       "status": "draft",
-      "version": "3.12",
+      "version": "3.13",
       "role": "OpenAPI 3.1.0 specification for the CAS Application backend HTTP surface (mounted at the /app prefix). Defines directory scan and batch-ingest endpoints used by the CAS Application UI. Architecturally distinct from the SAGE Core API; the two specs are validated together by tests/sage/test_openapi_conformance.py and must respect URL-prefix boundaries (sage_core_api owns /sage_vaults/*, cas_app_api owns /app/*).",
       "instantiation_checklist_items": []
     },
@@ -100,7 +100,7 @@
       "path": "sage/sage_mcp_tools.catalog.json",
       "title": "SAGE MCP Tool Catalog",
       "status": "draft",
-      "version": "3.12",
+      "version": "3.13",
       "role": "The tools the SAGE MCP surfaces publish through tools/list: name, input and output schemas, annotations, and description, for the ordinary surface (/mcp) and the maintenance surface (/mcp_maint). Generated from the servers by scripts/dump_mcp_catalog.py and held to them by a test gate; the contract comparison reads it as the MCP half of the published contract.",
       "instantiation_checklist_items": []
     },
@@ -197,6 +197,58 @@
   ],
   "deferred": [],
   "revision_history": [
+    {
+      "release": "3.13",
+      "date": "2026-12-19",
+      "changes": [
+        {
+          "classification": "patch",
+          "summary": "Description wording only. In sage_core_api.openapi.yaml the EdgeType and ResolutionPolicy descriptions and the Edge resolution_policy field say that standard and reserved names are fixed and a vault declares its auxiliary names (CAS-ADR-063); the update_vault_config description says a vault section must include the current vault.id; the deprecated confirm_staging_edge description, its 200 text and the production_edge_id field say that an existing matching edge is returned rather than a new one created. In the MCP catalog the update_vault_config edge_type_registry parameter names the entry fields, and the reload_vault validation refusal refers to the stored configuration. In manifest.json the edge type registry entry's title and role describe the auxiliary registry. No operation, schema, parameter or response changes.",
+          "for_callers": ""
+        },
+        {
+          "classification": "patch",
+          "summary": "The delete_edge descriptions now explain that an identifier-mention rule writes a deleted edge again when its source is next indexed if the rule still matches. Tier 2 mention rules no longer stage candidates for edges that already exist.",
+          "for_callers": ""
+        },
+        {
+          "classification": "minor",
+          "category": [
+            "caller-adaptation"
+          ],
+          "summary": "A supersession can no longer link a document to itself. The explicit supersede action refuses a successor equal to the document, batch edge inference reads a file listed twice once and drops a planned edge whose endpoints resolve to one document, and the atomic supersede write refuses equal endpoints. The update_lifecycles tool publishes self_referential_edge; EdgeWarning.reason and edges_dropped name the two new warning reasons (both OpenAPI specifications, the MCP catalog).",
+          "for_callers": "A `supersede` whose `successor_id` is the document itself is now a per-item `self_referential_edge` error; before, the document was archived and linked to itself. A batch ingest that lists one file twice no longer supersedes that file's document with itself: edge inference reads the first entry and reports `duplicate_batch_entry`, and an edge whose endpoints resolve to one document is dropped under `self_referential_edge`."
+        },
+        {
+          "classification": "minor",
+          "category": [
+            "caller-adaptation"
+          ],
+          "summary": "Two requests that were accepted are now refused; no operation, parameter or schema shape changes. A vault id longer than 63 bytes is refused on every path that names a vault's schema, because PostgreSQL stores a longer name truncated. A vault configuration sent to create or update is refused when it carries a key the configuration model does not declare; a stored configuration still ignores such a key (CAS-ADR-046). This narrows an earlier statement that the vault configuration sections accept any key: the typed sections (vault, document_types, lifecycle, abstraction, retrieval_health, timing) and the top level now refuse an undeclared key, while keys inside metadata_extraction, edge_inference and a doc type's metadata_schema are still stored as sent and adapter_defaults keeps its own check. Create ignores a top-level config_version, which the configuration read adds. Claims the data-integrity exemption from the deprecation window.",
+          "for_callers": "Creating a vault whose id is longer than 63 characters is refused with vault_config_validation_error. Such an id was stored under a truncated schema name that a second id could address. create_vault refuses unknown top-level configuration keys. Both create_vault and update_vault_config refuse unknown keys inside typed sections (vault, document_types, lifecycle, abstraction, retrieval_health, timing). These refusals use vault_config_validation_error and name each key. Previously a mistyped setting could report success and do nothing. Keys inside metadata_extraction and edge_inference are unaffected. You can send each section from get_vault_config back unchanged. On update, omit config_version or pass its value as expected_config_version. Unknown top-level update parameters, including config_version, return unknown_parameter. On create, you can leave config_version in the copied configuration. Both take effect without a deprecation window under the data-integrity exemption.",
+          "exemption": {
+            "kind": "data-integrity",
+            "reason": "A vault id longer than 63 bytes is stored under a truncated schema name, so two distinct ids address one vault's data. An unknown configuration key is acknowledged and dropped, so the vault runs with settings the caller did not choose, for example dates derived in the wrong time zone."
+          }
+        },
+        {
+          "classification": "minor",
+          "category": [
+            "operator-adaptation"
+          ],
+          "summary": "Retire the one-time vault configuration conversion after both deployments moved their vault configuration into PostgreSQL (CAS-ADR-063).",
+          "for_callers": "Remove the conversion command and its inputs from local maintenance automation, hosted maintenance dispatches and infrastructure dispatches. The supported maintenance commands and ordinary infrastructure dispatch remain available."
+        },
+        {
+          "classification": "minor",
+          "category": [
+            "operator-adaptation"
+          ],
+          "summary": "Require a verified recovery image pair before hosted legacy vault conversion. Support redeploying previously served images under the current scan policy.",
+          "for_callers": "Before converting legacy vaults, prepare a recovery pair from a successful deployment in the same tenant. Supply the source run, attempt and successful preparation reference when dispatching the conversion. Image rollback leaves committed data changes in place."
+        }
+      ]
+    },
     {
       "release": "3.12",
       "date": "2026-12-16",
