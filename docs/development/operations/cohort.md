@@ -104,7 +104,8 @@ repository and changes nothing in any vault.
    settings, the merge grant (granted or withheld, never implied), and the standing halts. It
    names the cohort directory, the run and land worktrees and the cache root by absolute path. Until the owner
    decides, each owner-only choice is marked `OWNER CHOICE` with its recommendation, and the
-   launch message is marked not ready to send.
+   launch message is marked not ready to send. An item still marked `OWNER CHOICE` grants
+   nothing.
 8. **Start the ledger** with the header for the plan phase: host, model, effort, base, and the
    heads of the governing authorities read.
 
@@ -118,8 +119,9 @@ One worker builds every slice, in the order `cohort.md` gives, on the integratio
 the only writer for the whole run. It follows the cohort worker lifecycle in the
 [runtime contract](references/runtime.md).
 
-**Setup.** Save the launch message verbatim into the ledger with its SHA-256 and re-read it at
-every resume. Resolve policy for kickoff and commit in the run worktree. Pin `main`, create the
+**Setup.** Save the launch message into the ledger's launch block exactly as the owner sent it,
+with the SHA-256 of those bytes as the template defines them, and re-read it at every resume. A
+message that still carries an `OWNER CHOICE` marker is not a launch: stop. Resolve policy for kickoff and commit in the run worktree. Pin `main`, create the
 integration branch `cohort/<slug>` from it with one push, and record both commits. Prepare the
 locked environment. Give the run a writable cache root under the run's scratch folder. Point a
 tool cache at it (`XDG_CACHE_HOME`, `UV_CACHE_DIR`, `npm_config_cache`, `HF_HOME`) only when
@@ -186,33 +188,50 @@ not verified.
 
 Land runs in a fresh session that has none of the run's conversation. The owner opens it with
 `cohort land <cohort-dir>`; the launch message saved in the ledger is its authority. It reads
-only the cohort directory, the repository and the forge. Once the run has ended and its worker
-has stopped writing, the land session is the only writer of the integration branch.
+only the cohort directory, the repository and the forge. Once the run worker has stopped
+writing, the land session is the only writer of the integration branch. Launching land on the
+other host from the run is how the whole-change review becomes a cross-host review.
 
-1. **Preflight.** Read the verbatim launch message from the ledger and verify its SHA-256.
-   Where `landing.md` or `launch.md` differs from it, the ledger copy governs; record the
-   difference. Read `landing.md`, `report.md` and the ledger. Verify that every slice in
-   `cohort.md` is settled, unless `decisions.md` records the owner's cut of the rest; that the
-   integration branch head equals the last settled slice head; and that `main` contains the
-   base. A run that ended at a stop without such a cut is not landed.
-2. **Open the landing pull request** from the integration branch to `main` as a draft, through
+1. **Setup.** Verify the run worker and its execution sessions have stopped writing, as the
+   [runtime contract](references/runtime.md) requires for a resume; unknown state is a stop.
+   Detach the run worktree from the integration branch (`git -C <run worktree> switch
+   --detach`), since Git checks a branch out in one worktree only, then create the land
+   worktree on `cohort/<slug>`, provision the workflow bundle and resolve policy there.
+2. **Preflight.** Read the launch message from the ledger's launch block and verify its SHA-256;
+   a mismatch is a stop. Where `landing.md` or `launch.md` differs from it, the ledger copy
+   governs; record the difference in the ledger's land section. Read `landing.md`, `report.md`
+   and the ledger. Verify that every slice in `cohort.md` is settled, unless a cut is recorded
+   as described below; that `main` contains the base; and that the integration branch head
+   equals the last settled slice head, or descends from it only through commits the ledger's
+   land section records. A run that ended at a stop without a recorded cut is not landed.
+3. **Cut.** The owner may answer a halt by cutting the remaining slices. The land session copies
+   that answer verbatim, with its date and the halt it answers, into the Cuts section of
+   `decisions.md`. Commits of a cut slice already on the integration branch are reverted there
+   with one revert commit per cut slice, recorded in the land section; the branch is never
+   rewound.
+4. **Open the landing pull request** from the integration branch to `main` as a draft, through
    the commit procedure. Its body lists the tickets, the slices and the release classification.
-3. **Checks.** Wait for the full CI run on the landing head; it must pass. A failed job is
-   rerun once; if it fails again, run the same check at the base and record a base defect when
-   it fails there too. A defect in the change is repaired on the integration branch under the
-   commit procedure, and the checks run again.
-4. **Whole-change review.** Run converge-review on the landing pull request: a fresh reviewer
+5. **Checks.** Wait for the full CI run on the landing head; it must pass. A failed job is
+   rerun once; if it fails again, run the same check at the base. A defect in the change is
+   repaired on the integration branch under the commit procedure, recorded in the land section,
+   and the checks run again. A check that fails at the base too is a stop: record the base
+   defect and write a halt report.
+6. **Whole-change review.** Run converge-review on the landing pull request: a fresh reviewer
    over the entire change, in addition to any per-slice review. This review cannot be waived.
-5. **Deployment review.** When the change touches deployment, infrastructure or a migration, by
+7. **Deployment review.** When the change touches deployment, infrastructure or a migration, by
    the path or semantic triggers of the [checks procedure](../checks.md), run the Azure deploy
    review on the landing head. It cannot be waived.
-6. **Merge.** When the launch message grants merge, merge through the merge procedure once the
+8. **Merge.** When the launch message grants merge, merge through the merge procedure once the
    pull request is `ready_for_merge`. Otherwise halt there and report.
-7. **Release.** Record the release status of the merged `main`. A release is tagged only by a
+9. **Release.** Record the release status of the merged `main`. A release is tagged only by a
    separately authorized owner action, and only after a review of the release change; that
    review cannot be waived.
-8. **Report.** Append the landing report to `report.md` and end by listing the tickets that are
-   landed and awaiting a live smoke test.
+10. **Report.** Append the landing report to `report.md` and end by listing the tickets that
+    are landed and awaiting a live smoke test.
+
+Land stops for the same three conditions as the run, and for the stops named in its steps. On
+compaction, restart or a new session it re-reads the launch message and the ledger, and resumes
+at the first step the land section does not record as done.
 
 Ticket closure, restarting the local SAGE server, deployment and smoke tests stay with the
 owner. Landing never closes a ticket.
@@ -226,10 +245,10 @@ has; such a feature is an optional accelerator.
 
 The ledger records which host, model and effort ran each phase, and which ran each review,
 requested and observed separately. Reviewing on the other host from the one that wrote the code
-is the recommended default for per-slice and whole-change review; the launch message may
-override it. Neither host adapter names a way for one host to dispatch a reviewer on the other,
-so a cross-host review is a review session the owner opens on the other host against the
-recorded range, and the launch message names a same-host fallback for when it is not opened.
+is the recommended default for the whole-change review: the owner launches land on the other
+host from the run, and land's reviewer is dispatched from there. The launch message may override
+it. Neither host adapter names a way for one host to dispatch a reviewer on the other, so
+per-slice review is dispatched on the run's host.
 
 ## Never
 

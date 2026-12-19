@@ -27,8 +27,8 @@ gives them. Verify the host supports no inherited author history; a conversation
 claim in the prompt does not prove it. Retain the returned handle and await actual terminal
 completion using supported facilities. Never invent resume or stop arguments; if a handle
 cannot be continued, retain partial evidence and dispatch a fresh context for the same scope.
-Set the cache environment variables in each shell invocation, since shell state does not carry
-between calls.
+When the run redirects a cache (only one whose default location is not writable), set that
+variable in each shell invocation, since shell state does not carry between calls.
 
 ## Reviewers
 

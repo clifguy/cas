@@ -97,10 +97,7 @@ def test_cohort_roster_covers_every_procedure_heading() -> None:
         if row["source_id"] == "specialized-cohort"
     }
     text = (ROOT / "docs/development/operations/cohort.md").read_text()
-    headings = {
-        line.lstrip("#").strip() for line in text.splitlines() if re.match(r"#{1,2} \S", line)
-    }
-    assert headings == rostered
+    assert _markdown_headings(text) == rostered
 
 
 def test_staged_profile_copy_matches_the_selected_profile() -> None:

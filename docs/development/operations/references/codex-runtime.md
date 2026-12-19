@@ -21,7 +21,8 @@ pre-launch checker and reviewers with `collaboration.spawn_agent`, `fork_turns="
 descriptive task name and the exact scoped prompt as `message`. Record the returned agent id;
 use exposed collaboration status/wait tools and retain terminal completion. Send a focused
 continuation through `followup_task` only when supported. Set the cache root inside the
-sandbox's writable roots, and set its environment variables on every execution.
+sandbox's writable roots. When the run redirects a cache (only one whose default location is not
+writable), set that variable on every execution.
 
 ## Reviewers
 

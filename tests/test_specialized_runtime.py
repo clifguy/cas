@@ -61,6 +61,21 @@ def test_cohort_merge_and_closure_stay_with_the_launch_grant_and_the_owner() -> 
     assert "When the launch message grants merge, merge through the merge procedure" in land
     assert "Otherwise halt there and report." in land
     assert "Landing never closes a ticket." in land
+    sentences = [s.strip() for s in " ".join(land.split()).split(". ")]
+    merge_sentences = [s for s in sentences if re.search(r"\bmerges?\b", s)]
+    assert merge_sentences == [
+        "**Merge.** When the launch message grants merge, merge through the merge procedure"
+        " once the pull request is `ready_for_merge`"
+    ]
+    for requirement in [
+        "Read the launch message from the ledger's launch block and verify its SHA-256;"
+        " a mismatch is a stop",
+        "the ledger copy governs",
+        "Verify that every slice in `cohort.md` is settled",
+        "A run that ended at a stop without a recorded cut is not landed.",
+        "This review cannot be waived.",
+    ]:
+        assert requirement in " ".join(land.split())
     assert "or closes a ticket." in cohort.split("## Never", 1)[1]
     templates = (OPS / "references/cohort-templates.md").read_text()
     launch = templates.split("## launch.md", 1)[1].split("\n## ", 1)[0]
@@ -68,6 +83,8 @@ def test_cohort_merge_and_closure_stay_with_the_launch_grant_and_the_owner() -> 
     assert "the draft landing pull request" in launch
     assert "4. Merge. <Merge is granted" in launch
     assert "Merge is not granted; landing halts at ready_for_merge.>" in launch
+    worker = templates.split("## worker.md", 1)[1].split("\n## ", 1)[0]
+    assert "run deployment workflows, merge, or answer for the owner." in " ".join(worker.split())
 
 
 def test_deploy_uses_selected_wait_mechanics() -> None:

@@ -58,6 +58,11 @@ Put to the owner on <date>, before launch. Briefs are written for the recommende
 ## Answers
 
 <the owner's answers, verbatim, with the date; empty until answered>
+
+## Cuts
+
+<owner answers to a halt that cut remaining slices, copied verbatim with date and halt number;
+none>
 ```
 
 ## briefs/<slice>.md
@@ -177,8 +182,9 @@ say the cohort is over.
    approved plan. Decisions: <ids answered, and any answer that differs from the
    recommendation>.
 2. Setup. The run worktree <host's worktree location>/cohort-<slug> and the land worktree
-   <host's worktree location>/cohort-<slug>-land on `cohort/<slug>`, each provisioned with the
-   installed workflow bundle; the locked environment; the cache root at <a path inside the
+   <host's worktree location>/cohort-<slug>-land on `cohort/<slug>`, created after the land
+   session detaches the run worktree from that branch, each provisioned with the installed
+   workflow bundle; the locked environment; the cache root at <a path inside the
    host's writable roots, outside the repository>.
 3. Publication. One push creating `cohort/<slug>` at `main` <commit>; pushes of
    `cohort/<slug>` by the run and, after the run has ended, by the land session; <per-slice
@@ -187,10 +193,9 @@ say the cohort is over.
    published.
 4. Merge. <Merge is granted for the landing pull request once it is ready_for_merge. |
    Merge is not granted; landing halts at ready_for_merge.>
-5. Review. Per-slice review <on | off>. Reviewer host: <other host, in a session I open |
-   override and why>. Settings: <model and effort requested>. Fallback when the other-host
-   session is not opened or the settings are unavailable: <same-host fresh reviewer with
-   settings>.
+5. Review. Per-slice review <on | off>, dispatched on the run's host. Whole-change review:
+   land launched on <other host | same host, and why>. Settings: <model and effort requested>.
+   Fallback when those settings are unavailable: <settings>.
 6. Findings. Base defects are recorded in the ledger, not ticketed during the run.
    <residuals accepted in advance, or none>.
 7. Release classification expected: <patch | minor> — <category>.
@@ -215,20 +220,23 @@ copy of the launch message governs where this plan differs from it.
 
 ## Phases
 
-0. Preflight: the ledger's launch message matches its SHA-256; every slice in `cohort.md` is
-   settled (or `decisions.md` records the owner's cut); integration head equals the last
-   settled slice; `main` contains the base.
-1. Draft landing pull request `cohort/<slug>` -> `main`; its body lists tickets, slices and the
+1. Setup: run worker stopped (evidence); run worktree detached; land worktree on
+   `cohort/<slug>`, bundle provisioned, policy resolved.
+2. Preflight: the ledger's launch message matches its SHA-256; every slice in `cohort.md` is
+   settled or cut; integration head equals the last settled slice or descends from it only by
+   recorded land commits; `main` contains the base.
+3. Cut: <none | revert commits for cut slices>.
+4. Draft landing pull request `cohort/<slug>` -> `main`; its body lists tickets, slices and the
    release classification.
-2. Full CI on the landing head, passing: rerun a failed job once, then test it at the base;
-   repair a defect in the change on `cohort/<slug>` and re-run.
-3. Whole-change review through converge-review. Not waivable.
-4. Azure deploy review: <required — trigger | not required — why>. Not waivable when required.
-5. Merge: as launch message item 4 states — <granted: merge procedure at ready_for_merge |
+5. Full CI on the landing head, passing: rerun a failed job once, then test it at the base;
+   repair a defect in the change on `cohort/<slug>` and re-run; a base failure is a stop.
+6. Whole-change review through converge-review, from land's host (<host>). Not waivable.
+7. Azure deploy review: <required — trigger | not required — why>. Not waivable when required.
+8. Merge: as launch message item 4 states — <granted: merge procedure at ready_for_merge |
    not granted: halt>.
-6. Release status of the merged `main`; tagging is a separate owner action after a release
+9. Release status of the merged `main`; tagging is a separate owner action after a release
    review.
-7. Landing report, ending with the tickets awaiting a live smoke test.
+10. Landing report, ending with the tickets awaiting a live smoke test.
 
 ## Owner actions after landing
 
@@ -254,7 +262,13 @@ Decisions put: <date> | Answered: <date>
 ## Run phase
 
 Host: <host> | Model: <model> | Effort: <effort> | Observed: <...>
-Launch message SHA-256: <hash> (verbatim copy below)
+Launch message SHA-256: <hash of the bytes between the fence lines below, as the owner sent
+them, with no trailing newline added>
+
+~~~~text
+<the launch message, exactly as sent>
+~~~~
+
 Main pinned: <commit> | Integration branch created at: <commit>
 Worktree: <path> | Cache root: <path>
 
@@ -272,6 +286,10 @@ Base defects: <or none>
 ## Land phase
 
 Host: <host> | Model: <model> | Effort: <effort> | Observed: <...>
+Run stopped: <evidence> | Land worktree: <path>
+Launch message hash verified: <yes> | Differences from landing.md or launch.md: <or none>
+Cut reverts: <commit per cut slice, or none> | Land commits: <commit — reason, or none>
+Steps done: <step numbers>
 Landing pull request: <url> | Head: <commit>
 CI: <run ids and result> | Whole-change review: <passes, outcome>
 Azure review: <result or not required> | Merge: <commit or halted at ready_for_merge>
@@ -280,7 +298,7 @@ Azure review: <result or not required> | Merge: <commit or halted at ready_for_m
 ## Halt report (appended to ledger.md)
 
 ```markdown
-### Halt <n> — slice <id> — <date>
+### Halt <n> — <slice id | land step n> — <date>
 
 Condition: <design mismatch | owner decision | outside authority>
 Evidence: <what was observed, with paths and commits>
