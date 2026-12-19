@@ -1,5 +1,6 @@
 """Vault-local inference and staging behavior (CAS-ADR-063)."""
 
+import json
 from datetime import datetime, timezone
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -8,6 +9,7 @@ from uuid import uuid4
 import pytest
 from psycopg import sql
 
+from sage.adapters.interfaces import EdgeTypeNotDefined, EdgeTypeNotWritable
 from sage.api.errors import SAGEError, VaultConfigValidationError
 from sage.mcp_server import _vaults
 from sage.models.edge_registry import EdgeTypeRegistry
@@ -741,6 +743,125 @@ async def test_reconcile_reports_only_new_writes(provision_client, monkeypatch, 
         assert replayed.targets_created == []
         stored, staged = await _rows(services)
         assert (len(stored), len(staged)) == ((1, 0) if tier == 1 else (0, 1))
+
+
+@pytest.fixture
+def backfill_run(minimal_config, tmp_path, monkeypatch):
+    from sage.models.enums import RationaleKind
+    from sage.services.identifier_mention_inference import PlannedIdentifierMention
+    from scripts import backfill_references_mentions as backfill
+
+    doc = SimpleNamespace(id=SOURCE, title="Source", doc_type="note")
+    stale = SimpleNamespace(
+        id="old", target_id="X", rationale_kind=RationaleKind.REFERENCES_MENTION
+    )
+    graph = SimpleNamespace(
+        query_documents=AsyncMock(return_value=([doc], 1)),
+        close=AsyncMock(),
+        delete_edge=AsyncMock(),
+        get_edges_by_source=AsyncMock(return_value=[stale]),
+    )
+    services = SimpleNamespace(
+        graph_store=graph,
+        content_store=SimpleNamespace(get_all_chunks=AsyncMock(return_value=[])),
+        graph_ops_service=SimpleNamespace(_edge_type_registry=None),
+    )
+    plans = [
+        PlannedIdentifierMention(SOURCE, target, target, "mention", "references", 1)
+        for target in ("A", "B")
+    ]
+    monkeypatch.setattr(backfill, "_load_vault_config", AsyncMock(return_value=minimal_config))
+    monkeypatch.setattr(backfill, "initialize_services", AsyncMock(return_value=services))
+    monkeypatch.setattr(backfill, "plan_identifier_mention_edges", AsyncMock(return_value=plans))
+    monkeypatch.setattr(backfill, "plan_reference_repair_targets", AsyncMock(return_value=plans))
+
+    async def run(outcomes, *, execute=True, reconcile=False):
+        writer = AsyncMock(side_effect=outcomes)
+        monkeypatch.setattr(backfill, "write_identifier_mention", writer)
+        audit = tmp_path / "audit.json"
+        args = SimpleNamespace(
+            vault=minimal_config.vault.id,
+            doc_type=None,
+            limit=None,
+            execute=execute,
+            reconcile=reconcile,
+            audit=str(audit),
+        )
+        status = await backfill.run(args)
+        graph.close.assert_awaited_once_with()
+        report = json.loads(audit.read_text())
+        return status, report["summary"], report["documents"][0], writer, graph
+
+    return run
+
+
+@pytest.mark.parametrize(
+    ("error", "reason", "detail"),
+    [
+        (RuntimeError("refused"), "edge_creation_failed", "refused"),
+        (
+            EdgeTypeNotWritable("references"),
+            "retired_edge_type",
+            "Edge type 'references' is retired",
+        ),
+        (
+            EdgeTypeNotDefined("references"),
+            "undeclared_edge_type",
+            "Vault does not define edge type 'references'",
+        ),
+    ],
+)
+async def test_backfill_counts_failed_writes_and_exits_nonzero(
+    backfill_run, capsys, error, reason, detail
+):
+    status, summary, doc, writer, _ = await backfill_run([True, error])
+    assert status == 1
+    assert writer.await_count == 2
+    assert summary["edges_planned_total"] == 2
+    assert summary["edges_created_total"] == summary["edges_failed_total"] == 1
+    assert doc["targets_created"] == ["A"]
+    assert doc["targets_failed"] == [
+        dict(target="B", edge_type="references", reason=reason, detail=detail)
+    ]
+    assert capsys.readouterr().err.splitlines() == [
+        "[backfill] FAILED: 1 write(s) failed in 1 document(s)."
+        " Re-run the same command to retry them."
+    ]
+
+
+async def test_backfill_reconcile_reports_a_failed_replacement(backfill_run):
+    status, summary, doc, _, graph = await backfill_run(
+        [True, RuntimeError("refused")], reconcile=True
+    )
+    assert status == 1
+    graph.delete_edge.assert_awaited_once_with("old")
+    assert doc["targets_deleted"] == ["X"]
+    assert doc["targets_created"] == ["A"]
+    assert doc["targets_failed"] == [
+        dict(target="B", edge_type="references", reason="edge_creation_failed", detail="refused")
+    ]
+    assert (
+        summary["edges_deleted_total"]
+        == summary["edges_created_total"]
+        == summary["edges_failed_total"]
+        == 1
+    )
+
+
+@pytest.mark.parametrize(("execute", "created"), [(False, None), (True, True), (True, False)])
+async def test_backfill_clean_and_dry_runs_exit_zero(backfill_run, capsys, execute, created):
+    status, summary, doc, writer, _ = await backfill_run(
+        [created, created] if execute else AssertionError("dry run wrote"), execute=execute
+    )
+    assert status == 0
+    assert summary.get("edges_failed_total", 0) == 0
+    assert "[backfill] FAILED" not in capsys.readouterr().err
+    if execute:
+        assert writer.await_count == 2
+    else:
+        writer.assert_not_awaited()
+    if not created:
+        assert doc["targets_created"] == []
 
 
 async def test_backfill_uses_configured_stack_for_storage(monkeypatch, tmp_path, config):
