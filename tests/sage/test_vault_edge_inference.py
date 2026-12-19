@@ -766,16 +766,20 @@ def backfill_run(minimal_config, tmp_path, monkeypatch):
         content_store=SimpleNamespace(get_all_chunks=AsyncMock(return_value=[])),
         graph_ops_service=SimpleNamespace(_edge_type_registry=None),
     )
-    plans = [
-        PlannedIdentifierMention(SOURCE, target, target, "mention", "references", 1)
-        for target in ("A", "B")
-    ]
     monkeypatch.setattr(backfill, "_load_vault_config", AsyncMock(return_value=minimal_config))
     monkeypatch.setattr(backfill, "initialize_services", AsyncMock(return_value=services))
-    monkeypatch.setattr(backfill, "plan_identifier_mention_edges", AsyncMock(return_value=plans))
-    monkeypatch.setattr(backfill, "plan_reference_repair_targets", AsyncMock(return_value=plans))
 
-    async def run(outcomes, *, execute=True, reconcile=False):
+    async def run(outcomes, *, execute=True, reconcile=False, targets=("A", "B")):
+        plans = [
+            PlannedIdentifierMention(SOURCE, target, target, "mention", "references", 1)
+            for target in targets
+        ]
+        monkeypatch.setattr(
+            backfill, "plan_identifier_mention_edges", AsyncMock(return_value=plans)
+        )
+        monkeypatch.setattr(
+            backfill, "plan_reference_repair_targets", AsyncMock(return_value=plans)
+        )
         writer = AsyncMock(side_effect=outcomes)
         monkeypatch.setattr(backfill, "write_identifier_mention", writer)
         audit = tmp_path / "audit.json"
@@ -862,6 +866,31 @@ async def test_backfill_clean_and_dry_runs_exit_zero(backfill_run, capsys, execu
         writer.assert_not_awaited()
     if not created:
         assert doc["targets_created"] == []
+
+
+@pytest.mark.parametrize("reconcile", [False, True])
+async def test_backfill_continues_after_refusals(backfill_run, caplog, capsys, reconcile):
+    targets = ("A", "B", "C")
+    status, summary, doc, writer, _ = await backfill_run(
+        [RuntimeError("first"), RuntimeError("second"), True],
+        reconcile=reconcile,
+        targets=targets,
+    )
+    assert status == 1
+    assert [call.args[0].target_doc_id for call in writer.await_args_list] == list(targets)
+    assert doc["targets_created"] == ["C"]
+    assert [failure["target"] for failure in doc["targets_failed"]] == ["A", "B"]
+    assert summary["edges_created_total"] == 1
+    assert summary["edges_failed_total"] == 2
+    assert "[backfill] FAILED: 2 write(s) failed in 1 document(s)." in capsys.readouterr().err
+    assert [
+        (record.levelname, record.getMessage())
+        for record in caplog.records
+        if record.name == "scripts.backfill_references_mentions"
+    ] == [
+        ("WARNING", f"Backfill skipped {SOURCE} -> A (references, edge_creation_failed): first"),
+        ("WARNING", f"Backfill skipped {SOURCE} -> B (references, edge_creation_failed): second"),
+    ]
 
 
 async def test_backfill_uses_configured_stack_for_storage(monkeypatch, tmp_path, config):
