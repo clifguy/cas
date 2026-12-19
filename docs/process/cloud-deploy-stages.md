@@ -242,5 +242,6 @@ one-time sequence:
 
 Every stage is idempotent. A re-run of any script reconciles rather than
 duplicating: the Entra script looks up before creating, the secret load sets a
-new version, the vault-source bootstrap tolerates a pre-existing grant, and the DNS emitter only reads and prints. Re-running the whole
-sequence on an already-converged tenant is a no-op that re-proves convergence.
+new version, the vault-source bootstrap tolerates a pre-existing grant, and
+the DNS emitter only reads and prints. Re-running the whole sequence on an
+already-converged tenant is a no-op that re-proves convergence.

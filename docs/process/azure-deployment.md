@@ -323,10 +323,10 @@ gh variable set SHAREPOINT_SITE_ID    --env "$ENVIRONMENT" --body "<site-id>"
 gh variable set SHAREPOINT_DRIVE_ID   --env "$ENVIRONMENT" --body "<drive-id>"
 # Preflight expectations. The list names every vault the deploy gate requires
 # the server to have registered, and the gate fails closed on a missing one.
-# Name only vaults this tenant actually has: at bring-up that is exactly
-# `cloud_validation`, the one vault the bring-up procedure creates.
-# Vaults added later through the
-# maintenance surface can be appended once they exist; a vault that only exists in
+# Name only vaults this tenant actually has: at bring-up that is
+# exactly `cloud_validation`, the one vault the bring-up procedure creates.
+# Vaults added later through the maintenance surface can be appended once
+# they exist; a vault that only exists in
 # a local development environment must never appear here, because the gate would
 # then fail closed on every deploy forever. Separate appended ids with a bare
 # comma and no spaces -- the gate splits on the comma alone, so a leading space
