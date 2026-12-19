@@ -270,6 +270,8 @@ def test_null_placeholders_are_not_retired_sections(
     Older configuration dumps recorded unset fields as explicit nulls. A
     non-null value still warns in the fixture loader and is refused on requests.
     """
+    from sage.config import without_null_retired_sections
+
     written = _with_null_placeholders(minimal_vault_config_dict)
     path = tmp_path / "vault_config.yaml"
     path.write_text(yaml.dump(written, sort_keys=False))
@@ -281,7 +283,7 @@ def test_null_placeholders_are_not_retired_sections(
     assert [r for r in caplog.records if "is retired and ignored" in r.getMessage()] == []
     assert not any(_carries(config.model_dump(), key) for key in _EDITOR_MODEL_KEYS)
 
-    _validate_config(copy.deepcopy(written))
+    _validate_config(without_null_retired_sections(written))
 
     valued = copy.deepcopy(written)
     valued["vault"]["members"] = copy.deepcopy(_MEMBERS)
@@ -293,8 +295,10 @@ def test_null_placeholders_are_not_retired_sections(
     assert [
         r for r in caplog.records if "'vault.members' is retired and ignored" in r.getMessage()
     ] != []
-    with pytest.raises(VaultConfigValidationError):
-        _validate_config(valued)
+    with pytest.raises(VaultConfigValidationError) as exc:
+        _validate_config(without_null_retired_sections(valued))
+    [message] = exc.value.detail["errors"]
+    assert message.startswith("'vault.members' is retired: ")
 
 
 @pytest.mark.parametrize(
