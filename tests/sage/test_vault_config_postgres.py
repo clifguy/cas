@@ -739,6 +739,10 @@ async def test_config_update_locks_documents_before_definitions(
                     if await waiting.fetchone():
                         break
                     await asyncio.sleep(0.02)
+                else:
+                    # The only conclusive no-wait path is an update that already
+                    # committed without needing the locked documents table.
+                    assert (await row(observer))[1] == 2, "update never reached the index build"
                 await connection.execute(
                     "LOCK TABLE b3_vault.edge_type_definitions IN SHARE ROW EXCLUSIVE MODE"
                 )
@@ -752,21 +756,23 @@ async def test_config_update_locks_documents_before_definitions(
 
 async def test_losing_create_builds_no_unique_index(connection, config, tmp_path):
     from sage.api.errors import VaultAlreadyExistsError
-    from tests.sage.test_tier3_unique_activation import _doc_types
+    from tests.sage.test_tier3_unique_activation import _declared_unique_keys, _doc_types
 
     async with serving(tmp_path):
         entered = asyncio.Barrier(2)
         won = asyncio.Event()
         winner_registry = {}
 
-        async def initialize_first(*args, **kwargs):
+        async def initialize_first(candidate, **kwargs):
             await entered.wait()
-            return await mcp_init.initialize_services(*args, **kwargs)
+            assert not _declared_unique_keys(candidate.model_dump())
+            return await mcp_init.initialize_services(candidate, **kwargs)
 
-        async def initialize_second(*args, **kwargs):
+        async def initialize_second(candidate, **kwargs):
             await entered.wait()
             await won.wait()
-            return await mcp_init.initialize_services(*args, **kwargs)
+            assert _declared_unique_keys(candidate.model_dump()) == ["ticket_id"]
+            return await mcp_init.initialize_services(candidate, **kwargs)
 
         first = VaultRegistryService(winner_registry, initialize_first)
         second = VaultRegistryService({}, initialize_second)

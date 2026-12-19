@@ -979,12 +979,14 @@ async def test_reload_that_read_an_older_generation_leaves_the_newer_index(
             _,
         ),
     ):
+        old = app.state.vault_registry[VAULT]
         reload_task = tasks.create_task(registry.reload_vault(VAULT))
         await snapshot.wait()
         update = tasks.create_task(_put_doc_types(client, _doc_types(unique=True)))
         await committed.wait()
         resume.set()
         await reload_task
+        assert app.state.vault_registry[VAULT] is not old
         await _assert_duplicate_refused(app, client, tmp_vault_dir)
     assert update.result().status_code == 200
 
@@ -1007,6 +1009,7 @@ async def test_withdrawn_key_index_is_dropped_with_the_commit(
         await committed.wait()
         stored, generation = await registry._provisioner().read_vault_config(VAULT)
         assert generation == 3 and not _declared_unique_keys(stored)
+        assert app.state.vault_registry[VAULT].config_generation == 2
         assert not await _index_exists(app)
     assert update.result().status_code == 200
     for name in ("a.md", "b.md"):
@@ -1024,7 +1027,12 @@ async def test_load_without_a_generation_changes_no_index_of_a_stored_vault(
     config = VaultConfig.model_validate(
         {**base_config_dict, "document_types": _doc_types(unique=not stored_unique)}
     )
-    await close_vault_services(await initialize_services(config))
+    loaded = await initialize_services(config)
+    try:
+        keys = _declared_unique_keys(loaded.config.model_dump())
+        assert keys == (None if stored_unique else ["ticket_id"])
+    finally:
+        await close_vault_services(loaded)
     assert await _index_exists(app) is stored_unique
 
 
@@ -1041,6 +1049,7 @@ async def test_update_response_is_the_account_at_its_commit(
         declaration = await _put_doc_types(client, doc_types)
         assert declaration.status_code == 200, declaration.text
         assert declaration.json()["config_version"] == "2"
+        assert await _index_exists(app)
         doc_types["doc_types"].append({"value": "report", "label": "Report"})
     committed_generation = 3 if retained else 2
     async with (
@@ -1060,6 +1069,7 @@ async def test_update_response_is_the_account_at_its_commit(
         without_key = _doc_types(unique=False)
         if retained:
             without_key["doc_types"].append({"value": "report", "label": "Report"})
+        assert app.state.vault_registry[VAULT].config_generation == generation - 1
         withdrawal = await _put_doc_types(client, without_key)
         assert withdrawal.status_code == 200, withdrawal.text
         assert withdrawal.json()["config_version"] == str(committed_generation + 1)
@@ -1069,6 +1079,13 @@ async def test_update_response_is_the_account_at_its_commit(
         if write_duplicates:
             for name in ("a.md", "b.md"):
                 await _ingest_ok(client, tmp_vault_dir, name, "T-0001")
+        store = app.state.vault_registry[VAULT].graph_store
+        holders = await store.find_chain_heads_with_tier3_value("ticket", "ticket_id")
+        if write_duplicates:
+            ((value, ids),) = holders
+            assert value == "T-0001" and len(set(ids)) == 2
+        else:
+            assert holders == []
 
     assert update.result().status_code == 200, update.result().text
     result = update.result().json()
@@ -1079,6 +1096,53 @@ async def test_update_response_is_the_account_at_its_commit(
     served = (await client.get(f"/sage_vaults/{VAULT}/config")).json()
     assert served["config_version"] == str(committed_generation + 1)
     assert not _declared_unique_keys(served)
+    assert not await _index_exists(app)
+
+
+async def test_superseded_install_preserves_the_committed_collision(
+    inactive_vault, app, client, monkeypatch
+):
+    registry = app.state.vault_registry_service
+    provisioner = registry._provisioner()
+    doc_types = _doc_types(unique=True)
+    doc_types["doc_types"].append({"value": "report", "label": "Report"})
+    async with (
+        asyncio.timeout(20),
+        asyncio.TaskGroup() as tasks,
+        paused_config_call(monkeypatch, registry, "install_config_replacement", before=True) as (
+            committed,
+            _,
+        ),
+    ):
+        update = tasks.create_task(_put_doc_types(client, doc_types))
+        await committed.wait()
+        stored, generation = await provisioner.read_vault_config(VAULT)
+        assert generation == 3 and _declared_unique_keys(stored) == ["ticket_id"]
+        assert stored["document_types"]["doc_types"][-1]["value"] == "report"
+        assert not await _index_exists(app)
+
+        without_key = _doc_types(unique=False)
+        without_key["doc_types"].append({"value": "report", "label": "Report"})
+        assert app.state.vault_registry[VAULT].config_generation == generation - 1
+        withdrawal = await _put_doc_types(client, without_key)
+        assert withdrawal.status_code == 200, withdrawal.text
+        assert withdrawal.json()["config_version"] == "4"
+        served = (await client.get(f"/sage_vaults/{VAULT}/config")).json()
+        assert served["config_version"] == "4" and not _declared_unique_keys(served)
+
+    assert update.result().status_code == 200, update.result().text
+    result = update.result().json()
+    assert result["config_version"] == "3"
+    assert result["tier3_uniqueness_activations"] == []
+    assert result["tier3_uniqueness_collisions"] == [
+        {
+            "doc_type": "ticket",
+            "field": "ticket_id",
+            "value": "T-0001",
+            "document_ids": sorted([inactive_vault["a"], inactive_vault["b"]]),
+        }
+    ]
+    assert (await client.get(f"/sage_vaults/{VAULT}/config")).json() == served
     assert not await _index_exists(app)
 
 
@@ -1122,6 +1186,7 @@ async def test_unrelated_update_builds_a_clean_earlier_declaration(
     ):
         update = tasks.create_task(_put_doc_types(client, doc_types))
         await committed.wait()
+        assert app.state.vault_registry[VAULT].config_generation == 2
         assert await _index_exists(app)
     assert update.result().status_code == 200, update.result().text
     result = update.result().json()
