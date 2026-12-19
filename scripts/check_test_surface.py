@@ -158,6 +158,14 @@ _CONFORMANCE_STREAMS: Final[str] = (
 )
 
 KNOWN_TEST_REMOVALS: Final[dict[str, str]] = {
+    **{
+        "tests/sage/test_graph_store_seam.py::"
+        + name: "Only the vault storage provisioner counts edge type uses, outside the graph port"
+        for name in (
+            "test_concrete_signature_matches_port[count_edge_type_uses]",
+            "test_stub_signature_matches_port[count_edge_type_uses]",
+        )
+    },
     "tests/sage/test_tier3_unique_activation.py::"
     "test_create_vault_retries_a_build_that_failed_at_load": (
         "Unique indexes are built once inside the creation transaction (CAS-ADR-063)"
