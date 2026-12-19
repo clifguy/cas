@@ -59,8 +59,11 @@ the exact candidate, including both rename endpoints and authorized new paths.
 ## Approved candidate decisions
 
 The owner approved expanded substantive-review coverage, the shared three-round
-stopping rule and revised disposition-only D4. These rules took effect with the
+ceiling and revised disposition-only D4. These rules took effect with the
 coordinated authority transition and govern all CAS work under this profile.
+Within that ceiling, CAS replaces the shared stopping decisions with its own
+stopping rule in [review records](review-records.md), the governing
+statement of when another review round runs.
 
 ## Evidence boundary
 

@@ -31,8 +31,22 @@ cumulative candidate and dispatch provenance. Each numbered finding uses:
 ### <N>. <CONFIRMED | PLAUSIBLE | REFUTED | NO VERDICT> — <claim>
 
 **Severity:** <low | medium | high>
+**Origin:** <introduced | pre-existing | unknown | none>
 Category: <category>
 ```
+
+Origin is judged against the merge base of the reviewed candidate, never against an
+earlier round. A finding is `pre-existing` when the same failure is reachable and
+reproduces unchanged at the merge base; every other established case is `introduced`,
+including a defect the branch adds, alters, worsens, newly exposes or copies to a new
+site, a defect in the branch's own commits that an earlier round missed, and a failure the
+branch set out to fix that still reproduces, since the branch's claim to fix it is new.
+Cite the
+evidence either way. Use `unknown` only when neither could be established, and say
+what is missing. This field is separate from the shared evidence contract's attribution
+of a later finding to an earlier round's fix: that attribution is still recorded, and
+does not change `Origin`. A `REFUTED` or `NO VERDICT` entry asserts no defect and
+carries `**Origin:** none`.
 
 Follow with concrete file:line evidence. CONFIRMED means exercised or verified;
 PLAUSIBLE names an unexercised mechanism. Close with deliberately excluded work.
@@ -81,19 +95,84 @@ Substantive workflow, policy, tooling, tests and code require independent cumula
 review. Existing contract/longstanding-defect/struggle triggers remain risk cues.
 An editorial exception or exact-scope owner waiver is recorded explicitly.
 
-Use the verified shared `project-policy/policies/review-cycle.md` as the
-complete stopping contract, including evidence, scope and self-introduced-defect
-disclosure. The following summary does not narrow that contract: at round 1, no fix converges;
-a fix with all-low findings converges; a fix plus above-low findings proceeds. At
-round 2 and every later authorized round, blocking recommendation, failure-record nomination or an in-scope
-production-code finding means not settled; otherwise converge. Production excludes
-tests, test support, conformance gates, CI, Dockerfiles, schema descriptions and prose/records.
-Account for and test permitted fixes even when no further pass is required. Record
-reviewed and resulting revisions separately. Never impose re-review after every fix.
-Ask before round 4 and each later round. Resumes/handoffs/fixes do not reset the count.
+### Stopping rule
 
-Every disposition ends with `**Cycle state:** <converged | not settled> — <signal>.`
-At not-settled round 2+, repeated CONFIRMED classes at a different site also carry
+This rule is CAS owner policy. It replaces the stopping decisions and continuation
+signals of the shared `project-policy/policies/review-cycle.md`; that contract still
+governs authorization, counting, required evidence, the round-4 ask, self-introduced-defect
+disclosure and the separate recording of reviewed and resulting revisions.
+
+After every round's disposition, round 1 included, another full independent review
+round runs only when the review just completed:
+
+- made a blocking recommendation, or
+- reported a `CONFIRMED` or `PLAUSIBLE` finding of `medium` or `high` severity whose
+  origin is `introduced`.
+
+Nothing else continues the cycle. `REFUTED` and `NO VERDICT` entries, low-severity
+findings, and findings of any severity that are `pre-existing` are settled at
+disposition: repaired, declined, or ticketed under the deferral conditions above. A
+failure-record nomination is still made and recorded, and does not by itself continue
+the cycle. A finding's surface (production code, tests, gates, CI or prose) does not
+affect the decision. The rule reads what the review reported, not whether the
+disposition repaired it. A finding the reviewer withdraws when assessing a decline is
+read as `REFUTED`; a decline the reviewer does not accept leaves the finding as reported.
+
+A missing severity, origin or blocking recommendation is unknown, never `low`,
+`pre-existing` or "no". Resolve it before applying the rule. Severity and the blocking
+recommendation come from the reviewer only. Origin comes from the reviewer, or the
+author establishes it from the merge base with cited evidence; when the author
+establishes `pre-existing` for a `medium` or `high` finding, the reviewer assesses it as
+for a decline. Until then the round is undecided and the cycle is not ready.
+
+This rule takes effect when it reaches the default branch. A cycle already in progress
+then finishes under the rule it started under unless the owner elects this rule for
+that cycle. If the owner does, the origin of each finding from earlier reviews is
+established as described above before the rule is applied.
+
+Every finding is still reported with its severity and origin, and dispositioned.
+Account for and test every disposition fix, including fixes that no further round
+reviews, and record the reviewed and resulting revisions separately. Continue
+automatically through round 3; ask the owner before round 4 and each later round, one
+round per approval. Resumes, handoffs and fixes do not reset the count. Convergence is
+neither zero findings nor permission to merge.
+
+Worked cases:
+
+| Round | What the review reported | Decision |
+|---|---|---|
+| 2 | One `low` finding, `introduced`, on production code | Converged |
+| 2 | One `medium` finding, `pre-existing` | Converged; the finding is repaired, declined or ticketed |
+| 2 | One `medium` finding, `introduced` | Another round |
+| Any | A blocking recommendation and no `medium`/`high` `introduced` finding | Another round |
+| 2 | A finding whose origin was not established | Undecided until the origin is established |
+| 1 | Only `low` findings, all `introduced`, fixed at disposition | Converged |
+| 2 | One `high` finding, `introduced`, in a test | Another round |
+| 2 | One `medium` finding in the branch's first commit that round 1 missed | `introduced`; another round |
+| 2 | One `high` finding: the failure the branch set out to fix still reproduces | `introduced`; another round |
+| 2 | One `medium` `REFUTED` entry | Converged; the entry is declined |
+
+### Cycle state
+
+Every disposition ends with one of these lines. Where more than one signal or unknown
+applies, name each, separated by `; `, and list every finding number it covers.
+
+- `**Cycle state:** converged — no signal.`
+- `**Cycle state:** not settled — blocking recommendation.`
+- `**Cycle state:** not settled — introduced <medium | high> finding (#<N>[, #<N>…]).`
+- `**Cycle state:** undecided — <severity | origin> unknown (#<N>[, #<N>…]).`
+- `**Cycle state:** undecided — blocking recommendation unknown.`
+- `**Cycle state:** blocked — <prerequisite> pending.`
+
+`not settled` is the only state that runs another round. `blocked` means no signal is
+present but a convergence prerequisite of the shared contract is unmet, such as a
+pending reviewer assessment, owner decision or failing check; no round runs, and the
+line is rewritten once the prerequisite is met. When an earlier fix in the same cycle
+introduced a CONFIRMED defect and the round converges, append
+` (self-introduced defect at pass <N>)` before the final period, as in
+`**Cycle state:** converged — no signal (self-introduced defect at pass <N>).`
+On a not-settled round, CONFIRMED findings that repeat a class from the previous round at
+a different site also carry
 `**Class:** <class> — the fix addressed <the instance | the class>.`
 These rules govern all CAS work under this profile.
 
