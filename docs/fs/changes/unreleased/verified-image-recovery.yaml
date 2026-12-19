@@ -6,7 +6,8 @@ summary: >-
 for_callers: >-
   The one-time vault conversion is retired. Omit all recovery inputs for a
   normal forward deployment. For image rollback, verify data compatibility
-  and select a successful deployment run and attempt from the same tenant.
+  and select a successful forward deployment in the same GitHub Environment
+  using its workflow run ID and exact attempt.
   For a patched image pair, also supply its successful preparation reference.
   Rollback rechecks the images under current scan policy and leaves committed
   data changes in place.
