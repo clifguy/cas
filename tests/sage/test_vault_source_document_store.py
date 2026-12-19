@@ -1691,30 +1691,45 @@ def test_list_sources_follows_every_continuation_page():
 @pytest.mark.parametrize(
     "case", ["host", "repeat", 404, 500, 302, "missing", "type", "empty", "fragment", "userinfo"]
 )
-def test_list_sources_refuses_a_listing_it_cannot_complete(case):
+def test_list_sources_refuses_a_listing_it_cannot_complete(case, monkeypatch):
+    root = (
+        f"https://graph.microsoft.com/v1.0/sites/{_SITE}/drives/{_DRIVE}/root:/vaults/v:/children"
+    )
+    next_page = "https://graph.microsoft.com/next"
+    requests = []
+
     def handler(request):
+        requests.append(str(request.url))
         assert request.url.host == "graph.microsoft.com"
-        if request.url.path == "/next":
-            if isinstance(case, int):
-                return httpx.Response(case, json={"value": []})
-            if case == "missing":
-                return httpx.Response(200, json={})
+        assert len(requests) <= 2, "listing followed a forbidden link"
+        if len(requests) == 1:
+            link = next_page
+        elif case == 302:
+            return httpx.Response(
+                302, headers={"Location": "https://graph.microsoft.com/other"}, json={"value": []}
+            )
+        elif isinstance(case, int):
+            return httpx.Response(case, json={"value": []})
+        elif case == "missing":
+            return httpx.Response(200, json={})
+        else:
             link = {
                 "host": "https://other.example/more",
-                "repeat": first[0],
+                "repeat": root,
                 "type": 5,
                 "empty": "",
                 "fragment": "https://graph.microsoft.com/x#f",
                 "userinfo": "https://user@graph.microsoft.com/y",
             }[case]
-        else:
-            first.append(str(request.url))
-            link = "https://graph.microsoft.com/next"
         return httpx.Response(200, json={"value": [], "@odata.nextLink": link})
 
-    first = []
-    with pytest.raises(SourceStoreRefusalError):
-        _client(handler).list_sources("v")
+    client = _built_client(handler, monkeypatch)
+    try:
+        with pytest.raises(SourceStoreRefusalError):
+            client.list_sources("v")
+        assert requests == [root, next_page]
+    finally:
+        client.close()
 
 
 @pytest.mark.parametrize("root", [True, False])

@@ -18,14 +18,18 @@ summary: >-
 for_callers: >-
   Creating a vault whose id is longer than 63 characters is refused with
   vault_config_validation_error. Such an id was stored under a truncated
-  schema name that a second id could address. create_vault and
-  update_vault_config now refuse a configuration key they do not know, at
-  the top level or in a typed section (vault, document_types, lifecycle,
-  abstraction, retrieval_health, timing), with
-  vault_config_validation_error naming each key; such a key was accepted
-  and dropped, so a mistyped setting reported success and did nothing.
-  Keys inside metadata_extraction and edge_inference are unaffected. A
-  configuration read from get_vault_config can be sent back unchanged.
+  schema name that a second id could address. create_vault refuses unknown
+  top-level configuration keys. Both create_vault and update_vault_config
+  refuse unknown keys inside typed sections (vault, document_types,
+  lifecycle, abstraction, retrieval_health, timing). These refusals use
+  vault_config_validation_error and name each key. Previously a mistyped
+  setting could report success and do nothing. Keys inside
+  metadata_extraction and edge_inference are unaffected.
+  You can send each section from get_vault_config back unchanged.
+  On update, omit config_version or pass its value as expected_config_version.
+  Unknown top-level update parameters, including config_version, return
+  unknown_parameter. On create, you can leave config_version in the copied
+  configuration.
   Both take effect without a deprecation window under the data-integrity
   exemption.
 exemption:
