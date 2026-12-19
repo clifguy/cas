@@ -7,7 +7,7 @@ metadata:
 
 # CAS azure-deploy-review
 
-Distribution source entry point. Operational use requires the coordinated activation receipt.
+Distribution source entry point.
 Resolve the intended project root, then read the compatible shared project-policy
 skill and resolve the actual containing operation (`commit` for standalone review).
 For an explicit semantic or standalone review omitted by path filtering, read

@@ -55,10 +55,9 @@ def test_core_operations_have_required_project_policy() -> None:
     assert policy["source"]["path"] == "docs/development/project-policy.md"
     for binding in bindings:
         assert binding["required"] is True
-        if binding["id"] == "cas-activation-receipt":
-            assert binding["source"]["path"] == ".development-skills/activation-receipt.md"
-        else:
-            assert (ROOT / binding["source"]["path"]).is_file()
+        # Every required binding names a tracked procedure, so a fresh worktree
+        # resolves without any locally supplied evidence file.
+        assert (ROOT / binding["source"]["path"]).is_file(), binding["id"]
 
 
 def test_review_replaces_only_supported_review_operations() -> None:
@@ -74,7 +73,7 @@ def test_review_replaces_only_supported_review_operations() -> None:
 def test_ticketing_selects_ticket_procedure_without_enabling_triage_on_writes() -> None:
     bindings = profile()["bindings"]
     selected = [item for item in bindings if "ticketing" in item["operations"]]
-    assert {item["id"] for item in selected} == {"cas-ticketing", "cas-activation-receipt"}
+    assert {item["id"] for item in selected} == {"cas-ticketing"}
     assert selected[0]["composition"] == "supplement"
     assert selected[0]["source"]["path"] == "docs/development/ticket-procedures.md"
     assert not any("next" in item["operations"] for item in bindings)
@@ -180,16 +179,62 @@ def test_azure_scope_copies_match_the_selected_profile() -> None:
     assert next(i for i in staged if i["id"] == "cas-azure-review")["paths"] == _azure_paths()
 
 
-def test_candidate_selection_is_explicit_and_live_activation_fails_closed() -> None:
+# A statement that operational use depends on the local activation receipt (now an
+# unread installation log). Whitespace is collapsed first, so a statement wrapped
+# across lines is still caught.
+# A period counts as a sentence boundary only before whitespace or the end, so a
+# path such as ``.development-skills/`` stays inside its sentence.
+_IN_SENTENCE = r"(?:[^.]|\.(?=\S)){0,80}"
+RECEIPT_GATE = re.compile(
+    rf"(?:requires?|gates?|blocks?|fails? closed){_IN_SENTENCE}activation[ -]receipt"
+    rf"|activation[ -]receipt{_IN_SENTENCE}(?:gates|blocks|is required|applies)"
+    r"|(?:un)?verified (?:activation[ -])?receipt"
+    rf"|\breceipt{_IN_SENTENCE}(?:gates|blocks|fails closed)",
+    re.IGNORECASE,
+)
+
+
+def _receipt_gate_sources() -> list[Path]:
+    development = ROOT / "docs/development"
+    return [
+        ROOT / "CLAUDE.md",
+        ROOT / "docs/sage-skill/README.md",
+        *(path for path in sorted(development.rglob("*.md")) if not path.is_relative_to(PROPOSED)),
+    ]
+
+
+def test_candidate_selection_is_explicit_and_needs_no_activation_receipt() -> None:
     guide = (ROOT / "CLAUDE.md").read_text()
     assert "docs/development/project-policy.md" in guide
     assert ".development-skills/project.json" in guide
     assert "cas-triage" in guide and "declared_in" in guide
-    bindings = profile()["bindings"]
-    receipt = next(row for row in bindings if row["id"] == "cas-activation-receipt")
-    assert receipt["required"] is True
-    assert set(receipt["operations"]) == {op for row in bindings for op in row["operations"]}
-    assert receipt["source"]["path"] == ".development-skills/activation-receipt.md"
+    for binding in profile()["bindings"]:
+        assert "activation-receipt" not in binding["source"]["path"], binding["id"]
+        assert binding["responsibility"] != "cas-activation", binding["id"]
+    gated = []
+    for path in _receipt_gate_sources():
+        text = " ".join(path.read_text().split())
+        gated += [f"{path.relative_to(ROOT)}: {m.group(0)}" for m in RECEIPT_GATE.finditer(text)]
+    assert not gated, gated
+
+
+def test_receipt_gate_pattern_catches_the_retired_wording() -> None:
+    retired = (
+        "Selected procedure. Operational use requires a verified\n"
+        "`.development-skills/activation-receipt.md` in the intended worktree.",
+        "Operational use requires the coordinated activation receipt.",
+        "The required activation receipt gates operational use.",
+        "Missing or unverified receipt blocks use.",
+        "These rules govern wherever a verified receipt applies.",
+    )
+    for text in retired:
+        assert RECEIPT_GATE.search(" ".join(text.split())), text
+    for text in (
+        "New entries go to the installation log.",
+        "publication receipts identify their hashes.",
+        "Never paste receipts into a PR.",
+    ):
+        assert not RECEIPT_GATE.search(text), text
 
 
 def test_azure_scope_covers_declared_python_execution_roots() -> None:
@@ -261,4 +306,4 @@ def test_policy_conformance_accepts_both_activation_states(
     assert receipt.exists() is receipt_present
     monkeypatch.setattr(__import__(__name__, fromlist=["ROOT"]), "ROOT", tmp_path)
     test_core_operations_have_required_project_policy()
-    test_candidate_selection_is_explicit_and_live_activation_fails_closed()
+    test_candidate_selection_is_explicit_and_needs_no_activation_receipt()

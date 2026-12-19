@@ -1,14 +1,14 @@
 # CAS project policy
 
-Selected procedure. Operational use requires a verified `.development-skills/activation-receipt.md` in the intended worktree; see [authority transition](authority-transition.md).
+Selected procedure.
 
 ## Responsibilities
 
 The selected profile uses the shared v3 operation vocabulary without project-name
 dispatch. Each of kickoff, commit, review-pr, disposition, converge-review, merge,
 push and pull-request receives this required supplement. Resolve again in the
-intended worktree at each operation boundary; a prior checkout's receipt is not
-authority here. Read every required selected procedure and retain its byte identity.
+intended worktree at each operation boundary. Read every required selected
+procedure and retain its byte identity.
 Missing or conflicting authority blocks only its dependent operation, with the
 unresolved path/responsibility reported. Never turn required into optional to pass.
 
@@ -46,7 +46,7 @@ that step, not unrelated local work. Keep the existing working transfer procedur
 until its separately verified replacement is adopted. New personal SAGE consumer
 packages follow the explicit build and cutover binding in
 [workflow distribution](distribution/README.md); this source selection does not
-replace an existing receipt-selected compatibility installation.
+replace an existing installation.
 
 Ticketing, Azure and specialized delivery remain sibling responsibilities; their
 interfaces are recorded in the selected repository guide and
@@ -60,7 +60,7 @@ the exact candidate, including both rename endpoints and authorized new paths.
 
 The owner approved expanded substantive-review coverage, the shared three-round
 stopping rule and revised disposition-only D4. These rules took effect with the
-coordinated authority transition and govern wherever a verified receipt applies.
+coordinated authority transition and govern all CAS work under this profile.
 
 ## Evidence boundary
 

@@ -63,21 +63,14 @@ fall back to a same-named global skill when a selected dependency is missing.
 The canonical `.claude/skills/cas-code-review/SKILL.md` and its existing pointer
 remain authoritative for code review.
 
-Operational use requires `.development-skills/activation-receipt.md`, a required
-binding. It records the owner's exact
-activation decision, installed manifest identity, canonical source identity and
-fresh live authority heads/readbacks after the coordinated cutover. Missing or
-unverified receipt blocks use, not preparation or independent review under the
-still-effective pre-adoption policy. Source presence and package verification do
-not establish activation. See `docs/development/authority-transition.md`.
-
-The one-time publication and merge of this exact coordinated activation candidate
-may also use the retained pre-adoption workflow, when separately authorized by the
-owner. Refresh its still-effective live authorities and satisfy its review/check
-requirements for the exact candidate before acting. This exception publishes the
-transition source only; it does not authorize installation, SAGE supersession or
-normal work through the selected new workflow. Those routes still require the
-verified activation receipt. Publication and merge are not authorized by this text.
+A new worktree needs no local evidence file before work starts. The installer's
+verification refuses an installed bundle whose files differ from its package
+manifest, and the build refuses a personal SAGE dependency whose manifest does not
+match the digest pinned in `docs/development/distribution/README.md`. Each
+installation, upgrade and rollback is recorded in the checkout's git-ignored
+installation log, `.development-skills/installation-log.md`, which no workflow
+operation reads. See `docs/development/authority-transition.md` for the history
+of the cutover.
 
 For `/next` only, resolve `ticketing` and add the required source-backed supplement
 `cas-triage` with responsibility `triage-procedure`, composition `supplement`,

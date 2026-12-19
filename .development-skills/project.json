@@ -219,30 +219,6 @@
         "kind": "file",
         "path": "docs/development/operations/batch.md"
       }
-    },
-    {
-      "id": "cas-activation-receipt",
-      "operations": [
-        "batch",
-        "commit",
-        "converge-review",
-        "deploy",
-        "disposition",
-        "kickoff",
-        "merge",
-        "pull-request",
-        "push",
-        "review-pr",
-        "smoke-test",
-        "ticketing"
-      ],
-      "responsibility": "cas-activation",
-      "composition": "supplement",
-      "required": true,
-      "source": {
-        "kind": "file",
-        "path": ".development-skills/activation-receipt.md"
-      }
     }
   ]
 }

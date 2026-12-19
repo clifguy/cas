@@ -14,8 +14,11 @@ enter that selector. Use a compatible complete shared bundle containing
 Both Codex and Claude distribution layouts support guide-directed selection; layout
 is not host identity. Missing repository documents block the dependent operation.
 
-The primary repository already has an active installation recorded by its ignored
-receipt. Historical cutover text describes that original transition; a new candidate
+The primary repository already has an active installation. Each installation,
+upgrade and rollback is recorded, with its transaction identifiers and rollback
+steps, as a new entry in the checkout's installation log,
+`.development-skills/installation-log.md`. Git ignores it and no workflow operation
+reads it; it is history for recovery, not a gate. Historical cutover text describes that original transition; a new candidate
 does not repeat activation or replace the active bundle. Stage and verify both layouts,
 rehearse replacement/rollback on disposable copies, and record exact source revisions,
 manifests, runtime hashes, host evidence and remaining live gates. A later replacement
@@ -76,9 +79,9 @@ untrusted identity, pending transaction or competing project copy blocks use;
 there is no fallback to compatibility.
 
 This is source adoption and package preparation. Existing installations and
-untransitioned worktrees continue using their receipt-selected compatibility
+untransitioned worktrees continue using their installed compatibility
 bundle and exact installed `sage-operations` plus bundled transfer. Upgrade only
-named consumers under separate cutover authorization, refresh their activation
-receipts with the exact installed identities, and retain compatibility while any
-consumer needs it. Canonical review and repository/vault policy remain required.
+named consumers under separate cutover authorization, record each upgrade with the
+exact installed identities in the installation log, and retain compatibility while
+any consumer needs it. Canonical review and repository/vault policy remain required.
 See [migration and acceptance](../../sage-skill/migration.md).

@@ -30,7 +30,9 @@ htmlcov/
 CLAUDE.local.md
 **/.claude/settings.local.json
 
-# Workflow activation receipt: local evidence for one checkout, never shared
+# Workflow installation log: local history for one checkout, never shared.
+# The former activation-receipt name stays ignored so a stale copy cannot be committed.
+/.development-skills/installation-log.md
 /.development-skills/activation-receipt.md
 
 # Claude Code scratch (worktrees created by EnterWorktree)

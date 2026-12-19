@@ -1,6 +1,6 @@
 # CAS smoke-test procedure
 
-Selected procedure. Operational use requires a verified `.development-skills/activation-receipt.md` in the intended worktree; see [authority transition](../authority-transition.md).
+Selected procedure.
 
 Resolve the intended PR/commit first from the explicit request or verified task
 context; read its cumulative change and acceptance behavior. Classify testability

@@ -1,6 +1,6 @@
 # CAS review records
 
-Selected procedure. Operational use requires a verified `.development-skills/activation-receipt.md` in the intended worktree; see [authority transition](authority-transition.md).
+Selected procedure.
 
 ## Evidence and roles
 
@@ -95,7 +95,7 @@ Ask before round 4 and each later round. Resumes/handoffs/fixes do not reset the
 Every disposition ends with `**Cycle state:** <converged | not settled> — <signal>.`
 At not-settled round 2+, repeated CONFIRMED classes at a different site also carry
 `**Class:** <class> — the fix addressed <the instance | the class>.`
-These rules govern wherever a verified activation receipt applies.
+These rules govern all CAS work under this profile.
 
 ## Merge consumer and retirement
 
