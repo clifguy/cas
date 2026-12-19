@@ -1,7 +1,7 @@
 ---
 name: cas-code-review
-description: This skill should be used when the user asks to review a CAS commit, branch, or diff for the documented failure modes (F1-F5), the gate-integrity check (G1), the claims, surface-parity and stored-data checks (C1, S1, R1), and the public-posture gate (P1) catalogued in the skill's own section list. Trigger phrases include "cas code review", "review for CAS failure modes", "audit cas changes", "check this commit for cas drift", "run cas-code-review", and similar. The skill is tuned to the CAS repository specifically; do not invoke it on unrelated codebases.
-version: 0.10.0
+description: This skill should be used when the user asks to review a CAS commit, branch, or diff for the documented failure modes (F1-F5), the gate-integrity check (G1), the claims, surface-parity and stored-data checks (C1, S1, R1), the failure-path check (E1), and the public-posture gate (P1) catalogued in the skill's own section list. Trigger phrases include "cas code review", "review for CAS failure modes", "audit cas changes", "check this commit for cas drift", "run cas-code-review", and similar. The skill is tuned to the CAS repository specifically; do not invoke it on unrelated codebases.
+version: 0.11.0
 ---
 
 # cas-code-review
@@ -10,7 +10,7 @@ A repo-resident review pass. It runs at commit time, before a pull request exist
 
 ## Portability notes (forward-looking, not architectural)
 
-This skill is single-tier: every section lives in this file. G1, F4, C1 and R1 name properties of verifications, change sets, claims and stored data, and their abstract form should carry to any stack; F3, S1 and the collapsed F1/F5 lines embed FastAPI, Pydantic v2, MCP and the SAGE multi-vault architecture. Generalization is a hypothesis until a second repo needs its own skill; that is the trigger to extract a universal layer, not before.
+This skill is single-tier: every section lives in this file. G1, F4, C1, R1 and E1 name properties of verifications, change sets, claims, stored data and failure paths, and their abstract form should carry to any stack; F3, S1 and the collapsed F1/F5 lines embed FastAPI, Pydantic v2, MCP and the SAGE multi-vault architecture. Generalization is a hypothesis until a second repo needs its own skill; that is the trigger to extract a universal layer, not before.
 
 ## Section structure
 
@@ -20,6 +20,7 @@ Section families:
 
 - **F** — code-correctness failure modes from the Tooling Survey (F1–F5).
 - **C, S, R** — code-correctness sections earned by later records: behavioural claims against code (C1), the same answer on every surface and against the published contract (S1), and every writer and reader of stored data (R1).
+- **E** — failure paths: what a change leaves behind when a step fails, the process restarts, work is cancelled, or two callers overlap (E1).
 - **G** — gate integrity: whether a verification in the diff can go red, which is why a defect of a given shape would survive review rather than how it was written.
 - **P** — public-repo posture: a release-discipline ratchet, not a correctness failure.
 
@@ -31,9 +32,9 @@ Section numbering is the skill's own and is not the failure-log numbering; where
 
 Diff sources, in order of preference: a specific commit (`git show <sha>`), a branch against main (`git diff main...HEAD`), staged changes (`git diff --staged`), unstaged changes (`git diff`). If no diff is in scope, return "no diff in scope" and stop.
 
-**Walk every section before emitting anything.** Produce a census first — for each section, MET or NOT-MET with one clause of justification. Visit every section; do not stop once there are enough findings. An unvisited section is indistinguishable in the output from one visited and found clean. G1's census entry is not complete until every verification in the diff has its executed-audit line (see G1). The census is working material; do not emit it unless asked.
+**Walk every section before emitting anything.** Produce a census first — for each section, MET or NOT-MET with one clause of justification. Visit every section; do not stop once there are enough findings. An unvisited section is indistinguishable in the output from one visited and found clean. G1's census entry is not complete until every verification in the diff has its executed-audit line (see G1), and E1's is not complete until every unit E1 names has its failure-path line (see E1). The census is working material; do not emit it unless asked.
 
-For each section that fired, emit: the section tag (F1–F5, G1, C1, S1, R1, P1); the files or hunks that triggered it; the defect mechanism, stated concretely; and any follow-up. Do not emit sections that did not fire. **Brevity in the output, completeness in the walk.**
+For each section that fired, emit: the section tag (F1–F5, G1, C1, S1, R1, E1, P1); the files or hunks that triggered it; the defect mechanism, stated concretely; and any follow-up. Do not emit sections that did not fire. **Brevity in the output, completeness in the walk.**
 
 ---
 
@@ -96,6 +97,7 @@ Every shape-bearing field carries its alias; `notes` is bare `str` because free 
   6. **Restatements** in other languages (TypeScript, shell, Bicep), runbook command blocks, and test-plan prose (F67, F79).
   7. **Parallel directories**: `tests/sage/` ↔ `tests/app/` ↔ `tests/root_harness/`; per-module trees under `sage/services/`, `sage/api/routers/`, `sage/source_adapters/`, `sage/models/`.
 - When a gate or check is *widened*, the code it newly admits is a site too: follow the newly admitted input to where it is consumed (recorded as F102).
+- **A validated or merged value has consumers too.** When the change validates a limit, computes an effective setting by merging defaults with overrides, or adds a mode or variant along which an existing value now differs, list every place the value is consumed and confirm each one uses it: not a fixed default that sits beside it (recorded as F201, where an accepted per-run limit left child deadlines and job timeouts on their fixed allowances, and the first repair left one worker on a fresh clock), not the input from before the merge (F184, where recorded provenance was built from the request overrides while projection ran on the merged configuration), and not a cache keyed without the dimension that now varies (F219).
 - For each site, the diff either covers it or the commit message or PR body declares it out of scope, with a rationale. A missed site judged unreachable or short-lived is still reported as a finding, with its reachability stated, so the author makes the scope call rather than the reviewer (recorded as F99, where a read tolerated a missing table and its paired reclaim did not). A completeness claim in the commit message ("every", "all paths", "none left") is also a C1 claim and is checked against the derived set.
 
 **What "correct" looks like.** A diff that has enumerated every class above from a cited command and either covered each site or **declared it out of scope, with a rationale, in the commit message or PR body** — not in an inline comment. Per §P1 and the *CAS Code-Surface Discipline* steering document, deferral scaffolding belongs on the ephemeral surface; an inline comment is right only when it states a code branch's own narrow scope as a durable property (e.g., "this branch does not yet honor `expected_head_version`; see CAS-ADR-038").
@@ -122,12 +124,15 @@ A vault-scoped route mounted outside `sage/api/routers/` (a service module, midd
 
 - **Executed audit (required).** For **every** new or modified verification in the diff, make at least one mutation or deletion of the code under test — the line the verification exists to protect — run the verification, record which tests went red, and restore exactly. Deleting a setup block is also a mutation, and it is how inert setup is found (F49, F109). A verification that stays green under the mutation is a finding. **A reasoned "none found" counts as not audited**, and so does a verification that cannot be run here; name the missing precondition instead of clearing it. Emit one line per verification before writing any finding:
 
-  > `<verification>` — mutated: `<what was mutated or deleted>`; went red: `<tests, or "none">`; half-read: `<components claimed / components read>`; absent input: `<each branched-on dimension → the fixture varying it, or "unvaried">`; real path: `<entry point and dependency representations exercised, or the helper/fake substituted>`
+  > `<verification>` — mutated: `<what was mutated or deleted>`; went red: `<tests, or "none">`; half-read: `<components claimed / components read>`; absent input: `<each branched-on dimension → the fixture varying it, or "unvaried">`; real path: `<entry point and dependency representations exercised, or the helper/fake substituted; for a fake of an outside tool, where its output shape was taken from>`
 
   The three trailing fields are the items the mutation alone does not reach:
   - **Half-read subject.** List every component the verification claims to hold, and mark which it actually reads. A gate that checks output names but not the `run:` block binding them (F103), a comparison over the authored half of a surface whose derived half also changes (F104), a parser that reads the first code of a comma-listed bullet (F154), a role asserted anywhere in a module where a declaration already satisfies it (F80), a shape gate rendered through one of two serializers (F121).
   - **Absent input.** Name every input dimension the code under test branches on — type and subtype, platform and environment (`TMPDIR`, OS), cardinality (one vs many), ordering and ties, presence vs absence, character sets, co-varying fields — and the fixture that varies each. A mutation audit is blind along any unvaried dimension; vary it (run under the other value when that is cheap) or record the gap. Recorded as F69, F97, F98, F106, F124 and F153; in F117 the tests derived the temp base instead of observing it, and only a run with the temp directory under `/tmp` separates the two.
   - **Real path.** The verification goes through the real entry point, not a helper the entry point never calls (F116), and through the real representation of each dependency: the serializer each transport actually uses (F121), the status type the transport actually emits (F114), the CLI's real defaults and filtering rather than a fake that ignores its arguments (F112), the framework's own behaviour where the code re-implements it (F139, F140), and an input the boundary would actually admit (F144). Some of these are production defects that no mutation surfaces, because the existing test is red against a mutation and green against the defect. The remedy is to substitute the real representation and rerun.
+- **A stand-in for an outside tool is checked against the tool.** For every fake of a command-line tool or remote API the diff adds or relies on, the `real path` field of that verification's line cites where the real output shape comes from — the tool's own source or documentation, or a captured sample — for the output side as well as the input side. A field that says only that the fake is faithful counts as not checked: the existing real-path item already named this substitution when F171 was reviewed, and the review reported the fake as faithful. The fake applies the caller's own query or filter to that real shape, so a wrong path returns nothing (recorded as F171, where the fake answered the script's query with the shape the script expected and the CLI never returns; F215, where the fake kept an identifier the real command replaces). A value taken by command substitution is everything the command writes to standard output, including what a helper it calls prints there (F217).
+- **A stand-in observes; it does not enforce.** If a fake raises, asserts, or refuses on the property the verification exists to protect, the test passes with the production guard removed. The mutation for that verification is deleting the production guard, and the test accepts only the production refusal (recorded as F179).
+- **An expected error names its origin.** Where a verification expects an error, list every earlier point on the path that raises the same type or a matching message, and assert on what distinguishes the intended one, such as its cause. Otherwise an earlier refusal satisfies the test and the setup that reaches the intended failure is inert (recorded as F261).
 - **Named rivals are a claim to audit.** Where a test names the rivals it excludes (docstring, comment, commit message), add to its line: named rivals, verified excluded yes/no, and **an unnamed rival that would also pass**. Calibrated on F45: five reviewers walked the introducing commit; the two required to emit the unnamed-rival field were the two that caught it.
 - **Input as a stand-in for outcome.** An assertion that a directive, flag, config key, or call argument is *present* is a removal guard, not evidence the behaviour occurred (F44). Where the real property is unverifiable in the suite, the diff names where it *is* verified or records the gap.
 - **Transitions and pairs.** For a failure, retry, or degraded path, can the fixture express the transition the code branches on (a condition that clears between calls, two concurrent callers)? Where one observable is asserted, would the defect produce the same value, and is the discriminating evidence a pair? A guard that is never entered, or an assertion over an empty collection, passes vacuously (F113, F128).
@@ -191,6 +196,44 @@ Recording the discovery attempt before making it spends one lookup, so the looku
 - **Sentinels and reserved values.** Before a value is given a new meaning, search the *producers* — every adapter, writer, and default that can already emit that value, for any reason — not only the readers that will interpret it. Cite the search, and name each producer found and the meaning it already gives the value. A membership test cannot tell two meanings apart (F132, where adapters already emitted `""` for an empty-text heading).
 
 **What "correct" looks like.** The diff or its message names the writer and reader sets and the command that found them. The candidate predicate is shown to exclude processed documents, and each new sentinel is shown to be unproducible by existing writers.
+
+---
+
+## E1 — Failure, restart and overlap paths
+
+**What this catches.** A change that is correct when every step succeeds once and wrong when a step fails, the process restarts, work is cancelled, or a second caller overlaps: what it leaves behind is then trusted, lost, or no longer owned. Recorded cases: a success receipt from an earlier export that survived a later failed export and authorized a deletion (F205), and the same receipt reached again through new entry points that bypassed the repaired invalidation (F226); a remote start submitted before its intent was saved, so a lost response read as never attempted and the retry started a second run (F225); a request flag held only in a queue item, so a restart turned the request into different work (F197); an invalidation that took ownership from a running execution without settling it, leaving work neither runnable nor terminal (F189); a registry entry removed ahead of teardown steps that can fail, while the documented re-run needed the entry (F231); stored vectors cleared before the check that could refuse to replace them (F212), and a surface replaced where a no-replay ledger then prevented regenerating it (F213); a cancelled caller whose queued work still ran (F185); a refusal that was received and then discarded because the transfer also failed, so a retry was accepted (F274); a response read from a store whose ownership had passed to a replacement (F282).
+
+**Already gated deterministically.** Nothing. Tests drive the path where each step succeeds once, and a failure-path test exists only where the author thought of that failure.
+
+**Trigger.** Any change that deletes, overwrites, invalidates or hands over state; starts an effect outside the process that is not safe to repeat; records a receipt, checkpoint, marker or status that later code treats as proof; queues, schedules, retries or cancels work; or documents a recovery ("re-run", "idempotent", "resumes").
+
+**Review prompts.**
+- **Executed audit (required).** The units are countable from the diff: each step that deletes, clears, overwrites or makes something unreachable; each receipt, marker or status later treated as proof; each queued or cancellable item; each outside effect that is not safe to repeat; and each documented recovery. For every unit, make it fail in each way that applies (a step raises, a response is dropped, a response is cut short after its status, the worker stops, the caller cancels, a second caller is admitted), run the documented recovery, and compare with the base revision. A path reasoned safe counts as not checked, and so does one that cannot be run here; name the missing precondition instead of clearing it. F231 passed a commit-time read of the diff and a green suite, and was found by failing one teardown step and comparing the two orderings. Emit one line per unit before writing any finding, whether or not the section fires:
+
+  > `<unit>` — failed: `<every failure tried, each naming the step and the way it failed>`; recovery: `<the documented recovery that was run, or "none documented">`; at head: `<what each failure left behind>`; at base: `<what the same failures left behind there, or "unit is new">`; not run: `<the missing precondition, or "n/a">`
+
+  Where a unit has several fallible steps, the `failed` field lists more than one of them, the last included. A recovery that holds when the first step fails can still lose the last one.
+- **Destructive before fallible.** For each step that deletes, clears, overwrites or makes something unreachable, name the fallible steps after it and the check that could still refuse the operation. The refusal runs first, and when a later step fails the documented recovery still finds what it needs (F212, F213, F231). Where the step that makes something unreachable has to come first, every later step is attempted regardless of the others, and the text that documents the recovery says what a re-run can no longer retry.
+- **Proof of an earlier success.** For each receipt, marker, checkpoint or status the code later treats as authorization, find where a new attempt invalidates it. That happens before the new attempt's first effect, and at every entry point that can begin an attempt, not only the function first repaired. A failed attempt must not leave the previous attempt's proof standing (F205, F226).
+- **Intent before an outside effect.** Where an effect outside the process is not safe to repeat (a remote start, a send, a create with no deterministic identity) and the retry is decided from local state, a durable record of the attempt precedes the call, so a lost, malformed or refused response is not read as never attempted (F225). A write inside the transaction that records it, or a create at an identity the retry would reuse, does not need one.
+- **What must survive a restart is stored.** A flag or mode that selects what queued work does is read back from durable state on recovery, not from the in-memory item that carried it. Recovery that reschedules from a status alone reproduces only what that status encodes (F197).
+- **A change of owner settles the previous owner.** When the change supersedes, invalidates, cancels or replaces running work or an open resource: the same transaction leaves the old work terminal or runnable, never neither (F189); cancelled work that has not started does not run (F185); every teardown step is attempted when one fails (F231); and nothing reads the old object afterwards (F282).
+- **A received answer survives a failed transfer.** Where the code retries on a transport failure, a status that was already received ends the attempt: a refusal stands, a success whose transfer failed is not a success, and the retry is kept for no answer at all (F274, where a refusal whose body was cut short was classed as a connection failure and a second request was accepted, and an incomplete success was retried the same way).
+
+**What "correct" looks like.** From the F231 repair in `sage/maintenance/delete_vault.py`. The registry entry is still removed first, so nothing can resolve services that are being torn down, and every teardown step is attempted even when an earlier one raises:
+
+```python
+registry.pop(vault_id, None)
+try:
+    await services.ingestion_service.stop_worker(restamp=False)
+finally:
+    try:
+        services.close_timing()
+    finally:
+        await services.close_storage()
+```
+
+Its test, `test_delete_finishes_the_teardown_when_a_step_fails`, fails one step once, asserts the storage was closed anyway, and asserts the re-run completes the delete. It goes red under the sequential ordering, which is what makes the recovery claim checked rather than stated. The repair has a limit, and the test does not reach it: each step is attempted once, so a step that itself fails is reported and is not retried by the re-run, which finds the entry already gone. Failing the last step instead of the first shows it. The operator message still says only to re-run, so by the destructive-before-fallible prompt above the example is correct for the ordering and incomplete for the recovery text.
 
 ---
 
