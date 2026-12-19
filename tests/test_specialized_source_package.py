@@ -3,13 +3,21 @@
 import json
 import re
 import shutil
+import subprocess
 from pathlib import Path
 
 import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 PROPOSED = ROOT / "docs/development/proposed"
-EXPECTED = {"smoke-test", "deploy", "azure-deploy-review", "batch"}
+EXPECTED = {"smoke-test", "deploy", "azure-deploy-review", "cohort"}
+# Procedure name -> (resolver operation, binding id). The cohort procedure is
+# selected through the shared resolver's existing ``batch`` operation slot.
+PROCEDURES = {
+    "smoke-test": ("smoke-test", "cas-smoke-test"),
+    "deploy": ("deploy", "cas-deploy"),
+    "cohort": ("batch", "cas-cohort"),
+}
 
 
 def test_staged_declaration_is_complete_and_inactive() -> None:
@@ -40,7 +48,7 @@ def test_canonical_repository_references_remain_resolvable() -> None:
     mapping = {row["source"]: row["target"] for row in declaration["files"]}
     assert {
         "docs/development/operations/" + name + ".md"
-        for name in ("smoke-test", "deploy", "azure-review", "batch")
+        for name in ("smoke-test", "deploy", "azure-review", "cohort")
     } <= set(mapping)
     reference_count = 0
     for source, target in mapping.items():
@@ -68,17 +76,33 @@ def test_specialized_obligation_roster_covers_procedure_sections() -> None:
     mapping = json.loads((PROPOSED / "obligations.json").read_text())
     required = {row["id"]: row for row in roster["required_obligations"]}
     actual = {row["id"]: row for row in mapping["obligations"]}
-    for operation in ("smoke-test", "deploy", "batch"):
+    for procedure, (operation, binding_id) in PROCEDURES.items():
         sections = [
-            row for row in required.values() if row["source_id"] == "specialized-" + operation
+            row for row in required.values() if row["source_id"] == "specialized-" + procedure
         ]
-        assert sections, f"unrostered procedure: {operation}"
+        assert sections, f"unrostered procedure: {procedure}"
         for row in sections:
             migrated = actual[row["id"]]
             assert migrated["source_section"] == row["source_section"]
-            assert migrated["binding_ids"] == ["cas-" + operation]
+            assert migrated["binding_ids"] == [binding_id]
             assert migrated["operations"] == [operation]
-            assert migrated["proposed_authority"] == f"docs/development/operations/{operation}.md"
+            assert migrated["proposed_authority"] == f"docs/development/operations/{procedure}.md"
+
+
+def test_cohort_roster_covers_every_procedure_heading() -> None:
+    roster = json.loads((PROPOSED / "required-obligations.json").read_text())
+    rostered = {
+        row["source_section"]
+        for row in roster["required_obligations"]
+        if row["source_id"] == "specialized-cohort"
+    }
+    text = (ROOT / "docs/development/operations/cohort.md").read_text()
+    assert _markdown_headings(text) == rostered
+
+
+def test_staged_profile_copy_matches_the_selected_profile() -> None:
+    selected = (ROOT / ".development-skills/project.json").read_bytes()
+    assert (PROPOSED / "project.json").read_bytes() == selected
 
 
 def _markdown_headings(text: str) -> set[str]:
@@ -166,17 +190,19 @@ def test_live_procedure_hashes_are_declared_untracked() -> None:
                 assert "sha256_tracking" not in row, (name, row["id"])
 
 
-def test_installable_composition_uses_one_shared_smoke_and_unversioned_batch() -> None:
+def test_installable_composition_uses_one_shared_smoke_and_versioned_cohort() -> None:
     declaration = json.loads((ROOT / "docs/development/distribution/composition.json").read_text())
     components = {row["name"]: row for row in declaration["components"]}
-    assert set(components) == {"next", "smoke-test", "deploy", "azure-deploy-review", "batch"}
+    assert set(components) == {"next", "smoke-test", "deploy", "azure-deploy-review", "cohort"}
     assert components["smoke-test"]["root"] == "shared"
-    assert components["batch"]["version"] is None
-    assert components["batch"]["version_exception"] == "batch"
-    for name in ("deploy", "azure-deploy-review", "batch"):
+    assert components["cohort"]["version"] == "1.0.0"
+    assert not any("version_exception" in row for row in components.values())
+    for name in ("deploy", "azure-deploy-review", "cohort"):
         component = components[name]
         assert component["kind"] == "project-skill"
         source = (ROOT / component["path"] / "SKILL.md").read_text()
+        # The shared packager refuses an entry point whose frontmatter version differs.
+        assert f"\n  version: {component['version']}\n" in source, name
         assert "activation receipt" not in source
         assert "project-policy" in source
         assert "docs/development/operations/" in source
@@ -213,3 +239,38 @@ def test_historical_declaration_conformance_is_independent_of_installation(
     monkeypatch.setattr(module, "ROOT", tmp_path)
     monkeypatch.setattr(module, "PROPOSED", tmp_path / "docs/development/proposed")
     test_staged_declaration_is_complete_and_inactive()
+
+
+RETIRED_BATCH_REFERENCES = re.compile(
+    r"operations/batch\.md|batch-history\.md|skills/batch\b|specialized-batch|cas-batch"
+    r"|batch-procedure|(?<![\w.-])/batch\b"
+)
+LIVE_WORKFLOW_ROOTS = [
+    "docs/development",
+    "docs/process",
+    ".development-skills",
+    ".claude",
+    "CLAUDE.md",
+    "AGENTS.md",
+    "README.md",
+]
+
+
+def test_no_live_reference_names_the_retired_batch_procedure() -> None:
+    """Live workflow sources point at the cohort procedure, never at removed batch files."""
+    listed = subprocess.run(
+        ["git", "ls-files", *LIVE_WORKFLOW_ROOTS],
+        cwd=ROOT,
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout.split()
+    assert "docs/development/operations/cohort.md" in listed
+    hits = [
+        f"{path}: {match.group(0)}"
+        for path in listed
+        if (ROOT / path).is_file()
+        for match in [RETIRED_BATCH_REFERENCES.search((ROOT / path).read_text(errors="replace"))]
+        if match
+    ]
+    assert not hits, "live references to the retired batch procedure:\n" + "\n".join(hits)

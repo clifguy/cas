@@ -13,15 +13,16 @@ own running cell id. Keep waits bounded to 60 seconds and retain the single oper
 deadline. Do not assume ending a turn schedules a wakeup. Stop the local watcher on
 cancellation; remote CI/deployment cancellation requires separate authorization.
 
-## Implementation workers
+## Cohort worker and dispatched contexts
 
-For the common batch worker lifecycle, use `collaboration.spawn_agent` with
-`fork_turns="none"`, a descriptive task name and the exact scoped prompt as `message`.
-Omit model/effort overrides for ordinary implementation. Record the returned agent id;
-use exposed collaboration status/wait tools and retain terminal completion. Send a
-focused continuation through `followup_task` only when supported; a running worker
-may receive a message without spawning another. Use actual interrupt/status facilities
-and inspect execution sessions before any takeover. Unknown state parks the task.
+The cohort worker is the Codex session the owner launched with the cohort's launch message; it
+builds every slice itself and does not end its turn while a slice is in progress. Dispatch the
+pre-launch checker and reviewers with `collaboration.spawn_agent`, `fork_turns="none"`, a
+descriptive task name and the exact scoped prompt as `message`. Record the returned agent id;
+use exposed collaboration status/wait tools and retain terminal completion. Send a focused
+continuation through `followup_task` only when supported. Set the cache root inside the
+sandbox's writable roots. When the run redirects a cache (only one whose default location is not
+writable), set that variable on every execution.
 
 ## Reviewers
 

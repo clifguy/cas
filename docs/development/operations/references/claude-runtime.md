@@ -17,17 +17,18 @@ pass required values explicitly, and keep waits at most 60 seconds. If neither s
 waiting nor cancellation is available, park the affected operation before dispatch.
 Cancellation stops only the local watcher; do not cancel remote CI or deployment.
 
-## Implementation workers
+## Cohort worker and dispatched contexts
 
-Use the actually exposed independent Agent mechanism with a fresh context and only
-the explicit batch worker scope. Verify the host supports no inherited author history;
-a conversation fork or a claim in the prompt does not prove it. Ordinary implementation
-settings do not select the review agent. Retain the returned dispatch handle and await
-actual terminal completion using supported facilities. Check the common lifecycle's
-status and artifact identity before advancing. Use supported continuation/status/stop
-facilities only when exposed; never invent resume or stop arguments. If a handle cannot
-be continued, retain partial evidence and park the task until stopped-writer verification
-permits a scoped fresh session. No takeover while the worker or its sessions may write.
+The cohort worker is the Claude Code session the owner launched with the cohort's launch
+message; it builds every slice itself. Keep it in one session for the whole run and resume from
+the ledger after compaction. Dispatch the pre-launch checker and reviewers through the actually
+exposed independent Agent mechanism with a fresh context and only the scope the cohort procedure
+gives them. Verify the host supports no inherited author history; a conversation fork or a
+claim in the prompt does not prove it. Retain the returned handle and await actual terminal
+completion using supported facilities. Never invent resume or stop arguments; if a handle
+cannot be continued, retain partial evidence and dispatch a fresh context for the same scope.
+When the run redirects a cache (only one whose default location is not writable), set that
+variable in each shell invocation, since shell state does not carry between calls.
 
 ## Reviewers
 

@@ -52,11 +52,11 @@
       "owner": "cas"
     },
     {
-      "name": "batch",
+      "name": "cohort",
       "kind": "project-skill",
       "root": "cas",
-      "path": "docs/development/distribution/skills/batch",
-      "version": null,
+      "path": "docs/development/distribution/skills/cohort",
+      "version": "1.0.0",
       "requires": [
         "project-policy",
         "kickoff",
@@ -65,8 +65,7 @@
         "merge",
         "ticket-management"
       ],
-      "owner": "cas",
-      "version_exception": "batch"
+      "owner": "cas"
     }
   ],
   "external_prerequisites": [

@@ -77,13 +77,13 @@
       "section": "Deploy"
     },
     {
-      "id": "specialized-batch",
+      "id": "specialized-cohort",
       "kind": "file",
-      "path": "docs/development/operations/batch.md",
+      "path": "docs/development/operations/cohort.md",
       "revision": "working-tree",
-      "sha256": "4a210f287f4c9ea389756fa89d403618aa0a33c51af5741c18d1b2a8321f07be",
+      "sha256": "220a21291c0a998b51e3391851cdb0357e2b39599709b8e1d35d79b05b2fa118",
       "sha256_tracking": "untracked: adoption-time snapshot of a live procedure; not refreshed when the procedure is edited",
-      "section": "/batch"
+      "section": "Cohort"
     },
     {
       "id": "specialized-azure-review",
@@ -415,441 +415,81 @@
       ]
     },
     {
-      "id": "cas-batch-obligation-1",
-      "source_id": "specialized-batch",
-      "source_section": "/batch",
+      "id": "cas-cohort-obligation-1",
+      "source_id": "specialized-cohort",
+      "source_section": "Cohort",
       "operations": [
         "batch"
       ]
     },
     {
-      "id": "cas-batch-obligation-2",
-      "source_id": "specialized-batch",
-      "source_section": "Landing model (v2.0.0)",
+      "id": "cas-cohort-obligation-2",
+      "source_id": "specialized-cohort",
+      "source_section": "Purpose and fit",
       "operations": [
         "batch"
       ]
     },
     {
-      "id": "cas-batch-obligation-3",
-      "source_id": "specialized-batch",
-      "source_section": "\u00a71 When to invoke",
+      "id": "cas-cohort-obligation-3",
+      "source_id": "specialized-cohort",
+      "source_section": "Invocation",
       "operations": [
         "batch"
       ]
     },
     {
-      "id": "cas-batch-obligation-4",
-      "source_id": "specialized-batch",
-      "source_section": "\u00a72 Phase 1 \u2014 Cohort discovery",
+      "id": "cas-cohort-obligation-4",
+      "source_id": "specialized-cohort",
+      "source_section": "Cohort directory",
       "operations": [
         "batch"
       ]
     },
     {
-      "id": "cas-batch-obligation-5",
-      "source_id": "specialized-batch",
-      "source_section": "\u00a72.1 Read the governing methodology",
+      "id": "cas-cohort-obligation-5",
+      "source_id": "specialized-cohort",
+      "source_section": "Plan phase",
       "operations": [
         "batch"
       ]
     },
     {
-      "id": "cas-batch-obligation-6",
-      "source_id": "specialized-batch",
-      "source_section": "\u00a72.2 Read the inventory (if one exists)",
+      "id": "cas-cohort-obligation-6",
+      "source_id": "specialized-cohort",
+      "source_section": "Run phase",
       "operations": [
         "batch"
       ]
     },
     {
-      "id": "cas-batch-obligation-7",
-      "source_id": "specialized-batch",
-      "source_section": "\u00a72.3 Read every ticket body in the cohort",
+      "id": "cas-cohort-obligation-7",
+      "source_id": "specialized-cohort",
+      "source_section": "Land phase",
       "operations": [
         "batch"
       ]
     },
     {
-      "id": "cas-batch-obligation-8",
-      "source_id": "specialized-batch",
-      "source_section": "\u00a72.4 Categorize design questions",
+      "id": "cas-cohort-obligation-8",
+      "source_id": "specialized-cohort",
+      "source_section": "Hosts",
       "operations": [
         "batch"
       ]
     },
     {
-      "id": "cas-batch-obligation-9",
-      "source_id": "specialized-batch",
-      "source_section": "\u00a73 Phase 2 \u2014 User decisions",
+      "id": "cas-cohort-obligation-9",
+      "source_id": "specialized-cohort",
+      "source_section": "Never",
       "operations": [
         "batch"
       ]
     },
     {
-      "id": "cas-batch-obligation-10",
-      "source_id": "specialized-batch",
-      "source_section": "\u00a74 Phase 3 \u2014 Decision sheet authoring",
-      "operations": [
-        "batch"
-      ]
-    },
-    {
-      "id": "cas-batch-obligation-11",
-      "source_id": "specialized-batch",
-      "source_section": "\u00a74.1 Required sections",
-      "operations": [
-        "batch"
-      ]
-    },
-    {
-      "id": "cas-batch-obligation-12",
-      "source_id": "specialized-batch",
-      "source_section": "\u00a74.2 What the decision sheet does *not* include",
-      "operations": [
-        "batch"
-      ]
-    },
-    {
-      "id": "cas-batch-obligation-13",
-      "source_id": "specialized-batch",
-      "source_section": "\u00a74.3 The disjoint-edit-window invariant (the primary conflict-prevention guarantee)",
-      "operations": [
-        "batch"
-      ]
-    },
-    {
-      "id": "cas-batch-obligation-14",
-      "source_id": "specialized-batch",
-      "source_section": "\u00a74.4 Foundation-ticket pattern",
-      "operations": [
-        "batch"
-      ]
-    },
-    {
-      "id": "cas-batch-obligation-15",
-      "source_id": "specialized-batch",
-      "source_section": "\u00a75 Phase 4 \u2014 Persist to vault",
-      "operations": [
-        "batch"
-      ]
-    },
-    {
-      "id": "cas-batch-obligation-16",
-      "source_id": "specialized-batch",
-      "source_section": "\u00a75.1 Stage outside the vault",
-      "operations": [
-        "batch"
-      ]
-    },
-    {
-      "id": "cas-batch-obligation-17",
-      "source_id": "specialized-batch",
-      "source_section": "\u00a75.2 Ingest",
-      "operations": [
-        "batch"
-      ]
-    },
-    {
-      "id": "cas-batch-obligation-18",
-      "source_id": "specialized-batch",
-      "source_section": "\u00a75.3 Wire edges",
-      "operations": [
-        "batch"
-      ]
-    },
-    {
-      "id": "cas-batch-obligation-19",
-      "source_id": "specialized-batch",
-      "source_section": "\u00a76 Phase 5 \u2014 Pilot validation *(critical \u2014 do not skip)*",
-      "operations": [
-        "batch"
-      ]
-    },
-    {
-      "id": "cas-batch-obligation-20",
-      "source_id": "specialized-batch",
-      "source_section": "\u00a76.1 Dispatch one ticket as a single subagent",
-      "operations": [
-        "batch"
-      ]
-    },
-    {
-      "id": "cas-batch-obligation-21",
-      "source_id": "specialized-batch",
-      "source_section": "\u00a76.2 Verify after the subagent returns",
-      "operations": [
-        "batch"
-      ]
-    },
-    {
-      "id": "cas-batch-obligation-22",
-      "source_id": "specialized-batch",
-      "source_section": "\u00a76.3 The branch-name linchpin (verify empirically; do not assume harness behavior)",
-      "operations": [
-        "batch"
-      ]
-    },
-    {
-      "id": "cas-batch-obligation-23",
-      "source_id": "specialized-batch",
-      "source_section": "\u00a77 The DISPATCH GATE (first structural turn boundary)",
-      "operations": [
-        "batch"
-      ]
-    },
-    {
-      "id": "cas-batch-obligation-24",
-      "source_id": "specialized-batch",
-      "source_section": "\u00a78 The dispatch loop (fan-out \u2192 draft PRs)",
-      "operations": [
-        "batch"
-      ]
-    },
-    {
-      "id": "cas-batch-obligation-25",
-      "source_id": "specialized-batch",
-      "source_section": "\u00a78.1 Dispatcher state contract",
-      "operations": [
-        "batch"
-      ]
-    },
-    {
-      "id": "cas-batch-obligation-26",
-      "source_id": "specialized-batch",
-      "source_section": "\u00a78.2 Per-ticket subagent prompt template",
-      "operations": [
-        "batch"
-      ]
-    },
-    {
-      "id": "cas-batch-obligation-27",
-      "source_id": "specialized-batch",
-      "source_section": "\u00a78.3 Per-iteration procedure",
-      "operations": [
-        "batch"
-      ]
-    },
-    {
-      "id": "cas-batch-obligation-28",
-      "source_id": "specialized-batch",
-      "source_section": "\u00a78.4 Continuous verification (during fan-out)",
-      "operations": [
-        "batch"
-      ]
-    },
-    {
-      "id": "cas-batch-obligation-29",
-      "source_id": "specialized-batch",
-      "source_section": "\u00a79 The MERGE GATE (second structural turn boundary)",
-      "operations": [
-        "batch"
-      ]
-    },
-    {
-      "id": "cas-batch-obligation-30",
-      "source_id": "specialized-batch",
-      "source_section": "\u00a710 The merge loop (land each PR via /merge)",
-      "operations": [
-        "batch"
-      ]
-    },
-    {
-      "id": "cas-batch-obligation-31",
-      "source_id": "specialized-batch",
-      "source_section": "\u00a710.1 Per-PR procedure",
-      "operations": [
-        "batch"
-      ]
-    },
-    {
-      "id": "cas-batch-obligation-32",
-      "source_id": "specialized-batch",
-      "source_section": "\u00a710.2 Continuous verification (during merge loop)",
-      "operations": [
-        "batch"
-      ]
-    },
-    {
-      "id": "cas-batch-obligation-33",
-      "source_id": "specialized-batch",
-      "source_section": "\u00a710.3 CI-flakiness discrimination (bounded rerun)",
-      "operations": [
-        "batch"
-      ]
-    },
-    {
-      "id": "cas-batch-obligation-34",
-      "source_id": "specialized-batch",
-      "source_section": "\u00a711 Rebase-conflict resolution (authorized mechanical policy)",
-      "operations": [
-        "batch"
-      ]
-    },
-    {
-      "id": "cas-batch-obligation-35",
-      "source_id": "specialized-batch",
-      "source_section": "\u00a711.1 First conflict: halt and surface",
-      "operations": [
-        "batch"
-      ]
-    },
-    {
-      "id": "cas-batch-obligation-36",
-      "source_id": "specialized-batch",
-      "source_section": "\u00a711.2 Recurring conflicts: propose a mechanical policy",
-      "operations": [
-        "batch"
-      ]
-    },
-    {
-      "id": "cas-batch-obligation-37",
-      "source_id": "specialized-batch",
-      "source_section": "\u00a711.3 Applying an authorized policy",
-      "operations": [
-        "batch"
-      ]
-    },
-    {
-      "id": "cas-batch-obligation-38",
-      "source_id": "specialized-batch",
-      "source_section": "\u00a711.4 When to retire the policy",
-      "operations": [
-        "batch"
-      ]
-    },
-    {
-      "id": "cas-batch-obligation-39",
-      "source_id": "specialized-batch",
-      "source_section": "\u00a712 Halt conditions",
-      "operations": [
-        "batch"
-      ]
-    },
-    {
-      "id": "cas-batch-obligation-40",
-      "source_id": "specialized-batch",
-      "source_section": "\u00a712.1 What halting looks like",
-      "operations": [
-        "batch"
-      ]
-    },
-    {
-      "id": "cas-batch-obligation-41",
-      "source_id": "specialized-batch",
-      "source_section": "\u00a712.2 What halting does NOT mean",
-      "operations": [
-        "batch"
-      ]
-    },
-    {
-      "id": "cas-batch-obligation-42",
-      "source_id": "specialized-batch",
-      "source_section": "\u00a712.3 Stalled-subagent recovery (recover before halting)",
-      "operations": [
-        "batch"
-      ]
-    },
-    {
-      "id": "cas-batch-obligation-43",
-      "source_id": "specialized-batch",
-      "source_section": "\u00a713 Final report",
-      "operations": [
-        "batch"
-      ]
-    },
-    {
-      "id": "cas-batch-obligation-44",
-      "source_id": "specialized-batch",
-      "source_section": "\u00a713.1 Per-ticket status table",
-      "operations": [
-        "batch"
-      ]
-    },
-    {
-      "id": "cas-batch-obligation-45",
-      "source_id": "specialized-batch",
-      "source_section": "\u00a713.2 Aggregated portfolio observations",
-      "operations": [
-        "batch"
-      ]
-    },
-    {
-      "id": "cas-batch-obligation-46",
-      "source_id": "specialized-batch",
-      "source_section": "\u00a713.3 Dispatcher-state observations",
-      "operations": [
-        "batch"
-      ]
-    },
-    {
-      "id": "cas-batch-obligation-47",
-      "source_id": "specialized-batch",
-      "source_section": "\u00a713.4 Merge state",
-      "operations": [
-        "batch"
-      ]
-    },
-    {
-      "id": "cas-batch-obligation-48",
-      "source_id": "specialized-batch",
-      "source_section": "\u00a713.5 Close-ticket handoff",
-      "operations": [
-        "batch"
-      ]
-    },
-    {
-      "id": "cas-batch-obligation-49",
-      "source_id": "specialized-batch",
-      "source_section": "\u00a713.6 Tone",
-      "operations": [
-        "batch"
-      ]
-    },
-    {
-      "id": "cas-batch-obligation-50",
-      "source_id": "specialized-batch",
-      "source_section": "\u00a714 Discipline checklist",
-      "operations": [
-        "batch"
-      ]
-    },
-    {
-      "id": "cas-batch-obligation-51",
-      "source_id": "specialized-batch",
-      "source_section": "\u00a715 Resume after halt and fallback execution",
-      "operations": [
-        "batch"
-      ]
-    },
-    {
-      "id": "cas-batch-obligation-52",
-      "source_id": "specialized-batch",
-      "source_section": "\u00a715.1 Conversational resume",
-      "operations": [
-        "batch"
-      ]
-    },
-    {
-      "id": "cas-batch-obligation-53",
-      "source_id": "specialized-batch",
-      "source_section": "\u00a715.2 Per-ticket fresh-session fallback",
-      "operations": [
-        "batch"
-      ]
-    },
-    {
-      "id": "cas-batch-obligation-54",
-      "source_id": "specialized-batch",
-      "source_section": "\u00a716 Provenance",
-      "operations": [
-        "batch"
-      ]
-    },
-    {
-      "id": "cas-batch-obligation-55",
-      "source_id": "specialized-batch",
-      "source_section": "Host dispatch and recovery constraints",
+      "id": "cas-cohort-obligation-10",
+      "source_id": "specialized-cohort",
+      "source_section": "Provenance",
       "operations": [
         "batch"
       ]

@@ -208,16 +208,16 @@
       }
     },
     {
-      "id": "cas-batch",
+      "id": "cas-cohort",
       "operations": [
         "batch"
       ],
-      "responsibility": "batch-procedure",
+      "responsibility": "cohort-procedure",
       "composition": "supplement",
       "required": true,
       "source": {
         "kind": "file",
-        "path": "docs/development/operations/batch.md"
+        "path": "docs/development/operations/cohort.md"
       }
     }
   ]

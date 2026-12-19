@@ -302,12 +302,21 @@ def test_azure_scope_covers_declared_python_execution_roots() -> None:
 
 def test_specialized_operations_have_required_canonical_bindings() -> None:
     bindings = {item["id"]: item for item in profile()["bindings"]}
-    for operation in ("smoke-test", "deploy", "batch"):
-        binding = bindings["cas-" + operation]
+    # Procedure -> resolver operation; cohort uses the shared ``batch`` operation slot.
+    for procedure, operation in (
+        ("smoke-test", "smoke-test"),
+        ("deploy", "deploy"),
+        ("cohort", "batch"),
+    ):
+        binding = bindings["cas-" + procedure]
         assert binding["operations"] == [operation]
-        assert binding["responsibility"] == operation + "-procedure"
+        assert binding["responsibility"] == procedure + "-procedure"
         assert binding["required"] is True
-        assert binding["source"]["path"] == f"docs/development/operations/{operation}.md"
+        assert binding["source"]["path"] == f"docs/development/operations/{procedure}.md"
+    assert "cas-batch" not in bindings
+    assert [item["id"] for item in bindings.values() if "batch" in item["operations"]] == [
+        "cas-cohort"
+    ]
     assert bindings["cas-azure-review"]["source"]["path"] == (
         "docs/development/operations/azure-review.md"
     )

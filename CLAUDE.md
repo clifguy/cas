@@ -58,7 +58,7 @@ SAGE's durable store lives outside the repository, in Postgres (connection detai
 The coordinated adoption candidate selects `docs/development/project-policy.md`
 and `.development-skills/project.json` (v3 bindings). Use the complete compatible
 repo-local `.agents/skills` shared bundle, including its `next` and `smoke-test`
-routers, and the project-owned deploy, Azure review and batch components. Do not
+routers, and the project-owned deploy, Azure review and cohort components. Do not
 fall back to a same-named global skill when a selected dependency is missing.
 The canonical `.claude/skills/cas-code-review/SKILL.md` and its existing pointer
 remain authoritative for code review.
