@@ -11,9 +11,9 @@ already collides. This module keeps them in step from the service layer:
 * the write gate refuses a write governed by a declaration whose index is
   absent, so a declared constraint is never silently unenforced.
 
-Every caller -- vault load, the config write paths, ``migrate_vault``,
-ingest and metadata update -- goes through these functions, so the rules
-are stated once.
+Stored declarations are reconciled by the provisioner under the configuration
+row lock (CAS-ADR-063). Migration and loads without a stored configuration
+use the graph store directly.
 """
 
 from __future__ import annotations
@@ -77,8 +77,28 @@ class Activation:
 
     activations: list[Tier3UniquenessActivation] = dataclass_field(default_factory=list)
     collisions: list[Tier3UniquenessCollision] = dataclass_field(default_factory=list)
-    # Pairs whose index this pass built, as distinct from one it confirmed.
-    built: list[UniquePair] = dataclass_field(default_factory=list)
+
+
+def collision_models(
+    rows: Iterable[tuple[str, str, object, list[str]]],
+    blocked: Tier3UniqueIndexBlockedError | None = None,
+) -> list[Tier3UniquenessCollision]:
+    collisions = [
+        Tier3UniquenessCollision(doc_type=doc_type, field=field, value=value, document_ids=ids)
+        for doc_type, field, value, ids in rows
+    ]
+    if blocked is not None and not collisions:
+        collisions.append(_unrecovered_collision(blocked))
+    return collisions
+
+
+def _unrecovered_collision(exc: Tier3UniqueIndexBlockedError) -> Tier3UniquenessCollision:
+    return Tier3UniquenessCollision(
+        doc_type=exc.doc_type,
+        field=exc.field,
+        value="<reported by the store, value not recovered>",
+        document_ids=[],
+    )
 
 
 async def activate_unique_pairs(
@@ -124,19 +144,8 @@ async def _activate_pair(store: GraphStore, doc_type: str, field: str, result: A
             await store.ensure_tier3_unique_index(doc_type, field)
         except Tier3UniqueIndexBlockedError as exc:
             rescanned = await scan_unique_collisions(store, exc.doc_type, exc.field)
-            result.collisions.extend(
-                rescanned
-                or [
-                    Tier3UniquenessCollision(
-                        doc_type=exc.doc_type,
-                        field=exc.field,
-                        value="<reported by the store, value not recovered>",
-                        document_ids=[],
-                    )
-                ]
-            )
+            result.collisions.extend(rescanned or [_unrecovered_collision(exc)])
             return
-        result.built.append((doc_type, field))
     result.activations.append(Tier3UniquenessActivation(doc_type=doc_type, field=field))
 
 

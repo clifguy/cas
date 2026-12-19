@@ -13,7 +13,6 @@ installs replacement services around the configuration transaction.
 
 from __future__ import annotations
 
-import logging
 from collections.abc import Callable
 from datetime import datetime
 from typing import TYPE_CHECKING
@@ -36,17 +35,16 @@ from sage.models.schemas import (
     HashCheckRequest,
     HashCheckResponse,
     HealthIndicators,
+    Tier3UniquenessActivation,
     UpdateVaultConfigRequest,
     UpdateVaultConfigResponse,
     VaultConfigPreview,
     VaultStatsResponse,
 )
-from sage.services._tier3_uniqueness import (
-    activate_unique_pairs,
-    declared_unique_pairs,
-    scan_unique_collisions,
-)
+from sage.services._tier3_uniqueness import collision_models, declared_unique_pairs
 from sage.services.maintenance_log import read_last_optimize_summary
+from sage.storage.tier3_uniqueness import Tier3UniqueIndexBlockedError
+from sage.storage_binding import UniqueIndexChanges
 from sage.vault_management import (
     _ALL_SECTIONS,
     _assert_roots_within_bound_root,
@@ -60,8 +58,6 @@ from sage.vault_management import (
 
 if TYPE_CHECKING:
     from sage.services.vault_registry import VaultRegistryService
-
-logger = logging.getLogger(__name__)
 
 
 def config_update_request_refusal(
@@ -309,7 +305,9 @@ class VaultConfigService:
                 if edges or staged or locations:
                     findings.append(auxiliary_use_refusal(change, edges, staged, locations))
 
-        warnings = await _check_destructive_changes(old_config, new_config, self._store)
+        warnings = await _check_destructive_changes(
+            old_config, new_config, lambda: provisioner.count_documents_by_type_and_state(vault_id)
+        )
 
         # A newly declared unique_keys entry is refused, on a preview as on
         # a real run, while chain heads already share a value: declaring it
@@ -318,16 +316,14 @@ class VaultConfigService:
         old_pairs = declared_unique_pairs(old_config)
         new_pairs = declared_unique_pairs(new_config)
         added_pairs = [pair for pair in new_pairs if pair not in old_pairs]
-        unbuilt_pairs = [
-            pair for pair in added_pairs if not await self._store.tier3_unique_index_exists(*pair)
-        ]
-        blocking = [
-            collision
-            for pair in unbuilt_pairs
-            for collision in await scan_unique_collisions(self._store, *pair)
-        ]
-        if blocking:
-            raise Tier3UniqueActivationBlockedError([c.model_dump(mode="json") for c in blocking])
+        if added_pairs:
+            blocking = collision_models(
+                await provisioner.find_unique_key_collisions(vault_id, added_pairs)
+            )
+            if blocking:
+                raise Tier3UniqueActivationBlockedError(
+                    [c.model_dump(mode="json") for c in blocking]
+                )
 
         # Dry-run path — compute the section-level diff and
         # return the preview without writing yaml or reloading the
@@ -368,49 +364,38 @@ class VaultConfigService:
         if started is not None:
             raise VaultMigrationInFlightError(vault_id, started)
 
-        replacement = None
+        replacement = await registry.build_config_replacement(vault_id, new_config, vocabulary)
         try:
-            raced = (await activate_unique_pairs(self._store, unbuilt_pairs)).collisions
-            if raced:
-                raise Tier3UniqueActivationBlockedError([c.model_dump(mode="json") for c in raced])
-            replacement = await registry.build_config_replacement(vault_id, new_config, vocabulary)
             registry.installed_services(vault_id).ingestion_service.refuse_during_migration()
-            committed, current = await provisioner.update_vault_config(
+            committed, current, account = await provisioner.update_vault_config(
                 vault_id,
                 new_config,
                 generation,
                 **({"definition_changes": changes} if changes else {}),
+                **(
+                    {
+                        "unique_index_changes": UniqueIndexChanges(
+                            build=tuple(added_pairs), keep=tuple(new_pairs)
+                        )
+                    }
+                    if old_pairs or new_pairs
+                    else {}
+                ),
             )
             if not committed:
                 if current is None:
                     await registry.refuse_missing_config(vault_id)
                 raise StaleVaultConfigError(expected or stored_version, str(current))
+        except Tier3UniqueIndexBlockedError as exc:
+            await close_vault_services(replacement)
+            collisions = collision_models(
+                await provisioner.find_unique_key_collisions(vault_id, added_pairs), exc
+            )
+            raise Tier3UniqueActivationBlockedError(
+                [c.model_dump(mode="json") for c in collisions]
+            ) from exc
         except BaseException:
-            try:
-                if unbuilt_pairs:
-                    current_row = await provisioner.read_vault_config(vault_id)
-                    if current_row is not None or await provisioner.schema_exists(vault_id):
-                        surviving_pairs = (
-                            declared_unique_pairs(
-                                VaultConfig.model_validate(
-                                    current_row[0], context=STORED_CONFIG_CONTEXT
-                                )
-                            )
-                            if current_row is not None
-                            else ()
-                        )
-                        # A winning update may have closed this service's store.
-                        # Keep the replacement open until its index cleanup is done.
-                        live = replacement or registry.installed_services(vault_id)
-                        await _drop_unique_indexes(
-                            live.graph_store,
-                            [pair for pair in unbuilt_pairs if pair not in surviving_pairs],
-                        )
-            except Exception:
-                logger.exception("could not reconcile indexes after an unsuccessful config update")
-            finally:
-                if replacement is not None:
-                    await close_vault_services(replacement)
+            await close_vault_services(replacement)
             raise
 
         try:
@@ -423,6 +408,7 @@ class VaultConfigService:
                 await close_vault_services(replacement)
             raise
 
+        # Installation can race a later generation. Report only this commit.
         return UpdateVaultConfigResponse(
             status="updated",
             vault_id=vault_id,
@@ -430,20 +416,13 @@ class VaultConfigService:
             dry_run=False,
             preview=None,
             config_version=str(current),
-            tier3_uniqueness_activations=replacement.tier3_uniqueness_activations,
-            tier3_uniqueness_collisions=replacement.tier3_uniqueness_collisions,
+            tier3_uniqueness_activations=[
+                Tier3UniquenessActivation(doc_type=doc_type, field=field)
+                for doc_type, field in account.active
+            ]
+            if account is not None
+            else [],
+            tier3_uniqueness_collisions=collision_models(account.collisions)
+            if account is not None
+            else [],
         )
-
-
-async def _drop_unique_indexes(store: GraphStore, pairs: list[tuple[str, str]]) -> None:
-    """Drop the unique indexes for ``pairs``; a failure is logged, since it
-    runs on a path that is already reporting another outcome."""
-    for doc_type, field in pairs:
-        try:
-            await store.drop_tier3_unique_index(doc_type, field)
-        except Exception:
-            logger.exception(
-                "could not drop the unique index for %s.%s; it remains enforced",
-                doc_type,
-                field,
-            )
