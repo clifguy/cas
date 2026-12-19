@@ -972,6 +972,35 @@ KNOWN_TEST_REMOVALS: Final[dict[str, str]] = {
         "test_canonical_repository_references_remain_resolvable preserves source and "
         "applicable target-link checks."
     ),
+    "tests/test_specialized_runtime.py::test_procedures_enter_actual_host_selector[batch]": (
+        "batch procedure retired; the [cohort] case checks its replacement"
+    ),
+    "tests/test_specialized_runtime.py::"
+    "test_distribution_entrypoints_require_actual_host_selection[batch]": (
+        "batch entry point retired; the [cohort] case checks its replacement"
+    ),
+    "tests/test_specialized_runtime.py::"
+    "test_batch_contract_preserves_writer_and_completion_boundaries": (
+        "renamed test_cohort_contract_preserves_writer_and_completion_boundaries when the "
+        "batch procedure was replaced by the cohort procedure"
+    ),
+    **{
+        "tests/sage/test_adapters.py::TestMarkdownDialect::"
+        f"test_ad_172_every_repository_markdown_document_projects_as_it_did[{path}]": (
+            "the batch procedure document was deleted when the cohort procedure replaced it"
+        )
+        for path in (
+            "docs/development/distribution/skills/batch/SKILL.md",
+            "docs/development/operations/batch.md",
+            "docs/development/operations/references/batch-history.md",
+            "docs/development/proposed/specialized-skills/batch/SKILL.md",
+        )
+    },
+    "tests/test_specialized_source_package.py::"
+    "test_installable_composition_uses_one_shared_smoke_and_unversioned_batch": (
+        "renamed test_installable_composition_uses_one_shared_smoke_and_versioned_cohort "
+        "when the unversioned batch component was replaced by the versioned cohort component"
+    ),
     **{
         f"tests/sage/test_adapter_config_refusal.py::"
         f"test_ad_185_a_malformed_source_keeps_its_reporting_{surface}": (

@@ -33,8 +33,7 @@ rename paths and inspect runtime dependency additions in ordinary source semanti
 Gate-status measurement is retired; no exposure counter, threshold, per-pass
 observation or scheduled retrospective is restored. The standing review gate and
 failure-record discipline remain. CPML-finalize is preserved outside this package.
-Batch's historical versions describe provenance only. Its new release version is
-unset using the supported batch null-version exception. Installation, rollback and fresh installed discovery
+The cohort entry point is versioned like the other project skills. Installation, rollback and fresh installed discovery
 require a separately authorized coordinated authority cutover.
 
 ## Runtime closure

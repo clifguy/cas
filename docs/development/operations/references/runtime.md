@@ -30,28 +30,32 @@ candidate remains trial-only until separately authorized replacement and verific
 - Use structured arguments or safely quoted local files for multiline text and shell data; use `--body-file` for PR comments/descriptions. Keep secrets and transferred bytes out of tool output. Read back external writes and retain item-level receipts. After an ambiguous write, reconcile before retrying; never duplicate a comment, ticket or transfer by blindly retrying.
 - Never edit permission settings to bypass denial. Use actual host escalation and report unresolved automatic-review refusals with their stated reason. Conversation approval does not change sandbox permissions.
 
-## Batch worker lifecycle
+## Cohort worker lifecycle
 
-This contract applies to pilot, dispatch loop, completion parsing, focused continuation,
-recovery and fresh-session fallback. Host adapters realize it with exposed tools only.
+This contract applies to the cohort run phase's worker, to the fresh contexts the plan and land
+phases dispatch (the pre-launch check and reviewers), and to resume after compaction or restart.
+Host adapters realize it with exposed tools only.
 
-1. Dispatch a fresh implementation context without author conversation history, with
-   exact absolute repository/worktree scope, ownership, raw task and existing authorization.
-   Preserve other workers' edits. Keep **one active writer** per task and serial cohort
-   dispatch. Ordinary implementation settings are distinct from independent review settings.
-2. Retain the returned durable dispatch handle, requested settings and actually observed
-   settings separately. Await terminal completion and record the actual terminal result.
-   Running, interrupted or unknown state is incomplete, regardless of elapsed time.
-3. Require the procedure's complete `STATUS`, `TICKET`, `BRANCH`, `PR`, `HEAD`, `REVIEW` and `NOTES` block. Missing
-   STATUS, wrong candidate identity or unresolved branch/PR is not success. Independently
-   verify Git branch/head, forge repository, PR base/head and scope before advancing.
-4. Use a focused continuation on the same supported handle for completed-but-incomplete
-   work. Reconcile uncertain external outcomes before repeating any action. Never duplicate
-   a completed commit, PR, comment, merge or write because a reply was lost.
-5. Before takeover verify the original worker **and its execution sessions have stopped**
-   writing. A timeout is not stopped-writer evidence. If state is unknown, park the task;
-   no second writer. If continuation/status/stop is unsupported, retain evidence and report
-   that capability blocked. A fresh-session fallback has the same stopped-writer gate.
+1. The run has **one active writer**: the worker builds every slice itself, serially, in its
+   own session. A context the worker dispatches (a reviewer, a checker) reads and reports but
+   never writes to the integration branch. Implementation settings are distinct from
+   independent review settings.
+2. Retain the durable handle of every dispatched context, its requested settings and its
+   actually observed settings separately. Await terminal completion and record the actual
+   terminal result. Running, interrupted or unknown state is incomplete, regardless of elapsed
+   time.
+3. A dispatched context returns a complete `STATUS`, `SLICE`, `HEAD`, `REVIEW` and `NOTES`
+   block. Missing STATUS, a wrong head or an unresolved record is not success. Verify the
+   reported head against Git before recording it in the ledger.
+4. Use a focused continuation on the same supported handle for a completed-but-incomplete
+   result. Reconcile uncertain external outcomes before repeating any action. Never duplicate
+   a completed commit, push, comment or write because a reply was lost.
+5. Before a new session resumes the run, verify the previous worker **and its execution
+   sessions have stopped** writing. A timeout is not stopped-writer evidence. If state is
+   unknown, park the run; no second writer. Resume reads the launch message and the ledger and
+   never rebuilds a settled slice.
+6. Point tool caches at the run's writable cache root before the first gate, so a cache denial
+   is repaired rather than reported.
 
 ## Independent review handoff
 

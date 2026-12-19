@@ -24,12 +24,12 @@
       "responsibility": "cas-azure-review",
       "procedure": "docs/development/operations/azure-review.md"
     },
-    "batch": {
-      "entrypoint": "docs/development/proposed/specialized-skills/batch/SKILL.md",
-      "target": ".agents/skills/batch/SKILL.md",
+    "cohort": {
+      "entrypoint": "docs/development/proposed/specialized-skills/cohort/SKILL.md",
+      "target": ".agents/skills/cohort/SKILL.md",
       "operation": "batch",
-      "responsibility": "batch-procedure",
-      "procedure": "docs/development/operations/batch.md"
+      "responsibility": "cohort-procedure",
+      "procedure": "docs/development/operations/cohort.md"
     }
   },
   "files": [
@@ -46,24 +46,24 @@
       "target": ".agents/skills/azure-deploy-review/SKILL.md"
     },
     {
-      "source": "docs/development/proposed/specialized-skills/batch/SKILL.md",
-      "target": ".agents/skills/batch/SKILL.md"
+      "source": "docs/development/proposed/specialized-skills/cohort/SKILL.md",
+      "target": ".agents/skills/cohort/SKILL.md"
     },
     {
       "source": "docs/development/operations/azure-review.md",
       "target": "docs/development/operations/azure-review.md"
     },
     {
-      "source": "docs/development/operations/batch.md",
-      "target": "docs/development/operations/batch.md"
+      "source": "docs/development/operations/cohort.md",
+      "target": "docs/development/operations/cohort.md"
     },
     {
       "source": "docs/development/operations/deploy.md",
       "target": "docs/development/operations/deploy.md"
     },
     {
-      "source": "docs/development/operations/references/batch-history.md",
-      "target": "docs/development/operations/references/batch-history.md"
+      "source": "docs/development/operations/references/cohort-templates.md",
+      "target": "docs/development/operations/references/cohort-templates.md"
     },
     {
       "source": "docs/development/operations/references/codex-runtime.md",
@@ -100,11 +100,6 @@
     "azure-deploy-review": {
       "historical_version": "0.1.0",
       "sha256": "c2483e6b766e47627041c5ba87e57f8a3a91128836197b83d219ca409688cf2f",
-      "authority": "historical extraction input only; current installed workflow and live policy remain effective"
-    },
-    "batch": {
-      "historical_version": "2.4.1",
-      "sha256": "71c1a0368a37f37334d14ec809b9cbdf964883a83f873dff3ca91a48a46ac96d",
       "authority": "historical extraction input only; current installed workflow and live policy remain effective"
     }
   }

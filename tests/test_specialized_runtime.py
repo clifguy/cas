@@ -9,7 +9,7 @@ ROOT = Path(__file__).resolve().parents[1]
 OPS = ROOT / "docs/development/operations"
 
 
-@pytest.mark.parametrize("name", ["deploy", "azure-review", "smoke-test", "batch"])
+@pytest.mark.parametrize("name", ["deploy", "azure-review", "smoke-test", "cohort"])
 def test_procedures_enter_actual_host_selector(name: str) -> None:
     source = (OPS / f"{name}.md").read_text()
     assert "[Runtime selection](references/runtime.md)" in source
@@ -32,7 +32,7 @@ def test_selector_closes_over_both_host_adapters(host: str) -> None:
     assert "terminal" in adapter
 
 
-def test_batch_contract_preserves_writer_and_completion_boundaries() -> None:
+def test_cohort_contract_preserves_writer_and_completion_boundaries() -> None:
     source = (OPS / "references/runtime.md").read_text()
     for requirement in [
         "one active writer",
@@ -46,11 +46,12 @@ def test_batch_contract_preserves_writer_and_completion_boundaries() -> None:
         "unknown",
     ]:
         assert requirement in source
-    batch = (OPS / "batch.md").read_text()
-    assert "worker lifecycle" in batch
-    assert "## Host dispatch and recovery constraints" in batch
-    assert "Fresh Codex" not in batch
-    assert "Do not inspect or change Claude-style isolation settings" not in batch
+    assert "## Cohort worker lifecycle" in source
+    cohort = (OPS / "cohort.md").read_text()
+    for heading in ["## Plan phase", "## Run phase", "## Land phase", "## Hosts"]:
+        assert heading in cohort
+    assert "worker lifecycle" in cohort
+    assert "Fresh Codex" not in cohort
 
 
 def test_deploy_uses_selected_wait_mechanics() -> None:
@@ -68,7 +69,7 @@ def test_deploy_uses_selected_wait_mechanics() -> None:
         assert retained in source
 
 
-@pytest.mark.parametrize("name", ["deploy", "azure-deploy-review", "batch"])
+@pytest.mark.parametrize("name", ["deploy", "azure-deploy-review", "cohort"])
 def test_distribution_entrypoints_require_actual_host_selection(name: str) -> None:
     source = (ROOT / f"docs/development/distribution/skills/{name}/SKILL.md").read_text()
     assert "docs/development/operations/references/runtime.md" in source
