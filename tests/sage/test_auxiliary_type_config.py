@@ -938,3 +938,80 @@ async def test_config_row_lock_precedes_definition_mutations(
             )
         assert not inserted.is_set()
         assert all(item[0] != "new" for item in await definitions(connection, VAULT))
+
+
+@pytest.mark.parametrize("change", ["type", "state", "scope", "key"])
+@pytest.mark.parametrize("competitor", ["update", "reload"])
+async def test_update_prechecks_survive_a_competing_install(
+    config, connection, tmp_path, monkeypatch, change, competitor
+):
+    from tests.sage.test_tier3_unique_activation import _doc_types
+    from tests.sage.test_vault_config_postgres import paused_config_call
+
+    config["document_types"] = _doc_types(unique=False)
+    config["lifecycle"]["states"].append({"value": "pending", "label": "Pending"})
+    async with serving(tmp_path) as client:
+        await create(client, config)
+        store = _vaults[VAULT].graph_store
+        await _seed_docs(store, _id("source"))
+        await connection.execute("""UPDATE b3_vault.documents SET doc_type='ticket',
+            lifecycle_status='pending', tier3_metadata='{"ticket_id":"T-0001"}'""")
+        lifecycle = deepcopy(config["lifecycle"])
+        types = _doc_types(unique=change == "key")
+        if change == "type":
+            types["doc_types"].pop()
+        elif change == "state":
+            lifecycle["states"].pop()
+        elif change == "scope":
+            lifecycle["states"][-1]["doc_types"] = ["note"]
+        body = {"lifecycle": lifecycle, "document_types": types}
+        async with (
+            asyncio.timeout(20),
+            paused_config_call(
+                monkeypatch, PostgresVaultStorageProvisioner, "read_vault_config"
+            ) as (paused, resume),
+        ):
+            request_task = asyncio.create_task(
+                client.put(f"{BASE}/config", params={"force": True}, json=body)
+            )
+            try:
+                await paused.wait()
+                if competitor == "update":
+                    winner = await client.put(f"{BASE}/config", json={"timing": {"enabled": False}})
+                    assert winner.status_code == 200, winner.text
+                else:
+                    await get_vault_registry_service().reload_vault(VAULT)
+                assert _vaults[VAULT].graph_store is not store
+                after = await row(connection)
+                resume.set()
+                response = await request_task
+            finally:
+                request_task.cancel()
+                await asyncio.gather(request_task, return_exceptions=True)
+        stored, generation = await row(connection)
+        assert generation == 2
+        if competitor == "update":
+            detail = refuse(response, "stale_vault_config")
+            assert detail["expected_config_version"] == "1"
+            assert detail["current_config_version"] == "2"
+            assert (stored, generation) == after
+        else:
+            assert response.status_code == 200, response.text
+            assert response.json()["config_version"] == "2"
+            if change != "key":
+                assert any("1 document" in warning for warning in response.json()["warnings"])
+            if change in ("type", "key"):
+                assert [entry["value"] for entry in stored["document_types"]["doc_types"]] == [
+                    entry["value"] for entry in types["doc_types"]
+                ]
+                if change == "key":
+                    assert stored["document_types"]["doc_types"][-1]["unique_keys"] == ["ticket_id"]
+            else:
+                states = {s["value"]: s for s in stored["lifecycle"]["states"]}
+                if change == "state":
+                    assert "pending" not in states
+                else:
+                    assert states["pending"]["doc_types"] == ["note"]
+        assert await _vaults[VAULT].graph_store.tier3_unique_index_exists(
+            "ticket", "ticket_id"
+        ) is (change == "key" and competitor == "reload")

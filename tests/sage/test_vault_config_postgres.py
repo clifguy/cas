@@ -666,3 +666,137 @@ def test_no_sage_module_reads_a_vault_config_file():
             ):
                 violations.append(f"{path.relative_to(root)}:{node.lineno}")
     assert not violations, violations
+
+
+@asynccontextmanager
+async def paused_config_call(monkeypatch, owner, method, *, before=False):
+    """Stop the first matching call either side of the real operation."""
+    paused, resume = asyncio.Event(), asyncio.Event()
+    original = getattr(owner, method)
+
+    async def pause(*args, **kwargs):
+        if paused.is_set() or (
+            method == "read_vault_config" and not kwargs.get("include_definitions")
+        ):
+            return await original(*args, **kwargs)
+        if not before:
+            result = await original(*args, **kwargs)
+        paused.set()
+        await resume.wait()
+        return await original(*args, **kwargs) if before else result
+
+    monkeypatch.setattr(owner, method, pause)
+    try:
+        yield paused, resume
+    finally:
+        resume.set()
+
+
+async def test_config_update_locks_documents_before_definitions(
+    connection, config, tmp_path, pg_dsn, monkeypatch
+):
+    from tests.sage.test_tier3_unique_activation import _doc_types
+
+    async with (
+        serving(tmp_path) as client,
+        await psycopg.AsyncConnection.connect(pg_dsn, autocommit=True) as observer,
+    ):
+        await create(client, config)
+        body = {
+            "document_types": _doc_types(unique=True),
+            "edge_type_registry": {
+                "entries": [
+                    dict(
+                        edge_type="custom",
+                        resolution_policy="none",
+                        description="Related",
+                        writable=True,
+                    )
+                ]
+            },
+        }
+        async with (
+            asyncio.timeout(30),
+            asyncio.TaskGroup() as tasks,
+            paused_config_call(
+                monkeypatch, get_vault_registry_service(), "build_config_replacement"
+            ) as (paused, resume),
+        ):
+            update = tasks.create_task(client.put(f"/sage_vaults/{VAULT}/config", json=body))
+            await paused.wait()
+            assert not resume.is_set() and not update.done()
+            async with connection.transaction():
+                await connection.execute("SET LOCAL lock_timeout = '2s'")
+                await connection.execute("LOCK TABLE b3_vault.documents IN ACCESS EXCLUSIVE MODE")
+                resume.set()
+                deadline = asyncio.get_running_loop().time() + 10
+                while not update.done() and asyncio.get_running_loop().time() < deadline:
+                    waiting = await observer.execute("""
+                        SELECT 1 FROM pg_locks JOIN pg_stat_activity USING (pid)
+                        WHERE relation = 'b3_vault.documents'::regclass AND NOT granted
+                        AND query LIKE '%CREATE UNIQUE INDEX%'
+                    """)
+                    if await waiting.fetchone():
+                        break
+                    await asyncio.sleep(0.02)
+                await connection.execute(
+                    "LOCK TABLE b3_vault.edge_type_definitions IN SHARE ROW EXCLUSIVE MODE"
+                )
+        assert update.result().status_code == 200, update.result().text
+        assert await _vaults[VAULT].graph_store.tier3_unique_index_exists("ticket", "ticket_id")
+        definition = await connection.execute(
+            "SELECT origin FROM b3_vault.edge_type_definitions WHERE name = 'custom'"
+        )
+        assert await definition.fetchone() == ("auxiliary",)
+
+
+async def test_losing_create_builds_no_unique_index(connection, config, tmp_path):
+    from sage.api.errors import VaultAlreadyExistsError
+    from tests.sage.test_tier3_unique_activation import _doc_types
+
+    async with serving(tmp_path):
+        entered = asyncio.Barrier(2)
+        won = asyncio.Event()
+        winner_registry = {}
+
+        async def initialize_first(*args, **kwargs):
+            await entered.wait()
+            return await mcp_init.initialize_services(*args, **kwargs)
+
+        async def initialize_second(*args, **kwargs):
+            await entered.wait()
+            await won.wait()
+            return await mcp_init.initialize_services(*args, **kwargs)
+
+        first = VaultRegistryService(winner_registry, initialize_first)
+        second = VaultRegistryService({}, initialize_second)
+        try:
+            async with asyncio.timeout(30):
+                loser = asyncio.create_task(
+                    second.create_vault(
+                        CreateVaultRequest(
+                            config={**config, "document_types": _doc_types(unique=True)}
+                        )
+                    )
+                )
+                try:
+                    await first.create_vault(
+                        CreateVaultRequest(
+                            config={**config, "document_types": _doc_types(unique=False)}
+                        )
+                    )
+                    won.set()
+                    with pytest.raises(VaultAlreadyExistsError) as error:
+                        await loser
+                    assert isinstance(error.value.__cause__, psycopg.errors.UniqueViolation)
+                    assert error.value.__cause__.diag.constraint_name == "vault_config_pkey"
+                    assert (await row(connection))[1] == 1
+                    assert not await winner_registry[VAULT].graph_store.tier3_unique_index_exists(
+                        "ticket", "ticket_id"
+                    )
+                finally:
+                    loser.cancel()
+                    await asyncio.gather(loser, return_exceptions=True)
+        finally:
+            for services in winner_registry.values():
+                await mcp_init.close_vault_services(services)

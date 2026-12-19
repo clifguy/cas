@@ -29,8 +29,10 @@ from httpx import ASGITransport, AsyncClient
 from sage.app import _initialize_services, create_app
 from sage.config import VaultConfig
 from sage.services.vault_registry import VaultRegistryService
+from sage.storage_binding import PostgresVaultStorageProvisioner
 from sage.vault_management import bound_vault_root
 from tests.helpers.pipeline_wait import drain_vaults
+from tests.sage.test_vault_config_postgres import paused_config_call
 
 VAULT = "test_vault"
 
@@ -158,11 +160,12 @@ async def _reload_with(app, config_dict: dict) -> None:
 
     provisioner = resolve_stack_storage_provisioner(get_stack_config())
     _, generation = await provisioner.read_vault_config(VAULT)
-    assert await provisioner.update_vault_config(
+    result = await provisioner.update_vault_config(
         VAULT,
         VaultConfig.model_validate(config_dict),
         generation,
-    ) == (True, generation + 1)
+    )
+    assert result[:2] == (True, generation + 1)
     registry: VaultRegistryService = app.state.vault_registry_service
     await registry.reload_vault(VAULT)
 
@@ -588,7 +591,7 @@ async def test_stale_config_update_leaves_only_the_winners_unique_indexes(
     loser = asyncio.create_task(_put_doc_types(client, _doc_types(unique=True)))
     try:
         await asyncio.wait_for(started.wait(), timeout=5)
-        assert await _index_exists(app)
+        assert not await _index_exists(app)
         payload = {"timing": {"enabled": False}}
         if winner_declares_unique:
             payload["document_types"] = _doc_types(unique=True)
@@ -640,16 +643,22 @@ async def test_index_build_refuses_a_collision_the_scan_missed(
     """The build is the authority: a duplicate the pre-write scan did not
     see -- one written between the scan and the build -- still refuses the
     write and leaves no index."""
-    import sage.services.vault_config as vault_config_module
+    scan = PostgresVaultStorageProvisioner.find_unique_key_collisions
+    scans = 0
 
     await _ingest_ok(client, tmp_vault_dir, "a.md", "T-0001")
     await _ingest_ok(client, tmp_vault_dir, "b.md", "T-0001")
 
-    async def blind_scan(*_args, **_kwargs):
-        return []
+    async def blind_scan(*args, **kwargs):
+        nonlocal scans
+        scans += 1
+        if scans == 1:
+            return []
+        return await scan(*args, **kwargs)
 
-    monkeypatch.setattr(vault_config_module, "scan_unique_collisions", blind_scan)
+    monkeypatch.setattr(PostgresVaultStorageProvisioner, "find_unique_key_collisions", blind_scan)
     resp = await _put_doc_types(client, _doc_types(unique=True))
+    assert scans == 2
     assert resp.status_code == 409, resp.text
     assert resp.json()["code"] == "tier3_unique_activation_blocked"
     assert not await _index_exists(app)
@@ -668,15 +677,19 @@ async def test_load_survives_an_index_build_error(app, client, base_config_dict,
     serving, rather than dropping the vault from the registry."""
     from psycopg import errors as pg_errors
 
-    from sage.storage.postgres.graph_store import PostgresGraphStore
+    from sage.storage.postgres import graph_store
 
-    async def fail(*_args, **_kwargs):
+    attempts = []
+
+    async def fail(conn, schema, doc_type, field):
+        attempts.append((schema, doc_type, field))
         raise pg_errors.LockNotAvailable("lock timeout")
 
-    monkeypatch.setattr(PostgresGraphStore, "ensure_tier3_unique_index", fail)
+    monkeypatch.setattr(graph_store, "build_tier3_unique_index_on", fail)
     declared = copy.deepcopy(base_config_dict)
     declared["document_types"] = _doc_types(unique=True)
     await _reload_with(app, declared)
+    assert attempts == [(VAULT, "ticket", "ticket_id")]
 
     assert VAULT in app.state.vault_registry
     assert (await client.get(f"/sage_vaults/{VAULT}/config")).status_code == 200
@@ -797,16 +810,21 @@ async def test_partial_activation_failure_leaves_no_index(app, client, monkeypat
     earlier pair's freshly built index does not outlive the refused write."""
     from psycopg import errors as pg_errors
 
-    from sage.storage.postgres.graph_store import PostgresGraphStore
+    from sage.storage.postgres import graph_store
 
-    real_build = PostgresGraphStore.ensure_tier3_unique_index
+    real_build = graph_store.build_tier3_unique_index_on
 
-    async def fail_on_case(self, doc_type, field):
+    built = []
+
+    async def fail_on_case(conn, schema, doc_type, field):
         if doc_type == "case":
+            assert field == "CaseRef"
+            assert built == [(VAULT, "ticket", "ticket_id")]
             raise pg_errors.LockNotAvailable("lock timeout")
-        await real_build(self, doc_type, field)
+        await real_build(conn, schema, doc_type, field)
+        built.append((schema, doc_type, field))
 
-    monkeypatch.setattr(PostgresGraphStore, "ensure_tier3_unique_index", fail_on_case)
+    monkeypatch.setattr(graph_store, "build_tier3_unique_index_on", fail_on_case)
     doc_types = _doc_types(unique=True)
     doc_types["doc_types"].append(_doc_types_with_awkward_names()["doc_types"][-2])
     with pytest.raises(pg_errors.LockNotAvailable):
@@ -818,27 +836,30 @@ async def test_reported_activations_are_observed(app, client, base_config_dict, 
     """A declaration whose build failed at the reload is not reported active."""
     from psycopg import errors as pg_errors
 
-    from sage.storage.postgres.graph_store import PostgresGraphStore
+    from sage.storage.postgres import graph_store
 
     declared = copy.deepcopy(base_config_dict)
     declared["document_types"] = _doc_types(unique=True)
 
-    async def fail(*_args, **_kwargs):
+    attempts = []
+
+    async def fail(conn, schema, doc_type, field):
+        attempts.append((schema, doc_type, field))
         raise pg_errors.LockNotAvailable("lock timeout")
 
-    monkeypatch.setattr(PostgresGraphStore, "ensure_tier3_unique_index", fail)
+    monkeypatch.setattr(graph_store, "build_tier3_unique_index_on", fail)
     await _reload_with(app, declared)
+    assert attempts == [(VAULT, "ticket", "ticket_id")]
 
     doc_types = _doc_types(unique=True)
     doc_types["doc_types"].append({"value": "report", "label": "Report"})
-    # The pair is already declared, so this write does not build it, and the
-    # reload it triggers fails to build it again: it is neither active nor a
-    # collision, and is not reported active.
+    # Both the update and its install try the missing index and fail.
     resp = await _put_doc_types(client, doc_types)
     assert resp.status_code == 200, resp.text
     assert resp.json()["tier3_uniqueness_activations"] == []
     assert resp.json()["tier3_uniqueness_collisions"] == []
     assert not await _index_exists(app)
+    assert attempts == [(VAULT, "ticket", "ticket_id")] * 3
 
 
 def _new_vault_config(vault_id: str) -> tuple[dict, Path]:
@@ -857,40 +878,253 @@ def _new_vault_config(vault_id: str) -> tuple[dict, Path]:
     return config, root / vault_id
 
 
-async def test_create_vault_retries_a_build_that_failed_at_load(app, client, monkeypatch):
-    """A new vault is registered only with its declarations enforced: a
-    transient build failure during its load is retried before it returns."""
-    from psycopg import errors as pg_errors
-
-    from sage.storage.postgres.graph_store import PostgresGraphStore
-
-    real_build = PostgresGraphStore.ensure_tier3_unique_index
-    calls = {"n": 0}
-
-    async def fail_once(self, doc_type, field):
-        calls["n"] += 1
-        if calls["n"] == 1:
-            raise pg_errors.LockNotAvailable("lock timeout")
-        await real_build(self, doc_type, field)
-
-    monkeypatch.setattr(PostgresGraphStore, "ensure_tier3_unique_index", fail_once)
-    config, _ = _new_vault_config("retry_vault")
-    resp = await client.post("/sage_vaults", json={"config": config})
-    assert resp.status_code == 201, resp.text
-    assert calls["n"] == 2
-    assert await _index_exists(app, vault="retry_vault")
-
-
 async def test_create_vault_refused_when_a_build_cannot_complete(app, client, monkeypatch):
     from psycopg import errors as pg_errors
 
-    from sage.storage.postgres.graph_store import PostgresGraphStore
+    from sage.storage.postgres import graph_store
 
-    async def fail(*_args, **_kwargs):
+    attempts = []
+
+    async def fail(conn, schema, doc_type, field):
+        attempts.append((schema, doc_type, field))
         raise pg_errors.LockNotAvailable("lock timeout")
 
-    monkeypatch.setattr(PostgresGraphStore, "ensure_tier3_unique_index", fail)
+    monkeypatch.setattr(graph_store, "build_tier3_unique_index_on", fail)
     config, _ = _new_vault_config("stuck_vault")
     with pytest.raises(pg_errors.LockNotAvailable):
         await client.post("/sage_vaults", json={"config": config})
     assert "stuck_vault" not in app.state.vault_registry
+    assert attempts == [("stuck_vault", "ticket", "ticket_id")]
+
+
+async def test_reload_overlapping_a_key_adding_update_stores_no_duplicate_under_the_key(
+    app, client, tmp_vault_dir, monkeypatch
+):
+    registry = app.state.vault_registry_service
+    a = await _ingest_ok(client, tmp_vault_dir, "a.md", "T-0001")
+    async with (
+        asyncio.timeout(20),
+        asyncio.TaskGroup() as tasks,
+        paused_config_call(monkeypatch, registry, "build_config_replacement") as (paused, _),
+    ):
+        update = tasks.create_task(_put_doc_types(client, _doc_types(unique=True)))
+        await paused.wait()
+        old = app.state.vault_registry[VAULT]
+        await registry.reload_vault(VAULT)
+        assert app.state.vault_registry[VAULT] is not old
+        b = await _ingest_ok(client, tmp_vault_dir, "b.md", "T-0001")
+    response = update.result()
+    assert response.status_code == 409, response.text
+    assert response.json()["code"] == "tier3_unique_activation_blocked"
+    (collision,) = response.json()["detail"]["collisions"]
+    assert collision["value"] == "T-0001"
+    assert collision["document_ids"] == sorted([a, b])
+    current = (await client.get(f"/sage_vaults/{VAULT}/config")).json()
+    assert current["config_version"] == "1"
+    assert _declared_unique_keys(current) is None
+    assert not await _index_exists(app)
+    await _ingest_ok(client, tmp_vault_dir, "c.md", "T-0002")
+
+
+async def _assert_duplicate_refused(app, client, tmp_vault_dir):
+    assert _declared_unique_keys((await client.get(f"/sage_vaults/{VAULT}/config")).json()) is None
+    await _ingest_ok(client, tmp_vault_dir, "a.md", "T-0001")
+    duplicate = await _ingest(client, tmp_vault_dir, "b.md", "T-0001")
+    assert duplicate.status_code == 409, duplicate.text
+    assert duplicate.json()["code"] == "tier3_unique_constraint_violation"
+    assert await _index_exists(app)
+
+
+async def test_duplicate_is_refused_between_the_commit_and_the_install(
+    app, client, tmp_vault_dir, monkeypatch
+):
+    registry = app.state.vault_registry_service
+    async with (
+        asyncio.timeout(20),
+        asyncio.TaskGroup() as tasks,
+        paused_config_call(monkeypatch, registry, "build_config_replacement") as (built, resume),
+        paused_config_call(monkeypatch, registry, "install_config_replacement", before=True) as (
+            committed,
+            _,
+        ),
+    ):
+        update = tasks.create_task(_put_doc_types(client, _doc_types(unique=True)))
+        await built.wait()
+        old = app.state.vault_registry[VAULT]
+        await registry.reload_vault(VAULT)
+        assert app.state.vault_registry[VAULT] is not old
+        resume.set()
+        await committed.wait()
+        assert (await registry._provisioner().read_vault_config(VAULT))[1] == 2
+        await _assert_duplicate_refused(app, client, tmp_vault_dir)
+    assert update.result().status_code == 200
+    assert update.result().json()["tier3_uniqueness_activations"] == [
+        {"doc_type": "ticket", "field": "ticket_id"}
+    ]
+
+
+async def test_reload_that_read_an_older_generation_leaves_the_newer_index(
+    app, client, tmp_vault_dir, monkeypatch
+):
+    registry = app.state.vault_registry_service
+    async with (
+        asyncio.timeout(20),
+        asyncio.TaskGroup() as tasks,
+        paused_config_call(monkeypatch, PostgresVaultStorageProvisioner, "read_vault_config") as (
+            snapshot,
+            resume,
+        ),
+        paused_config_call(monkeypatch, registry, "install_config_replacement", before=True) as (
+            committed,
+            _,
+        ),
+    ):
+        reload_task = tasks.create_task(registry.reload_vault(VAULT))
+        await snapshot.wait()
+        update = tasks.create_task(_put_doc_types(client, _doc_types(unique=True)))
+        await committed.wait()
+        resume.set()
+        await reload_task
+        await _assert_duplicate_refused(app, client, tmp_vault_dir)
+    assert update.result().status_code == 200
+
+
+async def test_withdrawn_key_index_is_dropped_with_the_commit(
+    app, client, tmp_vault_dir, monkeypatch
+):
+    registry = app.state.vault_registry_service
+    assert (await _put_doc_types(client, _doc_types(unique=True))).status_code == 200
+    assert await _index_exists(app)
+    async with (
+        asyncio.timeout(20),
+        asyncio.TaskGroup() as tasks,
+        paused_config_call(monkeypatch, registry, "install_config_replacement", before=True) as (
+            committed,
+            _,
+        ),
+    ):
+        update = tasks.create_task(_put_doc_types(client, _doc_types(unique=False)))
+        await committed.wait()
+        stored, generation = await registry._provisioner().read_vault_config(VAULT)
+        assert generation == 3 and not _declared_unique_keys(stored)
+        assert not await _index_exists(app)
+    assert update.result().status_code == 200
+    for name in ("a.md", "b.md"):
+        await _ingest_ok(client, tmp_vault_dir, name, "T-0001")
+
+
+@pytest.mark.parametrize("stored_unique", [True, False])
+async def test_load_without_a_generation_changes_no_index_of_a_stored_vault(
+    app, client, base_config_dict, stored_unique
+):
+    from sage.mcp_init import close_vault_services, initialize_services
+
+    assert (await _put_doc_types(client, _doc_types(unique=stored_unique))).status_code == 200
+    assert await _index_exists(app) is stored_unique
+    config = VaultConfig.model_validate(
+        {**base_config_dict, "document_types": _doc_types(unique=not stored_unique)}
+    )
+    await close_vault_services(await initialize_services(config))
+    assert await _index_exists(app) is stored_unique
+
+
+@pytest.mark.parametrize(
+    ("retained", "write_duplicates"), [(False, False), (False, True), (True, True)]
+)
+async def test_update_response_is_the_account_at_its_commit(
+    app, client, tmp_vault_dir, monkeypatch, retained, write_duplicates
+):
+    registry = app.state.vault_registry_service
+    provisioner = registry._provisioner()
+    doc_types = _doc_types(unique=True)
+    if retained:
+        declaration = await _put_doc_types(client, doc_types)
+        assert declaration.status_code == 200, declaration.text
+        assert declaration.json()["config_version"] == "2"
+        doc_types["doc_types"].append({"value": "report", "label": "Report"})
+    committed_generation = 3 if retained else 2
+    async with (
+        asyncio.timeout(20),
+        asyncio.TaskGroup() as tasks,
+        paused_config_call(monkeypatch, registry, "install_config_replacement", before=True) as (
+            committed,
+            _,
+        ),
+    ):
+        update = tasks.create_task(_put_doc_types(client, doc_types))
+        await committed.wait()
+        added, generation = await provisioner.read_vault_config(VAULT)
+        assert generation == committed_generation and _declared_unique_keys(added) == ["ticket_id"]
+        assert await _index_exists(app)
+
+        without_key = _doc_types(unique=False)
+        if retained:
+            without_key["doc_types"].append({"value": "report", "label": "Report"})
+        withdrawal = await _put_doc_types(client, without_key)
+        assert withdrawal.status_code == 200, withdrawal.text
+        assert withdrawal.json()["config_version"] == str(committed_generation + 1)
+        withdrawn = await provisioner.read_vault_config(VAULT)
+        assert withdrawn[1] == committed_generation + 1 and not _declared_unique_keys(withdrawn[0])
+        assert not await _index_exists(app)
+        if write_duplicates:
+            for name in ("a.md", "b.md"):
+                await _ingest_ok(client, tmp_vault_dir, name, "T-0001")
+
+    assert update.result().status_code == 200, update.result().text
+    result = update.result().json()
+    assert result["config_version"] == str(committed_generation)
+    assert result["tier3_uniqueness_collisions"] == []
+    assert result["tier3_uniqueness_activations"] == [{"doc_type": "ticket", "field": "ticket_id"}]
+    assert await provisioner.read_vault_config(VAULT) == withdrawn
+    served = (await client.get(f"/sage_vaults/{VAULT}/config")).json()
+    assert served["config_version"] == str(committed_generation + 1)
+    assert not _declared_unique_keys(served)
+    assert not await _index_exists(app)
+
+
+async def test_update_stored_during_a_migration_reports_its_commit(app, client, monkeypatch):
+    from datetime import UTC, datetime
+
+    from sage.api.errors import VaultMigrationInFlightError
+
+    async def refuse(vault_id, replacement, generation):
+        raise VaultMigrationInFlightError(vault_id, datetime.now(UTC))
+
+    monkeypatch.setattr(app.state.vault_registry_service, "install_config_replacement", refuse)
+    response = await _put_doc_types(client, _doc_types(unique=True))
+    assert response.status_code == 200, response.text
+    result = response.json()
+    assert result["config_version"] == "2"
+    assert "stored; call reload_vault when migrate_vault completes" in result["warnings"]
+    assert result["tier3_uniqueness_activations"] == [{"doc_type": "ticket", "field": "ticket_id"}]
+    assert result["tier3_uniqueness_collisions"] == []
+    assert await _index_exists(app)
+
+
+async def test_unrelated_update_builds_a_clean_earlier_declaration(
+    inactive_vault, app, client, monkeypatch
+):
+    item = {"document_id": inactive_vault["a"], "tier3_metadata": {"unset": ["ticket_id"]}}
+    response = await client.post(f"/sage_vaults/{VAULT}/metadata", json={"items": [item]})
+    assert response.status_code == 200, response.text
+    assert response.json()["results"][0]["status"] == "success", response.text
+    assert not await _index_exists(app)
+    doc_types = _doc_types(unique=True)
+    doc_types["doc_types"].append({"value": "report", "label": "Report"})
+    registry = app.state.vault_registry_service
+    async with (
+        asyncio.timeout(20),
+        asyncio.TaskGroup() as tasks,
+        paused_config_call(monkeypatch, registry, "install_config_replacement", before=True) as (
+            committed,
+            _,
+        ),
+    ):
+        update = tasks.create_task(_put_doc_types(client, doc_types))
+        await committed.wait()
+        assert await _index_exists(app)
+    assert update.result().status_code == 200, update.result().text
+    result = update.result().json()
+    assert result["config_version"] == "3"
+    assert result["tier3_uniqueness_activations"] == [{"doc_type": "ticket", "field": "ticket_id"}]
+    assert result["tier3_uniqueness_collisions"] == []
