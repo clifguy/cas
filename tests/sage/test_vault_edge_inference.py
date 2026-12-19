@@ -94,9 +94,9 @@ async def _execute(services, plan):
     )
 
 
-async def _mention(services, *assignments):
+async def _mention(services, *assignments, source_id=SOURCE):
     return await infer_identifier_mentions_for_document(
-        source_doc_id=SOURCE,
+        source_doc_id=source_id,
         body_text="See PV06",
         edge_inference_config=_inference(*assignments),
         graph_store=services.graph_store,
@@ -808,3 +808,205 @@ async def test_configured_covers_rule_still_replaces_the_builtin(provision_clien
             assert [w.reason for w in plan.warnings] == (
                 ["invalid_inference_tier"] if tier == 5 else []
             )
+
+
+def _mention_rule(name="references", tier=2):
+    return _assignment(name, tier, "identifier_mention", patterns=[PATTERN])
+
+
+async def _confirm_mention(services, rule):
+    assert (await _mention(services, rule)).edges_staged == 1
+    edges, (candidate,) = await _rows(services)
+    assert not edges
+    assert (candidate.source_id, candidate.target_id, candidate.edge_type) == (
+        SOURCE,
+        TARGET,
+        rule["edge_type"],
+    )
+    response = await services.staging_edges_service.confirm_staging_edge(candidate.id)
+    return response.production_edge_id
+
+
+async def _new_source_version(services):
+    from sage.models.enums import EdgeType, ResolutionPolicy
+    from sage.models.schemas import Edge
+
+    store = services.graph_store
+    doc = await store.get_document(SOURCE)
+    newer = "44332211_workflow"
+    await store.insert_document(doc.model_copy(update={"id": newer, "source_path": f"{newer}.md"}))
+    await store.insert_edge(
+        Edge(
+            id=str(uuid4()),
+            source_id=newer,
+            target_id=SOURCE,
+            edge_type=EdgeType.SUPERSEDES,
+            resolution_policy=ResolutionPolicy.NONE,
+            created_at=datetime.now(timezone.utc),
+        )
+    )
+    return newer
+
+
+@pytest.mark.parametrize("name", ["references", "custom"])
+async def test_confirmed_mention_candidate_is_not_staged_again(provision_client, name):
+    async with provision_client() as client:
+        await set_entries(client, declaration())
+        services = await _seed()
+        rule = _mention_rule(name)
+        edge_id = await _confirm_mention(services, rule)
+        result = await _mention(services, rule)
+        assert result.edges_staged == 0
+        assert result.edges_existing == 1
+        assert result.edges_created == 0
+        assert not result.warnings
+        edges, candidates = await _rows(services)
+        assert [edge.id for edge in edges] == [edge_id]
+        assert not candidates
+
+
+async def test_reindexing_step_does_not_restage_a_confirmed_candidate(
+    provision_client, monkeypatch
+):
+    async with provision_client() as client:
+        await set_entries(client, edge_inference=_inference(_mention_rule()))
+        services = await _seed()
+        chunks = [SimpleNamespace(content="See PV06", section_index=0, chunk_index=0)]
+        monkeypatch.setattr(
+            services.content_store, "get_all_chunks", AsyncMock(return_value=chunks)
+        )
+        infer = services.ingestion_service._infer_identifier_mention_edges
+        await infer(SOURCE)
+        _, (candidate,) = await _rows(services)
+        response = await services.staging_edges_service.confirm_staging_edge(candidate.id)
+        await infer(SOURCE)
+        edges, candidates = await _rows(services)
+        assert [edge.id for edge in edges] == [response.production_edge_id]
+        assert not candidates
+
+
+async def test_mention_candidate_is_not_staged_beside_a_hand_made_edge(provision_client):
+    from sage.models.schemas import LinkRequest
+
+    async with provision_client() as client:
+        await set_entries(client, declaration())
+        services = await _seed()
+        edge, created = await services.graph_ops_service._create_edge(
+            LinkRequest(source_id=SOURCE, target_id=TARGET, edge_type="custom")
+        )
+        assert created and edge.rationale_kind == "manual"
+        result = await _mention(services, _mention_rule("custom"))
+        assert result.edges_staged == 0
+        assert result.edges_existing == 1
+        assert await _rows(services) == ([edge], [])
+
+
+@pytest.mark.parametrize("different", ["type", "target", "source"])
+async def test_only_the_same_source_target_and_type_suppress_a_candidate(
+    provision_client, different
+):
+    async with provision_client() as client:
+        await set_entries(client, declaration())
+        services = await _seed()
+        await _confirm_mention(services, _mention_rule())
+        source, target, name = SOURCE, TARGET, "references"
+        pattern = PATTERN
+        if different == "type":
+            name = "custom"
+        elif different == "target":
+            target = "99887766_content"
+            doc = await services.graph_store.get_document(TARGET)
+            await services.graph_store.insert_document(
+                doc.model_copy(
+                    update={"id": target, "source_path": f"{target}.md", "tags": ["other:PV06"]}
+                )
+            )
+            pattern = {**PATTERN, "target_tags": ["other:{id}"]}
+        else:
+            source = await _new_source_version(services)
+        rule = _assignment(name, 2, "identifier_mention", patterns=[pattern])
+        assert (await _mention(services, rule, source_id=source)).edges_staged == 1
+        _, (candidate,) = await _rows(services)
+        assert (candidate.source_id, candidate.target_id, candidate.edge_type) == (
+            source,
+            target,
+            name,
+        )
+
+
+async def test_candidate_returns_after_its_edge_is_deleted(provision_client):
+    async with provision_client():
+        services = await _seed()
+        rule = _mention_rule()
+        edge_id = await _confirm_mention(services, rule)
+        await services.graph_ops_service.unlink(edge_id)
+        assert (await _mention(services, rule)).edges_staged == 1
+        edges, (candidate,) = await _rows(services)
+        assert not edges
+        assert (candidate.source_id, candidate.target_id, candidate.edge_type) == (
+            SOURCE,
+            TARGET,
+            "references",
+        )
+
+
+async def test_dismissed_mention_candidate_is_staged_again_on_reindex(provision_client):
+    async with provision_client():
+        services = await _seed()
+        rule = _mention_rule()
+        assert (await _mention(services, rule)).edges_staged == 1
+        _, (first,) = await _rows(services)
+        await services.staging_edges_service.dismiss_staging_edge(first.id)
+        assert (await _mention(services, rule)).edges_staged == 1
+        edges, (second,) = await _rows(services)
+        assert not edges
+        assert second.id != first.id
+
+
+async def test_deleted_mention_edge_is_written_again_on_reindex(provision_client):
+    async with provision_client():
+        services = await _seed()
+        rule = _mention_rule(tier=1)
+        assert (await _mention(services, rule)).edges_created == 1
+        (first,), _ = await _rows(services)
+        await services.graph_ops_service.unlink(first.id)
+        assert (await _mention(services, rule)).edges_created == 1
+        (second,), _ = await _rows(services)
+        assert second.id != first.id
+        assert second.rationale_kind == "references_mention"
+
+
+async def test_retracted_mention_edge_is_kept_and_stays_hidden_from_its_source(provision_client):
+    from sage.models.enums import EdgeType, TraversalDirection
+    from sage.models.schemas import LinkRequest, TraverseRequest
+
+    async with provision_client():
+        services = await _seed()
+        rule = _mention_rule(tier=1)
+        assert (await _mention(services, rule)).edges_created == 1
+        (edge,), _ = await _rows(services)
+        ops = services.graph_ops_service
+        request = TraverseRequest(
+            start_id=SOURCE,
+            edge_type=EdgeType.REFERENCES,
+            direction=TraversalDirection.OUTBOUND,
+            depth=1,
+        )
+        assert (await ops.traverse(request)).nodes
+        await ops._create_edge_strict(
+            LinkRequest(
+                source_id=SOURCE,
+                target_id=None,
+                edge_type=EdgeType.RETRACTS,
+                retracted_edge_id=edge.id,
+                source_valid_from_version=SOURCE,
+            )
+        )
+        result = await _mention(services, rule)
+        assert (result.edges_created, result.edges_existing) == (0, 1)
+        assert edge in (await _rows(services))[0]
+        assert (await ops.traverse(request)).nodes == []
+        newer = await _new_source_version(services)
+        assert (await _mention(services, rule, source_id=newer)).edges_created == 1
+        edges = await services.graph_store.get_edges_by_source(newer)
+        assert [e.target_id for e in edges if e.edge_type == "references"] == [TARGET]
