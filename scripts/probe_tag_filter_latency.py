@@ -24,7 +24,7 @@ from pathlib import Path
 
 from sage.adapters.stubs import StubAbstractionProvider, StubEmbeddingProvider
 from sage.instrumentation.timing import TimingConfig
-from sage.mcp_init import initialize_services
+from sage.mcp_init import bind_process_stack_config, initialize_services
 from sage.models.enums import RetrievalMode
 from sage.models.schemas import DiscoverRequest, RetrievalFilters
 from sage.vault_management import bound_vault_root, load_vault_config_by_id
@@ -58,6 +58,7 @@ def _percentile(values: list[float], pct: float) -> float:
 
 
 async def _run_probes(label: str, reps: int) -> None:
+    bind_process_stack_config()
     config = await load_vault_config_by_id("cas")
     if config is None:
         print("Vault config not found for vault 'cas'", file=sys.stderr)

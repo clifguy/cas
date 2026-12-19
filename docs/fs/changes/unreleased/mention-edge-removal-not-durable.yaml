@@ -1,0 +1,7 @@
+classification: patch
+summary: >-
+  The delete_edge descriptions now explain that an identifier-mention rule
+  writes a deleted edge again when its source is next indexed if the rule
+  still matches. Tier 2 mention rules no longer stage candidates for edges
+  that already exist.
+for_callers: ""

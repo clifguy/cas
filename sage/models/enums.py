@@ -112,8 +112,10 @@ class RationaleKind(StrEnum):
 class ResolutionPolicy(StrEnum):
     """How the chain-scoped edge resolver treats an edge type during traversal (CAS-ADR-017).
 
-    `none`: the edge is a lineage fact, not a propagating relationship
-    (meta-edges: supersedes, retracts, merged_from).
+    `none`: the edge is a lineage fact, not a propagating relationship: it is
+    found only from the documents it names and is not inherited along a
+    version chain. The meta-edges (supersedes, retracts, merged_from) have
+    this policy, and a vault may declare an auxiliary type with it.
 
     `transitive_source`: the edge's source anchor must lie in the queried
     document's supersedes lineage; target endpoint is frozen at derivation

@@ -659,6 +659,74 @@ class TestTwoPhaseOrchestration:
         assert len(mock_store.staged) == 1
 
     @pytest.mark.asyncio
+    async def test_tier1_supersedes_resolving_to_one_document_is_refused_before_any_write(self):
+        from sage.models.schemas import EdgeWarning
+
+        path, doc = "/tmp/v1.md", "aaaaaaaa_doc"
+        plan = EdgePlan(edges=[PlannedEdge(path, path, "supersedes", 1, "version_chain", "v1")])
+        store = _SupersedeStore({doc: "active"})
+        result = await _run(plan, {path: doc}, store, _SupersedeOps(), BASE_TABLE)
+        assert store.superseded == []
+        assert store.staged == []
+        assert store.state_of(doc) == "active"
+        assert result.edges_created == {}
+        assert result.edges_dropped == 1
+        assert [w.model_dump() for w in result.warnings] == [
+            dict(
+                source=doc,
+                target=doc,
+                edge_type="supersedes",
+                reason="self_referential_edge",
+                detail=f"Cannot create edge from document {doc} to itself",
+            )
+        ]
+        assert "self_referential_edge" in EdgeWarning.model_fields["reason"].description
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("kind", "method"), [("covers", "filename_code_match"), ("supersedes", "version_chain")]
+    )
+    async def test_tier2_candidate_resolving_to_one_document_is_not_staged(self, kind, method):
+        doc = "aaaaaaaa_doc"
+        plan = EdgePlan(edges=[PlannedEdge("/tmp/file.md", doc, kind, 2, method, "match")])
+        store = _SupersedeStore({doc: "active"})
+        result = await _run(plan, {"/tmp/file.md": doc}, store, _SupersedeOps(), BASE_TABLE)
+        assert store.staged == []
+        assert result.edges_staged == {}
+        assert result.edges_dropped == 1
+        assert [w.reason for w in result.warnings] == ["self_referential_edge"]
+
+    @pytest.mark.asyncio
+    async def test_equal_endpoint_refusal_withholds_its_repair_group(self):
+        from sage.services.batch_inference import PlannedEdgeRemoval
+
+        new, old = "aaaaaaaa_new", "bbbbbbbb_old"
+        plan = EdgePlan(
+            edges=[
+                PlannedEdge(
+                    "/tmp/new.md", new, "supersedes", 1, "version_chain", "v3", repair_group="g"
+                ),
+                PlannedEdge(new, old, "supersedes", 1, "version_chain", "v2", repair_group="g"),
+            ],
+            removals=[
+                PlannedEdgeRemoval(
+                    "old-edge", new, "cccccccc_first", "supersedes", "repair", repair_group="g"
+                )
+            ],
+        )
+        store = _SupersedeStore({new: "active", old: "active"})
+        ops = _SupersedeOps()
+        result = await _run(plan, {"/tmp/new.md": new}, store, ops, BASE_TABLE)
+        assert ops.unlinked == []
+        assert store.superseded == []
+        assert result.edges_removed == 0
+        assert result.edges_dropped == 2
+        assert [w.reason for w in result.warnings] == [
+            "self_referential_edge",
+            "chain_repair_withheld",
+        ]
+
+    @pytest.mark.asyncio
     async def test_ei_028_failed_ingestion_drops_edges(self):
         """Edges involving failed ingestions are dropped."""
         plan = EdgePlan(

@@ -1253,12 +1253,6 @@ class StubGraphStore(GraphStore):
     async def list_edge_type_definitions(self) -> list[EdgeDefinition]:
         return [self._edge_type_definitions[name] for name in sorted(self._edge_type_definitions)]
 
-    async def count_edge_type_uses(self, name: str) -> tuple[int, int]:
-        return (
-            sum(edge.edge_type == name for edge in self._edges.values()),
-            sum(edge.edge_type == name for edge in self._staging.values()),
-        )
-
     def _require_edge_definition(self, edge: Edge | StagingEdge) -> None:
         name = edge.edge_type
         definition = self._edge_type_definitions.get(name)

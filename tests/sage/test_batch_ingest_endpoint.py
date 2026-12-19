@@ -2426,3 +2426,40 @@ async def test_unknown_entry_key_precedes_malformed_digest(
         assert response.status_code == 400
         assert response.json()["code"] == "unknown_parameter"
         assert response.json()["detail"]["rejected_params"] == ["unknown"]
+
+
+async def test_a_file_listed_twice_leaves_its_document_active_with_no_self_edge(
+    batch_app, tmp_path
+):
+    from sage.services.batch_ingest import ParsedMetadataInput
+
+    app, vault_id, _ = batch_app
+    services = app.state.vault_registry[vault_id]
+    path = tmp_path / "repeat.md"
+    path.write_text("# Repeated")
+    files = [
+        FileDescriptor(
+            file_path=str(path),
+            source_type="markdown",
+            parsed_metadata=ParsedMetadataInput(title="Repeated", version="v1", doc_type="note"),
+        )
+        for _ in range(2)
+    ]
+    ids = []
+
+    async def done(index, total, filename, doc_id):
+        ids.append(doc_id)
+
+    result = await BatchIngestService().run(
+        files=files, vault_services=services, infer_edges=True, on_file_done=done
+    )
+    assert result.docs_new == 1
+    assert result.error_count == 1
+    assert result.errors[0].code == "duplicate_content"
+    assert result.edges_created == {}
+    assert result.edges_staged == {}
+    assert result.edges_dropped == 0
+    assert [w.reason for w in result.edge_warnings] == ["duplicate_batch_entry"]
+    (doc_id,) = ids
+    assert (await services.graph_store.get_document(doc_id)).lifecycle_status == "active"
+    assert await services.graph_store.get_edges_by_source(doc_id, edge_type="supersedes") == []

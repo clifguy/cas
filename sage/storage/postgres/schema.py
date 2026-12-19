@@ -22,6 +22,7 @@ import re
 from collections.abc import Iterable
 
 from sage.models.edge_registry import EdgeTypeRegistry
+from sage.storage.tier3_uniqueness import MAX_STORED_INDEX_NAME_BYTES
 
 logger = logging.getLogger(__name__)
 
@@ -89,6 +90,11 @@ def refuse_reserved_schema(name: str) -> str:
     which the components owning a reserved schema use to validate their own.
     """
     validate_schema_name(name)
+    if len(name.encode("utf-8")) > MAX_STORED_INDEX_NAME_BYTES:
+        raise ValueError(
+            f"schema name {name!r} is longer than {MAX_STORED_INDEX_NAME_BYTES} bytes "
+            "and Postgres would store it truncated"
+        )
     if name in RESERVED_SCHEMA_NAMES or name.startswith(RESERVED_SCHEMA_PREFIX):
         raise ValueError(f"schema name {name!r} is reserved and cannot name a vault")
     return name

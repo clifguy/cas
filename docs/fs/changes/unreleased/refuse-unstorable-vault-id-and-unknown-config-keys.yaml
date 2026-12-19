@@ -1,0 +1,41 @@
+classification: minor
+category: [caller-adaptation]
+summary: >-
+  Two requests that were accepted are now refused; no operation, parameter
+  or schema shape changes. A vault id longer than 63 bytes is refused on
+  every path that names a vault's schema, because PostgreSQL stores a longer
+  name truncated. A vault configuration sent to create or update is refused
+  when it carries a key the configuration model does not declare; a stored
+  configuration still ignores such a key (CAS-ADR-046).
+  This narrows an earlier statement that the vault configuration sections
+  accept any key: the typed sections (vault, document_types, lifecycle,
+  abstraction, retrieval_health, timing) and the top level now refuse an
+  undeclared key, while keys inside metadata_extraction, edge_inference
+  and a doc type's metadata_schema are still stored as sent and
+  adapter_defaults keeps its own check.
+  Create ignores a top-level config_version, which the configuration read
+  adds. Claims the data-integrity exemption from the deprecation window.
+for_callers: >-
+  Creating a vault whose id is longer than 63 characters is refused with
+  vault_config_validation_error. Such an id was stored under a truncated
+  schema name that a second id could address. create_vault refuses unknown
+  top-level configuration keys. Both create_vault and update_vault_config
+  refuse unknown keys inside typed sections (vault, document_types,
+  lifecycle, abstraction, retrieval_health, timing). These refusals use
+  vault_config_validation_error and name each key. Previously a mistyped
+  setting could report success and do nothing. Keys inside
+  metadata_extraction and edge_inference are unaffected.
+  You can send each section from get_vault_config back unchanged.
+  On update, omit config_version or pass its value as expected_config_version.
+  Unknown top-level update parameters, including config_version, return
+  unknown_parameter. On create, you can leave config_version in the copied
+  configuration.
+  Both take effect without a deprecation window under the data-integrity
+  exemption.
+exemption:
+  kind: data-integrity
+  reason: >-
+    A vault id longer than 63 bytes is stored under a truncated schema name,
+    so two distinct ids address one vault's data. An unknown configuration
+    key is acknowledged and dropped, so the vault runs with settings the
+    caller did not choose, for example dates derived in the wrong time zone.

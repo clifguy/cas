@@ -1693,6 +1693,85 @@ class TestChainRepair:
     """Out-of-order arrival rebuilds correct linear supersedes chains."""
 
     @pytest.mark.asyncio
+    async def test_a_path_listed_twice_is_planned_once(self):
+        from sage.models.schemas import EdgeWarning
+
+        services, state = _make_chain_services([], [])
+        files = [_fd("/tmp/claims_v1.md", version="v1", **CHAIN_KW) for _ in range(2)]
+        result = await BatchIngestService().run(
+            files=files, vault_services=services, infer_edges=True
+        )
+        assert state.superseded_commits == []
+        assert not state.edges
+        assert [d.lifecycle_status for d in state.docs.values()] == ["active", "active"]
+        assert result.edges_created == {}
+        assert result.edges_dropped == 0
+        assert [w.model_dump() for w in result.edge_warnings] == [
+            dict(
+                source="",
+                target="",
+                edge_type="",
+                reason="duplicate_batch_entry",
+                detail="/tmp/claims_v1.md is listed 2 times in this batch; "
+                "edge inference read its first entry only.",
+            )
+        ]
+        assert "duplicate_batch_entry" in EdgeWarning.model_fields["reason"].description
+
+    @pytest.mark.asyncio
+    async def test_a_repeated_path_resolves_to_its_first_entry_only(self):
+        v2 = _make_document(
+            "cccccccc_v2",
+            title=CHAIN_KW["title"],
+            project=CHAIN_KW["project"],
+            doc_type=CHAIN_KW["doc_type"],
+            tags=CHAIN_KW["codes"],
+            version_label="v2",
+        )
+        services, state = _make_chain_services([v2], [])
+        files = [_fd("/tmp/claims.md", version=v, **CHAIN_KW) for v in ("v1", "v3")]
+        await BatchIngestService().run(files=files, vault_services=services, infer_edges=True)
+        assert len(state.superseded_commits) == 1
+        first, second = "eeeeeeee_doc_new_1", "eeeeeeee_doc_new_2"
+        assert [(e.source_id, e.target_id) for e in state.edges.values()] == [(v2.id, first)]
+        assert state.docs[v2.id].lifecycle_status == "active"
+        assert state.docs[second].lifecycle_status == "active"
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("version", ["v1", "v3"])
+    async def test_failed_first_entry_leaves_repeated_bare_filename_unresolved(self, version):
+        v2 = _make_document(
+            "cccccccc_v2",
+            title=CHAIN_KW["title"],
+            project=CHAIN_KW["project"],
+            doc_type=CHAIN_KW["doc_type"],
+            tags=CHAIN_KW["codes"],
+            version_label="v2",
+        )
+        services, state = _make_chain_services([v2], [])
+        ingest = services.ingestion_service.ingest
+        succeed = ingest.side_effect
+
+        async def fail_once(*args, **kwargs):
+            ingest.side_effect = succeed
+            raise ValueError("first entry refused")
+
+        ingest.side_effect = fail_once
+        files = [_fd("claims.md", version=version, **CHAIN_KW) for _ in range(2)]
+        result = await BatchIngestService().run(
+            files=files, vault_services=services, infer_edges=True
+        )
+
+        assert result.docs_new == result.error_count == 1
+        assert result.edges_dropped == 1
+        assert [warning.reason for warning in result.edge_warnings] == [
+            "duplicate_batch_entry",
+            "ingestion_failed",
+        ]
+        assert not state.edges
+        assert [doc.lifecycle_status for doc in state.docs.values()] == ["active", "active"]
+
+    @pytest.mark.asyncio
     async def test_cr_001_intermediate_arrival_repairs_chain(self):
         """v2 arriving after v1/v3 fixes the chain to v1<-v2<-v3."""
         V1_ID = "cccccccc_v1"

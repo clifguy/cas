@@ -101,3 +101,15 @@ The `infer_edges` switch controls only the order-sensitive
 identifier-mention rules always run during indexing on batch and single
 ingest. No request can opt out. Read mention edges or candidates after
 the response. The batch summary excludes them.
+
+Mention rules run each time you index a document, including on ingest, forced
+re-ingest and `recompute_pipeline`. Each new version counts as a new source.
+A tier 2 rule stages a candidate only if no edge with the same source, target
+and type exists. Confirming a candidate or creating the edge by hand keeps
+the rule from staging it again. If the rule still matches the next time you
+index the source, a dismissed candidate returns, a deleted tier 1 edge is
+written again and a deleted confirmed edge returns as a candidate. To stop
+inferring a mention, change the rule or the document's text. A `retracts`
+edge from the source hides a mention edge from traversals that start in the
+source's version chain. The retracted edge stays in storage, so indexing that
+version again leaves it in place. A later version gets its own mention edge.

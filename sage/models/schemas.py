@@ -1304,10 +1304,10 @@ class Edge(BaseModel):
     resolution_policy: ResolutionPolicy | None = Field(
         default=None,
         description=(
-            "Effective resolution policy, copied from the vault's "
-            "edge_type_registry at edge creation time. Frozen on the "
-            "row so later registry edits do not retroactively change "
-            "resolution behavior for existing edges. Null when an Edge "
+            "Effective resolution policy, copied from the edge type's definition "
+            "in the vault at edge creation time. Frozen on the row so later "
+            "definition changes do not retroactively change resolution "
+            "behavior for existing edges. Null when an Edge "
             "is constructed without policy resolution (e.g., the "
             "traversal-node Edge views returned by traverse)."
         ),
@@ -6495,7 +6495,12 @@ class EdgeWarning(BaseModel):
             "write raised); `lifecycle_transition_failed` (the edge was "
             "created but the target's lifecycle write failed); "
             "`chunk_lifecycle_sync_failed` (the target's lifecycle write "
-            "succeeded but the chunk-store lifecycle sync failed). The "
+            "succeeded but the chunk-store lifecycle sync failed); "
+            "`self_referential_edge` (both endpoints resolved to one document, "
+            "so nothing was written or staged); `duplicate_batch_entry` (one "
+            "file was listed more than once in the batch and edge inference "
+            "read its first entry only; `source`, `target` and `edge_type` are "
+            "empty and `detail` names the file as the caller did). The "
             "vocabulary is extensible; consumers should tolerate unknown "
             "reasons."
         ),
@@ -6608,7 +6613,8 @@ class SummaryEvent(BaseModel):
     edges_dropped: int = Field(
         description=(
             "Planned edges dropped rather than created or staged. Causes: a "
-            "referenced file failed to ingest (`ingestion_failed`); a Tier-1 "
+            "referenced file failed to ingest (`ingestion_failed`); "
+            "both endpoints resolved to one document (`self_referential_edge`); a Tier-1 "
             "supersession was refused (`supersede_target_read_failed`, "
             "`supersede_target_missing`, or "
             "`supersede_target_not_transitionable`); a chain-repair "
@@ -7228,7 +7234,12 @@ class StagingEdgeConfirmResponse(BaseModel):
     staging_edge_id: EdgeIdStr = Field(
         description="Id of the staging edge that was promoted (now deleted)."
     )
-    production_edge_id: EdgeIdStr = Field(description="Id of the production edge created.")
+    production_edge_id: EdgeIdStr = Field(
+        description=(
+            "Id of the production edge: the one created, or "
+            "the existing edge the confirmation matched."
+        )
+    )
 
 
 class StagingEdgeDismissResponse(BaseModel):

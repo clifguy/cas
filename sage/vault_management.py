@@ -6,7 +6,7 @@ place. Default-config generation lives on VaultRegistryService.
 """
 
 import os
-from collections.abc import Mapping
+from collections.abc import Awaitable, Callable, Mapping
 from pathlib import Path
 from typing import Any
 
@@ -14,7 +14,6 @@ import jsonschema
 import yaml
 from pydantic import ValidationError
 
-from sage.adapters.interfaces import GraphStore
 from sage.api.errors import (
     EdgeTypeInUseError,
     EdgeTypePolicyChangeRefusedError,
@@ -144,7 +143,7 @@ def _validate_config(config_dict: dict) -> VaultConfig:
     warned about: this path validates a request, not a stored configuration.
     """
     try:
-        return VaultConfig.model_validate(config_dict)
+        return VaultConfig.model_validate(config_dict, extra="forbid")
     except (ValidationError, jsonschema.SchemaError) as exc:
         raise config_refusal(exc) from exc
 
@@ -295,7 +294,7 @@ def _assert_roots_within_bound_root(
 async def _check_destructive_changes(
     old_config: VaultConfig,
     new_config: VaultConfig,
-    graph_store: GraphStore,
+    count_documents: Callable[[], Awaitable[list[tuple[str | None, str | None, int]]]],
 ) -> list[str]:
     """Return warnings for removed doc_types or states, and narrowed state scopes,
     that would affect existing documents."""
@@ -304,23 +303,9 @@ async def _check_destructive_changes(
     old_doc_types = {dt.value for dt in old_config.document_types.doc_types}
     new_doc_types = {dt.value for dt in new_config.document_types.doc_types}
     removed_doc_types = old_doc_types - new_doc_types
-    if removed_doc_types:
-        counts = await graph_store.get_document_counts_by_field("doc_type")
-        for dt in sorted(removed_doc_types):
-            n = counts.get(dt, 0)
-            if n > 0:
-                warnings.append(f"Removing doc_type '{dt}' would affect {n} document(s)")
-
     old_states = {s.value for s in old_config.lifecycle.states}
     new_states = {s.value for s in new_config.lifecycle.states}
     removed_states = old_states - new_states
-    if removed_states:
-        counts = await graph_store.get_document_counts_by_field("lifecycle_status")
-        for st in sorted(removed_states):
-            n = counts.get(st, 0)
-            if n > 0:
-                warnings.append(f"Removing lifecycle state '{st}' would affect {n} document(s)")
-
     # A state newly scoped, or scoped more narrowly, strands the documents
     # already in it whose doc_type the new scope excludes: no transition may
     # move them, and nothing names the configuration as the cause
@@ -332,12 +317,22 @@ async def _check_destructive_changes(
         old_scope = old_config.lifecycle.state_scope(state.value)
         if old_scope is None or not set(old_scope) <= set(state.doc_types):
             narrowed[state.value] = set(state.doc_types)
+    if not (removed_doc_types or removed_states or narrowed):
+        return []
+    counts = await count_documents()
+    for dt in sorted(removed_doc_types):
+        n = sum(n for kind, _, n in counts if kind == dt)
+        if n:
+            warnings.append(f"Removing doc_type '{dt}' would affect {n} document(s)")
+    for st in sorted(removed_states):
+        n = sum(n for _, state, n in counts if state == st)
+        if n:
+            warnings.append(f"Removing lifecycle state '{st}' would affect {n} document(s)")
     if narrowed:
         stranded: dict[str, int] = {}
-        for doc in await graph_store.list_all_documents():
-            scope = narrowed.get(doc.lifecycle_status)
-            if scope is not None and doc.doc_type not in scope:
-                stranded[doc.lifecycle_status] = stranded.get(doc.lifecycle_status, 0) + 1
+        for kind, state, count in counts:
+            if state is not None and state in narrowed and kind not in narrowed[state]:
+                stranded[state] = stranded.get(state, 0) + count
         for st in sorted(stranded):
             warnings.append(
                 f"Scoping lifecycle state '{st}' to doc_type(s) "

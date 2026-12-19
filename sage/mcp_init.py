@@ -33,6 +33,7 @@ from sage.models.schemas import Tier3UniquenessActivation, Tier3UniquenessCollis
 from sage.services._tier3_uniqueness import (
     Activation,
     activate_unique_pairs,
+    collision_models,
     declared_unique_pairs,
     drop_undeclared_unique_indexes,
 )
@@ -257,8 +258,6 @@ class SAGEServices:
     # The declarations whose index this load found or built, observed rather
     # than inferred from the absence of a collision.
     tier3_uniqueness_activations: list[Tier3UniquenessActivation] = field(default_factory=list)
-    # The (doc_type, field) pairs whose index this load built rather than found.
-    tier3_uniqueness_built: list[tuple[str, str]] = field(default_factory=list)
     # Whether a reload reads the vault's stored configuration.
     from_declaration: bool = False
     # Test-only hook: when set, reload paths (reload_vault,
@@ -464,6 +463,17 @@ def load_stack_config_or_default(path: Path | None = None) -> SageCoreConfig:
             )
         return SageCoreConfig()
     return load_sage_core_config(resolved)
+
+
+def bind_process_stack_config(path: Path | None = None) -> SageCoreConfig:
+    """Publish the configured stack for a process without a transport lifespan.
+
+    Bind before reading vault configuration or building services so both use
+    the same stack (CAS-ADR-030, CAS-ADR-042).
+    """
+    stack = load_stack_config_or_default(path)
+    set_stack_config(stack)
+    return stack
 
 
 def _reject_context_window_for_non_local(abstraction: StackAbstractionConfig) -> None:
@@ -1144,32 +1154,21 @@ async def initialize_services(
                 ingestion_service=ingestion_service,
             )
 
-        # Activate every clean ``unique_keys`` declaration however the
-        # configuration arrived, so a declared constraint is enforced from the
-        # first write, and drop the index of any declaration since withdrawn
-        # (CAS-ADR-031). Neither fails the load: a declaration left unenforced
-        # has its writes refused instead, and the reason is logged.
-        unique_pairs = declared_unique_pairs(config)
+        # Stored declarations are reconciled at install under the configuration
+        # lock. A generation-less reader must leave their indexes alone.
+        provisioned = storage_handle is not None and storage_handle.graph_store is not None
+        use_store = not provisioned or (
+            not from_declaration and await provisioner.read_vault_config(config.vault.id) is None
+        )
         activation = Activation()
-        if unique_pairs:
+        if use_store:
             activation = await activate_unique_pairs(
-                graph_store, unique_pairs, tolerate_errors=True
+                graph_store, declared_unique_pairs(config), tolerate_errors=True
             )
-        tier3_collisions = activation.collisions
-        if tier3_collisions:
-            for collision in tier3_collisions:
-                _logger.warning(
-                    "vault %s: unique_keys %s.%s is not enforced; value %r is held by %s",
-                    config.vault.id,
-                    collision.doc_type,
-                    collision.field,
-                    collision.value,
-                    ", ".join(collision.document_ids),
-                )
+            _log_collisions(config.vault.id, activation.collisions)
 
         services = SAGEServices(
-            tier3_uniqueness_collisions=tier3_collisions,
-            tier3_uniqueness_built=activation.built,
+            tier3_uniqueness_collisions=activation.collisions,
             tier3_uniqueness_activations=activation.activations,
             config=config,
             graph_store=graph_store,
@@ -1192,7 +1191,7 @@ async def initialize_services(
             timing_handler=timing_handler,
             storage=storage_handle,
         )
-        if not from_declaration:
+        if not from_declaration and use_store:
             await reconcile_vault_unique_indexes(services)
         return services
     except BaseException:
@@ -1277,8 +1276,47 @@ async def build_vault_for_registry(
     )
 
 
+def _log_collisions(vault_id: str, collisions: list[Tier3UniquenessCollision]) -> None:
+    for collision in collisions:
+        _logger.warning(
+            "vault %s: unique_keys %s.%s is not enforced; value %r is held by %s",
+            vault_id,
+            collision.doc_type,
+            collision.field,
+            collision.value,
+            ", ".join(collision.document_ids),
+        )
+
+
+async def reconcile_declared_unique_indexes(services: SAGEServices, generation: int | None) -> None:
+    """Observe indexes, repairing only the stored generation being installed."""
+    storage = getattr(services, "storage", None)
+    if storage is None or storage.graph_store is not services.graph_store:
+        if generation is not None:
+            await reconcile_vault_unique_indexes(services)
+        return
+    vault_id = services.config.vault.id
+    try:
+        provisioner = resolve_stack_storage_provisioner(get_stack_config())
+        pairs = declared_unique_pairs(services.config)
+        result = await provisioner.reconcile_unique_indexes(vault_id, generation, pairs)
+        services.tier3_uniqueness_activations = [
+            Tier3UniquenessActivation(doc_type=dt, field=key) for dt, key in result.active
+        ]
+        for name in result.dropped:
+            _logger.info("vault %s: dropped undeclared index %s", vault_id, name)
+        services.tier3_uniqueness_collisions = collision_models(
+            await provisioner.find_unique_key_collisions(vault_id, pairs)
+        )
+        _log_collisions(vault_id, services.tier3_uniqueness_collisions)
+    except Exception as exc:
+        _logger.warning(
+            "vault %s: undeclared unique indexes were not reconciled: %s", vault_id, exc
+        )
+
+
 async def reconcile_vault_unique_indexes(services: SAGEServices) -> None:
-    """Drop indexes only for the configuration that has been accepted."""
+    """Drop undeclared indexes for injected stores or a vault without a stored row."""
     config = services.config
     try:
         withdrawn = await drop_undeclared_unique_indexes(services.graph_store, services.config)
@@ -1324,8 +1362,7 @@ async def install_vault_in_registry(
         return
     registry[vault_id] = new_services
     try:
-        if generation is not None:
-            await reconcile_vault_unique_indexes(new_services)
+        await reconcile_declared_unique_indexes(new_services, generation)
     finally:
         if old is not None:
             await close_vault_services(old)

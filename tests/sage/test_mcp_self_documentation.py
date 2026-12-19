@@ -1715,6 +1715,7 @@ _MAINTENANCE_REQUEST_FIELDS: Final[dict[tuple[str, str], tuple[type, str]]] = {
 #: prefix match cannot see: dropping one leaves the field's text intact.
 _MCP_SUPPLEMENT_MARKERS: Final[dict[tuple[str, str], str]] = {
     ("create_vault", "config"): "get_default_vault_config",
+    ("update_vault_config", "edge_type_registry"): "resolution_policy",
     ("restore_vault_source_file", "source"): "refused deliveries",
     ("restore_vault_source_file", "transfer_token"): "no second upload",
     ("restore_vault_source_file", "sha256"): "completion call",
@@ -1790,3 +1791,35 @@ def test_maintenance_parameter_classification_is_exhaustive():
     assert live == classified, (
         f"unclassified: {sorted(live - classified)}; stale: {sorted(classified - live)}"
     )
+
+
+def test_update_vault_config_edge_type_registry_names_every_entry_field() -> None:
+    from sage.models.edge_registry import AuxiliaryEdge
+
+    tool = published_tools_on("sage_maint")["update_vault_config"]
+    name = "edge_type_registry"
+    description = parameter_descriptions(tool.parameters)[name]
+    field = UpdateVaultConfigRequest.model_fields[name].description
+    assert field and description.startswith(field)
+    supplement = description[len(field) :]
+    for key in AuxiliaryEdge.model_fields:
+        assert key in supplement
+    for policy in get_args(AuxiliaryEdge.model_fields["resolution_policy"].annotation):
+        assert policy in supplement
+    schema = tool.parameters["properties"][name]
+    assert schema["type"] == "object" and "properties" not in schema
+
+
+def test_reload_vault_validation_refusal_names_the_stored_configuration() -> None:
+    description = published_tools_on("sage_maint")["reload_vault"].description
+    assert "YAML" not in description
+    assert "stored configuration failed validation" in " ".join(description.split())
+
+
+def test_update_vault_config_states_the_vault_id_rule_on_both_surfaces() -> None:
+    from tests.sage.test_mcp_docstring_disclosure_parity import _surfaces_for
+
+    for text in _surfaces_for("sage_core", "update_vault_config")[:2]:
+        prose = " ".join(text.split())
+        assert "only on create" not in prose
+        assert "must include the current vault.id" in prose

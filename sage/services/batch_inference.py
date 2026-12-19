@@ -42,7 +42,11 @@ from datetime import datetime, timezone
 from typing import TYPE_CHECKING
 
 from sage.adapters.interfaces import ContentStore, GraphStore, NaturalKeyConflict
-from sage.api.errors import SupersedeTargetNotActiveError, UndeclaredEdgeTypeError
+from sage.api.errors import (
+    SelfReferentialEdgeError,
+    SupersedeTargetNotActiveError,
+    UndeclaredEdgeTypeError,
+)
 from sage.config import assigned_method, document_scope, render_state_set
 from sage.models.edge_registry import EdgeTypeRegistry
 from sage.models.enums import EdgeType, RationaleKind
@@ -596,6 +600,8 @@ async def resolve_and_execute(
 ) -> EdgeResult:
     """Phase 2: resolve file paths to document IDs and execute edges.
 
+    An edge resolving to one document is refused before writing or staging.
+
     A Tier-1 ``supersedes`` add carries a lifecycle side effect on its
     target. Which effect applies is settled against the vault's transition
     table before anything is written, in three cases:
@@ -673,10 +679,9 @@ async def resolve_and_execute(
             file_path -- a delivery that stages the bytes first substitutes
             the staging location. Sibling of ``path_to_id``: that one carries
             what a resolved reference becomes, this one what an unresolved
-            one is called back at the caller. Only the warnings for a file
-            that never resolved read it, since every other warning already
-            names document ids. Omitted where the two spellings coincide,
-            which is what a caller that names its own file wants.
+            one is called back at the caller. A repeated file whose first entry
+            failed is included even when the spellings coincide, so an
+            unresolved bare filename can be distinguished from a document id.
     """
     result = EdgeResult(warnings=list(edge_plan.warnings))
     transition_table = lifecycle_service.transition_table
@@ -742,7 +747,10 @@ async def resolve_and_execute(
         target_id = path_to_id.get(planned.target_ref, planned.target_ref)
 
         # If either ref is still a file path (not resolved), it failed ingestion
-        if source_id == planned.source_ref and "/" in planned.source_ref:
+        if planned.source_ref not in path_to_id and (
+            "/" in planned.source_ref
+            or (path_to_declared and planned.source_ref in path_to_declared)
+        ):
             settled.append(
                 _SettledEdge(
                     planned,
@@ -759,7 +767,10 @@ async def resolve_and_execute(
                 )
             )
             continue
-        if target_id == planned.target_ref and "/" in planned.target_ref:
+        if planned.target_ref not in path_to_id and (
+            "/" in planned.target_ref
+            or (path_to_declared and planned.target_ref in path_to_declared)
+        ):
             settled.append(
                 _SettledEdge(
                     planned,
@@ -772,6 +783,24 @@ async def resolve_and_execute(
                         edge_type=planned.edge_type,
                         reason="ingestion_failed",
                         detail=f"Target file failed ingestion: {_declared(planned.target_ref)}",
+                    ),
+                )
+            )
+            continue
+
+        if source_id == target_id:
+            settled.append(
+                _SettledEdge(
+                    planned,
+                    source_id,
+                    target_id,
+                    _REFUSED,
+                    warning=EdgeWarning(
+                        source=source_id,
+                        target=target_id,
+                        edge_type=planned.edge_type,
+                        reason="self_referential_edge",
+                        detail=SelfReferentialEdgeError(source_id).message,
                     ),
                 )
             )

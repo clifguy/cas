@@ -1,6 +1,11 @@
 import { apiGet, pathSegment } from './client';
 import type { ResolutionPolicy } from './types';
 
+// A description is blank when it holds no character outside Unicode
+// White_Space. That is the server's rule; String.prototype.trim() also
+// strips U+FEFF, which the server accepts.
+const NOT_BLANK = /\P{White_Space}/u;
+
 export interface EdgeDefinition {
   edge_type: string;
   origin: string;
@@ -21,7 +26,7 @@ export async function discoverEdges(vaultId: string): Promise<Map<string, EdgeDe
   const definitions = new Map<string, EdgeDefinition>();
   for (const entry of entries) {
     if (typeof entry.edge_type !== 'string' || !entry.edge_type.trim() ||
-        typeof entry.description !== 'string' || !entry.description.trim() ||
+        typeof entry.description !== 'string' || !NOT_BLANK.test(entry.description) ||
         definitions.has(entry.edge_type)) {
       throw new Error('Invalid or duplicate edge definition.');
     }

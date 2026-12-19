@@ -683,6 +683,14 @@ _UPDATE_CONFIG_EDGE_TYPE_REGISTRY = model_param(
     Annotated[object, WithJsonSchema({"type": "object"})],
     UpdateVaultConfigRequest,
     "edge_type_registry",
+    mcp=(
+        "Each entry carries edge_type (a lowercase letter, then up to 63 "
+        "lowercase letters, digits or underscores), description (not blank), "
+        "resolution_policy (none, transitive_source, transitive_target or "
+        "transitive_both) and optionally writable (default true; false "
+        "retires the type). An entry takes no other key: drop origin when "
+        "copying one from list_edge_types."
+    ),
 )
 _UPDATE_CONFIG_DRY_RUN = model_param(bool, UpdateVaultConfigRequest, "dry_run")
 _EXPECTED_CONFIG_VERSION = model_param(
@@ -1148,7 +1156,7 @@ def register_sage_tools(
         ``invalid_lifecycle_transition``, ``missing_successor_id``,
         ``missing_relocated_to``, ``unexpected_successor_id``,
         ``unexpected_relocated_to``, ``relocated_to_provenance_mismatch``,
-        ``reserved_transition``.
+        ``reserved_transition``, ``self_referential_edge``.
 
         Error modes:
         - ``invalid_vault_id`` (400)
@@ -1363,6 +1371,9 @@ def register_sage_tools(
         ``edge_type``, e.g. ``search(vault_id=..., mode="catalog",
         target="edges", filters={"source_id": "...", "edge_type": "..."})``.
         The returned ``edge_id`` is the value to pass here.
+
+        An edge written by an identifier-mention rule is written again the
+        next time its source document is indexed, while the rule still matches.
 
         Error modes:
         - ``invalid_vault_id`` (400)
@@ -2205,7 +2216,8 @@ def register_sage_tools(
         Omit any section to preserve it. For edge_type_registry, null is invalid.
         For other sections, null also preserves the section.
         Supply entries to replace the set. Empty entries requests removal of all
-        auxiliary types. Set vault.id only on create.
+        auxiliary types. A vault section must include the current vault.id,
+        which cannot change.
 
         Force permits removing a doc_type or lifecycle state that still has documents.
         Uses block auxiliary type removal and policy replacement even with force.
@@ -3032,9 +3044,8 @@ def register_sage_tools(
         Error modes:
         - ``invalid_vault_id`` (400)
         - ``vault_not_found`` (404)
-        - ``vault_config_validation_error`` (400): the declaration is not valid
-          YAML or not a valid vault configuration; ``detail.errors`` names each
-          problem
+        - ``vault_config_validation_error`` (400): the stored configuration
+          failed validation; ``detail.errors`` names each problem
         - ``vault_migration_in_flight`` (409): ``migrate_vault`` is running
         """
         try:

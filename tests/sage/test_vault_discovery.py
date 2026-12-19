@@ -306,9 +306,10 @@ async def test_reload_rereads_an_edited_declaration_under_the_bound_root(
         assert old.content_store_factory is not None
         sentinel_name = "Reload Sentinel"
         config["vault"]["name"] = sentinel_name
-        assert await provisioner.update_vault_config(
+        updated = await provisioner.update_vault_config(
             vault_id, VaultConfig.model_validate(config), 1
-        ) == (True, 2)
+        )
+        assert updated[:2] == (True, 2)
         assert (await get_vault_config(vault_id))["vault"]["name"] != sentinel_name
         result = await reload_vault(vault_id)
         assert result.get("reloaded") is True, result

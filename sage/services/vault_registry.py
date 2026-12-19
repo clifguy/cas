@@ -39,7 +39,8 @@ from sage.models.schemas import (
     VaultListResponse,
     VaultSummary,
 )
-from sage.services._tier3_uniqueness import activate_unique_pairs, declared_unique_pairs
+from sage.services._tier3_uniqueness import collision_models, declared_unique_pairs
+from sage.storage.tier3_uniqueness import Tier3UniqueIndexBlockedError
 from sage.storage_binding import stored_config_document
 from sage.vault_management import (
     CONFIG_FAILURES,
@@ -283,6 +284,7 @@ class VaultRegistryService:
         # The request carries the declaration as written, so a caller echoing
         # it back reports what was stored rather than what was sent.
         body.config = without_null_retired_sections(body.config)
+        body.config = {key: value for key, value in body.config.items() if key != "config_version"}
         config = _validate_config(body.config)
         vault_id = config.vault.id
         _refuse_reserved_vault_id(vault_id)
@@ -331,34 +333,6 @@ class VaultRegistryService:
                 abstraction_provider=stack_provider,
                 **({"edge_type_registry": vocabulary} if declared else {}),
             )
-            # A schema that survived an eviction can already hold rows that
-            # collide; the declaration is then refused like any config write
-            # that would declare an unenforceable constraint (CAS-ADR-031 §5).
-            # A new vault's declarations are enforced before it is
-            # registered. A load-time build that failed for a reason other
-            # than a collision is retried with its error surfaced; one that
-            # still cannot complete refuses the creation like a collision.
-            active = {(a.doc_type, a.field) for a in services.tier3_uniqueness_activations}
-            unenforced = [pair for pair in declared_unique_pairs(config) if pair not in active]
-            if unenforced:
-                try:
-                    if services.tier3_uniqueness_collisions:
-                        raise Tier3UniqueActivationBlockedError(
-                            [
-                                c.model_dump(mode="json")
-                                for c in services.tier3_uniqueness_collisions
-                            ]
-                        )
-                    await activate_unique_pairs(services.graph_store, unenforced)
-                except BaseException:
-                    for doc_type, field in services.tier3_uniqueness_built:
-                        try:
-                            await services.graph_store.drop_tier3_unique_index(doc_type, field)
-                        except Exception:
-                            logger.exception(
-                                "could not drop the unique index for %s.%s", doc_type, field
-                            )
-                    raise
         except BaseException:
             if services is not None:
                 await close_vault_services(services)
@@ -366,16 +340,28 @@ class VaultRegistryService:
                 shutil.rmtree(root, ignore_errors=True)
             raise
 
+        pairs = declared_unique_pairs(config)
         try:
             generation = await provisioner.insert_vault_config(
                 vault_id,
                 config,
+                **({"unique_pairs_to_build": pairs} if pairs else {}),
                 **(
                     {"auxiliary_definitions": config.edge_type_registry.definitions()}
                     if declared
                     else {}
                 ),
             )
+        except Tier3UniqueIndexBlockedError as exc:
+            await close_vault_services(services)
+            for root in reversed(created_roots):
+                shutil.rmtree(root, ignore_errors=True)
+            collisions = collision_models(
+                await provisioner.find_unique_key_collisions(vault_id, pairs), exc
+            )
+            raise Tier3UniqueActivationBlockedError(
+                [c.model_dump(mode="json") for c in collisions]
+            ) from exc
         except UniqueViolation as exc:
             await close_vault_services(services)
             if exc.diag.constraint_name == "vault_config_pkey":

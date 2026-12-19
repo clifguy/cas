@@ -18,6 +18,7 @@ from sage.api.errors import (
     RelocationProvenanceMismatchError,
     ReservedTransitionError,
     SAGEError,
+    SelfReferentialEdgeError,
     SupersedeTargetNotActiveError,
     UnexpectedFieldError,
 )
@@ -111,6 +112,7 @@ class LifecycleService:
             DocumentNotFoundError: document_id does not exist.
             InvalidActionError: action is unknown (400).
             InvalidLifecycleTransitionError: action invalid from current state (409).
+            SelfReferentialEdgeError: successor_id is the document itself.
             DocumentNotFoundError: successor_id does not exist (supersede).
         """
         async with self._locks.lock(document_id):
@@ -249,6 +251,8 @@ class LifecycleService:
             if request.action == "supersede":
                 if not request.successor_id:
                     raise MissingFieldError("successor_id", "supersede requires successor_id")
+                if request.successor_id == document_id:
+                    raise SelfReferentialEdgeError(document_id)
                 new_doc = await self._store.get_document(request.successor_id)
                 if new_doc is None:
                     raise DocumentNotFoundError(request.successor_id)

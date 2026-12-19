@@ -15,10 +15,18 @@ into shell variables.
 
 from __future__ import annotations
 
+import json
+import os
 import re
+import shlex
+import shutil
 import subprocess
+import sys
 from pathlib import Path
 from typing import Final
+
+import pytest
+import yaml
 
 REPO_ROOT: Final[Path] = Path(__file__).resolve().parents[2]
 RUNBOOK: Final[Path] = REPO_ROOT / "docs" / "process" / "sharepoint-vault-source.md"
@@ -290,6 +298,7 @@ def test_site_steps_carry_the_full_control_token_in_both_files() -> None:
     for text, name in ((script, "script"), (runbook, "runbook")):
         commands = _rest_commands(text)
         site = [c for c in commands if _is_site_step(c)]
+        assert ":/content" not in text, name
         assert len(site) == 2, f"{name}: expected the permission GET and POST"
         for command in site:
             assert _SITES_AUTH in command, f"{name}: a site step lacks the token: {command!r}"
@@ -317,3 +326,82 @@ def test_runbook_states_the_privilege_the_site_steps_need() -> None:
     )
     for stale in ("site owner", "owner / member"):
         assert stale not in text, f"runbook still claims {stale!r} suffices"
+
+
+@pytest.mark.parametrize("status", [201, 409])
+def test_runbook_first_vault_request_posts_the_committed_config(
+    status: int, tmp_path: Path
+) -> None:
+    from sage.models.schemas import CreateVaultRequest
+    from tests.deploy._preflight_harness import serve
+
+    bash = shutil.which("bash")
+    if not bash:
+        pytest.skip("bash unavailable")
+    blocks = re.findall(r"^```bash\n(.*?)^```$", _runbook_text(), re.M | re.S)
+    [block] = [code for code in blocks if "/sage_vaults" in code]
+    requests = []
+    marker = "test-token-marker"
+    response = "{}" if status == 201 else '{"code":"vault_already_exists"}'
+
+    def respond(
+        method: str, path: str, body: bytes, accept: str, origin: str, auth: str
+    ) -> tuple[int, str, dict[str, str]]:
+        requests.append((method, path, body, auth))
+        return status, response, {"Content-Type": "application/json"}
+
+    # Observe the interpreter's actual arguments after shell expansion.
+    argv = tmp_path / "argv"
+    wrapper = tmp_path / "python"
+    wrapper.write_text(
+        '#!/bin/sh\nprintf "%s\\n" "$@" > "$ARGV_FILE"\nexec '
+        + shlex.quote(sys.executable)
+        + ' "$@"\n'
+    )
+    wrapper.chmod(0o700)
+    with serve(respond) as url:
+        run = subprocess.run(
+            [bash, "-c", block.replace(".venv/bin/python", shlex.quote(str(wrapper)))],
+            cwd=REPO_ROOT,
+            env={**os.environ, "SAGE_BASE_URL": url, "AUTH_TOKEN": marker, "ARGV_FILE": str(argv)},
+            capture_output=True,
+            text=True,
+            timeout=15,
+        )
+    [request] = requests
+    method, path, body, auth = request
+    assert (method, path, auth) == ("POST", "/sage_vaults", "Bearer " + marker)
+    assert marker not in argv.read_text()
+    assert json.loads(body) == {
+        "config": yaml.safe_load((REPO_ROOT / "deploy/test-vault/vault_config.yaml").read_text())
+    }
+    CreateVaultRequest.model_validate_json(body)
+    assert run.returncode == (0 if status == 201 else 1), run.stderr
+    assert run.stdout.strip() == ("201" if status == 201 else "409 " + response)
+
+
+def test_bring_up_documents_do_not_provision_by_upload() -> None:
+    for path in (
+        RUNBOOK,
+        REPO_ROOT / "README.md",
+        REPO_ROOT / "deploy/test-vault/vault_config.yaml",
+        *(
+            RUNBOOK.parent / f"{name}.md"
+            for name in (
+                "azure-deployment",
+                "cloud-deploy-stages",
+                "container-image",
+                "postgres-entra-bootstrap",
+            )
+        ),
+    ):
+        text = " ".join(re.sub(r"^(?:> |# )+", "", path.read_text(), flags=re.M).split())
+        for phrase in (
+            "configuration declaration",
+            "seeds the validation vault",
+            "seed-vault-source.sh creates",
+            "loads its `vault_config.yaml`",
+            "~/sage_vaults/{vault_id}/vault_config.yaml",
+        ):
+            assert phrase not in text, path
+    assert "create_vault" in _runbook_text()

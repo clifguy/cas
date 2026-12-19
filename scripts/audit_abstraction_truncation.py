@@ -64,7 +64,7 @@ from sage.adapters.abstraction_qwen3 import DEFAULT_CONTEXT_WINDOW, available_in
 from sage.adapters.abstraction_utils import compute_max_tokens
 from sage.adapters.stubs import StubAbstractionProvider
 from sage.config import VaultAbstractionConfig
-from sage.mcp_init import initialize_services, load_stack_config_or_default
+from sage.mcp_init import bind_process_stack_config, initialize_services
 from sage.services.passage_split import join_passages
 from sage.vault_management import load_vault_config_by_id
 
@@ -293,12 +293,12 @@ async def run(
     manifest: Path | None,
     lifecycle: str | None,
 ) -> int:
+    stack = bind_process_stack_config()
     config = await load_vault_config_by_id(vault_id)
     if config is None:
         print(f"vault config not found: vault {vault_id!r}", file=sys.stderr)
         return 2
 
-    stack = load_stack_config_or_default()
     model_id = stack.abstraction.model
     if not model_id:
         print(

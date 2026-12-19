@@ -37,7 +37,7 @@ Design decisions encoded here:
   takes one optional kwarg per top-level section
   (`vault`, `document_types`, `lifecycle`, `metadata_extraction`,
   `edge_inference`, `adapter_defaults`, `abstraction`,
-  `retrieval_health`, `edge_type_registry`) instead of the earlier
+  `retrieval_health`, `timing`, `edge_type_registry`) instead of the earlier
   `sections: dict` wrapper. Each supplied section replaces the
   corresponding section wholesale. Omit `edge_type_registry` to keep
   the auxiliary definitions. A null is invalid for this section, and

@@ -1641,3 +1641,110 @@ def test_vsb_ds_091_a_refused_fragment_on_its_merits_stays_non_retryable(tmp_pat
 @pytest.mark.parametrize("method", ["list_vault_ids", "_has_config", "read_config_bytes"])
 def test_document_store_client_has_no_configuration_surface(method):
     assert not hasattr(SharePointGraphClient, method)
+
+
+def _paged_listing(request, *, fail_second=False):
+    assert request.url.host == "graph.microsoft.com"
+    assert request.headers["Authorization"] == "Bearer tok"
+
+    def page(name, size, folder=None, next_url=None):
+        data = {"value": [{"name": name, "file": {}, "size": size}]}
+        if folder:
+            data["value"].append({"name": folder, "folder": {}})
+        if next_url:
+            data["@odata.nextLink"] = "https://graph.microsoft.com/" + next_url
+        return httpx.Response(200, json=data)
+
+    path = request.url.path
+    if path.endswith("/vaults/v:/children"):
+        return page("f1.md", 1, "imports", "second")
+    if path.endswith("/imports:/children"):
+        return page("a.pdf", 3, next_url="more")
+    if path == "/more":
+        return page("b.pdf", 4)
+    if path == "/second":
+        return httpx.Response(500) if fail_second else page("f2.md", 2, "late")
+    assert path.endswith("/late:/children")
+    return page("c.md", 5)
+
+
+_PAGED_FILES = [
+    {"path": "f1.md", "size": 1},
+    {"path": "f2.md", "size": 2},
+    {"path": "imports/a.pdf", "size": 3},
+    {"path": "imports/b.pdf", "size": 4},
+    {"path": "late/c.md", "size": 5},
+]
+
+
+def test_list_sources_follows_every_continuation_page():
+    paths = []
+
+    def handler(request):
+        paths.append(request.url.path)
+        return _paged_listing(request)
+
+    assert _client(handler).list_sources("v") == _PAGED_FILES
+    assert paths.count("/second") == paths.count("/more") == 1
+
+
+@pytest.mark.parametrize(
+    "case", ["host", "repeat", 404, 500, 302, "missing", "type", "empty", "fragment", "userinfo"]
+)
+def test_list_sources_refuses_a_listing_it_cannot_complete(case, monkeypatch):
+    root = (
+        f"https://graph.microsoft.com/v1.0/sites/{_SITE}/drives/{_DRIVE}/root:/vaults/v:/children"
+    )
+    next_page = "https://graph.microsoft.com/next"
+    requests = []
+
+    def handler(request):
+        requests.append(str(request.url))
+        assert request.url.host == "graph.microsoft.com"
+        assert len(requests) <= 2, "listing followed a forbidden link"
+        if len(requests) == 1:
+            link = next_page
+        elif case == 302:
+            return httpx.Response(
+                302, headers={"Location": "https://graph.microsoft.com/other"}, json={"value": []}
+            )
+        elif isinstance(case, int):
+            return httpx.Response(case, json={"value": []})
+        elif case == "missing":
+            return httpx.Response(200, json={})
+        else:
+            link = {
+                "host": "https://other.example/more",
+                "repeat": root,
+                "type": 5,
+                "empty": "",
+                "fragment": "https://graph.microsoft.com/x#f",
+                "userinfo": "https://user@graph.microsoft.com/y",
+            }[case]
+        return httpx.Response(200, json={"value": [], "@odata.nextLink": link})
+
+    client = _built_client(handler, monkeypatch)
+    try:
+        with pytest.raises(SourceStoreRefusalError):
+            client.list_sources("v")
+        assert requests == [root, next_page]
+    finally:
+        client.close()
+
+
+@pytest.mark.parametrize("root", [True, False])
+def test_list_sources_tolerates_an_absent_folder(root):
+    def handler(request):
+        if root or request.url.path.endswith("/imports:/children"):
+            return httpx.Response(404)
+        return httpx.Response(
+            200,
+            json={
+                "value": [
+                    {"name": "f1.md", "size": 1, "file": {}},
+                    {"name": "imports", "folder": {}},
+                ]
+            },
+        )
+
+    assert _client(handler).list_sources("v") == ([] if root else _PAGED_FILES[:1])

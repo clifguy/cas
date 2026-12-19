@@ -1,10 +1,8 @@
 """Structural gate for the SharePoint vault-source live-validation CI harness.
 
 Locks the shape of ``.github/workflows/sharepoint-validate.yml`` as the authorized
-execution path for the SharePoint vault-source live validation. The authenticated
-SAGE edge is machine-to-machine (CAS-ADR-043): only the OIDC-federated deploy
-identity holds the ``Sage.Access`` grant, so the validation driver cannot run from a
-workstation. This manually-dispatched workflow gives it a home — it mints an edge
+execution path for the SharePoint vault-source live validation. This manually-dispatched workflow is
+the validation driver's run home (CAS-ADR-043): it mints an edge
 token as the deploy identity, runs the driver's pre-restart phase against the
 deployed disposable ``cloud_validation`` vault, rolls the SAGE revision, waits for
 liveness, then

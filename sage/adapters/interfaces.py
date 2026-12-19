@@ -1395,10 +1395,6 @@ class GraphStore(ABC):
         """Return the durable definitions from this vault."""
 
     @abstractmethod
-    async def count_edge_type_uses(self, name: str) -> tuple[int, int]:
-        """Return production and staged row counts for an edge type."""
-
-    @abstractmethod
     async def insert_edge(self, edge: Edge, on_conflict: OnConflict = "raise") -> tuple[Edge, bool]:
         """Insert an edge; return (edge, created). on_conflict picks raise vs no-op."""
 
@@ -1412,7 +1408,10 @@ class GraphStore(ABC):
     async def supersede_atomic(
         self, predecessor_id: str, predecessor_updates: dict, edge: Edge
     ) -> Document | None:
-        """Atomically mark a predecessor superseded and insert the supersedes edge."""
+        """Atomically mark a predecessor superseded and insert the supersedes edge.
+
+        Raises ValueError before opening a transaction if the edge endpoints are equal.
+        """
 
     @abstractmethod
     async def insert_with_supersede_atomic(
@@ -1426,6 +1425,7 @@ class GraphStore(ABC):
     ) -> tuple[Document, Document]:
         """Insert and supersede atomically; return both rows from that transaction.
 
+        Raises ValueError before opening a transaction if the edge endpoints are equal.
         Snapshots include edge effects and this insertion's own admission fence.
         Return only after commit succeeds; later hydration must not substitute a
         newer operation's processing attempt.

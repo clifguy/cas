@@ -192,3 +192,60 @@ def test_a_date_segment_with_a_trailing_newline_is_not_a_date():
 
     assert parser.parse("Proj_2026-01-02_Title").date == "2026-01-02"
     assert parser.parse("Proj_2026-01-02\n_Title").date is None
+
+
+def test_a_schema_name_longer_than_postgres_stores_is_refused():
+    name = "a" * 63
+    assert validate_schema_name(name) == name
+    assert validate_schema_name(name + "a") == name + "a"
+    for guard in (refuse_reserved_schema, drop_schema_statement, schema_statements):
+        guard(name)
+        with pytest.raises(ValueError, match="63 bytes"):
+            guard(name + "a")
+    assert f'"{name}"' in drop_schema_statement(name)
+
+
+async def test_create_vault_refuses_an_id_longer_than_a_schema_name(tmp_path):
+    from sage.vault_management import bound_vault_root
+
+    name = "a" * 64
+    called = []
+
+    async def fake_init(config, **kwargs):
+        called.append(config.vault.id)
+        pytest.fail("overlong id reached the initializer")
+
+    svc = VaultRegistryService(registry={}, initialize_services=fake_init)
+    config = svc.get_default_config(name, "Long", "owner")
+    with pytest.raises(VaultConfigValidationError) as exc:
+        await svc.create_vault(CreateVaultRequest(config=config))
+    assert exc.value.detail["errors"] == [
+        f"vault.id '{name}': schema name '{name}' is longer than 63 bytes"
+        " and Postgres would store it truncated"
+    ]
+    assert not called and not (bound_vault_root() / name).exists()
+
+
+@pytest.mark.parametrize("operation", ["open", "drop"])
+async def test_the_provisioner_refuses_an_overlong_id_before_connecting(tmp_path, operation):
+    from sage.config import SageCoreConfig
+    from sage.storage_binding import PostgresVaultStorageProvisioner
+
+    provisioner = PostgresVaultStorageProvisioner(
+        SageCoreConfig().postgres, connection_class=_NoConnection
+    )
+    with pytest.raises(ValueError, match="63 bytes"):
+        if operation == "open":
+            await provisioner.open_vault_storage(
+                "a" * 64, tmp_path, need_graph=True, need_content=True
+            )
+        else:
+            await provisioner.drop_vault_schema("a" * 64)
+
+
+async def test_delete_vault_refuses_an_overlong_id(tmp_path, minimal_vault_config_dict):
+    built = _materialize(tmp_path / "vaults", "victim", minimal_vault_config_dict)
+    prov = _SpyProvisioner()
+    with pytest.raises(ValueError, match="63 bytes"):
+        await delete_vault(**_common(built, vault_id="a" * 64, provisioner=prov))
+    assert prov.dropped == []

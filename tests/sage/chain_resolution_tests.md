@@ -307,13 +307,13 @@ is in play here.
 
 **Expected:** `covers` is suppressed at a8 and a6 (both have a5 in lineage); surfaces at a4 (neither retract anchor is in a4's lineage). Resolver short-circuits on the first in-lineage retraction.
 
-### TEST-SAGE-CR-027: retracts edge itself is traversable as a supersedes-style lineage fact
+### TEST-SAGE-CR-027: retracts edge itself is stored as a lineage fact with policy none
 
 **Category:** introspection
 
-**Input:** `traverse(start_id=a7, edge_type=retracts, direction=outbound, depth=1)`.
+**Input:** Read the edges whose source is a7 and whose type is `retracts` from the graph store.
 
-**Expected:** The `retracts` edge surfaces in the traversal, since its policy is `none` (no anchor filtering for the meta-edge itself). Enables auditors to list all retractions on a chain.
+**Expected:** Exactly one `retracts` edge, with policy `none`, no target document and a `retracted_edge_id`. A traversal does not return it: a traversal follows an edge to a document, and a `retracts` edge names an edge instead.
 
 ### TEST-SAGE-CR-028: retracting a standard supersedes edge preserves the chain
 

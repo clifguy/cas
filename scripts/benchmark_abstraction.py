@@ -60,7 +60,11 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from sage.adapters.stubs import StubAbstractionProvider
-from sage.mcp_init import initialize_services, load_stack_config_or_default
+from sage.mcp_init import (
+    bind_process_stack_config,
+    initialize_services,
+    load_stack_config_or_default,
+)
 from sage.utils.abstraction_benchmark import (
     CatalogEntry,
     probe_context_window,
@@ -314,6 +318,7 @@ def _print_summary(result) -> None:
 
 
 async def run(args: argparse.Namespace) -> int:
+    bind_process_stack_config()
     config = await load_vault_config_by_id(args.vault_id)
     if config is None:
         print(f"vault config not found: vault {args.vault_id!r}", file=sys.stderr)

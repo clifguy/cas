@@ -159,6 +159,18 @@ _CONFORMANCE_STREAMS: Final[str] = (
 
 KNOWN_TEST_REMOVALS: Final[dict[str, str]] = {
     **{
+        "tests/sage/test_graph_store_seam.py::"
+        + name: "Only the vault storage provisioner counts edge type uses, outside the graph port"
+        for name in (
+            "test_concrete_signature_matches_port[count_edge_type_uses]",
+            "test_stub_signature_matches_port[count_edge_type_uses]",
+        )
+    },
+    "tests/sage/test_tier3_unique_activation.py::"
+    "test_create_vault_retries_a_build_that_failed_at_load": (
+        "Unique indexes are built once inside the creation transaction (CAS-ADR-063)"
+    ),
+    **{
         "tests/infra/test_job_poll_budgets.py::"
         + name: "The infrastructure workflow no longer polls conversion (CAS-ADR-063)"
         for name in (
@@ -621,6 +633,19 @@ KNOWN_TEST_REMOVALS: Final[dict[str, str]] = {
             "scripts/probe_catalog_index_latency.py-180-doc_type-tier3_metadata",
             "scripts/probe_semantic_tier3_latency.py-145-doc_type-tier3_metadata",
             "scripts/probe_tag_filter_latency.py-91-tags",
+        )
+    },
+    **{
+        "tests/sage/test_probe_filter_construction.py::"
+        f"test_a_scripts_retrieval_filter_call_names_only_real_fields[{site}]": (
+            "A stack-binding call moved the line-identified case for the same probe"
+        )
+        for site in (
+            "scripts/probe_catalog_index_latency.py-148-doc_type",
+            "scripts/probe_catalog_index_latency.py-163-doc_type-lifecycle_status",
+            "scripts/probe_catalog_index_latency.py-177-doc_type-tier3_metadata",
+            "scripts/probe_semantic_tier3_latency.py-142-doc_type-tier3_metadata",
+            "scripts/probe_tag_filter_latency.py-88-tags",
         )
     },
     (

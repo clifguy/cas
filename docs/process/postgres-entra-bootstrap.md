@@ -153,16 +153,24 @@ only copies data.
 
 ## Verify
 
-Roll (or restart) the SAGE container app so it opens fresh connections under its
-now-provisioned role, then confirm it authenticates and loads the seeded vault end
-to end:
+Roll (or restart) the SAGE container app so it opens fresh connections under
+the newly provisioned role. Inspect the unfiltered startup log for the new
+revision, including the lines before the banner:
 
 ```bash
-az containerapp logs show -g "$RG" -n "ca-sage-${ENVIRONMENT_NAME}" --tail 200 \
-  | grep -i "vaults loaded"
-# expect: vaults loaded (1): cloud_validation     — and no OperationalError
+az containerapp logs show -g "$RG" -n "ca-sage-${ENVIRONMENT_NAME}" --tail 200
+# With the validation vault provisioned, expect: vaults loaded (1): cloud_validation
 ```
 
-`list_vaults` then includes `cloud_validation`, and `get_vault_config` returns its
-configuration read back from the document store (CAS-ADR-043). This is the live proof
-the cloud profile authenticates to Postgres and serves the seeded vault.
+A `vaults loaded (0)` banner is inconclusive. Both an empty tenant and a
+failed database connection can produce it. If you see
+`Could not list vault schemas`, investigate the connection failure before
+proceeding. The log can
+show the error message without naming the `OperationalError` exception.
+
+On a new tenant, create the validation vault as described in
+[step 5 of the SharePoint runbook](sharepoint-vault-source.md#5-create-the-validation-vault-and-verify).
+Verify that `list_vaults` includes `cloud_validation` and `get_vault_config`
+returns its stored configuration after the restart. Successful creation and
+readback demonstrate that the cloud profile can authenticate to Postgres
+and serve the vault (CAS-ADR-063).

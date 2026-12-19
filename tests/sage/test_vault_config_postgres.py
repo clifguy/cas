@@ -666,3 +666,262 @@ def test_no_sage_module_reads_a_vault_config_file():
             ):
                 violations.append(f"{path.relative_to(root)}:{node.lineno}")
     assert not violations, violations
+
+
+@asynccontextmanager
+async def paused_config_call(monkeypatch, owner, method, *, before=False):
+    """Stop the first matching call either side of the real operation."""
+    paused, resume = asyncio.Event(), asyncio.Event()
+    original = getattr(owner, method)
+
+    async def pause(*args, **kwargs):
+        if paused.is_set() or (
+            method == "read_vault_config" and not kwargs.get("include_definitions")
+        ):
+            return await original(*args, **kwargs)
+        if not before:
+            result = await original(*args, **kwargs)
+        paused.set()
+        await resume.wait()
+        return await original(*args, **kwargs) if before else result
+
+    monkeypatch.setattr(owner, method, pause)
+    try:
+        yield paused, resume
+    finally:
+        resume.set()
+
+
+async def test_config_update_locks_documents_before_definitions(
+    connection, config, tmp_path, pg_dsn, monkeypatch
+):
+    from tests.sage.test_tier3_unique_activation import _doc_types
+
+    async with (
+        serving(tmp_path) as client,
+        await psycopg.AsyncConnection.connect(pg_dsn, autocommit=True) as observer,
+    ):
+        await create(client, config)
+        body = {
+            "document_types": _doc_types(unique=True),
+            "edge_type_registry": {
+                "entries": [
+                    dict(
+                        edge_type="custom",
+                        resolution_policy="none",
+                        description="Related",
+                        writable=True,
+                    )
+                ]
+            },
+        }
+        async with (
+            asyncio.timeout(30),
+            asyncio.TaskGroup() as tasks,
+            paused_config_call(
+                monkeypatch, get_vault_registry_service(), "build_config_replacement"
+            ) as (paused, resume),
+        ):
+            update = tasks.create_task(client.put(f"/sage_vaults/{VAULT}/config", json=body))
+            await paused.wait()
+            assert not resume.is_set() and not update.done()
+            async with connection.transaction():
+                await connection.execute("SET LOCAL lock_timeout = '2s'")
+                await connection.execute("LOCK TABLE b3_vault.documents IN ACCESS EXCLUSIVE MODE")
+                resume.set()
+                deadline = asyncio.get_running_loop().time() + 10
+                while not update.done() and asyncio.get_running_loop().time() < deadline:
+                    waiting = await observer.execute("""
+                        SELECT 1 FROM pg_locks JOIN pg_stat_activity USING (pid)
+                        WHERE relation = 'b3_vault.documents'::regclass AND NOT granted
+                        AND query LIKE '%CREATE UNIQUE INDEX%'
+                    """)
+                    if await waiting.fetchone():
+                        break
+                    await asyncio.sleep(0.02)
+                else:
+                    # The only conclusive no-wait path is an update that already
+                    # committed without needing the locked documents table.
+                    assert (await row(observer))[1] == 2, "update never reached the index build"
+                await connection.execute(
+                    "LOCK TABLE b3_vault.edge_type_definitions IN SHARE ROW EXCLUSIVE MODE"
+                )
+        assert update.result().status_code == 200, update.result().text
+        assert await _vaults[VAULT].graph_store.tier3_unique_index_exists("ticket", "ticket_id")
+        definition = await connection.execute(
+            "SELECT origin FROM b3_vault.edge_type_definitions WHERE name = 'custom'"
+        )
+        assert await definition.fetchone() == ("auxiliary",)
+
+
+async def test_losing_create_builds_no_unique_index(connection, config, tmp_path):
+    from sage.api.errors import VaultAlreadyExistsError
+    from tests.sage.test_tier3_unique_activation import _declared_unique_keys, _doc_types
+
+    async with serving(tmp_path):
+        entered = asyncio.Barrier(2)
+        won = asyncio.Event()
+        winner_registry = {}
+
+        async def initialize_first(candidate, **kwargs):
+            await entered.wait()
+            assert not _declared_unique_keys(candidate.model_dump())
+            return await mcp_init.initialize_services(candidate, **kwargs)
+
+        async def initialize_second(candidate, **kwargs):
+            await entered.wait()
+            await won.wait()
+            assert _declared_unique_keys(candidate.model_dump()) == ["ticket_id"]
+            return await mcp_init.initialize_services(candidate, **kwargs)
+
+        first = VaultRegistryService(winner_registry, initialize_first)
+        second = VaultRegistryService({}, initialize_second)
+        try:
+            async with asyncio.timeout(30):
+                loser = asyncio.create_task(
+                    second.create_vault(
+                        CreateVaultRequest(
+                            config={**config, "document_types": _doc_types(unique=True)}
+                        )
+                    )
+                )
+                try:
+                    await first.create_vault(
+                        CreateVaultRequest(
+                            config={**config, "document_types": _doc_types(unique=False)}
+                        )
+                    )
+                    won.set()
+                    with pytest.raises(VaultAlreadyExistsError) as error:
+                        await loser
+                    assert isinstance(error.value.__cause__, psycopg.errors.UniqueViolation)
+                    assert error.value.__cause__.diag.constraint_name == "vault_config_pkey"
+                    assert (await row(connection))[1] == 1
+                    assert not await winner_registry[VAULT].graph_store.tier3_unique_index_exists(
+                        "ticket", "ticket_id"
+                    )
+                finally:
+                    loser.cancel()
+                    await asyncio.gather(loser, return_exceptions=True)
+        finally:
+            for services in winner_registry.values():
+                await mcp_init.close_vault_services(services)
+
+
+async def _config_tool(name, parameters):
+    from sage.mcp_server import mcp
+
+    (reply,) = await mcp.call_tool(name, parameters)
+    return json.loads(reply.text)
+
+
+def _assert_unknown_key(payload, code, path):
+    assert payload[code] == "vault_config_validation_error", payload
+    assert payload["detail"]["errors"] == [f"{path}: Extra inputs are not permitted"]
+
+
+@pytest.mark.parametrize("path", ["bogus_section", "vault.timezon"])
+async def test_unknown_configuration_keys_are_refused_on_create_on_both_wire_surfaces(
+    config, connection, tmp_path, path
+):
+    if path == "bogus_section":
+        config[path] = {}
+    else:
+        config["vault"]["timezon"] = "UTC"
+    async with serving(tmp_path) as client:
+        body = {"config": config}
+        rest = await client.post("/sage_vaults", json=body)
+        assert rest.status_code == 400, rest.text
+        _assert_unknown_key(rest.json(), "code", path)
+        _assert_unknown_key(await _config_tool("create_vault", body), "error", path)
+        assert await row(connection) is None
+        listing = await client.get("/sage_vaults")
+        assert listing.status_code == 200 and VAULT not in listing.text
+        assert not (tmp_path / VAULT / "brain").exists()
+        assert not (tmp_path / VAULT / "sources").exists()
+
+
+@pytest.mark.parametrize(
+    "section,key", [("vault", "timezon"), ("lifecycle", "zz"), ("abstraction", "zz")]
+)
+async def test_unknown_configuration_keys_are_refused_on_update_on_both_wire_surfaces(
+    config, connection, tmp_path, section, key
+):
+    async with serving(tmp_path) as client:
+        await create(client, config)
+        before = await row(connection)
+        served = await read(client)
+        for dry_run in (True, False):
+            body = {section: {**served[section], key: 1}, "dry_run": dry_run}
+            rest = await update(client, body)
+            assert rest.status_code == 400, rest.text
+            _assert_unknown_key(rest.json(), "code", f"{section}.{key}")
+            assert await row(connection) == before
+            assert await read(client) == served
+            reply = await _config_tool("update_vault_config", {"vault_id": VAULT, **body})
+            _assert_unknown_key(reply, "error", f"{section}.{key}")
+            assert await row(connection) == before
+            assert await read(client) == served
+
+
+async def test_a_served_configuration_can_be_sent_back(config, connection, tmp_path):
+    async with serving(tmp_path) as client:
+        await create(client, config)
+        served = await read(client)
+        assert "config_version" in served
+        sections = {k: v for k, v in served.items() if k != "config_version"}
+        for key, value in sections.items():
+            body = {key: value, "dry_run": True}
+            preview = await update(client, body)
+            assert preview.json()["status"] == "previewed", preview.text
+            reply = await _config_tool("update_vault_config", {"vault_id": VAULT, **body})
+            assert reply["status"] == "previewed", reply
+        result = await update(client, sections)
+        assert result.json()["status"] == "updated", result.text
+        for name in ("rest_copy", "mcp_copy"):
+            copied = deepcopy(served)
+            copied["vault"].update(
+                id=name,
+                storage_root=str(tmp_path / name / "sources"),
+                brain_root=str(tmp_path / name / "brain"),
+            )
+            if name == "rest_copy":
+                await create(client, copied)
+            else:
+                reply = await _config_tool("create_vault", {"config": copied})
+                assert "config_version" not in reply["config"]
+            assert "config_version" not in (await row(connection, name))[0]
+
+
+async def test_a_stored_configuration_with_unknown_keys_still_loads_and_updates(
+    config, connection, tmp_path
+):
+    def check(data):
+        assert "bogus_section" not in data
+        assert "legacy_field" not in data["vault"]
+        assert "provider" not in data["abstraction"]
+
+    async with serving(tmp_path) as client:
+        await create(client, config)
+        stale, generation = await row(connection)
+        stale["bogus_section"] = {}
+        stale["vault"]["legacy_field"] = 1
+        stale["abstraction"]["provider"] = "old"
+        await connection.execute("UPDATE b3_vault.vault_config SET config=%s", (Jsonb(stale),))
+        await get_vault_registry_service().reload_vault(VAULT)
+        check(await read(client))
+        body = {"timing": {"enabled": False}}
+        assert (await update(client, {**body, "dry_run": True})).json()["status"] == "previewed"
+        assert await row(connection) == (stale, generation)
+        assert (await update(client, body)).json()["status"] == "updated"
+        check((await row(connection))[0])
+
+
+async def test_a_vault_section_without_its_id_is_refused(config: dict, tmp_path: Path) -> None:
+    async with serving(tmp_path) as client:
+        await create(client, config)
+        vault = (await read(client))["vault"]
+        del vault["id"]
+        result = await update(client, {"vault": vault})
+        assert result.status_code == 400, result.text
+        assert "vault.id cannot be changed" in result.text

@@ -194,6 +194,24 @@ async def test_document_not_found_envelope_identical_under_dry_run(lifecycle_ser
     assert real_info.value.detail == dry_info.value.detail
 
 
+async def test_supersede_self_reference_envelope_identical_under_dry_run(
+    graph_store, lifecycle_service
+):
+    from sage.api.errors import SelfReferentialEdgeError
+
+    doc = _make_doc(_id("self"))
+    await graph_store.insert_document(doc)
+    request = SetLifecycleRequest(action="supersede", successor_id=doc.id)
+    with pytest.raises(SelfReferentialEdgeError) as real:
+        await lifecycle_service._set_lifecycle(doc.id, request)
+
+    with pytest.raises(SelfReferentialEdgeError) as dry:
+        await lifecycle_service._set_lifecycle(doc.id, request.model_copy(update={"dry_run": True}))
+    assert real.value.code == dry.value.code
+    assert real.value.detail == dry.value.detail
+    assert (await graph_store.get_document(doc.id)).lifecycle_status == "active"
+
+
 async def test_supersede_missing_new_version_envelope_identical_under_dry_run(
     graph_store, lifecycle_service
 ):

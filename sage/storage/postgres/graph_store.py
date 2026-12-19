@@ -402,7 +402,7 @@ def _validate_tier3_identifier(doc_type: str, field: str) -> None:
         raise ValueError(f"Invalid tier3 field identifier for index DDL: {field!r}")
 
 
-def tier3_unique_index_ddl_pg(doc_type: str, field: str) -> str:
+def tier3_unique_index_ddl_pg(doc_type: str, field: str, schema: str | None = None) -> str:
     """Postgres DDL for the partial UNIQUE expression index on (doc_type, field).
 
     The ``tier3_metadata->>'<field>'`` jsonb text accessor is the filter
@@ -412,9 +412,12 @@ def tier3_unique_index_ddl_pg(doc_type: str, field: str) -> str:
     (so optional fields do not collide on null).
     """
     name = tier3_unique_index_name(doc_type, field)
+    table = (
+        pg_sql.Identifier(schema, "documents").as_string() if schema is not None else "documents"
+    )
     return (
         f"CREATE UNIQUE INDEX IF NOT EXISTS {name} "
-        f"ON documents ((tier3_metadata->>'{field}')) "
+        f"ON {table} ((tier3_metadata->>'{field}')) "
         f"WHERE doc_type = '{doc_type}' "
         f"  AND is_chain_head "
         f"  AND (tier3_metadata->>'{field}') IS NOT NULL"
@@ -426,9 +429,70 @@ def tier3_unique_index_drop_ddl_pg(doc_type: str, field: str) -> str:
     return f"DROP INDEX IF EXISTS {tier3_unique_index_name(doc_type, field)}"
 
 
-def _type_uses_query(schema: str | None = None) -> pg_sql.Composed:
+async def tier3_unique_index_names_on(conn: AsyncConnection, schema: str) -> set[str]:
+    rows = await conn.execute(
+        "SELECT indexname FROM pg_indexes WHERE schemaname = %s AND indexname LIKE %s",
+        (schema, TIER3_UNIQUE_INDEX_PREFIX.replace("_", r"\_") + "%"),
+    )
+    return {name for (name,) in await rows.fetchall() if _TIER3_INDEX_NAME_FORMAT.fullmatch(name)}
+
+
+async def build_tier3_unique_index_on(
+    conn: AsyncConnection, schema: str, doc_type: str, field: str
+) -> None:
+    _validate_tier3_identifier(doc_type, field)
+    try:
+        await conn.execute(tier3_unique_index_ddl_pg(doc_type, field, schema))
+    except pg_errors.UniqueViolation as exc:
+        if exc.diag.constraint_name == _PG_CATALOG_RELNAME_CONSTRAINT:
+            raise
+        raise Tier3UniqueIndexBlockedError(doc_type, field, str(exc)) from exc
+
+
+async def drop_tier3_unique_index_named_on(conn: AsyncConnection, schema: str, name: str) -> None:
+    await conn.execute(
+        pg_sql.SQL("DROP INDEX IF EXISTS {}").format(pg_sql.Identifier(schema, name))
+    )
+
+
+def _chain_heads_query(doc_type: str, field: str, schema: str | None = None) -> str:
+    _validate_tier3_identifier(doc_type, field)
+    table = (
+        pg_sql.Identifier(schema, "documents").as_string() if schema is not None else "documents"
+    )
+    return (
+        f"SELECT id, tier3_metadata->>'{field}' AS value "  # noqa: S608 -- field validated
+        f"FROM {table} "
+        f"WHERE doc_type = %s AND is_chain_head "
+        f"  AND tier3_metadata->>'{field}' IS NOT NULL"
+    )
+
+
+async def chain_heads_with_tier3_value_on(
+    conn: AsyncConnection, schema: str, doc_type: str, field: str
+) -> list[tuple[object, list[str]]]:
+    rows = await conn.execute(_chain_heads_query(doc_type, field, schema), (doc_type,))
+    grouped: dict[object, list[str]] = {}
+    for document_id, value in await rows.fetchall():
+        grouped.setdefault(value, []).append(document_id)
+    return list(grouped.items())
+
+
+async def document_counts_by_type_and_state_on(
+    conn: AsyncConnection, schema: str
+) -> list[tuple[str | None, str | None, int]]:
+    rows = await conn.execute(
+        pg_sql.SQL(
+            "SELECT doc_type, lifecycle_status, count(*) FROM {} "
+            "GROUP BY doc_type, lifecycle_status"
+        ).format(pg_sql.Identifier(schema, "documents"))
+    )
+    return await rows.fetchall()
+
+
+def _type_uses_query(schema: str) -> pg_sql.Composed:
     def table(name: str) -> pg_sql.Identifier:
-        return pg_sql.Identifier(schema, name) if schema is not None else pg_sql.Identifier(name)
+        return pg_sql.Identifier(schema, name)
 
     return pg_sql.SQL(
         "SELECT (SELECT count(*) FROM {} WHERE edge_type = %s) AS edge_count, "
@@ -1355,14 +1419,7 @@ class PostgresGraphStore(GraphStore):
     async def find_chain_heads_with_tier3_value(
         self, doc_type: str, field: str
     ) -> list[tuple[object, list[str]]]:
-        _validate_tier3_identifier(doc_type, field)
-        rows = await self._fetch_rows(
-            f"SELECT id, tier3_metadata->>'{field}' AS value "  # noqa: S608 -- field validated
-            f"FROM documents "
-            f"WHERE doc_type = %s AND is_chain_head "
-            f"  AND tier3_metadata->>'{field}' IS NOT NULL",
-            (doc_type,),
-        )
+        rows = await self._fetch_rows(_chain_heads_query(doc_type, field), (doc_type,))
         grouped: dict[object, list[str]] = {}
         for row in rows:
             grouped.setdefault(row["value"], []).append(row["id"])
@@ -1378,10 +1435,6 @@ class PostgresGraphStore(GraphStore):
             "FROM edge_type_definitions ORDER BY name"
         )
         return [EdgeDefinition.model_validate(row) for row in rows]
-
-    async def count_edge_type_uses(self, name: str) -> tuple[int, int]:
-        row = await self._fetch_one(_type_uses_query(), (name, name))
-        return row["edge_count"], row["staged_count"]
 
     @staticmethod
     def _raise_edge_type_refusal(exc: pg_errors.IntegrityError, edge_type: str) -> None:
@@ -1478,9 +1531,17 @@ class PostgresGraphStore(GraphStore):
 
     # --- Compound atomic operations ---
 
+    @staticmethod
+    def _check_supersede_endpoints(edge: Edge) -> None:
+        if edge.source_id == edge.target_id:
+            raise ValueError(
+                f"supersedes edge endpoints must be different documents: {edge.source_id}"
+            )
+
     async def supersede_atomic(
         self, predecessor_id: str, predecessor_updates: dict, edge: Edge
     ) -> Document | None:
+        self._check_supersede_endpoints(edge)
         updates_with_chain_head = {**predecessor_updates, "is_chain_head": False}
         try:
             async with observed_context(
@@ -1508,6 +1569,7 @@ class PostgresGraphStore(GraphStore):
         *,
         processing_stage: str | None = None,
     ) -> tuple[Document, Document]:
+        self._check_supersede_endpoints(edge)
         updates_with_chain_head = {**predecessor_updates, "is_chain_head": False}
         try:
             async with observed_context(

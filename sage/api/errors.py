@@ -2756,15 +2756,15 @@ class EdgeTypePolicyChangeRefusedError(SAGEError):
 
 
 class TBDPolicyEdgeError(SAGEError):
-    """400: attempted to create an edge whose registry policy is TBD (CAS-ADR-017)."""
+    """400: the edge type is a reserved name whose resolution policy is not settled
+    (CAS-ADR-017).
+    """
 
     def __init__(self, edge_type: str) -> None:
         super().__init__(
             "tbd_policy_edge",
-            (
-                f"Cannot create edge of type '{edge_type}': its resolution_policy "
-                "is TBD. Freeze the policy in the edge_type_registry before use."
-            ),
+            f"Edge type '{edge_type}' is reserved: its resolution policy is not settled, "
+            "so no edge of this type can be created or traversed.",
             400,
             {"edge_type": edge_type},
         )

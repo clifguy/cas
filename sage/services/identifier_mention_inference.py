@@ -13,9 +13,9 @@ Two public entry points:
   by the backfill script's dry-run mode and by tests that want to inspect
   the planner output.
 * ``infer_identifier_mentions_for_document`` -- runs the planner and
-  uses the shared ordinary edge writer or stages a candidate so
-  re-ingest does not duplicate edges. Manual edges with the same natural
-  key are preserved by ``_create_edge``'s noop-on-conflict semantics.
+  uses the ordinary edge writer at tier 1. At tier 2 it stages a
+  candidate only if no edge with the same source, target and type
+  exists, including edges created by hand.
   This is what ``IngestionService._infer_identifier_mention_edges``
   invokes after Stage 2.
 """
@@ -356,8 +356,13 @@ async def write_identifier_mention(
     graph_store: GraphStore,
     graph_ops_service: GraphOpsService,
 ) -> bool:
-    """Write one resolved automatic edge or staged candidate."""
+    """Write an edge, or at tier 2 stage a candidate unless its edge exists."""
     if plan.tier == 2:
+        existing = await graph_store.find_edge_by_natural_key(
+            plan.source_doc_id, plan.target_doc_id, plan.edge_type
+        )
+        if existing is not None:
+            return False
         _, created = await graph_store.insert_staging_edge(
             StagingEdge(
                 id=str(uuid4()),
