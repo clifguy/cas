@@ -1,10 +1,13 @@
 classification: minor
 category: [operator-adaptation]
 summary: >-
-  Require a verified recovery image pair before hosted legacy vault conversion.
-  Support redeploying previously served images under the current scan policy.
+  The retired legacy vault conversion required a verified recovery image pair.
+  Operators can redeploy previously served images under the current scan policy.
 for_callers: >-
-  Before converting legacy vaults, prepare a recovery pair from a successful
-  deployment in the same tenant. Supply the source run, attempt and successful
-  preparation reference when dispatching the conversion. Image rollback
-  leaves committed data changes in place.
+  The one-time vault conversion is retired. Omit all recovery inputs for a
+  normal forward deployment. For image rollback, verify data compatibility
+  and select a successful forward deployment in the same GitHub Environment
+  using its workflow run ID and exact attempt.
+  For a patched image pair, also supply its successful preparation reference.
+  Rollback rechecks the images under current scan policy and leaves committed
+  data changes in place.
