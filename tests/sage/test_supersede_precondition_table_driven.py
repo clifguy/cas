@@ -809,12 +809,16 @@ async def test_forced_reingest_over_an_existing_supersedes_edge_reports_the_type
     old, new = ids
     await _seed_supersedes_chain(graph_store, ids)
     edge = await graph_store.find_edge_by_natural_key(new, old, "supersedes")
+    request = IngestRequest(
+        source="new.md", source_type=SourceType.MARKDOWN, predecessor_id=old, force=True
+    )
+    preview = await ingestion.ingest(request.model_copy(update={"dry_run": True}))
+    assert preview.would_supersede is True
+    assert preview.duplicate_of == new
+    assert await graph_store.get_edge(edge.id) == edge
+    assert (await graph_store.get_document(old)).lifecycle_status == "active"
     with pytest.raises(SAGEError) as err:
-        await ingestion.ingest(
-            IngestRequest(
-                source="new.md", source_type=SourceType.MARKDOWN, predecessor_id=old, force=True
-            )
-        )
+        await ingestion.ingest(request)
     assert (err.value.code, err.value.status_code) == ("supersedes_edge_exists", 409)
     assert err.value.detail["existing_edge_id"] == edge.id
     assert (await graph_store.get_document(old)).lifecycle_status == "active"
