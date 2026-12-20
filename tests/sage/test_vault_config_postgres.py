@@ -999,6 +999,7 @@ async def test_create_count_failure_precedes_publication(connection, config, tmp
         assert len(stores) == 1
         with pytest.raises(RuntimeError, match="PostgresGraphStore is closed"):
             await original(stores[0])
+        assert stores[0]._pool.closed
         assert Path(config["vault"]["storage_root"]).is_dir()
         assert Path(config["vault"]["brain_root"]).is_dir()
 
@@ -1033,6 +1034,7 @@ async def test_cancelled_create_count_closes_only_uninstalled_services(
         assert len(stores) == 1
         with pytest.raises(RuntimeError, match="PostgresGraphStore is closed"):
             await count(stores[0])
+        assert stores[0]._pool.closed
         assert Path(config["vault"]["storage_root"]).is_dir()
         assert Path(config["vault"]["brain_root"]).is_dir()
 
@@ -1084,5 +1086,60 @@ async def test_count_failure_preserves_competing_creators_roots(
         assert await count(winner.graph_store) == 0
         with pytest.raises(RuntimeError, match="PostgresGraphStore is closed"):
             await count(stores[0])
+        assert stores[0]._pool.closed
         for marker in markers:
             assert marker.read_text() == "winner"
+
+
+async def test_create_forwards_nonzero_document_count(connection, config, tmp_path, monkeypatch):
+    from sage.storage.postgres.graph_store import PostgresGraphStore
+
+    async with serving(tmp_path) as client:
+
+        async def measured(store):
+            assert VAULT not in _vaults
+            assert await row(connection) is None
+            return 17
+
+        monkeypatch.setattr(PostgresGraphStore, "get_total_document_count", measured)
+        result = await create(client, config)
+        assert result["document_count"] == 17
+
+
+@pytest.mark.parametrize("failure", [RuntimeError, asyncio.CancelledError])
+async def test_count_error_survives_timing_close_failure(
+    connection, config, tmp_path, monkeypatch, caplog, failure
+):
+    from sage.storage.postgres.graph_store import PostgresGraphStore
+
+    count = PostgresGraphStore.get_total_document_count
+    close_timing = mcp_init.SAGEServices.close_timing
+    stores = []
+    error = failure("original count failure")
+
+    async def fail(store):
+        stores.append(store)
+        raise error
+
+    def broken_close(services):
+        close_timing(services)
+        raise OSError("timing close failed")
+
+    async with serving(tmp_path) as client:
+        monkeypatch.setattr(PostgresGraphStore, "get_total_document_count", fail)
+        monkeypatch.setattr(mcp_init.SAGEServices, "close_timing", broken_close)
+        with pytest.raises(failure) as caught:
+            await create(client, config)
+        assert caught.value is error
+        assert any(
+            rec.exc_info
+            and isinstance(rec.exc_info[1], OSError)
+            and str(rec.exc_info[1]) == "timing close failed"
+            for rec in caplog.records
+        )
+        assert VAULT not in _vaults
+        assert await row(connection) is None
+        assert len(stores) == 1
+        with pytest.raises(RuntimeError, match="PostgresGraphStore is closed"):
+            await count(stores[0])
+        assert stores[0]._pool.closed
