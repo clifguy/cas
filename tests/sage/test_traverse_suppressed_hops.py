@@ -106,3 +106,50 @@ async def test_pruning_leaves_the_row_cap_and_truncation_unchanged(
     result = await _walk(graph_ops_service, "a1")
     assert result.truncated
     assert hidden.isdisjoint(n.edge.id for n in result.nodes)
+
+
+async def test_surviving_edges_keep_encounter_order_across_depths(
+    graph_store, graph_ops_service, monkeypatch
+):
+    await _seed_docs(graph_store, _id("a1"), _id("b1"), _id("c1"))
+    direct = await _hop(graph_store, "a1", "c1")
+    await _hop(graph_store, "a1", "b1")
+    via = await _hop(graph_store, "b1", "c1")
+    traverse = graph_store.traverse
+
+    async def joined_rows(**kwargs):
+        # Exercise a legal join order without relying on the query plan.
+        rows = await traverse(**kwargs)
+        return sorted(rows, key=lambda row: row["edge_id"] == direct)
+
+    monkeypatch.setattr(graph_store, "traverse", joined_rows)
+    result = await _walk(graph_ops_service, "a1")
+    (node,) = [n for n in result.nodes if n.document.id == _id("c1")]
+    assert node.depth == 1
+    assert node.edge.id == via
+    assert node.edge_counts == {"bundles_with": 2}
+
+
+@pytest.mark.parametrize("direction", ["inbound", "both"])
+async def test_inbound_walk_extends_only_surviving_hops(graph_store, graph_ops_service, direction):
+    await _seed_docs(graph_store, *map(_id, ("a1", "b1", "c1", "d1", "e1")))
+    if direction == "both":
+        await _hop(graph_store, "a1", "b1")
+    await _hop(graph_store, "b1", "a1", bad_anchor=True)
+    hidden = await _hop(graph_store, "c1", "b1")
+    await _hop(graph_store, "d1", "a1")
+    visible = await _hop(graph_store, "e1", "d1")
+
+    result = await graph_ops_service.traverse(
+        TraverseRequest(start_id=_id("a1"), direction=direction, depth=2, debug=True)
+    )
+    assert any(e.event_type == "anchor_miss" for e in result.resolution_path)
+    assert hidden in {n.edge.id for n in (await _walk(graph_ops_service, "c1")).nodes}
+    expected = {_id("d1"), _id("e1")}
+    if direction == "both":
+        expected.add(_id("b1"))
+    assert {n.document.id for n in result.nodes} == expected
+    assert hidden not in {n.edge.id for n in result.nodes}
+    assert [(n.edge.id, n.depth) for n in result.nodes if n.document.id == _id("e1")] == [
+        (visible, 2)
+    ]
