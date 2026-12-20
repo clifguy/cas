@@ -74,6 +74,22 @@ def _refuse_reserved_vault_id(vault_id: str) -> None:
         raise VaultConfigValidationError([f"vault.id {vault_id!r}: {exc}"]) from exc
 
 
+async def _close_after_count_failure(services: SAGEServices) -> None:
+    """Attempt every teardown step without masking the count failure."""
+    # close_vault_services skips storage if closing the timing log fails.
+    # These services were never installed, so no later eviction can help.
+    try:
+        try:
+            await services.ingestion_service.stop_worker()
+        finally:
+            try:
+                services.close_timing()
+            finally:
+                await services.close_storage()
+    except Exception:
+        logger.exception("Failed to clean up private vault services after count failure")
+
+
 class VaultRegistryService:
     def __init__(
         self,
@@ -347,7 +363,7 @@ class VaultRegistryService:
         except BaseException:
             # Another creator may already be using the same directories,
             # even if this request made them.
-            await close_vault_services(services)
+            await _close_after_count_failure(services)
             raise
 
         pairs = declared_unique_pairs(config)
