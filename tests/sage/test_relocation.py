@@ -1648,3 +1648,313 @@ async def test_full_round_trip_across_two_vaults(
     preconditions = await graph_ops.check_preconditions(dependent.id)
     assert preconditions.satisfied is False
     assert preconditions.checks[0].actual == "relocated"
+
+
+@pytest.fixture
+async def reserved_supersede(
+    minimal_vault_config_dict,
+    graph_store,
+    lock_manager,
+    stub_content_store,
+    stub_embedding_provider,
+    stub_abstraction_provider,
+):
+    import copy
+
+    from tests.sage.test_supersede_precondition_table_driven import _build_services
+
+    raw = copy.deepcopy(minimal_vault_config_dict)
+    for row in raw["lifecycle"]["transitions"]:
+        if row["from_state"] == "active" and row["action"] == "supersede":
+            row["to_state"] = "relocated"
+    with pytest.raises(ValidationError):
+        VaultConfig.model_validate(raw)
+    config = VaultConfig.model_validate(raw, context={"lifecycle_validation": "warn"})
+    lifecycle, ingestion = _build_services(
+        config,
+        graph_store,
+        lock_manager,
+        stub_content_store,
+        stub_embedding_provider,
+        stub_abstraction_provider,
+    )
+    old = _make_doc("00000030_predecessor")
+    await graph_store.insert_document(old)
+    return old, lifecycle, ingestion
+
+
+async def _assert_reserved_ingest(services, graph_store, tmp_path, tmp_vault_dir, dry_run):
+    old, _, ingestion = services
+    external = tmp_path / "outside.md"
+    external.write_text("# Separate source\n\nReplacement text.\n")
+
+    def retained():
+        return {p for p in (tmp_vault_dir / "sources").rglob("*") if p.is_file()}
+
+    async def counts():
+        return [
+            await graph_store.count_documents_by_pipeline_status(state.value)
+            for state in PipelineStatus
+        ]
+
+    files, rows = retained(), await counts()
+    with pytest.raises(ReservedTransitionError) as exc:
+        await ingestion.ingest(
+            IngestRequest(
+                source=str(external),
+                source_type=SourceType.MARKDOWN,
+                predecessor_id=old.id,
+                dry_run=dry_run,
+            )
+        )
+    assert (exc.value.status_code, exc.value.code) == (409, "reserved_transition")
+    assert exc.value.detail["attempted_action"] == "supersede"
+    assert retained() == files
+    assert await counts() == rows
+    assert (await graph_store.get_document(old.id)).lifecycle_status == "active"
+
+
+async def test_ingest_supersession_refuses_a_lenient_table_landing_in_relocated(
+    reserved_supersede, graph_store, tmp_path, tmp_vault_dir
+):
+    await _assert_reserved_ingest(reserved_supersede, graph_store, tmp_path, tmp_vault_dir, False)
+
+
+async def test_dry_run_ingest_supersession_reports_the_reserved_transition(
+    reserved_supersede, graph_store, tmp_path, tmp_vault_dir
+):
+    await _assert_reserved_ingest(reserved_supersede, graph_store, tmp_path, tmp_vault_dir, True)
+
+
+async def test_prepare_supersede_and_set_lifecycle_refuse_with_the_same_message(
+    reserved_supersede, graph_store
+):
+    old, lifecycle, _ = reserved_supersede
+    new = _make_doc("00000031_successor")
+    await graph_store.insert_document(new)
+    with pytest.raises(ReservedTransitionError) as direct:
+        await lifecycle._set_lifecycle(
+            old.id, SetLifecycleRequest(action="supersede", successor_id=new.id)
+        )
+    with pytest.raises(ReservedTransitionError) as prepared:
+        lifecycle.prepare_supersede(old, new.id)
+    assert prepared.value.message == direct.value.message
+    assert prepared.value.detail == direct.value.detail
+
+
+async def test_batch_inference_reports_reserved_transition_and_the_batch_proceeds(
+    reserved_supersede, graph_store, graph_ops_service, lock_manager
+):
+    from sage.services.batch_inference import (
+        EdgePlan,
+        PlannedEdge,
+        PlannedEdgeRemoval,
+        resolve_and_execute,
+    )
+    from tests.sage.test_retracts import _seed_supersedes_chain
+
+    old, lifecycle, _ = reserved_supersede
+    new, ancestor = _make_doc("00000031_successor"), _make_doc("00000032_ancestor")
+    for doc in (new, ancestor):
+        await graph_store.insert_document(doc)
+    await _seed_supersedes_chain(graph_store, [ancestor.id, new.id])
+    edge = await graph_store.find_edge_by_natural_key(new.id, ancestor.id, "supersedes")
+    plan = EdgePlan(
+        edges=[
+            PlannedEdge(new.id, old.id, "supersedes", 1, "version_chain", "v2", repair_group="g"),
+            PlannedEdge(new.id, old.id, "references", 1, "filename_code_match", "code"),
+        ],
+        removals=[
+            PlannedEdgeRemoval(
+                edge.id, new.id, ancestor.id, "supersedes", "repair", repair_group="g"
+            )
+        ],
+    )
+    result = await resolve_and_execute(
+        plan, {}, graph_store, graph_ops_service, lifecycle, lock_manager
+    )
+    assert result.edges_dropped == 1
+    assert result.edges_created == {"references": 1}
+    assert result.edges_removed == 0
+    assert await graph_store.get_edge(edge.id) == edge
+    assert (await graph_store.get_document(old.id)).lifecycle_status == "active"
+    with pytest.raises(ReservedTransitionError) as exc:
+        lifecycle.prepare_supersede(old, new.id)
+    warnings = {w.reason: w.detail for w in result.warnings}
+    assert warnings["reserved_transition"] == exc.value.message
+    assert "chain_repair_withheld" in warnings
+
+
+@pytest.fixture
+def reservation_table(
+    minimal_vault_config_dict,
+    graph_store,
+    lock_manager,
+    stub_content_store,
+    stub_embedding_provider,
+    stub_abstraction_provider,
+    tmp_path,
+):
+    """The initially permitted supersede can change under a concurrent writer."""
+    from copy import deepcopy
+
+    from tests.sage.test_supersede_precondition_table_driven import _build_services
+
+    async def setup(*, valid=False, source="completed", scoped=False, state="active"):
+        raw = deepcopy(minimal_vault_config_dict)
+        rows = raw["lifecycle"]["transitions"]
+        row = dict(
+            from_state=source,
+            action="supersede",
+            to_state="archived" if valid else "relocated",
+            creates_edge="supersedes",
+        )
+        if scoped:
+            rows.append(dict(row, doc_types=["note"], to_state="archived"))
+            row["doc_types"] = ["memo"]
+        rows.append(row)
+        if scoped:
+            rows.append(dict(row, from_state="archived", doc_types=["note"]))
+        if valid:
+            config = VaultConfig.model_validate(raw)
+        else:
+            with pytest.raises(ValidationError):
+                VaultConfig.model_validate(raw)
+            config = VaultConfig.model_validate(raw, context={"lifecycle_validation": "warn"})
+        lifecycle, ingestion = _build_services(
+            config,
+            graph_store,
+            lock_manager,
+            stub_content_store,
+            stub_embedding_provider,
+            stub_abstraction_provider,
+        )
+        old = _make_doc("00000030_predecessor", lifecycle_status=state, doc_type="note")
+        await graph_store.insert_document(old)
+        old = await graph_store.get_document(old.id)
+        assert (old.lifecycle_status, old.doc_type) == (state, "note")
+        assert lifecycle.transition_table.validate_transition("active", "supersede", "note") == (
+            "archived",
+            "supersedes",
+        )
+        path = tmp_path / "outside.md"
+        path.write_text("# Concurrent replacement\n")
+        request = IngestRequest(
+            source=str(path), source_type=SourceType.MARKDOWN, predecessor_id=old.id
+        )
+        return lifecycle, ingestion, old, request
+
+    return setup
+
+
+@pytest.mark.parametrize("valid", [False, True])
+async def test_reservation_table_before_concurrent_complete(
+    reservation_table, graph_store, lock_manager, tmp_vault_dir, monkeypatch, valid
+):
+    from contextlib import asynccontextmanager
+    from unittest.mock import AsyncMock
+
+    lifecycle, ingestion, old, request = await reservation_table(valid=valid)
+    original = lock_manager.lock
+    completed = False
+
+    @asynccontextmanager
+    async def interleave(doc_id):
+        nonlocal completed
+        if not completed and doc_id == old.id:
+            completed = True
+            await lifecycle._set_lifecycle(old.id, SetLifecycleRequest(action="complete"))
+        async with original(doc_id) as held:
+            yield held
+
+    monkeypatch.setattr(lock_manager, "lock", interleave)
+    retain = AsyncMock(wraps=ingestion._retain_or_reuse)
+    monkeypatch.setattr(ingestion, "_retain_or_reuse", retain)
+    file = tmp_vault_dir / "sources" / "imports" / "outside.md"
+    assert not file.exists()
+    if valid:
+        result = await ingestion.ingest(request)
+        assert completed and file.read_bytes() == Path(request.source).read_bytes()
+        assert (await graph_store.get_document(old.id)).lifecycle_status == "archived"
+        assert await graph_store.find_edge_by_natural_key(result.document.id, old.id, "supersedes")
+        return
+    with pytest.raises(ReservedTransitionError) as err:
+        await ingestion.ingest(request)
+    assert err.value.status_code == 409 and err.value.code == "reserved_transition"
+    assert err.value.detail["from_state"] == "completed"
+    assert not file.exists()
+    retain.assert_not_awaited()
+    assert not completed
+    assert await graph_store.get_document(old.id) == old
+    assert await graph_store.get_total_edge_count() == 0
+    assert not await graph_store.find_documents_by_source_paths(["imports/outside.md"])
+
+
+@pytest.mark.parametrize("delivered", [False, True])
+async def test_reservation_table_previews(reservation_table, delivered):
+    _, ingestion, _, request = await reservation_table()
+    request = request.model_copy(update={"dry_run": True})
+    if not delivered:
+        Path(request.source).unlink()
+    with pytest.raises(ReservedTransitionError) as err:
+        if delivered:
+            await ingestion.ingest(request)
+        else:
+            await ingestion.validate_without_bytes(request)
+    assert err.value.status_code == 409
+    assert err.value.detail["from_state"] == "completed"
+
+
+@pytest.mark.parametrize(
+    ("state", "refused"), [("completed", "completed"), ("archived", "archived")]
+)
+async def test_reservation_table_scope_and_precedence(reservation_table, state, refused):
+    lifecycle, ingestion, _, request = await reservation_table(scoped=True, state=state)
+    assert (
+        lifecycle.transition_table.validate_transition("completed", "supersede", "note")[0]
+        == "archived"
+    )
+    with pytest.raises(ReservedTransitionError) as err:
+        await ingestion.ingest(request)
+    assert err.value.detail["from_state"] == refused
+    assert err.value.detail["to_state"] == "relocated"
+
+
+async def test_reservation_table_force_protects_shared_bytes(
+    reservation_table, graph_store, tmp_vault_dir
+):
+    _, ingestion, old, request = await reservation_table()
+    first = await ingestion.ingest(request.model_copy(update={"predecessor_id": None}))
+    original = await graph_store.get_document(first.document.id)
+    file = tmp_vault_dir / "sources" / original.source_path
+    contents = file.read_bytes()
+    with pytest.raises(ReservedTransitionError) as err:
+        await ingestion.ingest(request.model_copy(update={"force": True}))
+    assert err.value.detail["from_state"] == "completed"
+    assert await graph_store.get_document(first.document.id) == original
+    assert await graph_store.get_document(old.id) == old
+    assert await graph_store.get_total_edge_count() == 0
+    assert file.read_bytes() == contents
+
+
+async def test_reservation_table_allows_ordinary_import(reservation_table, graph_store):
+    _, ingestion, old, request = await reservation_table()
+    result = await ingestion.ingest(request.model_copy(update={"predecessor_id": None}))
+    assert await graph_store.get_document(result.document.id)
+    assert await graph_store.get_document(old.id) == old
+
+
+async def test_reservation_table_ignores_new_pseudo_state(reservation_table, graph_store):
+    _, ingestion, old, request = await reservation_table(source="(new)")
+    result = await ingestion.ingest(request)
+    assert await graph_store.find_edge_by_natural_key(result.document.id, old.id, "supersedes")
+
+
+async def test_reservation_table_keeps_predecessor_errors(reservation_table):
+    from sage.api.errors import DocumentNotFoundError
+
+    _, ingestion, _, request = await reservation_table(state="archived")
+    with pytest.raises(SupersedeTargetNotActiveError):
+        await ingestion.ingest(request)
+    with pytest.raises(DocumentNotFoundError):
+        await ingestion.ingest(request.model_copy(update={"predecessor_id": "00000031_missing"}))

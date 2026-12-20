@@ -1,7 +1,7 @@
 import { ApiError } from '../api/client';
 import { EdgeRefresh } from '../components/EdgeRefresh';
 import { edgeHint, useEdgeVocabulary } from '../useEdgeVocabulary';
-import { canCreate } from '../api/edgeVocabulary';
+import { canConfirm } from '../api/edgeVocabulary';
 import { useState, useEffect, useCallback } from 'react';
 import { Link, useOutletContext, useSearchParams } from 'react-router';
 import type { VaultContext } from '../App';
@@ -374,7 +374,7 @@ export function MetadataReview({
 
 export function EdgeReview({ vaultId, edges }: { vaultId: string; edges: StagingEdge[] }) {
   const vocabulary = useEdgeVocabulary(vaultId);
-  const available = (name: string) => canCreate(vocabulary.entries.get(name));
+  const available = (name: string) => canConfirm(vocabulary.entries.get(name));
   const [staging, setStaging] = useState(edges);
   const [edgeErrors, setEdgeErrors] = useState<Record<string, string>>({});
 
@@ -405,10 +405,14 @@ export function EdgeReview({ vaultId, edges }: { vaultId: string; edges: Staging
     } catch (err) {
       vocabulary.refresh();
       const detail = err instanceof ApiError ? err.detail : null;
-      const msg = detail && typeof detail === 'object' && 'constraint' in detail &&
-        typeof detail.constraint === 'string'
-        ? detail.constraint
-        : err instanceof Error ? err.message : 'Confirm failed';
+      let msg = err instanceof Error ? err.message : 'Confirm failed';
+      if (detail && typeof detail === 'object' && 'constraint' in detail &&
+          typeof detail.constraint === 'string') {
+        msg = detail.constraint;
+        if ('hint' in detail && typeof detail.hint === 'string' && detail.hint.trim()) {
+          msg += (/[.!?]$/.test(msg) ? ' ' : '. ') + detail.hint;
+        }
+      }
       setEdgeErrors(prev => ({ ...prev, [id]: msg }));
     }
   }
@@ -450,6 +454,9 @@ export function EdgeReview({ vaultId, edges }: { vaultId: string; edges: Staging
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
             <h3 style={{ margin: 0, fontSize: 14, textTransform: 'capitalize' }}>{edgeType}</h3>
             <small>{edgeHint(vocabulary.entries.get(edgeType))}</small>
+            {edgeType === 'supersedes' && (
+              <small>These candidates cannot be confirmed. Supersede the document through its lifecycle or dismiss the candidate.</small>
+            )}
             <div style={{ display: 'flex', gap: 4 }}>
               <button disabled={!available(edgeType)} onClick={() => confirmGroup(edgeType)} style={btnSmallStyle}>Confirm All</button>
               <button onClick={() => dismissGroup(edgeType)} style={{ ...btnSmallStyle, background: '#eee', color: '#333' }}>

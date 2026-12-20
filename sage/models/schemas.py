@@ -1592,11 +1592,11 @@ class IngestRequest(BaseModel):
             "the predecessor: creates a `supersedes` edge from the new "
             "document to the predecessor and moves the predecessor to the "
             "state the vault's transition table lands `supersede` in "
-            "(`archived` in the create-vault scaffold). Predecessor validation "
-            "(exists + the vault's transition table permits `supersede` from "
-            "its current state + different content hash) runs before "
-            "projection; failures return 404/409 before any pipeline work "
-            "begins."
+            "(`archived` in the create-vault scaffold). "
+            "Before retention, SAGE checks existence and transition eligibility "
+            "(404/409). Any `supersede` rule from a document state into `relocated`, "
+            "even for another type, blocks this request (409 `reserved_transition`). "
+            "The later content hash comparison rejects identical content (409)."
         ),
     )
     expected_head_version: str | None = Field(
@@ -3077,11 +3077,12 @@ class IngestPreview(BaseModel):
     )
     would_supersede: bool = Field(
         description=(
-            "Whether a real run would apply the `supersede` transition to "
-            "`predecessor_id`. False when no predecessor was named; a "
-            "predecessor the transition table refuses raises "
-            "`supersede_target_not_active` under dry run rather than "
-            "reporting false here."
+            "Whether a supersession was requested and passed prevalidation. False "
+            "when no predecessor was named. An illegal current action raises "
+            "`supersede_target_not_active`. A supersede rule from any document state "
+            "into `relocated` raises `reserved_transition` even for another type. "
+            "Forced ingest previews do not check for an existing edge. A real call "
+            "can report `supersedes_edge_exists` after updating the reused document."
         )
     )
     tier3_validated: bool = Field(
@@ -3577,7 +3578,7 @@ class ResolutionPathEntry(BaseModel):
         Field(
             description=(
                 "anchor_hit: the edge's anchor was found in the queried "
-                "version's supersedes lineage and the edge surfaced. "
+                "version's supersedes lineage. The edge may still be suppressed. "
                 "anchor_miss: anchor lay outside the lineage; edge "
                 "suppressed. retracts_applied: a `retracts` edge in the "
                 "queried lineage caused this edge to be suppressed. "
@@ -6487,6 +6488,7 @@ class EdgeWarning(BaseModel):
             "`supersede_target_read_failed` (the supersession target could "
             "not be read before the edge write); `supersede_target_missing` "
             "(the supersession target does not exist); "
+            "`reserved_transition` (supersede would land in `relocated`); "
             "`supersede_target_not_transitionable` (the target's lifecycle "
             "state does not permit the supersede transition); "
             "`chain_repair_withheld` (an edge removal was skipped because a "
@@ -6616,7 +6618,7 @@ class SummaryEvent(BaseModel):
             "referenced file failed to ingest (`ingestion_failed`); "
             "both endpoints resolved to one document (`self_referential_edge`); a Tier-1 "
             "supersession was refused (`supersede_target_read_failed`, "
-            "`supersede_target_missing`, or "
+            "`supersede_target_missing`, `reserved_transition`, or "
             "`supersede_target_not_transitionable`); a chain-repair "
             "replacement add was withheld after a sibling refusal (no "
             "warning entry records this drop); or the edge write failed "

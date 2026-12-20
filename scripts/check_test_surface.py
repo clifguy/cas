@@ -158,6 +158,14 @@ _CONFORMANCE_STREAMS: Final[str] = (
 )
 
 KNOWN_TEST_REMOVALS: Final[dict[str, str]] = {
+    "tests/sage/test_staging_confirmation.py::"
+    "test_confirmed_supersedes_has_policy_none_and_leaves_lifecycles": (
+        "Confirmation now refused in test_staged_supersedes_is_refused_and_kept"
+    ),
+    "tests/sage/test_vault_edge_inference.py::"
+    "test_confirming_a_staged_supersedes_leaves_the_predecessor_lifecycle_unchanged": (
+        "Replaced by test_staged_supersedes_confirmation_leaves_chain_and_lifecycle_untouched"
+    ),
     **{
         "tests/sage/test_graph_store_seam.py::"
         + name: "Only the vault storage provisioner counts edge type uses, outside the graph port"

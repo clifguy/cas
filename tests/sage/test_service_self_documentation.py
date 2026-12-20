@@ -519,6 +519,26 @@ def test_batch_ingest_run_docstring_documents_tier1_provenance_gate_downgrade():
         "provenance-gate downgrade — ``Tier-1``, ``provenance``, and "
         "``downgrade`` must co-locate in the same paragraph."
     )
+    _assert_removal_gate(doc)
+    assert "reserved_transition" in doc
+
+
+def _assert_removal_gate(text):
+    text = " ".join(text.split())
+    assert "any existing edge in a candidate version chain" not in text
+    assert "would remove an existing ``supersedes`` edge" in text
+    assert "``rationale_kind`` is not ``version_chain``" in text
+    assert "withholds all removals" in text
+    assert "downgrades the group's Tier-1 adds to Tier-2" in text
+
+
+def test_infer_edges_text_states_the_removal_based_downgrade_rule():
+    from pydantic import TypeAdapter
+
+    from sage.app_tools import _INFER_EDGES
+
+    description = TypeAdapter(_INFER_EDGES).json_schema()["description"]
+    _assert_removal_gate(description)
 
 
 # ---------------------------------------------------------------------------

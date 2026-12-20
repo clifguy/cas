@@ -94,15 +94,17 @@ _INFER_EDGES = model_param(
         "advances, and ``summary.edge_warnings`` carries "
         "``supersede_target_not_transitionable`` (``supersede_target_missing`` "
         "or ``supersede_target_read_failed`` for an absent or unreadable "
-        "target). A chain repair never leaves fewer supersedes edges than it "
+        "target). A landing in ``relocated`` yields ``reserved_transition``. "
+        "A chain repair never leaves fewer supersedes edges than it "
         "found: a replacement that is refused or fails on write "
         "(``edge_creation_failed``) withholds its removals under "
         "``chain_repair_withheld``. Also reported rather than raised: "
         "``lifecycle_transition_failed``, with the edge standing, and "
-        "``chunk_lifecycle_sync_failed``. If any existing edge in a candidate "
-        "version chain has a non-``version_chain`` rationale, the group's "
-        "Tier-1 adds are downgraded to staged Tier-2 and no auto-transition "
-        "fires, so the outcome depends on the vault's prior edge graph."
+        "``chunk_lifecycle_sync_failed``. "
+        "If a chain repair would remove an existing ``supersedes`` edge whose "
+        "``rationale_kind`` is not ``version_chain``, SAGE downgrades the group's "
+        "Tier-1 adds to Tier-2 and withholds all removals for that group. The "
+        "staged adds trigger no lifecycle transitions."
     ),
 )
 

@@ -324,8 +324,9 @@ class BatchIngestService:
         observed state and the permitted ones (an absent or unreadable
         target refuses the edge the same way, under
         ``supersede_target_missing`` and
-        ``supersede_target_read_failed``). Because the refusal is
-        settled before anything is written, a chain repair whose
+        ``supersede_target_read_failed``). A supersede into
+        ``relocated`` is refused under the predecessor lock with
+        ``reserved_transition`` and counts as a dropped edge. A repair whose
         replacement add is refused withholds its removals as well,
         under ``chain_repair_withheld``, rather than severing the
         chain it was repairing. Replacement adds are written before
@@ -354,17 +355,12 @@ class BatchIngestService:
         raises, and none appears in ``IngestSummary.errors``.
 
         Tier-1 provenance-gate downgrade:
-        Tier-1 ``supersedes`` adds are gated on provenance: if any
-        existing edge in a candidate version chain has a
-        non-``version_chain`` rationale (e.g., a human-curated
-        ``manual_review`` edge in the same chain), the entire
-        group's Tier-1 adds are silently downgraded to Tier-2
-        (deposited in the staging-edge table for review rather than
-        landing as production edges; the predecessor auto-transition
-        above does NOT fire on a downgraded group). The
-        production-vs-staging outcome of a batch is therefore
-        rule-dependent on the vault's prior edge graph, not
-        deterministic from the input ``FileDescriptor`` list alone.
+        If a chain repair would remove an existing ``supersedes`` edge whose
+        ``rationale_kind`` is not ``version_chain``, SAGE downgrades the
+        group's Tier-1 adds to Tier-2 and withholds all removals for that
+        group. The staged adds trigger no lifecycle transitions. Edges the
+        repair keeps do not cause a downgrade. The outcome therefore depends on
+        the vault's existing graph as well as the files in the batch.
 
         Args:
             files: Neutral file descriptors to ingest.

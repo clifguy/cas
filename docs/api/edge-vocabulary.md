@@ -91,8 +91,8 @@ when the planner skipped the rule before identifying any pair.
 Version-chain inference still writes `supersedes` at tier 1, or stages it at tier
 2 when chain repair would remove an edge that is not a version-chain edge. The
 configured tier for `supersedes` has no effect. Confirming a staged `supersedes`
-uses an ordinary edge write with policy `none` and leaves the predecessor's
-lifecycle unchanged. When confirmation refuses a candidate with
+returns `invalid_parameter` and keeps the candidate. Dismiss it and use
+`update_lifecycles` to supersede the predecessor. When confirmation refuses a candidate with
 `retired_edge_type` or `undeclared_edge_type`, the candidate remains available
 for dismissal.
 

@@ -1276,6 +1276,7 @@ SCHEMAS = json.loads(
         "statement_timeout": "#/components/schemas/StatementTimeoutError",
         "storage_query_failed": "#/components/schemas/StorageQueryFailedError",
         "supersede_target_not_active": "#/components/schemas/SupersedeTargetNotActiveError",
+        "supersedes_edge_exists": "#/components/schemas/SupersedesEdgeExistsError",
         "synced_from_inapplicable_edge_type": "#/components/schemas/SyncedFromInapplicableEdgeTypeError",
         "synced_from_version_not_in_source_chain": "#/components/schemas/SyncedFromVersionNotInSourceChainError",
         "tag_patch_overlap": "#/components/schemas/TagPatchOverlapError",
@@ -1616,6 +1617,9 @@ SCHEMAS = json.loads(
       },
       {
         "$ref": "#/components/schemas/SupersedeTargetNotActiveError"
+      },
+      {
+        "$ref": "#/components/schemas/SupersedesEdgeExistsError"
       },
       {
         "$ref": "#/components/schemas/SyncedFromInapplicableEdgeTypeError"
@@ -1984,6 +1988,7 @@ SCHEMAS = json.loads(
         "stale_chain_head",
         "statement_timeout",
         "supersede_target_not_active",
+        "supersedes_edge_exists",
         "synced_from_inapplicable_edge_type",
         "synced_from_version_not_in_source_chain",
         "tbd_policy_edge",
@@ -2286,6 +2291,7 @@ SCHEMAS = json.loads(
         "self_referential_edge",
         "statement_timeout",
         "supersede_target_not_active",
+        "supersedes_edge_exists",
         "undeclared_key",
         "unexpected_relocated_to",
         "unexpected_successor_id",
@@ -2545,6 +2551,7 @@ SCHEMAS = json.loads(
             "semantic_query_too_long",
             "storage_query_failed",
             "supersede_target_not_active",
+            "supersedes_edge_exists",
             "synced_from_inapplicable_edge_type",
             "synced_from_version_not_in_source_chain",
             "tag_patch_overlap",
@@ -6076,6 +6083,65 @@ SCHEMAS = json.loads(
       "current_state",
       "required_state",
       "allowed_states"
+    ],
+    "type": "object"
+  },
+  "SupersedesEdgeExistsError": {
+    "additionalProperties": false,
+    "description": "The refusal envelope for this error code.",
+    "properties": {
+      "code": {
+        "const": "supersedes_edge_exists",
+        "description": "Machine-readable error code selecting this envelope.",
+        "type": "string"
+      },
+      "detail": {
+        "$ref": "#/components/schemas/SupersedesEdgeExistsErrorDetail"
+      },
+      "message": {
+        "description": "Human-readable error description.",
+        "type": "string"
+      },
+      "read_meta": {
+        "$ref": "#/components/schemas/ReadMeta"
+      }
+    },
+    "required": [
+      "code",
+      "message",
+      "detail"
+    ],
+    "type": "object"
+  },
+  "SupersedesEdgeExistsErrorDetail": {
+    "additionalProperties": false,
+    "description": "Additional context for this refusal.",
+    "properties": {
+      "current_state": {
+        "description": "Predecessor state observed for the attempted transition.",
+        "type": "string"
+      },
+      "existing_edge_id": {
+        "description": "Edge ID observed at lookup, null if absent. The edge can change after conflict.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "predecessor_id": {
+        "description": "Document whose lifecycle was unchanged.",
+        "type": "string"
+      },
+      "successor_id": {
+        "description": "Source of the supersedes edge.",
+        "type": "string"
+      }
+    },
+    "required": [
+      "predecessor_id",
+      "successor_id",
+      "existing_edge_id",
+      "current_state"
     ],
     "type": "object"
   },

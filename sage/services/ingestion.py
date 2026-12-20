@@ -154,6 +154,7 @@ from sage.services.filename_parser import FilenameParser, ParsedMetadata
 from sage.services.graph_ops import supersedes_heads
 from sage.services.identifier_mention_inference import infer_identifier_mentions_for_document
 from sage.services.identity import generate_document_id
+from sage.services.lifecycle import validate_relocation_landing
 from sage.services.passage_split import (
     MAX_TOKENIZATION_CHARACTERS,
     embedding_input,
@@ -1461,16 +1462,18 @@ class IngestionService:
         real-run error: ``AdapterNotFoundError``,
         ``ExpectedHeadVersionRequiresPredecessorError``,
         ``DocumentNotFoundError``, ``SupersedeTargetNotActiveError``,
-        ``SourceFileNotFoundError``, ``Tier3SchemaViolationError`` and
+        ``ReservedTransitionError``, ``SourceFileNotFoundError``, ``Tier3SchemaViolationError`` and
         ``IdenticalContentSupersedeError`` all reach a dry-run caller.
         ``DuplicateContentError`` is the exception, by design: a
         duplicate is a verdict a preview exists to report, so it comes
         back as ``would_create=false`` rather than as a raise.
 
         A preview does not exhaust the refusals a real run can raise.
-        Three sit below the branch point and are neither checked nor
-        reported, because each turns on state the preview does not
-        reach: a ``Tier3UniqueConstraintViolation``, which the insert
+        For example, a forced re-ingest preview reports the intended
+        supersession without checking for a duplicate edge. The real
+        call can raise ``SupersedesEdgeExistsError`` after updating
+        the reused row. Other examples are a
+        ``Tier3UniqueConstraintViolation``, which the insert
         transaction raises and which cannot be settled outside it -- a
         preview reporting no collision could still collide before the
         real call arrives; a ``ForceReingestPathMismatchError``, which
@@ -1568,6 +1571,12 @@ class IngestionService:
                 predecessor's current state. Which states it does permit
                 is the table's to say, and is carried on the error as
                 ``allowed_states``.
+            ReservedTransitionError: ingest would land in relocated, or a
+                predecessor was named and a supersede rule from a document
+                state lands there, even in another document type's scope.
+            SupersedesEdgeExistsError: forced re-ingest updated the reused
+                row but the edge already existed. The predecessor's
+                lifecycle was unchanged.
             IdenticalContentSupersedeError: new content matches predecessor.
             SourceFileNotFoundError: ``request.source`` does not resolve to
                 a readable source on the vault-source store -- neither on the
@@ -1763,12 +1772,10 @@ class IngestionService:
             predecessor = await self._store.get_document(request.predecessor_id)
             if predecessor is None:
                 raise DocumentNotFoundError(request.predecessor_id)
-            if (
-                self._transition_table.validate_transition(
-                    predecessor.lifecycle_status, "supersede", document_scope(predecessor.doc_type)
-                )
-                is None
-            ):
+            transition = self._transition_table.validate_transition(
+                predecessor.lifecycle_status, "supersede", document_scope(predecessor.doc_type)
+            )
+            if transition is None:
                 raise SupersedeTargetNotActiveError(
                     request.predecessor_id,
                     predecessor.lifecycle_status,
@@ -1776,6 +1783,15 @@ class IngestionService:
                         "supersede", document_scope(predecessor.doc_type)
                     ),
                 )
+            validate_relocation_landing(predecessor.lifecycle_status, "supersede", transition[0])
+            # Retention precedes the locked re-read. A concurrent writer
+            # can change either state or doc_type in between, so a check
+            # of just the selected row can orphan a newly retained file.
+            # Examine every scope, skipping the pseudo-state excluded by
+            # TransitionTable. Report the actual landing first, above.
+            for row in self._config.lifecycle.transitions:
+                if row.from_state != "(new)" and row.action == "supersede":
+                    validate_relocation_landing(row.from_state, row.action, row.to_state)
             ran.append(DryRunValidator.PREDECESSOR)
 
         # The doc_type vocabulary gate reads only the caller's metadata and

@@ -69,13 +69,22 @@ class StagingEdgesService:
 
         A refusal leaves the staging row available for dismissal. After a
         successful write, the staging row is deleted. If the natural key
-        already exists for a writable type, including on retry after a failed staging delete,
+        already exists for a candidate eligible for confirmation,
+        including on retry after a failed staging delete,
         confirmation returns the existing production edge's id and keeps
         its stored fields.
         """
         staging = await self._store.get_staging_edge(edge_id)
         if staging is None:
             raise StagingEdgeNotFoundError(edge_id)
+
+        if staging.edge_type == EdgeType.SUPERSEDES:
+            raise InvalidParameterError(
+                "edge_id",
+                edge_id,
+                "a staged supersedes candidate cannot be confirmed",
+                "Dismiss the candidate and supersede the document with update_lifecycles.",
+            )
 
         if staging.edge_type in (EdgeType.MERGED_FROM, EdgeType.RETRACTS):
             raise InvalidParameterError(
