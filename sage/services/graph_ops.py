@@ -1213,6 +1213,9 @@ class GraphOpsService:
                 )
             )
 
+        # A short path may have been pruned. Order by the surviving
+        # distance without changing representatives or breaking ties anew.
+        nodes.sort(key=lambda node: node.depth)
         response = TraverseResponse(
             start_id=request.start_id,
             nodes=nodes,
@@ -1460,7 +1463,12 @@ class GraphOpsService:
                 )
                 truncated = remaining is not None and len(rows) > remaining
                 if remaining is not None:
-                    rows = rows[:remaining]
+                    if truncated:
+                        # The store supplies one overflow row. The join can
+                        # return a parent last, so discard the last deepest
+                        # row and preserve encounter order among the rest.
+                        overflow = max(reversed(range(len(rows))), key=lambda i: rows[i]["depth"])
+                        rows = rows[:overflow] + rows[overflow + 1 :]
                     remaining -= len(rows)
                 walks.append((seed, phase, rows))
                 if truncated:
