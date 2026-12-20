@@ -11,7 +11,11 @@ from sage.services import graph_ops
 from tests.sage.test_merged_from import _seed_ab_worked_example
 from tests.sage.test_retracts import _id, _seed_docs, _seed_retract_setup, _seed_supersedes_chain
 
-pytestmark = pytest.mark.usefixtures("optional_edge_types")
+
+@pytest.fixture
+async def graph_ops_service(graph_store, minimal_config, define_test_edge_types):
+    registry = await define_test_edge_types(bundles_with=ResolutionPolicy.NONE)
+    return graph_ops.GraphOpsService(graph_store, minimal_config, registry)
 
 
 async def _hop(store, source: str, target: str, *, bad_anchor: bool = False) -> str:
@@ -20,7 +24,7 @@ async def _hop(store, source: str, target: str, *, bad_anchor: bool = False) -> 
         id=str(uuid.uuid4()),
         source_id=_id(source),
         target_id=_id(target),
-        edge_type=EdgeType.COVERS if bad_anchor else EdgeType.REFERENCES,
+        edge_type=EdgeType.COVERS if bad_anchor else EdgeType.BUNDLES_WITH,
         resolution_policy=ResolutionPolicy.TRANSITIVE_BOTH if bad_anchor else ResolutionPolicy.NONE,
         source_valid_from_version=_id("a99") if bad_anchor else None,
         target_valid_from_version=_id(target) if bad_anchor else None,
