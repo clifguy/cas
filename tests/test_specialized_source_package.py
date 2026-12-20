@@ -11,12 +11,10 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 PROPOSED = ROOT / "docs/development/proposed"
 EXPECTED = {"smoke-test", "deploy", "azure-deploy-review", "cohort"}
-# Procedure name -> (resolver operation, binding id). The cohort procedure is
-# selected through the shared resolver's existing ``batch`` operation slot.
 PROCEDURES = {
     "smoke-test": ("smoke-test", "cas-smoke-test"),
     "deploy": ("deploy", "cas-deploy"),
-    "cohort": ("batch", "cas-cohort"),
+    "cohort": ("cohort", "cas-cohort"),
 }
 
 
@@ -26,6 +24,7 @@ def test_staged_declaration_is_complete_and_inactive() -> None:
     assert declaration["status"] == "inactive"
     assert declaration["release_version"] is None
     assert set(declaration["skills"]) == EXPECTED
+    assert declaration["skills"]["cohort"]["operation"] == "cohort"
     files = declaration["files"]
     assert len({row["source"] for row in files}) == len(files)
     assert len({row["target"] for row in files}) == len(files)
@@ -41,6 +40,25 @@ def test_staged_declaration_is_complete_and_inactive() -> None:
         assert "INACTIVE" in source
     assert declaration["external_dependencies"]
     assert (ROOT / ".development-skills/project.json").is_file()
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "distribution/skills/cohort/SKILL.md",
+        "proposed/specialized-skills/cohort/SKILL.md",
+    ],
+)
+def test_cohort_entrypoints_request_the_canonical_operation(source: str) -> None:
+    instructions = (ROOT / "docs/development" / source).read_text()
+    assert "resolve operation `cohort`" in instructions
+    assert "resolve operation `batch`" not in instructions
+
+
+def test_cohort_procedure_names_the_canonical_operation() -> None:
+    instructions = (ROOT / "docs/development/operations/cohort.md").read_text()
+    invocation = instructions.split("## Invocation", 1)[1].split("\n## ", 1)[0]
+    assert "resolver's `cohort` operation" in invocation
 
 
 def test_canonical_repository_references_remain_resolvable() -> None:
@@ -85,7 +103,8 @@ def test_specialized_obligation_roster_covers_procedure_sections() -> None:
             migrated = actual[row["id"]]
             assert migrated["source_section"] == row["source_section"]
             assert migrated["binding_ids"] == [binding_id]
-            assert migrated["operations"] == [operation]
+            assert row["operations"] == [operation], row["id"]
+            assert migrated["operations"] == [operation], migrated["id"]
             assert migrated["proposed_authority"] == f"docs/development/operations/{procedure}.md"
 
 

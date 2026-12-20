@@ -210,7 +210,7 @@
     {
       "id": "cas-cohort",
       "operations": [
-        "batch"
+        "cohort"
       ],
       "responsibility": "cohort-procedure",
       "composition": "supplement",

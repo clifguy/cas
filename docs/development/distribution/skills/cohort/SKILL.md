@@ -9,7 +9,7 @@ metadata:
 
 Distribution source entry point.
 Resolve the intended project root, then read the compatible shared project-policy
-skill and resolve operation `batch`, the shared resolver's slot for this procedure.
+skill and resolve operation `cohort`.
 Require a selected, required binding with responsibility `cohort-procedure`
 pointing to `docs/development/operations/cohort.md`, resolved from that project root.
 Read that complete canonical procedure, its templates and its runtime/dependency

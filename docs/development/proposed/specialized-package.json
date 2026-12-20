@@ -27,7 +27,7 @@
     "cohort": {
       "entrypoint": "docs/development/proposed/specialized-skills/cohort/SKILL.md",
       "target": ".agents/skills/cohort/SKILL.md",
-      "operation": "batch",
+      "operation": "cohort",
       "responsibility": "cohort-procedure",
       "procedure": "docs/development/operations/cohort.md"
     }

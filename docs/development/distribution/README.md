@@ -1,6 +1,9 @@
 # CAS workflow distribution
 
-Build with the compatible shared packager, `--declaration docs/development/distribution/composition.json --source cas=<candidate-root>`. The shared root is the packager checkout. This adds next and one shared smoke-test router plus complete project-owned deploy, Azure-review and cohort entry-point components. Canonical procedures and references remain in this CAS repository and must be delivered at the same reviewed revision; the skill installer does not install repository documents. Their required bindings fail closed when missing. The historical repository-overlay declaration under proposed is not the skill-folder installer input.
+Build with shared workflow release `workflows-2026-12-20-121bbdd`
+(`121bbdd4d998dd5e4aa088289ac2556a35262fd8`), which supplies the `cohort`
+operation. Use the shared packager with
+`--declaration docs/development/distribution/composition.json --source cas=<candidate-root>`. The shared root is the packager checkout. This adds next and one shared smoke-test router plus complete project-owned deploy, Azure-review and cohort entry-point components. Canonical procedures and references remain in this CAS repository and must be delivered at the same reviewed revision; the skill installer does not install repository documents. Their required bindings fail closed when missing. The historical repository-overlay declaration under proposed is not the skill-folder installer input.
 
 The complete bundle retains the eleven shared core skills and the independently managed personal SAGE dependency selected below. No generated installed bundle is tracked. Build/verify and a disposable install/rollback establish packaging, not authority activation.
 
@@ -31,8 +34,7 @@ live deployment/cohort/service acceptance. Packaging alone proves none of those.
 ## Personal SAGE dependency
 
 New CAS consumer packages select the shared personal dependency contract. Use the
-reviewed shared source at `e7d8091b72edbd3b0a898ab5cd101a93b85a87d0` and the
-CAS package from `005f201397e35cfc13022e3c8448dd1c5b8696fd`, whose manifest
+shared release pinned above and the CAS package from `005f201397e35cfc13022e3c8448dd1c5b8696fd`, whose manifest
 SHA-256 is `3e3d23b009d1aa4644b810c5488cd27c747936e353fa81bce863b3ac4ce4a2fa`
 and whose recorded `cas_release` is `v3.12.0-6-g005f2013`.
 Rebuild it from a clone that carries the release tags: the manifest records
