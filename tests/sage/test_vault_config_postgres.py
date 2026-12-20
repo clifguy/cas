@@ -925,3 +925,79 @@ async def test_a_vault_section_without_its_id_is_refused(config: dict, tmp_path:
         result = await update(client, {"vault": vault})
         assert result.status_code == 400, result.text
         assert "vault.id cannot be changed" in result.text
+
+
+async def test_create_answers_201_when_an_update_installs_the_next_generation_before_its_count(
+    connection, config, tmp_path, monkeypatch
+):
+    async with serving(tmp_path) as client:
+        async with (
+            asyncio.timeout(30),
+            paused_config_call(
+                monkeypatch, mcp_init, "reconcile_declared_unique_indexes", before=False
+            ) as (paused, resume),
+        ):
+            pending = asyncio.create_task(client.post("/sage_vaults", json={"config": config}))
+            try:
+                await paused.wait()
+                assert (await row(connection))[1] == 1
+                first = _vaults[VAULT]
+                assert first.config_generation == 1
+                changed = await update(client, {"timing": {"enabled": False}})
+                assert changed.status_code == 200, changed.text
+                stored, generation = await row(connection)
+                assert generation == 2 and stored["timing"]["enabled"] is False
+                assert _vaults[VAULT] is not first
+                resume.set()
+                response = await pending
+            finally:
+                resume.set()
+                pending.cancel()
+                await asyncio.gather(pending, return_exceptions=True)
+        assert response.status_code == 201, response.text
+        assert response.json()["document_count"] == 0
+        assert response.json()["id"] == VAULT
+        assert (await read(client))["timing"]["enabled"] is False
+        assert _vaults[VAULT].config_generation == 2
+        assert await row(connection) == (stored, generation)
+
+
+async def test_ordinary_create_reports_zero_documents(connection, config, tmp_path):
+    async with serving(tmp_path) as client:
+        result = await create(client, config)
+        assert result["document_count"] == 0
+        assert result["id"] == VAULT
+        assert (await row(connection))[1] == 1
+
+
+async def test_duplicate_create_is_refused_with_vault_already_exists(connection, config, tmp_path):
+    async with serving(tmp_path) as client:
+        await create(client, config)
+        original = await row(connection)
+        response = await client.post("/sage_vaults", json={"config": config})
+        assert response.status_code == 409, response.text
+        assert response.json()["code"] == "vault_already_exists"
+        assert await row(connection) == original
+
+
+async def test_create_count_failure_precedes_publication(connection, config, tmp_path, monkeypatch):
+    from sage.storage.postgres.graph_store import PostgresGraphStore
+
+    async with serving(tmp_path) as client:
+        original = PostgresGraphStore.get_total_document_count
+        stores = []
+
+        async def fail(store):
+            stores.append(store)
+            raise RuntimeError("count unavailable")
+
+        monkeypatch.setattr(PostgresGraphStore, "get_total_document_count", fail)
+        with pytest.raises(RuntimeError, match="count unavailable"):
+            await create(client, config)
+        assert await row(connection) is None
+        assert VAULT not in _vaults
+        assert len(stores) == 1
+        with pytest.raises(RuntimeError, match="PostgresGraphStore is closed"):
+            await original(stores[0])
+        assert not Path(config["vault"]["storage_root"]).exists()
+        assert not Path(config["vault"]["brain_root"]).exists()
