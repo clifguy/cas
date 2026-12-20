@@ -1237,11 +1237,18 @@ class GraphOpsService:
         ``row_cap`` bounds the raw rows collected; the returned flag reports
         whether it cut the collection short.
         """
-        raw, truncated = await self._collect_raw_with_seeds(request, cache, row_cap)
+        walks, truncated = await self._collect_raw_with_seeds(request, cache, row_cap)
+
+        # Resolution depends on edge identity and the query start. Record
+        # one verdict even when the edge occurs in several walks or levels.
+        candidates: dict[str, dict] = {}
+        for _, _, rows in walks:
+            for row in rows:
+                candidates.setdefault(row["edge_id"], row)
 
         # Per-edge anchor filter (honors stored resolution_policy per CAS-ADR-017).
         filtered: list[dict] = []
-        for row in raw:
+        for row in candidates.values():
             if await self._edge_passes_anchor_filter(row, cache, recorder):
                 filtered.append(row)
 
@@ -1252,7 +1259,33 @@ class GraphOpsService:
         # start_id are dropped. Equal-to-start is kept (CR-034: historical
         # query at the merge point still surfaces the edge).
         filtered = await self._apply_tombstones(filtered, request.start_id, cache, recorder)
-        return filtered, truncated
+        visible = {row["edge_id"] for row in filtered}
+
+        # A parent must be reachable in this seed and direction. The
+        # document join need not preserve the recursive query's level order.
+        kept: dict[str, dict] = {}
+        for seed, phase, rows in walks:
+            if phase == TraversalDirection.OUTBOUND:
+                near, far = "source_id", "target_id"
+            else:
+                near, far = "target_id", "source_id"
+            levels: dict[int, list[dict]] = {}
+            for row in rows:
+                levels.setdefault(row["depth"], []).append(row)
+            parents = {seed}
+            for depth in range(1, request.depth + 1):
+                children: set[str] = set()
+                for row in levels.get(depth, ()):
+                    eid = row["edge_id"]
+                    if eid not in visible or row[near] not in parents:
+                        continue
+                    children.add(row[far])
+                    if eid not in kept or depth < kept[eid]["depth"]:
+                        kept[eid] = row
+                if not children:
+                    break
+                parents = children
+        return list(kept.values()), truncated
 
     async def _supersedes_heads(self, doc_id: str) -> list[str]:
         """Return the heads of ``doc_id``'s supersedes chain reachable forward."""
@@ -1383,14 +1416,14 @@ class GraphOpsService:
 
     async def _collect_raw_with_seeds(
         self, request: TraverseRequest, cache: _LineageCache, row_cap: int | None = None
-    ) -> tuple[list[dict], bool]:
+    ) -> tuple[list[tuple[str, TraversalDirection, list[dict]]], bool]:
         """Run direction-split, policy-driven multi-seed traversal.
 
         For direction=both we split into outbound and inbound phases so
         each side can use its own seed set (relevant for
         `transitive_source` inbound, where the target is frozen and the
-        seed must not expand). Rows are deduped across seeds by
-        edge_id, keeping the smallest observed depth.
+        seed must not expand). Keep walks separate until suppression
+        has been applied to every hop.
 
         ``row_cap`` is one budget across every seed and phase. When a walk
         exhausts it, collection stops and the second element is True.
@@ -1406,7 +1439,7 @@ class GraphOpsService:
         auxiliary_names = (
             tuple(self._edge_type_registry.auxiliary_names()) if request.edge_type is None else ()
         )
-        raw_by_edge: dict[str, dict] = {}
+        walks: list[tuple[str, TraversalDirection, list[dict]]] = []
         remaining = row_cap
         for phase in phases:
             seeds = await self._determine_seeds(request.start_id, request.edge_type, phase, cache)
@@ -1427,15 +1460,11 @@ class GraphOpsService:
                 if remaining is not None:
                     rows = rows[:remaining]
                     remaining -= len(rows)
-                for row in rows:
-                    eid = row["edge_id"]
-                    existing = raw_by_edge.get(eid)
-                    if existing is None or row["depth"] < existing["depth"]:
-                        raw_by_edge[eid] = row
+                walks.append((seed, phase, rows))
                 if truncated:
-                    return list(raw_by_edge.values()), True
+                    return walks, True
 
-        return list(raw_by_edge.values()), False
+        return walks, False
 
     async def _determine_seeds(
         self,

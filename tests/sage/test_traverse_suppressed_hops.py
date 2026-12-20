@@ -36,7 +36,7 @@ async def _hop(store, source: str, target: str, *, bad_anchor: bool = False) -> 
 
 async def _walk(service, start: str, depth: int = 2):
     return await service.traverse(
-        TraverseRequest(start_id=_id(start), direction="outbound", depth=depth)
+        TraverseRequest(start_id=_id(start), direction="outbound", depth=depth, debug=True)
     )
 
 
@@ -47,6 +47,7 @@ async def test_node_behind_an_anchor_suppressed_hop_is_not_returned(graph_store,
 
     assert _id("c1") in {n.document.id for n in (await _walk(graph_ops_service, "b1")).nodes}
     result = await _walk(graph_ops_service, "a1")
+    assert any(e.event_type == "anchor_miss" for e in result.resolution_path)
     assert _id("c1") not in {n.document.id for n in result.nodes}
     assert last not in {n.edge.id for n in result.nodes}
 
@@ -63,7 +64,7 @@ async def test_node_behind_a_retracted_hop_is_not_returned(graph_store, graph_op
 
 
 async def test_node_behind_a_tombstoned_hop_is_not_returned(graph_store, graph_ops_service):
-    await _seed_ab_worked_example(graph_store, graph_ops_service)
+    covers = await _seed_ab_worked_example(graph_store, graph_ops_service)
     await _seed_docs(graph_store, _id("merge"), _id("a9"), _id("c1"))
     await graph_ops_service._create_edge_strict(
         LinkRequest(source_id=_id("merge"), target_id=_id("a8"), edge_type=EdgeType.MERGED_FROM)
@@ -73,6 +74,9 @@ async def test_node_behind_a_tombstoned_hop_is_not_returned(graph_store, graph_o
 
     assert last in {n.edge.id for n in (await _walk(graph_ops_service, "a8")).nodes}
     result = await _walk(graph_ops_service, "a9")
+    assert any(
+        e.event_type == "tombstone_applied" and e.edge_id == covers for e in result.resolution_path
+    )
     assert _id("c1") not in {n.document.id for n in result.nodes}
     assert last not in {n.edge.id for n in result.nodes}
 
@@ -87,6 +91,7 @@ async def test_node_with_a_surviving_alternative_path_keeps_its_shortest_survivi
     last = await _hop(graph_store, "b1", "c1")
 
     result = await _walk(graph_ops_service, "a1", 3)
+    assert any(e.event_type == "anchor_miss" for e in result.resolution_path)
     assert [(n.depth, n.edge.id) for n in result.nodes if n.document.id == _id("c1")] == [(3, last)]
 
 
