@@ -340,6 +340,16 @@ class VaultRegistryService:
                 shutil.rmtree(root, ignore_errors=True)
             raise
 
+        # A competing install can close these services as soon as we
+        # publish them. Read the count while the bundle is still private.
+        try:
+            document_count = await services.graph_store.get_total_document_count()
+        except BaseException:
+            # Another creator may already be using the same directories,
+            # even if this request made them.
+            await close_vault_services(services)
+            raise
+
         pairs = declared_unique_pairs(config)
         try:
             generation = await provisioner.insert_vault_config(
@@ -377,7 +387,6 @@ class VaultRegistryService:
             body.config["edge_type_registry"] = services.config.edge_type_registry.model_dump(
                 mode="json"
             )
-        document_count = await services.graph_store.get_total_document_count()
         return self._build_vault_summary(config, services, document_count=document_count)
 
     async def reload(self, vault_id: str, new_config: VaultConfig) -> "SAGEServices":
