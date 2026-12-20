@@ -1462,7 +1462,7 @@ class IngestionService:
         real-run error: ``AdapterNotFoundError``,
         ``ExpectedHeadVersionRequiresPredecessorError``,
         ``DocumentNotFoundError``, ``SupersedeTargetNotActiveError``,
-        ``SourceFileNotFoundError``, ``Tier3SchemaViolationError`` and
+        ``ReservedTransitionError``, ``SourceFileNotFoundError``, ``Tier3SchemaViolationError`` and
         ``IdenticalContentSupersedeError`` all reach a dry-run caller.
         ``DuplicateContentError`` is the exception, by design: a
         duplicate is a verdict a preview exists to report, so it comes
@@ -1569,6 +1569,12 @@ class IngestionService:
                 predecessor's current state. Which states it does permit
                 is the table's to say, and is carried on the error as
                 ``allowed_states``.
+            ReservedTransitionError: ingest would land in relocated, or a
+                predecessor was named and a supersede rule from a document
+                state lands there, even in another document type's scope.
+            SupersedesEdgeExistsError: forced re-ingest updated the reused
+                row but the edge already existed. The predecessor's
+                lifecycle was unchanged.
             IdenticalContentSupersedeError: new content matches predecessor.
             SourceFileNotFoundError: ``request.source`` does not resolve to
                 a readable source on the vault-source store -- neither on the
@@ -1776,6 +1782,14 @@ class IngestionService:
                     ),
                 )
             validate_relocation_landing(predecessor.lifecycle_status, "supersede", transition[0])
+            # Retention precedes the locked re-read. A concurrent writer
+            # can change either state or doc_type in between, so a check
+            # of just the selected row can orphan a newly retained file.
+            # Examine every scope, skipping the pseudo-state excluded by
+            # TransitionTable. Report the actual landing first, above.
+            for row in self._config.lifecycle.transitions:
+                if row.from_state != "(new)" and row.action == "supersede":
+                    validate_relocation_landing(row.from_state, row.action, row.to_state)
             ran.append(DryRunValidator.PREDECESSOR)
 
         # The doc_type vocabulary gate reads only the caller's metadata and

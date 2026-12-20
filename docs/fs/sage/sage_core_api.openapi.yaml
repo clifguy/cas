@@ -952,11 +952,13 @@ paths:
             distinct content per step.
 
 
-            `reserved_transition`: the vault's lifecycle would land a fresh
-            ingest or its predecessor in `relocated` without a relocation
-            pointer. Detail carries `from_state`, `attempted_action`,
-            `to_state` and `reason`. Repair the transition via `PATCH
-            /sage_vaults/{vault_id}/config`.
+            `reserved_transition`: fresh ingest would land in `relocated`, or
+            `predecessor_id` was supplied and any `supersede` rule from a
+            document state lands there, even for another type. This blocks
+            ingest supersession before retention. Detail names the rule via
+            `from_state`, `attempted_action` and `to_state` with a `reason`.
+            The predecessor may be in a different state. Repair the rule via
+            `PATCH /sage_vaults/{vault_id}/config`.
 
 
             `supersedes_edge_exists`: forced re-ingest updated the reused
@@ -2769,7 +2771,7 @@ paths:
 
 
         Confirmation is idempotent on `(source_id, target_id, edge_type)`:
-        it returns the existing production id on a match for a writable type
+        for eligible candidates it returns the matching production id
         and consumes the staging row. A retry after consumption returns
         `staging_edge_not_found`. Use `search(target="edges")` to check the write.
       tags: [Staging Edges]
@@ -2876,7 +2878,7 @@ paths:
         `rationale` and a `rationale_kind` derived from that text's prefix
         (`manual` when none is recognized), then deletes the staging edge. If
         a production edge with the same `source_id`, `target_id` and
-        `edge_type` already exists for a writable type, no edge is created:
+        `edge_type` already exists for an eligible candidate, no edge is created:
         that edge's id is returned, its stored fields are kept, and the
         staging edge is deleted. A repeat after the staging edge is gone
         returns `staging_edge_not_found`. The returned `production_edge_id` is
@@ -6698,10 +6700,10 @@ components:
             from the new document to the predecessor and moves the
             predecessor to the state the vault's transition table lands
             `supersede` in (`archived` in the create-vault scaffold).
-            Predecessor validation (exists + the vault's transition
-            table permits `supersede` from its current state + different
-            content hash) runs before projection; failures return
-            404/409 before any pipeline work begins.
+            Before retention, SAGE checks existence and transition eligibility
+            (404/409). Any `supersede` rule from a document state into `relocated`,
+            even for another type, blocks this request (409 `reserved_transition`).
+            The later content hash comparison rejects identical content (409).
         expected_head_version:
           type: [string, "null"]
           description: >-
@@ -8397,11 +8399,11 @@ components:
         would_supersede:
           type: boolean
           description: >-
-            Whether a real run would apply the `supersede` transition
-            to `predecessor_id`. False when no predecessor was named;
-            a predecessor the transition table refuses raises
-            `supersede_target_not_active` under dry run rather than
-            reporting false here.
+            Whether a real run would apply `supersede` to `predecessor_id`.
+            False when no predecessor was named. An illegal current action
+            raises `supersede_target_not_active`. A supersede rule from any
+            document state into `relocated` raises `reserved_transition` even
+            for another type.
         tier3_validated:
           type: boolean
           description: >-

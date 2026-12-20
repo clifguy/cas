@@ -2435,7 +2435,7 @@ def register_sage_tools(
         can stage it again.
 
         Confirmation is idempotent on ``(source_id, target_id, edge_type)``:
-        it returns the existing production id on a match for a writable type
+        for eligible candidates it returns the matching production id
         and consumes the staging row. A retry after consumption returns
         ``staging_edge_not_found``. Use ``search(target="edges")`` to check the write.
 

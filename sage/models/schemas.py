@@ -1592,11 +1592,11 @@ class IngestRequest(BaseModel):
             "the predecessor: creates a `supersedes` edge from the new "
             "document to the predecessor and moves the predecessor to the "
             "state the vault's transition table lands `supersede` in "
-            "(`archived` in the create-vault scaffold). Predecessor validation "
-            "(exists + the vault's transition table permits `supersede` from "
-            "its current state + different content hash) runs before "
-            "projection; failures return 404/409 before any pipeline work "
-            "begins."
+            "(`archived` in the create-vault scaffold). "
+            "Before retention, SAGE checks existence and transition eligibility "
+            "(404/409). Any `supersede` rule from a document state into `relocated`, "
+            "even for another type, blocks this request (409 `reserved_transition`). "
+            "The later content hash comparison rejects identical content (409)."
         ),
     )
     expected_head_version: str | None = Field(
@@ -3077,11 +3077,10 @@ class IngestPreview(BaseModel):
     )
     would_supersede: bool = Field(
         description=(
-            "Whether a real run would apply the `supersede` transition to "
-            "`predecessor_id`. False when no predecessor was named; a "
-            "predecessor the transition table refuses raises "
-            "`supersede_target_not_active` under dry run rather than "
-            "reporting false here."
+            "Whether a real run would apply `supersede` to `predecessor_id`. False when no "
+            "predecessor was named. An illegal current action raises "
+            "`supersede_target_not_active`. A supersede rule from any document state into "
+            "`relocated` raises `reserved_transition` even for another type."
         )
     )
     tier3_validated: bool = Field(

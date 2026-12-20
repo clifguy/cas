@@ -1105,11 +1105,11 @@ components:
         would_supersede:
           type: boolean
           description: >-
-            Whether a real run would apply the `supersede` transition
-            to `predecessor_id`. False when no predecessor was named;
-            a predecessor the transition table refuses raises
-            `supersede_target_not_active` under dry run rather than
-            reporting false here.
+            Whether a real run would apply `supersede` to `predecessor_id`.
+            False when no predecessor was named. An illegal current action
+            raises `supersede_target_not_active`. A supersede rule from any
+            document state into `relocated` raises `reserved_transition` even
+            for another type.
         tier3_validated:
           type: boolean
           description: >-

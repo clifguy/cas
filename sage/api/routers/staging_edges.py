@@ -135,7 +135,7 @@ async def confirm_staging_edge(
     vault_id: VaultIdStr = Depends(get_vault_id),
     service: StagingEdgesService = Depends(get_staging_edges_service),
 ) -> StagingEdgeConfirmResponse:
-    """Confirm a staging edge: write its production edge, or return the one that already exists.
+    """Confirm an eligible staging edge by writing or reusing its production edge.
 
     The body is optional; a confirm that sends none records the agent the
     request's User-Agent names.

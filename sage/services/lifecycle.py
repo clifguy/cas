@@ -128,6 +128,8 @@ class LifecycleService:
             InvalidLifecycleTransitionError: action invalid from current state (409).
             SelfReferentialEdgeError: successor_id is the document itself.
             DocumentNotFoundError: successor_id does not exist (supersede).
+            ReservedTransitionError: the table breaks the relocation reservation.
+            SupersedesEdgeExistsError: the supersede would duplicate an edge.
         """
         async with self._locks.lock(document_id):
             doc = await self._store.get_document(document_id)
@@ -412,12 +414,12 @@ class LifecycleService:
         vocabulary, ``InvalidLifecycleTransitionError`` when the table
         does not permit the action from the current state, and, for
         ``supersede``, ``MissingFieldError`` and
-        ``DocumentNotFoundError`` on the successor. See
-        ``LifecycleService._set_lifecycle`` for the full enumeration.
+        ``DocumentNotFoundError`` on the successor or
+        ``SupersedesEdgeExistsError`` on a duplicate edge. See
+        ``LifecycleService._set_lifecycle`` for other refusals.
 
-        Neither ingest-side supersede guard reaches this path.
-        ``SupersedeTargetNotActiveError`` is raised only from
-        ``prepare_supersede``; here the table refuses the same condition
+        Ingest validation and ``prepare_supersede`` can raise
+        ``SupersedeTargetNotActiveError``. Here the table refuses the same condition
         as ``InvalidLifecycleTransitionError``, which is also what
         catches an already-superseded predecessor (no
         ``archived --supersede-->`` row), so there is no separate
@@ -565,14 +567,10 @@ class LifecycleService:
 
         Raises:
             SupersedeTargetNotActiveError: `supersede` is not a legal
-                transition from the predecessor's state (409). This is
-                the ingest surface's code for that condition rather than
-                `invalid_lifecycle_transition`, which belongs to the
-                explicit lifecycle-action surface: reached only from
-                ingest, this check fires when the predecessor's state
-                changed after ingest's pre-validation passed, and
-                reporting a second code would make the caller-visible
-                error for one rejection depend on timing.
+                transition from the predecessor's state (409). Ingest
+                and batch inference recheck this under the predecessor
+                lock after their initial validation.
+            ReservedTransitionError: the supersede would land in relocated.
         """
         scope = document_scope(predecessor.doc_type)
         result = self._table.validate_transition(predecessor.lifecycle_status, "supersede", scope)

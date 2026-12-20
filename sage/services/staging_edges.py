@@ -69,7 +69,8 @@ class StagingEdgesService:
 
         A refusal leaves the staging row available for dismissal. After a
         successful write, the staging row is deleted. If the natural key
-        already exists for a writable type, including on retry after a failed staging delete,
+        already exists for a candidate eligible for confirmation,
+        including on retry after a failed staging delete,
         confirmation returns the existing production edge's id and keeps
         its stored fields.
         """
