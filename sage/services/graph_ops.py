@@ -1213,8 +1213,11 @@ class GraphOpsService:
                 )
             )
 
-        # A short path may have been pruned. Order by the surviving
-        # distance without changing representatives or breaking ties anew.
+        # Return nodes in ascending depth, as the response schema states.
+        # Rows arrive in encounter order, which can interleave depths even
+        # when nothing is suppressed, and a pruned short path changes a
+        # node's surviving depth. The sort is stable, so representatives
+        # and ties keep their encounter order.
         nodes.sort(key=lambda node: node.depth)
         response = TraverseResponse(
             start_id=request.start_id,
