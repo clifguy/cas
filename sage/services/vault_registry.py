@@ -529,7 +529,7 @@ class VaultRegistryService:
         produces it belongs inside the listing's per-vault error guard. It
         is required rather than defaulted: a summary carrying a confident
         zero for a populated vault steers callers away from it, so the
-        create path states its zero explicitly.
+        create path supplies the count measured before publication.
         """
         vault = config.vault
         doc_types = [

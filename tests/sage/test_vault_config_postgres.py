@@ -1107,12 +1107,15 @@ async def test_create_forwards_nonzero_document_count(connection, config, tmp_pa
 
 
 @pytest.mark.parametrize("failure", [RuntimeError, asyncio.CancelledError])
-async def test_count_error_survives_timing_close_failure(
-    connection, config, tmp_path, monkeypatch, caplog, failure
+@pytest.mark.parametrize("step", ["timing close", "worker stop"])
+async def test_count_error_survives_cleanup_failure(
+    connection, config, tmp_path, monkeypatch, caplog, failure, step
 ):
+    from sage.services.ingestion import IngestionService
     from sage.storage.postgres.graph_store import PostgresGraphStore
 
     count = PostgresGraphStore.get_total_document_count
+    stop_worker = IngestionService.stop_worker
     close_timing = mcp_init.SAGEServices.close_timing
     stores = []
     error = failure("original count failure")
@@ -1121,20 +1124,27 @@ async def test_count_error_survives_timing_close_failure(
         stores.append(store)
         raise error
 
+    async def broken_stop(service):
+        await stop_worker(service)
+        raise OSError("worker stop failed")
+
     def broken_close(services):
         close_timing(services)
         raise OSError("timing close failed")
 
     async with serving(tmp_path) as client:
         monkeypatch.setattr(PostgresGraphStore, "get_total_document_count", fail)
-        monkeypatch.setattr(mcp_init.SAGEServices, "close_timing", broken_close)
+        if step == "worker stop":
+            monkeypatch.setattr(IngestionService, "stop_worker", broken_stop)
+        else:
+            monkeypatch.setattr(mcp_init.SAGEServices, "close_timing", broken_close)
         with pytest.raises(failure) as caught:
             await create(client, config)
         assert caught.value is error
         assert any(
             rec.exc_info
             and isinstance(rec.exc_info[1], OSError)
-            and str(rec.exc_info[1]) == "timing close failed"
+            and str(rec.exc_info[1]) == f"{step} failed"
             for rec in caplog.records
         )
         assert VAULT not in _vaults
