@@ -153,3 +153,50 @@ async def test_inbound_walk_extends_only_surviving_hops(graph_store, graph_ops_s
     assert [(n.edge.id, n.depth) for n in result.nodes if n.document.id == _id("e1")] == [
         (visible, 2)
     ]
+
+
+async def test_corrected_depth_orders_nodes_by_surviving_distance(
+    graph_store, graph_ops_service, monkeypatch
+):
+    await _seed_docs(graph_store, *map(_id, ("a1", "b1", "c1", "via", "d1")))
+    await _hop(graph_store, "a1", "b1", bad_anchor=True)
+    await _hop(graph_store, "a1", "via")
+    await _hop(graph_store, "b1", "c1")
+    await _hop(graph_store, "via", "b1")
+    await _hop(graph_store, "via", "d1")
+    traverse = graph_store.traverse
+
+    async def by_level(**kwargs):
+        rows = await traverse(**kwargs)
+        return sorted(rows, key=lambda r: (r["depth"], r["doc_id"] != _id("c1")))
+
+    monkeypatch.setattr(graph_store, "traverse", by_level)
+    result = await _walk(graph_ops_service, "a1", 3)
+    assert any(e.event_type == "anchor_miss" for e in result.resolution_path)
+    assert {n.document.id: n.depth for n in result.nodes} == {
+        _id("via"): 1,
+        _id("b1"): 2,
+        _id("d1"): 2,
+        _id("c1"): 3,
+    }
+    assert [n.depth for n in result.nodes] == [1, 2, 2, 3]
+
+
+async def test_truncation_keeps_the_parent_when_the_join_returns_it_last(
+    graph_store, graph_ops_service, monkeypatch
+):
+    await _seed_docs(graph_store, *map(_id, ("c1", "d1", "a1", "b1")))
+    await _hop(graph_store, "a1", "b1")
+    await _hop(graph_store, "b1", "c1")
+    await _hop(graph_store, "c1", "d1")
+    traverse = graph_store.traverse
+
+    async def parent_last(**kwargs):
+        rows = await traverse(**kwargs)
+        return sorted(rows, key=lambda r: r["depth"] == 1)
+
+    monkeypatch.setattr(graph_store, "traverse", parent_last)
+    monkeypatch.setattr(graph_ops, "TRAVERSE_ROW_CAP", 2)
+    result = await _walk(graph_ops_service, "a1", 3)
+    assert result.truncated
+    assert [(n.document.id, n.depth) for n in result.nodes] == [(_id("b1"), 1), (_id("c1"), 2)]
