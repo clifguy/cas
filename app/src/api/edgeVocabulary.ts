@@ -19,6 +19,10 @@ export function canCreate(entry?: EdgeDefinition): entry is EdgeDefinition {
     ['none', 'transitive_source', 'transitive_target', 'transitive_both'].includes(entry.resolution_policy);
 }
 
+export function canConfirm(entry?: EdgeDefinition): boolean {
+  return canCreate(entry) && entry.edge_type !== 'supersedes';
+}
+
 export async function discoverEdges(vaultId: string): Promise<Map<string, EdgeDefinition>> {
   const { entries } = await apiGet<{ entries: EdgeDefinition[] }>(
     `/sage_vaults/${pathSegment(vaultId)}/edge-types`,
