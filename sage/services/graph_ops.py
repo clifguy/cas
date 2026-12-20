@@ -1285,7 +1285,9 @@ class GraphOpsService:
                 if not children:
                     break
                 parents = children
-        return list(kept.values()), truncated
+        # Grouping takes the first edge per document. Preserve encounter
+        # order across levels while taking each edge's shortest surviving row.
+        return [kept[eid] for eid in candidates if eid in kept], truncated
 
     async def _supersedes_heads(self, doc_id: str) -> list[str]:
         """Return the heads of ``doc_id``'s supersedes chain reachable forward."""
