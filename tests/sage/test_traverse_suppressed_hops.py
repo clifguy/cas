@@ -1,0 +1,99 @@
+"""A visible edge cannot extend a path that resolution has suppressed."""
+
+import uuid
+from datetime import UTC, datetime
+
+import pytest
+
+from sage.models.enums import EdgeType, ResolutionPolicy
+from sage.models.schemas import Edge, LinkRequest, TraverseRequest
+from sage.services import graph_ops
+from tests.sage.test_merged_from import _seed_ab_worked_example
+from tests.sage.test_retracts import _id, _seed_docs, _seed_retract_setup, _seed_supersedes_chain
+
+pytestmark = pytest.mark.usefixtures("optional_edge_types")
+
+
+async def _hop(store, source: str, target: str, *, bad_anchor: bool = False) -> str:
+    # Only direct insertion can reproduce a stored anchor outside its lineage.
+    edge = Edge(
+        id=str(uuid.uuid4()),
+        source_id=_id(source),
+        target_id=_id(target),
+        edge_type=EdgeType.COVERS if bad_anchor else EdgeType.REFERENCES,
+        resolution_policy=ResolutionPolicy.TRANSITIVE_BOTH if bad_anchor else ResolutionPolicy.NONE,
+        source_valid_from_version=_id("a99") if bad_anchor else None,
+        target_valid_from_version=_id(target) if bad_anchor else None,
+        created_at=datetime.now(UTC),
+    )
+    await store.insert_edge(edge)
+    return edge.id
+
+
+async def _walk(service, start: str, depth: int = 2):
+    return await service.traverse(
+        TraverseRequest(start_id=_id(start), direction="outbound", depth=depth)
+    )
+
+
+async def test_node_behind_an_anchor_suppressed_hop_is_not_returned(graph_store, graph_ops_service):
+    await _seed_docs(graph_store, _id("a1"), _id("b1"), _id("c1"))
+    await _hop(graph_store, "a1", "b1", bad_anchor=True)
+    last = await _hop(graph_store, "b1", "c1")
+
+    assert _id("c1") in {n.document.id for n in (await _walk(graph_ops_service, "b1")).nodes}
+    result = await _walk(graph_ops_service, "a1")
+    assert _id("c1") not in {n.document.id for n in result.nodes}
+    assert last not in {n.edge.id for n in result.nodes}
+
+
+async def test_node_behind_a_retracted_hop_is_not_returned(graph_store, graph_ops_service):
+    await _seed_retract_setup(graph_store, graph_ops_service)
+    await _seed_docs(graph_store, _id("c1"))
+    last = await _hop(graph_store, "b2", "c1")
+
+    assert last in {n.edge.id for n in (await _walk(graph_ops_service, "a3")).nodes}
+    result = await _walk(graph_ops_service, "a8")
+    assert _id("c1") not in {n.document.id for n in result.nodes}
+    assert last not in {n.edge.id for n in result.nodes}
+
+
+async def test_node_behind_a_tombstoned_hop_is_not_returned(graph_store, graph_ops_service):
+    await _seed_ab_worked_example(graph_store, graph_ops_service)
+    await _seed_docs(graph_store, _id("merge"), _id("a9"), _id("c1"))
+    await graph_ops_service._create_edge_strict(
+        LinkRequest(source_id=_id("merge"), target_id=_id("a8"), edge_type=EdgeType.MERGED_FROM)
+    )
+    await _seed_supersedes_chain(graph_store, [_id("a8"), _id("a9")])
+    last = await _hop(graph_store, "b2", "c1")
+
+    assert last in {n.edge.id for n in (await _walk(graph_ops_service, "a8")).nodes}
+    result = await _walk(graph_ops_service, "a9")
+    assert _id("c1") not in {n.document.id for n in result.nodes}
+    assert last not in {n.edge.id for n in result.nodes}
+
+
+async def test_node_with_a_surviving_alternative_path_keeps_its_shortest_surviving_depth(
+    graph_store, graph_ops_service
+):
+    await _seed_docs(graph_store, _id("a1"), _id("b1"), _id("c1"), _id("via"))
+    await _hop(graph_store, "a1", "b1", bad_anchor=True)
+    await _hop(graph_store, "a1", "via")
+    await _hop(graph_store, "via", "b1")
+    last = await _hop(graph_store, "b1", "c1")
+
+    result = await _walk(graph_ops_service, "a1", 3)
+    assert [(n.depth, n.edge.id) for n in result.nodes if n.document.id == _id("c1")] == [(3, last)]
+
+
+async def test_pruning_leaves_the_row_cap_and_truncation_unchanged(
+    graph_store, graph_ops_service, monkeypatch
+):
+    await _seed_docs(graph_store, _id("a1"), _id("b1"), _id("c1"), _id("d1"))
+    hidden = {await _hop(graph_store, "a1", name, bad_anchor=True) for name in ("b1", "c1")}
+    await _hop(graph_store, "a1", "d1")
+    monkeypatch.setattr(graph_ops, "TRAVERSE_ROW_CAP", 2)
+
+    result = await _walk(graph_ops_service, "a1")
+    assert result.truncated
+    assert hidden.isdisjoint(n.edge.id for n in result.nodes)
