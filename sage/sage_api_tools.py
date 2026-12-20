@@ -854,8 +854,7 @@ def register_sage_tools(
         document_date: _INGEST_TRIPWIRE = None,
         tags: _INGEST_TRIPWIRE = None,
     ) -> dict:
-        """Ingest a source file into SAGE, running the projection ->
-        indexing -> abstraction pipeline.
+        """Ingest a file through projection, indexing and abstraction.
 
         Stages 2-3 (indexing, abstraction) run in the background; a
         requested supersede runs synchronously, so the version chain is
@@ -888,6 +887,7 @@ def register_sage_tools(
           ``identical_content_supersede``, ``stale_chain_head``,
           ``tier3_unique_constraint_inactive``, ``transfer_not_staged``,
           ``tier3_unique_constraint_violation``, ``reserved_transition``,
+          ``supersedes_edge_exists``,
           ``vault_migration_in_flight``
         - 410: ``transfer_token_invalid``
         - 422: ``invalid_parameter``
@@ -1122,7 +1122,7 @@ def register_sage_tools(
     ) -> dict:
         """Apply one or more lifecycle state transitions to documents.
 
-        Accepts ``items`` as a list of N>=1 per-item transition requests;
+        Accepts N>=1 per-item transition requests.
         ``items=[{...}]`` is the single-transition form. This is the sole
         MCP entry point for lifecycle transitions.
 
@@ -1156,7 +1156,7 @@ def register_sage_tools(
         ``invalid_lifecycle_transition``, ``missing_successor_id``,
         ``missing_relocated_to``, ``unexpected_successor_id``,
         ``unexpected_relocated_to``, ``relocated_to_provenance_mismatch``,
-        ``reserved_transition``, ``self_referential_edge``.
+        ``reserved_transition``, ``supersedes_edge_exists``, ``self_referential_edge``.
 
         Error modes:
         - ``invalid_vault_id`` (400)
@@ -2449,7 +2449,8 @@ def register_sage_tools(
         - ``undeclared_edge_type`` (400): the vault does not define the candidate's edge type
         - ``retired_edge_type`` (409): retired type; candidate kept for dismissal
         - ``self_referential_edge`` (400): the candidate has the same source and target document
-        - ``invalid_parameter`` (422): a staged ``merged_from`` or ``retracts`` cannot be confirmed
+        - ``invalid_parameter`` (422): cannot confirm staged ``supersedes``,
+          ``merged_from`` or ``retracts``
         """
         try:
             vault_id = _VAULT_ID_ADAPTER.validate_python(vault_id)

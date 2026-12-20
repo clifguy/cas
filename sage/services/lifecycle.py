@@ -9,7 +9,7 @@ import uuid
 from dataclasses import dataclass
 from datetime import datetime, timezone
 
-from sage.adapters.interfaces import ContentStore, GraphStore
+from sage.adapters.interfaces import ContentStore, GraphStore, NaturalKeyConflict
 from sage.api.errors import (
     DocumentNotFoundError,
     InvalidActionError,
@@ -19,6 +19,7 @@ from sage.api.errors import (
     ReservedTransitionError,
     SAGEError,
     SelfReferentialEdgeError,
+    SupersedesEdgeExistsError,
     SupersedeTargetNotActiveError,
     UnexpectedFieldError,
 )
@@ -66,6 +67,19 @@ class SupersedeTransition:
 
     predecessor_updates: dict
     edge: Edge
+
+
+def validate_relocation_landing(from_state: str, action: str, to_state: str) -> None:
+    """Enforce the relocation pointer requirement even on lenient tables."""
+    if to_state == RELOCATED_STATE and action != RELOCATION_ACTION:
+        raise ReservedTransitionError(
+            from_state,
+            action,
+            to_state,
+            f"only '{RELOCATION_ACTION}' may land a document in "
+            f"'{RELOCATED_STATE}', because the relocation pointer is "
+            "required on that action alone",
+        )
 
 
 class LifecycleService:
@@ -159,15 +173,7 @@ class LifecycleService:
             # the supersede branch, which builds its own update and never
             # writes a pointer, leaving exactly the document the state
             # exists to rule out and no action able to repair it.
-            if lands_in_relocated and request.action != RELOCATION_ACTION:
-                raise ReservedTransitionError(
-                    doc.lifecycle_status,
-                    request.action,
-                    to_state,
-                    f"only '{RELOCATION_ACTION}' may land a document in "
-                    f"'{RELOCATED_STATE}', because the relocation pointer is "
-                    "required on that action alone",
-                )
+            validate_relocation_landing(doc.lifecycle_status, request.action, to_state)
             if request.action == RELOCATION_ACTION and not lands_in_relocated:
                 raise ReservedTransitionError(
                     doc.lifecycle_status,
@@ -263,6 +269,14 @@ class LifecycleService:
                     "updated_at": now.isoformat(),
                     **modifier_fields(self._writer(modified_by)),
                 }
+                if request.dry_run:
+                    existing = await self._store.find_edge_by_natural_key(
+                        request.successor_id, document_id, "supersedes"
+                    )
+                    if existing is not None:
+                        raise SupersedesEdgeExistsError(
+                            document_id, request.successor_id, existing.id, doc.lifecycle_status
+                        )
                 # On dry-run, build the would-be edge with a
                 # sentinel id so callers can never mistake it for a
                 # persisted edge. On real-run, mint the real uuid up
@@ -285,9 +299,20 @@ class LifecycleService:
                     updated_doc = doc.model_copy(update={**predecessor_updates, "updated_at": now})
                     created_edge = edge
                 else:
-                    updated_doc = await self._store.supersede_atomic(
-                        document_id, predecessor_updates, edge
-                    )
+                    try:
+                        updated_doc = await self._store.supersede_atomic(
+                            document_id, predecessor_updates, edge
+                        )
+                    except NaturalKeyConflict as exc:
+                        existing = await self._store.find_edge_by_natural_key(
+                            request.successor_id, document_id, "supersedes"
+                        )
+                        raise SupersedesEdgeExistsError(
+                            document_id,
+                            request.successor_id,
+                            existing.id if existing else None,
+                            doc.lifecycle_status,
+                        ) from exc
                     created_edge = edge
             else:
                 # Non-supersede actions: single-row update is naturally atomic.
@@ -558,6 +583,7 @@ class LifecycleService:
                 self._table.states_allowing("supersede", scope),
             )
         to_state, _ = result
+        validate_relocation_landing(predecessor.lifecycle_status, "supersede", to_state)
         now = datetime.now(timezone.utc)
         predecessor_updates = {
             "lifecycle_status": to_state,

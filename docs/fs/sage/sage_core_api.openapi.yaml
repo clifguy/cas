@@ -377,7 +377,8 @@ paths:
         `invalid_action`, `invalid_lifecycle_transition`,
         `missing_successor_id`, `missing_relocated_to`,
         `unexpected_successor_id`, `unexpected_relocated_to`,
-        `relocated_to_provenance_mismatch`, `reserved_transition`, `self_referential_edge`. A
+        `relocated_to_provenance_mismatch`, `reserved_transition`,
+        `supersedes_edge_exists`, `self_referential_edge`. A
         non-terminal `pipeline_status` is not a refusal, on `complete`
         or on any other action: the transition applies and the item's
         `warnings` carries the pipeline-still-in-progress advisory.
@@ -951,15 +952,17 @@ paths:
             distinct content per step.
 
 
-            `reserved_transition`: the vault's lifecycle lands a fresh
-            ingest in the terminal `relocated` state, which the engine
-            reserves to the one action carrying a relocation pointer. An
-            ingest carries none, so landing one there would rest a
-            document in the state naming nowhere, and no transition
-            leaves the state to repair it. Detail carries `from_state`,
-            `attempted_action`, `to_state` and `reason`. Possible only
-            on a configuration that loaded leniently; repair the `(new)`
-            row via `PATCH /sage_vaults/{vault_id}/config`.
+            `reserved_transition`: the vault's lifecycle would land a fresh
+            ingest or its predecessor in `relocated` without a relocation
+            pointer. Detail carries `from_state`, `attempted_action`,
+            `to_state` and `reason`. Repair the transition via `PATCH
+            /sage_vaults/{vault_id}/config`.
+
+
+            `supersedes_edge_exists`: forced re-ingest updated the reused
+            document but the predecessor's lifecycle was unchanged because
+            the edge already existed. `existing_edge_id` identifies the edge
+            at lookup and is null if absent.
 
 
             `stale_chain_head`: `expected_head_version` was supplied
@@ -2844,7 +2847,7 @@ paths:
                 $ref: "#/components/schemas/ErrorResponse"
         "422":
           description: >-
-            A staged `merged_from` or `retracts` candidate cannot be confirmed.
+            A staged `supersedes`, `merged_from` or `retracts` candidate cannot be confirmed.
 
 
             `invalid_parameter`: a value in the request failed validation -- a
@@ -2949,7 +2952,7 @@ paths:
                 $ref: "#/components/schemas/ErrorResponse"
         "422":
           description: >-
-            A staged `merged_from` or `retracts` candidate cannot be confirmed.
+            A staged `supersedes`, `merged_from` or `retracts` candidate cannot be confirmed.
 
 
             `invalid_parameter`: a value in the request failed validation -- a
@@ -11054,6 +11057,7 @@ components:
             `supersede_target_read_failed` (the supersession target could
             not be read before the edge write); `supersede_target_missing`
             (the supersession target does not exist);
+            `reserved_transition` (supersede would land in `relocated`);
             `supersede_target_not_transitionable` (the target's lifecycle
             state does not permit the supersede transition);
             `chain_repair_withheld` (an edge removal was skipped because a
@@ -11185,7 +11189,7 @@ components:
             referenced file failed to ingest (`ingestion_failed`);
             both endpoints resolved to one document (`self_referential_edge`); a Tier-1
             supersession was refused (`supersede_target_read_failed`,
-            `supersede_target_missing`, or
+            `supersede_target_missing`, `reserved_transition`, or
             `supersede_target_not_transitionable`); a chain-repair
             replacement add was withheld after a sibling refusal (no
             warning entry records this drop); or the edge write failed
@@ -14177,6 +14181,48 @@ components:
           $ref: '#/components/schemas/ReservedTransitionErrorDetail'
       additionalProperties: false
       description: The refusal envelope for this error code.
+    SupersedesEdgeExistsErrorDetail:
+      type: object
+      additionalProperties: false
+      required:
+      - predecessor_id
+      - successor_id
+      - existing_edge_id
+      - current_state
+      properties:
+        predecessor_id:
+          type: string
+          description: Document whose lifecycle was unchanged.
+        successor_id:
+          type: string
+          description: Source of the supersedes edge.
+        existing_edge_id:
+          type: [string, 'null']
+          description: Edge ID observed at lookup, null if absent. The edge can change after conflict.
+        current_state:
+          type: string
+          description: Predecessor state observed for the attempted transition.
+      description: Additional context for this refusal.
+    SupersedesEdgeExistsError:
+      type: object
+      required:
+      - code
+      - message
+      - detail
+      properties:
+        code:
+          type: string
+          const: supersedes_edge_exists
+          description: Machine-readable error code selecting this envelope.
+        message:
+          type: string
+          description: Human-readable error description.
+        read_meta:
+          $ref: '#/components/schemas/ReadMeta'
+        detail:
+          $ref: '#/components/schemas/SupersedesEdgeExistsErrorDetail'
+      additionalProperties: false
+      description: The refusal envelope for this error code.
     RestoreProvenanceMismatchErrorDetail:
       type: object
       additionalProperties: false
@@ -16251,6 +16297,7 @@ components:
             - semantic_query_too_long
             - storage_query_failed
             - supersede_target_not_active
+            - supersedes_edge_exists
             - synced_from_inapplicable_edge_type
             - synced_from_version_not_in_source_chain
             - tag_patch_overlap
@@ -16521,6 +16568,7 @@ components:
         - stale_chain_head
         - statement_timeout
         - supersede_target_not_active
+        - supersedes_edge_exists
         - synced_from_inapplicable_edge_type
         - synced_from_version_not_in_source_chain
         - tbd_policy_edge
@@ -16804,6 +16852,7 @@ components:
         - self_referential_edge
         - statement_timeout
         - supersede_target_not_active
+        - supersedes_edge_exists
         - undeclared_key
         - unexpected_relocated_to
         - unexpected_successor_id
@@ -17015,6 +17064,7 @@ components:
       - $ref: '#/components/schemas/SemanticQueryTooLongError'
       - $ref: '#/components/schemas/StorageQueryFailedError'
       - $ref: '#/components/schemas/SupersedeTargetNotActiveError'
+      - $ref: '#/components/schemas/SupersedesEdgeExistsError'
       - $ref: '#/components/schemas/SyncedFromInapplicableEdgeTypeError'
       - $ref: '#/components/schemas/SyncedFromVersionNotInSourceChainError'
       - $ref: '#/components/schemas/TagPatchOverlapError'
@@ -17155,6 +17205,7 @@ components:
           semantic_query_too_long: '#/components/schemas/SemanticQueryTooLongError'
           storage_query_failed: '#/components/schemas/StorageQueryFailedError'
           supersede_target_not_active: '#/components/schemas/SupersedeTargetNotActiveError'
+          supersedes_edge_exists: '#/components/schemas/SupersedesEdgeExistsError'
           synced_from_inapplicable_edge_type: '#/components/schemas/SyncedFromInapplicableEdgeTypeError'
           synced_from_version_not_in_source_chain: '#/components/schemas/SyncedFromVersionNotInSourceChainError'
           tag_patch_overlap: '#/components/schemas/TagPatchOverlapError'

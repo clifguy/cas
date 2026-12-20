@@ -43,6 +43,7 @@ from typing import TYPE_CHECKING
 
 from sage.adapters.interfaces import ContentStore, GraphStore, NaturalKeyConflict
 from sage.api.errors import (
+    ReservedTransitionError,
     SelfReferentialEdgeError,
     SupersedeTargetNotActiveError,
     UndeclaredEdgeTypeError,
@@ -604,7 +605,7 @@ async def resolve_and_execute(
 
     A Tier-1 ``supersedes`` add carries a lifecycle side effect on its
     target. Which effect applies is settled against the vault's transition
-    table before anything is written, in three cases:
+    table in three cases, with a further reservation checked under lock:
 
     * the target's state permits ``supersede`` -- the edge is created and
       the target moves to the state the table names, committed as one
@@ -621,6 +622,10 @@ async def resolve_and_execute(
       ``supersede_target_missing`` and ``supersede_target_read_failed``;
       the three are distinct because only the first is a statement about
       a document's lifecycle state.
+
+    If the in-lock transition would land in the relocated state,
+    ``reserved_transition`` reports the refusal, ``edges_dropped`` advances
+    and the remaining repair group is withheld.
 
     The atomic commit closes both halves of the first case at once: a
     failed commit leaves neither the edge nor the transition behind
@@ -1004,14 +1009,9 @@ async def resolve_and_execute(
                         rationale=planned.evidence,
                         rationale_kind=rationale_kind,
                     )
-                except SupersedeTargetNotActiveError as exc:
-                    # The fresh state no longer permits the transition the
-                    # settlement approved: a racer moved the target in
-                    # between. That includes a move into a landing state --
-                    # accepted at settlement time only because the *plan*
-                    # put the target there; reached here it means another
-                    # successor just claimed this predecessor, and creating
-                    # the edge anyway would fork the chain.
+                except (SupersedeTargetNotActiveError, ReservedTransitionError) as exc:
+                    # A lenient table can land in the reserved state.
+                    # Otherwise this is a race with another writer.
                     logger.warning(
                         "Supersedes edge %s -> %s not created: %s",
                         source_id,
@@ -1024,7 +1024,9 @@ async def resolve_and_execute(
                             source=source_id,
                             target=target_id,
                             edge_type=planned.edge_type,
-                            reason="supersede_target_not_transitionable",
+                            reason="reserved_transition"
+                            if isinstance(exc, ReservedTransitionError)
+                            else "supersede_target_not_transitionable",
                             detail=exc.message,
                         )
                     )

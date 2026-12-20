@@ -366,6 +366,37 @@ class UnexpectedFieldError(SAGEError):
         )
 
 
+class SupersedesEdgeExistsError(SAGEError):
+    """409: a supersede would duplicate a production edge."""
+
+    def __init__(
+        self,
+        predecessor_id: str,
+        successor_id: str,
+        existing_edge_id: str | None,
+        current_state: str,
+    ) -> None:
+        # Unlink can race the lookup after rollback. The observed edge
+        # need not be the one that caused the conflict.
+        guidance = (
+            "The edge already exists. Use an action other than supersede to change that lifecycle."
+            if existing_edge_id is not None
+            else "The edge was absent on recheck. Check the chain and lifecycle before retrying."
+        )
+        super().__init__(
+            "supersedes_edge_exists",
+            f"The supersedes edge from {successor_id} to {predecessor_id} was already present. "
+            f"The predecessor's lifecycle was not changed. {guidance}",
+            409,
+            {
+                "predecessor_id": predecessor_id,
+                "successor_id": successor_id,
+                "existing_edge_id": existing_edge_id,
+                "current_state": current_state,
+            },
+        )
+
+
 class ReservedTransitionError(SAGEError):
     """409: the vault declares a transition the engine reserves to itself.
 

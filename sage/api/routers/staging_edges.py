@@ -73,7 +73,9 @@ _STAGING_CONFIRM_409 = {
         "The candidate remains available for dismissal."
     ),
 }
-_STAGING_CONFIRM_422 = "A staged `merged_from` or `retracts` candidate cannot be confirmed."
+_STAGING_CONFIRM_422 = (
+    "A staged `supersedes`, `merged_from` or `retracts` candidate cannot be confirmed."
+)
 
 
 @router.post(

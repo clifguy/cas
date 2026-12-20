@@ -77,6 +77,14 @@ class StagingEdgesService:
         if staging is None:
             raise StagingEdgeNotFoundError(edge_id)
 
+        if staging.edge_type == EdgeType.SUPERSEDES:
+            raise InvalidParameterError(
+                "edge_id",
+                edge_id,
+                "a staged supersedes candidate cannot be confirmed",
+                "Dismiss the candidate and supersede the document with update_lifecycles.",
+            )
+
         if staging.edge_type in (EdgeType.MERGED_FROM, EdgeType.RETRACTS):
             raise InvalidParameterError(
                 "edge_id",

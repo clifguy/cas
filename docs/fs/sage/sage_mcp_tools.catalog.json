@@ -3075,7 +3075,7 @@
             },
             "infer_edges": {
               "default": true,
-              "description": "Runs the order-sensitive batch comparisons (version_chain and filename_code_match) when true. Configured identifier-mention rules always run during indexing on every batch or single ingest. No request can opt out. Read mention edges or candidates after the response. The batch summary excludes them. Tier 1 edges land as production edges; Tier 2 candidates are staged for review via ``list_staging_edges``. A Tier-1 ``supersedes`` edge transitions its target as part of edge execution, with no ``update_lifecycles`` call, per the vault's lifecycle table. A target already in a landing state gets the edge and no write. A target in any other state is not superseded: no edge is created, ``edges_dropped`` advances, and ``summary.edge_warnings`` carries ``supersede_target_not_transitionable`` (``supersede_target_missing`` or ``supersede_target_read_failed`` for an absent or unreadable target). A chain repair never leaves fewer supersedes edges than it found: a replacement that is refused or fails on write (``edge_creation_failed``) withholds its removals under ``chain_repair_withheld``. Also reported rather than raised: ``lifecycle_transition_failed``, with the edge standing, and ``chunk_lifecycle_sync_failed``. If any existing edge in a candidate version chain has a non-``version_chain`` rationale, the group's Tier-1 adds are downgraded to staged Tier-2 and no auto-transition fires, so the outcome depends on the vault's prior edge graph.",
+              "description": "Runs the order-sensitive batch comparisons (version_chain and filename_code_match) when true. Configured identifier-mention rules always run during indexing on every batch or single ingest. No request can opt out. Read mention edges or candidates after the response. The batch summary excludes them. Tier 1 edges land as production edges; Tier 2 candidates are staged for review via ``list_staging_edges``. A Tier-1 ``supersedes`` edge transitions its target as part of edge execution, with no ``update_lifecycles`` call, per the vault's lifecycle table. A target already in a landing state gets the edge and no write. A target in any other state is not superseded: no edge is created, ``edges_dropped`` advances, and ``summary.edge_warnings`` carries ``supersede_target_not_transitionable`` (``supersede_target_missing`` or ``supersede_target_read_failed`` for an absent or unreadable target). A landing in ``relocated`` yields ``reserved_transition``. A chain repair never leaves fewer supersedes edges than it found: a replacement that is refused or fails on write (``edge_creation_failed``) withholds its removals under ``chain_repair_withheld``. Also reported rather than raised: ``lifecycle_transition_failed``, with the edge standing, and ``chunk_lifecycle_sync_failed``. If any existing edge in a candidate version chain has a non-``version_chain`` rationale, the group's Tier-1 adds are downgraded to staged Tier-2 and no auto-transition fires, so the outcome depends on the vault's prior edge graph.",
               "type": "boolean"
             },
             "needs_review": {
@@ -8595,6 +8595,62 @@
                 ],
                 "type": "object"
               },
+              "SupersedesEdgeExistsError": {
+                "additionalProperties": false,
+                "description": "The refusal envelope for this error code.",
+                "properties": {
+                  "detail": {
+                    "$ref": "#/$defs/SupersedesEdgeExistsErrorDetail"
+                  },
+                  "error": {
+                    "const": "supersedes_edge_exists",
+                    "description": "Machine-readable error code selecting this envelope.",
+                    "type": "string"
+                  },
+                  "message": {
+                    "description": "Human-readable error description.",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "error",
+                  "message",
+                  "detail"
+                ],
+                "type": "object"
+              },
+              "SupersedesEdgeExistsErrorDetail": {
+                "additionalProperties": false,
+                "description": "Additional context for this refusal.",
+                "properties": {
+                  "current_state": {
+                    "description": "Predecessor state observed for the attempted transition.",
+                    "type": "string"
+                  },
+                  "existing_edge_id": {
+                    "description": "Edge ID observed at lookup, null if absent. The edge can change after conflict.",
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "predecessor_id": {
+                    "description": "Document whose lifecycle was unchanged.",
+                    "type": "string"
+                  },
+                  "successor_id": {
+                    "description": "Source of the supersedes edge.",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "predecessor_id",
+                  "successor_id",
+                  "existing_edge_id",
+                  "current_state"
+                ],
+                "type": "object"
+              },
               "SyncedFromInapplicableEdgeTypeError": {
                 "additionalProperties": false,
                 "description": "The refusal envelope for this error code.",
@@ -9481,6 +9537,7 @@
                 "stale_chain_head": "#/$defs/StaleChainHeadError",
                 "statement_timeout": "#/$defs/StatementTimeoutError",
                 "supersede_target_not_active": "#/$defs/SupersedeTargetNotActiveError",
+                "supersedes_edge_exists": "#/$defs/SupersedesEdgeExistsError",
                 "synced_from_inapplicable_edge_type": "#/$defs/SyncedFromInapplicableEdgeTypeError",
                 "synced_from_version_not_in_source_chain": "#/$defs/SyncedFromVersionNotInSourceChainError",
                 "tbd_policy_edge": "#/$defs/TbdPolicyEdgeError",
@@ -9627,6 +9684,9 @@
                 "$ref": "#/$defs/SupersedeTargetNotActiveError"
               },
               {
+                "$ref": "#/$defs/SupersedesEdgeExistsError"
+              },
+              {
                 "$ref": "#/$defs/SyncedFromInapplicableEdgeTypeError"
               },
               {
@@ -9688,7 +9748,7 @@
           "openWorldHint": false,
           "readOnlyHint": false
         },
-        "description": "Ingest a source file into SAGE, running the projection ->\nindexing -> abstraction pipeline.\n\nStages 2-3 (indexing, abstraction) run in the background; a\nrequested supersede runs synchronously, so the version chain is\ncomplete on return. The document can at once be read, patched,\nlinked and superseded. Only passage search waits on indexing, and\nthe abstract on abstraction, so wait for a terminal\n``pipeline_status`` only when the next step needs one, else once per\nbatch, bounded: ``abstraction_complete``,\n``abstraction_skipped``, ``failed`` (sets ``pipeline_error``) or\n``abstraction_interrupted`` (re-run at the next server start).\n\nMetadata is caller-authoritative. ``dry_run=true`` previews the\ncall and the doc_type's requirements, persisting nothing.\n\nError modes:\n- ``vault_not_found`` (404)\n- 400: ``invalid_vault_id``, ``invalid_document_id``,\n  ``invalid_document_date``, ``invalid_sha256``, ``misplaced_metadata``,\n  ``misplaced_top_level_field``, ``undeclared_key``, ``invalid_doc_type``,\n  ``source_type_unresolved``, ``adapter_not_found``, ``source_unreadable``,\n  ``adapter_config_invalid``, ``source_digest_mismatch``,\n  ``vault_source_path_refused``, ``relocated_from_provenance_mismatch``,\n  ``relocation_source_undelivered``, ``ambiguous_ingest_source``,\n  ``missing_ingest_source``, ``tier3_schema_violation``,\n  ``expected_head_version_requires_predecessor``\n- 404: ``source_file_not_found``, ``document_not_found``\n- 409: ``duplicate_content``, ``force_reingest_path_mismatch``,\n  ``force_reingest_pin_mismatch``, ``force_reingest_retained_copy``,\n  ``lifecycle_state_not_applicable``, ``supersede_target_not_active``,\n  ``identical_content_supersede``, ``stale_chain_head``,\n  ``tier3_unique_constraint_inactive``, ``transfer_not_staged``,\n  ``tier3_unique_constraint_violation``, ``reserved_transition``,\n  ``vault_migration_in_flight``\n- 410: ``transfer_token_invalid``\n- 422: ``invalid_parameter``\n- 500: ``transfer_endpoint_not_configured``\n- 502/503: ``vault_source_store_refused``/``vault_source_store_unavailable``\n",
+        "description": "Ingest a file through projection, indexing and abstraction.\n\nStages 2-3 (indexing, abstraction) run in the background; a\nrequested supersede runs synchronously, so the version chain is\ncomplete on return. The document can at once be read, patched,\nlinked and superseded. Only passage search waits on indexing, and\nthe abstract on abstraction, so wait for a terminal\n``pipeline_status`` only when the next step needs one, else once per\nbatch, bounded: ``abstraction_complete``,\n``abstraction_skipped``, ``failed`` (sets ``pipeline_error``) or\n``abstraction_interrupted`` (re-run at the next server start).\n\nMetadata is caller-authoritative. ``dry_run=true`` previews the\ncall and the doc_type's requirements, persisting nothing.\n\nError modes:\n- ``vault_not_found`` (404)\n- 400: ``invalid_vault_id``, ``invalid_document_id``,\n  ``invalid_document_date``, ``invalid_sha256``, ``misplaced_metadata``,\n  ``misplaced_top_level_field``, ``undeclared_key``, ``invalid_doc_type``,\n  ``source_type_unresolved``, ``adapter_not_found``, ``source_unreadable``,\n  ``adapter_config_invalid``, ``source_digest_mismatch``,\n  ``vault_source_path_refused``, ``relocated_from_provenance_mismatch``,\n  ``relocation_source_undelivered``, ``ambiguous_ingest_source``,\n  ``missing_ingest_source``, ``tier3_schema_violation``,\n  ``expected_head_version_requires_predecessor``\n- 404: ``source_file_not_found``, ``document_not_found``\n- 409: ``duplicate_content``, ``force_reingest_path_mismatch``,\n  ``force_reingest_pin_mismatch``, ``force_reingest_retained_copy``,\n  ``lifecycle_state_not_applicable``, ``supersede_target_not_active``,\n  ``identical_content_supersede``, ``stale_chain_head``,\n  ``tier3_unique_constraint_inactive``, ``transfer_not_staged``,\n  ``tier3_unique_constraint_violation``, ``reserved_transition``,\n  ``supersedes_edge_exists``,\n  ``vault_migration_in_flight``\n- 410: ``transfer_token_invalid``\n- 422: ``invalid_parameter``\n- 500: ``transfer_endpoint_not_configured``\n- 502/503: ``vault_source_store_refused``/``vault_source_store_unavailable``\n",
         "inputSchema": {
           "additionalProperties": false,
           "properties": {
@@ -18640,6 +18700,62 @@
                 ],
                 "type": "object"
               },
+              "SupersedesEdgeExistsError": {
+                "additionalProperties": false,
+                "description": "The refusal envelope for this error code.",
+                "properties": {
+                  "detail": {
+                    "$ref": "#/$defs/SupersedesEdgeExistsErrorDetail"
+                  },
+                  "error": {
+                    "const": "supersedes_edge_exists",
+                    "description": "Machine-readable error code selecting this envelope.",
+                    "type": "string"
+                  },
+                  "message": {
+                    "description": "Human-readable error description.",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "error",
+                  "message",
+                  "detail"
+                ],
+                "type": "object"
+              },
+              "SupersedesEdgeExistsErrorDetail": {
+                "additionalProperties": false,
+                "description": "Additional context for this refusal.",
+                "properties": {
+                  "current_state": {
+                    "description": "Predecessor state observed for the attempted transition.",
+                    "type": "string"
+                  },
+                  "existing_edge_id": {
+                    "description": "Edge ID observed at lookup, null if absent. The edge can change after conflict.",
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "predecessor_id": {
+                    "description": "Document whose lifecycle was unchanged.",
+                    "type": "string"
+                  },
+                  "successor_id": {
+                    "description": "Source of the supersedes edge.",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "predecessor_id",
+                  "successor_id",
+                  "existing_edge_id",
+                  "current_state"
+                ],
+                "type": "object"
+              },
               "UndeclaredKeyError": {
                 "additionalProperties": false,
                 "description": "The refusal envelope for this error code.",
@@ -18958,6 +19074,7 @@
                 "self_referential_edge": "#/$defs/SelfReferentialEdgeError",
                 "statement_timeout": "#/$defs/StatementTimeoutError",
                 "supersede_target_not_active": "#/$defs/SupersedeTargetNotActiveError",
+                "supersedes_edge_exists": "#/$defs/SupersedesEdgeExistsError",
                 "undeclared_key": "#/$defs/UndeclaredKeyError",
                 "unexpected_relocated_to": "#/$defs/UnexpectedRelocatedToError",
                 "unexpected_successor_id": "#/$defs/UnexpectedSuccessorIdError",
@@ -19028,6 +19145,9 @@
                 "$ref": "#/$defs/SupersedeTargetNotActiveError"
               },
               {
+                "$ref": "#/$defs/SupersedesEdgeExistsError"
+              },
+              {
                 "$ref": "#/$defs/UndeclaredKeyError"
               },
               {
@@ -19050,7 +19170,7 @@
           "openWorldHint": false,
           "readOnlyHint": false
         },
-        "description": "Apply one or more lifecycle state transitions to documents.\n\nAccepts ``items`` as a list of N>=1 per-item transition requests;\n``items=[{...}]`` is the single-transition form. This is the sole\nMCP entry point for lifecycle transitions.\n\nThe ``action`` vocabulary is vault-config-defined, not a fixed\nSAGE-wide set. Call with ``dry_run=true`` to learn it without\nwriting: an action the vault does not offer the document's doc_type\ncomes back as ``invalid_action`` carrying ``known_actions``, and a\nknown action illegal from the document's current state comes back as\n``invalid_lifecycle_transition`` carrying ``valid_actions``. For the\nfull (from_state, action, to_state, creates_edge, doc_types) table\nrather than either answer, read ``lifecycle.transitions`` in the\nvault config via ``get_vault_config``.\n\n**``supersede`` is the canonical atomic form for replacing one\ndocument with another:** it transitions the predecessor AND creates\nthe ``supersedes`` edge (new -> old) in one operation. ``relocate``\nis the origin half of a move to another vault.\n\nA non-terminal ``pipeline_status`` is not a refusal, on ``complete``\nor on any other action: the transition applies and the item's\n``warnings`` carries the pipeline-still-in-progress advisory.\n\n**The batch is NOT atomic.** Inspect each\n``BulkLifecycleItemResult.status`` and the aggregate\n``success_count`` / ``error_count``. Empty ``items`` is valid: empty\n``results``, all counts zero.\n\nPer-item error modes (inside the response envelope):\n``missing_document_identifier``, ``ambiguous_document_identifier``,\n``document_not_found``, ``invalid_action``,\n``invalid_lifecycle_transition``, ``missing_successor_id``,\n``missing_relocated_to``, ``unexpected_successor_id``,\n``unexpected_relocated_to``, ``relocated_to_provenance_mismatch``,\n``reserved_transition``, ``self_referential_edge``.\n\nError modes:\n- ``invalid_vault_id`` (400)\n- ``vault_not_found`` (404)\n- ``undeclared_key`` (400): ``detail.parameter`` locates the object\n- ``invalid_document_id`` (400)\n- ``invalid_sha256`` (400)\n",
+        "description": "Apply one or more lifecycle state transitions to documents.\n\nAccepts N>=1 per-item transition requests.\n``items=[{...}]`` is the single-transition form. This is the sole\nMCP entry point for lifecycle transitions.\n\nThe ``action`` vocabulary is vault-config-defined, not a fixed\nSAGE-wide set. Call with ``dry_run=true`` to learn it without\nwriting: an action the vault does not offer the document's doc_type\ncomes back as ``invalid_action`` carrying ``known_actions``, and a\nknown action illegal from the document's current state comes back as\n``invalid_lifecycle_transition`` carrying ``valid_actions``. For the\nfull (from_state, action, to_state, creates_edge, doc_types) table\nrather than either answer, read ``lifecycle.transitions`` in the\nvault config via ``get_vault_config``.\n\n**``supersede`` is the canonical atomic form for replacing one\ndocument with another:** it transitions the predecessor AND creates\nthe ``supersedes`` edge (new -> old) in one operation. ``relocate``\nis the origin half of a move to another vault.\n\nA non-terminal ``pipeline_status`` is not a refusal, on ``complete``\nor on any other action: the transition applies and the item's\n``warnings`` carries the pipeline-still-in-progress advisory.\n\n**The batch is NOT atomic.** Inspect each\n``BulkLifecycleItemResult.status`` and the aggregate\n``success_count`` / ``error_count``. Empty ``items`` is valid: empty\n``results``, all counts zero.\n\nPer-item error modes (inside the response envelope):\n``missing_document_identifier``, ``ambiguous_document_identifier``,\n``document_not_found``, ``invalid_action``,\n``invalid_lifecycle_transition``, ``missing_successor_id``,\n``missing_relocated_to``, ``unexpected_successor_id``,\n``unexpected_relocated_to``, ``relocated_to_provenance_mismatch``,\n``reserved_transition``, ``supersedes_edge_exists``, ``self_referential_edge``.\n\nError modes:\n- ``invalid_vault_id`` (400)\n- ``vault_not_found`` (404)\n- ``undeclared_key`` (400): ``detail.parameter`` locates the object\n- ``invalid_document_id`` (400)\n- ``invalid_sha256`` (400)\n",
         "inputSchema": {
           "additionalProperties": false,
           "properties": {
@@ -21460,7 +21580,7 @@
           "openWorldHint": false,
           "readOnlyHint": false
         },
-        "description": "Confirm or dismiss a staging edge.\n\n``action=\"confirm\"`` promotes the candidate and returns a\n``production_edge_id`` distinct from its staging id. The evidence prefix\nsets ``rationale_kind`` (default ``manual``). ``action=\"dismiss\"`` deletes the\ncandidate without creating an edge. Repeating inference on re-ingest\ncan stage it again.\n\nConfirmation is idempotent on ``(source_id, target_id, edge_type)``:\nit returns the existing production id on a match for a writable type\nand consumes the staging row. A retry after consumption returns\n``staging_edge_not_found``. Use ``search(target=\"edges\")`` to check the write.\n\nError modes:\n- ``invalid_vault_id`` (400)\n- ``vault_not_found`` (404)\n- ``invalid_edge_id`` (400)\n- ``staging_edge_not_found`` (404): already confirmed, already dismissed, or never existed\n- ``invalid_action`` (400): ``detail.known_actions`` names the accepted verbs\n- ``tbd_policy_edge`` (400): the candidate's edge type has a TBD policy\n- ``undeclared_edge_type`` (400): the vault does not define the candidate's edge type\n- ``retired_edge_type`` (409): retired type; candidate kept for dismissal\n- ``self_referential_edge`` (400): the candidate has the same source and target document\n- ``invalid_parameter`` (422): a staged ``merged_from`` or ``retracts`` cannot be confirmed\n",
+        "description": "Confirm or dismiss a staging edge.\n\n``action=\"confirm\"`` promotes the candidate and returns a\n``production_edge_id`` distinct from its staging id. The evidence prefix\nsets ``rationale_kind`` (default ``manual``). ``action=\"dismiss\"`` deletes the\ncandidate without creating an edge. Repeating inference on re-ingest\ncan stage it again.\n\nConfirmation is idempotent on ``(source_id, target_id, edge_type)``:\nit returns the existing production id on a match for a writable type\nand consumes the staging row. A retry after consumption returns\n``staging_edge_not_found``. Use ``search(target=\"edges\")`` to check the write.\n\nError modes:\n- ``invalid_vault_id`` (400)\n- ``vault_not_found`` (404)\n- ``invalid_edge_id`` (400)\n- ``staging_edge_not_found`` (404): already confirmed, already dismissed, or never existed\n- ``invalid_action`` (400): ``detail.known_actions`` names the accepted verbs\n- ``tbd_policy_edge`` (400): the candidate's edge type has a TBD policy\n- ``undeclared_edge_type`` (400): the vault does not define the candidate's edge type\n- ``retired_edge_type`` (409): retired type; candidate kept for dismissal\n- ``self_referential_edge`` (400): the candidate has the same source and target document\n- ``invalid_parameter`` (422): cannot confirm staged ``supersedes``,\n  ``merged_from`` or ``retracts``\n",
         "inputSchema": {
           "additionalProperties": false,
           "properties": {

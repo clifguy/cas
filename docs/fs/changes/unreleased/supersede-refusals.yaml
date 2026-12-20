@@ -1,0 +1,17 @@
+classification: minor
+category: [caller-adaptation]
+summary: >-
+  Staged supersedes confirmation now refuses an edge that would remove chain
+  head status without changing lifecycle. Lifecycle supersede and forced
+  re-ingest return supersedes_edge_exists in place of an untyped server error.
+  Ingest and batch inference enforce the relocation reservation.
+for_callers: >-
+  On invalid_parameter for staged supersedes, dismiss the candidate and use
+  update_lifecycles. Confirmation alone left the predecessor off the chain
+  head with its old lifecycle. Handle supersedes_edge_exists per lifecycle
+  item or as a 409 on forced ingest, where the reused document has already
+  been updated. This replaces a server failure with no typed response.
+  Check the chain if existing_edge_id is null. If the edge remains, use
+  another action to change the predecessor's lifecycle. Repair a supersede
+  transition into relocated on reserved_transition, reported as a 409 on
+  ingest or a warning for a dropped batch inference edge.

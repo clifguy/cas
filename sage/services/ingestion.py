@@ -154,6 +154,7 @@ from sage.services.filename_parser import FilenameParser, ParsedMetadata
 from sage.services.graph_ops import supersedes_heads
 from sage.services.identifier_mention_inference import infer_identifier_mentions_for_document
 from sage.services.identity import generate_document_id
+from sage.services.lifecycle import validate_relocation_landing
 from sage.services.passage_split import (
     MAX_TOKENIZATION_CHARACTERS,
     embedding_input,
@@ -1763,12 +1764,10 @@ class IngestionService:
             predecessor = await self._store.get_document(request.predecessor_id)
             if predecessor is None:
                 raise DocumentNotFoundError(request.predecessor_id)
-            if (
-                self._transition_table.validate_transition(
-                    predecessor.lifecycle_status, "supersede", document_scope(predecessor.doc_type)
-                )
-                is None
-            ):
+            transition = self._transition_table.validate_transition(
+                predecessor.lifecycle_status, "supersede", document_scope(predecessor.doc_type)
+            )
+            if transition is None:
                 raise SupersedeTargetNotActiveError(
                     request.predecessor_id,
                     predecessor.lifecycle_status,
@@ -1776,6 +1775,7 @@ class IngestionService:
                         "supersede", document_scope(predecessor.doc_type)
                     ),
                 )
+            validate_relocation_landing(predecessor.lifecycle_status, "supersede", transition[0])
             ran.append(DryRunValidator.PREDECESSOR)
 
         # The doc_type vocabulary gate reads only the caller's metadata and
