@@ -325,3 +325,136 @@ async def test_invalid_transition_includes_pipeline_status(graph_store, lifecycl
     detail = exc_info.value.detail
     assert "pipeline_status" in detail
     assert detail["pipeline_status"] == "indexing_complete"
+
+
+@pytest.fixture
+async def existing_pair(graph_store):
+    from tests.sage.test_retracts import _seed_supersedes_chain
+
+    old, new = _id("old"), _id("new")
+    for key in (old, new):
+        await graph_store.insert_document(_make_doc(key))
+    await _seed_supersedes_chain(graph_store, [old, new])
+    edge = await graph_store.find_edge_by_natural_key(new, old, "supersedes")
+    return old, new, edge
+
+
+def _assert_conflict(error, old, new, edge):
+    assert (error.status_code, error.code) == (409, "supersedes_edge_exists")
+    assert error.detail == {
+        "predecessor_id": old,
+        "successor_id": new,
+        "existing_edge_id": edge.id if edge else None,
+        "current_state": "active",
+    }
+    assert "predecessor" in error.message and "not changed" in error.message
+
+
+async def test_supersede_over_an_existing_edge_is_refused_with_a_typed_error(
+    graph_store, lifecycle_service, existing_pair
+):
+    from sage.api.errors import SAGEError
+
+    old, new, edge = existing_pair
+    before = await graph_store.get_document(old)
+    with pytest.raises(SAGEError) as err:
+        await lifecycle_service._set_lifecycle(
+            old, SetLifecycleRequest(action="supersede", successor_id=new)
+        )
+    _assert_conflict(err.value, old, new, edge)
+    assert "other than" in err.value.message
+    assert await graph_store.get_document(old) == before
+    assert await graph_store.get_edges_by_source(new) == [edge]
+
+
+@pytest.mark.parametrize("replace", [False, True])
+async def test_conflict_reports_edge_observed_after_rollback(
+    graph_store, graph_ops_service, lifecycle_service, existing_pair, monkeypatch, replace
+):
+    from sage.adapters.interfaces import NaturalKeyConflict
+    from sage.api.errors import SAGEError
+    from tests.sage.test_retracts import _seed_supersedes_chain
+
+    old, new, original = existing_pair
+    atomic = graph_store.supersede_atomic
+
+    async def interleave(*args, **kwargs):
+        try:
+            return await atomic(*args, **kwargs)
+        except NaturalKeyConflict:
+            assert (await graph_ops_service.unlink(original.id)).deleted
+            if replace:
+                await _seed_supersedes_chain(graph_store, [old, new])
+            raise
+
+    monkeypatch.setattr(graph_store, "supersede_atomic", interleave)
+    with pytest.raises(SAGEError) as err:
+        await lifecycle_service._set_lifecycle(
+            old, SetLifecycleRequest(action="supersede", successor_id=new)
+        )
+    assert await graph_store.get_edge(original.id) is None
+    observed = await graph_store.find_edge_by_natural_key(new, old, "supersedes")
+    assert (observed is not None) == replace
+    _assert_conflict(err.value, old, new, observed)
+    assert ("other than" in err.value.message) == replace
+    assert (await graph_store.get_document(old)).lifecycle_status == "active"
+
+
+async def test_bulk_supersede_over_an_existing_edge_errors_that_item_and_other_items_proceed(
+    graph_store, lifecycle_service, existing_pair
+):
+    from sage.models.schemas import BulkLifecycleRequest
+
+    old, new, edge = existing_pair
+    other = _id("independent")
+    await graph_store.insert_document(_make_doc(other))
+    result = await lifecycle_service.bulk_set_lifecycle(
+        BulkLifecycleRequest(
+            items=[
+                {"document_id": old, "action": "supersede", "successor_id": new},
+                {"document_id": other, "action": "complete"},
+            ]
+        )
+    )
+    assert (result.error_count, result.success_count) == (1, 1)
+    failed, success = result.results
+    assert failed.status == "error" and failed.created_edge is None
+    assert failed.error["error"] == "supersedes_edge_exists"
+    assert failed.error["detail"]["existing_edge_id"] == edge.id
+    assert success.status == "success"
+    assert (await graph_store.get_document(other)).lifecycle_status == "completed"
+    assert (await graph_store.get_document(old)).lifecycle_status == "active"
+
+
+async def test_dry_run_supersede_over_an_existing_edge_reports_the_same_error(
+    graph_store, lifecycle_service, existing_pair
+):
+    from sage.api.errors import SAGEError
+
+    old, new, edge = existing_pair
+    with pytest.raises(SAGEError) as err:
+        await lifecycle_service._set_lifecycle(
+            old, SetLifecycleRequest(action="supersede", successor_id=new, dry_run=True)
+        )
+    _assert_conflict(err.value, old, new, edge)
+    assert await graph_store.get_edge(edge.id) == edge
+    assert (await graph_store.get_document(old)).lifecycle_status == "active"
+
+
+async def test_supersede_with_no_existing_edge_still_creates_it(graph_store, lifecycle_service):
+    old, new = _id("original"), _id("replacement")
+    for key in (old, new):
+        await graph_store.insert_document(_make_doc(key))
+    preview = await lifecycle_service._set_lifecycle(
+        old, SetLifecycleRequest(action="supersede", successor_id=new, dry_run=True)
+    )
+    assert preview.created_edge.target_id == old
+    assert not await graph_store.get_edges_by_source(new)
+    result = await lifecycle_service._set_lifecycle(
+        old, SetLifecycleRequest(action="supersede", successor_id=new)
+    )
+    assert (await graph_store.get_document(old)).lifecycle_status == "archived"
+    assert (
+        result.created_edge.id
+        == (await graph_store.find_edge_by_natural_key(new, old, "supersedes")).id
+    )

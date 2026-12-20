@@ -192,17 +192,21 @@ async def test_confirming_a_candidate_of_a_retired_type_is_refused_and_keeps_it(
         assert await _rows(services) == ([], [])
 
 
-async def test_confirming_a_staged_supersedes_leaves_the_predecessor_lifecycle_unchanged(
+async def test_staged_supersedes_confirmation_leaves_chain_and_lifecycle_untouched(
     provision_client,
 ):
     async with provision_client():
         services = await _seed()
         candidate = await _candidate(services, "supersedes")
-        result = await services.staging_edges_service.confirm_staging_edge(candidate.id)
-        edge = await services.graph_store.get_edge(result.production_edge_id)
-        assert edge.resolution_policy.value == "none"
-        assert (await services.graph_store.get_document(TARGET)).lifecycle_status == "active"
-        assert not await services.graph_store.list_staging_edges()
+        store = services.graph_store
+        before = await store.get_document(TARGET)
+        with pytest.raises(SAGEError) as refusal:
+            await services.staging_edges_service.confirm_staging_edge(candidate.id)
+        assert refusal.value.code == "invalid_parameter"
+        assert await _rows(services) == ([], [candidate])
+        assert await store.get_document(TARGET) == before
+        assert before.lifecycle_status == "active"
+        assert await store.get_supersedes_lineage(SOURCE) == [SOURCE]
 
 
 async def test_database_refusal_is_a_per_edge_warning_and_the_rest_proceeds(

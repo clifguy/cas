@@ -779,3 +779,42 @@ async def test_default_scaffold_still_rejects_an_unconfigured_action_from_comple
         "the payload must name every action the table holds for `completed`; a "
         "blanket non-active guard would refuse without being able to render these"
     )
+
+
+async def test_forced_reingest_over_an_existing_supersedes_edge_reports_the_typed_error(
+    tmp_vault_dir,
+    graph_store,
+    lock_manager,
+    stub_content_store,
+    stub_embedding_provider,
+    stub_abstraction_provider,
+    minimal_vault_config_dict,
+):
+    from sage.api.errors import SAGEError
+    from tests.sage.test_retracts import _seed_supersedes_chain
+
+    _, ingestion = _build_services(
+        VaultConfig.model_validate(minimal_vault_config_dict),
+        graph_store,
+        lock_manager,
+        stub_content_store,
+        stub_embedding_provider,
+        stub_abstraction_provider,
+    )
+    ids = []
+    for name in ("old.md", "new.md"):
+        _seed_file(tmp_vault_dir, name, f"# {name}")
+        result = await ingestion.ingest(IngestRequest(source=name, source_type=SourceType.MARKDOWN))
+        ids.append(result.document.id)
+    old, new = ids
+    await _seed_supersedes_chain(graph_store, ids)
+    edge = await graph_store.find_edge_by_natural_key(new, old, "supersedes")
+    with pytest.raises(SAGEError) as err:
+        await ingestion.ingest(
+            IngestRequest(
+                source="new.md", source_type=SourceType.MARKDOWN, predecessor_id=old, force=True
+            )
+        )
+    assert (err.value.code, err.value.status_code) == ("supersedes_edge_exists", 409)
+    assert err.value.detail["existing_edge_id"] == edge.id
+    assert (await graph_store.get_document(old)).lifecycle_status == "active"

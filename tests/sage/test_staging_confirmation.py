@@ -88,16 +88,47 @@ async def test_confirmed_candidate_carries_policy_and_endpoint_anchors(
     )
 
 
-async def test_confirmed_supersedes_has_policy_none_and_leaves_lifecycles(services):
+async def test_staged_supersedes_is_refused_and_kept(services):
     store = services.graph_store
-    original_lifecycles = await _lifecycles(store)
+    original = await _lifecycles(store)
     candidate = await _stage(store, EdgeType.SUPERSEDES)
-    response = await services.staging_edges_service.confirm_staging_edge(candidate.id)
+    with pytest.raises(InvalidParameterError) as caught:
+        await services.staging_edges_service.confirm_staging_edge(candidate.id)
+    assert caught.value.status_code == 422
+    assert caught.value.detail == {
+        "parameter": "edge_id",
+        "value": candidate.id,
+        "constraint": "a staged supersedes candidate cannot be confirmed",
+        "hint": "Dismiss the candidate and supersede the document with update_lifecycles.",
+    }
+    assert await store.get_staging_edge(candidate.id) == candidate
+    assert await store.get_edges_by_source(_SOURCE) == []
+    assert await _lifecycles(store) == original
 
-    assert await _lifecycles(store) == original_lifecycles
-    edge = await store.get_edge(response.production_edge_id)
-    assert edge.resolution_policy == ResolutionPolicy.NONE
-    assert (edge.source_valid_from_version, edge.target_valid_from_version) == (None, None)
+
+async def test_refused_staged_supersedes_is_refused_again_on_replay_and_can_be_dismissed(services):
+    store = services.graph_store
+    candidate = await _stage(store, EdgeType.SUPERSEDES)
+    service = services.staging_edges_service
+    for _ in range(2):
+        with pytest.raises(InvalidParameterError) as caught:
+            await service.update_staging_edge(candidate.id, "confirm")
+        assert "update_lifecycles" in caught.value.detail["hint"]
+    assert (await service.update_staging_edge(candidate.id, "dismiss")).dismissed
+    assert await store.get_staging_edge(candidate.id) is None
+    assert not await store.get_edges_by_source(_SOURCE)
+
+
+async def test_staged_merged_from_and_retracts_are_still_refused_with_their_own_hint(services):
+    for kind in (EdgeType.MERGED_FROM, EdgeType.RETRACTS):
+        candidate = await _stage(services.graph_store, kind)
+        with pytest.raises(InvalidParameterError) as refusal:
+            await services.staging_edges_service.update_staging_edge(candidate.id, "confirm")
+        assert (
+            refusal.value.detail["hint"]
+            == "Dismiss the candidate and create the edge with create_edges."
+        )
+        assert (await services.staging_edges_service.dismiss_staging_edge(candidate.id)).dismissed
 
 
 async def test_confirm_keeps_an_existing_production_edge(services):
