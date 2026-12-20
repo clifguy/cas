@@ -1469,9 +1469,11 @@ class IngestionService:
         back as ``would_create=false`` rather than as a raise.
 
         A preview does not exhaust the refusals a real run can raise.
-        Three sit below the branch point and are neither checked nor
-        reported, because each turns on state the preview does not
-        reach: a ``Tier3UniqueConstraintViolation``, which the insert
+        For example, a forced re-ingest preview reports the intended
+        supersession without checking for a duplicate edge. The real
+        call can raise ``SupersedesEdgeExistsError`` after updating
+        the reused row. Other examples are a
+        ``Tier3UniqueConstraintViolation``, which the insert
         transaction raises and which cannot be settled outside it -- a
         preview reporting no collision could still collide before the
         real call arrives; a ``ForceReingestPathMismatchError``, which

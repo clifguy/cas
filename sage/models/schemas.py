@@ -3077,10 +3077,12 @@ class IngestPreview(BaseModel):
     )
     would_supersede: bool = Field(
         description=(
-            "Whether a real run would apply `supersede` to `predecessor_id`. False when no "
-            "predecessor was named. An illegal current action raises "
-            "`supersede_target_not_active`. A supersede rule from any document state into "
-            "`relocated` raises `reserved_transition` even for another type."
+            "Whether a supersession was requested and passed prevalidation. False "
+            "when no predecessor was named. An illegal current action raises "
+            "`supersede_target_not_active`. A supersede rule from any document state "
+            "into `relocated` raises `reserved_transition` even for another type. "
+            "Forced ingest previews do not check for an existing edge. A real call "
+            "can report `supersedes_edge_exists` after updating the reused document."
         )
     )
     tier3_validated: bool = Field(
