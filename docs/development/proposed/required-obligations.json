@@ -419,7 +419,7 @@
       "source_id": "specialized-cohort",
       "source_section": "Cohort",
       "operations": [
-        "batch"
+        "cohort"
       ]
     },
     {
@@ -427,7 +427,7 @@
       "source_id": "specialized-cohort",
       "source_section": "Purpose and fit",
       "operations": [
-        "batch"
+        "cohort"
       ]
     },
     {
@@ -435,7 +435,7 @@
       "source_id": "specialized-cohort",
       "source_section": "Invocation",
       "operations": [
-        "batch"
+        "cohort"
       ]
     },
     {
@@ -443,7 +443,7 @@
       "source_id": "specialized-cohort",
       "source_section": "Cohort directory",
       "operations": [
-        "batch"
+        "cohort"
       ]
     },
     {
@@ -451,7 +451,7 @@
       "source_id": "specialized-cohort",
       "source_section": "Plan phase",
       "operations": [
-        "batch"
+        "cohort"
       ]
     },
     {
@@ -459,7 +459,7 @@
       "source_id": "specialized-cohort",
       "source_section": "Run phase",
       "operations": [
-        "batch"
+        "cohort"
       ]
     },
     {
@@ -467,7 +467,7 @@
       "source_id": "specialized-cohort",
       "source_section": "Land phase",
       "operations": [
-        "batch"
+        "cohort"
       ]
     },
     {
@@ -475,7 +475,7 @@
       "source_id": "specialized-cohort",
       "source_section": "Hosts",
       "operations": [
-        "batch"
+        "cohort"
       ]
     },
     {
@@ -483,7 +483,7 @@
       "source_id": "specialized-cohort",
       "source_section": "Never",
       "operations": [
-        "batch"
+        "cohort"
       ]
     },
     {
@@ -491,7 +491,7 @@
       "source_id": "specialized-cohort",
       "source_section": "Provenance",
       "operations": [
-        "batch"
+        "cohort"
       ]
     },
     {

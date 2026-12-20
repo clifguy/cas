@@ -25,7 +25,7 @@ something to repair, not to report.
 
 One entry point, three phases: `cohort plan <cohort-dir>`, `cohort run <cohort-dir>` and
 `cohort land <cohort-dir>`. The project profile selects this procedure through the shared
-resolver's `batch` operation slot, with binding `cas-cohort` and responsibility
+resolver's `cohort` operation, with binding `cas-cohort` and responsibility
 `cohort-procedure`. Resolve that operation before each phase, in a checkout whose workflow
 bundle is installed. The plan phase writes no repository file and may resolve in the primary
 checkout; the run and land phases resolve in their own worktrees once setup has provisioned the
@@ -266,5 +266,4 @@ templates.
 
 The name was checked before it was fixed: neither Claude Code 2.1.300 nor the Codex CLI
 0.179.0-alpha.5.1 has a built-in command or skill named `cohort`. Claude Code does have a
-built-in `batch`, which takes precedence over a skill of that name. The shared resolver still
-names the operation slot `batch`.
+built-in `batch`, which takes precedence over a skill of that name.

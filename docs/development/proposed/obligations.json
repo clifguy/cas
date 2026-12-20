@@ -934,7 +934,7 @@
       "source_id": "specialized-cohort",
       "source_section": "Cohort",
       "operations": [
-        "batch"
+        "cohort"
       ],
       "disposition": "retained",
       "current_authority": "Current installed specialized workflow and live CAS Invocation Authority; staged extraction is not adoption.",
@@ -957,7 +957,7 @@
       "source_id": "specialized-cohort",
       "source_section": "Purpose and fit",
       "operations": [
-        "batch"
+        "cohort"
       ],
       "disposition": "retained",
       "current_authority": "Current installed specialized workflow and live CAS Invocation Authority; staged extraction is not adoption.",
@@ -980,7 +980,7 @@
       "source_id": "specialized-cohort",
       "source_section": "Invocation",
       "operations": [
-        "batch"
+        "cohort"
       ],
       "disposition": "retained",
       "current_authority": "Current installed specialized workflow and live CAS Invocation Authority; staged extraction is not adoption.",
@@ -1003,7 +1003,7 @@
       "source_id": "specialized-cohort",
       "source_section": "Cohort directory",
       "operations": [
-        "batch"
+        "cohort"
       ],
       "disposition": "retained",
       "current_authority": "Current installed specialized workflow and live CAS Invocation Authority; staged extraction is not adoption.",
@@ -1026,7 +1026,7 @@
       "source_id": "specialized-cohort",
       "source_section": "Plan phase",
       "operations": [
-        "batch"
+        "cohort"
       ],
       "disposition": "retained",
       "current_authority": "Current installed specialized workflow and live CAS Invocation Authority; staged extraction is not adoption.",
@@ -1049,7 +1049,7 @@
       "source_id": "specialized-cohort",
       "source_section": "Run phase",
       "operations": [
-        "batch"
+        "cohort"
       ],
       "disposition": "retained",
       "current_authority": "Current installed specialized workflow and live CAS Invocation Authority; staged extraction is not adoption.",
@@ -1072,7 +1072,7 @@
       "source_id": "specialized-cohort",
       "source_section": "Land phase",
       "operations": [
-        "batch"
+        "cohort"
       ],
       "disposition": "retained",
       "current_authority": "Current installed specialized workflow and live CAS Invocation Authority; staged extraction is not adoption.",
@@ -1095,7 +1095,7 @@
       "source_id": "specialized-cohort",
       "source_section": "Hosts",
       "operations": [
-        "batch"
+        "cohort"
       ],
       "disposition": "retained",
       "current_authority": "Current installed specialized workflow and live CAS Invocation Authority; staged extraction is not adoption.",
@@ -1118,7 +1118,7 @@
       "source_id": "specialized-cohort",
       "source_section": "Never",
       "operations": [
-        "batch"
+        "cohort"
       ],
       "disposition": "retained",
       "current_authority": "Current installed specialized workflow and live CAS Invocation Authority; staged extraction is not adoption.",
@@ -1141,7 +1141,7 @@
       "source_id": "specialized-cohort",
       "source_section": "Provenance",
       "operations": [
-        "batch"
+        "cohort"
       ],
       "disposition": "retained",
       "current_authority": "Current installed specialized workflow and live CAS Invocation Authority; staged extraction is not adoption.",
