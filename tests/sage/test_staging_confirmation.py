@@ -203,3 +203,19 @@ async def test_staged_reserved_type_is_refused_and_kept(services):
     assert caught.value.edge_type == "authoritative_for"
     assert await store.list_staging_edges() == []
     assert await store.get_edges_by_source(_SOURCE) == []
+
+
+async def test_matching_production_supersedes_cannot_consume_candidate(services):
+    from tests.sage.test_retracts import _seed_supersedes_chain
+
+    store = services.graph_store
+    await _seed_supersedes_chain(store, [_TARGET, _SOURCE])
+    existing = await store.find_edge_by_natural_key(_SOURCE, _TARGET, "supersedes")
+    assert existing
+    candidate = await _stage(store, EdgeType.SUPERSEDES)
+    with pytest.raises(InvalidParameterError) as err:
+        await services.staging_edges_service.confirm_staging_edge(candidate.id)
+    assert err.value.status_code == 422
+    assert "update_lifecycles" in err.value.detail["hint"]
+    assert await store.get_staging_edge(candidate.id) == candidate
+    assert await store.get_edge(existing.id) == existing
