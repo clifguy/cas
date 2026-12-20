@@ -1,7 +1,7 @@
 # CAS workflow distribution
 
-Build with shared workflow release `workflows-2026-12-20-121bbdd`
-(`121bbdd4d998dd5e4aa088289ac2556a35262fd8`), which supplies the `cohort`
+Build with shared workflow release `workflows-2026-12-20-132b13f`
+(`132b13f895c15aa767114a4332373d9c0a389c1a`), which supplies the `cohort`
 operation. Use the shared packager with
 `--declaration docs/development/distribution/composition.json --source cas=<candidate-root>`. The shared root is the packager checkout. This adds next and one shared smoke-test router plus complete project-owned deploy, Azure-review and cohort entry-point components. Canonical procedures and references remain in this CAS repository and must be delivered at the same reviewed revision; the skill installer does not install repository documents. Their required bindings fail closed when missing. The historical repository-overlay declaration under proposed is not the skill-folder installer input.
 
