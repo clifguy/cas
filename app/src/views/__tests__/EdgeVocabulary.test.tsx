@@ -605,3 +605,56 @@ it('ignores a graph load that finishes after a newer one', async () => {
   expect(drawn).toEqual(['covers']);
   expect(traverse).toHaveBeenCalledTimes(2);
 });
+
+const supersedes = { ...definition, edge_type: 'supersedes', description: 'Replaces an earlier version' };
+const references = { ...definition, edge_type: 'references', description: 'Refers to another document' };
+
+async function reviewCandidates(...types: string[]) {
+  const { writes } = server([supersedes, references]);
+  render(<MemoryRouter><EdgeReview vaultId="one" edges={types.map(candidate)} /></MemoryRouter>);
+  await screen.findByText(types.includes('supersedes') ? /Replaces an earlier version/ : /Refers to another document/);
+  return writes;
+}
+
+it('disables Confirm for a supersedes candidate and keeps Dismiss', async () => {
+  const writes = await reviewCandidates('supersedes');
+  expect(screen.getByText('Confirm')).toBeDisabled();
+  const buttons = screen.getAllByText('Confirm All');
+  expect(buttons).toHaveLength(2);
+  for (const button of buttons) expect(button).toBeDisabled();
+  expect(screen.getByText('Dismiss All')).toBeEnabled();
+  fireEvent.click(screen.getByText('Dismiss'));
+  await screen.findByText('No edges pending review.');
+  expect(writes.mock.calls).toEqual([['/sage_vaults/one/staging-edges/supersedes/dismiss', {}]]);
+});
+
+it('explains in the supersedes group why its candidates cannot be confirmed', async () => {
+  await reviewCandidates('supersedes', 'references');
+  const header = screen.getByRole('heading', { name: 'supersedes' }).parentElement!;
+  expect(within(header).getByText(/cannot be confirmed.*supersede.*lifecycle.*dismiss/i)).toBeInTheDocument();
+});
+
+it('whole-list Confirm All sends no request for a supersedes candidate', async () => {
+  const writes = await reviewCandidates('supersedes', 'references');
+  fireEvent.click(screen.getAllByText('Confirm All')[0]);
+  await waitFor(() => expect(screen.queryByRole('heading', { name: 'references' })).not.toBeInTheDocument());
+  expect(writes.mock.calls).toEqual([['/sage_vaults/one/staging-edges/references/confirm', {}]]);
+  expect(screen.getAllByText('Confirm All')[0]).toBeDisabled();
+});
+
+it('shows the constraint and the hint when a confirmation is refused', async () => {
+  const writes = await reviewCandidates('references');
+  writes.mockReturnValueOnce(Response.json({
+    code: 'invalid_parameter', message: 'Invalid edge_id',
+    detail: { constraint: 'Cannot confirm', hint: 'Dismiss this candidate.' },
+  }, { status: 422 }));
+  fireEvent.click(screen.getByText('Confirm'));
+  expect(await screen.findByText(/Cannot confirm.*Dismiss this candidate\./)).toBeInTheDocument();
+});
+
+it('still confirms a references candidate', async () => {
+  const writes = await reviewCandidates('references');
+  fireEvent.click(screen.getByText('Confirm'));
+  await screen.findByText('No edges pending review.');
+  expect(writes.mock.calls).toEqual([['/sage_vaults/one/staging-edges/references/confirm', {}]]);
+});
