@@ -3577,7 +3577,7 @@ class ResolutionPathEntry(BaseModel):
         Field(
             description=(
                 "anchor_hit: the edge's anchor was found in the queried "
-                "version's supersedes lineage and the edge surfaced. "
+                "version's supersedes lineage. The edge may still be suppressed. "
                 "anchor_miss: anchor lay outside the lineage; edge "
                 "suppressed. retracts_applied: a `retracts` edge in the "
                 "queried lineage caused this edge to be suppressed. "

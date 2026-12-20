@@ -1,0 +1,5 @@
+classification: patch
+summary: >-
+  Traversal now excludes paths through suppressed edges and reports the shortest
+  surviving depth. The core API clarifies that an anchor hit records a lineage
+  match even when the edge is absent from the result.
