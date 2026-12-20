@@ -999,5 +999,90 @@ async def test_create_count_failure_precedes_publication(connection, config, tmp
         assert len(stores) == 1
         with pytest.raises(RuntimeError, match="PostgresGraphStore is closed"):
             await original(stores[0])
-        assert not Path(config["vault"]["storage_root"]).exists()
-        assert not Path(config["vault"]["brain_root"]).exists()
+        assert Path(config["vault"]["storage_root"]).is_dir()
+        assert Path(config["vault"]["brain_root"]).is_dir()
+
+
+async def test_cancelled_create_count_closes_only_uninstalled_services(
+    connection, config, tmp_path, monkeypatch
+):
+    from sage.storage.postgres.graph_store import PostgresGraphStore
+
+    count = PostgresGraphStore.get_total_document_count
+    entered = asyncio.Event()
+    stores = []
+
+    async def block(store):
+        stores.append(store)
+        entered.set()
+        await asyncio.Event().wait()
+
+    async with serving(tmp_path) as client, asyncio.timeout(30):
+        monkeypatch.setattr(PostgresGraphStore, "get_total_document_count", block)
+        pending = asyncio.create_task(create(client, config))
+        try:
+            await entered.wait()
+            pending.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await pending
+        finally:
+            pending.cancel()
+            await asyncio.gather(pending, return_exceptions=True)
+        assert await row(connection) is None
+        assert VAULT not in _vaults
+        assert len(stores) == 1
+        with pytest.raises(RuntimeError, match="PostgresGraphStore is closed"):
+            await count(stores[0])
+        assert Path(config["vault"]["storage_root"]).is_dir()
+        assert Path(config["vault"]["brain_root"]).is_dir()
+
+
+async def test_count_failure_preserves_competing_creators_roots(
+    connection, config, tmp_path, monkeypatch
+):
+    from sage.storage.postgres.graph_store import PostgresGraphStore
+
+    count = PostgresGraphStore.get_total_document_count
+    paused, resume = asyncio.Event(), asyncio.Event()
+    stores = []
+
+    async def fail_first(store):
+        if paused.is_set():
+            return await count(store)
+        stores.append(store)
+        paused.set()
+        await resume.wait()
+        raise RuntimeError("first count failed")
+
+    async with serving(tmp_path) as client, asyncio.timeout(30):
+        monkeypatch.setattr(PostgresGraphStore, "get_total_document_count", fail_first)
+        first = asyncio.create_task(create(client, config))
+        try:
+            await paused.wait()
+            assert await row(connection) is None
+            assert VAULT not in _vaults
+            result = await create(client, config)
+            assert result["document_count"] == 0
+            winner = _vaults[VAULT]
+            assert winner.graph_store is not stores[0]
+            stored = await row(connection)
+            assert stored[1] == 1
+            markers = [
+                Path(config["vault"][name]) / "winner.txt"
+                for name in ("storage_root", "brain_root")
+            ]
+            for marker in markers:
+                marker.write_text("winner")
+            resume.set()
+            with pytest.raises(RuntimeError, match="first count failed"):
+                await first
+        finally:
+            resume.set()
+            await asyncio.gather(first, return_exceptions=True)
+        assert _vaults[VAULT] is winner
+        assert await row(connection) == stored
+        assert await count(winner.graph_store) == 0
+        with pytest.raises(RuntimeError, match="PostgresGraphStore is closed"):
+            await count(stores[0])
+        for marker in markers:
+            assert marker.read_text() == "winner"
