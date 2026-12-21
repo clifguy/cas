@@ -856,3 +856,17 @@ def json_roundtrip(value: dict) -> dict:
     import json
 
     return json.loads(json.dumps(value))
+
+
+async def test_eviction_closes_storage_on_timing_failure(monkeypatch):
+    services = _FakeServices(config=_vault_config_with_every_summary_field())
+    registry = {"gone": services}
+
+    def fail():
+        raise OSError("timing")
+
+    monkeypatch.setattr(services, "close_timing", fail)
+    with pytest.raises(OSError, match="timing"):
+        await VaultRegistryService(registry, _unused_initialize_services)._evict("gone")
+    assert services.close_storage_called
+    assert not registry

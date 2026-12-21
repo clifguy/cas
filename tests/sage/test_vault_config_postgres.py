@@ -1153,3 +1153,29 @@ async def test_count_error_survives_cleanup_failure(
         with pytest.raises(RuntimeError, match="PostgresGraphStore is closed"):
             await count(stores[0])
         assert stores[0]._pool.closed
+
+
+async def test_blocked_index_survives_timing_failure(config, tmp_path, monkeypatch, caplog):
+    from sage.services.vault_registry import (
+        Tier3UniqueActivationBlockedError,
+        Tier3UniqueIndexBlockedError,
+    )
+
+    blocked = Tier3UniqueIndexBlockedError("note", "key", "blocked")
+    close = mcp_init.SAGEServices.close_timing
+
+    async def refuse(*args, **kwargs):
+        raise blocked
+
+    def fail(services):
+        close(services)
+        raise OSError("timing")
+
+    async with serving(tmp_path):
+        writer = VaultRegistryService({}, mcp_init.initialize_services)
+        monkeypatch.setattr(type(writer._provisioner()), "insert_vault_config", refuse)
+        monkeypatch.setattr(mcp_init.SAGEServices, "close_timing", fail)
+        with pytest.raises(Tier3UniqueActivationBlockedError) as caught:
+            await writer.create_vault(CreateVaultRequest(config=config))
+        assert caught.value.__cause__ is blocked
+        assert any(r.exc_info and str(r.exc_info[1]) == "timing" for r in caplog.records)

@@ -308,3 +308,20 @@ def test_sweep_exit_code_passes_through(monkeypatch):
     _base_env(monkeypatch, SAGE_REABSTRACT_APPLY="1")
 
     assert rc.main() == 1
+
+
+def test_sweep_error_survives_timing_failure(monkeypatch):
+    import pytest
+
+    _clear_env(monkeypatch)
+    fakes = _patch_resolution(monkeypatch)
+    _capture_core(monkeypatch, raises=True)
+    _base_env(monkeypatch, SAGE_REABSTRACT_APPLY="1")
+
+    def fail():
+        raise OSError("timing")
+
+    monkeypatch.setattr(fakes.services, "close_timing", fail)
+    with pytest.raises(RuntimeError, match="sweep exploded"):
+        rc.main()
+    assert fakes.services.storage_closed
