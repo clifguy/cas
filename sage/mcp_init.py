@@ -1332,7 +1332,7 @@ async def reconcile_vault_unique_indexes(services: SAGEServices) -> None:
 
 
 async def close_vault_services(services: SAGEServices) -> None:
-    """Attempt every teardown step and propagate the first failure."""
+    """Attempt every step. Cancellation takes precedence over ordinary errors."""
     first: BaseException | None = None
     try:
         await services.ingestion_service.stop_worker()
@@ -1343,12 +1343,18 @@ async def close_vault_services(services: SAGEServices) -> None:
     except BaseException as exc:
         if first is None:
             first = exc
+        elif isinstance(first, Exception) and not isinstance(exc, Exception):
+            _logger.error("Worker stop failed before interruption", exc_info=first)
+            first = exc
         else:
             _logger.exception("Failed to close timing log during vault teardown")
     try:
         await services.close_storage()
-    except BaseException:
+    except BaseException as exc:
         if first is None:
+            raise
+        if isinstance(first, Exception) and not isinstance(exc, Exception):
+            _logger.error("Vault teardown failed before interruption", exc_info=first)
             raise
         _logger.exception("Failed to close storage during vault teardown")
     if first is not None:
