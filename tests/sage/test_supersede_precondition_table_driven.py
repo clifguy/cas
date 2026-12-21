@@ -1643,3 +1643,173 @@ async def test_landed_target_rechecked(
     assert [call.args[1] for call in sync.await_args_list if call.args[0] == target] == (
         [{"lifecycle_status": "archived"}] if change == "reactivate" else []
     )
+
+
+@pytest.mark.parametrize("token", [False, True])
+@pytest.mark.parametrize(
+    "case", ["supplied", "retained", "unique", "block_first", "valid", "version", "retype", "block"]
+)
+async def test_forced_competing_edit(
+    tmp_vault_dir,
+    graph_store,
+    lock_manager,
+    stub_content_store,
+    stub_embedding_provider,
+    stub_abstraction_provider,
+    case,
+    token,
+):
+    from sage.models.schemas import (
+        BulkLifecycleRequest,
+        BulkMetadataRequest,
+        Tier3Patch,
+        UpdateMetadataRequest,
+    )
+    from sage.services.metadata import MetadataService
+    from tests.sage.test_lifecycle_doc_type_scoping import _scoped
+    from tests.sage.test_tier3_metadata import _config_dict_with_tier3
+
+    cfg = VaultConfig.model_validate(_scoped(_config_dict_with_tier3(tmp_vault_dir)))
+    if case == "unique":
+        next(t for t in cfg.document_types.doc_types if t.value == "ticket").unique_keys = [
+            "ticket_id"
+        ]
+        assert not await graph_store.tier3_unique_index_exists("ticket", "ticket_id")
+    life, service = _build_services(
+        cfg,
+        graph_store,
+        lock_manager,
+        stub_content_store,
+        stub_embedding_provider,
+        stub_abstraction_provider,
+    )
+    metadata = MetadataService(graph_store, lock_manager, cfg, stub_content_store)
+    kind = (
+        "work_item"
+        if case.startswith("block")
+        else "legacy_ticket"
+        if case == "unique"
+        else "failure_record"
+    )
+    docs = []
+    async with asyncio.TaskGroup() as tasks:
+        try:
+            for name in ("one.md", "two.md", "three.md"):
+                _seed_file(tmp_vault_dir, name, f"# Body of {name}")
+                result = await service.ingest(
+                    IngestRequest(
+                        source=name, source_type=SourceType.MARKDOWN, metadata={"doc_type": kind}
+                    )
+                )
+                docs.append(
+                    await await_pipeline_idle(graph_store, result.document.id, service=service)
+                )
+            low, high, other = sorted(docs, key=lambda d: d.id)
+            force_first = case in ("version", "retype", "block")
+            old, new = (high, low) if force_first else (low, high)
+            fields = {"tier3_metadata": {"severity": "high"}}
+            if case == "unique":
+                fields = {"tier3_metadata": {"ticket_id": "T-0001"}}
+            elif case == "retained":
+                fields = {"metadata": {"doc_type": "misc"}}
+            elif case.startswith("block"):
+                fields = {"metadata": {"doc_type": "control_exception"}}
+            request = IngestRequest(
+                source=new.source_path,
+                source_type=SourceType.MARKDOWN,
+                force=True,
+                predecessor_id=old.id,
+                expected_head_version=old.version_token if token else None,
+                **fields,
+            )
+
+            async def force():
+                try:
+                    await service.ingest(request)
+                except SAGEError as exc:
+                    return exc.code
+                return None
+
+            async with _pause_on_endpoint(graph_store, old.id, force) as (writer, pid):
+                if force_first:
+                    if case == "block":
+                        op = life.bulk_set_lifecycle(
+                            BulkLifecycleRequest(
+                                items=[dict(document_id=d.id, action="block") for d in (new, other)]
+                            )
+                        )
+                    else:
+                        edit = (
+                            {"doc_type": "misc"}
+                            if case == "retype"
+                            else {"title": "changed", "expected_version": new.version_token}
+                        )
+                        op = metadata.bulk_update_metadata(
+                            BulkMetadataRequest(
+                                items=[
+                                    dict(document_id=new.id, **edit),
+                                    dict(document_id=other.id, title="valid"),
+                                ]
+                            )
+                        )
+                    waiting = tasks.create_task(op)
+                    async with asyncio.timeout(8), graph_store._pool.connection() as observer:
+                        while not waiting.done():
+                            wait = await observer.execute(
+                                "SELECT 1 FROM pg_locks WHERE NOT granted "
+                                "AND %s = ANY(pg_blocking_pids(pid))",
+                                (pid,),
+                            )
+                            if await wait.fetchone():
+                                break
+                            await asyncio.sleep(0.01)
+                        else:
+                            pytest.fail("edit did not wait on forced reuse")
+                else:
+                    if case == "block_first":
+                        await life._set_lifecycle(new.id, SetLifecycleRequest(action="block"))
+                    else:
+                        patch = {
+                            "supplied": dict(doc_type="misc"),
+                            "retained": dict(tier3_metadata=Tier3Patch(set={"severity": "high"})),
+                            "unique": dict(doc_type="ticket"),
+                            "valid": dict(title="edited"),
+                        }[case]
+                        await metadata._update_metadata(new.id, UpdateMetadataRequest(**patch))
+                    winner = await graph_store.get_document(new.id)
+            if force_first:
+                result = await waiting
+                assert result.results[1].status == "success"
+                assert result.results[0].status == "error"
+                assert (
+                    result.results[0].error["error"]
+                    == {
+                        "version": "stale_read",
+                        "retype": "tier3_doc_type_change_stale_keys",
+                        "block": "invalid_action",
+                    }[case]
+                )
+            expected = {
+                "supplied": "tier3_schema_violation",
+                "retained": "tier3_schema_violation",
+                "unique": "tier3_unique_constraint_inactive",
+                "block_first": "lifecycle_state_not_applicable",
+            }.get(case)
+            assert writer.result() == expected
+            assert bool(
+                await graph_store.find_edge_by_natural_key(new.id, old.id, "supersedes")
+            ) == (expected is None)
+            if expected:
+                assert await graph_store.get_document(new.id) == winner
+                assert await graph_store.get_document(old.id) == old
+            else:
+                after = await await_pipeline_idle(graph_store, new.id, service=service)
+                assert after.lifecycle_status == "active"
+                assert after.doc_type == (
+                    "control_exception" if case == "block" else "failure_record"
+                )
+                assert after.title == ("edited" if case == "valid" else new.title)
+                if case != "block":
+                    assert after.tier3_metadata == {"severity": "high"}
+        finally:
+            await service.stop_worker()
