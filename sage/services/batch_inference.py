@@ -24,7 +24,7 @@ Public entry points:
   invokes during Phase 1.
 * ``resolve_and_execute`` -- Phase 2 executor. Resolves file paths to
   document IDs and writes Tier 1 edges via ``GraphOpsService._create_edge``
-  (or, for a supersession carrying a lifecycle transition,
+  (or, for every Tier 1 supersession,
   ``GraphStore.supersede_atomic`` under the per-predecessor lock) and
   Tier 2 edges via ``GraphStore.insert_staging_edge``.
 
@@ -613,7 +613,7 @@ async def resolve_and_execute(
       other supersede surface takes (CAS-ADR-038), against a fresh
       in-lock read of the target;
     * the target already holds a state a supersession lands in -- the edge
-      is created and nothing is written, the chain-repair case where an
+      is created without a lifecycle write, the chain-repair case where an
       earlier supersession already moved it;
     * neither -- no edge is created, ``edges_dropped`` advances, and a
       ``supersede_target_not_transitionable`` warning names the observed
@@ -652,14 +652,15 @@ async def resolve_and_execute(
     edge that was kept would branch it. The adds are written before the
     removals they replace, and a group whose add fails at write time joins
     the withheld set, so a removal never commits ahead of a replacement
-    that does not exist: an interrupted repair leaves extra edges, never a
-    severed chain.
+    that failed to commit. Interruption between those passes can leave
+    extra edges.
 
-    The residuals, stated exactly: the chunk sync is best-effort; the
-    already-landed case links against the advisory settlement read with
-    no lock; the convergence write is a single unguarded call; and a
-    partially landed repair group keeps both its old and its new edges
-    until a rerun converges it.
+    Each Tier-1 supersession locks both endpoint documents in id order and
+    rechecks the target, including a target previously seen in a landing
+    state. Duplicate convergence protects the existing edge against deletion
+    through commit. A subsequent independent unlink can still remove it.
+    Chunk sync remains best-effort. A partial repair can leave old and new
+    edges together until a rerun converges the group.
 
     Args:
         edge_plan: The pre-ingest edge plan.
@@ -955,18 +956,9 @@ async def resolve_and_execute(
         # the correct rationale_kind without re-encoding the mapping.
         rationale_kind = _METHOD_TO_RATIONALE_KIND.get(planned.method, RationaleKind.MANUAL)
 
-        if (
-            planned.tier == 1
-            and planned.edge_type == EdgeType.SUPERSEDES
-            and entry.supersede_to_state is not None
-        ):
-            # A supersession with a transition to write commits both
-            # halves in one transaction, under the per-predecessor lock
-            # the lifecycle and ingest surfaces also take (CAS-ADR-038),
-            # against a fresh read of the target. The settlement read
-            # above is advisory -- it exists so the withheld-group
-            # computation can run before anything is written -- and the
-            # lock plus re-read is what makes the decision authoritative.
+        if planned.tier == 1 and planned.edge_type == EdgeType.SUPERSEDES:
+            # Settlement is advisory. A landed target can become transitionable
+            # or ineligible before we acquire the ordered document locks.
             async with lock_manager.lock(target_id):
                 try:
                     fresh_target = await graph_store.get_document(target_id)
@@ -1003,25 +995,40 @@ async def resolve_and_execute(
                         withheld_groups.add(planned.repair_group)
                     continue
                 existing_id = None
+                to_state = None
 
-                def prepare(locked: Document, edge_id: str | None) -> dict:
-                    nonlocal existing_id
+                def prepare(locked: Document, edge_id: str | None) -> dict | None:
+                    nonlocal existing_id, to_state
                     existing_id = edge_id
-                    return lifecycle_service.prepare_supersede(
-                        locked, source_id, rationale=planned.evidence, rationale_kind=rationale_kind
-                    ).predecessor_updates
+                    try:
+                        transition = lifecycle_service.prepare_supersede(
+                            locked,
+                            source_id,
+                            rationale=planned.evidence,
+                            rationale_kind=rationale_kind,
+                        )
+                    except SupersedeTargetNotActiveError:
+                        # A transition planned against an active target must not
+                        # silently link after another successor claims it.
+                        if (
+                            entry.supersede_to_state is None
+                            and locked.lifecycle_status in landing_states
+                        ):
+                            return None
+                        raise
+                    updates = transition.predecessor_updates
+                    to_state = updates["lifecycle_status"]
+                    return updates
 
                 try:
-                    transition = lifecycle_service.prepare_supersede(
-                        fresh_target,
+                    edge = lifecycle_service._supersede_edge(
+                        target_id,
                         source_id,
-                        rationale=planned.evidence,
-                        rationale_kind=rationale_kind,
+                        datetime.now(timezone.utc),
+                        planned.evidence,
+                        rationale_kind,
                     )
-                    updated = await graph_store.supersede_atomic(
-                        target_id, prepare, transition.edge
-                    )
-                    to_state = updated.lifecycle_status
+                    await graph_store.supersede_atomic(target_id, prepare, edge)
                 except (SupersedeTargetNotActiveError, ReservedTransitionError) as exc:
                     # A lenient table can land in the reserved state.
                     # Otherwise this is a race with another writer.
@@ -1067,28 +1074,28 @@ async def resolve_and_execute(
                         target_id,
                     )
                     result.edges_dropped += 1
-                    result.warnings.append(
-                        EdgeWarning(
+                    if isinstance(exc, MissingEdgeEndpoint) and exc.document_id == target_id:
+                        warning = EdgeWarning(
                             source=source_id,
                             target=target_id,
                             edge_type=planned.edge_type,
-                            reason="supersede_target_missing"
-                            if isinstance(exc, MissingEdgeEndpoint) and exc.document_id == target_id
-                            else "edge_creation_failed",
+                            reason="supersede_target_missing",
                             detail=str(exc),
                         )
-                    )
+                    else:
+                        warning = inference_write_warning(
+                            source_id, target_id, planned.edge_type, exc
+                        )
+                    result.warnings.append(warning)
                     if planned.repair_group in groups_with_removals:
                         withheld_groups.add(planned.repair_group)
                     continue
 
-                if existing_id is not None:
-                    # The locked transition repaired an existing edge. Count only new edges.
+                if existing_id is None:
+                    key = planned.edge_type
+                    result.edges_created[key] = result.edges_created.get(key, 0) + 1
+                if to_state is not None:
                     await _sync_chunk_lifecycle(source_id, target_id, planned.edge_type, to_state)
-                    continue
-                key = planned.edge_type
-                result.edges_created[key] = result.edges_created.get(key, 0) + 1
-                await _sync_chunk_lifecycle(source_id, target_id, planned.edge_type, to_state)
             continue
 
         try:

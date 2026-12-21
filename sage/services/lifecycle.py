@@ -604,10 +604,25 @@ class LifecycleService:
             "updated_at": now.isoformat(),
             **modifier_fields(self._writer(modified_by)),
         }
-        edge = Edge(
+        edge = self._supersede_edge(
+            predecessor.id, successor_id, now, rationale, rationale_kind, modified_by
+        )
+        return SupersedeTransition(predecessor_updates=predecessor_updates, edge=edge)
+
+    def _supersede_edge(
+        self,
+        predecessor_id: str,
+        successor_id: str,
+        now: datetime,
+        rationale: str | None,
+        rationale_kind: RationaleKind,
+        modified_by: str | None = None,
+    ) -> Edge:
+        """Build the same attributed edge whether or not a transition is needed."""
+        return Edge(
             id=str(uuid.uuid4()),
             source_id=successor_id,
-            target_id=predecessor.id,
+            target_id=predecessor_id,
             edge_type=EdgeType.SUPERSEDES,
             resolution_policy=ResolutionPolicy.NONE,
             created_at=now,
@@ -615,4 +630,3 @@ class LifecycleService:
             rationale_kind=rationale_kind,
             **edge_attribution(self._writer(modified_by)),
         )
-        return SupersedeTransition(predecessor_updates=predecessor_updates, edge=edge)

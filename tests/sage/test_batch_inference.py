@@ -123,6 +123,7 @@ class _SupersedeStore:
         self.superseded = []
         self._docs = dict(docs)
         self._edge_keys = set(edge_keys or ())
+        self.linked = []
 
     def state_of(self, doc_id: str) -> str | None:
         return self._docs.get(doc_id)
@@ -156,6 +157,11 @@ class _SupersedeStore:
             predecessor_updates = predecessor_updates(
                 await self.get_document(predecessor_id), existing
             )
+            if predecessor_updates is None:
+                if not existing:
+                    self.linked.append(edge)
+                    self._edge_keys.add(key)
+                return await self.get_document(predecessor_id)
             if existing:
                 await self.update_document(predecessor_id, predecessor_updates)
                 return await self.get_document(predecessor_id)
@@ -959,7 +965,7 @@ class TestTwoPhaseOrchestration:
         # invariant quantifies over both.
         superseded = {edge.target_id for _pred, _updates, edge in mock_store.superseded} | {
             request.target_id
-            for request in mock_ops.linked
+            for request in [*mock_ops.linked, *mock_store.linked]
             if request.edge_type == EdgeType.SUPERSEDES
         }
         stranded = {target for target in superseded if mock_store.state_of(target) != "archived"}
@@ -1059,7 +1065,7 @@ class TestTwoPhaseOrchestration:
         )
 
         assert result.edges_created == {"supersedes": 1}
-        assert [request.target_id for request in mock_ops.linked] == [DOC_V1]
+        assert [request.target_id for request in mock_store.linked] == [DOC_V1]
         assert mock_store.updated == []
         assert result.edges_dropped == 1
         assert result.warnings[0].target == DOC_B1

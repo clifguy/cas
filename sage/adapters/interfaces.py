@@ -885,7 +885,7 @@ class AbstractionProvider(ABC):
         """
 
 
-SupersedeUpdates = dict | Callable[[Document, str | None], dict]
+SupersedeUpdates = dict | Callable[[Document, str | None], dict | None]
 
 
 class MissingEdgeEndpoint(Exception):
@@ -1446,6 +1446,8 @@ class GraphStore(ABC):
         """Atomically mark a predecessor superseded and ensure the supersedes edge.
 
         A callback receives the locked predecessor and existing edge id (or None).
+        The existing edge is protected from deletion through commit.
+        Returning None ensures the edge without changing lifecycle state.
         Returning updates accepts convergence on that edge. Raise NaturalKeyConflict
         to reject a duplicate. Plain updates always require a new edge.
         MissingEdgeEndpoint signals loss of either endpoint before locking.

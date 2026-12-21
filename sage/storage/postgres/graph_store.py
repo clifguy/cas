@@ -1663,7 +1663,7 @@ class PostgresGraphStore(GraphStore):
                         if callable(predecessor_updates):
                             await cur.execute(
                                 "SELECT id FROM edges WHERE source_id = %s AND target_id = %s "
-                                "AND edge_type = 'supersedes'",
+                                "AND edge_type = 'supersedes' FOR KEY SHARE",
                                 (edge.source_id, predecessor_id),
                             )
                             existing = await cur.fetchone()
@@ -1671,9 +1671,10 @@ class PostgresGraphStore(GraphStore):
                             updates = predecessor_updates(predecessor, existing_id)
                         else:
                             updates = predecessor_updates
-                        await self._exec_update_document(
-                            conn, predecessor_id, {**updates, "is_chain_head": False}
-                        )
+                        if updates is not None:
+                            await self._exec_update_document(
+                                conn, predecessor_id, {**updates, "is_chain_head": False}
+                            )
                         if existing_id is None:
                             await self._exec_insert_edge(conn, edge)
                         await cur.execute(
