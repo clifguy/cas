@@ -1041,3 +1041,158 @@ async def test_forced_post_write_revalidation(forced_pair, graph_store, monkeypa
     await service.recompute_pipeline(new.id)
     settled = await await_pipeline_idle(graph_store, new.id, service=service)
     assert settled.pipeline_status in ("abstraction_complete", "abstraction_skipped")
+
+
+@pytest.mark.parametrize("token", [False, True])
+@pytest.mark.parametrize(
+    "change,code",
+    [
+        ("block", "lifecycle_state_not_applicable"),
+        ("metadata", "tier3_schema_violation"),
+        ("move", "force_reingest_path_mismatch"),
+        ("delete", "document_not_found"),
+        ("valid", None),
+    ],
+)
+async def test_forced_target_wait(
+    tmp_vault_dir,
+    graph_store,
+    lock_manager,
+    stub_content_store,
+    stub_embedding_provider,
+    stub_abstraction_provider,
+    monkeypatch,
+    token,
+    change,
+    code,
+):
+    import asyncio
+
+    from sage.models.schemas import UpdateMetadataRequest
+    from sage.services.metadata import MetadataService
+    from tests.sage.test_lifecycle_doc_type_scoping import _scoped
+    from tests.sage.test_tier3_metadata import _config_dict_with_tier3
+
+    config = VaultConfig.model_validate(_scoped(_config_dict_with_tier3(tmp_vault_dir)))
+    life, service = _build_services(
+        config,
+        graph_store,
+        lock_manager,
+        stub_content_store,
+        stub_embedding_provider,
+        stub_abstraction_provider,
+    )
+    metadata = MetadataService(graph_store, lock_manager, config, stub_content_store)
+    docs = []
+    try:
+        for name in ("first.md", "second.md"):
+            _seed_file(tmp_vault_dir, name, f"# Body of {name}")
+            result = await service.ingest(
+                IngestRequest(
+                    source=name,
+                    source_type=SourceType.MARKDOWN,
+                    metadata={
+                        "doc_type": "failure_record" if change == "metadata" else "work_item"
+                    },
+                )
+            )
+            docs.append(await await_pipeline_idle(graph_store, result.document.id, service=service))
+        old, new = docs
+        req = IngestRequest(
+            source=new.source_path,
+            source_type=SourceType.MARKDOWN,
+            force=True,
+            predecessor_id=old.id,
+            expected_head_version=old.version_token if token else None,
+            metadata={"doc_type": "control_exception"}
+            if change == "block"
+            else {"title": "incoming"},
+            tier3_metadata={"severity": "high"} if change == "metadata" else None,
+        )
+        lock = lock_manager.lock(old.id)
+        waiting = asyncio.Event()
+        acquire = lock.acquire
+
+        async def observed():
+            waiting.set()
+            return await acquire()
+
+        async def attempt():
+            try:
+                await service.ingest(req)
+            except SAGEError as exc:
+                return exc
+            return None
+
+        async with asyncio.timeout(12), asyncio.TaskGroup() as tasks:
+            async with lock:
+                monkeypatch.setattr(lock, "acquire", observed)
+                writer = tasks.create_task(attempt())
+                await waiting.wait()
+                if change == "block":
+                    await life._set_lifecycle(new.id, SetLifecycleRequest(action="block"))
+                elif change == "metadata":
+                    await metadata._update_metadata(new.id, UpdateMetadataRequest(doc_type="misc"))
+                elif change == "move":
+                    _seed_file(tmp_vault_dir, "moved.md", "# Body of second.md")
+                    await service.ingest(
+                        IngestRequest(
+                            source="moved.md",
+                            source_type=SourceType.MARKDOWN,
+                            force=True,
+                            document_id=new.id,
+                            metadata={"title": "moved"},
+                        )
+                    )
+                    await await_pipeline_idle(graph_store, new.id, service=service)
+                elif change == "delete":
+                    await graph_store.remove_document(new.id)
+                winner = await graph_store.get_document(new.id)
+        error = writer.result()
+        if code is None:
+            assert error is None
+            assert await graph_store.find_edge_by_natural_key(new.id, old.id, "supersedes")
+            return
+        assert error is not None and error.code == code
+        assert "recompute_pipeline" not in error.message
+        assert await graph_store.get_document(new.id) == winner
+        assert await graph_store.get_document(old.id) == old
+        assert not await graph_store.get_edges_by_target(old.id)
+    finally:
+        await service.stop_worker()
+
+
+async def test_forced_check_precedence(forced_pair, graph_store):
+    service, req, old, new = forced_pair
+    await graph_store.update_document(new.id, {"source_path": "elsewhere.md"})
+    with pytest.raises(SAGEError) as caught:
+        await service.ingest(req.model_copy(update={"expected_head_version": "999"}))
+    assert caught.value.code == "stale_chain_head"
+
+
+@pytest.mark.parametrize("after", [False, True])
+async def test_forced_target_loss(forced_pair, graph_store, monkeypatch, after):
+    service, req, old, new = forced_pair
+    write = graph_store.update_document
+
+    async def interleave(doc_id, updates, **kw):
+        if doc_id != new.id or kw.get("processing_stage") != "indexing":
+            return await write(doc_id, updates, **kw)
+        if not after:
+            await graph_store.remove_document(new.id)
+        result = await write(doc_id, updates, **kw)
+        if after:
+            await graph_store.remove_document(new.id)
+        return result
+
+    monkeypatch.setattr(graph_store, "update_document", interleave)
+    with pytest.raises(SAGEError) as caught:
+        await service.ingest(req)
+    assert caught.value.code == "document_not_found"
+    assert caught.value.detail == {"document_id": new.id}
+    if after:
+        assert "recompute_pipeline" in caught.value.message
+        assert "cannot" in caught.value.message
+    else:
+        assert "recompute_pipeline" not in caught.value.message
+    assert await graph_store.get_document(old.id) == old
