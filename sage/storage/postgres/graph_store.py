@@ -227,6 +227,11 @@ _BOOST_CUT_ORDER: Final[str] = (
     f"{_BOOST_CUT_DATE} DESC"
 )
 
+# Writers linking two existing documents must take the endpoint locks in
+# the same order as forced ingestion, before reserving the edge's unique
+# key. Otherwise FK checks can wait for a writer waiting for that key.
+_LOCK_SUPERSEDE_ENDPOINTS = "SELECT id FROM documents WHERE id = ANY(%s) ORDER BY id FOR UPDATE"
+
 # Chain-head maintenance trigger DDL (CAS-ADR-031 supersession-lineage rule).
 # A supersedes edge insertion flips the target's ``is_chain_head`` to false, so
 # the partial tier3 unique index never fires against a superseded predecessor.
@@ -1461,6 +1466,10 @@ class PostgresGraphStore(GraphStore):
                     async with observed_context(
                         conn.transaction(), "graph.begin", "graph.commit", "graph.rollback"
                     ):
+                        if edge.edge_type == "supersedes":
+                            await conn.execute(
+                                _LOCK_SUPERSEDE_ENDPOINTS, ([edge.source_id, edge.target_id],)
+                            )
                         await self._exec_insert_edge(conn, edge)
             except pg_errors.UniqueViolation as exc:
                 if exc.diag.constraint_name == _EDGES_UNIQ_INDEX:
@@ -1633,6 +1642,9 @@ class PostgresGraphStore(GraphStore):
                 async with observed_context(
                     conn.transaction(), "graph.begin", "graph.commit", "graph.rollback"
                 ):
+                    await conn.execute(
+                        _LOCK_SUPERSEDE_ENDPOINTS, ([edge.source_id, predecessor_id],)
+                    )
                     await self._exec_update_document(conn, predecessor_id, updates_with_chain_head)
                     await self._exec_insert_edge(conn, edge)
         except pg_errors.UniqueViolation as exc:
