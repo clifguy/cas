@@ -2446,6 +2446,8 @@ class IngestionService:
                             ". The updated document is gone. recompute_pipeline cannot run on it."
                         )
                     else:
+                        if not refusal.message.endswith((".", "!", "?")):
+                            refusal.message += "."
                         refusal.message += (
                             f" Document {doc.id} was updated before this refusal."
                             " If it still exists, run recompute_pipeline on it."

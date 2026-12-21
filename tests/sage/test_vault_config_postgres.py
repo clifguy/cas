@@ -1438,3 +1438,95 @@ async def test_nested_create_removes_only_new_roots(config, tmp_path, existing):
         assert parent.exists() == existing
         if existing:
             assert marker.read_text() == "original"
+
+
+_TEARDOWN_SITES = [
+    "create_primary_key",
+    "create_other_unique",
+    "create_uncertain_insert",
+    "registry_reload_install",
+    "reload_install",
+    "install_reconcile",
+    "update_blocked_index",
+    "update_write",
+    "update_install",
+]
+
+
+@pytest.mark.parametrize("site", _TEARDOWN_SITES)
+async def test_teardown_failure_keeps_the_original_error(
+    config, tmp_path, monkeypatch, caplog, site
+):
+    """A failing timing close at each handler is logged, never delivered."""
+    from sage.api.errors import VaultAlreadyExistsError
+
+    close = mcp_init.SAGEServices.close_timing
+    original = RuntimeError(f"{site} failed")
+
+    def broken_close(services):
+        close(services)
+        raise OSError("timing close failed")
+
+    async def raise_original(*args, **kwargs):
+        raise original
+
+    async with serving(tmp_path) as client:
+        writer = get_vault_registry_service()
+        provisioner = type(writer._provisioner())
+        if not site.startswith("create"):
+            await create(client, config)
+        monkeypatch.setattr(mcp_init.SAGEServices, "close_timing", broken_close)
+
+        if site == "create_primary_key":
+            insert = provisioner.insert_vault_config
+
+            async def race(*args, **kw):
+                await insert(*args, **kw)
+                return await insert(*args, **kw)
+
+            monkeypatch.setattr(provisioner, "insert_vault_config", race)
+            with pytest.raises(VaultAlreadyExistsError):
+                await writer.create_vault(CreateVaultRequest(config=config))
+        elif site.startswith("create"):
+            if site == "create_other_unique":
+                original = psycopg.errors.UniqueViolation("another index")
+            monkeypatch.setattr(provisioner, "insert_vault_config", raise_original)
+            with pytest.raises(type(original)) as caught:
+                await writer.create_vault(CreateVaultRequest(config=config))
+            assert caught.value is original
+        elif site == "update_blocked_index":
+            from sage.services.vault_registry import Tier3UniqueIndexBlockedError
+
+            async def blocked(*args, **kwargs):
+                raise Tier3UniqueIndexBlockedError("note", "key", "blocked")
+
+            monkeypatch.setattr(provisioner, "update_vault_config", blocked)
+            response = await update(client, {"timing": {"enabled": False}})
+            assert response.status_code == 409, response.text
+            assert "tier3_unique_activation_blocked" in response.text
+        elif site.startswith("update"):
+            if site == "update_write":
+                monkeypatch.setattr(provisioner, "update_vault_config", raise_original)
+            else:
+                monkeypatch.setattr(
+                    VaultRegistryService, "install_config_replacement", raise_original
+                )
+            with pytest.raises(RuntimeError) as caught:
+                await update(client, {"timing": {"enabled": False}})
+            assert caught.value is original
+        else:
+            if site == "install_reconcile":
+                monkeypatch.setattr(mcp_init, "reconcile_declared_unique_indexes", raise_original)
+            else:
+                monkeypatch.setattr(mcp_init, "install_vault_in_registry", raise_original)
+            with pytest.raises(RuntimeError) as caught:
+                if site == "registry_reload_install":
+                    await writer.reload_vault(VAULT)
+                else:
+                    await mcp_init.reload_vault_in_registry(
+                        _vaults, VAULT, _vaults[VAULT].config, writer
+                    )
+            assert caught.value is original
+        assert any(
+            rec.exc_info and str(rec.exc_info[1]) == "timing close failed" for rec in caplog.records
+        )

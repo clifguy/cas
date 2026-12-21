@@ -9794,7 +9794,7 @@
             },
             "expected_head_version": {
               "default": null,
-              "description": "Optimistic-concurrency token on the chain head named by `predecessor_id`: its `version_token` from a prior read, which pipeline work does not advance. When supplied, it is verified against the predecessor's current version inside the per-predecessor lock at supersede time; a mismatch is refused with a `stale_chain_head` 409 carrying the id and version of the chain's current head: the predecessor itself when only it has changed, its latest successor when it has been superseded. When omitted, the supersede proceeds without a version check. Requires `predecessor_id`; supplied on a fresh-chain ingest it returns 400 `expected_head_version_requires_predecessor`.",
+              "description": "Optimistic-concurrency token on the chain head named by `predecessor_id`: its `version_token` from a prior read, which pipeline work does not advance. When supplied, it is verified against the predecessor's current version inside the per-predecessor lock: at supersede time for a new document, and once before the document update on a forced re-ingest that reuses one. A mismatch is refused with a `stale_chain_head` 409 carrying the id and version of the chain's current head: the predecessor itself when only it has changed, its latest successor when it has been superseded. When omitted, the supersede proceeds without a version check. Requires `predecessor_id`; supplied on a fresh-chain ingest it returns 400 `expected_head_version_requires_predecessor`.",
               "type": "string"
             },
             "force": {

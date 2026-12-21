@@ -926,6 +926,7 @@ async def test_forced_late_message(forced_pair, graph_store, monkeypatch):
     _, _, _, new = forced_pair
     assert new.id in late_refusal.message.split("was already present.")[-1]
     assert "updated" in late_refusal.message and "recompute_pipeline" in late_refusal.message
+    assert f". Document {new.id} was updated before this refusal." in late_refusal.message
 
 
 async def test_forced_late_recompute(forced_pair, graph_store, monkeypatch):
@@ -1031,6 +1032,9 @@ async def test_forced_post_write_revalidation(forced_pair, graph_store, monkeypa
         "document_not_found" if change == "delete" else "supersede_target_not_active"
     )
     assert new.id in error.message and "recompute_pipeline" in error.message
+    # The recovery advice starts a new sentence after the refusal's own text.
+    head, _, _ = error.message.partition(f" Document {new.id} was updated before this refusal.")
+    assert head.endswith(".") and head.count(f"Document {new.id}") == 0
     assert str(error) == error.message
     assert not await graph_store.find_edge_by_natural_key(new.id, old.id, "supersedes")
     updated = await graph_store.get_document(new.id)
@@ -1239,3 +1243,15 @@ async def test_forced_wait_timestamp(
     reused = await graph_store.get_document(new.id)
     assert reused.version_token != edited.version_token
     assert reused.updated_at >= edited.updated_at
+
+
+def test_forced_token_timing_is_published():
+    """The request field states when a forced re-ingest checks the token."""
+    from sage.models.schemas import IngestRequest
+
+    folder = Path(__file__).resolve().parents[2] / "docs/fs"
+    core = yaml.safe_load((folder / "sage/sage_core_api.openapi.yaml").read_text())
+    field = IngestRequest.model_fields["expected_head_version"].description
+    spec = core["components"]["schemas"]["IngestRequest"]["properties"]["expected_head_version"]
+    assert " ".join(spec["description"].split()) == " ".join(field.split())
+    assert "once before the document update" in field
