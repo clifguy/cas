@@ -785,11 +785,16 @@ async def test_default_scaffold_still_rejects_an_unconfigured_action_from_comple
 
 
 async def test_forced_reingest_over_an_existing_supersedes_edge_reports_the_typed_error(
-    forced_pair, graph_store
+    forced_pair, graph_store, monkeypatch
 ):
     service, req, old, new = forced_pair
     await _seed_supersedes_chain(graph_store, [old.id, new.id])
     edge = await graph_store.find_edge_by_natural_key(new.id, old.id, "supersedes")
+
+    async def unexpected_update(*args, **kwargs):
+        pytest.fail("an existing edge must be refused before any write")
+
+    monkeypatch.setattr(graph_store, "_exec_update_document", unexpected_update)
     with pytest.raises(SAGEError) as err:
         await service.ingest(req)
     assert (err.value.code, err.value.status_code) == ("supersedes_edge_exists", 409)
@@ -1030,7 +1035,9 @@ async def test_forced_purged_endpoint(forced_pair, graph_store, monkeypatch, end
     assert (await graph_store.get_document(other.id)).model_dump() == other.model_dump()
 
 
-@pytest.mark.parametrize("retype_first,token", [(True, False), (True, True), (False, False)])
+@pytest.mark.parametrize(
+    "retype_first,token", [(True, False), (True, True), (False, False), (False, True)]
+)
 async def test_forced_competing_retype(
     tmp_vault_dir,
     graph_store,
@@ -1132,3 +1139,64 @@ async def test_forced_crossed_pairs(forced_pair, graph_store, monkeypatch):
 
     await asyncio.wait_for(asyncio.gather(run(req), run(reverse)), 10)
     assert set(entered) == {old.id, new.id}
+
+
+async def test_direct_supersedes_waits_for_forced_commit(
+    forced_pair, graph_store, graph_ops_service, monkeypatch
+):
+    from sage.models.schemas import LinkRequest
+
+    service, req, old, new = forced_pair
+    link = LinkRequest(source_id=new.id, target_id=old.id, edge_type="supersedes")
+    update = graph_store._exec_update_document
+    competitor = None
+
+    async def interleave(conn, *args, **kwargs):
+        nonlocal competitor
+        monkeypatch.setattr(graph_store, "_exec_update_document", update)
+        competitor = asyncio.create_task(graph_ops_service._create_edge(link))
+        # Wait for an actual conflicting lock, independent of scheduler speed.
+        async with asyncio.timeout(10):
+            while not competitor.done():
+                wait = await conn.execute(
+                    "SELECT 1 FROM pg_locks WHERE NOT granted "
+                    "AND pg_backend_pid() = ANY(pg_blocking_pids(pid))"
+                )
+                if await wait.fetchone():
+                    break
+                await asyncio.sleep(0.01)
+            else:
+                await competitor
+                pytest.fail("direct write did not wait for the forced admission")
+        return await update(conn, *args, **kwargs)
+
+    monkeypatch.setattr(graph_store, "_exec_update_document", interleave)
+    try:
+        result = await service.ingest(req)
+        assert result.document.id == new.id
+        assert competitor is not None
+        edge, created = await competitor
+        assert not created
+        assert edge == await graph_store.find_edge_by_natural_key(new.id, old.id, "supersedes")
+        assert (await graph_store.get_document(old.id)).lifecycle_status == "archived"
+    finally:
+        if competitor is not None:
+            competitor.cancel()
+            await asyncio.gather(competitor, return_exceptions=True)
+
+
+async def test_lifecycle_supersede_locks_both_endpoints(forced_pair, graph_store, monkeypatch):
+    service, _, old, new = forced_pair
+    transition = service._lifecycle_service.prepare_supersede(old, new.id)
+    update = graph_store._exec_update_document
+    seen = []
+
+    async def observe(conn, doc_id, *args, **kwargs):
+        for endpoint in (new.id, old.id):
+            await _assert_locked(graph_store, endpoint)
+        seen.append(doc_id)
+        return await update(conn, doc_id, *args, **kwargs)
+
+    monkeypatch.setattr(graph_store, "_exec_update_document", observe)
+    await graph_store.supersede_atomic(old.id, transition.predecessor_updates, transition.edge)
+    assert seen == [old.id]
