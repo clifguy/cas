@@ -50,7 +50,6 @@ from sage.adapters.interfaces import (
     ContentStore,
     EmbeddingProvider,
     GraphStore,
-    NaturalKeyConflict,
     NonRetryableAbstractionError,
 )
 from sage.api.errors import (
@@ -64,6 +63,7 @@ from sage.api.errors import (
     ForceReingestRetainedCopyError,
     IdenticalContentSupersedeError,
     InvalidDocTypeError,
+    InvalidLifecycleTransitionError,
     LifecycleStateNotApplicableError,
     NoProjectionError,
     PipelineWorkInFlightError,
@@ -72,6 +72,7 @@ from sage.api.errors import (
     RelocationProvenanceMismatchError,
     RelocationSourceUndeliveredError,
     ReservedTransitionError,
+    SAGEError,
     SourceDigestMismatchError,
     SourceFileNotFoundError,
     SourceTypeUnresolvedError,
@@ -121,6 +122,7 @@ from sage.models.schemas import (
     IngestPreview,
     IngestRequest,
     ParseFilenameResponse,
+    SetLifecycleRequest,
     UploadRecipe,
     canonicalize_sha256,
 )
@@ -188,7 +190,6 @@ from sage.storage.tier3_uniqueness import Tier3UniqueViolation
 from sage.temporal import describe_violation
 
 if TYPE_CHECKING:
-    from sage.services.lifecycle import SupersedeTransition
     from sage.vault_source_binding import VaultSourceStore
 
 logger = logging.getLogger(__name__)
@@ -1473,6 +1474,10 @@ class IngestionService:
         A forced preview checks the predecessor again and raises
         ``SupersedesEdgeExistsError`` for an existing edge. An edge
         created after that check can still block the real commit.
+        Forced reuse checks the expected head before updating the document.
+        The lifecycle service then validates the supersede again without
+        repeating the token check. If it refuses, the update stands and
+        the error names the document and ``recompute_pipeline``.
         Other possible refusals include a
         ``Tier3UniqueConstraintViolation``, which the insert
         transaction raises and which cannot be settled outside it -- a
@@ -2363,16 +2368,11 @@ class IngestionService:
                 existing_doc.model_copy(update={"adapter_version": projection.adapter_version}),
                 merged_config,
             )
-            # Check the predecessor and commit the supersede under one lock.
-            # A direct edge insert can still race the separate document write.
-            lock = (
-                self._locks.lock(predecessor.id)
-                if predecessor is not None and self._lifecycle_service is not None
-                else contextlib.nullcontext()
-            )
-            async with lock:
-                transition = None
-                if predecessor is not None and self._lifecycle_service is not None:
+            # Check what can be refused before changing the reused document.
+            # The token applies to this check only. The ordinary lifecycle
+            # operation below acquires the same non-reentrant lock itself.
+            if predecessor is not None and self._lifecycle_service is not None:
+                async with self._locks.lock(predecessor.id):
                     fresh_pred = await self._store.get_document(predecessor.id)
                     if fresh_pred is None:
                         raise DocumentNotFoundError(predecessor.id)
@@ -2386,44 +2386,50 @@ class IngestionService:
                                 current_head_id=head.id,
                                 current_head_version=head.version_token,
                             )
-                    transition = await self._prepare_forced_supersede(
+                    await self._prepare_forced_supersede(
                         fresh_pred, existing_doc.id, provenance_hash, modified_by=writer
                     )
 
-                try:
-                    doc = await self._store.update_document(
-                        existing_doc.id, updates, processing_stage="indexing"
-                    )
-                except Tier3UniqueViolation as exc:
-                    raise Tier3UniqueConstraintViolation(
-                        doc_type=exc.doc_type,
-                        field=exc.field,
-                        colliding_value=exc.colliding_value,
-                        existing_document_id=exc.existing_document_id,
-                    ) from exc
-
-                if transition is not None:
-                    try:
-                        await self._store.supersede_atomic(
-                            fresh_pred.id, transition.predecessor_updates, transition.edge
-                        )
-                    except NaturalKeyConflict as exc:
-                        existing = await self._store.find_edge_by_natural_key(
-                            doc.id, fresh_pred.id, "supersedes"
-                        )
-                        raise SupersedesEdgeExistsError(
-                            fresh_pred.id,
-                            doc.id,
-                            existing.id if existing else None,
-                            fresh_pred.lifecycle_status,
-                            updated_document_id=doc.id,
-                        ) from exc
-                    new_pred_lifecycle = transition.predecessor_updates.get("lifecycle_status")
-                    if new_pred_lifecycle is not None:
-                        await self._content_store.update_chunk_metadata(
-                            fresh_pred.id, {"lifecycle_status": new_pred_lifecycle}
-                        )
+            try:
+                doc = await self._store.update_document(
+                    existing_doc.id, updates, processing_stage="indexing"
+                )
+            except Tier3UniqueViolation as exc:
+                raise Tier3UniqueConstraintViolation(
+                    doc_type=exc.doc_type,
+                    field=exc.field,
+                    colliding_value=exc.colliding_value,
+                    existing_document_id=exc.existing_document_id,
+                ) from exc
             is_new = False
+
+            if predecessor is not None and self._lifecycle_service is not None:
+                try:
+                    await self._lifecycle_service._set_lifecycle(
+                        predecessor.id,
+                        SetLifecycleRequest(action="supersede", successor_id=doc.id),
+                        modified_by=writer,
+                    )
+                except SAGEError as exc:
+                    # Retain the ingest error vocabulary and the lifecycle
+                    # service's typed details. Only late refusals need recovery.
+                    refusal = exc
+                    if isinstance(exc, InvalidLifecycleTransitionError):
+                        refusal = SupersedeTargetNotActiveError(
+                            predecessor.id,
+                            exc.detail["current_state"],
+                            self._transition_table.states_allowing(
+                                "supersede", document_scope(predecessor.doc_type)
+                            ),
+                        )
+                    refusal.message += (
+                        f" Document {doc.id} was updated before this refusal."
+                        " Run recompute_pipeline on it to finish its pipeline."
+                    )
+                    refusal.args = (refusal.message,)
+                    if refusal is exc:
+                        raise
+                    raise refusal from exc
         else:
             # New document. When a predecessor is being superseded the
             # doc insert + predecessor lifecycle flip + supersedes edge
@@ -2630,11 +2636,11 @@ class IngestionService:
         provenance_hash: str,
         *,
         modified_by: str | None,
-    ) -> "SupersedeTransition":
+    ) -> None:
         """Check a reused successor against a freshly read predecessor without writing."""
         if predecessor.id == successor_id:
             raise IdenticalContentSupersedeError(predecessor.id, provenance_hash)
-        transition = self._lifecycle_service.prepare_supersede(
+        self._lifecycle_service.prepare_supersede(
             predecessor, successor_id, modified_by=modified_by
         )
         existing = await self._store.find_edge_by_natural_key(
@@ -2644,7 +2650,6 @@ class IngestionService:
             raise SupersedesEdgeExistsError(
                 predecessor.id, successor_id, existing.id, predecessor.lifecycle_status
             )
-        return transition
 
     async def _preview_ingest(
         self,

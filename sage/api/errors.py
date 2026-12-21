@@ -375,8 +375,6 @@ class SupersedesEdgeExistsError(SAGEError):
         successor_id: str,
         existing_edge_id: str | None,
         current_state: str,
-        *,
-        updated_document_id: str | None = None,
     ) -> None:
         # Unlink can race the lookup after rollback. The observed edge
         # need not be the one that caused the conflict.
@@ -385,11 +383,6 @@ class SupersedesEdgeExistsError(SAGEError):
             if existing_edge_id is not None
             else "The edge was absent on recheck. Check the chain and lifecycle before retrying."
         )
-        if updated_document_id is not None:
-            guidance += (
-                f" Document {updated_document_id} was updated before this refusal."
-                " Run recompute_pipeline on it to finish its pipeline."
-            )
         super().__init__(
             "supersedes_edge_exists",
             f"The supersedes edge from {successor_id} to {predecessor_id} was already present. "
