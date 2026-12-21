@@ -1485,3 +1485,161 @@ async def test_locked_transition(
     assert [call.args[1] for call in sync.await_args_list if call.args[0] == target] == (
         [] if refused else [{"lifecycle_status": expected}]
     )
+
+
+@pytest.mark.parametrize("delete_first", [True, False])
+async def test_repair_duplicate_lifetime(
+    scoped_pairs, graph_store, graph_ops_service, monkeypatch, lock_manager, delete_first
+):
+    from psycopg.errors import LockNotAvailable
+
+    from sage.models.schemas import LinkRequest
+    from sage.services.batch_inference import (
+        EdgeInferenceEngine,
+        InferenceItem,
+        ParsedMetadata,
+        resolve_and_execute,
+    )
+
+    life, (a, b, c, _) = scoped_pairs
+
+    async def seed(t):
+        return (
+            await graph_ops_service._create_edge_strict(
+                LinkRequest(
+                    source_id=a,
+                    target_id=t,
+                    edge_type="supersedes",
+                    rationale="[version_chain] inferred",
+                    rationale_kind="version_chain",
+                )
+            )
+        ).edge
+
+    prior = await seed(c)
+    await life._set_lifecycle(c, SetLifecycleRequest(action="archive"))
+    items = [
+        InferenceItem(
+            ref, ref != "middle.md", ParsedMetadata(title="one", version=v, doc_type="work_item")
+        )
+        for ref, v in [(a, "v3"), ("middle.md", "v2"), (c, "v1")]
+    ]
+    engine = EdgeInferenceEngine(life._config.edge_inference, graph_ops_service._edge_type_registry)
+    plan = engine.build_edge_plan([items[1]], [items[0], items[2]], [prior])
+    edge = await seed(b)
+    update = graph_store._exec_update_document
+    blocked = []
+
+    async def interleave(conn, doc_id, updates):
+        if doc_id == b and not delete_first:
+            # A DELETE on a separate connection must wait through the transition.
+            try:
+                async with graph_store._pool.connection() as other, other.transaction():
+                    await other.execute("SET LOCAL lock_timeout='500ms'")
+                    await other.execute("DELETE FROM edges WHERE id=%s", (edge.id,))
+            except LockNotAvailable:
+                blocked.append(edge.id)
+        return await update(conn, doc_id, updates)
+
+    monkeypatch.setattr(graph_store, "_exec_update_document", interleave)
+    if delete_first:
+        assert (await graph_ops_service.unlink(edge.id)).deleted
+    result = await resolve_and_execute(
+        plan, {"middle.md": b}, graph_store, graph_ops_service, life, lock_manager, life._content
+    )
+    assert [e.target_id for e in await graph_store.get_edges_by_source(a)] == [b]
+    assert [e.target_id for e in await graph_store.get_edges_by_source(b)] == [c]
+    assert (await graph_store.get_document(b)).lifecycle_status == "blocked"
+    assert blocked == ([] if delete_first else [edge.id])
+    assert result.edges_created == {"supersedes": 2 if delete_first else 1}
+    assert result.edges_removed == 1 and result.edges_dropped == 0 and not result.warnings
+
+
+@pytest.mark.parametrize("change", ["unchanged", "reactivate", "complete", "source", "target"])
+async def test_landed_target_rechecked(
+    scoped_pairs,
+    lifecycle_service,
+    graph_store,
+    graph_ops_service,
+    lock_manager,
+    monkeypatch,
+    change,
+):
+    from unittest.mock import AsyncMock
+
+    from sage.models.enums import EdgeType
+    from sage.models.schemas import LinkRequest
+    from sage.services.batch_inference import (
+        EdgePlan,
+        PlannedEdge,
+        PlannedEdgeRemoval,
+        resolve_and_execute,
+    )
+
+    _, (low, high, c, d) = scoped_pairs
+    source, target = (high, low) if change == "source" else (low, high)
+    await lifecycle_service._set_lifecycle(target, SetLifecycleRequest(action="archive"))
+    prior = (
+        await graph_ops_service._create_edge_strict(
+            LinkRequest(source_id=d, target_id=c, edge_type="supersedes")
+        )
+    ).edge
+    plan = EdgePlan(
+        edges=[
+            PlannedEdge(
+                source,
+                target,
+                EdgeType.SUPERSEDES,
+                1,
+                "version_chain",
+                "replacement",
+                repair_group="g",
+            ),
+            PlannedEdge(c, d, EdgeType.SUPERSEDES, 1, "version_chain", "independent"),
+        ],
+        removals=[PlannedEdgeRemoval(prior.id, d, c, "supersedes", "repair", "g")],
+    )
+    sync = AsyncMock()
+
+    async def run():
+        return await resolve_and_execute(
+            plan,
+            {},
+            graph_store,
+            graph_ops_service,
+            lifecycle_service,
+            lock_manager,
+            lifecycle_service._content,
+        )
+
+    async with _pause_on_endpoint(graph_store, low, run) as (writer, _):
+        if change in ("source", "target"):
+            await graph_store.remove_document(high)
+        elif change != "unchanged":
+            await graph_store.update_document(
+                target, {"lifecycle_status": "completed" if change == "complete" else "active"}
+            )
+        monkeypatch.setattr(lifecycle_service._content, "update_chunk_metadata", sync)
+    result = writer.result()
+    refusal = {
+        "source": "edge_creation_failed",
+        "target": "supersede_target_missing",
+        "complete": "supersede_target_not_transitionable",
+    }.get(change)
+    assert await graph_store.find_edge_by_natural_key(c, d, "supersedes")
+    assert [w.reason for w in result.warnings] == (
+        [refusal, "chain_repair_withheld"] if refusal else []
+    )
+    assert bool(await graph_store.get_edge(prior.id)) == bool(refusal)
+    assert bool(await graph_store.find_edge_by_natural_key(source, target, "supersedes")) == (
+        not refusal
+    )
+    assert result.edges_created == {"supersedes": 1 if refusal else 2}
+    assert result.edges_dropped == int(bool(refusal))
+    if change != "target":
+        assert (await graph_store.get_document(target)).lifecycle_status == (
+            "completed" if change == "complete" else "archived"
+        )
+    assert [call.args[1] for call in sync.await_args_list if call.args[0] == target] == (
+        [{"lifecycle_status": "archived"}] if change == "reactivate" else []
+    )
