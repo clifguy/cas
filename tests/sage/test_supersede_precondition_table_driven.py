@@ -1196,3 +1196,46 @@ async def test_forced_target_loss(forced_pair, graph_store, monkeypatch, after):
     else:
         assert "recompute_pipeline" not in caught.value.message
     assert await graph_store.get_document(old.id) == old
+
+
+@pytest.mark.parametrize("preview", [False, True])
+@pytest.mark.parametrize("edge", [False, True])
+async def test_forced_metadata_precedence(forced_pair, graph_store, preview, edge):
+    service, req, old, new = forced_pair
+    if edge:
+        await _seed_supersedes_chain(graph_store, [old.id, new.id])
+    invalid = req.model_copy(update={"dry_run": preview, "tier3_metadata": {"bad": "value"}})
+    with pytest.raises(SAGEError) as caught:
+        await service.ingest(invalid)
+    assert caught.value.code == ("supersedes_edge_exists" if edge else "tier3_schema_violation")
+    assert await graph_store.get_document(new.id) == new
+
+
+async def test_forced_wait_timestamp(
+    forced_pair, graph_store, lock_manager, monkeypatch, stub_content_store
+):
+    import asyncio
+
+    from sage.models.schemas import UpdateMetadataRequest
+    from sage.services.metadata import MetadataService
+
+    service, _, old, new = forced_pair
+    metadata = MetadataService(graph_store, lock_manager, service._config, stub_content_store)
+    lock = lock_manager.lock(old.id)
+    waiting = asyncio.Event()
+    acquire = lock.acquire
+
+    async def observed():
+        waiting.set()
+        return await acquire()
+
+    async with asyncio.timeout(12), asyncio.TaskGroup() as tasks:
+        async with lock:
+            monkeypatch.setattr(lock, "acquire", observed)
+            tasks.create_task(_late_refusal(forced_pair, graph_store, monkeypatch))
+            await waiting.wait()
+            await metadata._update_metadata(new.id, UpdateMetadataRequest(title="changed"))
+            edited = await graph_store.get_document(new.id)
+    reused = await graph_store.get_document(new.id)
+    assert reused.version_token != edited.version_token
+    assert reused.updated_at >= edited.updated_at
