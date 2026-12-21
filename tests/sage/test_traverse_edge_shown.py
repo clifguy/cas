@@ -115,6 +115,7 @@ async def test_start_on_cycle_depends_on_direction(graph_store, graph_ops_servic
     ]:
         nodes = await _nodes(graph_ops_service, direction)
         assert {k: v.depth for k, v in nodes.items()} == {_id(k): v for k, v in expected.items()}
+        assert sum(node.edge_counts["references"] for node in nodes.values()) == 3
 
 
 async def test_edge_and_cycle_on_both_surfaces(app_with_one_vault, tool_payload, monkeypatch):
