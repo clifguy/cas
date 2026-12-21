@@ -1325,3 +1325,154 @@ async def test_busy_purge_leaves_tagged_reuse_intact(
         assert await stub_content_store.get_all_chunks(low) == chunks
     assert writer.result().document.id == low
     assert (await graph_store.get_document(high)).lifecycle_status == "archived"
+
+
+@pytest.fixture
+async def scoped_pairs(
+    tmp_vault_dir,
+    graph_store,
+    lock_manager,
+    stub_content_store,
+    stub_embedding_provider,
+    stub_abstraction_provider,
+    minimal_vault_config_dict,
+):
+    from tests.sage.test_lifecycle_doc_type_scoping import WORK_ITEM, _supersede_scoped
+
+    settings = _supersede_scoped(minimal_vault_config_dict)
+    for rule in settings["lifecycle"]["transitions"]:
+        if rule["action"] == "supersede" and rule["from_state"] == "active":
+            rule["to_state"] = "blocked"
+    lifecycle, service = _build_services(
+        VaultConfig.model_validate(settings),
+        graph_store,
+        lock_manager,
+        stub_content_store,
+        stub_embedding_provider,
+        stub_abstraction_provider,
+    )
+    docs = []
+    try:
+        for name in ("a.md", "b.md", "c.md", "d.md"):
+            _seed_file(tmp_vault_dir, name, f"# {name}\n\nBody of {name}.")
+            result = await service.ingest(
+                IngestRequest(
+                    source=name, source_type=SourceType.MARKDOWN, metadata={"doc_type": WORK_ITEM}
+                )
+            )
+            docs.append(await await_pipeline_idle(graph_store, result.document.id, service=service))
+        yield lifecycle, sorted(d.id for d in docs)
+    finally:
+        await service.stop_worker()
+
+
+@pytest.mark.parametrize("route", ["lifecycle", "direct", "batch"])
+@pytest.mark.parametrize("missing", ["source", "target"])
+async def test_locked_missing_endpoint(
+    scoped_pairs, graph_store, graph_ops_service, route, missing
+):
+    from sage.models.schemas import BulkLifecycleRequest, BulkLinkRequest
+    from tests.sage.test_batch_inference import EdgePlan, EdgeType, PlannedEdge, _run
+
+    lifecycle, (low, high, c, d) = scoped_pairs
+    source, target = (low, high) if missing == "target" else (high, low)
+    pairs = [(source, target), (c, d)]
+
+    async def write():
+        if route == "direct":
+            return await graph_ops_service.create_edges(
+                BulkLinkRequest(
+                    items=[dict(source_id=s, target_id=t, edge_type="supersedes") for s, t in pairs]
+                )
+            )
+        if route == "batch":
+            plan = EdgePlan(
+                edges=[
+                    PlannedEdge(s, t, EdgeType.SUPERSEDES, 1, "version_chain", "v2 > v1")
+                    for s, t in pairs
+                ]
+            )
+            return await _run(plan, {}, graph_store, graph_ops_service, lifecycle.transition_table)
+        return await lifecycle.bulk_set_lifecycle(
+            BulkLifecycleRequest(
+                items=[dict(document_id=t, action="supersede", successor_id=s) for s, t in pairs]
+            )
+        )
+
+    async with _pause_on_second_endpoint(graph_store, low, write) as (writer, _):
+        await graph_store.remove_document(high)
+    result = writer.result()
+    if route == "batch":
+        assert result.edges_created == {"supersedes": 1}
+        assert [w.reason for w in result.warnings] == [
+            "supersede_target_missing" if missing == "target" else "edge_creation_failed"
+        ]
+        assert high in result.warnings[0].detail
+    else:
+        assert result.success_count == result.error_count == 1
+        assert result.results[0].error["error"] == "document_not_found"
+        assert result.results[0].error["detail"]["document_id"] == high
+    assert (await graph_store.get_document(low)).lifecycle_status == "active"
+    assert await graph_store.find_edge_by_natural_key(c, d, "supersedes")
+
+
+@pytest.mark.parametrize("route", ["lifecycle", "batch", "duplicate"])
+@pytest.mark.parametrize("change", ["retype", "completed"])
+async def test_locked_transition(scoped_pairs, graph_store, graph_ops_service, route, change):
+    from sage.models.schemas import BulkLifecycleRequest, LinkRequest
+    from tests.sage.test_batch_inference import EdgePlan, EdgeType, PlannedEdge, _run
+    from tests.sage.test_lifecycle_doc_type_scoping import CONTROL_EXCEPTION
+
+    lifecycle, (source, target, c, d) = scoped_pairs
+    if route == "duplicate":
+        await graph_ops_service.link(
+            LinkRequest(source_id=source, target_id=target, edge_type="supersedes")
+        )
+
+    async def write():
+        if route == "lifecycle":
+            return await lifecycle.bulk_set_lifecycle(
+                BulkLifecycleRequest(
+                    items=[
+                        dict(document_id=t, action="supersede", successor_id=s)
+                        for s, t in [(source, target), (c, d)]
+                    ]
+                )
+            )
+        plan = EdgePlan(
+            edges=[PlannedEdge(source, target, EdgeType.SUPERSEDES, 1, "version_chain", "v2 > v1")]
+        )
+        return await _run(
+            plan,
+            {},
+            graph_store,
+            graph_ops_service,
+            lifecycle.transition_table,
+            content_store=lifecycle._content,
+        )
+
+    async with _pause_on_second_endpoint(graph_store, source, write) as (writer, _):
+        await graph_store.update_document(
+            target,
+            {"doc_type": CONTROL_EXCEPTION}
+            if change == "retype"
+            else {"lifecycle_status": "completed"},
+        )
+    result = writer.result()
+    refused = change == "retype"
+    expected = "active" if refused else "archived"
+    assert (await graph_store.get_document(target)).lifecycle_status == expected
+    assert bool(await graph_store.find_edge_by_natural_key(source, target, "supersedes")) == (
+        not refused or route == "duplicate"
+    )
+    if route == "lifecycle":
+        assert result.results[1].status == "success"
+        if refused:
+            assert result.results[0].error["error"] == "invalid_lifecycle_transition"
+    else:
+        assert [w.reason for w in result.warnings] == (
+            ["supersede_target_not_transitionable"] if refused else []
+        )
+        assert result.edges_created == (
+            {"supersedes": 1} if not refused and route == "batch" else {}
+        )
