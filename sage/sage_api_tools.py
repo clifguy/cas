@@ -1120,9 +1120,9 @@ def register_sage_tools(
         dry_run: model_param(bool, BulkLifecycleRequest, "dry_run") = False,
         agent: model_param(str | None, BulkLifecycleRequest, "agent") = None,
     ) -> dict:
-        """Apply one or more lifecycle state transitions to documents.
+        """Apply lifecycle state transitions to documents.
 
-        Accepts N>=1 per-item transition requests.
+        Accepts per-item transition requests.
         ``items=[{...}]`` is the single-transition form. This is the sole
         MCP entry point for lifecycle transitions.
 
@@ -1196,7 +1196,7 @@ def register_sage_tools(
         dry_run: model_param(bool, BulkLinkRequest, "dry_run") = False,
         agent: model_param(str | None, BulkLinkRequest, "agent") = None,
     ) -> dict:
-        """Create one or more typed edges between documents in the graph.
+        """Create typed edges between documents in the graph.
 
         ``items=[{...}]`` is the single-edge form; this is the sole MCP entry
         point for edge creation. Dispatch is idempotent: a duplicate
@@ -1270,9 +1270,9 @@ def register_sage_tools(
         dry_run: model_param(bool, BulkMetadataRequest, "dry_run") = False,
         agent: model_param(str | None, BulkMetadataRequest, "agent") = None,
     ) -> dict:
-        """Patch mutable metadata fields on one or more documents.
+        """Patch mutable metadata fields on documents.
 
-        Accepts ``items`` as a list of N>=1 per-item patch requests;
+        Accepts ``items`` as a list of per-item patch requests;
         ``items=[{...}]`` is the single-document form.
 
         Scalars use set-or-omit semantics: pass to set, omit to leave

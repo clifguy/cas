@@ -315,9 +315,9 @@ paths:
   /sage_vaults/{vault_id}/lifecycles:
     post:
       operationId: update_lifecycles
-      summary: Apply one or more lifecycle state transitions in a single call.
+      summary: Apply lifecycle state transitions in a single call.
       description: >-
-        Accepts N>=1 per-item transition requests per CAS-ADR-029 v4
+        Accepts per-item transition requests per CAS-ADR-029 v4
         plural-noun convention. Each item carries `document_id`,
         `action`, and optional `successor_id` or `relocated_to`. Items
         are processed in order. Length-1 is fully supported.
@@ -456,9 +456,9 @@ paths:
   /sage_vaults/{vault_id}/metadata:
     post:
       operationId: update_metadata
-      summary: Patch mutable metadata fields on one or more documents.
+      summary: Patch mutable metadata fields on documents.
       description: >-
-        Accepts N>=1 per-item patch requests per CAS-ADR-029 v4
+        Accepts per-item patch requests per CAS-ADR-029 v4
         plural-noun convention. Items are processed in order.
         Length-1 is fully supported.
 
@@ -1436,9 +1436,9 @@ paths:
   /sage_vaults/{vault_id}/edges:
     post:
       operationId: create_edges
-      summary: Create one or more typed graph edges between documents.
+      summary: Create typed graph edges between documents.
       description: >-
-        Creates N>=1 edges in a single call per CAS-ADR-029 v4
+        Creates edges in a single call per CAS-ADR-029 v4
         plural-noun convention. Each item is dispatched through the
         idempotent variant: a duplicate natural-key triple
         (`source_id`, `target_id`, `edge_type`) returns the existing

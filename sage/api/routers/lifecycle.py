@@ -1,5 +1,5 @@
 """Lifecycle endpoints (CAS-ADR-029 v4 plural-noun convention):
-- POST /sage_vaults/{vault_id}/lifecycles -- update_lifecycles (N>=1 items).
+- POST /sage_vaults/{vault_id}/lifecycles -- update_lifecycles (a list of items).
 """
 
 from fastapi import APIRouter, Depends
