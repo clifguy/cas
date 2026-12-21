@@ -118,6 +118,7 @@ async def test_bulk_endpoint_empty_items_returns_200(seeded_app):
     assert resp.status_code == 200, resp.text
     response = BulkLifecycleResponse.model_validate(resp.json())
     assert response.total == 0
+    assert response.success_count == response.error_count == 0
     assert response.results == []
 
 
@@ -384,3 +385,4 @@ async def test_http_empty_batch_with_explicit_light(seeded_six_app):
     raw = resp.json()
     assert raw["results"] == []
     assert raw["total"] == 0
+    assert raw["success_count"] == raw["error_count"] == 0
