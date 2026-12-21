@@ -342,8 +342,13 @@ class VaultRegistryService:
             # winner may own them, and a lost insert reply can follow a commit.
             services = None
             try:
-                for directory in (config.vault.storage_root, config.vault.brain_root):
-                    root = Path(directory).expanduser()
+                # Create an enclosing root explicitly before mkdir can make it
+                # as an implicit parent of the other root.
+                roots = (
+                    Path(config.vault.storage_root).expanduser(),
+                    Path(config.vault.brain_root).expanduser(),
+                )
+                for root in sorted(roots, key=lambda path: len(path.resolve().parts)):
                     try:
                         root.mkdir(parents=True)
                     except FileExistsError:
