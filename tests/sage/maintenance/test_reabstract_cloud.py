@@ -315,7 +315,7 @@ def test_sweep_error_survives_timing_failure(monkeypatch, caplog):
 
     _clear_env(monkeypatch)
     fakes = _patch_resolution(monkeypatch)
-    _capture_core(monkeypatch, caplog, raises=True)
+    _capture_core(monkeypatch, raises=True)
     _base_env(monkeypatch, SAGE_REABSTRACT_APPLY="1")
 
     error = OSError("timing")
