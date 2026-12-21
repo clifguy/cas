@@ -14,8 +14,11 @@ SAGEServices bundles.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import shutil
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Awaitable, Callable, NoReturn
 
@@ -82,6 +85,26 @@ class VaultRegistryService:
     ) -> None:
         self._registry = registry
         self._initialize_services = initialize_services
+        self._create_locks: dict[str, tuple[asyncio.Lock, int]] = {}
+
+    @asynccontextmanager
+    async def _creating(self, vault_id: str) -> AsyncIterator[None]:
+        """Serialize creates on this process's shared registry. The configuration
+        primary key still arbitrates between processes.
+        """
+        entry = self._create_locks.get(vault_id)
+        lock, users = entry if entry is not None else (asyncio.Lock(), 0)
+        self._create_locks[vault_id] = lock, users + 1
+        try:
+            async with lock:
+                yield
+        finally:
+            # Count waiters too, including a waiter cancelled before acquisition.
+            _, users = self._create_locks[vault_id]
+            if users == 1:
+                del self._create_locks[vault_id]
+            else:
+                self._create_locks[vault_id] = lock, users - 1
 
     @staticmethod
     def get_default_config(vault_id: str, name: str = "", owner: str = "") -> dict:
@@ -297,90 +320,96 @@ class VaultRegistryService:
         vocabulary, _, _ = plan_auxiliary_definitions(config, builtins, replace=declared)
 
         provisioner = self._provisioner()
-        schemas = await provisioner.list_vault_schemas()
-        if (
-            vault_id in self._registry
-            or schemas.get(vault_id) is False
-            or await provisioner.read_vault_config(vault_id) is not None
-        ):
-            raise VaultAlreadyExistsError(vault_id)
+        async with self._creating(vault_id):
+            schemas = await provisioner.list_vault_schemas()
+            if (
+                vault_id in self._registry
+                or schemas.get(vault_id) is False
+                or await provisioner.read_vault_config(vault_id) is not None
+            ):
+                raise VaultAlreadyExistsError(vault_id)
 
-        from sage.mcp_init import (
-            close_vault_services_after_failure,
-            get_stack_config,
-            install_vault_in_registry,
-            resolve_stack_abstraction_provider,
-        )
+            from sage.mcp_init import (
+                close_vault_services_after_failure,
+                get_stack_config,
+                install_vault_in_registry,
+                resolve_stack_abstraction_provider,
+            )
 
-        stack_provider = resolve_stack_abstraction_provider(get_stack_config())
-        created_roots: list[Path] = []
-        services = None
-        try:
-            for directory in (config.vault.storage_root, config.vault.brain_root):
-                root = Path(directory).expanduser()
+            stack_provider = resolve_stack_abstraction_provider(get_stack_config())
+            created_roots: list[Path] = []
+            # Remove only roots we made on known pre-commit failures. A primary-key
+            # winner may own them, and a lost insert reply can follow a commit.
+            services = None
+            try:
+                for directory in (config.vault.storage_root, config.vault.brain_root):
+                    root = Path(directory).expanduser()
+                    try:
+                        root.mkdir(parents=True)
+                    except FileExistsError:
+                        if not root.is_dir():
+                            raise
+                    else:
+                        created_roots.append(root)
+
+                services = await self._initialize_services(
+                    config,
+                    from_declaration=True,
+                    registry_service=self,
+                    abstraction_provider=stack_provider,
+                    **({"edge_type_registry": vocabulary} if declared else {}),
+                )
+                # Count while the bundle is still private, before any competing install.
+                document_count = await services.graph_store.get_total_document_count()
+                pairs = declared_unique_pairs(config)
+            except BaseException:
                 try:
-                    root.mkdir(parents=True)
-                except FileExistsError:
-                    if not root.is_dir():
-                        raise
-                else:
-                    created_roots.append(root)
+                    if services is not None:
+                        await close_vault_services_after_failure(services)
+                finally:
+                    for root in reversed(created_roots):
+                        shutil.rmtree(root, ignore_errors=True)
+                raise
 
-            services = await self._initialize_services(
-                config,
-                from_declaration=True,
-                registry_service=self,
-                abstraction_provider=stack_provider,
-                **({"edge_type_registry": vocabulary} if declared else {}),
-            )
-        except BaseException:
-            if services is not None:
+            try:
+                generation = await provisioner.insert_vault_config(
+                    vault_id,
+                    config,
+                    **({"unique_pairs_to_build": pairs} if pairs else {}),
+                    **(
+                        {"auxiliary_definitions": config.edge_type_registry.definitions()}
+                        if declared
+                        else {}
+                    ),
+                )
+            except Tier3UniqueIndexBlockedError as exc:
+                try:
+                    await close_vault_services_after_failure(services)
+                finally:
+                    for root in reversed(created_roots):
+                        shutil.rmtree(root, ignore_errors=True)
+                collisions = collision_models(
+                    await provisioner.find_unique_key_collisions(vault_id, pairs), exc
+                )
+                raise Tier3UniqueActivationBlockedError(
+                    [c.model_dump(mode="json") for c in collisions]
+                ) from exc
+            except UniqueViolation as exc:
+                if exc.diag.constraint_name == "vault_config_pkey":
+                    await close_vault_services_after_failure(services)
+                    raise VaultAlreadyExistsError(vault_id) from exc
+                try:
+                    await close_vault_services_after_failure(services)
+                finally:
+                    for root in reversed(created_roots):
+                        shutil.rmtree(root, ignore_errors=True)
+                raise
+            except BaseException:
                 await close_vault_services_after_failure(services)
-            for root in reversed(created_roots):
-                shutil.rmtree(root, ignore_errors=True)
-            raise
-
-        # A competing install can close these services as soon as we
-        # publish them. Read the count while the bundle is still private.
-        try:
-            document_count = await services.graph_store.get_total_document_count()
-        except BaseException:
-            # Another creator may already be using the same directories,
-            # even if this request made them.
-            await close_vault_services_after_failure(services)
-            raise
-
-        pairs = declared_unique_pairs(config)
-        try:
-            generation = await provisioner.insert_vault_config(
-                vault_id,
-                config,
-                **({"unique_pairs_to_build": pairs} if pairs else {}),
-                **(
-                    {"auxiliary_definitions": config.edge_type_registry.definitions()}
-                    if declared
-                    else {}
-                ),
+                raise
+            await install_vault_in_registry(
+                self._registry, vault_id, services, generation=generation
             )
-        except Tier3UniqueIndexBlockedError as exc:
-            await close_vault_services_after_failure(services)
-            for root in reversed(created_roots):
-                shutil.rmtree(root, ignore_errors=True)
-            collisions = collision_models(
-                await provisioner.find_unique_key_collisions(vault_id, pairs), exc
-            )
-            raise Tier3UniqueActivationBlockedError(
-                [c.model_dump(mode="json") for c in collisions]
-            ) from exc
-        except UniqueViolation as exc:
-            await close_vault_services_after_failure(services)
-            if exc.diag.constraint_name == "vault_config_pkey":
-                raise VaultAlreadyExistsError(vault_id) from exc
-            raise
-        except BaseException:
-            await close_vault_services_after_failure(services)
-            raise
-        await install_vault_in_registry(self._registry, vault_id, services, generation=generation)
 
         body.config = stored_config_document(config)
         if declared:
