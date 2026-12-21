@@ -1576,8 +1576,9 @@ class IngestionService:
                 predecessor was named and a supersede rule from a document
                 state lands there, even in another document type's scope.
             SupersedesEdgeExistsError: an existing edge blocks forced
-                re-ingest. A conflict during the write rolls back the
-                reused row and the predecessor transition together.
+                re-ingest before the reused row changes. If another writer
+                adds the edge between check and commit, the message reports
+                the update and names ``recompute_pipeline`` to finish it.
             IdenticalContentSupersedeError: new content matches predecessor.
             SourceFileNotFoundError: ``request.source`` does not resolve to
                 a readable source on the vault-source store -- neither on the
@@ -2259,7 +2260,7 @@ class IngestionService:
         # The force re-ingest's tier3 validation, deferred from above until
         # the reused record is known. Nothing has been written to the store
         # yet: only reads sit between here and the non-force check.
-        if final_tier3 is not None and request.force and existing_doc is None:
+        if final_tier3 is not None and request.force:
             resolved_dt = self._resolve_ingest_doc_type(
                 request=request, parsed=parsed, predecessor=predecessor, reused=existing_doc
             )
@@ -2268,23 +2269,25 @@ class IngestionService:
                 self._store, self._config, resolved_dt, set_fields(final_tier3)
             )
 
-        # A force may wait behind another writer. Merge from the locked
-        # documents in that case, including tags and inherited defaults.
+        # Compute the merged metadata in memory before any insert/update
+        # touches the store. Closes the partial-metadata window
+        # that existed when these layers ran as separate post-insert
+        # update_document calls. The baseline differs by branch: empty
+        # for new-doc, the existing record's fields for force-reingest.
+        baseline: dict = existing_doc.model_dump() if existing_doc is not None else {}
         adapter_tags = list(projection.metadata.get("adapter_tags") or [])
         adapter_tag_prefixes = list(projection.metadata.get("adapter_tag_prefixes") or [])
-
-        def merged_fields(reused: Document | None, parent: Document | None) -> dict:
-            return self._compute_metadata_field_updates(
-                baseline=reused.model_dump() if reused else {},
-                parsed=parsed,
-                caller_metadata=request.metadata,
-                predecessor=parent,
-                adapter_tags=adapter_tags,
-                adapter_tag_prefixes=adapter_tag_prefixes,
-                needs_review=request.needs_review,
-                source_modified_at=source_modified_at,
-                vault_timezone=self._config.vault.timezone,
-            )
+        field_updates = self._compute_metadata_field_updates(
+            baseline=baseline,
+            parsed=parsed,
+            caller_metadata=request.metadata,
+            predecessor=predecessor,
+            adapter_tags=adapter_tags,
+            adapter_tag_prefixes=adapter_tag_prefixes,
+            needs_review=request.needs_review,
+            source_modified_at=source_modified_at,
+            vault_timezone=self._config.vault.timezone,
+        )
 
         # The writer this call is attributed to: the
         # authenticated principal where the request carries one, otherwise the
@@ -2294,8 +2297,12 @@ class IngestionService:
         )
 
         if existing_doc is not None:
-            # Force re-ingestion reuses one record (BH-019, BH-067).
-            # Validate its current lifecycle under the database lock below.
+            self._refuse_retype_out_of_scope(
+                existing_doc, field_updates.get("doc_type", existing_doc.doc_type)
+            )
+            # Force re-ingestion: reuse existing record (BH-019, BH-067).
+            # The pre-merged field_updates carry the full metadata into
+            # this single update_document call.
             updates: dict[str, object] = {
                 "pipeline_status": PipelineStatus.PROJECTION_COMPLETE.value,
                 "pipeline_error": None,
@@ -2321,8 +2328,10 @@ class IngestionService:
                 # them would silently adopt an out-of-band change as the expected
                 # state -- exactly the drift the integrity audit exists to report.
                 updates["stored_content_hash"] = stored_hash
+            updates.update(field_updates)
             # Tier3 metadata override (caller authority on force-reingest,
-            # CAS-ADR-021). Validate against the locked effective type below.
+            # CAS-ADR-021). Pre-validated above against the resolved
+            # doc_type's schema; storage replacement is top-level.
             # Resolved tier3 may come from caller or from the adapter's
             # filename extraction; caller wins per the precedence above.
             if final_tier3 is not None:
@@ -2354,53 +2363,37 @@ class IngestionService:
                 existing_doc.model_copy(update={"adapter_version": projection.adapter_version}),
                 merged_config,
             )
-            pred_id = (
-                predecessor.id
+            # Check the predecessor and commit the supersede under one lock.
+            # A direct edge insert can still race the separate document write.
+            lock = (
+                self._locks.lock(predecessor.id)
                 if predecessor is not None and self._lifecycle_service is not None
-                else None
+                else contextlib.nullcontext()
             )
-            lock = self._locks.lock(pred_id) if pred_id else contextlib.nullcontext()
             async with lock:
                 transition = None
-                token = request.expected_head_version
-                stale = None
+                if predecessor is not None and self._lifecycle_service is not None:
+                    fresh_pred = await self._store.get_document(predecessor.id)
+                    if fresh_pred is None:
+                        raise DocumentNotFoundError(predecessor.id)
+                    if request.expected_head_version is not None:
+                        token = request.expected_head_version
+                        if fresh_pred.version_token != token:
+                            head = await self._stale_chain_head(fresh_pred)
+                            raise StaleChainHeadError(
+                                predecessor_id=fresh_pred.id,
+                                expected_head_version=token,
+                                current_head_id=head.id,
+                                current_head_version=head.version_token,
+                            )
+                    transition = await self._prepare_forced_supersede(
+                        fresh_pred, existing_doc.id, provenance_hash, modified_by=writer
+                    )
+
                 try:
-                    async with self._store.reingest_atomic(existing_doc.id, pred_id) as locked:
-                        reused = locked.reused
-                        if reused is None:
-                            raise DocumentNotFoundError(existing_doc.id)
-                        fresh_pred = locked.predecessor
-                        fields = merged_fields(reused, fresh_pred if pred_id else predecessor)
-                        effective_type = fields.get("doc_type", reused.doc_type)
-                        payload = final_tier3
-                        if payload is None and effective_type != reused.doc_type:
-                            payload = reused.tier3_metadata or {}
-                        if payload is not None:
-                            self._validate_tier3_payload(effective_type, payload)
-                            await require_active_unique_keys(
-                                locked, self._config, effective_type, set_fields(payload)
-                            )
-                        self._refuse_retype_out_of_scope(reused, effective_type)
-                        updates.update(fields)
-                        if pred_id is not None:
-                            if fresh_pred is None:
-                                raise DocumentNotFoundError(pred_id)
-                            if token is not None and fresh_pred.version_token != token:
-                                stale = fresh_pred
-                            else:
-                                transition = self._prepare_forced_supersede(
-                                    fresh_pred,
-                                    reused.id,
-                                    provenance_hash,
-                                    existing_edge_id=locked.existing_edge_id,
-                                    modified_by=writer,
-                                )
-                        if stale is None:
-                            doc = await locked.write(
-                                updates,
-                                transition.predecessor_updates if transition else None,
-                                transition.edge if transition else None,
-                            )
+                    doc = await self._store.update_document(
+                        existing_doc.id, updates, processing_stage="indexing"
+                    )
                 except Tier3UniqueViolation as exc:
                     raise Tier3UniqueConstraintViolation(
                         doc_type=exc.doc_type,
@@ -2408,36 +2401,30 @@ class IngestionService:
                         colliding_value=exc.colliding_value,
                         existing_document_id=exc.existing_document_id,
                     ) from exc
-                except NaturalKeyConflict as exc:
-                    existing = await self._store.find_edge_by_natural_key(
-                        existing_doc.id, pred_id, "supersedes"
-                    )
-                    raise SupersedesEdgeExistsError(
-                        pred_id,
-                        existing_doc.id,
-                        existing.id if existing else None,
-                        fresh_pred.lifecycle_status,
-                    ) from exc
 
-                # Resolve the latest head only after returning the transaction's
-                # connection. The walk performs its own store reads.
-                if stale is not None:
-                    head = await self._stale_chain_head(stale)
-                    raise StaleChainHeadError(
-                        predecessor_id=stale.id,
-                        expected_head_version=token,
-                        current_head_id=head.id,
-                        current_head_version=head.version_token,
-                    )
                 if transition is not None:
+                    try:
+                        await self._store.supersede_atomic(
+                            fresh_pred.id, transition.predecessor_updates, transition.edge
+                        )
+                    except NaturalKeyConflict as exc:
+                        existing = await self._store.find_edge_by_natural_key(
+                            doc.id, fresh_pred.id, "supersedes"
+                        )
+                        raise SupersedesEdgeExistsError(
+                            fresh_pred.id,
+                            doc.id,
+                            existing.id if existing else None,
+                            fresh_pred.lifecycle_status,
+                            updated_document_id=doc.id,
+                        ) from exc
                     new_pred_lifecycle = transition.predecessor_updates.get("lifecycle_status")
                     if new_pred_lifecycle is not None:
                         await self._content_store.update_chunk_metadata(
-                            pred_id, {"lifecycle_status": new_pred_lifecycle}
+                            fresh_pred.id, {"lifecycle_status": new_pred_lifecycle}
                         )
             is_new = False
         else:
-            field_updates = merged_fields(None, predecessor)
             # New document. When a predecessor is being superseded the
             # doc insert + predecessor lifecycle flip + supersedes edge
             # commit as a single database transaction (BH-136). This
@@ -2636,13 +2623,12 @@ class IngestionService:
         head = await self._store.get_document(heads[0])
         return head if head is not None else predecessor
 
-    def _prepare_forced_supersede(
+    async def _prepare_forced_supersede(
         self,
         predecessor: Document,
         successor_id: str,
         provenance_hash: str,
         *,
-        existing_edge_id: str | None,
         modified_by: str | None,
     ) -> "SupersedeTransition":
         """Check a reused successor against a freshly read predecessor without writing."""
@@ -2651,9 +2637,12 @@ class IngestionService:
         transition = self._lifecycle_service.prepare_supersede(
             predecessor, successor_id, modified_by=modified_by
         )
-        if existing_edge_id is not None:
+        existing = await self._store.find_edge_by_natural_key(
+            successor_id, predecessor.id, "supersedes"
+        )
+        if existing is not None:
             raise SupersedesEdgeExistsError(
-                predecessor.id, successor_id, existing_edge_id, predecessor.lifecycle_status
+                predecessor.id, successor_id, existing.id, predecessor.lifecycle_status
             )
         return transition
 
@@ -2788,30 +2777,19 @@ class IngestionService:
         resolved_doc_type = self._resolve_ingest_doc_type(
             request=request, parsed=parsed, predecessor=predecessor, reused=reused
         )
-        if request.force:
-            payload = request.tier3_metadata
-            if payload is None and reused is not None and resolved_doc_type != reused.doc_type:
-                payload = reused.tier3_metadata or {}
-            if payload is not None:
-                self._validate_tier3_payload(resolved_doc_type, payload)
-                await require_active_unique_keys(
-                    self._store, self._config, resolved_doc_type, set_fields(payload)
-                )
+        if request.tier3_metadata is not None and request.force:
+            self._validate_tier3_payload(resolved_doc_type, request.tier3_metadata)
+            await require_active_unique_keys(
+                self._store, self._config, resolved_doc_type, set_fields(request.tier3_metadata)
+            )
         if reused is not None:
             self._refuse_retype_out_of_scope(reused, resolved_doc_type)
             if predecessor is not None and self._lifecycle_service is not None:
                 fresh_pred = await self._store.get_document(predecessor.id)
                 if fresh_pred is None:
                     raise DocumentNotFoundError(predecessor.id)
-                existing = await self._store.find_edge_by_natural_key(
-                    reused.id, fresh_pred.id, "supersedes"
-                )
-                self._prepare_forced_supersede(
-                    fresh_pred,
-                    reused.id,
-                    provenance_hash,
-                    existing_edge_id=existing.id if existing else None,
-                    modified_by=None,
+                await self._prepare_forced_supersede(
+                    fresh_pred, reused.id, provenance_hash, modified_by=None
                 )
 
         return IngestPreview(

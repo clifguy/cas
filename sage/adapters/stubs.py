@@ -5,8 +5,7 @@ These return predictable results and require no external services.
 
 import math
 import re
-from collections.abc import AsyncIterator, Sequence
-from contextlib import asynccontextmanager
+from collections.abc import Sequence
 from datetime import datetime, timedelta, timezone
 
 from sage.adapters.interfaces import (
@@ -24,10 +23,7 @@ from sage.adapters.interfaces import (
     FacetFieldCounts,
     GraphStore,
     KeywordQueryParse,
-    LockedDocument,
-    LockedReingest,
     SearchResult,
-    SupersedeUpdates,
     Tier3FacetSpec,
 )
 from sage.models.coverage import (
@@ -1287,35 +1283,8 @@ class StubGraphStore(GraphStore):
                 return e
         return None
 
-    @asynccontextmanager
-    async def edit_atomic(self, document_id: str) -> AsyncIterator[LockedDocument]:
-        async def write(updates: dict) -> Document:
-            return await self.update_document(document_id, updates)
-
-        yield LockedDocument(
-            await self.get_document(document_id), write, self.tier3_unique_index_exists
-        )
-
-    @asynccontextmanager
-    async def reingest_atomic(
-        self, document_id: str, predecessor_id: str | None
-    ) -> AsyncIterator[LockedReingest]:
-        if predecessor_id is not None:
-            raise self._unsupported("reingest_atomic")
-
-        async def write(
-            updates: dict, predecessor_updates: dict | None, edge: Edge | None
-        ) -> Document:
-            if predecessor_updates is not None or edge is not None:
-                raise self._unsupported("reingest_atomic")
-            return await self.update_document(document_id, updates, processing_stage="indexing")
-
-        yield LockedReingest(
-            await self.get_document(document_id), None, None, write, self.tier3_unique_index_exists
-        )
-
     async def supersede_atomic(
-        self, predecessor_id: str, predecessor_updates: SupersedeUpdates, edge: Edge
+        self, predecessor_id: str, predecessor_updates: dict, edge: Edge
     ) -> Document | None:
         raise self._unsupported("supersede_atomic")
 

@@ -12,7 +12,6 @@ from sage.adapters.interfaces import (
     EdgeTypeNotDefined,
     EdgeTypeNotWritable,
     GraphStore,
-    MissingEdgeEndpoint,
     NaturalKeyConflict,
 )
 from sage.api.errors import (
@@ -686,10 +685,7 @@ class GraphOpsService:
                     dry_run=False,
                 )
 
-            try:
-                stored_edge, created = await self._store.insert_edge(edge, on_conflict=on_conflict)
-            except MissingEdgeEndpoint as exc:
-                raise DocumentNotFoundError(exc.document_id) from exc
+            stored_edge, created = await self._store.insert_edge(edge, on_conflict=on_conflict)
             return LinkResponse(
                 edge=stored_edge,
                 created=created,

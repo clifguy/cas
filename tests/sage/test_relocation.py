@@ -319,20 +319,20 @@ async def test_relocate_moves_the_head_and_records_the_pointer_together(
     # exactly the window -- a document in the relocated state naming no
     # destination -- that "in the same call" exists to close.
     writes: list[dict] = []
-    original_update = graph_store._exec_update_document
+    original_update = graph_store.update_document
 
-    async def recording_update(conn, document_id: str, updates: dict, **kwargs):
+    async def recording_update(document_id: str, updates: dict):
         writes.append(dict(updates))
-        return await original_update(conn, document_id, updates, **kwargs)
+        return await original_update(document_id, updates)
 
-    graph_store._exec_update_document = recording_update
+    graph_store.update_document = recording_update
     destination = _destination_pointer(source_content_hash=doc.source_content_hash)
     try:
         await lifecycle_service._set_lifecycle(
             doc.id, SetLifecycleRequest(action="relocate", relocated_to=destination)
         )
     finally:
-        graph_store._exec_update_document = original_update
+        graph_store.update_document = original_update
 
     assert len(writes) == 1, "the state and the pointer must move in one write, not two"
     assert "lifecycle_status" in writes[0]

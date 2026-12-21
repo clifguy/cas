@@ -1608,17 +1608,7 @@ class _MockGraphState:
                 and existing.target_id == edge.target_id
                 and existing.edge_type == edge.edge_type
             ):
-                if callable(predecessor_updates):
-                    updates = predecessor_updates(self.docs[predecessor_id], existing.id)
-                    if updates is not None:
-                        await self.update_document(predecessor_id, updates)
-                    return self.docs[predecessor_id]
                 raise NaturalKeyConflict(edge.source_id, edge.target_id, edge.edge_type)
-        if callable(predecessor_updates):
-            predecessor_updates = predecessor_updates(self.docs[predecessor_id], None)
-        if predecessor_updates is None:
-            self.edges[edge.id] = edge
-            return self.docs[predecessor_id]
         await self.update_document(predecessor_id, predecessor_updates)
         self.edges[edge.id] = edge
         self.superseded_commits.append((predecessor_id, predecessor_updates, edge))
@@ -2009,7 +1999,7 @@ class TestChainRepair:
     @pytest.mark.asyncio
     async def test_chain_repair_link_request_stamps_version_chain(self):
         """T5. Version-chain inference passes rationale_kind=VERSION_CHAIN
-        on both replacement edges submitted to supersede_atomic. Without this,
+        on the LinkRequest it submits to _create_edge. Without this,
         the auto-inferred edge lands with the default 'manual' kind, the
         rationale-text prefix becomes load-bearing again, and the index
         added by cannot be used to identify version-chain edges.
@@ -2051,12 +2041,12 @@ class TestChainRepair:
         )
 
         supersedes_requests = [
-            r for r in state.edges.values() if r.edge_type == EdgeType.SUPERSEDES
+            r for r in state.added_link_requests if r.edge_type == EdgeType.SUPERSEDES
         ]
-        assert {e.target_id for e in supersedes_requests} == {V1_ID, "eeeeeeee_doc_new_1"}
+        assert supersedes_requests, "chain repair should issue at least one supersedes link"
         for req in supersedes_requests:
             assert req.rationale_kind == RationaleKind.VERSION_CHAIN, (
-                f"chain-repair edge must carry rationale_kind=version_chain; "
+                f"chain-repair LinkRequest must carry rationale_kind=version_chain; "
                 f"got {req.rationale_kind!r} (rationale={req.rationale!r})"
             )
 

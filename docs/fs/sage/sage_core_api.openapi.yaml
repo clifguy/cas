@@ -962,9 +962,11 @@ paths:
 
 
             `supersedes_edge_exists`: forced re-ingest refuses an existing edge
-            before writing. A conflict during the write rolls back both the
-            reused document update and the predecessor transition.
-            `existing_edge_id` identifies the edge at lookup and is null if absent.
+            before changing the reused document. The predecessor's lifecycle
+            is unchanged. If another writer creates the edge between check and
+            commit, the message says the reused document was updated and names
+            `recompute_pipeline` to finish its pipeline. `existing_edge_id`
+            identifies the edge at lookup and is null if absent.
 
 
             `stale_chain_head`: `expected_head_version` was supplied

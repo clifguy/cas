@@ -10,7 +10,7 @@ port depends only on the models leaf, never on a concrete store module.
 """
 
 from abc import ABC, abstractmethod
-from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
+from collections.abc import AsyncIterator, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import datetime, timedelta
@@ -885,17 +885,6 @@ class AbstractionProvider(ABC):
         """
 
 
-SupersedeUpdates = dict | Callable[[Document, str | None], dict | None]
-
-
-class MissingEdgeEndpoint(Exception):
-    """An endpoint disappeared before the ordered row locks were acquired."""
-
-    def __init__(self, document_id: str) -> None:
-        self.document_id = document_id
-        super().__init__(f"No such document: {document_id}")
-
-
 class NaturalKeyConflict(Exception):
     """Storage-layer signal that an edge or staging-edge natural-key triple
     ``(source_id, target_id, edge_type)`` already exists.
@@ -1134,26 +1123,6 @@ class Tier3FacetSpec:
     name: str
     field: str
     doc_types: tuple[str, ...]
-
-
-@dataclass(frozen=True)
-class LockedDocument:
-    """Single-row edit. Both callbacks use the connection holding the row."""
-
-    document: Document | None
-    write: Callable[[dict], Awaitable[Document]]
-    tier3_unique_index_exists: Callable[[str, str], Awaitable[bool]]
-
-
-@dataclass(frozen=True)
-class LockedReingest:
-    """Fresh rows and a write bound to the transaction holding their locks."""
-
-    reused: Document | None
-    predecessor: Document | None
-    existing_edge_id: str | None
-    write: Callable[[dict, dict | None, Edge | None], Awaitable[Document]]
-    tier3_unique_index_exists: Callable[[str, str], Awaitable[bool]]
 
 
 class GraphStore(ABC):
@@ -1436,38 +1405,10 @@ class GraphStore(ABC):
         """Look up an edge by its (source, target, type) natural key."""
 
     @abstractmethod
-    @asynccontextmanager
-    async def edit_atomic(self, document_id: str) -> AsyncIterator[LockedDocument]:
-        """Validate and write one metadata or lifecycle edit under the same row lock."""
-        raise NotImplementedError
-        yield
-
-    @abstractmethod
-    @asynccontextmanager
-    async def reingest_atomic(
-        self, document_id: str, predecessor_id: str | None
-    ) -> AsyncIterator[LockedReingest]:
-        """Lock both rows in id order. Validate and write once inside this scope.
-
-        Missing rows are None. The write takes document updates, optional
-        predecessor updates and the matching edge. Any failure rolls back
-        the entire admission. Do not borrow another connection inside.
-        """
-        raise NotImplementedError
-        yield
-
-    @abstractmethod
     async def supersede_atomic(
-        self, predecessor_id: str, predecessor_updates: SupersedeUpdates, edge: Edge
+        self, predecessor_id: str, predecessor_updates: dict, edge: Edge
     ) -> Document | None:
-        """Atomically mark a predecessor superseded and ensure the supersedes edge.
-
-        A callback receives the locked predecessor and existing edge id (or None).
-        The existing edge is protected from deletion through commit.
-        Returning None ensures the edge without changing lifecycle state.
-        Returning updates accepts convergence on that edge. Raise NaturalKeyConflict
-        to reject a duplicate. Plain updates always require a new edge.
-        MissingEdgeEndpoint signals loss of either endpoint before locking.
+        """Atomically mark a predecessor superseded and insert the supersedes edge.
 
         Raises ValueError before opening a transaction if the edge endpoints are equal.
         """

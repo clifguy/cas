@@ -4,6 +4,5 @@ summary: >-
   updating a reused document. No error codes change.
 for_callers: >-
   Forced previews now report supersede refusals except a stale head.
-  The reused document update and supersession commit or roll back together.
-  Forced type changes also validate retained Tier-3 fields. Competing
-  metadata and lifecycle edits check the latest committed document.
+  If a concurrent edge blocks the commit after the document was updated,
+  the message directs you to run recompute_pipeline on that document.

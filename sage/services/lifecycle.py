@@ -6,16 +6,10 @@ error response.
 """
 
 import uuid
-from contextlib import nullcontext
 from dataclasses import dataclass
 from datetime import datetime, timezone
 
-from sage.adapters.interfaces import (
-    ContentStore,
-    GraphStore,
-    MissingEdgeEndpoint,
-    NaturalKeyConflict,
-)
+from sage.adapters.interfaces import ContentStore, GraphStore, NaturalKeyConflict
 from sage.api.errors import (
     DocumentNotFoundError,
     InvalidActionError,
@@ -138,229 +132,204 @@ class LifecycleService:
             SupersedesEdgeExistsError: the supersede would duplicate an edge.
         """
         async with self._locks.lock(document_id):
-            # Supersession takes both endpoint locks in id order inside supersede_atomic.
-            async with (
-                nullcontext()
-                if request.dry_run or request.action == "supersede"
-                else self._store.edit_atomic(document_id)
-            ) as edit:
-                doc = edit.document if edit else await self._store.get_document(document_id)
-                if doc is None:
-                    raise DocumentNotFoundError(document_id)
+            doc = await self._store.get_document(document_id)
+            if doc is None:
+                raise DocumentNotFoundError(document_id)
 
-                def validated_state(doc: Document) -> str:
-                    # Validate action is known (400 vs 409 distinction). Both
-                    # questions are asked for the document's doc_type, so an action
-                    # scoped away from it is unknown here (CAS-ADR-054).
-                    scope = document_scope(doc.doc_type)
-                    if not self._table.is_known_action(request.action, scope):
-                        raise InvalidActionError(request.action, self._table.known_actions(scope))
+            # Validate action is known (400 vs 409 distinction). Both
+            # questions are asked for the document's doc_type, so an action
+            # scoped away from it is unknown here (CAS-ADR-054).
+            scope = document_scope(doc.doc_type)
+            if not self._table.is_known_action(request.action, scope):
+                raise InvalidActionError(request.action, self._table.known_actions(scope))
 
-                    # Validate transition from current state
-                    result = self._table.validate_transition(
-                        doc.lifecycle_status, request.action, scope
+            # Validate transition from current state
+            result = self._table.validate_transition(doc.lifecycle_status, request.action, scope)
+            if result is None:
+                valid = self._table.get_valid_actions(doc.lifecycle_status, scope)
+                raise InvalidLifecycleTransitionError(
+                    doc.lifecycle_status,
+                    request.action,
+                    valid,
+                    pipeline_status=doc.pipeline_status.value if doc.pipeline_status else None,
+                )
+
+            to_state, creates_edge = result
+
+            # Keyed on the state the transition lands in, not on the
+            # action's name. The invariant is a property of the state --
+            # a document resting in it names where it went -- so an
+            # action-keyed guard holds only for as long as one action can
+            # reach the state, which is a vault's configuration to decide
+            # rather than this code's. The configuration validator
+            # reserves the action and the state to each other, and this
+            # reads the state so the two cannot drift apart.
+            lands_in_relocated = to_state == RELOCATED_STATE
+
+            # The reservation itself, enforced before either write branch
+            # rather than only on the one that carries the pointer. The
+            # configuration validator refuses a table that breaks it, but
+            # an already-on-disk table loads leniently, so a vault can be
+            # serving one now -- and a `supersede` row landing in the
+            # state would otherwise pass the pointer check and then take
+            # the supersede branch, which builds its own update and never
+            # writes a pointer, leaving exactly the document the state
+            # exists to rule out and no action able to repair it.
+            validate_relocation_landing(doc.lifecycle_status, request.action, to_state)
+            if request.action == RELOCATION_ACTION and not lands_in_relocated:
+                raise ReservedTransitionError(
+                    doc.lifecycle_status,
+                    request.action,
+                    to_state,
+                    f"'{RELOCATION_ACTION}' may land a document only in "
+                    f"'{RELOCATED_STATE}'; landing it elsewhere would stamp a "
+                    "relocation pointer onto a document that has not relocated",
+                )
+
+            # Checked before any write, so a relocation that cannot record
+            # where the document went leaves the document exactly as it
+            # was. The state and the pointer travel together or not at
+            # all: a document resting in the relocated state with nothing
+            # naming its destination is the one shape the state exists to
+            # rule out (CAS-ADR-050).
+            if lands_in_relocated and request.relocated_to is None:
+                raise MissingFieldError("relocated_to", "relocate requires relocated_to")
+
+            # The converse, and checked here for the same reason: a
+            # qualifier supplied with a transition that does not take it
+            # is a caller who believes the call does something it does
+            # not. Accepting it silently would return a success that
+            # confirms the belief. Both are refused before any write.
+            if request.action != "supersede" and request.successor_id is not None:
+                raise UnexpectedFieldError("successor_id", request.action, "supersede")
+            if not lands_in_relocated and request.relocated_to is not None:
+                raise UnexpectedFieldError("relocated_to", request.action, RELOCATION_ACTION)
+
+            # A relocation moves a document without modifying it, so the
+            # pointer names the bytes that travelled and each side checks
+            # that against what it can account for locally (CAS-ADR-050).
+            #
+            # The origin accounts for either digest it records. It cannot
+            # know which of its two byte-sets the caller took: a caller
+            # still holding the file it originally ingested relocates
+            # that, while a caller that does not fetches what the vault
+            # serves, which is the retained copy. Under a binding that
+            # rewrites its copy at rest (CAS-ADR-043) the second is the
+            # ordinary case -- an Office package carries that store's own
+            # enrichment, so the two digests differ by design and the only
+            # byte channel out serves the stamped copy. Admitting the
+            # provenance digest alone would refuse every relocation out of
+            # such a vault while the integrity audit reported the document
+            # healthy. Two known values is not any value: a digest
+            # matching neither is still refused.
+            #
+            # Nothing is followed and nothing is read from the counterpart:
+            # a caller-supplied value is tested against this record, which
+            # is what keeps the check available across deployments and
+            # leaves the no-engine-follows-a-pointer rule intact.
+            #
+            # Below the qualifier refusals rather than above them, because
+            # a call supplying a field the action does not take has not yet
+            # described a coherent operation, and answering its digest
+            # first would answer a question it did not ask. Still above
+            # every write, on the same reasoning as those refusals.
+            if lands_in_relocated:
+                accounted = {doc.source_content_hash}
+                if doc.stored_content_hash is not None:
+                    accounted.add(doc.stored_content_hash)
+                if request.relocated_to.source_content_hash not in accounted:
+                    raise RelocationProvenanceMismatchError(
+                        "relocated_to",
+                        request.relocated_to.source_content_hash,
+                        doc.source_content_hash,
+                        also_accounted=(
+                            doc.stored_content_hash
+                            if doc.stored_content_hash != doc.source_content_hash
+                            else None
+                        ),
                     )
-                    if result is None:
-                        valid = self._table.get_valid_actions(doc.lifecycle_status, scope)
-                        raise InvalidLifecycleTransitionError(
-                            doc.lifecycle_status,
-                            request.action,
-                            valid,
-                            pipeline_status=doc.pipeline_status.value
-                            if doc.pipeline_status
-                            else None,
-                        )
 
-                    to_state, _ = result
-                    validate_relocation_landing(doc.lifecycle_status, request.action, to_state)
-                    return to_state
+            created_edge: Edge | None = None
 
-                to_state = validated_state(doc)
+            # Supersede-specific validation (BH-016, BH-017) and atomic commit.
+            # The lifecycle flip and the supersedes edge insert run in a
+            # single database transaction so a mid-operation failure cannot
+            # leave the predecessor archived without the corresponding
+            # edge (BH-135).
+            if request.action == "supersede":
+                if not request.successor_id:
+                    raise MissingFieldError("successor_id", "supersede requires successor_id")
+                if request.successor_id == document_id:
+                    raise SelfReferentialEdgeError(document_id)
+                new_doc = await self._store.get_document(request.successor_id)
+                if new_doc is None:
+                    raise DocumentNotFoundError(request.successor_id)
 
-                # Keyed on the state the transition lands in, not on the
-                # action's name. The invariant is a property of the state --
-                # a document resting in it names where it went -- so an
-                # action-keyed guard holds only for as long as one action can
-                # reach the state, which is a vault's configuration to decide
-                # rather than this code's. The configuration validator
-                # reserves the action and the state to each other, and this
-                # reads the state so the two cannot drift apart.
-                lands_in_relocated = to_state == RELOCATED_STATE
-
-                if request.action == RELOCATION_ACTION and not lands_in_relocated:
-                    raise ReservedTransitionError(
-                        doc.lifecycle_status,
-                        request.action,
-                        to_state,
-                        f"'{RELOCATION_ACTION}' may land a document only in "
-                        f"'{RELOCATED_STATE}'; landing it elsewhere would stamp a "
-                        "relocation pointer onto a document that has not relocated",
+                now = datetime.now(timezone.utc)
+                predecessor_updates = {
+                    "lifecycle_status": to_state,
+                    "updated_at": now.isoformat(),
+                    **modifier_fields(self._writer(modified_by)),
+                }
+                if request.dry_run:
+                    existing = await self._store.find_edge_by_natural_key(
+                        request.successor_id, document_id, "supersedes"
                     )
-
-                # Checked before any write, so a relocation that cannot record
-                # where the document went leaves the document exactly as it
-                # was. The state and the pointer travel together or not at
-                # all: a document resting in the relocated state with nothing
-                # naming its destination is the one shape the state exists to
-                # rule out (CAS-ADR-050).
-                if lands_in_relocated and request.relocated_to is None:
-                    raise MissingFieldError("relocated_to", "relocate requires relocated_to")
-
-                # The converse, and checked here for the same reason: a
-                # qualifier supplied with a transition that does not take it
-                # is a caller who believes the call does something it does
-                # not. Accepting it silently would return a success that
-                # confirms the belief. Both are refused before any write.
-                if request.action != "supersede" and request.successor_id is not None:
-                    raise UnexpectedFieldError("successor_id", request.action, "supersede")
-                if not lands_in_relocated and request.relocated_to is not None:
-                    raise UnexpectedFieldError("relocated_to", request.action, RELOCATION_ACTION)
-
-                # A relocation moves a document without modifying it, so the
-                # pointer names the bytes that travelled and each side checks
-                # that against what it can account for locally (CAS-ADR-050).
-                #
-                # The origin accounts for either digest it records. It cannot
-                # know which of its two byte-sets the caller took: a caller
-                # still holding the file it originally ingested relocates
-                # that, while a caller that does not fetches what the vault
-                # serves, which is the retained copy. Under a binding that
-                # rewrites its copy at rest (CAS-ADR-043) the second is the
-                # ordinary case -- an Office package carries that store's own
-                # enrichment, so the two digests differ by design and the only
-                # byte channel out serves the stamped copy. Admitting the
-                # provenance digest alone would refuse every relocation out of
-                # such a vault while the integrity audit reported the document
-                # healthy. Two known values is not any value: a digest
-                # matching neither is still refused.
-                #
-                # Nothing is followed and nothing is read from the counterpart:
-                # a caller-supplied value is tested against this record, which
-                # is what keeps the check available across deployments and
-                # leaves the no-engine-follows-a-pointer rule intact.
-                #
-                # Below the qualifier refusals rather than above them, because
-                # a call supplying a field the action does not take has not yet
-                # described a coherent operation, and answering its digest
-                # first would answer a question it did not ask. Still above
-                # every write, on the same reasoning as those refusals.
-                if lands_in_relocated:
-                    accounted = {doc.source_content_hash}
-                    if doc.stored_content_hash is not None:
-                        accounted.add(doc.stored_content_hash)
-                    if request.relocated_to.source_content_hash not in accounted:
-                        raise RelocationProvenanceMismatchError(
-                            "relocated_to",
-                            request.relocated_to.source_content_hash,
-                            doc.source_content_hash,
-                            also_accounted=(
-                                doc.stored_content_hash
-                                if doc.stored_content_hash != doc.source_content_hash
-                                else None
-                            ),
+                    if existing is not None:
+                        raise SupersedesEdgeExistsError(
+                            document_id, request.successor_id, existing.id, doc.lifecycle_status
                         )
-
-                created_edge: Edge | None = None
-
-                # Supersede-specific validation (BH-016, BH-017) and atomic commit.
-                # The lifecycle flip and the supersedes edge insert run in a
-                # single database transaction so a mid-operation failure cannot
-                # leave the predecessor archived without the corresponding
-                # edge (BH-135).
-                if request.action == "supersede":
-                    if not request.successor_id:
-                        raise MissingFieldError("successor_id", "supersede requires successor_id")
-                    if request.successor_id == document_id:
-                        raise SelfReferentialEdgeError(document_id)
-                    new_doc = await self._store.get_document(request.successor_id)
-                    if new_doc is None:
-                        raise DocumentNotFoundError(request.successor_id)
-
-                    now = datetime.now(timezone.utc)
-                    predecessor_updates = {
-                        "lifecycle_status": to_state,
-                        "updated_at": now.isoformat(),
-                        **modifier_fields(self._writer(modified_by)),
-                    }
-                    if request.dry_run:
+                # On dry-run, build the would-be edge with a
+                # sentinel id so callers can never mistake it for a
+                # persisted edge. On real-run, mint the real uuid up
+                # front so it can be returned alongside the document.
+                edge_id = _DRY_RUN_SENTINEL_EDGE_ID if request.dry_run else str(uuid.uuid4())
+                edge = Edge(
+                    id=edge_id,
+                    source_id=request.successor_id,
+                    target_id=document_id,
+                    edge_type=EdgeType.SUPERSEDES,
+                    resolution_policy=ResolutionPolicy.NONE,
+                    created_at=now,
+                    **edge_attribution(self._writer(modified_by)),
+                )
+                if request.dry_run:
+                    # Compute the would-be predecessor without persisting.
+                    # `model_copy` receives the raw `datetime` so Pydantic's
+                    # serializer does not warn on a string `updated_at`; the
+                    # store-bound dict keeps the ISO string it expects.
+                    updated_doc = doc.model_copy(update={**predecessor_updates, "updated_at": now})
+                    created_edge = edge
+                else:
+                    try:
+                        updated_doc = await self._store.supersede_atomic(
+                            document_id, predecessor_updates, edge
+                        )
+                    except NaturalKeyConflict as exc:
                         existing = await self._store.find_edge_by_natural_key(
                             request.successor_id, document_id, "supersedes"
                         )
-                        if existing is not None:
-                            raise SupersedesEdgeExistsError(
-                                document_id, request.successor_id, existing.id, doc.lifecycle_status
-                            )
-                    # On dry-run, build the would-be edge with a
-                    # sentinel id so callers can never mistake it for a
-                    # persisted edge. On real-run, mint the real uuid up
-                    # front so it can be returned alongside the document.
-                    edge_id = _DRY_RUN_SENTINEL_EDGE_ID if request.dry_run else str(uuid.uuid4())
-                    edge = Edge(
-                        id=edge_id,
-                        source_id=request.successor_id,
-                        target_id=document_id,
-                        edge_type=EdgeType.SUPERSEDES,
-                        resolution_policy=ResolutionPolicy.NONE,
-                        created_at=now,
-                        **edge_attribution(self._writer(modified_by)),
-                    )
-                    if request.dry_run:
-                        # Compute the would-be predecessor without persisting.
-                        # `model_copy` receives the raw `datetime` so Pydantic's
-                        # serializer does not warn on a string `updated_at`; the
-                        # store-bound dict keeps the ISO string it expects.
-                        updated_doc = doc.model_copy(
-                            update={**predecessor_updates, "updated_at": now}
-                        )
-                        created_edge = edge
-                    else:
-
-                        def prepare(locked: Document, existing_id: str | None) -> dict:
-                            nonlocal doc
-                            doc = locked
-                            state = validated_state(locked)
-                            if existing_id is not None:
-                                raise NaturalKeyConflict(
-                                    edge.source_id, document_id, edge.edge_type
-                                )
-                            return {
-                                **predecessor_updates,
-                                "lifecycle_status": state,
-                                "updated_at": datetime.now(timezone.utc).isoformat(),
-                            }
-
-                        try:
-                            updated_doc = await self._store.supersede_atomic(
-                                document_id, prepare, edge
-                            )
-                            to_state = updated_doc.lifecycle_status
-                        except MissingEdgeEndpoint as exc:
-                            raise DocumentNotFoundError(exc.document_id) from exc
-                        except NaturalKeyConflict as exc:
-                            existing = await self._store.find_edge_by_natural_key(
-                                request.successor_id, document_id, "supersedes"
-                            )
-                            raise SupersedesEdgeExistsError(
-                                document_id,
-                                request.successor_id,
-                                existing.id if existing else None,
-                                doc.lifecycle_status,
-                            ) from exc
-                        created_edge = edge
+                        raise SupersedesEdgeExistsError(
+                            document_id,
+                            request.successor_id,
+                            existing.id if existing else None,
+                            doc.lifecycle_status,
+                        ) from exc
+                    created_edge = edge
+            else:
+                # Non-supersede actions: single-row update is naturally atomic.
+                now = datetime.now(timezone.utc)
+                updates: dict = {
+                    "lifecycle_status": to_state,
+                    "updated_at": now.isoformat(),
+                    **modifier_fields(self._writer(modified_by)),
+                }
+                if lands_in_relocated:
+                    updates["relocated_to"] = request.relocated_to
+                if request.dry_run:
+                    updated_doc = doc.model_copy(update={**updates, "updated_at": now})
                 else:
-                    # Ordinary actions hold the document lock from validation through write.
-                    now = datetime.now(timezone.utc)
-                    updates: dict = {
-                        "lifecycle_status": to_state,
-                        "updated_at": now.isoformat(),
-                        **modifier_fields(self._writer(modified_by)),
-                    }
-                    if lands_in_relocated:
-                        updates["relocated_to"] = request.relocated_to
-                    if request.dry_run:
-                        updated_doc = doc.model_copy(update={**updates, "updated_at": now})
-                    else:
-                        updated_doc = await edit.write(updates)
+                    updated_doc = await self._store.update_document(document_id, updates)
 
             # Sync the new lifecycle_status to the chunk store so its
             # pre-filter pushdown stays accurate after the
@@ -619,25 +588,10 @@ class LifecycleService:
             "updated_at": now.isoformat(),
             **modifier_fields(self._writer(modified_by)),
         }
-        edge = self._supersede_edge(
-            predecessor.id, successor_id, now, rationale, rationale_kind, modified_by
-        )
-        return SupersedeTransition(predecessor_updates=predecessor_updates, edge=edge)
-
-    def _supersede_edge(
-        self,
-        predecessor_id: str,
-        successor_id: str,
-        now: datetime,
-        rationale: str | None,
-        rationale_kind: RationaleKind,
-        modified_by: str | None = None,
-    ) -> Edge:
-        """Build the same attributed edge whether or not a transition is needed."""
-        return Edge(
+        edge = Edge(
             id=str(uuid.uuid4()),
             source_id=successor_id,
-            target_id=predecessor_id,
+            target_id=predecessor.id,
             edge_type=EdgeType.SUPERSEDES,
             resolution_policy=ResolutionPolicy.NONE,
             created_at=now,
@@ -645,3 +599,4 @@ class LifecycleService:
             rationale_kind=rationale_kind,
             **edge_attribution(self._writer(modified_by)),
         )
+        return SupersedeTransition(predecessor_updates=predecessor_updates, edge=edge)

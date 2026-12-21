@@ -18,12 +18,9 @@ These tests pin three properties:
   one condition.
 """
 
-import asyncio
 import copy
-from contextlib import asynccontextmanager
 from pathlib import Path
 from types import SimpleNamespace
-from uuid import uuid4
 
 import pytest
 import yaml
@@ -785,16 +782,11 @@ async def test_default_scaffold_still_rejects_an_unconfigured_action_from_comple
 
 
 async def test_forced_reingest_over_an_existing_supersedes_edge_reports_the_typed_error(
-    forced_pair, graph_store, monkeypatch
+    forced_pair, graph_store
 ):
     service, req, old, new = forced_pair
     await _seed_supersedes_chain(graph_store, [old.id, new.id])
     edge = await graph_store.find_edge_by_natural_key(new.id, old.id, "supersedes")
-
-    async def unexpected_update(*args, **kwargs):
-        pytest.fail("an existing edge must be refused before any write")
-
-    monkeypatch.setattr(graph_store, "_exec_update_document", unexpected_update)
     with pytest.raises(SAGEError) as err:
         await service.ingest(req)
     assert (err.value.code, err.value.status_code) == ("supersedes_edge_exists", 409)
@@ -895,62 +887,56 @@ async def test_forced_success(forced_pair, graph_store, stub_content_store, matc
     assert chunks and all(c.lifecycle_status == "archived" for c in chunks)
 
 
-async def test_forced_without_predecessor(forced_pair, graph_store, monkeypatch):
+async def test_forced_without_predecessor(forced_pair, graph_store):
     service, req, old, new = forced_pair
-    update = graph_store._exec_update_document
-    seen = []
-
-    async def observe(conn, doc_id, *args, **kwargs):
-        if kwargs.get("processing_stage") == "indexing":
-            await _assert_locked(graph_store, doc_id)
-            seen.append(doc_id)
-        return await update(conn, doc_id, *args, **kwargs)
-
-    monkeypatch.setattr(graph_store, "_exec_update_document", observe)
     result = await service.ingest(req.model_copy(update={"predecessor_id": None}))
     assert result.document.id == new.id
-    assert seen == [new.id]
     assert (await graph_store.get_document(new.id)).version_token != new.version_token
     assert (await graph_store.get_document(old.id)).model_dump() == old.model_dump()
 
 
 async def _late_refusal(forced_pair, graph_store, monkeypatch):
     service, req, old, new = forced_pair
-    # Both endpoints are locked, so inject the conflicting row on the same
-    # connection. PostgreSQL raises the real unique violation on the second insert.
-    insert = graph_store._exec_insert_edge
+    commit = graph_store.supersede_atomic
 
-    async def conflict(conn, edge):
-        await insert(conn, edge.model_copy(update={"id": str(uuid4())}))
-        await insert(conn, edge)
+    async def race(*args, **kwargs):
+        monkeypatch.setattr(graph_store, "supersede_atomic", commit)
+        await _seed_supersedes_chain(graph_store, [old.id, new.id])
+        return await commit(*args, **kwargs)
 
-    monkeypatch.setattr(graph_store, "_exec_insert_edge", conflict)
+    monkeypatch.setattr(graph_store, "supersede_atomic", race)
     with pytest.raises(SAGEError) as err:
         await service.ingest(req)
     assert err.value.code == "supersedes_edge_exists"
-    assert err.value.status_code == 409
+    edge = await graph_store.find_edge_by_natural_key(new.id, old.id, "supersedes")
     assert err.value.detail == {
         "predecessor_id": old.id,
         "successor_id": new.id,
         "current_state": "active",
-        "existing_edge_id": None,
+        "existing_edge_id": edge.id,
     }
-    assert await graph_store.find_edge_by_natural_key(new.id, old.id, "supersedes") is None
     assert (await graph_store.get_document(old.id)).model_dump() == old.model_dump()
+    doc = await graph_store.get_document(new.id)
+    assert doc.version_token != new.version_token and doc.pipeline_status == "projection_complete"
     return err.value
 
 
 async def test_forced_late_message(forced_pair, graph_store, monkeypatch):
-    error = await _late_refusal(forced_pair, graph_store, monkeypatch)
-    assert "updated" not in error.message and "recompute_pipeline" not in error.message
+    late_refusal = await _late_refusal(forced_pair, graph_store, monkeypatch)
+    _, _, _, new = forced_pair
+    assert new.id in late_refusal.message.split("was already present.")[-1]
+    assert "updated" in late_refusal.message and "recompute_pipeline" in late_refusal.message
 
 
 async def test_forced_late_recompute(forced_pair, graph_store, monkeypatch):
-    """Rollback leaves no interrupted admission for recompute to finish."""
     await _late_refusal(forced_pair, graph_store, monkeypatch)
     service, _, _, new = forced_pair
-    assert (await graph_store.get_document(new.id)).model_dump() == new.model_dump()
-    assert await service.recover_incomplete_documents() == 0
+    await service.recompute_pipeline(new.id)
+    settled = await await_pipeline_idle(graph_store, new.id, service=service)
+    assert settled.pipeline_status in (
+        "abstraction_complete",
+        "abstraction_skipped",
+    )
 
 
 def test_forced_published_refusals():
@@ -978,7 +964,7 @@ def test_forced_published_refusals():
     )
     for text in (route.responses[409]["description"], op["responses"]["409"]["description"]):
         assert "forced re-ingest updated" not in text
-        assert "rolls back" in text and "recompute_pipeline" not in text
+        assert "before" in text and "recompute_pipeline" in text
 
 
 async def test_forced_supersede_holds_predecessor_lock(
@@ -986,830 +972,26 @@ async def test_forced_supersede_holds_predecessor_lock(
 ):
     service, req, old, new = forced_pair
     lock = lock_manager.lock(old.id)
-    update = graph_store._exec_update_document
-    seen = []
+    events = []
 
-    async def observe(conn, doc_id, *args, **kwargs):
-        if kwargs.get("processing_stage") == "indexing":
-            assert lock.locked()
-            for endpoint in (new.id, old.id):
-                await _assert_locked(graph_store, endpoint)
-            seen.append(doc_id)
-        return await update(conn, doc_id, *args, **kwargs)
+    def observe(name, matches):
+        original = getattr(graph_store, name)
 
-    monkeypatch.setattr(graph_store, "_exec_update_document", observe)
+        async def call(*args, **kwargs):
+            if matches(*args, **kwargs):
+                events.append((name, lock.locked()))
+            return await original(*args, **kwargs)
+
+        monkeypatch.setattr(graph_store, name, call)
+
+    observe("get_document", lambda doc_id: doc_id == old.id)
+    observe("find_edge_by_natural_key", lambda *args, **kw: args == (new.id, old.id, "supersedes"))
+    observe("update_document", lambda *args, **kw: kw.get("processing_stage") == "indexing")
+    observe("supersede_atomic", lambda *args, **kw: True)
     await service.ingest(req)
-    assert seen == [new.id]
-
-
-async def _assert_locked(store, doc_id):
-    from psycopg.errors import LockNotAvailable
-
-    with pytest.raises(LockNotAvailable):
-        async with store._pool.connection() as other:
-            await other.execute("SELECT id FROM documents WHERE id=%s FOR UPDATE NOWAIT", (doc_id,))
-
-
-def _before_reuse(monkeypatch, store, change):
-    # Move a competing commit between initial resolution and authoritative reads.
-    original = store.reingest_atomic
-
-    @asynccontextmanager
-    async def interleave(*args, **kwargs):
-        monkeypatch.setattr(store, "reingest_atomic", original)
-        await change()
-        async with original(*args, **kwargs) as locked:
-            yield locked
-
-    monkeypatch.setattr(store, "reingest_atomic", interleave)
-
-
-@pytest.mark.parametrize("endpoint", ["old", "new"])
-async def test_forced_purged_endpoint(forced_pair, graph_store, monkeypatch, endpoint):
-    service, req, old, new = forced_pair
-    victim, other = (old, new) if endpoint == "old" else (new, old)
-    _before_reuse(monkeypatch, graph_store, lambda: graph_store.remove_document(victim.id))
-    with pytest.raises(SAGEError) as error:
-        await service.ingest(req)
-    assert error.value.code == "document_not_found" and victim.id in error.value.message
-    assert (await graph_store.get_document(other.id)).model_dump() == other.model_dump()
-
-
-@pytest.mark.parametrize(
-    "retype_first,token", [(True, False), (True, True), (False, False), (False, True)]
-)
-async def test_forced_competing_retype(
-    tmp_vault_dir,
-    graph_store,
-    lock_manager,
-    stub_content_store,
-    stub_embedding_provider,
-    stub_abstraction_provider,
-    minimal_vault_config_dict,
-    monkeypatch,
-    retype_first,
-    token,
-):
-    from tests.sage.test_lifecycle_doc_type_scoping import (
-        CONTROL_EXCEPTION,
-        WORK_ITEM,
-        _supersede_scoped,
-    )
-
-    settings = _supersede_scoped(minimal_vault_config_dict)
-    for rule in settings["lifecycle"]["transitions"]:
-        if rule["action"] == "supersede" and rule["from_state"] == "active":
-            rule["to_state"] = "blocked"
-    _, service = _build_services(
-        VaultConfig.model_validate(settings),
-        graph_store,
-        lock_manager,
-        stub_content_store,
-        stub_embedding_provider,
-        stub_abstraction_provider,
-    )
-    docs = []
-    for name in ("old.md", "new.md"):
-        _seed_file(tmp_vault_dir, name, f"# {name}\n\nBody of {name}.")
-        result = await service.ingest(
-            IngestRequest(
-                source=name, source_type=SourceType.MARKDOWN, metadata={"doc_type": WORK_ITEM}
-            )
-        )
-        docs.append(await await_pipeline_idle(graph_store, result.document.id, service=service))
-    old, new = docs
-    retype = IngestRequest(
-        source="old.md",
-        source_type=SourceType.MARKDOWN,
-        force=True,
-        metadata={"doc_type": CONTROL_EXCEPTION},
-    )
-    supersede = IngestRequest(
-        source="new.md",
-        source_type=SourceType.MARKDOWN,
-        force=True,
-        predecessor_id=old.id,
-        expected_head_version=old.version_token if token else None,
-    )
-    winner, loser = (retype, supersede) if retype_first else (supersede, retype)
-    # Competing processes share the database but have independent document locks.
-    _, competitor = _build_services(
-        VaultConfig.model_validate(settings),
-        graph_store,
-        type(lock_manager)(),
-        stub_content_store,
-        stub_embedding_provider,
-        stub_abstraction_provider,
-    )
-    _before_reuse(monkeypatch, graph_store, lambda: competitor.ingest(winner))
-    with pytest.raises(SAGEError) as err:
-        await service.ingest(loser)
-    current = await graph_store.get_document(old.id)
-    if retype_first:
-        assert err.value.code == ("stale_chain_head" if token else "supersede_target_not_active")
-        assert (current.doc_type, current.lifecycle_status) == (CONTROL_EXCEPTION, "active")
-        assert (await graph_store.get_document(new.id)).model_dump() == new.model_dump()
-        assert not await graph_store.get_edges_by_source(new.id)
-    else:
-        assert err.value.code == "lifecycle_state_not_applicable"
-        assert (current.doc_type, current.lifecycle_status) == (WORK_ITEM, "blocked")
-
-
-async def test_forced_crossed_pairs(forced_pair, graph_store, monkeypatch):
-    service, req, old, new = forced_pair
-    reverse = req.model_copy(update={"source": "old.md", "predecessor_id": new.id})
-
-    # Refuse after both locks but before either write, to avoid creating a cycle.
-    class StopWrite(Exception):
-        pass
-
-    entered = []
-
-    async def observe(conn, doc_id, *args, **kwargs):
-        for doc in (old, new):
-            await _assert_locked(graph_store, doc.id)
-        entered.append(doc_id)
-        raise StopWrite
-
-    monkeypatch.setattr(graph_store, "_exec_update_document", observe)
-
-    async def run(request):
-        with pytest.raises(StopWrite):
-            await service.ingest(request)
-
-    await asyncio.wait_for(asyncio.gather(run(req), run(reverse)), 10)
-    assert set(entered) == {old.id, new.id}
-
-
-async def test_direct_supersedes_waits_for_forced_commit(
-    forced_pair, graph_store, graph_ops_service, monkeypatch
-):
-    from sage.models.schemas import LinkRequest
-
-    service, req, old, new = forced_pair
-    link = LinkRequest(source_id=new.id, target_id=old.id, edge_type="supersedes")
-    update = graph_store._exec_update_document
-    competitor = None
-
-    async def interleave(conn, *args, **kwargs):
-        nonlocal competitor
-        monkeypatch.setattr(graph_store, "_exec_update_document", update)
-        competitor = asyncio.create_task(graph_ops_service._create_edge(link))
-        # Wait for an actual conflicting lock, independent of scheduler speed.
-        async with asyncio.timeout(10):
-            while not competitor.done():
-                wait = await conn.execute(
-                    "SELECT 1 FROM pg_locks WHERE NOT granted "
-                    "AND pg_backend_pid() = ANY(pg_blocking_pids(pid))"
-                )
-                if await wait.fetchone():
-                    break
-                await asyncio.sleep(0.01)
-            else:
-                await competitor
-                pytest.fail("direct write did not wait for the forced admission")
-        return await update(conn, *args, **kwargs)
-
-    monkeypatch.setattr(graph_store, "_exec_update_document", interleave)
-    try:
-        result = await service.ingest(req)
-        assert result.document.id == new.id
-        assert competitor is not None
-        edge, created = await competitor
-        assert not created
-        assert edge == await graph_store.find_edge_by_natural_key(new.id, old.id, "supersedes")
-        assert (await graph_store.get_document(old.id)).lifecycle_status == "archived"
-    finally:
-        if competitor is not None:
-            competitor.cancel()
-            await asyncio.gather(competitor, return_exceptions=True)
-
-
-async def test_lifecycle_supersede_locks_both_endpoints(forced_pair, graph_store, monkeypatch):
-    service, _, old, new = forced_pair
-    transition = service._lifecycle_service.prepare_supersede(old, new.id)
-    update = graph_store._exec_update_document
-    seen = []
-
-    async def observe(conn, doc_id, *args, **kwargs):
-        for endpoint in (new.id, old.id):
-            await _assert_locked(graph_store, endpoint)
-        seen.append(doc_id)
-        return await update(conn, doc_id, *args, **kwargs)
-
-    monkeypatch.setattr(graph_store, "_exec_update_document", observe)
-    await graph_store.supersede_atomic(old.id, transition.predecessor_updates, transition.edge)
-    assert seen == [old.id]
-
-
-@asynccontextmanager
-async def _pause_on_endpoint(store, endpoint, operation):
-    """Hold the requested endpoint until the ordered writer is waiting."""
-    async with asyncio.TaskGroup() as tasks, store._pool.connection() as conn, conn.transaction():
-        await conn.execute("UPDATE documents SET title=title WHERE id=%s", (endpoint,))
-        writer = tasks.create_task(operation())
-        async with asyncio.timeout(10):
-            while not writer.done():
-                wait = await conn.execute(
-                    "SELECT pid FROM pg_locks WHERE NOT granted "
-                    "AND pg_backend_pid() = ANY(pg_blocking_pids(pid))"
-                )
-                if row := await wait.fetchone():
-                    break
-                await asyncio.sleep(0.01)
-            else:
-                await writer
-                pytest.fail("writer never waited for the endpoint")
-        yield writer, row[0]
-
-
-async def _while_paused(store, pid, operation):
-    """Detect a second wait directly, before it can close a deadlock cycle."""
-    task = asyncio.create_task(operation)
-    try:
-        async with asyncio.timeout(10), store._pool.connection() as observer:
-            while not task.done():
-                wait = await observer.execute(
-                    "SELECT 1 FROM pg_locks WHERE NOT granted AND %s = ANY(pg_blocking_pids(pid))",
-                    (pid,),
-                )
-                assert not await wait.fetchone(), (
-                    "competing operation blocked on the first endpoint"
-                )
-                await asyncio.sleep(0.01)
-            return await task
-    finally:
-        task.cancel()
-        await asyncio.gather(task, return_exceptions=True)
-
-
-@pytest.mark.parametrize("route", ["force", "direct", "lifecycle"])
-async def test_reference_can_link_while_supersede_waits(
-    forced_pair, graph_store, graph_ops_service, route
-):
-    from sage.models.schemas import BulkLinkRequest, LinkRequest
-
-    service, req, old, new = forced_pair
-    low, high = sorted((old.id, new.id))
-    link = LinkRequest(
-        source_id=high,
-        target_id=low,
-        edge_type="references",
-        source_valid_from_version=high,
-        target_valid_from_version=low,
-        rationale="Related versions",
-    )
-
-    async def write():
-        if route == "force":
-            return await service.ingest(req)
-        transition = service._lifecycle_service.prepare_supersede(old, new.id)
-        if route == "direct":
-            return await graph_store.insert_edge(transition.edge)
-        return await graph_store.supersede_atomic(
-            old.id, transition.predecessor_updates, transition.edge
-        )
-
-    async with _pause_on_endpoint(graph_store, high, write) as (writer, pid):
-        batch = BulkLinkRequest(items=[link.model_dump(exclude={"dry_run"})])
-        result = await _while_paused(graph_store, pid, graph_ops_service.create_edges(batch))
-        assert result.success_count == 1 and not writer.done()
-    assert await graph_store.find_edge_by_natural_key(high, low, "references")
-    assert await graph_store.find_edge_by_natural_key(new.id, old.id, "supersedes")
-
-
-async def test_busy_purge_leaves_tagged_reuse_intact(
-    forced_pair, graph_store, stub_content_store, capsys
-):
-    from sage.maintenance.purge_document import purge_document
-
-    service, req, old, new = forced_pair
-    low, high = sorted((old.id, new.id))
-    before = await graph_store.update_document(low, {"tags": ["initial"]})
-    chunks = await stub_content_store.get_all_chunks(low)
-    assert chunks
-    req = req.model_copy(
-        update={
-            "source": "old.md" if low == old.id else "new.md",
-            "predecessor_id": high,
-            "metadata": {"tags": ["replacement"]},
-        }
-    )
-    records = []
-
-    class Audit:
-        async def append(self, record):
-            records.append(record)
-
-    async with _pause_on_endpoint(graph_store, high, lambda: service.ingest(req)) as (
-        writer,
-        pid,
-    ):
-        purge = purge_document(
-            graph_store=graph_store,
-            content_store=stub_content_store,
-            audit_sink=Audit(),
-            document_id=low,
-            reason="busy document",
-            apply=True,
-            input_fn=lambda _: low,
-        )
-        assert await _while_paused(graph_store, pid, purge) == 4
-        assert not writer.done()
-        assert [r["document_id"] for r in records] == [low]
-        assert (
-            "audit_written=True, graph_committed=False, content_removed=False"
-            in capsys.readouterr().err
-        )
-        assert await graph_store.get_document(low) == before
-        assert await stub_content_store.get_all_chunks(low) == chunks
-    assert writer.result().document.id == low
-    assert (await graph_store.get_document(high)).lifecycle_status == "archived"
-
-
-@pytest.fixture
-async def scoped_pairs(
-    tmp_vault_dir,
-    graph_store,
-    lock_manager,
-    stub_content_store,
-    stub_embedding_provider,
-    stub_abstraction_provider,
-    minimal_vault_config_dict,
-):
-    from tests.sage.test_lifecycle_doc_type_scoping import WORK_ITEM, _supersede_scoped
-
-    settings = _supersede_scoped(minimal_vault_config_dict)
-    for rule in settings["lifecycle"]["transitions"]:
-        if rule["action"] == "supersede" and rule["from_state"] == "active":
-            rule["to_state"] = "blocked"
-    lifecycle, service = _build_services(
-        VaultConfig.model_validate(settings),
-        graph_store,
-        lock_manager,
-        stub_content_store,
-        stub_embedding_provider,
-        stub_abstraction_provider,
-    )
-    docs = []
-    try:
-        for name in ("a.md", "b.md", "c.md", "d.md"):
-            _seed_file(tmp_vault_dir, name, f"# {name}\n\nBody of {name}.")
-            result = await service.ingest(
-                IngestRequest(
-                    source=name, source_type=SourceType.MARKDOWN, metadata={"doc_type": WORK_ITEM}
-                )
-            )
-            docs.append(await await_pipeline_idle(graph_store, result.document.id, service=service))
-        yield lifecycle, sorted(d.id for d in docs)
-    finally:
-        await service.stop_worker()
-
-
-@pytest.mark.parametrize("route", ["lifecycle", "direct", "batch"])
-@pytest.mark.parametrize("missing", ["source", "target"])
-async def test_locked_missing_endpoint(
-    scoped_pairs, graph_store, graph_ops_service, route, missing
-):
-    from sage.models.schemas import BulkLifecycleRequest, BulkLinkRequest
-    from tests.sage.test_batch_inference import EdgePlan, EdgeType, PlannedEdge, _run
-
-    lifecycle, (low, high, c, d) = scoped_pairs
-    source, target = (low, high) if missing == "target" else (high, low)
-    pairs = [(source, target), (c, d)]
-
-    async def write():
-        if route == "direct":
-            return await graph_ops_service.create_edges(
-                BulkLinkRequest(
-                    items=[dict(source_id=s, target_id=t, edge_type="supersedes") for s, t in pairs]
-                )
-            )
-        if route == "batch":
-            plan = EdgePlan(
-                edges=[
-                    PlannedEdge(s, t, EdgeType.SUPERSEDES, 1, "version_chain", "v2 > v1")
-                    for s, t in pairs
-                ]
-            )
-            return await _run(plan, {}, graph_store, graph_ops_service, lifecycle.transition_table)
-        return await lifecycle.bulk_set_lifecycle(
-            BulkLifecycleRequest(
-                items=[dict(document_id=t, action="supersede", successor_id=s) for s, t in pairs]
-            )
-        )
-
-    async with _pause_on_endpoint(graph_store, low, write) as (writer, _):
-        await graph_store.remove_document(high)
-    result = writer.result()
-    if route == "batch":
-        assert result.edges_created == {"supersedes": 1}
-        assert [w.reason for w in result.warnings] == [
-            "supersede_target_missing" if missing == "target" else "edge_creation_failed"
-        ]
-        assert high in result.warnings[0].detail
-    else:
-        assert result.success_count == result.error_count == 1
-        assert result.results[0].error["error"] == "document_not_found"
-        assert result.results[0].error["detail"]["document_id"] == high
-    assert (await graph_store.get_document(low)).lifecycle_status == "active"
-    assert await graph_store.find_edge_by_natural_key(c, d, "supersedes")
-
-
-@pytest.mark.parametrize("route", ["lifecycle", "batch", "duplicate"])
-@pytest.mark.parametrize("change", ["retype", "completed"])
-async def test_locked_transition(
-    scoped_pairs, graph_store, graph_ops_service, route, change, monkeypatch
-):
-    from unittest.mock import AsyncMock
-
-    from sage.models.schemas import BulkLifecycleRequest, LinkRequest
-    from tests.sage.test_batch_inference import EdgePlan, EdgeType, PlannedEdge, _run
-    from tests.sage.test_lifecycle_doc_type_scoping import CONTROL_EXCEPTION
-
-    lifecycle, (source, target, c, d) = scoped_pairs
-    sync = AsyncMock()
-    monkeypatch.setattr(lifecycle._content, "update_chunk_metadata", sync)
-    if route == "duplicate":
-        await graph_ops_service._create_edge_strict(
-            LinkRequest(source_id=source, target_id=target, edge_type="supersedes")
-        )
-
-    async def write():
-        if route == "lifecycle":
-            return await lifecycle.bulk_set_lifecycle(
-                BulkLifecycleRequest(
-                    items=[
-                        dict(document_id=t, action="supersede", successor_id=s)
-                        for s, t in [(source, target), (c, d)]
-                    ]
-                )
-            )
-        plan = EdgePlan(
-            edges=[PlannedEdge(source, target, EdgeType.SUPERSEDES, 1, "version_chain", "v2 > v1")]
-        )
-        return await _run(
-            plan,
-            {},
-            graph_store,
-            graph_ops_service,
-            lifecycle.transition_table,
-            content_store=lifecycle._content,
-        )
-
-    async with _pause_on_endpoint(graph_store, source, write) as (writer, _):
-        await graph_store.update_document(
-            target,
-            {"doc_type": CONTROL_EXCEPTION}
-            if change == "retype"
-            else {"lifecycle_status": "completed"},
-        )
-    result = writer.result()
-    refused = change == "retype"
-    expected = "active" if refused else "archived"
-    assert (await graph_store.get_document(target)).lifecycle_status == expected
-    assert bool(await graph_store.find_edge_by_natural_key(source, target, "supersedes")) == (
-        not refused or route == "duplicate"
-    )
-    if route == "lifecycle":
-        assert result.results[1].status == "success"
-        if refused:
-            assert result.results[0].error["error"] == "invalid_lifecycle_transition"
-    else:
-        assert [w.reason for w in result.warnings] == (
-            ["supersede_target_not_transitionable"] if refused else []
-        )
-        assert result.edges_created == (
-            {"supersedes": 1} if not refused and route == "batch" else {}
-        )
-    assert [call.args[1] for call in sync.await_args_list if call.args[0] == target] == (
-        [] if refused else [{"lifecycle_status": expected}]
-    )
-
-
-@pytest.mark.parametrize("delete_first", [True, False])
-async def test_repair_duplicate_lifetime(
-    scoped_pairs, graph_store, graph_ops_service, monkeypatch, lock_manager, delete_first
-):
-    from psycopg.errors import LockNotAvailable
-
-    from sage.models.schemas import LinkRequest
-    from sage.services.batch_inference import (
-        EdgeInferenceEngine,
-        InferenceItem,
-        ParsedMetadata,
-        resolve_and_execute,
-    )
-
-    life, (a, b, c, _) = scoped_pairs
-
-    async def seed(t):
-        return (
-            await graph_ops_service._create_edge_strict(
-                LinkRequest(
-                    source_id=a,
-                    target_id=t,
-                    edge_type="supersedes",
-                    rationale="[version_chain] inferred",
-                    rationale_kind="version_chain",
-                )
-            )
-        ).edge
-
-    prior = await seed(c)
-    await life._set_lifecycle(c, SetLifecycleRequest(action="archive"))
-    items = [
-        InferenceItem(
-            ref, ref != "middle.md", ParsedMetadata(title="one", version=v, doc_type="work_item")
-        )
-        for ref, v in [(a, "v3"), ("middle.md", "v2"), (c, "v1")]
+    end = events.index(("supersede_atomic", True))
+    assert events[end - 3 : end] == [
+        ("get_document", True),
+        ("find_edge_by_natural_key", True),
+        ("update_document", True),
     ]
-    engine = EdgeInferenceEngine(life._config.edge_inference, graph_ops_service._edge_type_registry)
-    plan = engine.build_edge_plan([items[1]], [items[0], items[2]], [prior])
-    edge = await seed(b)
-    update = graph_store._exec_update_document
-    blocked = []
-
-    async def interleave(conn, doc_id, updates):
-        if doc_id == b and not delete_first:
-            # A DELETE on a separate connection must wait through the transition.
-            try:
-                async with graph_store._pool.connection() as other, other.transaction():
-                    await other.execute("SET LOCAL lock_timeout='500ms'")
-                    await other.execute("DELETE FROM edges WHERE id=%s", (edge.id,))
-            except LockNotAvailable:
-                blocked.append(edge.id)
-        return await update(conn, doc_id, updates)
-
-    monkeypatch.setattr(graph_store, "_exec_update_document", interleave)
-    if delete_first:
-        assert (await graph_ops_service.unlink(edge.id)).deleted
-    result = await resolve_and_execute(
-        plan, {"middle.md": b}, graph_store, graph_ops_service, life, lock_manager, life._content
-    )
-    assert [e.target_id for e in await graph_store.get_edges_by_source(a)] == [b]
-    assert [e.target_id for e in await graph_store.get_edges_by_source(b)] == [c]
-    assert (await graph_store.get_document(b)).lifecycle_status == "blocked"
-    assert blocked == ([] if delete_first else [edge.id])
-    assert result.edges_created == {"supersedes": 2 if delete_first else 1}
-    assert result.edges_removed == 1 and result.edges_dropped == 0 and not result.warnings
-
-
-@pytest.mark.parametrize("change", ["unchanged", "reactivate", "complete", "source", "target"])
-async def test_landed_target_rechecked(
-    scoped_pairs,
-    lifecycle_service,
-    graph_store,
-    graph_ops_service,
-    lock_manager,
-    monkeypatch,
-    change,
-):
-    from unittest.mock import AsyncMock
-
-    from sage.models.enums import EdgeType
-    from sage.models.schemas import LinkRequest
-    from sage.services.batch_inference import (
-        EdgePlan,
-        PlannedEdge,
-        PlannedEdgeRemoval,
-        resolve_and_execute,
-    )
-
-    _, (low, high, c, d) = scoped_pairs
-    source, target = (high, low) if change == "source" else (low, high)
-    await lifecycle_service._set_lifecycle(target, SetLifecycleRequest(action="archive"))
-    prior = (
-        await graph_ops_service._create_edge_strict(
-            LinkRequest(source_id=d, target_id=c, edge_type="supersedes")
-        )
-    ).edge
-    plan = EdgePlan(
-        edges=[
-            PlannedEdge(
-                source,
-                target,
-                EdgeType.SUPERSEDES,
-                1,
-                "version_chain",
-                "replacement",
-                repair_group="g",
-            ),
-            PlannedEdge(c, d, EdgeType.SUPERSEDES, 1, "version_chain", "independent"),
-        ],
-        removals=[PlannedEdgeRemoval(prior.id, d, c, "supersedes", "repair", "g")],
-    )
-    sync = AsyncMock()
-
-    async def run():
-        return await resolve_and_execute(
-            plan,
-            {},
-            graph_store,
-            graph_ops_service,
-            lifecycle_service,
-            lock_manager,
-            lifecycle_service._content,
-        )
-
-    async with _pause_on_endpoint(graph_store, low, run) as (writer, _):
-        if change in ("source", "target"):
-            await graph_store.remove_document(high)
-        elif change != "unchanged":
-            await graph_store.update_document(
-                target, {"lifecycle_status": "completed" if change == "complete" else "active"}
-            )
-        monkeypatch.setattr(lifecycle_service._content, "update_chunk_metadata", sync)
-    result = writer.result()
-    refusal = {
-        "source": "edge_creation_failed",
-        "target": "supersede_target_missing",
-        "complete": "supersede_target_not_transitionable",
-    }.get(change)
-    assert await graph_store.find_edge_by_natural_key(c, d, "supersedes")
-    assert [w.reason for w in result.warnings] == (
-        [refusal, "chain_repair_withheld"] if refusal else []
-    )
-    assert bool(await graph_store.get_edge(prior.id)) == bool(refusal)
-    assert bool(await graph_store.find_edge_by_natural_key(source, target, "supersedes")) == (
-        not refusal
-    )
-    assert result.edges_created == {"supersedes": 1 if refusal else 2}
-    assert result.edges_dropped == int(bool(refusal))
-    if change != "target":
-        assert (await graph_store.get_document(target)).lifecycle_status == (
-            "completed" if change == "complete" else "archived"
-        )
-    assert [call.args[1] for call in sync.await_args_list if call.args[0] == target] == (
-        [{"lifecycle_status": "archived"}] if change == "reactivate" else []
-    )
-
-
-@pytest.mark.parametrize("token", [False, True])
-@pytest.mark.parametrize(
-    "case", ["supplied", "retained", "unique", "block_first", "valid", "version", "retype", "block"]
-)
-async def test_forced_competing_edit(
-    tmp_vault_dir,
-    graph_store,
-    lock_manager,
-    stub_content_store,
-    stub_embedding_provider,
-    stub_abstraction_provider,
-    case,
-    token,
-):
-    from sage.models.schemas import (
-        BulkLifecycleRequest,
-        BulkMetadataRequest,
-        Tier3Patch,
-        UpdateMetadataRequest,
-    )
-    from sage.services.metadata import MetadataService
-    from tests.sage.test_lifecycle_doc_type_scoping import _scoped
-    from tests.sage.test_tier3_metadata import _config_dict_with_tier3
-
-    cfg = VaultConfig.model_validate(_scoped(_config_dict_with_tier3(tmp_vault_dir)))
-    if case == "unique":
-        next(t for t in cfg.document_types.doc_types if t.value == "ticket").unique_keys = [
-            "ticket_id"
-        ]
-        assert not await graph_store.tier3_unique_index_exists("ticket", "ticket_id")
-    life, service = _build_services(
-        cfg,
-        graph_store,
-        lock_manager,
-        stub_content_store,
-        stub_embedding_provider,
-        stub_abstraction_provider,
-    )
-    metadata = MetadataService(graph_store, lock_manager, cfg, stub_content_store)
-    kind = (
-        "work_item"
-        if case.startswith("block")
-        else "legacy_ticket"
-        if case == "unique"
-        else "failure_record"
-    )
-    docs = []
-    async with asyncio.TaskGroup() as tasks:
-        try:
-            for name in ("one.md", "two.md", "three.md"):
-                _seed_file(tmp_vault_dir, name, f"# Body of {name}")
-                result = await service.ingest(
-                    IngestRequest(
-                        source=name, source_type=SourceType.MARKDOWN, metadata={"doc_type": kind}
-                    )
-                )
-                docs.append(
-                    await await_pipeline_idle(graph_store, result.document.id, service=service)
-                )
-            low, high, other = sorted(docs, key=lambda d: d.id)
-            force_first = case in ("version", "retype", "block")
-            old, new = (high, low) if force_first else (low, high)
-            fields = {"tier3_metadata": {"severity": "high"}}
-            if case == "unique":
-                fields = {"tier3_metadata": {"ticket_id": "T-0001"}}
-            elif case == "retained":
-                fields = {"metadata": {"doc_type": "misc"}}
-            elif case.startswith("block"):
-                fields = {"metadata": {"doc_type": "control_exception"}}
-            request = IngestRequest(
-                source=new.source_path,
-                source_type=SourceType.MARKDOWN,
-                force=True,
-                predecessor_id=old.id,
-                expected_head_version=old.version_token if token else None,
-                **fields,
-            )
-
-            async def force():
-                try:
-                    await service.ingest(request)
-                except SAGEError as exc:
-                    return exc.code
-                return None
-
-            async with _pause_on_endpoint(graph_store, old.id, force) as (writer, pid):
-                if force_first:
-                    if case == "block":
-                        op = life.bulk_set_lifecycle(
-                            BulkLifecycleRequest(
-                                items=[dict(document_id=d.id, action="block") for d in (new, other)]
-                            )
-                        )
-                    else:
-                        edit = (
-                            {"doc_type": "misc"}
-                            if case == "retype"
-                            else {"title": "changed", "expected_version": new.version_token}
-                        )
-                        op = metadata.bulk_update_metadata(
-                            BulkMetadataRequest(
-                                items=[
-                                    dict(document_id=new.id, **edit),
-                                    dict(document_id=other.id, title="valid"),
-                                ]
-                            )
-                        )
-                    waiting = tasks.create_task(op)
-                    async with asyncio.timeout(8), graph_store._pool.connection() as observer:
-                        while not waiting.done():
-                            wait = await observer.execute(
-                                "SELECT 1 FROM pg_locks WHERE NOT granted "
-                                "AND %s = ANY(pg_blocking_pids(pid))",
-                                (pid,),
-                            )
-                            if await wait.fetchone():
-                                break
-                            await asyncio.sleep(0.01)
-                        else:
-                            pytest.fail("edit did not wait on forced reuse")
-                else:
-                    if case == "block_first":
-                        await life._set_lifecycle(new.id, SetLifecycleRequest(action="block"))
-                    else:
-                        patch = {
-                            "supplied": dict(doc_type="misc"),
-                            "retained": dict(tier3_metadata=Tier3Patch(set={"severity": "high"})),
-                            "unique": dict(doc_type="ticket"),
-                            "valid": dict(title="edited"),
-                        }[case]
-                        await metadata._update_metadata(new.id, UpdateMetadataRequest(**patch))
-                    winner = await graph_store.get_document(new.id)
-            if force_first:
-                result = await waiting
-                assert result.results[1].status == "success"
-                assert result.results[0].status == "error"
-                assert (
-                    result.results[0].error["error"]
-                    == {
-                        "version": "stale_read",
-                        "retype": "tier3_doc_type_change_stale_keys",
-                        "block": "invalid_action",
-                    }[case]
-                )
-            expected = {
-                "supplied": "tier3_schema_violation",
-                "retained": "tier3_schema_violation",
-                "unique": "tier3_unique_constraint_inactive",
-                "block_first": "lifecycle_state_not_applicable",
-            }.get(case)
-            assert writer.result() == expected
-            assert bool(
-                await graph_store.find_edge_by_natural_key(new.id, old.id, "supersedes")
-            ) == (expected is None)
-            if expected:
-                assert await graph_store.get_document(new.id) == winner
-                assert await graph_store.get_document(old.id) == old
-            else:
-                after = await await_pipeline_idle(graph_store, new.id, service=service)
-                assert after.lifecycle_status == "active"
-                assert after.doc_type == (
-                    "control_exception" if case == "block" else "failure_record"
-                )
-                assert after.title == ("edited" if case == "valid" else new.title)
-                if case != "block":
-                    assert after.tier3_metadata == {"severity": "high"}
-        finally:
-            await service.stop_worker()
