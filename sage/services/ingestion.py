@@ -2240,16 +2240,54 @@ class IngestionService:
         # refused here too.
         if delivered_hash is None or (hash_matches and request.force and force_target is None):
             force_target = await self._resolve_force_target(request, provenance_hash)
+        # The writer this call is attributed to: the
+        # authenticated principal where the request carries one, otherwise the
+        # caller's created_by, otherwise the vault owner.
+        writer, attribution_warnings = attributed_writer(
+            request.created_by, self._config.vault.owner
+        )
+
         if hash_matches and request.force and force_target is not None:
+            # Check what can be refused before changing the reused document.
+            # The token applies to this check only. The ordinary lifecycle
+            # operation below acquires the same non-reentrant lock itself.
+            if predecessor is not None and self._lifecycle_service is not None:
+                async with self._locks.lock(predecessor.id):
+                    fresh_pred = await self._store.get_document(predecessor.id)
+                    if fresh_pred is None:
+                        raise DocumentNotFoundError(predecessor.id)
+                    if request.expected_head_version is not None:
+                        token = request.expected_head_version
+                        if fresh_pred.version_token != token:
+                            head = await self._stale_chain_head(fresh_pred)
+                            raise StaleChainHeadError(
+                                predecessor_id=fresh_pred.id,
+                                expected_head_version=token,
+                                current_head_id=head.id,
+                                current_head_version=head.version_token,
+                            )
+                    await self._prepare_forced_supersede(
+                        fresh_pred, force_target.id, provenance_hash, modified_by=writer
+                    )
+
+            # The target may change while waiting for the predecessor.
+            # Read it after releasing the lock so path, type and metadata
+            # validation use the document as it stands after that wait.
             existing_doc = await self._store.get_document(force_target.id)
+            if (
+                existing_doc is None
+                and predecessor is not None
+                and self._lifecycle_service is not None
+            ):
+                raise DocumentNotFoundError(force_target.id)
             # Cross-document collision guard: force-reingest keys its target by
             # content hash alone, so a hash match stored at a *different* path
             # may be an unrelated document that merely shares content bytes.
             # Overwriting it would silently discard that document's identity
             # (source_path, and title when filename inference contributed it).
             # Refuse unless the caller confirmed this record via document_id.
-            # Same-path re-ingest (BH-019) never trips this. An existing_doc of
-            # None (rare race) falls through to the new-document branch below.
+            # Same-path re-ingest (BH-019) never trips this. Without a
+            # supersede check, the original missing-row fallback still applies.
             if (
                 existing_doc is not None
                 and existing_doc.source_path != vault_relative
@@ -2292,13 +2330,6 @@ class IngestionService:
             needs_review=request.needs_review,
             source_modified_at=source_modified_at,
             vault_timezone=self._config.vault.timezone,
-        )
-
-        # The writer this call is attributed to: the
-        # authenticated principal where the request carries one, otherwise the
-        # caller's created_by, otherwise the vault owner.
-        writer, attribution_warnings = attributed_writer(
-            request.created_by, self._config.vault.owner
         )
 
         if existing_doc is not None:
@@ -2368,28 +2399,6 @@ class IngestionService:
                 existing_doc.model_copy(update={"adapter_version": projection.adapter_version}),
                 merged_config,
             )
-            # Check what can be refused before changing the reused document.
-            # The token applies to this check only. The ordinary lifecycle
-            # operation below acquires the same non-reentrant lock itself.
-            if predecessor is not None and self._lifecycle_service is not None:
-                async with self._locks.lock(predecessor.id):
-                    fresh_pred = await self._store.get_document(predecessor.id)
-                    if fresh_pred is None:
-                        raise DocumentNotFoundError(predecessor.id)
-                    if request.expected_head_version is not None:
-                        token = request.expected_head_version
-                        if fresh_pred.version_token != token:
-                            head = await self._stale_chain_head(fresh_pred)
-                            raise StaleChainHeadError(
-                                predecessor_id=fresh_pred.id,
-                                expected_head_version=token,
-                                current_head_id=head.id,
-                                current_head_version=head.version_token,
-                            )
-                    await self._prepare_forced_supersede(
-                        fresh_pred, existing_doc.id, provenance_hash, modified_by=writer
-                    )
-
             try:
                 doc = await self._store.update_document(
                     existing_doc.id, updates, processing_stage="indexing"
@@ -2401,6 +2410,8 @@ class IngestionService:
                     colliding_value=exc.colliding_value,
                     existing_document_id=exc.existing_document_id,
                 ) from exc
+            if doc is None and predecessor is not None and self._lifecycle_service is not None:
+                raise DocumentNotFoundError(existing_doc.id)
             is_new = False
 
             if predecessor is not None and self._lifecycle_service is not None:
@@ -2422,10 +2433,18 @@ class IngestionService:
                                 "supersede", document_scope(predecessor.doc_type)
                             ),
                         )
-                    refusal.message += (
-                        f" Document {doc.id} was updated before this refusal."
-                        " Run recompute_pipeline on it to finish its pipeline."
-                    )
+                    if (
+                        isinstance(exc, DocumentNotFoundError)
+                        and exc.detail["document_id"] == doc.id
+                    ):
+                        refusal.message += (
+                            ". The updated document is gone. recompute_pipeline cannot run on it."
+                        )
+                    else:
+                        refusal.message += (
+                            f" Document {doc.id} was updated before this refusal."
+                            " If it still exists, run recompute_pipeline on it."
+                        )
                     refusal.args = (refusal.message,)
                     if refusal is exc:
                         raise

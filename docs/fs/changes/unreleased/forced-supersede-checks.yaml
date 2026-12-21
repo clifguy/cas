@@ -5,5 +5,5 @@ summary: >-
 for_callers: >-
   Forced previews now report supersede refusals except a stale head.
   The version check runs once before reuse. The lifecycle service checks
-  the supersede again after the update. If it refuses, the update stands
-  and the message directs you to run recompute_pipeline on that document.
+  the supersede again after the update. A late refusal does not roll back
+  the update. Run recompute_pipeline if the document still exists.
