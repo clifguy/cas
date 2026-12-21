@@ -1072,7 +1072,16 @@ async def test_forced_competing_retype(
         expected_head_version=old.version_token if token else None,
     )
     winner, loser = (retype, supersede) if retype_first else (supersede, retype)
-    _before_reuse(monkeypatch, graph_store, lambda: service.ingest(winner))
+    # Competing processes share the database but have independent document locks.
+    _, competitor = _build_services(
+        VaultConfig.model_validate(settings),
+        graph_store,
+        type(lock_manager)(),
+        stub_content_store,
+        stub_embedding_provider,
+        stub_abstraction_provider,
+    )
+    _before_reuse(monkeypatch, graph_store, lambda: competitor.ingest(winner))
     with pytest.raises(SAGEError) as err:
         await service.ingest(loser)
     current = await graph_store.get_document(old.id)
