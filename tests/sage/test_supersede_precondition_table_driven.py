@@ -963,3 +963,33 @@ def test_forced_published_refusals():
     for text in (route.responses[409]["description"], op["responses"]["409"]["description"]):
         assert "forced re-ingest updated" not in text
         assert "before" in text and "recompute_pipeline" in text
+
+
+async def test_forced_supersede_holds_predecessor_lock(
+    forced_pair, graph_store, lock_manager, monkeypatch
+):
+    service, req, old, new = forced_pair
+    lock = lock_manager.lock(old.id)
+    events = []
+
+    def observe(name, matches):
+        original = getattr(graph_store, name)
+
+        async def call(*args, **kwargs):
+            if matches(*args, **kwargs):
+                events.append((name, lock.locked()))
+            return await original(*args, **kwargs)
+
+        monkeypatch.setattr(graph_store, name, call)
+
+    observe("get_document", lambda doc_id: doc_id == old.id)
+    observe("find_edge_by_natural_key", lambda *args, **kw: args == (new.id, old.id, "supersedes"))
+    observe("update_document", lambda *args, **kw: kw.get("processing_stage") == "indexing")
+    observe("supersede_atomic", lambda *args, **kw: True)
+    await service.ingest(req)
+    end = events.index(("supersede_atomic", True))
+    assert events[end - 3 : end] == [
+        ("get_document", True),
+        ("find_edge_by_natural_key", True),
+        ("update_document", True),
+    ]
