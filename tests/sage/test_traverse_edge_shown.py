@@ -17,12 +17,15 @@ from tests.sage.test_retracts import _id, _seed_docs
 
 
 async def _edge(store, source, target, key, day, kind=EdgeType.REFERENCES):
+    anchored = kind != EdgeType.SUPERSEDES
     edge = Edge(
         id=str(UUID(int=key)),
         source_id=_id(source),
         target_id=_id(target),
         edge_type=kind,
-        resolution_policy=ResolutionPolicy.NONE,
+        resolution_policy=ResolutionPolicy.TRANSITIVE_BOTH if anchored else ResolutionPolicy.NONE,
+        source_valid_from_version=_id(source) if anchored else None,
+        target_valid_from_version=_id(target) if anchored else None,
         created_at=datetime(2026, 1, day, tzinfo=UTC),
     )
     await store.insert_edge(edge)
