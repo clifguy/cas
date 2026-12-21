@@ -1203,10 +1203,10 @@ async def test_lifecycle_supersede_locks_both_endpoints(forced_pair, graph_store
 
 
 @asynccontextmanager
-async def _pause_on_second_endpoint(store, higher, operation):
-    """Hold the higher id until the ordered writer is waiting with the lower id locked."""
+async def _pause_on_endpoint(store, endpoint, operation):
+    """Hold the requested endpoint until the ordered writer is waiting."""
     async with asyncio.TaskGroup() as tasks, store._pool.connection() as conn, conn.transaction():
-        await conn.execute("UPDATE documents SET title=title WHERE id=%s", (higher,))
+        await conn.execute("UPDATE documents SET title=title WHERE id=%s", (endpoint,))
         writer = tasks.create_task(operation())
         async with asyncio.timeout(10):
             while not writer.done():
@@ -1219,7 +1219,7 @@ async def _pause_on_second_endpoint(store, higher, operation):
                 await asyncio.sleep(0.01)
             else:
                 await writer
-                pytest.fail("writer never waited for the second endpoint")
+                pytest.fail("writer never waited for the endpoint")
         yield writer, row[0]
 
 
@@ -1270,7 +1270,7 @@ async def test_reference_can_link_while_supersede_waits(
             old.id, transition.predecessor_updates, transition.edge
         )
 
-    async with _pause_on_second_endpoint(graph_store, high, write) as (writer, pid):
+    async with _pause_on_endpoint(graph_store, high, write) as (writer, pid):
         batch = BulkLinkRequest(items=[link.model_dump(exclude={"dry_run"})])
         result = await _while_paused(graph_store, pid, graph_ops_service.create_edges(batch))
         assert result.success_count == 1 and not writer.done()
@@ -1301,7 +1301,7 @@ async def test_busy_purge_leaves_tagged_reuse_intact(
         async def append(self, record):
             records.append(record)
 
-    async with _pause_on_second_endpoint(graph_store, high, lambda: service.ingest(req)) as (
+    async with _pause_on_endpoint(graph_store, high, lambda: service.ingest(req)) as (
         writer,
         pid,
     ):
@@ -1399,7 +1399,7 @@ async def test_locked_missing_endpoint(
             )
         )
 
-    async with _pause_on_second_endpoint(graph_store, low, write) as (writer, _):
+    async with _pause_on_endpoint(graph_store, low, write) as (writer, _):
         await graph_store.remove_document(high)
     result = writer.result()
     if route == "batch":
@@ -1418,14 +1418,20 @@ async def test_locked_missing_endpoint(
 
 @pytest.mark.parametrize("route", ["lifecycle", "batch", "duplicate"])
 @pytest.mark.parametrize("change", ["retype", "completed"])
-async def test_locked_transition(scoped_pairs, graph_store, graph_ops_service, route, change):
+async def test_locked_transition(
+    scoped_pairs, graph_store, graph_ops_service, route, change, monkeypatch
+):
+    from unittest.mock import AsyncMock
+
     from sage.models.schemas import BulkLifecycleRequest, LinkRequest
     from tests.sage.test_batch_inference import EdgePlan, EdgeType, PlannedEdge, _run
     from tests.sage.test_lifecycle_doc_type_scoping import CONTROL_EXCEPTION
 
     lifecycle, (source, target, c, d) = scoped_pairs
+    sync = AsyncMock()
+    monkeypatch.setattr(lifecycle._content, "update_chunk_metadata", sync)
     if route == "duplicate":
-        await graph_ops_service.link(
+        await graph_ops_service._create_edge_strict(
             LinkRequest(source_id=source, target_id=target, edge_type="supersedes")
         )
 
@@ -1451,7 +1457,7 @@ async def test_locked_transition(scoped_pairs, graph_store, graph_ops_service, r
             content_store=lifecycle._content,
         )
 
-    async with _pause_on_second_endpoint(graph_store, source, write) as (writer, _):
+    async with _pause_on_endpoint(graph_store, source, write) as (writer, _):
         await graph_store.update_document(
             target,
             {"doc_type": CONTROL_EXCEPTION}
@@ -1476,3 +1482,6 @@ async def test_locked_transition(scoped_pairs, graph_store, graph_ops_service, r
         assert result.edges_created == (
             {"supersedes": 1} if not refused and route == "batch" else {}
         )
+    assert [call.args[1] for call in sync.await_args_list if call.args[0] == target] == (
+        [] if refused else [{"lifecycle_status": expected}]
+    )
