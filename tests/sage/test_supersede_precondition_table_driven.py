@@ -990,8 +990,54 @@ async def test_forced_supersede_holds_predecessor_lock(
     observe("supersede_atomic", lambda *args, **kw: True)
     await service.ingest(req)
     end = events.index(("supersede_atomic", True))
-    assert events[end - 3 : end] == [
+    assert events[end - 4 : end] == [
         ("get_document", True),
         ("find_edge_by_natural_key", True),
-        ("update_document", True),
+        ("update_document", False),
+        ("get_document", True),
     ]
+
+
+@pytest.mark.parametrize("change", ["archive", "delete", "version"])
+async def test_forced_post_write_revalidation(forced_pair, graph_store, monkeypatch, change):
+    service, req, old, new = forced_pair
+    request = req.model_copy(update={"expected_head_version": old.version_token})
+    write = graph_store.update_document
+
+    async def interleave(doc_id, updates, **kwargs):
+        result = await write(doc_id, updates, **kwargs)
+        if doc_id == new.id and kwargs.get("processing_stage") == "indexing":
+            monkeypatch.setattr(graph_store, "update_document", write)
+            if change == "delete":
+                await graph_store.remove_document(old.id)
+            elif change == "archive":
+                await write(old.id, {"lifecycle_status": "archived"})
+            else:
+                await write(old.id, {"title": "concurrent edit"})
+        return result
+
+    monkeypatch.setattr(graph_store, "update_document", interleave)
+    if change == "version":
+        # The base lifecycle path does not apply an ingest token a second time.
+        await service.ingest(request)
+        assert (await graph_store.get_document(old.id)).title == "concurrent edit"
+        assert await graph_store.find_edge_by_natural_key(new.id, old.id, "supersedes")
+        return
+
+    with pytest.raises(SAGEError) as caught:
+        await service.ingest(request)
+    error = caught.value
+    assert error.code == (
+        "document_not_found" if change == "delete" else "supersede_target_not_active"
+    )
+    assert new.id in error.message and "recompute_pipeline" in error.message
+    assert str(error) == error.message
+    assert not await graph_store.find_edge_by_natural_key(new.id, old.id, "supersedes")
+    updated = await graph_store.get_document(new.id)
+    assert (
+        updated.version_token != new.version_token
+        and updated.pipeline_status == "projection_complete"
+    )
+    await service.recompute_pipeline(new.id)
+    settled = await await_pipeline_idle(graph_store, new.id, service=service)
+    assert settled.pipeline_status in ("abstraction_complete", "abstraction_skipped")
