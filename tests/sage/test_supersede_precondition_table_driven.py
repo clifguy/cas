@@ -1200,3 +1200,128 @@ async def test_lifecycle_supersede_locks_both_endpoints(forced_pair, graph_store
     monkeypatch.setattr(graph_store, "_exec_update_document", observe)
     await graph_store.supersede_atomic(old.id, transition.predecessor_updates, transition.edge)
     assert seen == [old.id]
+
+
+@asynccontextmanager
+async def _pause_on_second_endpoint(store, higher, operation):
+    """Hold the higher id until the ordered writer is waiting with the lower id locked."""
+    async with asyncio.TaskGroup() as tasks, store._pool.connection() as conn, conn.transaction():
+        await conn.execute("UPDATE documents SET title=title WHERE id=%s", (higher,))
+        writer = tasks.create_task(operation())
+        async with asyncio.timeout(10):
+            while not writer.done():
+                wait = await conn.execute(
+                    "SELECT pid FROM pg_locks WHERE NOT granted "
+                    "AND pg_backend_pid() = ANY(pg_blocking_pids(pid))"
+                )
+                if row := await wait.fetchone():
+                    break
+                await asyncio.sleep(0.01)
+            else:
+                await writer
+                pytest.fail("writer never waited for the second endpoint")
+        yield writer, row[0]
+
+
+async def _while_paused(store, pid, operation):
+    """Detect a second wait directly, before it can close a deadlock cycle."""
+    task = asyncio.create_task(operation)
+    try:
+        async with asyncio.timeout(10), store._pool.connection() as observer:
+            while not task.done():
+                wait = await observer.execute(
+                    "SELECT 1 FROM pg_locks WHERE NOT granted AND %s = ANY(pg_blocking_pids(pid))",
+                    (pid,),
+                )
+                assert not await wait.fetchone(), (
+                    "competing operation blocked on the first endpoint"
+                )
+                await asyncio.sleep(0.01)
+            return await task
+    finally:
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+
+
+@pytest.mark.parametrize("route", ["force", "direct", "lifecycle"])
+async def test_reference_can_link_while_supersede_waits(
+    forced_pair, graph_store, graph_ops_service, route
+):
+    from sage.models.schemas import BulkLinkRequest, LinkRequest
+
+    service, req, old, new = forced_pair
+    low, high = sorted((old.id, new.id))
+    link = LinkRequest(
+        source_id=high,
+        target_id=low,
+        edge_type="references",
+        source_valid_from_version=high,
+        target_valid_from_version=low,
+        rationale="Related versions",
+    )
+
+    async def write():
+        if route == "force":
+            return await service.ingest(req)
+        transition = service._lifecycle_service.prepare_supersede(old, new.id)
+        if route == "direct":
+            return await graph_store.insert_edge(transition.edge)
+        return await graph_store.supersede_atomic(
+            old.id, transition.predecessor_updates, transition.edge
+        )
+
+    async with _pause_on_second_endpoint(graph_store, high, write) as (writer, pid):
+        batch = BulkLinkRequest(items=[link.model_dump(exclude={"dry_run"})])
+        result = await _while_paused(graph_store, pid, graph_ops_service.create_edges(batch))
+        assert result.success_count == 1 and not writer.done()
+    assert await graph_store.find_edge_by_natural_key(high, low, "references")
+    assert await graph_store.find_edge_by_natural_key(new.id, old.id, "supersedes")
+
+
+async def test_busy_purge_leaves_tagged_reuse_intact(
+    forced_pair, graph_store, stub_content_store, capsys
+):
+    from sage.maintenance.purge_document import purge_document
+
+    service, req, old, new = forced_pair
+    low, high = sorted((old.id, new.id))
+    before = await graph_store.update_document(low, {"tags": ["initial"]})
+    chunks = await stub_content_store.get_all_chunks(low)
+    assert chunks
+    req = req.model_copy(
+        update={
+            "source": "old.md" if low == old.id else "new.md",
+            "predecessor_id": high,
+            "metadata": {"tags": ["replacement"]},
+        }
+    )
+    records = []
+
+    class Audit:
+        async def append(self, record):
+            records.append(record)
+
+    async with _pause_on_second_endpoint(graph_store, high, lambda: service.ingest(req)) as (
+        writer,
+        pid,
+    ):
+        purge = purge_document(
+            graph_store=graph_store,
+            content_store=stub_content_store,
+            audit_sink=Audit(),
+            document_id=low,
+            reason="busy document",
+            apply=True,
+            input_fn=lambda _: low,
+        )
+        assert await _while_paused(graph_store, pid, purge) == 4
+        assert not writer.done()
+        assert [r["document_id"] for r in records] == [low]
+        assert (
+            "audit_written=True, graph_committed=False, content_removed=False"
+            in capsys.readouterr().err
+        )
+        assert await graph_store.get_document(low) == before
+        assert await stub_content_store.get_all_chunks(low) == chunks
+    assert writer.result().document.id == low
+    assert (await graph_store.get_document(high)).lifecycle_status == "archived"
