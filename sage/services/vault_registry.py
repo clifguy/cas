@@ -74,22 +74,6 @@ def _refuse_reserved_vault_id(vault_id: str) -> None:
         raise VaultConfigValidationError([f"vault.id {vault_id!r}: {exc}"]) from exc
 
 
-async def _close_after_count_failure(services: SAGEServices) -> None:
-    """Attempt every teardown step without masking the count failure."""
-    # close_vault_services skips storage if closing the timing log fails.
-    # These services were never installed, so no later eviction can help.
-    try:
-        try:
-            await services.ingestion_service.stop_worker()
-        finally:
-            try:
-                services.close_timing()
-            finally:
-                await services.close_storage()
-    except Exception:
-        logger.exception("Failed to clean up private vault services after count failure")
-
-
 class VaultRegistryService:
     def __init__(
         self,
@@ -291,9 +275,9 @@ class VaultRegistryService:
             return
         services.ingestion_service.refuse_during_migration()
         self._registry.pop(vault_id, None)
-        await services.ingestion_service.stop_worker()
-        services.close_timing()
-        await services.close_storage()
+        from sage.mcp_init import close_vault_services
+
+        await close_vault_services(services)
 
     async def create_vault(self, body: CreateVaultRequest) -> VaultSummary:
         """Validate and build a vault, then store and install its configuration."""
@@ -322,7 +306,7 @@ class VaultRegistryService:
             raise VaultAlreadyExistsError(vault_id)
 
         from sage.mcp_init import (
-            close_vault_services,
+            close_vault_services_after_failure,
             get_stack_config,
             install_vault_in_registry,
             resolve_stack_abstraction_provider,
@@ -351,7 +335,7 @@ class VaultRegistryService:
             )
         except BaseException:
             if services is not None:
-                await close_vault_services(services)
+                await close_vault_services_after_failure(services)
             for root in reversed(created_roots):
                 shutil.rmtree(root, ignore_errors=True)
             raise
@@ -363,7 +347,7 @@ class VaultRegistryService:
         except BaseException:
             # Another creator may already be using the same directories,
             # even if this request made them.
-            await _close_after_count_failure(services)
+            await close_vault_services_after_failure(services)
             raise
 
         pairs = declared_unique_pairs(config)
@@ -379,7 +363,7 @@ class VaultRegistryService:
                 ),
             )
         except Tier3UniqueIndexBlockedError as exc:
-            await close_vault_services(services)
+            await close_vault_services_after_failure(services)
             for root in reversed(created_roots):
                 shutil.rmtree(root, ignore_errors=True)
             collisions = collision_models(
@@ -389,12 +373,12 @@ class VaultRegistryService:
                 [c.model_dump(mode="json") for c in collisions]
             ) from exc
         except UniqueViolation as exc:
-            await close_vault_services(services)
+            await close_vault_services_after_failure(services)
             if exc.diag.constraint_name == "vault_config_pkey":
                 raise VaultAlreadyExistsError(vault_id) from exc
             raise
         except BaseException:
-            await close_vault_services(services)
+            await close_vault_services_after_failure(services)
             raise
         await install_vault_in_registry(self._registry, vault_id, services, generation=generation)
 
@@ -456,7 +440,7 @@ class VaultRegistryService:
         """Rebuild the vault from its stored configuration without writing it."""
         from sage.mcp_init import (
             build_vault_for_registry,
-            close_vault_services,
+            close_vault_services_after_failure,
             install_vault_in_registry,
         )
 
@@ -491,7 +475,7 @@ class VaultRegistryService:
             )
         except BaseException:
             if self._registry.get(vault_id) is not new_services:
-                await close_vault_services(new_services)
+                await close_vault_services_after_failure(new_services)
             raise
 
         try:

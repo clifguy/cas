@@ -249,7 +249,7 @@ class VaultConfigService:
         force: bool,
     ) -> UpdateVaultConfigResponse:
         """Merge and build a candidate before committing its stored configuration."""
-        from sage.mcp_init import close_vault_services
+        from sage.mcp_init import close_vault_services, close_vault_services_after_failure
 
         registry = self._registry_service
         if registry is None:
@@ -387,7 +387,7 @@ class VaultConfigService:
                     await registry.refuse_missing_config(vault_id)
                 raise StaleVaultConfigError(expected or stored_version, str(current))
         except Tier3UniqueIndexBlockedError as exc:
-            await close_vault_services(replacement)
+            await close_vault_services_after_failure(replacement)
             collisions = collision_models(
                 await provisioner.find_unique_key_collisions(vault_id, added_pairs), exc
             )
@@ -395,7 +395,7 @@ class VaultConfigService:
                 [c.model_dump(mode="json") for c in collisions]
             ) from exc
         except BaseException:
-            await close_vault_services(replacement)
+            await close_vault_services_after_failure(replacement)
             raise
 
         try:
@@ -405,7 +405,7 @@ class VaultConfigService:
             warnings.append("stored; call reload_vault when migrate_vault completes")
         except BaseException:
             if not registry.is_installed(vault_id, replacement):
-                await close_vault_services(replacement)
+                await close_vault_services_after_failure(replacement)
             raise
 
         # Installation can race a later generation. Report only this commit.

@@ -1332,12 +1332,35 @@ async def reconcile_vault_unique_indexes(services: SAGEServices) -> None:
 
 
 async def close_vault_services(services: SAGEServices) -> None:
-    """Release a complete vault service bundle."""
+    """Attempt every teardown step and propagate the first failure."""
+    first: BaseException | None = None
     try:
         await services.ingestion_service.stop_worker()
-    finally:
+    except BaseException as exc:
+        first = exc
+    try:
         services.close_timing()
+    except BaseException as exc:
+        if first is None:
+            first = exc
+        else:
+            _logger.exception("Failed to close timing log during vault teardown")
+    try:
         await services.close_storage()
+    except BaseException:
+        if first is None:
+            raise
+        _logger.exception("Failed to close storage during vault teardown")
+    if first is not None:
+        raise first
+
+
+async def close_vault_services_after_failure(services: SAGEServices) -> None:
+    """Log cleanup errors without replacing the caller's failure."""
+    try:
+        await close_vault_services(services)
+    except Exception:
+        _logger.exception("Failed to release vault services")
 
 
 async def install_vault_in_registry(
@@ -1363,7 +1386,11 @@ async def install_vault_in_registry(
     registry[vault_id] = new_services
     try:
         await reconcile_declared_unique_indexes(new_services, generation)
-    finally:
+    except BaseException:
+        if old is not None:
+            await close_vault_services_after_failure(old)
+        raise
+    else:
         if old is not None:
             await close_vault_services(old)
 
@@ -1389,6 +1416,6 @@ async def reload_vault_in_registry(
         await install_vault_in_registry(registry, vault_id, services, generation=generation)
     except BaseException:
         if registry.get(vault_id) is not services:
-            await close_vault_services(services)
+            await close_vault_services_after_failure(services)
         raise
     return services
