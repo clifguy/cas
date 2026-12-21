@@ -19,12 +19,15 @@ These tests pin three properties:
 """
 
 import copy
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+import yaml
 
 from sage.api.errors import (
     InvalidLifecycleTransitionError,
+    SAGEError,
     SupersedeTargetNotActiveError,
 )
 from sage.config import (
@@ -39,6 +42,8 @@ from sage.services.ingestion import IngestionService
 from sage.services.lifecycle import LifecycleService
 from sage.services.vault_registry import VaultRegistryService
 from sage.source_adapters.markdown_adapter import MarkdownAdapter
+from tests.helpers.pipeline_wait import await_pipeline_idle
+from tests.sage.test_retracts import _seed_supersedes_chain
 
 
 def _seed_file(tmp_vault_dir, relative: str, content: str):
@@ -485,7 +490,8 @@ def test_prepare_supersede_carries_caller_edge_provenance():
     assert default.edge.rationale_kind is RationaleKind.MANUAL
 
 
-async def test_force_reingest_supersede_surfaces_the_ingest_surface_code(
+@pytest.fixture
+async def forced_pair(
     tmp_vault_dir,
     graph_store,
     lock_manager,
@@ -494,70 +500,64 @@ async def test_force_reingest_supersede_surfaces_the_ingest_surface_code(
     stub_abstraction_provider,
     minimal_vault_config_dict,
 ):
-    """The force-reingest branch reports the same code as the other two.
-
-    Force-reingest supersedes through `_set_lifecycle` rather than
-    `prepare_supersede`. `_set_lifecycle` is the `update_lifecycles`
-    surface and raises `invalid_lifecycle_transition`; on the ingest
-    surface that rejection must carry the ingest surface's code, or the
-    caller-visible error for one condition depends on which branch ran.
-
-    The rejection is injected rather than driven end to end. Reaching
-    this call requires a predecessor the fail-fast accepted, and for
-    such a predecessor `_set_lifecycle` would succeed — the branch is
-    reachable only when a racer flips the state in the window between
-    the two, which is not deterministically stageable. Injecting the
-    exception the racer would cause tests the translation seam itself;
-    an end-to-end variant would pass off the fail-fast and never
-    execute the code under test.
-    """
-    config = VaultConfig.model_validate(minimal_vault_config_dict)
-    lifecycle, ingestion = _build_services(
-        config,
+    _, service = _build_services(
+        VaultConfig.model_validate(minimal_vault_config_dict),
         graph_store,
         lock_manager,
         stub_content_store,
         stub_embedding_provider,
         stub_abstraction_provider,
     )
-
-    _seed_file(tmp_vault_dir, "fr_v1.md", "# V1\n\nOriginal.")
-    _seed_file(tmp_vault_dir, "fr_other.md", "# Other\n\nDistinct content.")
-
-    v1 = await ingestion.ingest(IngestRequest(source="fr_v1.md", source_type=SourceType.MARKDOWN))
-    other = await ingestion.ingest(
-        IngestRequest(source="fr_other.md", source_type=SourceType.MARKDOWN)
+    ids = []
+    for name in ("old.md", "new.md"):
+        _seed_file(tmp_vault_dir, name, f"# {name}\n\nBody of {name}.")
+        result = await service.ingest(IngestRequest(source=name, source_type=SourceType.MARKDOWN))
+        await await_pipeline_idle(graph_store, result.document.id, service=service)
+        ids.append(result.document.id)
+    old, new = ids
+    req = IngestRequest(
+        source="new.md", source_type=SourceType.MARKDOWN, predecessor_id=old, force=True
     )
+    try:
+        yield service, req, await graph_store.get_document(old), await graph_store.get_document(new)
+    finally:
+        await service.stop_worker()
 
-    calls: list[str] = []
 
-    async def _raise_as_racer(doc_id, request, **_kwargs):
-        calls.append(doc_id)
-        raise InvalidLifecycleTransitionError(
-            "archived", "supersede", ["reactivate"], pipeline_status=None
-        )
+async def test_force_reingest_supersede_surfaces_the_ingest_surface_code(
+    forced_pair, graph_store, monkeypatch
+):
+    service, req, old, new = forced_pair
+    _change_after_validation(graph_store, monkeypatch, old.id)
+    with pytest.raises(SupersedeTargetNotActiveError) as err:
+        await service.ingest(req)
+    assert err.value.code == "supersede_target_not_active"
+    assert err.value.detail["predecessor_id"] == old.id
+    assert (await graph_store.get_document(new.id)).model_dump() == new.model_dump()
 
-    lifecycle._set_lifecycle = _raise_as_racer
 
-    # force=True plus a content hash already held by `other` selects the
-    # force-reingest branch; the predecessor's hash differs, so the
-    # identical-content guard does not fire first.
-    with pytest.raises(SupersedeTargetNotActiveError) as exc_info:
-        await ingestion.ingest(
-            IngestRequest(
-                source="fr_other.md",
-                source_type=SourceType.MARKDOWN,
-                predecessor_id=v1.document.id,
-                force=True,
-            )
-        )
+async def test_forced_preview_rechecks_state(forced_pair, graph_store, monkeypatch):
+    service, req, old, new = forced_pair
+    _change_after_validation(graph_store, monkeypatch, old.id)
+    with pytest.raises(SupersedeTargetNotActiveError) as err:
+        await service.ingest(req.model_copy(update={"dry_run": True}))
+    assert err.value.code == "supersede_target_not_active"
+    assert err.value.detail["predecessor_id"] == old.id
+    assert (await graph_store.get_document(new.id)).model_dump() == new.model_dump()
 
-    assert calls == [v1.document.id], (
-        "the force-reingest branch must have been the path under test; "
-        "an empty list means the rejection came from somewhere else"
-    )
-    assert exc_info.value.detail["predecessor_id"] == v1.document.id
-    assert other.document.id  # the hash-match record the force branch reused
+
+def _change_after_validation(store, monkeypatch, old_id, delete=False):
+    original = store.find_documents_by_hashes
+
+    async def race(*args, **kwargs):
+        monkeypatch.setattr(store, "find_documents_by_hashes", original)
+        if delete:
+            await store.remove_document(old_id)
+        else:
+            await store.update_document(old_id, {"lifecycle_status": "archived"})
+        return await original(*args, **kwargs)
+
+    monkeypatch.setattr(store, "find_documents_by_hashes", race)
 
 
 # ---------------------------------------------------------------------------
@@ -782,43 +782,476 @@ async def test_default_scaffold_still_rejects_an_unconfigured_action_from_comple
 
 
 async def test_forced_reingest_over_an_existing_supersedes_edge_reports_the_typed_error(
+    forced_pair, graph_store
+):
+    service, req, old, new = forced_pair
+    await _seed_supersedes_chain(graph_store, [old.id, new.id])
+    edge = await graph_store.find_edge_by_natural_key(new.id, old.id, "supersedes")
+    with pytest.raises(SAGEError) as err:
+        await service.ingest(req)
+    assert (err.value.code, err.value.status_code) == ("supersedes_edge_exists", 409)
+    assert err.value.detail["existing_edge_id"] == edge.id
+    assert (await graph_store.get_document(old.id)).lifecycle_status == "active"
+    assert (await graph_store.get_document(new.id)).model_dump() == new.model_dump()
+
+
+async def test_forced_preview_existing_edge(forced_pair, graph_store):
+    service, req, old, new = forced_pair
+    await _seed_supersedes_chain(graph_store, [old.id, new.id])
+    edge = await graph_store.find_edge_by_natural_key(new.id, old.id, "supersedes")
+    with pytest.raises(SAGEError) as err:
+        await service.ingest(req.model_copy(update={"dry_run": True}))
+    assert err.value.code == "supersedes_edge_exists"
+    assert err.value.detail["existing_edge_id"] == edge.id
+    assert await graph_store.get_edge(edge.id) == edge
+    assert (await graph_store.get_document(old.id)).lifecycle_status == "active"
+    assert (await graph_store.get_document(new.id)).model_dump() == new.model_dump()
+
+
+async def test_forced_existing_edge_message(forced_pair, graph_store):
+    from sage.api.errors import SupersedesEdgeExistsError
+
+    service, req, old, new = forced_pair
+    await _seed_supersedes_chain(graph_store, [old.id, new.id])
+    edge = await graph_store.find_edge_by_natural_key(new.id, old.id, "supersedes")
+    with pytest.raises(SupersedesEdgeExistsError) as err:
+        await service.ingest(req)
+    assert err.value.message == SupersedesEdgeExistsError(old.id, new.id, edge.id, "active").message
+    assert "updated" not in err.value.message and "recompute_pipeline" not in err.value.message
+
+
+@pytest.mark.parametrize("preview", [False, True])
+async def test_forced_deleted_predecessor(forced_pair, graph_store, monkeypatch, preview):
+    service, req, old, new = forced_pair
+    _change_after_validation(graph_store, monkeypatch, old.id, delete=True)
+    with pytest.raises(SAGEError) as err:
+        await service.ingest(req.model_copy(update={"dry_run": preview}))
+    assert err.value.code == "document_not_found"
+    assert await graph_store.get_document(old.id) is None
+    assert (await graph_store.get_document(new.id)).model_dump() == new.model_dump()
+
+
+async def test_forced_reserved_transition(forced_pair, graph_store):
+    service, req, _, new = forced_pair
+    for row in service._config.lifecycle.transitions:
+        if row.action == "supersede":
+            row.to_state = "relocated"
+    service._transition_table = build_transition_table(service._config)
+    with pytest.raises(SAGEError) as err:
+        await service.ingest(req)
+    assert err.value.code == "reserved_transition"
+    assert (await graph_store.get_document(new.id)).model_dump() == new.model_dump()
+
+
+@pytest.mark.parametrize("preview", [False, True])
+async def test_forced_self_reference(forced_pair, graph_store, preview):
+    service, req, _, new = forced_pair
+    with pytest.raises(SAGEError) as err:
+        await service.ingest(req.model_copy(update={"predecessor_id": new.id, "dry_run": preview}))
+    assert err.value.code == "identical_content_supersede"
+    assert (await graph_store.get_document(new.id)).model_dump() == new.model_dump()
+
+
+async def test_forced_stale_head(forced_pair, graph_store):
+    service, req, old, new = forced_pair
+    with pytest.raises(SAGEError) as err:
+        await service.ingest(req.model_copy(update={"expected_head_version": "999"}))
+    assert err.value.code == "stale_chain_head"
+    assert err.value.detail["current_head_version"] == old.version_token
+    for doc in (old, new):
+        assert (await graph_store.get_document(doc.id)).model_dump() == doc.model_dump()
+
+
+async def test_forced_preview_ignores_stale_head(forced_pair, graph_store):
+    service, req, old, new = forced_pair
+    result = await service.ingest(
+        req.model_copy(update={"expected_head_version": "999", "dry_run": True})
+    )
+    assert result.would_supersede and result.duplicate_of == new.id
+    for doc in (old, new):
+        assert (await graph_store.get_document(doc.id)).model_dump() == doc.model_dump()
+
+
+@pytest.mark.parametrize("matching_token", [False, True])
+async def test_forced_success(forced_pair, graph_store, stub_content_store, matching_token):
+    service, req, old, new = forced_pair
+    if matching_token:
+        req = req.model_copy(update={"expected_head_version": old.version_token})
+    result = await service.ingest(req)
+    assert result.document.id == new.id
+    assert (await graph_store.get_document(new.id)).version_token != new.version_token
+    assert (await graph_store.get_document(old.id)).lifecycle_status == "archived"
+    edges = await graph_store.get_edges_by_source(new.id)
+    assert [e.target_id for e in edges if e.edge_type == "supersedes"] == [old.id]
+    chunks = await stub_content_store.get_all_chunks(old.id)
+    assert chunks and all(c.lifecycle_status == "archived" for c in chunks)
+
+
+async def test_forced_without_predecessor(forced_pair, graph_store):
+    service, req, old, new = forced_pair
+    result = await service.ingest(req.model_copy(update={"predecessor_id": None}))
+    assert result.document.id == new.id
+    assert (await graph_store.get_document(new.id)).version_token != new.version_token
+    assert (await graph_store.get_document(old.id)).model_dump() == old.model_dump()
+
+
+async def _late_refusal(forced_pair, graph_store, monkeypatch):
+    service, req, old, new = forced_pair
+    commit = graph_store.supersede_atomic
+
+    async def race(*args, **kwargs):
+        monkeypatch.setattr(graph_store, "supersede_atomic", commit)
+        await _seed_supersedes_chain(graph_store, [old.id, new.id])
+        return await commit(*args, **kwargs)
+
+    monkeypatch.setattr(graph_store, "supersede_atomic", race)
+    with pytest.raises(SAGEError) as err:
+        await service.ingest(req)
+    assert err.value.code == "supersedes_edge_exists"
+    edge = await graph_store.find_edge_by_natural_key(new.id, old.id, "supersedes")
+    assert err.value.detail == {
+        "predecessor_id": old.id,
+        "successor_id": new.id,
+        "current_state": "active",
+        "existing_edge_id": edge.id,
+    }
+    assert (await graph_store.get_document(old.id)).model_dump() == old.model_dump()
+    doc = await graph_store.get_document(new.id)
+    assert doc.version_token != new.version_token and doc.pipeline_status == "projection_complete"
+    return err.value
+
+
+async def test_forced_late_message(forced_pair, graph_store, monkeypatch):
+    late_refusal = await _late_refusal(forced_pair, graph_store, monkeypatch)
+    _, _, _, new = forced_pair
+    assert new.id in late_refusal.message.split("was already present.")[-1]
+    assert "updated" in late_refusal.message and "recompute_pipeline" in late_refusal.message
+    assert f". Document {new.id} was updated before this refusal." in late_refusal.message
+
+
+async def test_forced_late_recompute(forced_pair, graph_store, monkeypatch):
+    await _late_refusal(forced_pair, graph_store, monkeypatch)
+    service, _, _, new = forced_pair
+    await service.recompute_pipeline(new.id)
+    settled = await await_pipeline_idle(graph_store, new.id, service=service)
+    assert settled.pipeline_status in (
+        "abstraction_complete",
+        "abstraction_skipped",
+    )
+
+
+def test_forced_published_refusals():
+    from sage.api.routers.ingestion import router
+    from sage.models.schemas import IngestPreview
+
+    folder = Path(__file__).resolve().parents[2] / "docs/fs"
+    core, app = [
+        yaml.safe_load((folder / p).read_text())
+        for p in ("sage/sage_core_api.openapi.yaml", "cas_app_api.openapi.yaml")
+    ]
+    field = IngestPreview.model_fields["would_supersede"].description
+    for spec in (core, app):
+        assert (
+            spec["components"]["schemas"]["IngestPreview"]["properties"]["would_supersede"][
+                "description"
+            ]
+            == field
+        )
+    assert "Forced ingest previews do not check" not in field
+    assert "supersedes_edge_exists" in field and "predecessor" in field
+    route = next(r for r in router.routes if r.path == "/documents")
+    op = next(
+        v["post"] for k, v in core["paths"].items() if k.endswith("/documents") and "post" in v
+    )
+    for text in (route.responses[409]["description"], op["responses"]["409"]["description"]):
+        assert "forced re-ingest updated" not in text
+        assert "before" in text and "recompute_pipeline" in text
+
+
+async def test_forced_supersede_holds_predecessor_lock(
+    forced_pair, graph_store, lock_manager, monkeypatch
+):
+    service, req, old, new = forced_pair
+    lock = lock_manager.lock(old.id)
+    events = []
+
+    def observe(name, matches):
+        original = getattr(graph_store, name)
+
+        async def call(*args, **kwargs):
+            if matches(*args, **kwargs):
+                events.append((name, lock.locked()))
+            return await original(*args, **kwargs)
+
+        monkeypatch.setattr(graph_store, name, call)
+
+    observe("get_document", lambda doc_id: doc_id == old.id)
+    observe("find_edge_by_natural_key", lambda *args, **kw: args == (new.id, old.id, "supersedes"))
+    observe("update_document", lambda *args, **kw: kw.get("processing_stage") == "indexing")
+    observe("supersede_atomic", lambda *args, **kw: True)
+    await service.ingest(req)
+    end = events.index(("supersede_atomic", True))
+    assert events[end - 4 : end] == [
+        ("get_document", True),
+        ("find_edge_by_natural_key", True),
+        ("update_document", False),
+        ("get_document", True),
+    ]
+
+
+@pytest.mark.parametrize("change", ["archive", "delete", "version"])
+async def test_forced_post_write_revalidation(forced_pair, graph_store, monkeypatch, change):
+    service, req, old, new = forced_pair
+    request = req.model_copy(update={"expected_head_version": old.version_token})
+    write = graph_store.update_document
+
+    async def interleave(doc_id, updates, **kwargs):
+        result = await write(doc_id, updates, **kwargs)
+        if doc_id == new.id and kwargs.get("processing_stage") == "indexing":
+            monkeypatch.setattr(graph_store, "update_document", write)
+            if change == "delete":
+                await graph_store.remove_document(old.id)
+            elif change == "archive":
+                await write(old.id, {"lifecycle_status": "archived"})
+            else:
+                await write(old.id, {"title": "concurrent edit"})
+        return result
+
+    monkeypatch.setattr(graph_store, "update_document", interleave)
+    if change == "version":
+        # The base lifecycle path does not apply an ingest token a second time.
+        await service.ingest(request)
+        assert (await graph_store.get_document(old.id)).title == "concurrent edit"
+        assert await graph_store.find_edge_by_natural_key(new.id, old.id, "supersedes")
+        return
+
+    with pytest.raises(SAGEError) as caught:
+        await service.ingest(request)
+    error = caught.value
+    assert error.code == (
+        "document_not_found" if change == "delete" else "supersede_target_not_active"
+    )
+    assert new.id in error.message and "recompute_pipeline" in error.message
+    # The recovery advice starts a new sentence after the refusal's own text.
+    head, _, _ = error.message.partition(f" Document {new.id} was updated before this refusal.")
+    assert head.endswith(".") and head.count(f"Document {new.id}") == 0
+    assert str(error) == error.message
+    assert not await graph_store.find_edge_by_natural_key(new.id, old.id, "supersedes")
+    updated = await graph_store.get_document(new.id)
+    assert (
+        updated.version_token != new.version_token
+        and updated.pipeline_status == "projection_complete"
+    )
+    await service.recompute_pipeline(new.id)
+    settled = await await_pipeline_idle(graph_store, new.id, service=service)
+    assert settled.pipeline_status in ("abstraction_complete", "abstraction_skipped")
+
+
+@pytest.mark.parametrize("token", [False, True])
+@pytest.mark.parametrize(
+    "change,code",
+    [
+        ("block", "lifecycle_state_not_applicable"),
+        ("metadata", "tier3_schema_violation"),
+        ("move", "force_reingest_path_mismatch"),
+        ("delete", "document_not_found"),
+        ("valid", None),
+    ],
+)
+async def test_forced_target_wait(
     tmp_vault_dir,
     graph_store,
     lock_manager,
     stub_content_store,
     stub_embedding_provider,
     stub_abstraction_provider,
-    minimal_vault_config_dict,
+    monkeypatch,
+    token,
+    change,
+    code,
 ):
-    from sage.api.errors import SAGEError
-    from tests.sage.test_retracts import _seed_supersedes_chain
+    import asyncio
 
-    _, ingestion = _build_services(
-        VaultConfig.model_validate(minimal_vault_config_dict),
+    from sage.models.schemas import UpdateMetadataRequest
+    from sage.services.metadata import MetadataService
+    from tests.sage.test_lifecycle_doc_type_scoping import _scoped
+    from tests.sage.test_tier3_metadata import _config_dict_with_tier3
+
+    config = VaultConfig.model_validate(_scoped(_config_dict_with_tier3(tmp_vault_dir)))
+    life, service = _build_services(
+        config,
         graph_store,
         lock_manager,
         stub_content_store,
         stub_embedding_provider,
         stub_abstraction_provider,
     )
-    ids = []
-    for name in ("old.md", "new.md"):
-        _seed_file(tmp_vault_dir, name, f"# {name}")
-        result = await ingestion.ingest(IngestRequest(source=name, source_type=SourceType.MARKDOWN))
-        ids.append(result.document.id)
-    old, new = ids
-    await _seed_supersedes_chain(graph_store, ids)
-    edge = await graph_store.find_edge_by_natural_key(new, old, "supersedes")
-    request = IngestRequest(
-        source="new.md", source_type=SourceType.MARKDOWN, predecessor_id=old, force=True
-    )
-    preview = await ingestion.ingest(request.model_copy(update={"dry_run": True}))
-    assert preview.would_supersede is True
-    assert preview.duplicate_of == new
-    assert await graph_store.get_edge(edge.id) == edge
-    assert (await graph_store.get_document(old)).lifecycle_status == "active"
-    with pytest.raises(SAGEError) as err:
-        await ingestion.ingest(request)
-    assert (err.value.code, err.value.status_code) == ("supersedes_edge_exists", 409)
-    assert err.value.detail["existing_edge_id"] == edge.id
-    assert (await graph_store.get_document(old)).lifecycle_status == "active"
+    metadata = MetadataService(graph_store, lock_manager, config, stub_content_store)
+    docs = []
+    try:
+        for name in ("first.md", "second.md"):
+            _seed_file(tmp_vault_dir, name, f"# Body of {name}")
+            result = await service.ingest(
+                IngestRequest(
+                    source=name,
+                    source_type=SourceType.MARKDOWN,
+                    metadata={
+                        "doc_type": "failure_record" if change == "metadata" else "work_item"
+                    },
+                )
+            )
+            docs.append(await await_pipeline_idle(graph_store, result.document.id, service=service))
+        old, new = docs
+        req = IngestRequest(
+            source=new.source_path,
+            source_type=SourceType.MARKDOWN,
+            force=True,
+            predecessor_id=old.id,
+            expected_head_version=old.version_token if token else None,
+            metadata={"doc_type": "control_exception"}
+            if change == "block"
+            else {"title": "incoming"},
+            tier3_metadata={"severity": "high"} if change == "metadata" else None,
+        )
+        lock = lock_manager.lock(old.id)
+        waiting = asyncio.Event()
+        acquire = lock.acquire
+
+        async def observed():
+            waiting.set()
+            return await acquire()
+
+        async def attempt():
+            try:
+                await service.ingest(req)
+            except SAGEError as exc:
+                return exc
+            return None
+
+        async with asyncio.timeout(12), asyncio.TaskGroup() as tasks:
+            async with lock:
+                monkeypatch.setattr(lock, "acquire", observed)
+                writer = tasks.create_task(attempt())
+                await waiting.wait()
+                if change == "block":
+                    await life._set_lifecycle(new.id, SetLifecycleRequest(action="block"))
+                elif change == "metadata":
+                    await metadata._update_metadata(new.id, UpdateMetadataRequest(doc_type="misc"))
+                elif change == "move":
+                    _seed_file(tmp_vault_dir, "moved.md", "# Body of second.md")
+                    await service.ingest(
+                        IngestRequest(
+                            source="moved.md",
+                            source_type=SourceType.MARKDOWN,
+                            force=True,
+                            document_id=new.id,
+                            metadata={"title": "moved"},
+                        )
+                    )
+                    await await_pipeline_idle(graph_store, new.id, service=service)
+                elif change == "delete":
+                    await graph_store.remove_document(new.id)
+                winner = await graph_store.get_document(new.id)
+        error = writer.result()
+        if code is None:
+            assert error is None
+            assert await graph_store.find_edge_by_natural_key(new.id, old.id, "supersedes")
+            return
+        assert error is not None and error.code == code
+        assert "recompute_pipeline" not in error.message
+        assert await graph_store.get_document(new.id) == winner
+        assert await graph_store.get_document(old.id) == old
+        assert not await graph_store.get_edges_by_target(old.id)
+    finally:
+        await service.stop_worker()
+
+
+async def test_forced_check_precedence(forced_pair, graph_store):
+    service, req, old, new = forced_pair
+    await graph_store.update_document(new.id, {"source_path": "elsewhere.md"})
+    with pytest.raises(SAGEError) as caught:
+        await service.ingest(req.model_copy(update={"expected_head_version": "999"}))
+    assert caught.value.code == "stale_chain_head"
+
+
+@pytest.mark.parametrize("after", [False, True])
+async def test_forced_target_loss(forced_pair, graph_store, monkeypatch, after):
+    service, req, old, new = forced_pair
+    write = graph_store.update_document
+
+    async def interleave(doc_id, updates, **kw):
+        if doc_id != new.id or kw.get("processing_stage") != "indexing":
+            return await write(doc_id, updates, **kw)
+        if not after:
+            await graph_store.remove_document(new.id)
+        result = await write(doc_id, updates, **kw)
+        if after:
+            await graph_store.remove_document(new.id)
+        return result
+
+    monkeypatch.setattr(graph_store, "update_document", interleave)
+    with pytest.raises(SAGEError) as caught:
+        await service.ingest(req)
+    assert caught.value.code == "document_not_found"
+    assert caught.value.detail == {"document_id": new.id}
+    if after:
+        assert "recompute_pipeline" in caught.value.message
+        assert "cannot" in caught.value.message
+    else:
+        assert "recompute_pipeline" not in caught.value.message
+    assert await graph_store.get_document(old.id) == old
+
+
+@pytest.mark.parametrize("preview", [False, True])
+@pytest.mark.parametrize("edge", [False, True])
+async def test_forced_metadata_precedence(forced_pair, graph_store, preview, edge):
+    service, req, old, new = forced_pair
+    if edge:
+        await _seed_supersedes_chain(graph_store, [old.id, new.id])
+    invalid = req.model_copy(update={"dry_run": preview, "tier3_metadata": {"bad": "value"}})
+    with pytest.raises(SAGEError) as caught:
+        await service.ingest(invalid)
+    assert caught.value.code == ("supersedes_edge_exists" if edge else "tier3_schema_violation")
+    assert await graph_store.get_document(new.id) == new
+
+
+async def test_forced_wait_timestamp(
+    forced_pair, graph_store, lock_manager, monkeypatch, stub_content_store
+):
+    import asyncio
+
+    from sage.models.schemas import UpdateMetadataRequest
+    from sage.services.metadata import MetadataService
+
+    service, _, old, new = forced_pair
+    metadata = MetadataService(graph_store, lock_manager, service._config, stub_content_store)
+    lock = lock_manager.lock(old.id)
+    waiting = asyncio.Event()
+    acquire = lock.acquire
+
+    async def observed():
+        waiting.set()
+        return await acquire()
+
+    async with asyncio.timeout(12), asyncio.TaskGroup() as tasks:
+        async with lock:
+            monkeypatch.setattr(lock, "acquire", observed)
+            tasks.create_task(_late_refusal(forced_pair, graph_store, monkeypatch))
+            await waiting.wait()
+            await metadata._update_metadata(new.id, UpdateMetadataRequest(title="changed"))
+            edited = await graph_store.get_document(new.id)
+    reused = await graph_store.get_document(new.id)
+    assert reused.version_token != edited.version_token
+    assert reused.updated_at >= edited.updated_at
+
+
+def test_forced_token_timing_is_published():
+    """The request field states when a forced re-ingest checks the token."""
+    from sage.models.schemas import IngestRequest
+
+    folder = Path(__file__).resolve().parents[2] / "docs/fs"
+    core = yaml.safe_load((folder / "sage/sage_core_api.openapi.yaml").read_text())
+    field = IngestRequest.model_fields["expected_head_version"].description
+    spec = core["components"]["schemas"]["IngestRequest"]["properties"]["expected_head_version"]
+    assert " ".join(spec["description"].split()) == " ".join(field.split())
+    assert "once before the document update" in field

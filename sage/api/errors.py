@@ -698,12 +698,13 @@ class StaleReadError(SAGEError):
 
 class StaleChainHeadError(SAGEError):
     """409: caller's `expected_head_version` does not match the chain
-    head's current version at supersede time (CAS-ADR-038 Primitive C).
+    head's current version (CAS-ADR-038 Primitive C).
 
     Raised when an ingest with `predecessor_id` supplies an
     `expected_head_version` that does not equal the predecessor's
-    current `version_token` at the moment the supersede is about to
-    run. The detail envelope carries the id and version of the chain's
+    current `version_token`: when the supersede is about to run for a
+    new document, or once before the document update on a forced
+    re-ingest that reuses one. The detail envelope carries the id and version of the chain's
     current head -- the predecessor when only it has changed, its latest
     successor when it has been superseded -- so the caller can use
     `current_head_id` as the next supersede's `predecessor_id` and retry

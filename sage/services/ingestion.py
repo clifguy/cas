@@ -72,11 +72,13 @@ from sage.api.errors import (
     RelocationProvenanceMismatchError,
     RelocationSourceUndeliveredError,
     ReservedTransitionError,
+    SAGEError,
     SourceDigestMismatchError,
     SourceFileNotFoundError,
     SourceTypeUnresolvedError,
     SourceUnreadableError,
     StaleChainHeadError,
+    SupersedesEdgeExistsError,
     SupersedeTargetNotActiveError,
     Tier3SchemaViolationError,
     Tier3UniqueConstraintViolation,
@@ -1469,10 +1471,14 @@ class IngestionService:
         back as ``would_create=false`` rather than as a raise.
 
         A preview does not exhaust the refusals a real run can raise.
-        For example, a forced re-ingest preview reports the intended
-        supersession without checking for a duplicate edge. The real
-        call can raise ``SupersedesEdgeExistsError`` after updating
-        the reused row. Other examples are a
+        A forced preview checks the predecessor again and raises
+        ``SupersedesEdgeExistsError`` for an existing edge. An edge
+        created after that check can still block the real commit.
+        Forced reuse checks the expected head before updating the document.
+        The lifecycle service then validates the supersede again without
+        repeating the token check. If it refuses, the update stands and
+        the error names the document and ``recompute_pipeline``.
+        Other possible refusals include a
         ``Tier3UniqueConstraintViolation``, which the insert
         transaction raises and which cannot be settled outside it -- a
         preview reporting no collision could still collide before the
@@ -1574,9 +1580,10 @@ class IngestionService:
             ReservedTransitionError: ingest would land in relocated, or a
                 predecessor was named and a supersede rule from a document
                 state lands there, even in another document type's scope.
-            SupersedesEdgeExistsError: forced re-ingest updated the reused
-                row but the edge already existed. The predecessor's
-                lifecycle was unchanged.
+            SupersedesEdgeExistsError: an existing edge blocks forced
+                re-ingest before the reused row changes. If another writer
+                adds the edge between check and commit, the message reports
+                the update and names ``recompute_pipeline`` to finish it.
             IdenticalContentSupersedeError: new content matches predecessor.
             SourceFileNotFoundError: ``request.source`` does not resolve to
                 a readable source on the vault-source store -- neither on the
@@ -2233,16 +2240,54 @@ class IngestionService:
         # refused here too.
         if delivered_hash is None or (hash_matches and request.force and force_target is None):
             force_target = await self._resolve_force_target(request, provenance_hash)
+        # The writer this call is attributed to: the
+        # authenticated principal where the request carries one, otherwise the
+        # caller's created_by, otherwise the vault owner.
+        writer, attribution_warnings = attributed_writer(
+            request.created_by, self._config.vault.owner
+        )
+
         if hash_matches and request.force and force_target is not None:
+            # Check what can be refused before changing the reused document.
+            # The token applies to this check only. The ordinary lifecycle
+            # operation below acquires the same non-reentrant lock itself.
+            if predecessor is not None and self._lifecycle_service is not None:
+                async with self._locks.lock(predecessor.id):
+                    fresh_pred = await self._store.get_document(predecessor.id)
+                    if fresh_pred is None:
+                        raise DocumentNotFoundError(predecessor.id)
+                    if request.expected_head_version is not None:
+                        token = request.expected_head_version
+                        if fresh_pred.version_token != token:
+                            head = await self._stale_chain_head(fresh_pred)
+                            raise StaleChainHeadError(
+                                predecessor_id=fresh_pred.id,
+                                expected_head_version=token,
+                                current_head_id=head.id,
+                                current_head_version=head.version_token,
+                            )
+                    await self._prepare_forced_supersede(
+                        fresh_pred, force_target.id, provenance_hash, modified_by=writer
+                    )
+
+            # The target may change while waiting for the predecessor.
+            # Read it after releasing the lock so path, type and metadata
+            # validation use the document as it stands after that wait.
             existing_doc = await self._store.get_document(force_target.id)
+            if (
+                existing_doc is None
+                and predecessor is not None
+                and self._lifecycle_service is not None
+            ):
+                raise DocumentNotFoundError(force_target.id)
             # Cross-document collision guard: force-reingest keys its target by
             # content hash alone, so a hash match stored at a *different* path
             # may be an unrelated document that merely shares content bytes.
             # Overwriting it would silently discard that document's identity
             # (source_path, and title when filename inference contributed it).
             # Refuse unless the caller confirmed this record via document_id.
-            # Same-path re-ingest (BH-019) never trips this. An existing_doc of
-            # None (rare race) falls through to the new-document branch below.
+            # Same-path re-ingest (BH-019) never trips this. Without a
+            # supersede check, the original missing-row fallback still applies.
             if (
                 existing_doc is not None
                 and existing_doc.source_path != vault_relative
@@ -2287,13 +2332,6 @@ class IngestionService:
             vault_timezone=self._config.vault.timezone,
         )
 
-        # The writer this call is attributed to: the
-        # authenticated principal where the request carries one, otherwise the
-        # caller's created_by, otherwise the vault owner.
-        writer, attribution_warnings = attributed_writer(
-            request.created_by, self._config.vault.owner
-        )
-
         if existing_doc is not None:
             self._refuse_retype_out_of_scope(
                 existing_doc, field_updates.get("doc_type", existing_doc.doc_type)
@@ -2306,7 +2344,12 @@ class IngestionService:
                 "pipeline_error": None,
                 "projected_at": now.isoformat(),
                 "adapter_version": projection.adapter_version,
-                "updated_at": now.isoformat(),
+                # The predecessor wait may have outlasted another edit.
+                "updated_at": (
+                    datetime.now(timezone.utc)
+                    if predecessor is not None and self._lifecycle_service is not None
+                    else now
+                ).isoformat(),
                 "source_modified_at": source_modified_at_str,
                 # Replaced rather than kept: the passages about to be written
                 # are shaped by this call's config, and by nothing else.
@@ -2372,27 +2415,10 @@ class IngestionService:
                     colliding_value=exc.colliding_value,
                     existing_document_id=exc.existing_document_id,
                 ) from exc
+            if doc is None and predecessor is not None and self._lifecycle_service is not None:
+                raise DocumentNotFoundError(existing_doc.id)
             is_new = False
 
-            # Served passages remain available until conditional replacement publication.
-
-            # Force-reingest with a supersede target: apply the supersede
-            # transition on the predecessor. The doc record was reused
-            # (no new insert) so atomicity collapses to lifecycle._set_lifecycle's
-            # own atomic primitive (BH-135).
-            #
-            # CAS-ADR-038 Primitive C coverage gap: when force=True drives
-            # this branch, `request.expected_head_version` is currently
-            # ignored. The transition runs through
-            # `LifecycleService._set_lifecycle`, which acquires its own
-            # per-predecessor lock; layering the version check here without
-            # deadlocking would require threading the token through
-            # `SetLifecycleRequest` so the check runs inside that lock.
-            # The new-document branch below covers the primary supersede
-            # path; force-reingest is a rare back door whose caller has
-            # already opted into duplicate-content bypass, and the
-            # incremental safety cost is acceptable until a caller needs
-            # the contract here.
             if predecessor is not None and self._lifecycle_service is not None:
                 try:
                     await self._lifecycle_service._set_lifecycle(
@@ -2400,20 +2426,36 @@ class IngestionService:
                         SetLifecycleRequest(action="supersede", successor_id=doc.id),
                         modified_by=writer,
                     )
-                except InvalidLifecycleTransitionError as exc:
-                    # `_set_lifecycle` serves the explicit lifecycle-action
-                    # surface and reports its rejection in that surface's
-                    # vocabulary. Reached from here it is the same condition
-                    # the pre-validation above screens for -- a predecessor
-                    # whose state does not permit supersede, changed by a
-                    # racer since -- so it carries this surface's code.
-                    raise SupersedeTargetNotActiveError(
-                        predecessor.id,
-                        exc.detail["current_state"],
-                        self._transition_table.states_allowing(
-                            "supersede", document_scope(predecessor.doc_type)
-                        ),
-                    ) from exc
+                except SAGEError as exc:
+                    # Retain the ingest error vocabulary and the lifecycle
+                    # service's typed details. Only late refusals need recovery.
+                    refusal = exc
+                    if isinstance(exc, InvalidLifecycleTransitionError):
+                        refusal = SupersedeTargetNotActiveError(
+                            predecessor.id,
+                            exc.detail["current_state"],
+                            self._transition_table.states_allowing(
+                                "supersede", document_scope(predecessor.doc_type)
+                            ),
+                        )
+                    if (
+                        isinstance(exc, DocumentNotFoundError)
+                        and exc.detail["document_id"] == doc.id
+                    ):
+                        refusal.message += (
+                            ". The updated document is gone. recompute_pipeline cannot run on it."
+                        )
+                    else:
+                        if not refusal.message.endswith((".", "!", "?")):
+                            refusal.message += "."
+                        refusal.message += (
+                            f" Document {doc.id} was updated before this refusal."
+                            " If it still exists, run recompute_pipeline on it."
+                        )
+                    refusal.args = (refusal.message,)
+                    if refusal is exc:
+                        raise
+                    raise refusal from exc
         else:
             # New document. When a predecessor is being superseded the
             # doc insert + predecessor lifecycle flip + supersedes edge
@@ -2613,6 +2655,28 @@ class IngestionService:
         head = await self._store.get_document(heads[0])
         return head if head is not None else predecessor
 
+    async def _prepare_forced_supersede(
+        self,
+        predecessor: Document,
+        successor_id: str,
+        provenance_hash: str,
+        *,
+        modified_by: str | None,
+    ) -> None:
+        """Check a reused successor against a freshly read predecessor without writing."""
+        if predecessor.id == successor_id:
+            raise IdenticalContentSupersedeError(predecessor.id, provenance_hash)
+        self._lifecycle_service.prepare_supersede(
+            predecessor, successor_id, modified_by=modified_by
+        )
+        existing = await self._store.find_edge_by_natural_key(
+            successor_id, predecessor.id, "supersedes"
+        )
+        if existing is not None:
+            raise SupersedesEdgeExistsError(
+                predecessor.id, successor_id, existing.id, predecessor.lifecycle_status
+            )
+
     async def _preview_ingest(
         self,
         request: IngestRequest,
@@ -2737,6 +2801,14 @@ class IngestionService:
             # record a re-ingest acts on can differ from the document that
             # represents the bytes, so ``duplicate_of`` is left as resolved.
             reused = await self._resolve_force_target(request, provenance_hash)
+
+        if reused is not None and predecessor is not None and self._lifecycle_service is not None:
+            fresh_pred = await self._store.get_document(predecessor.id)
+            if fresh_pred is None:
+                raise DocumentNotFoundError(predecessor.id)
+            await self._prepare_forced_supersede(
+                fresh_pred, reused.id, provenance_hash, modified_by=None
+            )
 
         # One resolution serves the reported field, the tier3 check and the
         # retype guard, so none of them can answer for a different doc_type

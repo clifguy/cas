@@ -586,9 +586,7 @@ UNENROLLED_PAIRS: Final[dict[tuple[str, str], Pin]] = {
     # spec_only fell from 5 for the same reason as get_filename_metadata:
     # the docstring now declares the boundary refusals, covering one claim
     # the contract was stating alone.
-    # doc_only fell from 1 as the supersedes exemption took the operation's
-    # wording: "not subject to this dedup".
-    ("sage_core", "traverse"): Pin(4, 0),
+    ("sage_core", "traverse"): Pin(3, 0),
     # Both counts fell again once the per-item and per-argument rules moved
     # into the published parameter descriptions, which the whole-docstring
     # side credits, in the wording the operation already used.

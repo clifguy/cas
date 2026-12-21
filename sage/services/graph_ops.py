@@ -1087,28 +1087,22 @@ class GraphOpsService:
             request, cache, recorder, row_cap=TRAVERSE_ROW_CAP
         )
 
-        # Collapse multi-path traversal hits by doc_id. With the
-        # UNIQUE (source_id, target_id, edge_type) constraint enforced
-        # at the storage layer, there is at most one edge per
-        # natural-key triple, so the historical "pick most recent edge"
-        # storage-dedup step is vacuous. What remains is the multi-path
-        # collapse: the SQL CTE may surface the same target doc reached
-        # via different paths at different depths, and we still need
-        # one node per target with min(depth) plus distinct-edge counts
-        # per edge_type.
+        # Group visible edges by document. The shortest surviving path
+        # determines depth, independently of which edge is newest.
         grouped: dict[str, list[dict]] = {}
         for row in filtered:
             grouped.setdefault(row["doc_id"], []).append(row)
 
         nodes: list[TraversalNode] = []
         for doc_id, rows in grouped.items():
-            # Any row works for the document/edge fields; rows that
-            # share a doc_id with multiple distinct edge_types each
-            # surface different edges, but the existing TraversalNode
-            # shape carries one representative edge plus the edge_counts
-            # map. Pick the first row deterministically; the counts
-            # below capture the full multiplicity.
             representative = rows[0]
+            newest = datetime.fromisoformat(representative["edge_created_at"])
+            for candidate in rows[1:]:
+                created = datetime.fromisoformat(candidate["edge_created_at"])
+                if created > newest or (
+                    created == newest and candidate["edge_id"] < representative["edge_id"]
+                ):
+                    representative, newest = candidate, created
             min_depth = min(r["depth"] for r in rows)
 
             # Route CTE-row -> DocumentSummary projection through
@@ -1182,7 +1176,7 @@ class GraphOpsService:
                 target_valid_from_version=representative.get("target_valid_from_version"),
                 valid_until_version=representative.get("valid_until_version"),
                 retracted_edge_id=representative.get("retracted_edge_id"),
-                created_at=datetime.fromisoformat(representative["edge_created_at"]),
+                created_at=newest,
                 notes=representative["notes"],
                 rationale=representative["rationale"],
                 rationale_kind=RationaleKind(representative["rationale_kind"]),
@@ -1216,8 +1210,7 @@ class GraphOpsService:
         # Return nodes in ascending depth, as the response schema states.
         # Rows arrive in encounter order, which can interleave depths even
         # when nothing is suppressed, and a pruned short path changes a
-        # node's surviving depth. The sort is stable, so representatives
-        # and ties keep their encounter order.
+        # node's surviving depth. Nodes tied on depth keep encounter order.
         nodes.sort(key=lambda node: node.depth)
         response = TraverseResponse(
             start_id=request.start_id,
@@ -1286,13 +1279,20 @@ class GraphOpsService:
                     if eid not in visible or row[near] not in parents:
                         continue
                     children.add(row[far])
+                    # The start remains reachable for subsequent hops. Only
+                    # the other endpoint may represent this edge in both mode.
+                    if (
+                        request.direction == TraversalDirection.BOTH
+                        and row[far] == request.start_id
+                    ):
+                        continue
                     if eid not in kept or depth < kept[eid]["depth"]:
                         kept[eid] = row
                 if not children:
                     break
                 parents = children
-        # Grouping takes the first edge per document. Preserve encounter
-        # order across levels while taking each edge's shortest surviving row.
+        # Preserve encounter order across levels for each edge's shortest
+        # surviving row eligible for display.
         return [kept[eid] for eid in candidates if eid in kept], truncated
 
     async def _supersedes_heads(self, doc_id: str) -> list[str]:

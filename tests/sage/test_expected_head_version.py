@@ -833,3 +833,38 @@ async def test_t10_http_post_stale_expected_head_version_returns_409_envelope(ht
     assert body["detail"]["expected_head_version"] == v0
     assert body["detail"]["current_head_id"] == d1_id
     assert body["detail"]["current_head_version"] == v_current
+
+
+@pytest.mark.parametrize("surface", ["mcp", "rest"])
+@pytest.mark.parametrize("code", ["stale_chain_head", "supersedes_edge_exists"])
+async def test_forced_refusals_on_both_surfaces(http_app, surface, code):
+    from tests.sage.test_retracts import _seed_supersedes_chain
+
+    app, vault_id, test_dir = http_app
+    services = app.state.vault_registry[vault_id]
+    store = services.graph_store
+    old = await _seed_chain_head(services, test_dir, "old")
+    new = await _seed_chain_head(services, test_dir, "new")
+    body = {
+        "source": "test/new.md",
+        "source_type": "markdown",
+        "force": True,
+        "predecessor_id": old["id"],
+    }
+    if code == "stale_chain_head":
+        body["expected_head_version"] = "999"
+    else:
+        await _seed_supersedes_chain(store, [old["id"], new["id"]])
+    before = (await store.get_document(new["id"])).model_dump()
+    if surface == "mcp":
+        response = await _mcp.mcp.call_tool("ingest_document", {"vault_id": vault_id, **body})
+        payload = json.loads(response[0].text)
+        assert payload.get("error") == code
+    else:
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            response = await client.post(f"/sage_vaults/{vault_id}/documents", json=body)
+        assert response.status_code == 409
+        payload = response.json()
+        assert payload["code"] == code
+    assert payload["detail"]["predecessor_id"] == old["id"]
+    assert (await store.get_document(new["id"])).model_dump() == before

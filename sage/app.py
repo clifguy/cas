@@ -48,6 +48,7 @@ from sage.build_info import API_VERSION, BUILD_IDENTITY, RELEASE_VERSION
 from sage.capabilities import ocr_capability
 from sage.config import STORED_CONFIG_CONTEXT, SageCoreConfig, StackAuthConfig, VaultConfig
 from sage.mcp_init import (
+    close_vault_services_after_failure,
     initialize_services,
     load_stack_config_or_default,
     resolve_stack_auth_validator,
@@ -822,9 +823,7 @@ def create_app(
             # way none is running here, and migrate_vault is idempotent, so a
             # re-call after restart finishes what a cancelled run left.
             for services in app.state.vault_registry.values():
-                await services.ingestion_service.stop_worker()
-                services.close_timing()
-                await services.close_storage()
+                await close_vault_services_after_failure(services)
             app.state.vault_registry.clear()
             # Close the BFF session store and release the process-wide async Entra
             # credential LAST: every Postgres consumer above (per-vault storage

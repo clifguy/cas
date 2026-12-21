@@ -193,3 +193,22 @@ async def test_app_shutdown_without_vault_source_store_still_closes_credential(m
         pass
 
     assert cred.calls == 1
+
+
+async def test_shutdown_continues_after_timing_failure(monkeypatch, caplog, tmp_path):
+    cred = _CredentialCloseRecorder()
+    _patch_shutdown_probes(monkeypatch, credential=cred)
+    app = create_app(vault_root=tmp_path)
+    first, second = _FakeServices(), _FakeServices()
+
+    error = OSError("timing")
+
+    def fail():
+        raise error
+
+    monkeypatch.setattr(first, "close_timing", fail)
+    async with app.router.lifespan_context(app):
+        app.state.vault_registry.update(first=first, second=second)
+    assert first.close_storage_called and second.close_storage_called
+    assert cred.calls == 1
+    assert any(r.exc_info and r.exc_info[1] is error for r in caplog.records)

@@ -137,6 +137,7 @@ async def test_bulk_endpoint_empty_items_returns_200(seeded_app):
     assert resp.status_code == 200, resp.text
     response = BulkLinkResponse.model_validate(resp.json())
     assert response.total == 0
+    assert response.success_count == response.error_count == 0
     assert response.results == []
 
 

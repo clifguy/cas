@@ -117,17 +117,20 @@ async def test_surviving_edges_keep_encounter_order_across_depths(
     via = await _hop(graph_store, "b1", "c1")
     traverse = graph_store.traverse
 
-    async def joined_rows(**kwargs):
-        # Exercise a legal join order without relying on the query plan.
-        rows = await traverse(**kwargs)
-        return sorted(rows, key=lambda row: row["edge_id"] == direct)
+    # Keep the shortest depth and newest edge whichever row arrives first.
+    for reverse in (False, True):
 
-    monkeypatch.setattr(graph_store, "traverse", joined_rows)
-    result = await _walk(graph_ops_service, "a1")
-    (node,) = [n for n in result.nodes if n.document.id == _id("c1")]
-    assert node.depth == 1
-    assert node.edge.id == via
-    assert node.edge_counts == {"bundles_with": 2}
+        async def joined_rows(reverse=reverse, **kwargs):
+            # Exercise a legal join order without relying on the query plan.
+            rows = await traverse(**kwargs)
+            return sorted(rows, key=lambda row: row["edge_id"] == direct, reverse=reverse)
+
+        monkeypatch.setattr(graph_store, "traverse", joined_rows)
+        result = await _walk(graph_ops_service, "a1")
+        (node,) = [n for n in result.nodes if n.document.id == _id("c1")]
+        assert node.depth == 1
+        assert node.edge.id == via
+        assert node.edge_counts == {"bundles_with": 2}
 
 
 @pytest.mark.parametrize("direction", ["inbound", "both"])

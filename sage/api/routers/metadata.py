@@ -1,5 +1,5 @@
 """Document metadata endpoints (CAS-ADR-029 v4 plural-noun convention):
-- POST /sage_vaults/{vault_id}/metadata -- update_metadata (N>=1 items).
+- POST /sage_vaults/{vault_id}/metadata -- update_metadata (a list of items).
 """
 
 from fastapi import APIRouter, Depends

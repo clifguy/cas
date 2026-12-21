@@ -1606,7 +1606,9 @@ class IngestRequest(BaseModel):
             "`predecessor_id`: its `version_token` from a prior read, which "
             "pipeline work does not advance. When supplied, it is verified "
             "against the predecessor's current version inside the "
-            "per-predecessor lock at supersede time; a mismatch is refused with "
+            "per-predecessor lock: at supersede time for a new document, and "
+            "once before the document update on a forced re-ingest that reuses "
+            "one. A mismatch is refused with "
             "a `stale_chain_head` 409 carrying the id and version of the chain's "
             "current head: the predecessor itself when only it has changed, its latest "
             "successor when it has been superseded. "
@@ -3081,8 +3083,8 @@ class IngestPreview(BaseModel):
             "when no predecessor was named. An illegal current action raises "
             "`supersede_target_not_active`. A supersede rule from any document state "
             "into `relocated` raises `reserved_transition` even for another type. "
-            "Forced ingest previews do not check for an existing edge. A real call "
-            "can report `supersedes_edge_exists` after updating the reused document."
+            "Forced previews recheck the predecessor's state as a real call does "
+            "and refuse an existing edge with `supersedes_edge_exists`."
         )
     )
     tier3_validated: bool = Field(
@@ -3623,7 +3625,10 @@ class TraverseRequest(BaseModel):
     )
     direction: TraversalDirection = Field(
         default=TraversalDirection.OUTBOUND,
-        description="Traversal direction relative to the starting document.",
+        description=(
+            "Traversal direction relative to the starting document. "
+            "Choosing `both` never lists the start as a node or counts an edge twice."
+        ),
     )
     depth: int = Field(
         default=3,
@@ -3645,16 +3650,18 @@ class TraverseRequest(BaseModel):
 class TraversalNode(BaseModel):
     """A node encountered during graph traversal.
 
-    Carries the edge that led to it and the depth at which it was found.
-    When multiple edges connect to the same target, the target appears
-    once with the most recent edge shown and edge_counts providing
-    per-type totals.
+    Depth is the shortest visible distance. The newest visible edge can
+    come from a longer path. The smaller edge id breaks timestamp ties.
+    Counts include every visible edge reaching this document, by type.
     """
 
     document: DocumentSummary = Field(
         description="Compact summary of the document encountered at this node."
     )
-    edge: Edge = Field(description="The most recent edge leading to this document (by created_at).")
+    edge: Edge = Field(
+        description="The newest visible edge leading to this document by created_at, "
+        "ties broken by the smaller edge id."
+    )
     depth: int = Field(description="Traversal depth (1 = direct neighbor of start node).")
     edge_counts: dict[str, int] = Field(
         default_factory=lambda: {},

@@ -77,6 +77,8 @@ async def _run_cloud(
     env: Mapping[str, str],
 ) -> int:
     from sage.mcp_init import (
+        close_vault_services,
+        close_vault_services_after_failure,
         initialize_services,
         resolve_stack_abstraction_provider,
         resolve_stack_storage_provisioner,
@@ -102,7 +104,7 @@ async def _run_cloud(
             abstraction_provider=resolve_stack_abstraction_provider(stack_config),
         )
         try:
-            return await reabstract_bulk(
+            result = await reabstract_bulk(
                 graph_store=services.graph_store,
                 ingestion_service=services.ingestion_service,
                 vault_id=vault_id,
@@ -111,10 +113,12 @@ async def _run_cloud(
                 reason=reason,
                 apply=apply,
             )
-        finally:
-            await services.ingestion_service.stop_worker()
-            services.close_timing()
-            await services.close_storage()
+        except BaseException:
+            await close_vault_services_after_failure(services)
+            raise
+        else:
+            await close_vault_services(services)
+            return result
     finally:
         from sage.storage.postgres.managed_identity import close_postgres_credential
 

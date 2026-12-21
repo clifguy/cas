@@ -1000,8 +1000,8 @@ async def test_create_count_failure_precedes_publication(connection, config, tmp
         with pytest.raises(RuntimeError, match="PostgresGraphStore is closed"):
             await original(stores[0])
         assert stores[0]._pool.closed
-        assert Path(config["vault"]["storage_root"]).is_dir()
-        assert Path(config["vault"]["brain_root"]).is_dir()
+        assert not Path(config["vault"]["storage_root"]).exists()
+        assert not Path(config["vault"]["brain_root"]).exists()
 
 
 async def test_cancelled_create_count_closes_only_uninstalled_services(
@@ -1035,60 +1035,296 @@ async def test_cancelled_create_count_closes_only_uninstalled_services(
         with pytest.raises(RuntimeError, match="PostgresGraphStore is closed"):
             await count(stores[0])
         assert stores[0]._pool.closed
-        assert Path(config["vault"]["storage_root"]).is_dir()
-        assert Path(config["vault"]["brain_root"]).is_dir()
+        assert not Path(config["vault"]["storage_root"]).exists()
+        assert not Path(config["vault"]["brain_root"]).exists()
 
 
-async def test_count_failure_preserves_competing_creators_roots(
-    connection, config, tmp_path, monkeypatch
-):
+def _roots(config):
+    return [Path(config["vault"][key]) for key in ("storage_root", "brain_root")]
+
+
+async def _race_creates(client, config, connection, monkeypatch, stage):
     from sage.storage.postgres.graph_store import PostgresGraphStore
+    from sage.storage.tier3_uniqueness import Tier3UniqueIndexBlockedError
 
-    count = PostgresGraphStore.get_total_document_count
-    paused, resume = asyncio.Event(), asyncio.Event()
-    stores = []
+    writer = get_vault_registry_service()
+    provisioner = type(writer._provisioner())
+    entered, resume, checked = asyncio.Event(), asyncio.Event(), asyncio.Event()
+    original_build = writer._initialize_services
+    built = []
+    original_count = PostgresGraphStore.get_total_document_count
+    original_insert = provisioner.insert_vault_config
+    original_list = provisioner.list_vault_schemas
 
-    async def fail_first(store):
-        if paused.is_set():
-            return await count(store)
-        stores.append(store)
-        paused.set()
+    async def pause():
+        entered.set()
         await resume.wait()
-        raise RuntimeError("first count failed")
 
-    async with serving(tmp_path) as client, asyncio.timeout(30):
-        monkeypatch.setattr(PostgresGraphStore, "get_total_document_count", fail_first)
-        first = asyncio.create_task(create(client, config))
+    async def build(*args, **kwargs):
+        if not entered.is_set() and stage in {"success", "mcp", "build"}:
+            await pause()
+            if stage == "build":
+                raise RuntimeError("first build failed")
+        services = await original_build(*args, **kwargs)
+        built.append(services)
+        return services
+
+    async def count(store):
+        if stage == "count" and not entered.is_set():
+            await pause()
+            raise RuntimeError("first count failed")
+        return await original_count(store)
+
+    async def insert(*args, **kwargs):
+        if stage == "index" and not entered.is_set():
+            await pause()
+            raise Tier3UniqueIndexBlockedError("note", "key", "blocked")
+        return await original_insert(*args, **kwargs)
+
+    async def observe(*args, **kwargs):
+        if entered.is_set():
+            checked.set()
+        return await original_list(*args, **kwargs)
+
+    monkeypatch.setattr(writer, "_initialize_services", build)
+    monkeypatch.setattr(PostgresGraphStore, "get_total_document_count", count)
+    monkeypatch.setattr(provisioner, "insert_vault_config", insert)
+    monkeypatch.setattr(provisioner, "list_vault_schemas", observe)
+
+    async def contender():
+        if stage == "mcp":
+            return await _config_tool("create_vault", {"config": deepcopy(config)})
+        return await client.post("/sage_vaults", json={"config": config})
+
+    async with asyncio.timeout(30):
+        first = asyncio.create_task(client.post("/sage_vaults", json={"config": config}))
+        tasks = [first]
         try:
-            await paused.wait()
-            assert await row(connection) is None
-            assert VAULT not in _vaults
-            result = await create(client, config)
-            assert result["document_count"] == 0
-            winner = _vaults[VAULT]
-            assert winner.graph_store is not stores[0]
-            stored = await row(connection)
-            assert stored[1] == 1
-            markers = [
-                Path(config["vault"][name]) / "winner.txt"
-                for name in ("storage_root", "brain_root")
-            ]
-            for marker in markers:
-                marker.write_text("winner")
+            await entered.wait()
+            assert all(root.is_dir() for root in _roots(config))
+            assert await row(connection) is None and VAULT not in _vaults
+            second = asyncio.create_task(contender())
+            tasks.append(second)
+            with pytest.raises(TimeoutError):
+                await asyncio.wait_for(checked.wait(), 1)
+            assert not second.done()
             resume.set()
-            with pytest.raises(RuntimeError, match="first count failed"):
-                await first
+            if stage in {"build", "count"}:
+                with pytest.raises(RuntimeError, match=f"first {stage} failed"):
+                    await first
+            elif stage == "index":
+                refusal = await first
+                assert refusal.json()["code"] == "tier3_unique_activation_blocked", refusal.text
+            else:
+                assert (await first).status_code == 201
+            result = await second
+            assert checked.is_set()
         finally:
             resume.set()
-            await asyncio.gather(first, return_exceptions=True)
-        assert _vaults[VAULT] is winner
-        assert await row(connection) == stored
-        assert await count(winner.graph_store) == 0
-        with pytest.raises(RuntimeError, match="PostgresGraphStore is closed"):
-            await count(stores[0])
-        assert stores[0]._pool.closed
-        for marker in markers:
-            assert marker.read_text() == "winner"
+            for task in tasks:
+                task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+    assert (await row(connection))[1] == 1
+    assert _vaults[VAULT] is built[-1]
+    if stage in {"success", "mcp"}:
+        assert len(built) == 1
+        if stage == "mcp":
+            assert result["error"] == "vault_already_exists"
+        else:
+            assert result.status_code == 409 and result.json()["code"] == "vault_already_exists"
+    else:
+        assert result.status_code == 201 and result.json()["document_count"] == 0
+        if stage != "build":
+            assert len(built) == 2 and built[0].graph_store._pool.closed
+        sources, brain = _roots(config)
+        assert sources.is_dir() and brain.is_dir()
+        await read(client)
+        (sources / "winner.md").write_text("# Winner\n\nContent after retry.")
+        ingested = await _config_tool(
+            "ingest_document", {"vault_id": VAULT, "source": "winner.md", "source_type": "markdown"}
+        )
+        assert "id" in ingested, ingested
+        assert await original_count(built[-1].graph_store) == 1
+    assert writer._create_locks == {}
+
+
+@pytest.mark.parametrize("stage", ["success", "mcp", "build", "index"])
+async def test_same_id_waits_before_existence_check(
+    connection, config, tmp_path, monkeypatch, stage
+):
+    async with serving(tmp_path) as client:
+        await _race_creates(client, config, connection, monkeypatch, stage)
+
+
+async def test_count_failure_lets_a_waiting_creator_succeed(
+    connection, config, tmp_path, monkeypatch
+):
+    async with serving(tmp_path) as client:
+        await _race_creates(client, config, connection, monkeypatch, "count")
+
+
+async def test_idle_create_lock_retired(config, tmp_path, monkeypatch):
+    from sage.api.errors import VaultAlreadyExistsError
+
+    async with serving(tmp_path), asyncio.timeout(15):
+        writer = get_vault_registry_service()
+        async with paused_config_call(
+            monkeypatch, type(writer._provisioner()), "insert_vault_config", before=True
+        ) as (paused, resume):
+
+            async def request():
+                return await writer.create_vault(CreateVaultRequest(config=deepcopy(config)))
+
+            first = asyncio.create_task(request())
+            await paused.wait()
+            second = asyncio.create_task(request())
+            try:
+                await asyncio.sleep(0)
+                table = getattr(writer, "_create_locks", None)
+                assert table is not None and VAULT in table
+            finally:
+                resume.set()
+                results = await asyncio.gather(first, second, return_exceptions=True)
+            assert results[0].id == VAULT and isinstance(results[1], VaultAlreadyExistsError)
+            assert table == {}
+
+
+@pytest.mark.parametrize("failure", [psycopg.OperationalError, asyncio.CancelledError])
+@pytest.mark.parametrize("committed", [False, True])
+async def test_uncertain_insert_preserves_roots(
+    connection, config, tmp_path, monkeypatch, failure, committed
+):
+    from sage.api.errors import VaultAlreadyExistsError
+
+    async with serving(tmp_path):
+        opened = []
+
+        async def initialize(*args, **kwargs):
+            services = await mcp_init.initialize_services(*args, **kwargs)
+            opened.append(services)
+            return services
+
+        writer = VaultRegistryService({}, initialize)
+        cls = type(writer._provisioner())
+        insert = cls.insert_vault_config
+        error = failure("insert interrupted")
+
+        async def fault(*args, **kw):
+            if committed:
+                await insert(*args, **kw)
+            raise error
+
+        monkeypatch.setattr(cls, "insert_vault_config", fault)
+        with pytest.raises(failure) as caught:
+            await writer.create_vault(CreateVaultRequest(config=deepcopy(config)))
+        assert caught.value is error
+        assert opened[0].graph_store._pool.closed
+        assert bool(await row(connection)) == committed
+        assert all(p.is_dir() for p in _roots(config))
+        if committed:
+            with pytest.raises(VaultAlreadyExistsError):
+                await writer.create_vault(CreateVaultRequest(config=deepcopy(config)))
+
+
+async def test_distinct_unique_violation_removes_roots(config, tmp_path, monkeypatch):
+    async with serving(tmp_path):
+        writer = get_vault_registry_service()
+        failure = psycopg.errors.UniqueViolation("another index")
+
+        async def fail(*args, **kwargs):
+            assert all(p.is_dir() for p in _roots(config))
+            raise failure
+
+        monkeypatch.setattr(type(writer._provisioner()), "insert_vault_config", fail)
+        with pytest.raises(psycopg.errors.UniqueViolation) as caught:
+            await writer.create_vault(CreateVaultRequest(config=config))
+        assert caught.value is failure
+        assert not any(p.exists() for p in _roots(config))
+
+
+async def test_primary_key_loser_keeps_roots_it_created(config, tmp_path, monkeypatch):
+    from sage.api.errors import VaultAlreadyExistsError
+
+    async with serving(tmp_path):
+        writer = get_vault_registry_service()
+        cls = type(writer._provisioner())
+        insert = cls.insert_vault_config
+
+        async def race(*args, **kw):
+            await insert(*args, **kw)
+            return await insert(*args, **kw)
+
+        monkeypatch.setattr(cls, "insert_vault_config", race)
+        with pytest.raises(VaultAlreadyExistsError) as caught:
+            await writer.create_vault(CreateVaultRequest(config=config))
+        assert caught.value.__cause__.diag.constraint_name == "vault_config_pkey"
+        assert all(p.is_dir() for p in _roots(config))
+
+
+@pytest.mark.parametrize("stage", ["build", "index", "cancel"])
+async def test_retry_after_private_create_failure(config, tmp_path, monkeypatch, stage):
+    from sage.api.errors import Tier3UniqueActivationBlockedError
+    from sage.storage.tier3_uniqueness import Tier3UniqueIndexBlockedError
+
+    async with serving(tmp_path), asyncio.timeout(15):
+        writer = get_vault_registry_service()
+        entered = asyncio.Event()
+
+        async def fail(*args, **kw):
+            assert all(p.is_dir() for p in _roots(config))
+            entered.set()
+            if stage == "cancel":
+                await asyncio.Event().wait()
+            if stage == "index":
+                raise Tier3UniqueIndexBlockedError("note", "key", "blocked")
+            raise RuntimeError("build failed")
+
+        async def request():
+            return await writer.create_vault(CreateVaultRequest(config=deepcopy(config)))
+
+        with monkeypatch.context() as patch:
+            if stage == "index":
+                patch.setattr(type(writer._provisioner()), "insert_vault_config", fail)
+            else:
+                patch.setattr(writer, "_initialize_services", fail)
+            if stage == "cancel":
+                task = asyncio.create_task(request())
+                await entered.wait()
+                task.cancel()
+                with pytest.raises(asyncio.CancelledError):
+                    await task
+            else:
+                with pytest.raises(
+                    Tier3UniqueActivationBlockedError if stage == "index" else RuntimeError
+                ):
+                    await request()
+        assert entered.is_set()
+        assert not any(p.exists() for p in _roots(config))
+        assert (await request()).id == VAULT
+        assert all(p.is_dir() for p in _roots(config))
+
+
+async def test_distinct_ids_build_together(config, tmp_path):
+    async with serving(tmp_path), asyncio.timeout(10):
+        barrier = asyncio.Barrier(2)
+
+        async def build(*args, **kw):
+            await barrier.wait()
+            raise RuntimeError("overlap")
+
+        writer = VaultRegistryService({}, build)
+
+        async def request(name):
+            candidate = deepcopy(config)
+            candidate["vault"].update(
+                id=name,
+                storage_root=str(tmp_path / name / "sources"),
+                brain_root=str(tmp_path / name / "brain"),
+            )
+            with pytest.raises(RuntimeError, match="overlap"):
+                await writer.create_vault(CreateVaultRequest(config=candidate))
+
+        await asyncio.gather(request(VAULT), request(EMPTY))
 
 
 async def test_create_forwards_nonzero_document_count(connection, config, tmp_path, monkeypatch):
@@ -1153,3 +1389,144 @@ async def test_count_error_survives_cleanup_failure(
         with pytest.raises(RuntimeError, match="PostgresGraphStore is closed"):
             await count(stores[0])
         assert stores[0]._pool.closed
+
+
+async def test_blocked_index_survives_timing_failure(config, tmp_path, monkeypatch, caplog):
+    from sage.services.vault_registry import (
+        Tier3UniqueActivationBlockedError,
+        Tier3UniqueIndexBlockedError,
+    )
+
+    blocked = Tier3UniqueIndexBlockedError("note", "key", "blocked")
+    close = mcp_init.SAGEServices.close_timing
+
+    async def refuse(*args, **kwargs):
+        raise blocked
+
+    def fail(services):
+        close(services)
+        raise OSError("timing")
+
+    async with serving(tmp_path):
+        writer = VaultRegistryService({}, mcp_init.initialize_services)
+        monkeypatch.setattr(type(writer._provisioner()), "insert_vault_config", refuse)
+        monkeypatch.setattr(mcp_init.SAGEServices, "close_timing", fail)
+        with pytest.raises(Tier3UniqueActivationBlockedError) as caught:
+            await writer.create_vault(CreateVaultRequest(config=config))
+        assert caught.value.__cause__ is blocked
+        assert any(r.exc_info and str(r.exc_info[1]) == "timing" for r in caplog.records)
+
+
+@pytest.mark.parametrize("existing", [False, True])
+async def test_nested_create_removes_only_new_roots(config, tmp_path, existing):
+    parent = tmp_path / VAULT
+    config["vault"]["brain_root"] = str(parent)
+    marker = parent / "keep"
+    if existing:
+        parent.mkdir()
+        marker.write_text("original")
+
+    async def fail(*args, **kwargs):
+        assert all(root.is_dir() for root in _roots(config))
+        raise RuntimeError("nested build failed")
+
+    async with serving(tmp_path):
+        writer = VaultRegistryService({}, fail)
+        with pytest.raises(RuntimeError, match="nested build failed"):
+            await writer.create_vault(CreateVaultRequest(config=config))
+        assert not Path(config["vault"]["storage_root"]).exists()
+        assert parent.exists() == existing
+        if existing:
+            assert marker.read_text() == "original"
+
+
+_TEARDOWN_SITES = [
+    "create_primary_key",
+    "create_other_unique",
+    "create_uncertain_insert",
+    "registry_reload_install",
+    "reload_install",
+    "install_reconcile",
+    "update_blocked_index",
+    "update_write",
+    "update_install",
+]
+
+
+@pytest.mark.parametrize("site", _TEARDOWN_SITES)
+async def test_teardown_failure_keeps_the_original_error(
+    config, tmp_path, monkeypatch, caplog, site
+):
+    """A failing timing close at each handler is logged, never delivered."""
+    from sage.api.errors import VaultAlreadyExistsError
+
+    close = mcp_init.SAGEServices.close_timing
+    original = RuntimeError(f"{site} failed")
+
+    def broken_close(services):
+        close(services)
+        raise OSError("timing close failed")
+
+    async def raise_original(*args, **kwargs):
+        raise original
+
+    async with serving(tmp_path) as client:
+        writer = get_vault_registry_service()
+        provisioner = type(writer._provisioner())
+        if not site.startswith("create"):
+            await create(client, config)
+        monkeypatch.setattr(mcp_init.SAGEServices, "close_timing", broken_close)
+
+        if site == "create_primary_key":
+            insert = provisioner.insert_vault_config
+
+            async def race(*args, **kw):
+                await insert(*args, **kw)
+                return await insert(*args, **kw)
+
+            monkeypatch.setattr(provisioner, "insert_vault_config", race)
+            with pytest.raises(VaultAlreadyExistsError):
+                await writer.create_vault(CreateVaultRequest(config=config))
+        elif site.startswith("create"):
+            if site == "create_other_unique":
+                original = psycopg.errors.UniqueViolation("another index")
+            monkeypatch.setattr(provisioner, "insert_vault_config", raise_original)
+            with pytest.raises(type(original)) as caught:
+                await writer.create_vault(CreateVaultRequest(config=config))
+            assert caught.value is original
+        elif site == "update_blocked_index":
+            from sage.services.vault_registry import Tier3UniqueIndexBlockedError
+
+            async def blocked(*args, **kwargs):
+                raise Tier3UniqueIndexBlockedError("note", "key", "blocked")
+
+            monkeypatch.setattr(provisioner, "update_vault_config", blocked)
+            response = await update(client, {"timing": {"enabled": False}})
+            assert response.status_code == 409, response.text
+            assert "tier3_unique_activation_blocked" in response.text
+        elif site.startswith("update"):
+            if site == "update_write":
+                monkeypatch.setattr(provisioner, "update_vault_config", raise_original)
+            else:
+                monkeypatch.setattr(
+                    VaultRegistryService, "install_config_replacement", raise_original
+                )
+            with pytest.raises(RuntimeError) as caught:
+                await update(client, {"timing": {"enabled": False}})
+            assert caught.value is original
+        else:
+            if site == "install_reconcile":
+                monkeypatch.setattr(mcp_init, "reconcile_declared_unique_indexes", raise_original)
+            else:
+                monkeypatch.setattr(mcp_init, "install_vault_in_registry", raise_original)
+            with pytest.raises(RuntimeError) as caught:
+                if site == "registry_reload_install":
+                    await writer.reload_vault(VAULT)
+                else:
+                    await mcp_init.reload_vault_in_registry(
+                        _vaults, VAULT, _vaults[VAULT].config, writer
+                    )
+            assert caught.value is original
+        assert any(
+            rec.exc_info and str(rec.exc_info[1]) == "timing close failed" for rec in caplog.records
+        )

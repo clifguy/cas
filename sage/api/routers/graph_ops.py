@@ -1,5 +1,5 @@
 """Graph operations (CAS-ADR-029 v4 plural-noun convention):
-- POST /sage_vaults/{vault_id}/edges -- create_edges (N>=1 items).
+- POST /sage_vaults/{vault_id}/edges -- create_edges (a list of items).
 - DELETE /sage_vaults/{vault_id}/edges/{edge_id} -- delete one edge.
 - GET /sage_vaults/{vault_id}/preconditions/{document_id} -- check_preconditions.
 - POST /sage_vaults/{vault_id}/traverse -- traverse.

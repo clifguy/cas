@@ -11,8 +11,9 @@ for_callers: >-
   On invalid_parameter for staged supersedes, dismiss the candidate and use
   update_lifecycles. Confirmation alone left the predecessor off the chain
   head with its old lifecycle. Handle supersedes_edge_exists per lifecycle
-  item or as a 409 on forced ingest, where the reused document has already
-  been updated. This replaces a server failure with no typed response.
+  item or as a 409 on forced ingest, normally before the reused document
+  changes. The message says when it was already updated. This replaces a
+  server failure with no typed response.
   Check the chain if existing_edge_id is null. If the edge remains, use
   another action to change the predecessor's lifecycle. Repair a supersede
   rule from any document state into relocated on reserved_transition.
