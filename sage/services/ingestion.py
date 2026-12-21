@@ -2344,7 +2344,12 @@ class IngestionService:
                 "pipeline_error": None,
                 "projected_at": now.isoformat(),
                 "adapter_version": projection.adapter_version,
-                "updated_at": now.isoformat(),
+                # The predecessor wait may have outlasted another edit.
+                "updated_at": (
+                    datetime.now(timezone.utc)
+                    if predecessor is not None and self._lifecycle_service is not None
+                    else now
+                ).isoformat(),
                 "source_modified_at": source_modified_at_str,
                 # Replaced rather than kept: the passages about to be written
                 # are shaped by this call's config, and by nothing else.
@@ -2795,6 +2800,14 @@ class IngestionService:
             # represents the bytes, so ``duplicate_of`` is left as resolved.
             reused = await self._resolve_force_target(request, provenance_hash)
 
+        if reused is not None and predecessor is not None and self._lifecycle_service is not None:
+            fresh_pred = await self._store.get_document(predecessor.id)
+            if fresh_pred is None:
+                raise DocumentNotFoundError(predecessor.id)
+            await self._prepare_forced_supersede(
+                fresh_pred, reused.id, provenance_hash, modified_by=None
+            )
+
         # One resolution serves the reported field, the tier3 check and the
         # retype guard, so none of them can answer for a different doc_type
         # than the run writes.
@@ -2808,13 +2821,6 @@ class IngestionService:
             )
         if reused is not None:
             self._refuse_retype_out_of_scope(reused, resolved_doc_type)
-            if predecessor is not None and self._lifecycle_service is not None:
-                fresh_pred = await self._store.get_document(predecessor.id)
-                if fresh_pred is None:
-                    raise DocumentNotFoundError(predecessor.id)
-                await self._prepare_forced_supersede(
-                    fresh_pred, reused.id, provenance_hash, modified_by=None
-                )
 
         return IngestPreview(
             dry_run=True,
