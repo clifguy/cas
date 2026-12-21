@@ -522,6 +522,8 @@ async def test_retry_resumes_the_unpublished_stage_without_repeating_published_i
 async def test_ingest_cannot_readmit_over_an_owner_after_atomic_admission(
     ingestion_service, pg_pool, tmp_vault_dir, monkeypatch, entry, inline, boundary
 ):
+    from contextlib import asynccontextmanager
+
     from sage.services.ingestion import _SupersededProcessing
 
     service = ingestion_service
@@ -550,11 +552,15 @@ async def test_ingest_cannot_readmit_over_an_owner_after_atomic_admission(
             await admit_newer(doc.id)
         return result
 
-    async def update_then_race(document_id, updates, **kwargs):
-        result = await update(document_id, updates, **kwargs)
-        if boundary == "admission" and kwargs.get("processing_stage") == "indexing":
+    reingest = graph.reingest_atomic
+
+    @asynccontextmanager
+    async def reingest_then_race(document_id, predecessor_id):
+        async with reingest(document_id, predecessor_id) as locked:
+            yield locked
+        # The new owner must enter after commit, before retention publication.
+        if boundary == "admission":
             await admit_newer(document_id)
-        return result
 
     async def publish_then_race(document_id, attempt, dimensions, **kwargs):
         result = await publish(document_id, attempt, dimensions, **kwargs)
@@ -564,7 +570,7 @@ async def test_ingest_cannot_readmit_over_an_owner_after_atomic_admission(
 
     monkeypatch.setattr(store, "publish_processing", publish_then_race)
     monkeypatch.setattr(graph, "insert_document", insert_then_race)
-    monkeypatch.setattr(graph, "update_document", update_then_race)
+    monkeypatch.setattr(graph, "reingest_atomic", reingest_then_race)
     try:
         request = IngestRequest(source=str(source), force=entry == "force")
         if boundary == "admission" and entry == "initial":

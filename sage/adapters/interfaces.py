@@ -10,7 +10,7 @@ port depends only on the models leaf, never on a concrete store module.
 """
 
 from abc import ABC, abstractmethod
-from collections.abc import AsyncIterator, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import datetime, timedelta
@@ -1125,6 +1125,16 @@ class Tier3FacetSpec:
     doc_types: tuple[str, ...]
 
 
+@dataclass(frozen=True)
+class LockedReingest:
+    """Fresh rows and a write bound to the transaction holding their locks."""
+
+    reused: Document | None
+    predecessor: Document | None
+    existing_edge_id: str | None
+    write: Callable[[dict, dict | None, Edge | None], Awaitable[Document]]
+
+
 class GraphStore(ABC):
     """Interface for the document/edge/user graph store (Postgres in production).
 
@@ -1403,6 +1413,20 @@ class GraphStore(ABC):
         self, source_id: str, target_id: str | None, edge_type: str
     ) -> Edge | None:
         """Look up an edge by its (source, target, type) natural key."""
+
+    @abstractmethod
+    @asynccontextmanager
+    async def reingest_atomic(
+        self, document_id: str, predecessor_id: str | None
+    ) -> AsyncIterator[LockedReingest]:
+        """Lock both rows in id order. Validate and write once inside this scope.
+
+        Missing rows are None. The write takes document updates, optional
+        predecessor updates and the matching edge. Any failure rolls back
+        the entire admission. Do not borrow another connection inside.
+        """
+        raise NotImplementedError
+        yield
 
     @abstractmethod
     async def supersede_atomic(

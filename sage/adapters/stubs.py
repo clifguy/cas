@@ -5,7 +5,8 @@ These return predictable results and require no external services.
 
 import math
 import re
-from collections.abc import Sequence
+from collections.abc import AsyncIterator, Sequence
+from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 
 from sage.adapters.interfaces import (
@@ -23,6 +24,7 @@ from sage.adapters.interfaces import (
     FacetFieldCounts,
     GraphStore,
     KeywordQueryParse,
+    LockedReingest,
     SearchResult,
     Tier3FacetSpec,
 )
@@ -1282,6 +1284,22 @@ class StubGraphStore(GraphStore):
             if e.source_id == source_id and e.target_id == target_id and e.edge_type == edge_type:
                 return e
         return None
+
+    @asynccontextmanager
+    async def reingest_atomic(
+        self, document_id: str, predecessor_id: str | None
+    ) -> AsyncIterator[LockedReingest]:
+        if predecessor_id is not None:
+            raise self._unsupported("reingest_atomic")
+
+        async def write(
+            updates: dict, predecessor_updates: dict | None, edge: Edge | None
+        ) -> Document:
+            if predecessor_updates is not None or edge is not None:
+                raise self._unsupported("reingest_atomic")
+            return await self.update_document(document_id, updates, processing_stage="indexing")
+
+        yield LockedReingest(await self.get_document(document_id), None, None, write)
 
     async def supersede_atomic(
         self, predecessor_id: str, predecessor_updates: dict, edge: Edge

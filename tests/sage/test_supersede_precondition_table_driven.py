@@ -20,6 +20,7 @@ These tests pin three properties:
 
 import asyncio
 import copy
+from contextlib import asynccontextmanager
 from pathlib import Path
 from types import SimpleNamespace
 from uuid import uuid4
@@ -889,10 +890,21 @@ async def test_forced_success(forced_pair, graph_store, stub_content_store, matc
     assert chunks and all(c.lifecycle_status == "archived" for c in chunks)
 
 
-async def test_forced_without_predecessor(forced_pair, graph_store):
+async def test_forced_without_predecessor(forced_pair, graph_store, monkeypatch):
     service, req, old, new = forced_pair
+    update = graph_store._exec_update_document
+    seen = []
+
+    async def observe(conn, doc_id, *args, **kwargs):
+        if kwargs.get("processing_stage") == "indexing":
+            await _assert_locked(graph_store, doc_id)
+            seen.append(doc_id)
+        return await update(conn, doc_id, *args, **kwargs)
+
+    monkeypatch.setattr(graph_store, "_exec_update_document", observe)
     result = await service.ingest(req.model_copy(update={"predecessor_id": None}))
     assert result.document.id == new.id
+    assert seen == [new.id]
     assert (await graph_store.get_document(new.id)).version_token != new.version_token
     assert (await graph_store.get_document(old.id)).model_dump() == old.model_dump()
 
@@ -995,15 +1007,16 @@ async def _assert_locked(store, doc_id):
 
 def _before_reuse(monkeypatch, store, change):
     # Move a competing commit between initial resolution and authoritative reads.
-    name = "reingest_atomic" if hasattr(store, "reingest_atomic") else "update_document"
-    original = getattr(store, name)
+    original = store.reingest_atomic
 
+    @asynccontextmanager
     async def interleave(*args, **kwargs):
-        monkeypatch.setattr(store, name, original)
+        monkeypatch.setattr(store, "reingest_atomic", original)
         await change()
-        return await original(*args, **kwargs)
+        async with original(*args, **kwargs) as locked:
+            yield locked
 
-    monkeypatch.setattr(store, name, interleave)
+    monkeypatch.setattr(store, "reingest_atomic", interleave)
 
 
 @pytest.mark.parametrize("endpoint", ["old", "new"])

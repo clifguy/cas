@@ -24,7 +24,8 @@ covering both directions while satisfying the one-reference rule.
 from __future__ import annotations
 
 import re
-from collections.abc import Sequence
+from collections.abc import AsyncIterator, Sequence
+from contextlib import asynccontextmanager
 from datetime import datetime
 from typing import Any, Final
 
@@ -43,6 +44,7 @@ from sage.adapters.interfaces import (
     EdgeTypeNotWritable,
     FacetFieldCounts,
     GraphStore,
+    LockedReingest,
     NaturalKeyConflict,
     StorageQueryError,
     Tier3FacetSpec,
@@ -1537,6 +1539,87 @@ class PostgresGraphStore(GraphStore):
             raise ValueError(
                 f"supersedes edge endpoints must be different documents: {edge.source_id}"
             )
+
+    @asynccontextmanager
+    async def reingest_atomic(
+        self, document_id: str, predecessor_id: str | None
+    ) -> AsyncIterator[LockedReingest]:
+        """Serialize even a forced retype with no predecessor against supersession."""
+        ids = [document_id] if predecessor_id is None else [document_id, predecessor_id]
+        attempted = None
+        try:
+            async with (
+                observed_context(
+                    self._pool.connection(), "graph.pool", "graph.return", "graph.return_failed"
+                ) as conn,
+                observed_context(
+                    conn.transaction(), "graph.begin", "graph.commit", "graph.rollback"
+                ),
+                conn.cursor(row_factory=dict_row) as cur,
+            ):
+                await cur.execute(
+                    "SELECT * FROM documents WHERE id = ANY(%s) ORDER BY id FOR UPDATE",
+                    (ids,),
+                )
+                rows = {row["id"]: self._row_to_document(row) for row in await cur.fetchall()}
+                reused = rows.get(document_id)
+                predecessor = rows.get(predecessor_id)
+                existing = None
+                if predecessor is not None:
+                    await cur.execute(
+                        "SELECT id FROM edges WHERE source_id = %s AND target_id = %s "
+                        "AND edge_type = 'supersedes'",
+                        (document_id, predecessor_id),
+                    )
+                    existing = await cur.fetchone()
+
+                async def write(
+                    updates: dict, predecessor_updates: dict | None, edge: Edge | None
+                ) -> Document:
+                    nonlocal attempted
+                    if reused is None or (predecessor_id is not None and predecessor is None):
+                        raise ValueError("missing re-ingest endpoint")
+                    if predecessor_id is None:
+                        if edge is not None or predecessor_updates is not None:
+                            raise ValueError("unexpected supersede")
+                    elif (
+                        edge is None
+                        or predecessor_updates is None
+                        or edge.source_id != document_id
+                        or edge.target_id != predecessor_id
+                        or edge.edge_type != "supersedes"
+                    ):
+                        raise ValueError("invalid re-ingest supersede")
+                    else:
+                        self._check_supersede_endpoints(edge)
+
+                    attempted = reused.model_copy(
+                        update={
+                            k: v for k, v in updates.items() if k in ("doc_type", "tier3_metadata")
+                        }
+                    )
+                    await self._exec_update_document(
+                        conn, document_id, dict(updates), processing_stage="indexing"
+                    )
+                    if edge is not None:
+                        await self._exec_update_document(
+                            conn, predecessor_id, {**predecessor_updates, "is_chain_head": False}
+                        )
+                        await self._exec_insert_edge(conn, edge)
+                    await cur.execute("SELECT * FROM documents WHERE id = %s", (document_id,))
+                    return self._row_to_document(await cur.fetchone())
+
+                yield LockedReingest(
+                    reused, predecessor, existing["id"] if existing else None, write
+                )
+        except pg_errors.UniqueViolation as exc:
+            if exc.diag.constraint_name == _EDGES_UNIQ_INDEX:
+                raise NaturalKeyConflict(document_id, predecessor_id, "supersedes") from exc
+            if attempted is not None:
+                await self._maybe_raise_tier3_violation(exc, attempted)
+            raise
+        except pg_errors.IntegrityError as exc:
+            self._raise_edge_type_refusal(exc, "supersedes")
 
     async def supersede_atomic(
         self, predecessor_id: str, predecessor_updates: dict, edge: Edge
