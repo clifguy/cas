@@ -3081,8 +3081,8 @@ class IngestPreview(BaseModel):
             "when no predecessor was named. An illegal current action raises "
             "`supersede_target_not_active`. A supersede rule from any document state "
             "into `relocated` raises `reserved_transition` even for another type. "
-            "Forced ingest previews do not check for an existing edge. A real call "
-            "can report `supersedes_edge_exists` after updating the reused document."
+            "Forced previews recheck the predecessor's state as a real call does "
+            "and refuse an existing edge with `supersedes_edge_exists`."
         )
     )
     tier3_validated: bool = Field(

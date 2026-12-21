@@ -1,0 +1,8 @@
+classification: patch
+summary: >-
+  Forced re-ingest checks the expected head and supersede conditions before
+  updating a reused document. No error codes change.
+for_callers: >-
+  Forced previews now report supersede refusals except a stale head.
+  If a concurrent edge blocks the commit after the document was updated,
+  the message directs you to run recompute_pipeline on that document.

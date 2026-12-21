@@ -18,7 +18,6 @@ These tests pin three properties:
   one condition.
 """
 
-import asyncio
 import copy
 from pathlib import Path
 from types import SimpleNamespace
@@ -43,6 +42,7 @@ from sage.services.ingestion import IngestionService
 from sage.services.lifecycle import LifecycleService
 from sage.services.vault_registry import VaultRegistryService
 from sage.source_adapters.markdown_adapter import MarkdownAdapter
+from tests.helpers.pipeline_wait import await_pipeline_idle
 from tests.sage.test_retracts import _seed_supersedes_chain
 
 
@@ -512,6 +512,7 @@ async def forced_pair(
     for name in ("old.md", "new.md"):
         _seed_file(tmp_vault_dir, name, f"# {name}\n\nBody of {name}.")
         result = await service.ingest(IngestRequest(source=name, source_type=SourceType.MARKDOWN))
+        await await_pipeline_idle(graph_store, result.document.id, service=service)
         ids.append(result.document.id)
     old, new = ids
     req = IngestRequest(
@@ -894,8 +895,7 @@ async def test_forced_without_predecessor(forced_pair, graph_store):
     assert (await graph_store.get_document(old.id)).model_dump() == old.model_dump()
 
 
-@pytest.fixture
-async def late_refusal(forced_pair, graph_store, monkeypatch):
+async def _late_refusal(forced_pair, graph_store, monkeypatch):
     service, req, old, new = forced_pair
     commit = graph_store.supersede_atomic
 
@@ -921,17 +921,19 @@ async def late_refusal(forced_pair, graph_store, monkeypatch):
     return err.value
 
 
-async def test_forced_late_message(late_refusal, forced_pair):
+async def test_forced_late_message(forced_pair, graph_store, monkeypatch):
+    late_refusal = await _late_refusal(forced_pair, graph_store, monkeypatch)
     _, _, _, new = forced_pair
     assert new.id in late_refusal.message.split("was already present.")[-1]
     assert "updated" in late_refusal.message and "recompute_pipeline" in late_refusal.message
 
 
-async def test_forced_late_recompute(late_refusal, forced_pair, graph_store):
+async def test_forced_late_recompute(forced_pair, graph_store, monkeypatch):
+    await _late_refusal(forced_pair, graph_store, monkeypatch)
     service, _, _, new = forced_pair
     await service.recompute_pipeline(new.id)
-    await asyncio.wait_for(service._abstraction_queue.join(), 10)
-    assert (await graph_store.get_document(new.id)).pipeline_status in (
+    settled = await await_pipeline_idle(graph_store, new.id, service=service)
+    assert settled.pipeline_status in (
         "abstraction_complete",
         "abstraction_skipped",
     )

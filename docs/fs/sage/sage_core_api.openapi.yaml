@@ -961,10 +961,12 @@ paths:
             `PATCH /sage_vaults/{vault_id}/config`.
 
 
-            `supersedes_edge_exists`: forced re-ingest updated the reused
-            document but the predecessor's lifecycle was unchanged because
-            the edge already existed. `existing_edge_id` identifies the edge
-            at lookup and is null if absent.
+            `supersedes_edge_exists`: forced re-ingest refuses an existing edge
+            before changing the reused document. The predecessor's lifecycle
+            is unchanged. If another writer creates the edge between check and
+            commit, the message says the reused document was updated and names
+            `recompute_pipeline` to finish its pipeline. `existing_edge_id`
+            identifies the edge at lookup and is null if absent.
 
 
             `stale_chain_head`: `expected_head_version` was supplied
@@ -8399,9 +8401,9 @@ components:
             False when no predecessor was named. An illegal current action
             raises `supersede_target_not_active`. A supersede rule from any
             document state into `relocated` raises `reserved_transition`
-            even for another type. Forced ingest previews do not check for
-            an existing edge. A real call can report
-            `supersedes_edge_exists` after updating the reused document.
+            even for another type. Forced previews recheck the predecessor's
+            state as a real call does and refuse an existing edge with
+            `supersedes_edge_exists`.
         tier3_validated:
           type: boolean
           description: >-
