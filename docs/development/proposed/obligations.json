@@ -1160,6 +1160,29 @@
       ]
     },
     {
+      "id": "cas-cohort-obligation-11",
+      "source_id": "specialized-cohort",
+      "source_section": "Launch authority",
+      "operations": [
+        "cohort"
+      ],
+      "disposition": "retained",
+      "current_authority": "Current installed specialized workflow and live CAS Invocation Authority; staged extraction is not adoption.",
+      "proposed_authority": "docs/development/operations/cohort.md",
+      "applicable_paths": [
+        "*"
+      ],
+      "acceptance_case": "specialized-cohort-behavioral-trial",
+      "owner_decision": {
+        "status": "retained",
+        "detail": "Preserve operational obligations; separate owner adoption required."
+      },
+      "sibling_dependency": null,
+      "binding_ids": [
+        "cas-cohort"
+      ]
+    },
+    {
       "id": "cas-azure-review-obligation-1",
       "source_id": "specialized-azure-review",
       "source_section": "azure-deploy-review",

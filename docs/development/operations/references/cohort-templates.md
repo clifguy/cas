@@ -29,6 +29,10 @@ Integration branch: `cohort/<slug>`
 | Slice | Non-test files it may change | Shared with |
 |---|---|---|
 
+## Run settings
+
+Cache root: <a path inside the host's writable roots, outside the repository>
+
 ## Gates selected
 
 - Azure deploy review: <selected by path | selected by semantic trigger | not selected — why>
@@ -54,6 +58,20 @@ Put to the owner on <date>, before launch. Briefs are written for the recommende
 
 | Id | Slice | Question | Recommendation | What you should know |
 |---|---|---|---|---|
+
+## Launch grants
+
+| Grant | Question | Recommendation |
+|---|---|---|
+| publication | <what the run and the land phase may push, open and post> | <...> |
+| review | <per-slice review, whole-change review host, model and effort, fallback> | <...> |
+| merge | May land merge once the pull request is ready_for_merge? | <granted / withheld> |
+| halts | <the standing halts, and any added for this cohort> | <...> |
+| worktrees | <run and land paths for each host the owner may choose> | <...> |
+
+## Residuals accepted in advance
+
+<or none; base defects are recorded in the ledger, not ticketed during the run>
 
 ## Answers
 
@@ -130,7 +148,7 @@ file may change; generated files and pins move freely>
 ```markdown
 # Worker rules for cohort <slug>
 
-These rules and the launch message are the worker's whole instruction. The briefs are the
+These rules and the grants in `launch.json` are the worker's whole instruction. The briefs are the
 approved plan; the worker does not present a plan or wait for approval.
 
 1. Base. Each slice starts at the previous slice's recorded head on `cohort/<slug>`.
@@ -143,9 +161,9 @@ approved plan; the worker does not present a plan or wait for approval.
    proceed past a minor brief-to-code mismatch and record it; fix a defect inside the fence and
    record it.
 6. Stop only for: a design mismatch with the plan; a decision reserved to the owner that
-   decisions.md does not answer; an action outside the launch message's grants.
+   decisions.md does not answer; an action outside the grants.
 7. Not stops: cache or temp-file denial (use the cache root); a stale local tracking ref (fetch);
-   a review that cannot be dispatched with the requested settings when the launch message names
+   a review that cannot be dispatched with the requested settings when the review grant names
    a fallback (use it and record it). CI does not run on `cohort/<slug>`; the gates below are
    the run's checks.
 8. Gates: <full suite against a throwaway database, ruff, pre-commit, lint-imports,
@@ -158,49 +176,57 @@ approved plan; the worker does not present a plan or wait for approval.
     run deployment workflows, merge, or answer for the owner.
 ```
 
-## launch.md
+## launch.json
 
-```markdown
-# Launch message for cohort <slug>
+Shape and rules come from the shared phase contract, `project-policy/references/cohort-launch.md`.
+The template is unfinished on purpose: the helper refuses it until planning has replaced every
+value from the owner's answers, emptied `open_choices` and set `ready` to `true`. List a grant in
+`open_choices` until the owner has decided it. List worktree paths for each host the owner may
+choose.
 
-Status: <not ready to send — open owner choices: ... | ready to send>
+```json
+{
+  "ready": false,
+  "open_choices": [
+    "publication",
+    "review",
+    "merge",
+    "halts",
+    "worktrees"
+  ],
+  "grants": {
+    "publication": [
+      "<one push creating cohort/<slug> at main <commit>>",
+      "<pushes of cohort/<slug> by the run and, after the run has ended, by the land session>",
+      "<per-slice review records: local only | posted where>",
+      "<the draft landing pull request from cohort/<slug> to main, and its review and disposition comments>"
+    ],
+    "review": "<per-slice review on | off, on the run's host; whole-change review with land started on <other host | same host, and why>; model and effort requested; fallback when unavailable>",
+    "merge": false,
+    "halts": [
+      "a design mismatch with the plan",
+      "a decision reserved to the owner that decisions.md does not answer",
+      "an action outside these grants"
+    ],
+    "worktrees": [
+      "<run worktree on Claude Code, absolute path>",
+      "<land worktree on Claude Code, absolute path>",
+      "<run worktree on Codex, absolute path>",
+      "<land worktree on Codex, absolute path>"
+    ]
+  }
+}
+```
 
-The owner sends everything below the line into one new session on <host>, opened on
-<absolute repository path>. No agent sends it on the owner's behalf. Before the owner decides,
-each owner-only value below reads `OWNER CHOICE — recommended: <value>`.
+## ledger.json
 
----
+Written once, by planning, with the digest the helper's `digest` command returns for the finished
+`launch.json`.
 
-Run and land cohort <slug>. The procedure is `docs/development/operations/cohort.md`; this
-session runs the run phase, and the land phase runs in a fresh session I open later with
-`cohort land <cohort directory>`. The cohort directory is <absolute path>. Everything below is
-my explicit statement as the repository owner. It governs the run and the land phase of this
-cohort only, through any halt and resume, and ends when the landing report is written or when I
-say the cohort is over.
-
-1. Approved plan. The briefs in `briefs/`, read with `worker.md` and `decisions.md`, are the
-   approved plan. Decisions: <ids answered, and any answer that differs from the
-   recommendation>.
-2. Setup. The run worktree <host's worktree location>/cohort-<slug> and the land worktree
-   <host's worktree location>/cohort-<slug>-land on `cohort/<slug>`, created after the land
-   session detaches the run worktree from that branch, each provisioned with the installed
-   workflow bundle; the locked environment; the cache root at <a path inside the
-   host's writable roots, outside the repository>.
-3. Publication. One push creating `cohort/<slug>` at `main` <commit>; pushes of
-   `cohort/<slug>` by the run and, after the run has ended, by the land session; <per-slice
-   review records: local only | posted where>; the draft landing pull request from
-   `cohort/<slug>` to `main`, and its review and disposition comments. Nothing else is
-   published.
-4. Merge. <Merge is granted for the landing pull request once it is ready_for_merge. |
-   Merge is not granted; landing halts at ready_for_merge.>
-5. Review. Per-slice review <on | off>, dispatched on the run's host. Whole-change review:
-   land launched on <other host | same host, and why>. Settings: <model and effort requested>.
-   Fallback when those settings are unavailable: <settings>.
-6. Findings. Base defects are recorded in the ledger, not ticketed during the run.
-   <residuals accepted in advance, or none>.
-7. Release classification expected: <patch | minor> — <category>.
-8. Halts. A question this message and decisions.md do not answer is a halt: you never answer it
-   for me. Never start the SAGE server or touch vault storage.
+```json
+{
+  "launch_sha256": "<64 lowercase hexadecimal characters>"
+}
 ```
 
 ## landing.md
@@ -209,34 +235,36 @@ say the cohort is over.
 # Landing plan for cohort <slug>
 
 Status: draft until the run completes
-Stop point: <merged | ready_for_merge>, as launch message item 4 states. The ledger's verbatim
-copy of the launch message governs where this plan differs from it.
+Stop point: <merged | ready_for_merge>, as the `merge` grant states. The verified launch file
+governs where this plan differs from it.
 
 ## Facts to re-read before use
 
 | Fact | Value at planning | Re-read from |
 |---|---|---|
-| Merge grant | <recommended> | launch message item 4, ledger copy |
+| Merge grant | <recommended> | `merge` in the verified launch file |
 
 ## Phases
 
-1. Setup: run worker stopped (evidence); run worktree detached; land worktree on
+1. Launch check: the owner typed `cohort land` for this directory; the helper verifies the pair;
+   the digest equals the one the run recorded.
+2. Setup: run worker stopped (evidence); run worktree detached; land worktree on
    `cohort/<slug>`, bundle provisioned, policy resolved.
-2. Preflight: the ledger's launch message matches its SHA-256; every slice in `cohort.md` is
-   settled or cut; integration head equals the last settled slice or descends from it only by
+3. Preflight: every slice in `cohort.md` is settled or cut; integration head equals the last
+   settled slice or descends from it only by
    recorded land commits; `main` contains the base.
-3. Cut: <none | revert commits for cut slices>.
-4. Draft landing pull request `cohort/<slug>` -> `main`; its body lists tickets, slices and the
+4. Cut: <none | revert commits for cut slices>.
+5. Draft landing pull request `cohort/<slug>` -> `main`; its body lists tickets, slices and the
    release classification.
-5. Full CI on the landing head, passing: rerun a failed job once, then test it at the base;
+6. Full CI on the landing head, passing: rerun a failed job once, then test it at the base;
    repair a defect in the change on `cohort/<slug>` and re-run; a base failure is a stop.
-6. Whole-change review through converge-review, from land's host (<host>). Not waivable.
-7. Azure deploy review: <required — trigger | not required — why>. Not waivable when required.
-8. Merge: as launch message item 4 states — <granted: merge procedure at ready_for_merge |
-   not granted: halt>.
-9. Release status of the merged `main`; tagging is a separate owner action after a release
+7. Whole-change review through converge-review, from land's host (<host>). Not waivable.
+8. Azure deploy review: <required — trigger | not required — why>. Not waivable when required.
+9. Merge: only when `merge` is `true` in the verified launch file and the owner started land —
+   <granted: merge procedure at ready_for_merge | not granted: halt>.
+10. Release status of the merged `main`; tagging is a separate owner action after a release
    review.
-10. Landing report, ending with the tickets awaiting a live smoke test.
+11. Landing report, ending with the tickets awaiting a live smoke test.
 
 ## Owner actions after landing
 
@@ -258,16 +286,15 @@ Host: <host> | Model: <model> | Effort: <effort> | Observed: <what telemetry sho
 Base: <commit> | Authority heads read: <document id and version per authority>
 Check: <check.md outcome>
 Decisions put: <date> | Answered: <date>
+Launch file bound: <SHA-256 written to ledger.json>
 
 ## Run phase
 
 Host: <host> | Model: <model> | Effort: <effort> | Observed: <...>
-Launch message SHA-256: <hash of the bytes between the fence lines below, as the owner sent
-them, with no trailing newline added>
-
-~~~~text
-<the launch message, exactly as sent>
-~~~~
+Owner command: `<cohort run ... as typed>`, <date>
+Launch authority: <launch.json verified, SHA-256 | earlier launch recorded in this ledger, SHA-256
+verified, relied on>
+Resumes: <date — launch check repeated, same digest, or none>
 
 Main pinned: <commit> | Integration branch created at: <commit>
 Worktree: <path> | Cache root: <path>
@@ -286,8 +313,11 @@ Base defects: <or none>
 ## Land phase
 
 Host: <host> | Model: <model> | Effort: <effort> | Observed: <...>
+Owner command: `<cohort land ... as typed>`, <date>
+Launch authority: <launch.json verified, same SHA-256 as the run | earlier launch recorded in this
+ledger, SHA-256 verified, relied on>
 Run stopped: <evidence> | Land worktree: <path>
-Launch message hash verified: <yes> | Differences from landing.md or launch.md: <or none>
+Differences between landing.md and the launch authority: <or none>
 Cut reverts: <commit per cut slice, or none> | Land commits: <commit — reason, or none>
 Steps done: <step numbers>
 Landing pull request: <url> | Head: <commit>

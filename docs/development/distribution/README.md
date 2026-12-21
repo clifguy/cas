@@ -1,11 +1,33 @@
 # CAS workflow distribution
 
-Build with shared workflow release `workflows-2026-12-20-132b13f`
-(`132b13f895c15aa767114a4332373d9c0a389c1a`), which supplies the `cohort`
-operation. Use the shared packager with
+Build with shared workflow release `workflows-2026-12-21-e56a3ce`
+(`e56a3ced84b4d47a735531816c34257260600f48`), which supplies the `cohort`
+operation and the phase commands with their launch check. Use the shared packager with
 `--declaration docs/development/distribution/composition.json --source cas=<candidate-root>`. The shared root is the packager checkout. This adds next and one shared smoke-test router plus complete project-owned deploy, Azure-review and cohort entry-point components. Canonical procedures and references remain in this CAS repository and must be delivered at the same reviewed revision; the skill installer does not install repository documents. Their required bindings fail closed when missing. The historical repository-overlay declaration under proposed is not the skill-folder installer input.
 
 The complete bundle retains the eleven shared core skills and the independently managed personal SAGE dependency selected below. No generated installed bundle is tracked. Build/verify and a disposable install/rollback establish packaging, not authority activation.
+
+## Cohort launch pin and rollback
+
+The [cohort procedure](../operations/cohort.md) depends on two files the pinned release carries in
+`project-policy`: `references/cohort-launch.md` and `scripts/cohort_launch.py`. The previous pin,
+`workflows-2026-12-20-132b13f` (`132b13f895c15aa767114a4332373d9c0a389c1a`), has neither, so the
+procedure and the bundle move together in both directions.
+
+To roll back, with the owner's authorization:
+
+1. Finish any cohort whose directory holds `launch.json`, or have the owner end it. The earlier
+   procedure cannot read that file, and nothing converts it.
+2. Revert the repository change that adopted the commands: the pin, the procedure, its templates
+   and references, both entry points and the coverage maps.
+3. For each installation, run the installer's `rollback` with that destination's exact current
+   transaction, from the installation log, and then `verify`. It refuses a destination that has
+   drifted; keep later edits and reconcile them first.
+4. Repeat the personal SAGE preflight, resolve `cohort` in a fresh session, and record the
+   rollback in the installation log.
+
+Keep the files of launched cohorts in either direction. They are evidence, and a later phase may
+still need them.
 
 ## Portable specialized runtime closure
 
