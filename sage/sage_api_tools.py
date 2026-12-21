@@ -1498,18 +1498,16 @@ def register_sage_tools(
         anchor on the retracting chain; `merged_from` tombstones suppress
         predecessor-chain edges downstream of the termination point.
 
-        **Outbound dedup on ``transitive_both`` edges.** For
-        edges with the ``transitive_both`` policy, outbound
-        traversal deduplicates by target document: at most one
-        representative edge per (source-chain, target) pair is returned,
-        chain-scoped resolution selecting the winner from the query
-        position's lineage. Distinct edges from different chain members
-        pointing at the same target are masked. To enumerate every edge into
-        a target chain, traverse **inbound** from the target instead.
-        ``edge_counts.{edge_type}`` reflects total visible edges from the
-        query position including masked ones; if ``edge_counts >
-        len(nodes)`` the result has masked siblings. ``supersedes`` is
-        point-to-point and not subject to this dedup.
+        **Outbound dedup on ``transitive_both`` edges.** Edges from different
+        chain members to one target share a node. To see those sources,
+        traverse **inbound** from the target. ``supersedes`` is point-to-point
+        when followed on its own.
+
+        Each node shows the newest visible edge by ``created_at``, ties
+        broken by the smaller edge id. It may come from a longer path
+        than the shortest one reported by ``depth``. ``edge_counts`` includes
+        the other visible edges by type. A ``both`` walk counts each edge
+        at most once and never lists the start document.
 
         ``truncated`` marks a walk cut short at a server row limit.
 

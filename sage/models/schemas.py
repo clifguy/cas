@@ -3623,7 +3623,10 @@ class TraverseRequest(BaseModel):
     )
     direction: TraversalDirection = Field(
         default=TraversalDirection.OUTBOUND,
-        description="Traversal direction relative to the starting document.",
+        description=(
+            "Traversal direction relative to the starting document. "
+            "Choosing `both` never lists the start as a node or counts an edge twice."
+        ),
     )
     depth: int = Field(
         default=3,
@@ -3645,16 +3648,18 @@ class TraverseRequest(BaseModel):
 class TraversalNode(BaseModel):
     """A node encountered during graph traversal.
 
-    Carries the edge that led to it and the depth at which it was found.
-    When multiple edges connect to the same target, the target appears
-    once with the most recent edge shown and edge_counts providing
-    per-type totals.
+    Depth is the shortest visible distance. The newest visible edge can
+    come from a longer path. The smaller edge id breaks timestamp ties.
+    Counts include every visible edge reaching this document, by type.
     """
 
     document: DocumentSummary = Field(
         description="Compact summary of the document encountered at this node."
     )
-    edge: Edge = Field(description="The most recent edge leading to this document (by created_at).")
+    edge: Edge = Field(
+        description="The newest visible edge leading to this document by created_at, "
+        "ties broken by the smaller edge id."
+    )
     depth: int = Field(description="Traversal depth (1 = direct neighbor of start node).")
     edge_counts: dict[str, int] = Field(
         default_factory=lambda: {},

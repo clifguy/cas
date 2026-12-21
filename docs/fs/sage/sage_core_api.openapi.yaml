@@ -1567,8 +1567,8 @@ paths:
         Traverses the graph from a starting document, following edges
         of the specified type(s) in the given direction, up to the
         specified depth. Uses recursive CTEs against the graph store.
-        Returns a tree of traversal nodes, each containing the document
-        summary, the edge that led to it, and the traversal depth.
+        Returns one node per reached document with its summary, displayed
+        edge and shortest traversal depth.
 
 
         Traversal honors chain-scoped edge resolution per CAS-ADR-017:
@@ -1578,21 +1578,16 @@ paths:
         suppress predecessor-chain edges downstream of the termination point.
 
 
-        **Outbound dedup on `transitive_both` edges.** For
-        edges with the `transitive_both` policy, outbound
-        traversal deduplicates by target document: at most one
-        representative edge per (source-chain, target) pair is
-        returned, with chain-scoped resolution selecting the winner
-        from the query position's lineage. Distinct edges sourced from
-        different chain members but pointing at the same target are
-        masked. For comprehensive enumeration of every edge into a
-        target chain, traverse **inbound** from the target instead. The
-        `edge_counts.{edge_type}` field in the response reflects the
-        total visible edges from the query position, including those
-        masked by dedup; if `edge_counts > len(nodes)`, the result has
-        masked siblings. `supersedes` is point-to-point and not subject
-        to this dedup.
+        **Outbound dedup on `transitive_both` edges.** Edges from different
+        chain members to one target share a node. To see those sources,
+        traverse **inbound** from the target. `supersedes` is point-to-point
+        when followed on its own.
 
+        Each node shows the newest visible edge by `created_at`, ties
+        broken by the smaller edge id. It may come from a longer path
+        than the shortest one reported by `depth`. `edge_counts` includes
+        the other visible edges by type. A `both` walk counts each edge
+        at most once and never lists the start document.
 
         `truncated` marks a walk cut short at a server row limit.
       tags: [Graph]
@@ -6972,7 +6967,8 @@ components:
         direction:
           $ref: "#/components/schemas/TraversalDirection"
           default: outbound
-          description: Traversal direction relative to the starting document.
+          description: >-
+            Traversal direction relative to the starting document. Choosing `both` never lists the start as a node or counts an edge twice.
         depth:
           type: integer
           minimum: 1
@@ -8661,11 +8657,10 @@ components:
     TraversalNode:
       type: object
       description: >-
-        A node encountered during graph traversal, with the edge that
-        led to it and the depth at which it was found. When multiple
-        edges connect to the same target, the target appears once with
-        the most recent edge shown and edge_counts providing per-type
-        totals.
+        A node encountered during graph traversal. Depth is the shortest
+        visible distance. The newest visible edge can come from a longer
+        path. The smaller edge id breaks timestamp ties. Counts include
+        every visible edge reaching this document, by type.
       required: [document, edge, depth, edge_counts]
       properties:
         document:
@@ -8673,7 +8668,7 @@ components:
         edge:
           $ref: "#/components/schemas/Edge"
           description: >-
-            The most recent edge leading to this document (by created_at).
+            The newest visible edge leading to this document by created_at, ties broken by the smaller edge id.
         depth:
           type: integer
           description: Traversal depth (1 = direct neighbor of start node).

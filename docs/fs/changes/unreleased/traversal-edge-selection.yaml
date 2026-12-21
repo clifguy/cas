@@ -1,0 +1,7 @@
+classification: patch
+summary: >-
+  Traversal now shows the newest visible edge as documented and resolves
+  timestamp ties by the smaller edge id. Both-direction walks omit the start.
+for_callers: >-
+  The displayed edge can come from a longer path than the reported depth.
+  A both-direction walk never lists the starting document.
