@@ -1415,3 +1415,26 @@ async def test_blocked_index_survives_timing_failure(config, tmp_path, monkeypat
             await writer.create_vault(CreateVaultRequest(config=config))
         assert caught.value.__cause__ is blocked
         assert any(r.exc_info and str(r.exc_info[1]) == "timing" for r in caplog.records)
+
+
+@pytest.mark.parametrize("existing", [False, True])
+async def test_nested_create_removes_only_new_roots(config, tmp_path, existing):
+    parent = tmp_path / VAULT
+    config["vault"]["brain_root"] = str(parent)
+    marker = parent / "keep"
+    if existing:
+        parent.mkdir()
+        marker.write_text("original")
+
+    async def fail(*args, **kwargs):
+        assert all(root.is_dir() for root in _roots(config))
+        raise RuntimeError("nested build failed")
+
+    async with serving(tmp_path):
+        writer = VaultRegistryService({}, fail)
+        with pytest.raises(RuntimeError, match="nested build failed"):
+            await writer.create_vault(CreateVaultRequest(config=config))
+        assert not Path(config["vault"]["storage_root"]).exists()
+        assert parent.exists() == existing
+        if existing:
+            assert marker.read_text() == "original"
