@@ -151,6 +151,14 @@ class _SupersedeStore:
 
     async def supersede_atomic(self, predecessor_id, predecessor_updates, edge):
         key = (edge.source_id, edge.target_id, edge.edge_type)
+        if callable(predecessor_updates):
+            existing = "existing" if key in self._edge_keys else None
+            predecessor_updates = predecessor_updates(
+                await self.get_document(predecessor_id), existing
+            )
+            if existing:
+                await self.update_document(predecessor_id, predecessor_updates)
+                return await self.get_document(predecessor_id)
         if key in self._edge_keys:
             raise NaturalKeyConflict(edge.source_id, edge.target_id, edge.edge_type)
         self.superseded.append((predecessor_id, predecessor_updates, edge))

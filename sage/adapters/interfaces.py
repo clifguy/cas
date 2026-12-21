@@ -885,6 +885,17 @@ class AbstractionProvider(ABC):
         """
 
 
+SupersedeUpdates = dict | Callable[[Document, str | None], dict]
+
+
+class MissingEdgeEndpoint(Exception):
+    """An endpoint disappeared before the ordered row locks were acquired."""
+
+    def __init__(self, document_id: str) -> None:
+        self.document_id = document_id
+        super().__init__(f"No such document: {document_id}")
+
+
 class NaturalKeyConflict(Exception):
     """Storage-layer signal that an edge or staging-edge natural-key triple
     ``(source_id, target_id, edge_type)`` already exists.
@@ -1430,9 +1441,14 @@ class GraphStore(ABC):
 
     @abstractmethod
     async def supersede_atomic(
-        self, predecessor_id: str, predecessor_updates: dict, edge: Edge
+        self, predecessor_id: str, predecessor_updates: SupersedeUpdates, edge: Edge
     ) -> Document | None:
-        """Atomically mark a predecessor superseded and insert the supersedes edge.
+        """Atomically mark a predecessor superseded and ensure the supersedes edge.
+
+        A callback receives the locked predecessor and existing edge id (or None).
+        Returning updates accepts convergence on that edge. Raise NaturalKeyConflict
+        to reject a duplicate. Plain updates always require a new edge.
+        MissingEdgeEndpoint signals loss of either endpoint before locking.
 
         Raises ValueError before opening a transaction if the edge endpoints are equal.
         """

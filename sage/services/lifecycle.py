@@ -9,7 +9,12 @@ import uuid
 from dataclasses import dataclass
 from datetime import datetime, timezone
 
-from sage.adapters.interfaces import ContentStore, GraphStore, NaturalKeyConflict
+from sage.adapters.interfaces import (
+    ContentStore,
+    GraphStore,
+    MissingEdgeEndpoint,
+    NaturalKeyConflict,
+)
 from sage.api.errors import (
     DocumentNotFoundError,
     InvalidActionError,
@@ -136,25 +141,32 @@ class LifecycleService:
             if doc is None:
                 raise DocumentNotFoundError(document_id)
 
-            # Validate action is known (400 vs 409 distinction). Both
-            # questions are asked for the document's doc_type, so an action
-            # scoped away from it is unknown here (CAS-ADR-054).
-            scope = document_scope(doc.doc_type)
-            if not self._table.is_known_action(request.action, scope):
-                raise InvalidActionError(request.action, self._table.known_actions(scope))
+            def validated_state(doc: Document) -> str:
+                # Validate action is known (400 vs 409 distinction). Both
+                # questions are asked for the document's doc_type, so an action
+                # scoped away from it is unknown here (CAS-ADR-054).
+                scope = document_scope(doc.doc_type)
+                if not self._table.is_known_action(request.action, scope):
+                    raise InvalidActionError(request.action, self._table.known_actions(scope))
 
-            # Validate transition from current state
-            result = self._table.validate_transition(doc.lifecycle_status, request.action, scope)
-            if result is None:
-                valid = self._table.get_valid_actions(doc.lifecycle_status, scope)
-                raise InvalidLifecycleTransitionError(
-                    doc.lifecycle_status,
-                    request.action,
-                    valid,
-                    pipeline_status=doc.pipeline_status.value if doc.pipeline_status else None,
+                # Validate transition from current state
+                result = self._table.validate_transition(
+                    doc.lifecycle_status, request.action, scope
                 )
+                if result is None:
+                    valid = self._table.get_valid_actions(doc.lifecycle_status, scope)
+                    raise InvalidLifecycleTransitionError(
+                        doc.lifecycle_status,
+                        request.action,
+                        valid,
+                        pipeline_status=doc.pipeline_status.value if doc.pipeline_status else None,
+                    )
 
-            to_state, creates_edge = result
+                to_state, _ = result
+                validate_relocation_landing(doc.lifecycle_status, request.action, to_state)
+                return to_state
+
+            to_state = validated_state(doc)
 
             # Keyed on the state the transition lands in, not on the
             # action's name. The invariant is a property of the state --
@@ -166,16 +178,6 @@ class LifecycleService:
             # reads the state so the two cannot drift apart.
             lands_in_relocated = to_state == RELOCATED_STATE
 
-            # The reservation itself, enforced before either write branch
-            # rather than only on the one that carries the pointer. The
-            # configuration validator refuses a table that breaks it, but
-            # an already-on-disk table loads leniently, so a vault can be
-            # serving one now -- and a `supersede` row landing in the
-            # state would otherwise pass the pointer check and then take
-            # the supersede branch, which builds its own update and never
-            # writes a pointer, leaving exactly the document the state
-            # exists to rule out and no action able to repair it.
-            validate_relocation_landing(doc.lifecycle_status, request.action, to_state)
             if request.action == RELOCATION_ACTION and not lands_in_relocated:
                 raise ReservedTransitionError(
                     doc.lifecycle_status,
@@ -301,10 +303,24 @@ class LifecycleService:
                     updated_doc = doc.model_copy(update={**predecessor_updates, "updated_at": now})
                     created_edge = edge
                 else:
+
+                    def prepare(locked: Document, existing_id: str | None) -> dict:
+                        nonlocal doc
+                        doc = locked
+                        state = validated_state(locked)
+                        if existing_id is not None:
+                            raise NaturalKeyConflict(edge.source_id, document_id, edge.edge_type)
+                        return {
+                            **predecessor_updates,
+                            "lifecycle_status": state,
+                            "updated_at": datetime.now(timezone.utc).isoformat(),
+                        }
+
                     try:
-                        updated_doc = await self._store.supersede_atomic(
-                            document_id, predecessor_updates, edge
-                        )
+                        updated_doc = await self._store.supersede_atomic(document_id, prepare, edge)
+                        to_state = updated_doc.lifecycle_status
+                    except MissingEdgeEndpoint as exc:
+                        raise DocumentNotFoundError(exc.document_id) from exc
                     except NaturalKeyConflict as exc:
                         existing = await self._store.find_edge_by_natural_key(
                             request.successor_id, document_id, "supersedes"

@@ -41,7 +41,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING
 
-from sage.adapters.interfaces import ContentStore, GraphStore, NaturalKeyConflict
+from sage.adapters.interfaces import ContentStore, GraphStore, MissingEdgeEndpoint
 from sage.api.errors import (
     ReservedTransitionError,
     SelfReferentialEdgeError,
@@ -51,7 +51,7 @@ from sage.api.errors import (
 from sage.config import assigned_method, document_scope, render_state_set
 from sage.models.edge_registry import EdgeTypeRegistry
 from sage.models.enums import EdgeType, RationaleKind
-from sage.models.schemas import Edge, EdgeWarning, LinkRequest, StagingEdge
+from sage.models.schemas import Document, Edge, EdgeWarning, LinkRequest, StagingEdge
 from sage.services.edge_inference_rules import (
     conflicting_inference_types,
     effective_rules,
@@ -1002,6 +1002,15 @@ async def resolve_and_execute(
                     if planned.repair_group in groups_with_removals:
                         withheld_groups.add(planned.repair_group)
                     continue
+                existing_id = None
+
+                def prepare(locked: Document, edge_id: str | None) -> dict:
+                    nonlocal existing_id
+                    existing_id = edge_id
+                    return lifecycle_service.prepare_supersede(
+                        locked, source_id, rationale=planned.evidence, rationale_kind=rationale_kind
+                    ).predecessor_updates
+
                 try:
                     transition = lifecycle_service.prepare_supersede(
                         fresh_target,
@@ -1009,6 +1018,10 @@ async def resolve_and_execute(
                         rationale=planned.evidence,
                         rationale_kind=rationale_kind,
                     )
+                    updated = await graph_store.supersede_atomic(
+                        target_id, prepare, transition.edge
+                    )
+                    to_state = updated.lifecycle_status
                 except (SupersedeTargetNotActiveError, ReservedTransitionError) as exc:
                     # A lenient table can land in the reserved state.
                     # Otherwise this is a race with another writer.
@@ -1034,35 +1047,8 @@ async def resolve_and_execute(
                         withheld_groups.add(planned.repair_group)
                     continue
 
-                to_state = transition.predecessor_updates["lifecycle_status"]
-                try:
-                    await graph_store.supersede_atomic(
-                        target_id, transition.predecessor_updates, transition.edge
-                    )
-                except NaturalKeyConflict:
-                    # The edge already exists but the target still needs
-                    # the transition -- the state a pre-transactional
-                    # failure stranded, or a re-ingest of a pair the
-                    # planner could not resolve against existing edges.
-                    # Converge the transition alone. No warning and no
-                    # counter: the strand was reported when it was
-                    # created, and the edge is not newly minted.
-                    logger.warning(
-                        "Supersedes edge %s -> %s already exists; converging the "
-                        "target's outstanding transition to '%s'",
-                        source_id,
-                        target_id,
-                        to_state,
-                    )
-                    try:
-                        await graph_store.update_document(target_id, transition.predecessor_updates)
-                    except Exception as exc:
-                        logger.warning(
-                            "Supersedes edge exists but converging target %s to '%s' failed: %s",
-                            target_id,
-                            to_state,
-                            exc,
-                        )
+                except Exception as exc:
+                    if existing_id is not None:
                         result.warnings.append(
                             EdgeWarning(
                                 source=source_id,
@@ -1072,10 +1058,9 @@ async def resolve_and_execute(
                                 detail=str(exc),
                             )
                         )
+                        if planned.repair_group in groups_with_removals:
+                            withheld_groups.add(planned.repair_group)
                         continue
-                    await _sync_chunk_lifecycle(source_id, target_id, planned.edge_type, to_state)
-                    continue
-                except Exception as exc:
                     logger.exception(
                         "Failed to settle supersedes edge %s -> %s",
                         source_id,
@@ -1087,7 +1072,9 @@ async def resolve_and_execute(
                             source=source_id,
                             target=target_id,
                             edge_type=planned.edge_type,
-                            reason="edge_creation_failed",
+                            reason="supersede_target_missing"
+                            if isinstance(exc, MissingEdgeEndpoint) and exc.document_id == target_id
+                            else "edge_creation_failed",
                             detail=str(exc),
                         )
                     )
@@ -1095,6 +1082,10 @@ async def resolve_and_execute(
                         withheld_groups.add(planned.repair_group)
                     continue
 
+                if existing_id is not None:
+                    # The locked transition repaired an existing edge. Count only new edges.
+                    await _sync_chunk_lifecycle(source_id, target_id, planned.edge_type, to_state)
+                    continue
                 key = planned.edge_type
                 result.edges_created[key] = result.edges_created.get(key, 0) + 1
                 await _sync_chunk_lifecycle(source_id, target_id, planned.edge_type, to_state)

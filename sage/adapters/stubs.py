@@ -26,6 +26,7 @@ from sage.adapters.interfaces import (
     KeywordQueryParse,
     LockedReingest,
     SearchResult,
+    SupersedeUpdates,
     Tier3FacetSpec,
 )
 from sage.models.coverage import (
@@ -1302,7 +1303,7 @@ class StubGraphStore(GraphStore):
         yield LockedReingest(await self.get_document(document_id), None, None, write)
 
     async def supersede_atomic(
-        self, predecessor_id: str, predecessor_updates: dict, edge: Edge
+        self, predecessor_id: str, predecessor_updates: SupersedeUpdates, edge: Edge
     ) -> Document | None:
         raise self._unsupported("supersede_atomic")
 

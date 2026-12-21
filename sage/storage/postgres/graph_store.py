@@ -45,8 +45,10 @@ from sage.adapters.interfaces import (
     FacetFieldCounts,
     GraphStore,
     LockedReingest,
+    MissingEdgeEndpoint,
     NaturalKeyConflict,
     StorageQueryError,
+    SupersedeUpdates,
     Tier3FacetSpec,
     Tier3InstantMatch,
     Tier3ListPredicate,
@@ -233,7 +235,7 @@ _BOOST_CUT_ORDER: Final[str] = (
 # NO KEY UPDATE still excludes concurrent edits and deletion, but permits
 # foreign-key checks for unrelated edges in either endpoint order.
 _LOCK_SUPERSEDE_ENDPOINTS = (
-    "SELECT id FROM documents WHERE id = ANY(%s) ORDER BY id FOR NO KEY UPDATE"
+    "SELECT * FROM documents WHERE id = ANY(%s) ORDER BY id FOR NO KEY UPDATE"
 )
 
 # Chain-head maintenance trigger DDL (CAS-ADR-031 supersession-lineage rule).
@@ -1471,9 +1473,7 @@ class PostgresGraphStore(GraphStore):
                         conn.transaction(), "graph.begin", "graph.commit", "graph.rollback"
                     ):
                         if edge.edge_type == "supersedes":
-                            await conn.execute(
-                                _LOCK_SUPERSEDE_ENDPOINTS, ([edge.source_id, edge.target_id],)
-                            )
+                            await self._lock_supersede_endpoints(conn, edge)
                         await self._exec_insert_edge(conn, edge)
             except pg_errors.UniqueViolation as exc:
                 if exc.diag.constraint_name == _EDGES_UNIQ_INDEX:
@@ -1634,11 +1634,22 @@ class PostgresGraphStore(GraphStore):
         except pg_errors.IntegrityError as exc:
             self._raise_edge_type_refusal(exc, "supersedes")
 
+    async def _lock_supersede_endpoints(self, conn: Any, edge: Edge) -> Document:
+        ids = [edge.source_id, edge.target_id]
+        async with conn.cursor(row_factory=dict_row) as cur:
+            await cur.execute(_LOCK_SUPERSEDE_ENDPOINTS, (ids,))
+            rows = {row["id"]: row for row in await cur.fetchall()}
+        for document_id in ids:
+            if document_id not in rows:
+                raise MissingEdgeEndpoint(document_id)
+        return self._row_to_document(rows[edge.target_id])
+
     async def supersede_atomic(
-        self, predecessor_id: str, predecessor_updates: dict, edge: Edge
+        self, predecessor_id: str, predecessor_updates: SupersedeUpdates, edge: Edge
     ) -> Document | None:
         self._check_supersede_endpoints(edge)
-        updates_with_chain_head = {**predecessor_updates, "is_chain_head": False}
+        if predecessor_id != edge.target_id:
+            raise ValueError("supersedes target must be the predecessor")
         try:
             async with observed_context(
                 self._pool.connection(), "graph.pool", "graph.return", "graph.return_failed"
@@ -1646,18 +1657,35 @@ class PostgresGraphStore(GraphStore):
                 async with observed_context(
                     conn.transaction(), "graph.begin", "graph.commit", "graph.rollback"
                 ):
-                    await conn.execute(
-                        _LOCK_SUPERSEDE_ENDPOINTS, ([edge.source_id, predecessor_id],)
-                    )
-                    await self._exec_update_document(conn, predecessor_id, updates_with_chain_head)
-                    await self._exec_insert_edge(conn, edge)
+                    predecessor = await self._lock_supersede_endpoints(conn, edge)
+                    existing_id = None
+                    async with conn.cursor(row_factory=dict_row) as cur:
+                        if callable(predecessor_updates):
+                            await cur.execute(
+                                "SELECT id FROM edges WHERE source_id = %s AND target_id = %s "
+                                "AND edge_type = 'supersedes'",
+                                (edge.source_id, predecessor_id),
+                            )
+                            existing = await cur.fetchone()
+                            existing_id = existing["id"] if existing else None
+                            updates = predecessor_updates(predecessor, existing_id)
+                        else:
+                            updates = predecessor_updates
+                        await self._exec_update_document(
+                            conn, predecessor_id, {**updates, "is_chain_head": False}
+                        )
+                        if existing_id is None:
+                            await self._exec_insert_edge(conn, edge)
+                        await cur.execute(
+                            "SELECT * FROM documents WHERE id = %s", (predecessor_id,)
+                        )
+                        return self._row_to_document(await cur.fetchone())
         except pg_errors.UniqueViolation as exc:
             if exc.diag.constraint_name == _EDGES_UNIQ_INDEX:
                 raise NaturalKeyConflict(edge.source_id, edge.target_id, edge.edge_type) from exc
             raise
         except pg_errors.IntegrityError as exc:
             self._raise_edge_type_refusal(exc, edge.edge_type)
-        return await self.get_document(predecessor_id)
 
     async def insert_with_supersede_atomic(
         self,

@@ -1608,7 +1608,13 @@ class _MockGraphState:
                 and existing.target_id == edge.target_id
                 and existing.edge_type == edge.edge_type
             ):
+                if callable(predecessor_updates):
+                    updates = predecessor_updates(self.docs[predecessor_id], existing.id)
+                    await self.update_document(predecessor_id, updates)
+                    return self.docs[predecessor_id]
                 raise NaturalKeyConflict(edge.source_id, edge.target_id, edge.edge_type)
+        if callable(predecessor_updates):
+            predecessor_updates = predecessor_updates(self.docs[predecessor_id], None)
         await self.update_document(predecessor_id, predecessor_updates)
         self.edges[edge.id] = edge
         self.superseded_commits.append((predecessor_id, predecessor_updates, edge))
