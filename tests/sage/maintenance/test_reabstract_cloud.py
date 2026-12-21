@@ -310,18 +310,21 @@ def test_sweep_exit_code_passes_through(monkeypatch):
     assert rc.main() == 1
 
 
-def test_sweep_error_survives_timing_failure(monkeypatch):
+def test_sweep_error_survives_timing_failure(monkeypatch, caplog):
     import pytest
 
     _clear_env(monkeypatch)
     fakes = _patch_resolution(monkeypatch)
-    _capture_core(monkeypatch, raises=True)
+    _capture_core(monkeypatch, caplog, raises=True)
     _base_env(monkeypatch, SAGE_REABSTRACT_APPLY="1")
 
+    error = OSError("timing")
+
     def fail():
-        raise OSError("timing")
+        raise error
 
     monkeypatch.setattr(fakes.services, "close_timing", fail)
     with pytest.raises(RuntimeError, match="sweep exploded"):
         rc.main()
     assert fakes.services.storage_closed
+    assert any(r.exc_info and r.exc_info[1] is error for r in caplog.records)

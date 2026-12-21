@@ -55,3 +55,37 @@ async def test_close_after_failure_logs_and_returns(caplog):
     finally:
         assert steps == ["worker", "timing", "storage"]
     assert any(r.exc_info and r.exc_info[1] is error for r in caplog.records)
+
+
+@pytest.mark.parametrize("after_failure", [False, True])
+@pytest.mark.parametrize("step", ["timing", "storage"])
+async def test_cancellation_after_worker_error_propagates(step, after_failure, caplog):
+    import asyncio
+
+    error = OSError("worker")
+    services, steps = _bundle({"worker": error})
+
+    def cancel_timing():
+        steps.append("timing")
+        raise asyncio.CancelledError
+
+    async def cancel_storage():
+        steps.append("storage")
+        asyncio.current_task().cancel()
+        await asyncio.sleep(0)
+
+    if step == "storage":
+        services.close_storage = cancel_storage
+    else:
+        services.close_timing = cancel_timing
+    close = (
+        mcp_init.close_vault_services_after_failure
+        if after_failure
+        else mcp_init.close_vault_services
+    )
+    task = asyncio.create_task(close(services))
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert task.cancelled()
+    assert steps == ["worker", "timing", "storage"]
+    assert any(r.exc_info and r.exc_info[1] is error for r in caplog.records)
