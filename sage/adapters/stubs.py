@@ -24,6 +24,7 @@ from sage.adapters.interfaces import (
     FacetFieldCounts,
     GraphStore,
     KeywordQueryParse,
+    LockedDocument,
     LockedReingest,
     SearchResult,
     SupersedeUpdates,
@@ -1287,6 +1288,15 @@ class StubGraphStore(GraphStore):
         return None
 
     @asynccontextmanager
+    async def edit_atomic(self, document_id: str) -> AsyncIterator[LockedDocument]:
+        async def write(updates: dict) -> Document:
+            return await self.update_document(document_id, updates)
+
+        yield LockedDocument(
+            await self.get_document(document_id), write, self.tier3_unique_index_exists
+        )
+
+    @asynccontextmanager
     async def reingest_atomic(
         self, document_id: str, predecessor_id: str | None
     ) -> AsyncIterator[LockedReingest]:
@@ -1300,7 +1310,9 @@ class StubGraphStore(GraphStore):
                 raise self._unsupported("reingest_atomic")
             return await self.update_document(document_id, updates, processing_stage="indexing")
 
-        yield LockedReingest(await self.get_document(document_id), None, None, write)
+        yield LockedReingest(
+            await self.get_document(document_id), None, None, write, self.tier3_unique_index_exists
+        )
 
     async def supersede_atomic(
         self, predecessor_id: str, predecessor_updates: SupersedeUpdates, edge: Edge

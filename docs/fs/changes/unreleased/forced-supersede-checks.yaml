@@ -5,3 +5,5 @@ summary: >-
 for_callers: >-
   Forced previews now report supersede refusals except a stale head.
   The reused document update and supersession commit or roll back together.
+  Forced type changes also validate retained Tier-3 fields. Competing
+  metadata and lifecycle edits check the latest committed document.

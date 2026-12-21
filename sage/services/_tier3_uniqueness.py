@@ -23,7 +23,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from dataclasses import field as dataclass_field
 
-from sage.adapters.interfaces import GraphStore
+from sage.adapters.interfaces import GraphStore, LockedDocument, LockedReingest
 from sage.api.errors import Tier3UniqueConstraintInactiveError
 from sage.config import VaultConfig
 from sage.models.schemas import Tier3UniquenessActivation, Tier3UniquenessCollision
@@ -177,7 +177,7 @@ async def active_unique_fields(store: GraphStore, config: VaultConfig, doc_type:
 
 
 async def require_active_unique_keys(
-    store: GraphStore,
+    store: GraphStore | LockedDocument | LockedReingest,
     config: VaultConfig,
     doc_type: str | None,
     fields: Iterable[str],

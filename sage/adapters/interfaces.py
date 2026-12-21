@@ -1137,6 +1137,15 @@ class Tier3FacetSpec:
 
 
 @dataclass(frozen=True)
+class LockedDocument:
+    """Single-row edit. Both callbacks use the connection holding the row."""
+
+    document: Document | None
+    write: Callable[[dict], Awaitable[Document]]
+    tier3_unique_index_exists: Callable[[str, str], Awaitable[bool]]
+
+
+@dataclass(frozen=True)
 class LockedReingest:
     """Fresh rows and a write bound to the transaction holding their locks."""
 
@@ -1144,6 +1153,7 @@ class LockedReingest:
     predecessor: Document | None
     existing_edge_id: str | None
     write: Callable[[dict, dict | None, Edge | None], Awaitable[Document]]
+    tier3_unique_index_exists: Callable[[str, str], Awaitable[bool]]
 
 
 class GraphStore(ABC):
@@ -1424,6 +1434,13 @@ class GraphStore(ABC):
         self, source_id: str, target_id: str | None, edge_type: str
     ) -> Edge | None:
         """Look up an edge by its (source, target, type) natural key."""
+
+    @abstractmethod
+    @asynccontextmanager
+    async def edit_atomic(self, document_id: str) -> AsyncIterator[LockedDocument]:
+        """Validate and write one metadata or lifecycle edit under the same row lock."""
+        raise NotImplementedError
+        yield
 
     @abstractmethod
     @asynccontextmanager

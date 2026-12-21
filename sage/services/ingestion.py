@@ -2259,7 +2259,7 @@ class IngestionService:
         # The force re-ingest's tier3 validation, deferred from above until
         # the reused record is known. Nothing has been written to the store
         # yet: only reads sit between here and the non-force check.
-        if final_tier3 is not None and request.force:
+        if final_tier3 is not None and request.force and existing_doc is None:
             resolved_dt = self._resolve_ingest_doc_type(
                 request=request, parsed=parsed, predecessor=predecessor, reused=existing_doc
             )
@@ -2268,25 +2268,23 @@ class IngestionService:
                 self._store, self._config, resolved_dt, set_fields(final_tier3)
             )
 
-        # Compute the merged metadata in memory before any insert/update
-        # touches the store. Closes the partial-metadata window
-        # that existed when these layers ran as separate post-insert
-        # update_document calls. The baseline differs by branch: empty
-        # for new-doc, the existing record's fields for force-reingest.
-        baseline: dict = existing_doc.model_dump() if existing_doc is not None else {}
+        # A force may wait behind another writer. Merge from the locked
+        # documents in that case, including tags and inherited defaults.
         adapter_tags = list(projection.metadata.get("adapter_tags") or [])
         adapter_tag_prefixes = list(projection.metadata.get("adapter_tag_prefixes") or [])
-        field_updates = self._compute_metadata_field_updates(
-            baseline=baseline,
-            parsed=parsed,
-            caller_metadata=request.metadata,
-            predecessor=predecessor,
-            adapter_tags=adapter_tags,
-            adapter_tag_prefixes=adapter_tag_prefixes,
-            needs_review=request.needs_review,
-            source_modified_at=source_modified_at,
-            vault_timezone=self._config.vault.timezone,
-        )
+
+        def merged_fields(reused: Document | None, parent: Document | None) -> dict:
+            return self._compute_metadata_field_updates(
+                baseline=reused.model_dump() if reused else {},
+                parsed=parsed,
+                caller_metadata=request.metadata,
+                predecessor=parent,
+                adapter_tags=adapter_tags,
+                adapter_tag_prefixes=adapter_tag_prefixes,
+                needs_review=request.needs_review,
+                source_modified_at=source_modified_at,
+                vault_timezone=self._config.vault.timezone,
+            )
 
         # The writer this call is attributed to: the
         # authenticated principal where the request carries one, otherwise the
@@ -2323,10 +2321,8 @@ class IngestionService:
                 # them would silently adopt an out-of-band change as the expected
                 # state -- exactly the drift the integrity audit exists to report.
                 updates["stored_content_hash"] = stored_hash
-            updates.update(field_updates)
             # Tier3 metadata override (caller authority on force-reingest,
-            # CAS-ADR-021). Pre-validated above against the resolved
-            # doc_type's schema; storage replacement is top-level.
+            # CAS-ADR-021). Validate against the locked effective type below.
             # Resolved tier3 may come from caller or from the adapter's
             # filename extraction; caller wins per the precedence above.
             if final_tier3 is not None:
@@ -2373,10 +2369,19 @@ class IngestionService:
                         reused = locked.reused
                         if reused is None:
                             raise DocumentNotFoundError(existing_doc.id)
-                        self._refuse_retype_out_of_scope(
-                            reused, field_updates.get("doc_type", reused.doc_type)
-                        )
                         fresh_pred = locked.predecessor
+                        fields = merged_fields(reused, fresh_pred if pred_id else predecessor)
+                        effective_type = fields.get("doc_type", reused.doc_type)
+                        payload = final_tier3
+                        if payload is None and effective_type != reused.doc_type:
+                            payload = reused.tier3_metadata or {}
+                        if payload is not None:
+                            self._validate_tier3_payload(effective_type, payload)
+                            await require_active_unique_keys(
+                                locked, self._config, effective_type, set_fields(payload)
+                            )
+                        self._refuse_retype_out_of_scope(reused, effective_type)
+                        updates.update(fields)
                         if pred_id is not None:
                             if fresh_pred is None:
                                 raise DocumentNotFoundError(pred_id)
@@ -2432,6 +2437,7 @@ class IngestionService:
                         )
             is_new = False
         else:
+            field_updates = merged_fields(None, predecessor)
             # New document. When a predecessor is being superseded the
             # doc insert + predecessor lifecycle flip + supersedes edge
             # commit as a single database transaction (BH-136). This
@@ -2782,11 +2788,15 @@ class IngestionService:
         resolved_doc_type = self._resolve_ingest_doc_type(
             request=request, parsed=parsed, predecessor=predecessor, reused=reused
         )
-        if request.tier3_metadata is not None and request.force:
-            self._validate_tier3_payload(resolved_doc_type, request.tier3_metadata)
-            await require_active_unique_keys(
-                self._store, self._config, resolved_doc_type, set_fields(request.tier3_metadata)
-            )
+        if request.force:
+            payload = request.tier3_metadata
+            if payload is None and reused is not None and resolved_doc_type != reused.doc_type:
+                payload = reused.tier3_metadata or {}
+            if payload is not None:
+                self._validate_tier3_payload(resolved_doc_type, payload)
+                await require_active_unique_keys(
+                    self._store, self._config, resolved_doc_type, set_fields(payload)
+                )
         if reused is not None:
             self._refuse_retype_out_of_scope(reused, resolved_doc_type)
             if predecessor is not None and self._lifecycle_service is not None:

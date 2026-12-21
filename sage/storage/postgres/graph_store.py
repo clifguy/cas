@@ -24,7 +24,7 @@ covering both directions while satisfying the one-reference rule.
 from __future__ import annotations
 
 import re
-from collections.abc import AsyncIterator, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from contextlib import asynccontextmanager
 from datetime import datetime
 from typing import Any, Final
@@ -44,6 +44,7 @@ from sage.adapters.interfaces import (
     EdgeTypeNotWritable,
     FacetFieldCounts,
     GraphStore,
+    LockedDocument,
     LockedReingest,
     MissingEdgeEndpoint,
     NaturalKeyConflict,
@@ -1553,6 +1554,50 @@ class PostgresGraphStore(GraphStore):
                 f"supersedes edge endpoints must be different documents: {edge.source_id}"
             )
 
+    @staticmethod
+    def _locked_index_probe(conn: Any) -> Callable[[str, str], Awaitable[bool]]:
+        async def exists(doc_type: str, field: str) -> bool:
+            _validate_tier3_identifier(doc_type, field)
+            name = tier3_unique_index_name(doc_type, field)
+            cur = await conn.execute("SELECT to_regclass(%s) IS NOT NULL", (name,))
+            return bool((await cur.fetchone())[0])
+
+        return exists
+
+    @asynccontextmanager
+    async def edit_atomic(self, document_id: str) -> AsyncIterator[LockedDocument]:
+        attempted = None
+        try:
+            async with (
+                observed_context(
+                    self._pool.connection(), "graph.pool", "graph.return", "graph.return_failed"
+                ) as conn,
+                observed_context(
+                    conn.transaction(), "graph.begin", "graph.commit", "graph.rollback"
+                ),
+                conn.cursor(row_factory=dict_row) as cur,
+            ):
+                await cur.execute(
+                    "SELECT * FROM documents WHERE id = %s FOR NO KEY UPDATE", (document_id,)
+                )
+                row = await cur.fetchone()
+                document = self._row_to_document(row) if row else None
+
+                async def write(updates: dict) -> Document:
+                    nonlocal attempted
+                    if document is None:
+                        raise ValueError("missing document")
+                    attempted = document.model_copy(update=updates)
+                    await self._exec_update_document(conn, document_id, dict(updates))
+                    await cur.execute("SELECT * FROM documents WHERE id = %s", (document_id,))
+                    return self._row_to_document(await cur.fetchone())
+
+                yield LockedDocument(document, write, self._locked_index_probe(conn))
+        except pg_errors.UniqueViolation as exc:
+            if attempted is not None:
+                await self._maybe_raise_tier3_violation(exc, attempted)
+            raise
+
     @asynccontextmanager
     async def reingest_atomic(
         self, document_id: str, predecessor_id: str | None
@@ -1623,7 +1668,11 @@ class PostgresGraphStore(GraphStore):
                     return self._row_to_document(await cur.fetchone())
 
                 yield LockedReingest(
-                    reused, predecessor, existing["id"] if existing else None, write
+                    reused,
+                    predecessor,
+                    existing["id"] if existing else None,
+                    write,
+                    self._locked_index_probe(conn),
                 )
         except pg_errors.UniqueViolation as exc:
             if exc.diag.constraint_name == _EDGES_UNIQ_INDEX:
