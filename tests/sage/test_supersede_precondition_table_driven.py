@@ -18,9 +18,11 @@ These tests pin three properties:
   one condition.
 """
 
+import asyncio
 import copy
 from pathlib import Path
 from types import SimpleNamespace
+from uuid import uuid4
 
 import pytest
 import yaml
@@ -897,46 +899,41 @@ async def test_forced_without_predecessor(forced_pair, graph_store):
 
 async def _late_refusal(forced_pair, graph_store, monkeypatch):
     service, req, old, new = forced_pair
-    commit = graph_store.supersede_atomic
+    # Both endpoints are locked, so inject the conflicting row on the same
+    # connection. PostgreSQL raises the real unique violation on the second insert.
+    insert = graph_store._exec_insert_edge
 
-    async def race(*args, **kwargs):
-        monkeypatch.setattr(graph_store, "supersede_atomic", commit)
-        await _seed_supersedes_chain(graph_store, [old.id, new.id])
-        return await commit(*args, **kwargs)
+    async def conflict(conn, edge):
+        await insert(conn, edge.model_copy(update={"id": str(uuid4())}))
+        await insert(conn, edge)
 
-    monkeypatch.setattr(graph_store, "supersede_atomic", race)
+    monkeypatch.setattr(graph_store, "_exec_insert_edge", conflict)
     with pytest.raises(SAGEError) as err:
         await service.ingest(req)
     assert err.value.code == "supersedes_edge_exists"
-    edge = await graph_store.find_edge_by_natural_key(new.id, old.id, "supersedes")
+    assert err.value.status_code == 409
     assert err.value.detail == {
         "predecessor_id": old.id,
         "successor_id": new.id,
         "current_state": "active",
-        "existing_edge_id": edge.id,
+        "existing_edge_id": None,
     }
+    assert await graph_store.find_edge_by_natural_key(new.id, old.id, "supersedes") is None
     assert (await graph_store.get_document(old.id)).model_dump() == old.model_dump()
-    doc = await graph_store.get_document(new.id)
-    assert doc.version_token != new.version_token and doc.pipeline_status == "projection_complete"
     return err.value
 
 
 async def test_forced_late_message(forced_pair, graph_store, monkeypatch):
-    late_refusal = await _late_refusal(forced_pair, graph_store, monkeypatch)
-    _, _, _, new = forced_pair
-    assert new.id in late_refusal.message.split("was already present.")[-1]
-    assert "updated" in late_refusal.message and "recompute_pipeline" in late_refusal.message
+    error = await _late_refusal(forced_pair, graph_store, monkeypatch)
+    assert "updated" not in error.message and "recompute_pipeline" not in error.message
 
 
 async def test_forced_late_recompute(forced_pair, graph_store, monkeypatch):
+    """Rollback leaves no interrupted admission for recompute to finish."""
     await _late_refusal(forced_pair, graph_store, monkeypatch)
     service, _, _, new = forced_pair
-    await service.recompute_pipeline(new.id)
-    settled = await await_pipeline_idle(graph_store, new.id, service=service)
-    assert settled.pipeline_status in (
-        "abstraction_complete",
-        "abstraction_skipped",
-    )
+    assert (await graph_store.get_document(new.id)).model_dump() == new.model_dump()
+    assert await service.recover_incomplete_documents() == 0
 
 
 def test_forced_published_refusals():
@@ -964,7 +961,7 @@ def test_forced_published_refusals():
     )
     for text in (route.responses[409]["description"], op["responses"]["409"]["description"]):
         assert "forced re-ingest updated" not in text
-        assert "before" in text and "recompute_pipeline" in text
+        assert "rolls back" in text and "recompute_pipeline" not in text
 
 
 async def test_forced_supersede_holds_predecessor_lock(
@@ -972,26 +969,144 @@ async def test_forced_supersede_holds_predecessor_lock(
 ):
     service, req, old, new = forced_pair
     lock = lock_manager.lock(old.id)
-    events = []
+    update = graph_store._exec_update_document
+    seen = []
 
-    def observe(name, matches):
-        original = getattr(graph_store, name)
+    async def observe(conn, doc_id, *args, **kwargs):
+        if kwargs.get("processing_stage") == "indexing":
+            assert lock.locked()
+            for endpoint in (new.id, old.id):
+                await _assert_locked(graph_store, endpoint)
+            seen.append(doc_id)
+        return await update(conn, doc_id, *args, **kwargs)
 
-        async def call(*args, **kwargs):
-            if matches(*args, **kwargs):
-                events.append((name, lock.locked()))
-            return await original(*args, **kwargs)
-
-        monkeypatch.setattr(graph_store, name, call)
-
-    observe("get_document", lambda doc_id: doc_id == old.id)
-    observe("find_edge_by_natural_key", lambda *args, **kw: args == (new.id, old.id, "supersedes"))
-    observe("update_document", lambda *args, **kw: kw.get("processing_stage") == "indexing")
-    observe("supersede_atomic", lambda *args, **kw: True)
+    monkeypatch.setattr(graph_store, "_exec_update_document", observe)
     await service.ingest(req)
-    end = events.index(("supersede_atomic", True))
-    assert events[end - 3 : end] == [
-        ("get_document", True),
-        ("find_edge_by_natural_key", True),
-        ("update_document", True),
-    ]
+    assert seen == [new.id]
+
+
+async def _assert_locked(store, doc_id):
+    from psycopg.errors import LockNotAvailable
+
+    with pytest.raises(LockNotAvailable):
+        async with store._pool.connection() as other:
+            await other.execute("SELECT id FROM documents WHERE id=%s FOR UPDATE NOWAIT", (doc_id,))
+
+
+def _before_reuse(monkeypatch, store, change):
+    # Move a competing commit between initial resolution and authoritative reads.
+    name = "reingest_atomic" if hasattr(store, "reingest_atomic") else "update_document"
+    original = getattr(store, name)
+
+    async def interleave(*args, **kwargs):
+        monkeypatch.setattr(store, name, original)
+        await change()
+        return await original(*args, **kwargs)
+
+    monkeypatch.setattr(store, name, interleave)
+
+
+@pytest.mark.parametrize("endpoint", ["old", "new"])
+async def test_forced_purged_endpoint(forced_pair, graph_store, monkeypatch, endpoint):
+    service, req, old, new = forced_pair
+    victim, other = (old, new) if endpoint == "old" else (new, old)
+    _before_reuse(monkeypatch, graph_store, lambda: graph_store.remove_document(victim.id))
+    with pytest.raises(SAGEError) as error:
+        await service.ingest(req)
+    assert error.value.code == "document_not_found" and victim.id in error.value.message
+    assert (await graph_store.get_document(other.id)).model_dump() == other.model_dump()
+
+
+@pytest.mark.parametrize("retype_first,token", [(True, False), (True, True), (False, False)])
+async def test_forced_competing_retype(
+    tmp_vault_dir,
+    graph_store,
+    lock_manager,
+    stub_content_store,
+    stub_embedding_provider,
+    stub_abstraction_provider,
+    minimal_vault_config_dict,
+    monkeypatch,
+    retype_first,
+    token,
+):
+    from tests.sage.test_lifecycle_doc_type_scoping import (
+        CONTROL_EXCEPTION,
+        WORK_ITEM,
+        _supersede_scoped,
+    )
+
+    settings = _supersede_scoped(minimal_vault_config_dict)
+    for rule in settings["lifecycle"]["transitions"]:
+        if rule["action"] == "supersede" and rule["from_state"] == "active":
+            rule["to_state"] = "blocked"
+    _, service = _build_services(
+        VaultConfig.model_validate(settings),
+        graph_store,
+        lock_manager,
+        stub_content_store,
+        stub_embedding_provider,
+        stub_abstraction_provider,
+    )
+    docs = []
+    for name in ("old.md", "new.md"):
+        _seed_file(tmp_vault_dir, name, f"# {name}\n\nBody of {name}.")
+        result = await service.ingest(
+            IngestRequest(
+                source=name, source_type=SourceType.MARKDOWN, metadata={"doc_type": WORK_ITEM}
+            )
+        )
+        docs.append(await await_pipeline_idle(graph_store, result.document.id, service=service))
+    old, new = docs
+    retype = IngestRequest(
+        source="old.md",
+        source_type=SourceType.MARKDOWN,
+        force=True,
+        metadata={"doc_type": CONTROL_EXCEPTION},
+    )
+    supersede = IngestRequest(
+        source="new.md",
+        source_type=SourceType.MARKDOWN,
+        force=True,
+        predecessor_id=old.id,
+        expected_head_version=old.version_token if token else None,
+    )
+    winner, loser = (retype, supersede) if retype_first else (supersede, retype)
+    _before_reuse(monkeypatch, graph_store, lambda: service.ingest(winner))
+    with pytest.raises(SAGEError) as err:
+        await service.ingest(loser)
+    current = await graph_store.get_document(old.id)
+    if retype_first:
+        assert err.value.code == ("stale_chain_head" if token else "supersede_target_not_active")
+        assert (current.doc_type, current.lifecycle_status) == (CONTROL_EXCEPTION, "active")
+        assert (await graph_store.get_document(new.id)).model_dump() == new.model_dump()
+        assert not await graph_store.get_edges_by_source(new.id)
+    else:
+        assert err.value.code == "lifecycle_state_not_applicable"
+        assert (current.doc_type, current.lifecycle_status) == (WORK_ITEM, "blocked")
+
+
+async def test_forced_crossed_pairs(forced_pair, graph_store, monkeypatch):
+    service, req, old, new = forced_pair
+    reverse = req.model_copy(update={"source": "old.md", "predecessor_id": new.id})
+
+    # Refuse after both locks but before either write, to avoid creating a cycle.
+    class StopWrite(Exception):
+        pass
+
+    entered = []
+
+    async def observe(conn, doc_id, *args, **kwargs):
+        for doc in (old, new):
+            await _assert_locked(graph_store, doc.id)
+        entered.append(doc_id)
+        raise StopWrite
+
+    monkeypatch.setattr(graph_store, "_exec_update_document", observe)
+
+    async def run(request):
+        with pytest.raises(StopWrite):
+            await service.ingest(request)
+
+    await asyncio.wait_for(asyncio.gather(run(req), run(reverse)), 10)
+    assert set(entered) == {old.id, new.id}

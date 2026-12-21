@@ -464,14 +464,19 @@ async def test_c8_document_date_falls_back_to_vault_local_zone(
 # pollute the spy counts.
 
 
-def _spy_store_writes(monkeypatch, store):
-    """Wrap the three store write primitives with call-counting spies."""
+def _spy_store_writes(monkeypatch, store, *, forced=False):
+    """Count document updates at their shared SQL primitive, including forced reuse."""
     counters = {
         "insert_document": 0,
         "insert_with_supersede_atomic": 0,
         "update_document": 0,
     }
-    original = {name: getattr(store, name) for name in counters}
+    original = {
+        name: getattr(
+            store, "_exec_update_document" if forced and name == "update_document" else name
+        )
+        for name in counters
+    }
 
     def make_spy(name):
         async def spy(*args, **kwargs):
@@ -481,7 +486,11 @@ def _spy_store_writes(monkeypatch, store):
         return spy
 
     for name in counters:
-        monkeypatch.setattr(store, name, make_spy(name))
+        monkeypatch.setattr(
+            store,
+            "_exec_update_document" if forced and name == "update_document" else name,
+            make_spy(name),
+        )
     return counters
 
 
@@ -535,14 +544,14 @@ async def test_d2_new_doc_with_predecessor_single_atomic_insert_zero_updates(
 async def test_d3_force_reingest_single_update_zero_extra(
     tmp_vault_dir, graph_store, ingestion_service, monkeypatch
 ):
-    """D3: force-reingest invokes update_document exactly once and never
+    """D3: force-reingest executes one document update and never
     calls a second update before pipeline dispatch. Same content + force=True
     enters the force-reingest branch."""
     _create_test_file(tmp_vault_dir, "d3.md", content="# d3\n\nbody")
     await ingestion_service.ingest(IngestRequest(source="d3.md", source_type=SourceType.MARKDOWN))
 
     monkeypatch.setattr(ingestion_service, "_run_background_pipeline", AsyncMock())
-    counters = _spy_store_writes(monkeypatch, graph_store)
+    counters = _spy_store_writes(monkeypatch, graph_store, forced=True)
 
     await ingestion_service.ingest(
         IngestRequest(source="d3.md", source_type=SourceType.MARKDOWN, force=True),
