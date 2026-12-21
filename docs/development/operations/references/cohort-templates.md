@@ -67,7 +67,7 @@ Put to the owner on <date>, before launch. Briefs are written for the recommende
 | review | <per-slice review, whole-change review host, model and effort, fallback> | <...> |
 | merge | May land merge once the pull request is ready_for_merge? | <granted / withheld> |
 | halts | <the standing halts, and any added for this cohort> | <...> |
-| worktrees | <run and land paths for each host the owner may choose> | <...> |
+| worktrees | <run and land paths for each host the owner may choose, each set up with the workflow bundle, locked environment and cache root> | <...> |
 
 ## Residuals accepted in advance
 
@@ -179,8 +179,9 @@ approved plan; the worker does not present a plan or wait for approval.
 ## launch.json
 
 Shape and rules come from the shared phase contract, `project-policy/references/cohort-launch.md`.
-The template is unfinished on purpose: the helper refuses it until planning has replaced every
-value from the owner's answers, emptied `open_choices` and set `ready` to `true`. List a grant in
+The template is unfinished on purpose: the helper refuses it while `open_choices` lists a grant or
+`ready` is `false`. The helper does not recognize a leftover `<placeholder>`, so before binding,
+planning replaces every one from the owner's answers and checks that none remains. List a grant in
 `open_choices` until the owner has decided it. List worktree paths for each host the owner may
 choose.
 
@@ -209,10 +210,10 @@ choose.
       "an action outside these grants"
     ],
     "worktrees": [
-      "<run worktree on Claude Code, absolute path>",
-      "<land worktree on Claude Code, absolute path>",
-      "<run worktree on Codex, absolute path>",
-      "<land worktree on Codex, absolute path>"
+      "<run worktree on Claude Code, absolute path ending in cohort-<slug>>",
+      "<land worktree on Claude Code, absolute path ending in cohort-<slug>-land>",
+      "<run worktree on Codex, absolute path ending in cohort-<slug>>",
+      "<land worktree on Codex, absolute path ending in cohort-<slug>-land>"
     ]
   }
 }
@@ -247,8 +248,9 @@ governs where this plan differs from it.
 ## Phases
 
 1. Launch check: the owner typed `cohort land` for this directory; the helper verifies the pair;
-   the digest equals the one the run recorded.
-2. Setup: run worker stopped (evidence); run worktree detached; land worktree on
+   the digest equals the one the run recorded; run worker stopped (evidence) before the ledger
+   is written.
+2. Setup: run worktree detached; land worktree on
    `cohort/<slug>`, bundle provisioned, policy resolved.
 3. Preflight: every slice in `cohort.md` is settled or cut; integration head equals the last
    settled slice or descends from it only by
@@ -260,7 +262,8 @@ governs where this plan differs from it.
    repair a defect in the change on `cohort/<slug>` and re-run; a base failure is a stop.
 7. Whole-change review through converge-review, from land's host (<host>). Not waivable.
 8. Azure deploy review: <required — trigger | not required — why>. Not waivable when required.
-9. Merge: only when `merge` is `true` in the verified launch file and the owner started land —
+9. Merge: only when `merge` is `true` in the verified launch file and the owner started land, and
+   the live CAS Invocation Authority permits a cohort merge on that grant —
    <granted: merge procedure at ready_for_merge | not granted: halt>.
 10. Release status of the merged `main`; tagging is a separate owner action after a release
    review.
@@ -294,7 +297,8 @@ Host: <host> | Model: <model> | Effort: <effort> | Observed: <...>
 Owner command: `<cohort run ... as typed>`, <date>
 Launch authority: <launch.json verified, SHA-256 | earlier launch recorded in this ledger, SHA-256
 verified, relied on>
-Resumes: <date — launch check repeated, same digest, or none>
+Resumes: <date — compaction in the same session, or new session with the command retyped; launch
+check repeated, same digest; or none>
 
 Main pinned: <commit> | Integration branch created at: <commit>
 Worktree: <path> | Cache root: <path>
