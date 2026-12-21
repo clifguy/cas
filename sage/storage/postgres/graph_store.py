@@ -230,7 +230,11 @@ _BOOST_CUT_ORDER: Final[str] = (
 # Writers linking two existing documents must take the endpoint locks in
 # the same order as forced ingestion, before reserving the edge's unique
 # key. Otherwise FK checks can wait for a writer waiting for that key.
-_LOCK_SUPERSEDE_ENDPOINTS = "SELECT id FROM documents WHERE id = ANY(%s) ORDER BY id FOR UPDATE"
+# NO KEY UPDATE still excludes concurrent edits and deletion, but permits
+# foreign-key checks for unrelated edges in either endpoint order.
+_LOCK_SUPERSEDE_ENDPOINTS = (
+    "SELECT id FROM documents WHERE id = ANY(%s) ORDER BY id FOR NO KEY UPDATE"
+)
 
 # Chain-head maintenance trigger DDL (CAS-ADR-031 supersession-lineage rule).
 # A supersedes edge insertion flips the target's ``is_chain_head`` to false, so
@@ -1567,7 +1571,7 @@ class PostgresGraphStore(GraphStore):
                 conn.cursor(row_factory=dict_row) as cur,
             ):
                 await cur.execute(
-                    "SELECT * FROM documents WHERE id = ANY(%s) ORDER BY id FOR UPDATE",
+                    "SELECT * FROM documents WHERE id = ANY(%s) ORDER BY id FOR NO KEY UPDATE",
                     (ids,),
                 )
                 rows = {row["id"]: self._row_to_document(row) for row in await cur.fetchall()}
@@ -2148,6 +2152,12 @@ class PostgresGraphStore(GraphStore):
                 async with observed_context(
                     conn.transaction(), "graph.begin", "graph.commit", "graph.rollback"
                 ):
+                    # Re-ingest locks the document before rewriting tags. Take it
+                    # first here too. A busy row must fail the audited purge
+                    # immediately, before its eligibility can become stale.
+                    await conn.execute(
+                        "SELECT id FROM documents WHERE id = %s FOR UPDATE NOWAIT", (document_id,)
+                    )
                     # Edges and staging edges reference documents with no ON
                     # DELETE CASCADE, so they must go before the documents row
                     # or the delete is FK-blocked. document_tags cascades, but
