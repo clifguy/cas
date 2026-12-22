@@ -58,7 +58,7 @@ class _CredentialCloseRecorder:
 
 
 class _FakeIngestionService:
-    async def stop_worker(self) -> None:
+    async def stop_worker(self, *, restamp: bool = True) -> None:
         pass
 
 

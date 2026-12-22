@@ -53,7 +53,7 @@ class _FakeIngestionService:
     async def recover_incomplete_documents(self) -> int:
         return 0
 
-    async def stop_worker(self) -> None:
+    async def stop_worker(self, *, restamp: bool = True) -> None:
         pass
 
     def refuse_during_migration(self) -> None:

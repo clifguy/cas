@@ -1360,7 +1360,7 @@ async def test_count_error_survives_cleanup_failure(
         stores.append(store)
         raise error
 
-    async def broken_stop(service):
+    async def broken_stop(service, *, restamp=True):
         await stop_worker(service)
         raise OSError("worker stop failed")
 

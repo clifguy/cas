@@ -332,7 +332,7 @@ class _FakeIngestionService:
     def refuse_during_migration(self) -> None:
         return None
 
-    async def stop_worker(self) -> None:
+    async def stop_worker(self, *, restamp: bool = True) -> None:
         self.stop_worker_called = True
 
 
@@ -706,7 +706,7 @@ def _row_reload(config, monkeypatch, *, from_declaration, store):
         def refuse_during_migration(self):
             pass
 
-        async def stop_worker(self):
+        async def stop_worker(self, *, restamp: bool = True):
             pass
 
         def close_timing(self):

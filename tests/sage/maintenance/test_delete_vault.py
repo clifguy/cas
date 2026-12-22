@@ -80,6 +80,9 @@ class _SpyProvisioner:
     async def read_vault_config(self, vault_id):
         return (self.config, 1) if self.config is not None else None
 
+    async def list_vault_schemas(self):
+        return {}
+
     async def drop_vault_schema(self, vault_id):
         if self._log is not None:
             self._log.append("drop")

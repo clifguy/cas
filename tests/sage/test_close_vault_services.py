@@ -15,7 +15,7 @@ def _bundle(errors):
         if step in errors:
             raise errors[step]
 
-    async def stop():
+    async def stop(*, restamp: bool = True):
         record("worker")
 
     async def close():
