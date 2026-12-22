@@ -285,9 +285,10 @@ can keep the whole server from starting.
 
 ## Notes
 
-- **Backups:** the durable Postgres state is dumped on a schedule and restored
-  per `postgres-backup-restore.md`. The live data directory is excluded from Time
-  Machine there; the `pg_dump` output is the authoritative backup.
+- **Backups:** follow the [backup and restore guide](postgres-backup-restore.md)
+  and the host's private schedule. Check that database dumps, cluster globals
+  and vault sources are covered and that Time Machine excludes the live data
+  directory. Recheck after replacing or moving that directory.
 - **Stop / restart:** `brew services stop postgresql@17` /
   `brew services restart postgresql@17`. Logs: `~/Library/LaunchAgents` plus the
   Homebrew log under `$(brew --prefix)/var/log`.

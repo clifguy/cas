@@ -1,19 +1,48 @@
 # Backing up and restoring the local SAGE Postgres database
 
-SAGE's durable graph and content state externalizes to PostgreSQL (CAS-ADR-042).
-Time Machine backs up *files*, so once the canonical corpus lives in Postgres it
-is no longer recoverable by copying the data directory — a consistent dump is.
-This runbook schedules that dump and documents the restore. It builds on the
-runtime in `postgres-local-runtime.md` (install, launchd, schema bootstrap).
+## Choose a recovery plan
 
-The split of responsibility:
+Record the active scheduler, destinations, retention, maximum acceptable data
+loss and last successful restore in a private host guide. Check the installed
+job and its latest completed backup before diagnosing a gap or installing a
+scheduler. A manual dump directory can be unrelated to the scheduled job.
 
-- **Derived + curated Postgres state** → dumped here with `pg_dump`/`pg_dumpall`
-  into a Time-Machine-covered folder. The dump is the authoritative backup.
-- **Vault source files** (`~/sage_vaults/<id>/imports`, `sources`) → stay
-  file-based and are the raw provenance; Time Machine covers them directly.
+Recover each authoritative database from a custom-format dump, its cluster
+roles, memberships and tablespaces from a globals export, and the vault source
+tree from file backup. Record the original bootstrap role (query
+`SELECT rolname FROM pg_roles WHERE oid = 10`), locale, runtime and extension
+versions. Keep the guide, recovery credentials and configuration recoverable
+independently of the machine. Protect dumps like production data.
 
-## What the backup does
+Choose one scheduler. A daily job can lose about a day of changes between
+successful runs. Shorten the interval if that is unacceptable. Alert on
+failures and overdue backups, including a job that never starts. Rehearse
+recovery into a fresh cluster quarterly and after changes to roles, storage
+or backup tooling. Record elapsed times and compare them with the site's
+recovery objective.
+
+## Option A — Restic with offsite storage
+
+1. Use a private staging directory (mode 0700 and `umask 077`). Prevent
+   overlapping runs. Dump each database with `pg_dump -Fc -Z 0` and export
+   `pg_dumpall --globals-only --no-role-passwords` once per cluster.
+   Write temporary files, rename on success and stop on any failure.
+   Reset passwords separately for roles that need password authentication.
+2. Include all final dumps, globals and vault sources in one encrypted
+   snapshot. Exclude only reproducible files. Separate database dumps and
+   the filesystem capture have different snapshot times. Quiesce writers
+   when recovery requires a single consistent point across them.
+3. Check the snapshot ID, paths and timestamp in the repository. Preview
+   retention with `restic forget --dry-run` using the scheduled selection
+   and policy. Restic groups by host and paths by default. Adding a file
+   can leave earlier groups on independent retention schedules. Review
+   each group before allowing expiry. Record success only after completion.
+4. Follow the Time Machine checks below where applicable, substituting the
+   actual staging path. Recover with `restic restore "$SNAPSHOT" --verify
+   --target "$EMPTY_PRIVATE_DIR"` and use files from that one snapshot
+   in section 4. Older snapshots may need separately recovered globals.
+
+## Option B — Local reference runner and Time Machine
 
 `scripts/backup_postgres.py` writes two files per run into the backup folder:
 
@@ -23,46 +52,61 @@ The split of responsibility:
   tablespaces (not per-database content), needed so a restored database has its
   owning role.
 
-`<stamp>` is `YYYYMMDDTHHMMSSZ` (UTC), so runs never collide and sort
-chronologically. `pg_dump` takes an MVCC-consistent snapshot, so a scheduled run
-is **safe during active ingest**. The runner prunes runs beyond `--retain`
+`<stamp>` is `YYYYMMDDTHHMMSSZ` (UTC), with one-second resolution. Serialize
+runs and avoid reusing a timestamp. The globals file can contain password
+verifiers. Restrict access to the pair. Each `pg_dump` takes a consistent
+database snapshot during ingest. The runner prunes runs beyond `--retain`
 (default 14) and ignores any file that does not match the backup naming.
 
 Manual run (also the smoke test):
 
 ```sh
+umask 077
 .venv/bin/python scripts/backup_postgres.py            # default ~/sage_vaults_backups
-.venv/bin/python scripts/backup_postgres.py --dir /tmp/pgbk --retain 30
 ```
 
-## 1. Schedule it under launchd
+## 1. Schedule the reference runner under launchd (option B only)
 
 The agent fires **thrice daily — 02:00, 12:00, 18:00 local**. The checked-in
 plist `scripts/launchd/local.cas.sage.postgres-backup.plist` is a template with
 `{{...}}` placeholders; substitute your host paths and install it:
 
 ```sh
+set -e
 REPO="$HOME/repos/cas"                  # your cas checkout
+PLIST="$HOME/Library/LaunchAgents/local.cas.sage.postgres-backup.plist"
 BACKUP_DIR="$HOME/sage_vaults_backups"  # Time-Machine-covered (see §3)
 LOG_DIR="$HOME/Library/Logs/sage"
+umask 077
 mkdir -p "$BACKUP_DIR" "$LOG_DIR"
+chmod 700 "$BACKUP_DIR" "$LOG_DIR"
 
 sed -e "s|{{PYTHON}}|$REPO/.venv/bin/python|g" \
     -e "s|{{REPO}}|$REPO|g" \
     -e "s|{{BACKUP_DIR}}|$BACKUP_DIR|g" \
     -e "s|{{LOG_DIR}}|$LOG_DIR|g" \
     "$REPO/scripts/launchd/local.cas.sage.postgres-backup.plist" \
-    > "$HOME/Library/LaunchAgents/local.cas.sage.postgres-backup.plist"
+    > "$PLIST"
 
-launchctl bootstrap gui/$(id -u) \
-    "$HOME/Library/LaunchAgents/local.cas.sage.postgres-backup.plist"
+# The runner calls pg_dump and pg_dumpall by name under launchd.
+PG_BIN="$(brew --prefix postgresql@17)/bin"
+plutil -insert EnvironmentVariables -dictionary "$PLIST"
+plutil -insert EnvironmentVariables.PATH -string "$PG_BIN:/usr/bin:/bin:/usr/sbin:/sbin" "$PLIST"
+plutil -lint "$PLIST"
+launchctl bootstrap gui/$(id -u) "$PLIST"
 launchctl enable gui/$(id -u)/local.cas.sage.postgres-backup
 ```
 
-Run once now to confirm it works, then check the dump folder and logs:
+Start one run when idle. Repeat the print command until this run has
+finished with exit code zero. Confirm both files are fresh, nonempty
+and have the same timestamp. Inspect the error log before accepting them.
 
 ```sh
-launchctl kickstart -k gui/$(id -u)/local.cas.sage.postgres-backup
+launchctl kickstart gui/$(id -u)/local.cas.sage.postgres-backup
+launchctl print gui/$(id -u)/local.cas.sage.postgres-backup
+```
+
+```sh
 ls -la "$BACKUP_DIR"                    # a fresh sage-*.dump + globals-*.sql pair
 cat "$LOG_DIR/sage-postgres-backup.err.log"
 ```
@@ -73,14 +117,19 @@ the install block.
 
 ## 2. Exclude the live data directory from Time Machine
 
-The live cluster (`$(brew --prefix)/var/postgresql@17`) must NOT be backed up by
-Time Machine: copying open database files is unsafe and wasteful — the `pg_dump`
-output is the correct backup. Add a fixed-path exclusion:
+Confirm the live path with `SHOW data_directory`. Exclude the live cluster
+from Time Machine. A copy of open files cannot substitute for a database
+backup. For the default Homebrew location, use a fixed-path exclusion.
 
 ```sh
-sudo tmutil addexclusion -p "$(brew --prefix)/var/postgresql@17"
-tmutil isexcluded "$(brew --prefix)/var/postgresql@17"   # -> [Excluded]
+DATA_DIR="$(brew --prefix)/var/postgresql@17"
+sudo tmutil addexclusion -p "$DATA_DIR"
+tmutil isexcluded "$DATA_DIR"   # -> [Excluded]
 ```
+
+An item exclusion (`tmutil addexclusion "$DATA_DIR"` on the confirmed
+directory) also works. It follows that directory. Recheck exclusions after
+recreation, migration or a major upgrade.
 
 ## 3. Confirm the backup folder and vault tree ARE covered
 
@@ -98,31 +147,49 @@ Settings).
 
 ## 4. Restore
 
-Verified end-to-end against a scratch database. Reinstall the runtime first per
-`postgres-local-runtime.md` §1–§2 (`brew install postgresql@17`, then build
-the `vector` extension from source at the release `versions.json` declares;
-`brew services start postgresql@17`), then:
+Start with a trusted backup. Keep the original files intact and restore to
+an empty isolated destination. On a replacement host, use only the package
+installation and build instructions in [local runtime](postgres-local-runtime.md)
+section 1 for `postgresql@17`, the pgvector release in `versions.json` and
+required extensions. For a drill, skip in-place extension updates and
+service startup. Use an isolated host if the packages are missing on a
+machine serving live traffic.
+
+1. Initialize the fresh cluster with the source bootstrap role as the
+   bootstrap superuser. A different bootstrap role can cause an explicit
+   `GRANTED BY` clause to fail even when the named grantor is a superuser.
+   Inspect tablespace locations and remap them to isolated paths as needed.
+2. Start only the fresh cluster with a private Unix socket, no TCP listener
+   and an explicit port. Set `PGHOST` to the socket directory, `PGPORT` to
+   that port and `PGUSER` to the bootstrap role. Clear any `PGHOSTADDR`
+   and `PGSERVICE` overrides. Confirm `SHOW data_directory` on the postgres
+   database returns the isolated path before applying any changes.
+3. Review a working copy of the globals SQL. Omit only the duplicate
+   `CREATE ROLE` for the existing bootstrap role. Keep its attributes,
+   memberships and grantors. Connect as that role. With the verified socket,
+   port and user set in the environment, run the following for one database.
+   Repeat the restore line for each additional archive in that cluster.
 
 ```sh
-STAMP=<the run to restore, e.g. 20260608T020000Z>
-
-# 1. Restore cluster globals (roles, tablespaces) into the fresh cluster.
-psql -d postgres -f "$HOME/sage_vaults_backups/globals-$STAMP.sql"
-
-# 2. Create the target database and restore its contents. The custom-format
-#    archive recreates the schema, data, and the `vector`/`pgstattuple`
-#    extensions (the matching extension packages must be installed first).
-createdb sage
-pg_restore -d sage "$HOME/sage_vaults_backups/sage-$STAMP.dump"
-
-# 3. Sanity-check (bootstrap is idempotent — a belt-and-suspenders verify),
-#    once per vault: each vault's tables live in a schema named for its id.
-.venv/bin/python scripts/bootstrap_postgres.py --schema <vault_id>
-psql sage -c '\dt <vault_id>.*'
+set -e
+psql -X -v ON_ERROR_STOP=1 -d postgres -f "$REVIEWED_GLOBALS"
+pg_restore --exit-on-error --create -d postgres "$DATABASE_ARCHIVE"
 ```
 
-The restore is exercised automatically — a full dump → drop → `pg_restore` cycle
-against a throwaway database — by:
+4. The archive creates its original database and restores database-level
+   privileges. On error, stop and investigate before retrying in another
+   fresh cluster. Verify roles, memberships, owners, database grants,
+   extension versions, valid indexes and representative row counts. Test
+   access as the application role. Verify the matching vault source tree
+   in isolation and check references before switching any service over.
+   Stop the rehearsal cluster and remove its private scratch files.
+5. For actual recovery, restore required credentials, configuration and
+   vault paths, recheck backup exclusions and run application smoke tests
+   before resuming writes. Confirm the next scheduled backup completes.
+
+The automated round trip below checks recovery of a sentinel row in a
+throwaway database on an existing cluster. It does not exercise globals,
+offsite retrieval, vault files or a fresh cluster.
 
 ```sh
 SAGE_TEST_PG_DSN=postgresql://localhost:5432/sage_test \
