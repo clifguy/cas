@@ -1331,11 +1331,14 @@ async def reconcile_vault_unique_indexes(services: SAGEServices) -> None:
             _logger.info("vault %s: dropped undeclared index %s", config.vault.id, name)
 
 
-async def close_vault_services(services: SAGEServices) -> None:
-    """Attempt every step. Cancellation takes precedence over ordinary errors."""
+async def close_vault_services(services: SAGEServices, *, restamp: bool = True) -> None:
+    """Attempt every step. Cancellation takes precedence over ordinary errors.
+
+    ``restamp`` is passed to the ingestion worker's ``stop_worker``.
+    """
     first: BaseException | None = None
     try:
-        await services.ingestion_service.stop_worker()
+        await services.ingestion_service.stop_worker(restamp=restamp)
     except BaseException as exc:
         first = exc
     try:

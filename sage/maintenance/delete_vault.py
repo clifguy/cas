@@ -32,6 +32,10 @@ Safeguards:
   root is refused for that target only -- left in place and recorded as skipped in
   the receipt -- while the in-root work (schema drop and enclosing-directory
   removal) still runs. An out-of-root tree is never deleted.
+- A filesystem target that equals, contains or lies inside a directory of another
+  stored vault is left in place and recorded as skipped in the same way. The other
+  vaults are read from their stored configurations; if one cannot be read, the
+  delete stops before anything is destroyed.
 - ``--apply`` requires typed confirmation of the vault_id at the prompt. The only
   auto-confirm carve-out is the literal ``test`` vault -- the ephemeral, disposable
   instance a workstation or a CI runner provisions and discards. It is deliberately
@@ -188,6 +192,9 @@ async def _evict_from_registry(registry: dict[str, Any], vault_id: str) -> bool:
     Once the entry is gone a re-run can no longer reach these services, so each
     teardown step runs even when an earlier one raised; the first error still
     propagates and the delete reports it.
+
+    The teardown is imported locally for the reason :func:`_refused_mid_migration`
+    gives.
     """
     services = registry.get(vault_id)
     if services is None:
@@ -195,13 +202,9 @@ async def _evict_from_registry(registry: dict[str, Any], vault_id: str) -> bool:
     if _refused_mid_migration(services):
         return False
     registry.pop(vault_id, None)
-    try:
-        await services.ingestion_service.stop_worker(restamp=False)
-    finally:
-        try:
-            services.close_timing()
-        finally:
-            await services.close_storage()
+    from sage.mcp_init import close_vault_services
+
+    await close_vault_services(services, restamp=False)
     return True
 
 
@@ -226,6 +229,61 @@ def _refused_mid_migration(services: Any) -> bool:
     return False
 
 
+async def _directories_of_other_vaults(
+    provisioner: VaultStorageProvisioner, vault_id: str, vault_root: Path
+) -> list[tuple[Path, str]]:
+    """The directories every other stored vault holds, each with that vault's id.
+
+    Read from the stored rows, since the CLI has no registry, and without
+    validating them, so an outdated configuration still protects its
+    directories. A vault's own directory counts even when its row is missing. A
+    schema no vault can be named after belongs to something else and holds nothing.
+    """
+    held: list[tuple[Path, str]] = []
+    for other in await provisioner.list_vault_schemas():
+        if other == vault_id:
+            continue
+        try:
+            refuse_reserved_schema(other)
+        except ValueError:
+            continue
+        held.append((vault_root / other, other))
+        row = await provisioner.read_vault_config(other)
+        section = row[0].get("vault") if row is not None else None
+        if isinstance(section, dict):
+            held += [
+                (Path(section[key]), other)
+                for key in ("storage_root", "brain_root")
+                if section.get(key)
+            ]
+    return held
+
+
+def _holder(target: Path, held: list[tuple[Path, str]]) -> str | None:
+    """The first vault whose directory equals, contains or lies inside ``target``.
+
+    Compares what the paths name on disk, so a spelling that differs by a link
+    or by letter case still matches. A path that reaches its directory by way of
+    ``target`` lies inside it too, since removing ``target`` would break the path.
+    A directory that does not exist holds nothing.
+    """
+
+    def within(inner: Path, outer: Path) -> bool:
+        return any(outer.samefile(p) for p in (inner, *inner.parents))
+
+    target = target.expanduser().resolve()
+    if not target.exists():
+        return None
+    for path, other in held:
+        path = path.expanduser()
+        if path.exists() and (
+            within(target, path)
+            or any(within(step.resolve(), target) for step in (path, *path.parents))
+        ):
+            return other
+    return None
+
+
 async def delete_vault(
     *,
     vault_id: str,
@@ -246,8 +304,9 @@ async def delete_vault(
 
     ``apply=False`` prints the plan and returns 0. ``apply=True`` runs the ordered
     envelope: per-target root-escape guard -> typed confirmation -> snapshot
-    (default ON) -> audit record -> (in-process eviction) -> tree removal ->
-    schema drop -> receipt. A filesystem target that escapes the bound root
+    (default ON) -> check for directories other vaults hold -> audit record ->
+    (in-process eviction) -> tree removal -> schema drop -> receipt. A filesystem
+    target that escapes the bound root, or that another stored vault also holds,
     is skipped (left in place, recorded in the receipt) rather than aborting the
     teardown; the receipt marks each target removed or skipped. Every store/
     filesystem removal tolerates an already-absent target and a concurrent writer
@@ -279,6 +338,19 @@ async def delete_vault(
             print(f"  The document-store folder for {vault_id} and the schema will be removed.")
     print(f"  snapshot:        {snap_desc}")
     print(f"  reason:          {reason}")
+    fs_targets: list[tuple[str, Path]] = []
+    if storage_root is not None:
+        fs_targets.append(("storage_root", storage_root))
+    if brain_root is not None:
+        fs_targets.append(("brain_root", brain_root))
+    has_local_trees = config is not None and source_store.has_local_tree
+    if has_local_trees:
+        fs_targets.append(("vault_dir", vault_root / vault_id))
+        held = await _directories_of_other_vaults(provisioner, vault_id, vault_root)
+        for name, target in fs_targets:
+            other = _holder(target, held)
+            if other is not None:
+                print(f"  {name} {target} is also held by vault {other}; it will be kept.")
     print()
 
     if not apply:
@@ -298,13 +370,6 @@ async def delete_vault(
     # runs. Refusal removes nothing.
     guarded: dict[str, Path] = {}
     skipped: dict[str, str] = {}
-    fs_targets: list[tuple[str, Path]] = []
-    if storage_root is not None:
-        fs_targets.append(("storage_root", storage_root))
-    if brain_root is not None:
-        fs_targets.append(("brain_root", brain_root))
-    if config is not None and source_store.has_local_tree:
-        fs_targets.append(("vault_dir", vault_root / vault_id))
     for name, target in fs_targets:
         try:
             guarded[name] = resolve_and_assert_within_root(target, vault_root)
@@ -364,13 +429,31 @@ async def delete_vault(
             )
             return 4
 
+    # Read again rather than reusing the plan's answer, so a configuration
+    # stored while the confirmation waited still protects its directories.
+    held_by: dict[str, str] = {}
+    if has_local_trees:
+        held = await _directories_of_other_vaults(provisioner, vault_id, vault_root)
+        for name, target in fs_targets:
+            other = _holder(target, held)
+            if other is not None:
+                guarded.pop(name, None)
+                held_by[name] = other
+                print(f"skip {name}: it is also held by vault {other}", file=sys.stderr)
+
     # Per-target disposition, carried in both the audit record and the receipt:
-    # an in-root target is removed, an out-of-root target is skipped (left in
-    # place), so a partially-retired vault is traceable.
+    # an in-root target is removed, an out-of-root target or one another vault
+    # holds is skipped (left in place), so a partially-retired vault is traceable.
     targets: dict[str, dict[str, str]] = {}
     for name, target in fs_targets:
         if name in guarded:
             targets[name] = {"path": str(target), "status": "removed"}
+        elif name in held_by:
+            targets[name] = {
+                "path": str(target),
+                "status": "skipped (held by another vault)",
+                "detail": f"also held by vault {held_by[name]}",
+            }
         else:
             targets[name] = {
                 "path": str(target),

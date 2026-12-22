@@ -224,14 +224,12 @@ Recording the discovery attempt before making it spends one lookup, so the looku
 
 ```python
 registry.pop(vault_id, None)
-try:
-    await services.ingestion_service.stop_worker(restamp=False)
-finally:
-    try:
-        services.close_timing()
-    finally:
-        await services.close_storage()
+from sage.mcp_init import close_vault_services
+
+await close_vault_services(services, restamp=False)
 ```
+
+The shared helper runs every step, reports the first error and logs the rest.
 
 Its test, `test_delete_finishes_the_teardown_when_a_step_fails`, fails one step once, asserts the storage was closed anyway, and asserts the re-run completes the delete. It goes red under the sequential ordering, which is what makes the recovery claim checked rather than stated. The repair has a limit, and the test does not reach it: each step is attempted once, so a step that itself fails is reported and is not retried by the re-run, which finds the entry already gone. Failing the last step instead of the first shows it. The operator message still says only to re-run, so by the destructive-before-fallible prompt above the example is correct for the ordering and incomplete for the recovery text.
 
