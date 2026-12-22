@@ -2236,6 +2236,22 @@ class PostgresGraphStore(GraphStore):
                         "WHERE acceptance_token = %s",
                         (accepted.acceptance_token, audit["acceptance_token"]),
                     )
+                if not replay:
+                    # Only the latest decision can resume. Older audit rows
+                    # keep their provenance, charges and outcome, but their
+                    # private output is no longer a recovery source.
+                    await cur.execute(
+                        "UPDATE source_drift_acceptances SET abstract_work = NULL "
+                        "WHERE document_id = %s AND acceptance_token <> %s "
+                        "AND abstract_work IS NOT NULL",
+                        (current.id, accepted.acceptance_token),
+                    )
+                    await cur.execute(
+                        "DELETE FROM source_drift_vectors v USING source_drift_acceptances a "
+                        "WHERE v.acceptance_token = a.acceptance_token "
+                        "AND a.document_id = %s AND a.acceptance_token <> %s",
+                        (current.id, accepted.acceptance_token),
+                    )
                 return accepted, attempt
 
     async def _settle_source_drift(

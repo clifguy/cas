@@ -334,7 +334,11 @@ async def reindex_passages(
     Explicit scope expansion is attributable to the operator's recorded decision.
     """
     coverage, previous, _ = await store.read_processing_artifacts(doc.id)
-    if coverage.attempt != doc.processing_coverage.attempt:
+    captured = doc.processing_coverage
+    if (
+        coverage.attempt != captured.attempt
+        or coverage.served_passage_generations != captured.served_passage_generations
+    ):
         return False
     prior_projection = coverage.projection.identity
     served_hash = (
@@ -358,6 +362,12 @@ async def reindex_passages(
     await restore_selected_vectors(store, doc.id, selection, chunks)
     if decision is None:
         if not await store.embedding_scope_is_compatible(doc.id, selection.identity):
+            current, _ = await store.read_processing_snapshot(doc.id)
+            if (
+                current.attempt != captured.attempt
+                or current.served_passage_generations != captured.served_passage_generations
+            ):
+                return False
             raise ValueError("embedding scope changed; explicit reprocessing decision required")
         if (
             coverage.passage_embeddings.identity == selection.identity
@@ -369,7 +379,11 @@ async def reindex_passages(
             == [(c.heading_path, c.content, c.keyword_indexed, c.keyword_content) for c in previous]
         ):
             return False
-    attempt = await store.begin_processing_attempt(doc.id, expected_attempt=coverage.attempt)
+    attempt = await store.begin_processing_attempt(
+        doc.id,
+        expected_attempt=coverage.attempt,
+        expected_passage_generations=coverage.served_passage_generations,
+    )
     if attempt is None:
         return False
     if decision is not None:

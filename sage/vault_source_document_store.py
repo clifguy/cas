@@ -26,8 +26,11 @@ from __future__ import annotations
 
 import contextlib
 import hashlib
+import math
 import time
 from collections.abc import Callable, Iterator
+from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
 from pathlib import Path
 from typing import NoReturn
 
@@ -43,6 +46,9 @@ _GRAPH_BASE = "https://graph.microsoft.com/v1.0"
 # is Graph's explicit throttle; 503 is a transient backend signal. A single
 # retry is the thin mechanic; a full backoff curve is deferred (CAS-ADR-043).
 _RETRY_STATUSES = frozenset({429, 503})
+# A long server-directed delay is left to the caller's retry. Keep the
+# original transient response so it can leave the current operation promptly.
+_MAX_INLINE_RETRY_DELAY = 30.0
 
 # A refusal carrying one of these statuses is worth retrying later: the store
 # did not decline the request on its merits, it declined to serve it now. 504
@@ -222,15 +228,33 @@ class SharePointGraphClient:
 
     # -- transport ---------------------------------------------------------
 
+    def _retry_after(self, resp: httpx.Response) -> bool:
+        """Return whether one inline retry fits the upstream delay and local bound."""
+        if resp.status_code not in _RETRY_STATUSES:
+            return False
+        value = resp.headers.get("Retry-After", "")
+        try:
+            delay = float(value)
+        except ValueError:
+            try:
+                deadline = parsedate_to_datetime(value)
+                if deadline.tzinfo is None:
+                    deadline = deadline.replace(tzinfo=timezone.utc)
+                delay = (deadline - datetime.now(timezone.utc)).total_seconds()
+            except TypeError, ValueError, OverflowError:
+                delay = 0.0
+        if delay > _MAX_INLINE_RETRY_DELAY:
+            return False
+        self._sleep(max(0.0, delay) if math.isfinite(delay) else 0.0)
+        return True
+
     def _request(self, method: str, url: str, **kwargs: object) -> httpx.Response:
         """Issue a Graph request with a fresh bearer token and one throttle retry."""
         extra_headers = kwargs.pop("headers", {})
         for attempt in range(2):
             headers = {"Authorization": f"Bearer {self._token_provider()}", **extra_headers}  # type: ignore[dict-item]
             resp = self._http.request(method, url, headers=headers, **kwargs)  # type: ignore[arg-type]
-            if resp.status_code in _RETRY_STATUSES and attempt == 0:
-                retry_after = resp.headers.get("Retry-After")
-                self._sleep(float(retry_after) if retry_after else 0.0)
+            if attempt == 0 and self._retry_after(resp):
                 continue
             return resp
         # ``range(2)`` is non-empty, so the loop always returns on the second
@@ -443,9 +467,7 @@ class SharePointGraphClient:
             resp = self._http.request(
                 "PUT", url, headers=headers, content=_file_range(source_file, 0, size)
             )
-            if resp.status_code in _RETRY_STATUSES and attempt == 0:
-                retry_after = resp.headers.get("Retry-After")
-                self._sleep(float(retry_after) if retry_after else 0.0)
+            if attempt == 0 and self._retry_after(resp):
                 continue
             if resp.status_code >= 400:
                 self._fail(resp, "write source", target)
@@ -524,9 +546,7 @@ class SharePointGraphClient:
                 headers=headers,
                 content=_file_range(source_file, start, end - start),
             )
-            if resp.status_code in _RETRY_STATUSES and attempt == 0:
-                retry_after = resp.headers.get("Retry-After")
-                self._sleep(float(retry_after) if retry_after else 0.0)
+            if attempt == 0 and self._retry_after(resp):
                 continue
             return resp
         # ``range(2)`` is non-empty, so the loop always returns on the second
@@ -558,9 +578,7 @@ class SharePointGraphClient:
                 _source_read("hash source", target),
                 self._http.stream("GET", url, headers=headers) as resp,
             ):
-                if resp.status_code in _RETRY_STATUSES and attempt == 0:
-                    retry_after = resp.headers.get("Retry-After")
-                    self._sleep(float(retry_after) if retry_after else 0.0)
+                if attempt == 0 and self._retry_after(resp):
                     continue
                 if resp.status_code >= 400:
                     resp.read()
@@ -591,9 +609,7 @@ class SharePointGraphClient:
                 _source_read("stream source", target),
                 self._http.stream("GET", url, headers=headers) as resp,
             ):
-                if resp.status_code in _RETRY_STATUSES and attempt == 0:
-                    retry_after = resp.headers.get("Retry-After")
-                    self._sleep(float(retry_after) if retry_after else 0.0)
+                if attempt == 0 and self._retry_after(resp):
                     continue
                 if resp.status_code >= 400:
                     resp.read()

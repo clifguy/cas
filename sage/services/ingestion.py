@@ -5539,7 +5539,9 @@ class IngestionService:
                 )
             else:
                 attempt = await self._content_store.begin_processing_attempt(
-                    doc.id, expected_attempt=doc.processing_coverage.attempt
+                    doc.id,
+                    expected_attempt=doc.processing_coverage.attempt,
+                    expected_passage_generations=doc.processing_coverage.served_passage_generations,
                 )
                 if attempt is not None and await self._content_store.publish_processing(
                     doc.id,

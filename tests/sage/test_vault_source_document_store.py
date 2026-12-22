@@ -1773,3 +1773,51 @@ def test_graph_retained_read_routes_classify_connection_failures(method, operati
             list(result)
     assert failure.value.operation == operation
     assert failure.value.retryable
+
+
+@pytest.mark.parametrize(
+    ("header", "delay"),
+    [
+        ("1.5", 1.5),
+        ("Wed, 21 Oct 2015 07:28:00 GMT", 5.0),
+        ("Wed, 21 Oct 2015 07:27:00 GMT", 0.0),
+        ("temporarily unavailable", 0.0),
+        ("NaN", 0.0),
+        ("90", None),
+        pytest.param("9" * 400, None, id="oversized-delay"),
+        ("Wed, 21 Oct 2015 07:29:00 GMT", None),
+    ],
+)
+def test_graph_retry_delay_respects_dates_and_declines_long_inline_waits(
+    monkeypatch, header, delay
+):
+    from datetime import datetime, timezone
+
+    from sage import vault_source_document_store
+    from sage.vault_source_document_store import SourceStoreRefusalError
+
+    class FixtureClock(datetime):
+        @classmethod
+        def now(cls, tz):
+            assert tz == timezone.utc
+            return cls(2015, 10, 21, 7, 27, 55, tzinfo=tz)
+
+    monkeypatch.setattr(vault_source_document_store, "datetime", FixtureClock)
+    slept = []
+    requests = []
+
+    def answer(request):
+        requests.append(request)
+        if len(requests) == 1:
+            return httpx.Response(503, headers={"Retry-After": header})
+        return httpx.Response(200, json={"file": {}})
+
+    client = _client(answer, sleep=slept.append)
+    if delay is None:
+        with pytest.raises(SourceStoreRefusalError) as failure:
+            client.source_item("vault_a", "imports/x.md")
+        assert failure.value.status == 503 and failure.value.retryable
+        assert len(requests) == 1 and not slept
+    else:
+        assert client.source_item("vault_a", "imports/x.md") == {"file": {}}
+        assert len(requests) == 2 and slept == [delay]

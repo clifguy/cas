@@ -117,17 +117,33 @@ class StubContentStore(ContentStore):
         return True
 
     async def begin_processing_attempt(
-        self, document_id: str, *, expected_attempt: int | None = None
+        self,
+        document_id: str,
+        *,
+        expected_attempt: int | None = None,
+        expected_passage_generations: tuple[int | None, int | None] | None = None,
     ) -> int | None:
         if self._processing_delegate is not None:
             return await self._processing_delegate.begin_processing_attempt(
-                document_id, expected_attempt=expected_attempt
+                document_id,
+                expected_attempt=expected_attempt,
+                expected_passage_generations=expected_passage_generations,
             )
         doc = await self._processing_store.get_document(document_id)
-        if expected_attempt is not None and (
-            doc is None or doc.processing_coverage.attempt != expected_attempt
-        ):
-            return None
+        if expected_attempt is not None or expected_passage_generations is not None:
+            if (
+                doc is None
+                or (
+                    expected_attempt is not None
+                    and doc.processing_coverage.attempt != expected_attempt
+                )
+                or (
+                    expected_passage_generations is not None
+                    and doc.processing_coverage.served_passage_generations
+                    != expected_passage_generations
+                )
+            ):
+                return None
         attempt = doc.processing_coverage.attempt + 1
         coverage = doc.processing_coverage.model_copy(update={"attempt": attempt})
         await self._processing_store.update_document(

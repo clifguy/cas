@@ -670,9 +670,14 @@ class PostgresContentStore(ContentStore):
             return bool(cur.rowcount)
 
     async def begin_processing_attempt(
-        self, document_id: str, *, expected_attempt: int | None = None
+        self,
+        document_id: str,
+        *,
+        expected_attempt: int | None = None,
+        expected_passage_generations: tuple[int | None, int | None] | None = None,
     ) -> int | None:
         """Allocate a monotonic fence without changing any served artifact evidence."""
+        projection, keyword = expected_passage_generations or (None, None)
         async with self._pool.connection() as conn:
             cur = await conn.execute(
                 "UPDATE documents SET processing_coverage = "
@@ -680,12 +685,23 @@ class PostgresContentStore(ContentStore):
                 "to_jsonb(COALESCE((processing_coverage->>'attempt')::bigint, 0) + 1)) "
                 "WHERE id = %s AND (%s::bigint IS NULL OR "
                 "COALESCE((processing_coverage->>'attempt')::bigint, 0) = %s) "
+                "AND (NOT %s OR ("
+                "(processing_coverage#>>'{projection,generation}')::bigint IS NOT DISTINCT FROM %s "
+                "AND (processing_coverage#>>'{keyword_indexing,generation}')::bigint "
+                "IS NOT DISTINCT FROM %s)) "
                 "RETURNING (processing_coverage->>'attempt')::bigint",
-                (document_id, expected_attempt, expected_attempt),
+                (
+                    document_id,
+                    expected_attempt,
+                    expected_attempt,
+                    expected_passage_generations is not None,
+                    projection,
+                    keyword,
+                ),
             )
             row = await cur.fetchone()
             if row is None:
-                if expected_attempt is not None:
+                if expected_attempt is not None or expected_passage_generations is not None:
                     return None
                 raise ValueError("processing document does not exist")
             return row[0]

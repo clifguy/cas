@@ -358,9 +358,13 @@ class ContentStore(ABC):
         raise NotImplementedError
 
     async def begin_processing_attempt(
-        self, document_id: str, *, expected_attempt: int | None = None
+        self,
+        document_id: str,
+        *,
+        expected_attempt: int | None = None,
+        expected_passage_generations: tuple[int | None, int | None] | None = None,
     ) -> int | None:
-        """Allocate a publication fence, or return None if a supplied snapshot lost ownership."""
+        """Reserve work only if the supplied attempt and served generations still match."""
         raise NotImplementedError
 
     async def publish_processing(

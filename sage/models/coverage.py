@@ -529,6 +529,11 @@ class ProcessingCoverage(CoverageModel):
             data[_DERIVED_BLOCK] = block
         return data
 
+    @property
+    def served_passage_generations(self) -> tuple[int | None, int | None]:
+        """The published passage and keyword generations, independent of active work."""
+        return self.projection.generation, self.keyword_indexing.generation
+
     def storage_dump(self) -> dict:
         """The stored JSON form, without the derived configuration block and references."""
         return self.model_dump(mode="json", context=STORAGE_CONTEXT)

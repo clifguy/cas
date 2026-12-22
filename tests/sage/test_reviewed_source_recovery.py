@@ -545,6 +545,11 @@ async def test_unusable_remote_item_metadata_leaves_all_reviewed_work_recoverabl
     await _assert_interrupted_remote_review_read(vault, monkeypatch, failure)
 
 
+@pytest.mark.parametrize("failure", ["retry_item", "retry_content"])
+async def test_dated_retry_header_does_not_skip_other_reviewed_work(vault, monkeypatch, failure):
+    await _assert_interrupted_remote_review_read(vault, monkeypatch, failure)
+
+
 async def _assert_interrupted_remote_review_read(vault, monkeypatch, failure):
     import httpx
 
@@ -565,6 +570,13 @@ async def _assert_interrupted_remote_review_read(vault, monkeypatch, failure):
     await _cancel_after_admission(vault, monkeypatch, service, review)
     await _cancel_after_admission(vault, monkeypatch, service, other_review)
     before_cut = await vault.graph_store.source_drift_acceptance(before.id)
+    original_listing = vault.graph_store.list_all_documents
+
+    async def affected_first():
+        return sorted(await original_listing(), key=lambda document: document.id != before.id)
+
+    monkeypatch.setattr(vault.graph_store, "list_all_documents", affected_first)
+    retry_headers = {"Retry-After": "Wed, 21 Oct 2015 07:28:00 GMT"}
 
     class TruncatedStream(httpx.SyncByteStream):
         def __iter__(self):
@@ -577,7 +589,11 @@ async def _assert_interrupted_remote_review_read(vault, monkeypatch, failure):
         if request.url.path.endswith(":/content"):
             if first and failure == "stream":
                 return httpx.Response(200, stream=TruncatedStream())
+            if first and failure == "retry_content":
+                return httpx.Response(503, headers=retry_headers)
             return httpx.Response(200, content=data)
+        if first and failure == "retry_item":
+            return httpx.Response(503, headers=retry_headers)
         if first and failure == "json":
             return httpx.Response(200, content=b'{"file":')
         if first and failure == "missing_item_facet":
@@ -1010,3 +1026,236 @@ async def test_delayed_reindex_keeps_new_reviewed_chunks(vault, monkeypatch):
     assert not await reindex
     assert await vault.store.search_bm25("foxglove")
     assert not await vault.store.search_bm25("larkspur")
+
+
+@pytest.mark.parametrize("publication_at", ["before_helper_read", "before_attempt_reservation"])
+async def test_reindex_cannot_admit_chunks_read_while_reviewed_rebuild_is_pending(
+    vault, monkeypatch, capsys, publication_at
+):
+    from scripts.reindex_chunks_with_heading_context import reindex_with_services
+
+    vault.ship_adapters()
+    vault.config.abstraction.enabled = False
+    before, _, _ = await _drift(vault)
+    service = _maintenance(vault)
+    review = (await service.preview_source_drift(before.id)).review
+    reviewed = Seam(monkeypatch, vault.ingestion, "_stage2_indexing")
+    approval = await _accept(service, review)
+    try:
+        async with asyncio.timeout(10):
+            await reviewed.reached.wait()
+        pending = await vault.graph_store.get_document(before.id)
+        assert await vault.store.search_bm25("larkspur")
+        method = {
+            "before_helper_read": "read_processing_artifacts",
+            "before_attempt_reservation": "begin_processing_attempt",
+        }[publication_at]
+        seam = Seam(monkeypatch, vault.store, method)
+
+        async def run_reindex():
+            return await reindex_with_services(
+                graph=vault.graph_store,
+                store=vault.store,
+                embedder=vault.embedder,
+                execute=True,
+                batch_size=8,
+                reprocessing_decision="Fixture maintenance decision",
+            )
+
+        async with seam.holding(run_reindex()) as reindex:
+            reviewed.release.set()
+            completed = await await_pipeline_idle(
+                vault.graph_store, before.id, service=vault.ingestion
+            )
+            before_coverage = pending.processing_coverage
+            after_coverage = completed.processing_coverage
+            assert before_coverage.attempt == after_coverage.attempt
+            assert before_coverage.projection.generation != after_coverage.projection.generation
+            assert (
+                before_coverage.keyword_indexing.generation
+                != after_coverage.keyword_indexing.generation
+            )
+            assert await vault.store.search_bm25("foxglove")
+        assert await reindex == 0
+        assert "Done. 0 document(s) re-indexed" in capsys.readouterr().out
+        assert await vault.graph_store.get_document(before.id) == completed
+        assert await vault.store.search_bm25("foxglove")
+        assert not await vault.store.search_bm25("larkspur")
+        replay = await _accept(service, review)
+        assert replay.acceptance_token == approval.acceptance_token and replay.status == "complete"
+
+        assert await run_reindex() == 0
+        assert "Done. 1 document(s) re-indexed" in capsys.readouterr().out
+        assert await vault.store.search_bm25("foxglove")
+        assert not await vault.store.search_bm25("larkspur")
+    finally:
+        reviewed.release.set()
+        await vault.ingestion._abstraction_queue.join()
+
+
+async def _receipt_work(vault, document_id):
+    async with vault.graph_store._pool.connection() as conn:
+        result = await conn.execute(
+            "SELECT a.acceptance_token, a.review, a.actor, a.reason, a.accepted_at, "
+            "a.status, a.abstract_work, a.abstraction_accounting, a.embedding_accounting, "
+            "(SELECT COUNT(*) FROM source_drift_vectors v WHERE "
+            "v.acceptance_token = a.acceptance_token) AS vectors "
+            "FROM source_drift_acceptances a WHERE a.document_id = %s ORDER BY a.reviewed_version",
+            (document_id,),
+        )
+        return {row[0]: row[1:] for row in await result.fetchall()}
+
+
+@pytest.mark.parametrize("replacement", ["record_edit", "new_bytes"])
+async def test_superseding_review_keeps_audit_and_charges_but_retires_private_work(
+    vault, monkeypatch, replacement
+):
+    from sage.models.schemas import UpdateMetadataRequest
+    from sage.services.metadata import MetadataService
+
+    before, retained, _ = await _drift(vault)
+    service = _maintenance(vault)
+    metadata = MetadataService(vault.graph_store, vault.ingestion._locks, vault.config, vault.store)
+
+    async def fail_publication(*_args, **_kwargs):
+        raise RuntimeError("fixture late publication failure")
+
+    review = (await service.preview_source_drift(before.id)).review
+    previous = []
+    for index in range(2):
+        with monkeypatch.context() as late_failure:
+            late_failure.setattr(vault.store, "publish_processing", fail_publication)
+            current = await _accept(service, review, actor=f"reviewer-{index}")
+            await await_pipeline_idle(vault.graph_store, before.id, service=vault.ingestion)
+        rows = await _receipt_work(vault, before.id)
+        saved = rows[current.acceptance_token]
+        assert saved[4] == "failed" and saved[5] is not None and saved[-1] > 0
+        assert saved[6]["calls"] == 1 and saved[7]["tokens"] > 0
+        previous.append((current.acceptance_token, saved))
+        if replacement == "record_edit":
+            await metadata._update_metadata(
+                before.id, UpdateMetadataRequest(version_label=f"Review edit {index}")
+            )
+        else:
+            retained.write_bytes(_docx(f"camellia {index}"))
+        preview = await service.preview_source_drift(before.id)
+        assert preview.eligible
+        review = preview.review
+
+    calls_before = vault.abstraction.calls
+    vectors_before = len(vault.embedder.embedded)
+    final = await _accept(service, review)
+    await await_pipeline_idle(vault.graph_store, before.id, service=vault.ingestion)
+    rows = await _receipt_work(vault, before.id)
+    assert rows[final.acceptance_token][4] == "complete"
+    assert len(rows) == 3
+    for token, saved in previous:
+        settled = rows[token]
+        assert settled[:5] == saved[:5] and settled[6:8] == saved[6:8]
+    assert all(row[5] is None and row[-1] == 0 for row in rows.values())
+    if replacement == "record_edit":
+        assert vault.abstraction.calls == calls_before
+        assert len(vault.embedder.embedded) == vectors_before
+    else:
+        assert vault.abstraction.calls == calls_before + 1
+        assert len(vault.embedder.embedded) > vectors_before
+
+
+@pytest.mark.parametrize("replacement", ["record_edit", "new_bytes"])
+async def test_replacing_receipt_rolls_back_cache_retirement_if_cleanup_fails(
+    vault, monkeypatch, replacement
+):
+    import psycopg
+
+    from sage.models.schemas import UpdateMetadataRequest
+    from sage.services.metadata import MetadataService
+
+    before, retained, _ = await _drift(vault)
+    service = _maintenance(vault)
+
+    async def fail_publication(*_args, **_kwargs):
+        raise RuntimeError("fixture late publication failure")
+
+    with monkeypatch.context() as late_failure:
+        late_failure.setattr(vault.store, "publish_processing", fail_publication)
+        first = await _accept(service, (await service.preview_source_drift(before.id)).review)
+        await await_pipeline_idle(vault.graph_store, before.id, service=vault.ingestion)
+    rows = await _receipt_work(vault, before.id)
+    assert rows[first.acceptance_token][5] is not None and rows[first.acceptance_token][-1] > 0
+    if replacement == "record_edit":
+        metadata = MetadataService(
+            vault.graph_store, vault.ingestion._locks, vault.config, vault.store
+        )
+        await metadata._update_metadata(before.id, UpdateMetadataRequest(version_label="Edited"))
+    else:
+        retained.write_bytes(_docx("camellia"))
+    prior_document = await vault.graph_store.get_document(before.id)
+    preview = await service.preview_source_drift(before.id)
+    assert preview.eligible
+    fresh = preview.review
+
+    async with vault.graph_store._pool.connection() as conn:
+        await conn.execute(
+            "CREATE FUNCTION fail_retired_vector_fixture() RETURNS trigger LANGUAGE plpgsql AS "
+            "$$ BEGIN RAISE EXCEPTION 'fixture retirement refused'; END; $$"
+        )
+        await conn.execute(
+            "CREATE TRIGGER fail_retired_vector_fixture BEFORE DELETE ON source_drift_vectors "
+            "FOR EACH ROW EXECUTE FUNCTION fail_retired_vector_fixture()"
+        )
+    try:
+        with pytest.raises(psycopg.errors.RaiseException, match="fixture retirement refused"):
+            await _accept(service, fresh)
+    finally:
+        async with vault.graph_store._pool.connection() as conn:
+            await conn.execute("DROP TRIGGER fail_retired_vector_fixture ON source_drift_vectors")
+            await conn.execute("DROP FUNCTION fail_retired_vector_fixture()")
+        if vault.ingestion._abstraction_queue is not None:
+            await vault.ingestion._abstraction_queue.join()
+    assert await vault.graph_store.get_document(before.id) == prior_document
+    assert await _receipt_work(vault, before.id) == rows
+
+
+async def test_displaced_worker_cannot_recreate_retired_private_work(vault, monkeypatch):
+    before, retained, _ = await _drift(vault)
+    service = _maintenance(vault)
+    first_review = (await service.preview_source_drift(before.id)).review
+    seam = Seam(monkeypatch, vault.store, "save_reviewed_vectors")
+
+    other = copy(service)
+    other._ingestion = copy(vault.ingestion)
+    other._ingestion._inflight = {}
+    other._ingestion._worker_task = None
+    other._ingestion._abstraction_queue = None
+
+    async def first_rebuild():
+        await _accept(service, first_review)
+        await vault.ingestion._abstraction_queue.join()
+
+    try:
+        async with seam.holding(first_rebuild()):
+            current = await vault.graph_store.get_document(before.id)
+            displaced_attempt = current.processing_coverage.attempt
+            receipt = await vault.graph_store.source_drift_acceptance(before.id)
+            original_work = (await _receipt_work(vault, before.id))[receipt.acceptance_token]
+            assert original_work[5] is not None
+            attempt = await vault.store.begin_processing_attempt(before.id)
+            assert await vault.store.update_processing_status(
+                before.id, attempt, {"pipeline_status": "abstraction_interrupted"}
+            )
+            retained.write_bytes(_docx("camellia"))
+            next_review = (await other.preview_source_drift(before.id)).review
+            replacement = await _accept(other, next_review)
+            await await_pipeline_idle(vault.graph_store, before.id, service=other._ingestion)
+            assert not await vault.store.save_reviewed_abstract(
+                before.id, displaced_attempt, "obsolete", {"text": "obsolete"}
+            )
+        rows = await _receipt_work(vault, before.id)
+        assert rows[replacement.acceptance_token][4] == "complete"
+        historical = rows[receipt.acceptance_token]
+        assert historical[4] == "failed"
+        assert historical[:4] == original_work[:4] and historical[6:8] == original_work[6:8]
+        assert historical[5] is None and historical[-1] == 0
+        assert await vault.store.search_bm25("camellia")
+    finally:
+        await other._ingestion.stop_worker()
