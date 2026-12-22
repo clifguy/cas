@@ -75,8 +75,14 @@ jobs:
     # whose marker does not match the runner (the darwin-only extras would never
     # be audited); and local version labels are removed, since a `+cpu` build is
     # not on PyPI and would be skipped as unauditable. --strict fails the job on
-    # any package it still cannot audit. No advisory is ignored; an accepted one
-    # would be an --ignore-vuln flag here, with its reason beside it.
+    # any package it still cannot audit.
+    #
+    # An accepted advisory is an --ignore-vuln flag below, with its reason here.
+    # tests/infra/test_dependency_audit_exceptions.py records each one with its
+    # last affected version and a review date, and fails when either has passed.
+    #   CVE-2026-137940 (pillow <= 13.0.0): ImageMath division or modulo by -1
+    #     can crash the process. When accepted, no fixed release existed and
+    #     nothing here or in the locked dependencies called ImageMath.
     needs: versions
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -114,7 +120,8 @@ jobs:
           set -euo pipefail
           "${RUNNER_TEMP}/pip-audit/bin/pip-audit" \
             -r "${RUNNER_TEMP}/requirements.txt" \
-            --disable-pip --no-deps --strict --progress-spinner off
+            --disable-pip --no-deps --strict --progress-spinner off \
+            --ignore-vuln CVE-2026-137940
 
   npm-audit:
     # Production dependencies only: dev tooling never reaches the built bundle.
