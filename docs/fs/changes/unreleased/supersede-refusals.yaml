@@ -8,11 +8,12 @@ summary: >-
   to prevent orphaned imports during concurrent changes. Batch inference
   enforces the relocation reservation on the selected transition.
 for_callers: >-
-  A staged supersedes edge can no longer be confirmed. Every attempt is refused
-  with invalid_parameter, which replaces the 3.12 behavior of writing an
-  ordinary edge. Dismiss the candidate and supersede the document with
-  update_lifecycles. There was no deprecation window because confirming one left
-  the predecessor replaced in its version chain but unchanged in lifecycle.
+  A staged supersedes edge can no longer be confirmed. update_staging_edge with
+  action confirm refuses every such candidate with invalid_parameter. In 3.13
+  and earlier, as the 3.12 notes described, confirming one wrote an ordinary
+  edge. Dismiss the candidate and supersede the document with update_lifecycles.
+  There was no deprecation window because confirming such a candidate left the
+  predecessor replaced in its version chain but unchanged in lifecycle.
   Superseding a document through update_lifecycles, or through a forced
   ingest_document call, now returns supersedes_edge_exists when that supersedes
   edge already exists. Before, this was an untyped server error. update_lifecycles
