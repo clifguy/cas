@@ -1289,3 +1289,71 @@ deliberately (ends the session, then re-gates).
 
 **Rationale:** An expired session should return the user to sign-in, not leave a
 dead error banner on screen.
+
+---
+
+## 10. Built Client
+
+These tests open the production bundle (`npm run build`) in Chromium, served by
+the standalone backend (`python -m app.backend`) with its page
+content-security policy enforced. The API responses a test relies on are stubbed
+in the browser, so it needs no SAGE server and writes to no vault; any other API
+call is answered 503 by the backend. Implemented in
+`app/e2e/built/bundle-smoke.spec.ts` and run, with the graph tests in
+`app/e2e/parallel-relationships.spec.ts`, by `npm run test:e2e:built`.
+
+### TEST-APP-BUILT-001: The built client starts
+
+**Artifact:** Production bundle served by the standalone backend
+**Category:** build
+
+**Precondition:** Bundle built; backend running on the local profile; the vault
+list stubbed.
+
+**Input:** Load `/`.
+
+**Expected:**
+- The dashboard route renders with the sidebar navigation and vault selector.
+- Every page script is loaded from `/assets/`.
+- The page response carries an enforcing `Content-Security-Policy`.
+- No uncaught page error and no policy violation occurs.
+
+**Anti-coincidental control:** Each of these turns the test red: a built script
+that throws on load, an inline script in the built `index.html`, a missing
+bundle, and the development server in place of the built client.
+
+**Rationale:** The other end-to-end tests run against the development server,
+which transforms modules individually. A fault introduced by bundling or
+minification is visible only in the built client.
+
+### TEST-APP-BUILT-002: Client routes work in the built client
+
+**Artifact:** Production bundle served by the standalone backend
+**Category:** build
+
+**Precondition:** As TEST-APP-BUILT-001.
+
+**Input:** Load `/` and click Maintenance; separately, load `/maintenance`
+directly.
+
+**Expected:**
+- Both reach `/maintenance` and render the maintenance panel.
+- No uncaught page error and no policy violation occurs.
+
+**Rationale:** The two paths differ: the first is client-side navigation, the
+second relies on the backend answering an unmatched path with the application
+shell.
+
+### TEST-APP-BUILT-003: The graph draws in the built client
+
+**Artifact:** Production bundle served by the standalone backend
+**Category:** build
+
+**Input:** The parallel-relationship graph tests, unchanged, against the built
+client.
+
+**Expected:** Node and edge labels are painted on the canvas as they are under
+the development server.
+
+**Rationale:** The graph library is the largest dependency in the bundle and
+draws to a canvas, so a fault there leaves the rest of the page intact.
