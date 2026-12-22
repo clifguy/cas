@@ -51,6 +51,12 @@ owner explicitly renews or retires them. Trivy applies its native expiry.
   entry when the package no longer needs the deferral. A changed identity
   needs a new decision reference. Triage automatically
   excludes alerts without a published fix.
+- **pip-audit.** An accepted advisory is an `--ignore-vuln` flag in the
+  `dependency-audit` job of [the Security workflow](.github/workflows/security.yml),
+  with its reason in the job comment and the last affected version in
+  [its test](tests/infra/test_dependency_audit_exceptions.py). It has no due
+  date: the test fails once `uv.lock` moves past that version, and the flag
+  is then removed.
 - **Trivy.** Use the [native ignore file](.trivyignore.yaml) for the
   vulnerability ID, `statement` and `expired_at`, with the `owner`,
   `reviewed_on` and Git `decision_ref`. Write the expiry as an unquoted
