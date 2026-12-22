@@ -48,6 +48,7 @@ from sage.adapters.interfaces import (
     DocumentSurface,
     KeywordQueryParse,
     ReviewedSourcePublication,
+    ReviewedSourceScopeChanged,
     SearchResult,
 )
 from sage.instrumentation.performance import observed_context, span
@@ -741,15 +742,26 @@ class PostgresContentStore(ContentStore):
                     (document_id, attempt),
                 )
             ).fetchone()
-            if row is None or (
-                reviewed and await self._active_reviewed_receipt(conn, document_id, attempt) is None
-            ):
+            if row is None:
                 return "stale"
             if row[1] != identity.source_hash:
                 return "scope_changed"
             state = row[0] or {}
+            receipt = None
+            if reviewed:
+                receipt = await self._active_reviewed_receipt(conn, document_id, attempt)
+                if receipt is None:
+                    return "stale"
+                prior = await conn.execute(
+                    "SELECT abstraction_accounting FROM source_drift_acceptances "
+                    "WHERE acceptance_token = %s",
+                    (receipt,),
+                )
+                (previous,) = await prior.fetchone()
+            else:
+                previous = state.get("accounting")
             result, ledger = reserve_generation(
-                state.get("accounting"),
+                previous,
                 identity,
                 input_tokens,
                 output_tokens,
@@ -758,11 +770,18 @@ class PostgresContentStore(ContentStore):
                 max_output=max_output,
             )
             if result == "admitted":
-                state["accounting"] = ledger
-                await conn.execute(
-                    "UPDATE documents SET abstraction_state = %s WHERE id = %s",
-                    (Jsonb(state), document_id),
-                )
+                if receipt is not None:
+                    await conn.execute(
+                        "UPDATE source_drift_acceptances SET abstraction_accounting = %s "
+                        "WHERE acceptance_token = %s",
+                        (Jsonb(ledger), receipt),
+                    )
+                else:
+                    state["accounting"] = ledger
+                    await conn.execute(
+                        "UPDATE documents SET abstraction_state = %s WHERE id = %s",
+                        (Jsonb(state), document_id),
+                    )
             return result
 
     async def admit_embedding(
@@ -793,7 +812,22 @@ class PostgresContentStore(ContentStore):
                 return "stale"
             if row[1] != identity.source_hash:
                 raise ValueError("embedding source identity mismatch")
-            previous = row[0] or {}
+            receipt = None
+            if retry_unpublished:
+                # Reviewed work has its own ledger. An ordinary writer can
+                # replace its attempt without resetting or consuming this budget.
+                receipt = await self._active_reviewed_receipt(conn, document_id, attempt)
+                if receipt is None:
+                    return "stale"
+                prior = await conn.execute(
+                    "SELECT embedding_accounting FROM source_drift_acceptances "
+                    "WHERE acceptance_token = %s",
+                    (receipt,),
+                )
+                (ledger_value,) = await prior.fetchone()
+            else:
+                ledger_value = row[0]
+            previous = ledger_value or {}
             if previous.get("source") not in (None, identity.source_hash):
                 previous = {
                     "authorization": {
@@ -823,11 +857,6 @@ class PostgresContentStore(ContentStore):
                 or ledger["max_tokens"] != max_tokens
             ):
                 return "scope_changed"
-            if retry_unpublished:
-                # A new attempt may replace a candidate that never became served.
-                # Charge every retry against the same source budget.
-                if await self._active_reviewed_receipt(conn, document_id, attempt) is None:
-                    return "stale"
             previous_attempts = ledger.get("reviewed_attempts", {})
             retry = key in ledger["inputs"]
             if retry and (not retry_unpublished or previous_attempts.get(key) == attempt):
@@ -845,10 +874,17 @@ class PostgresContentStore(ContentStore):
                     ledger["reviewed_retries"] = retries + 1
             ledger["inputs"][key] = tokens
             ledger["tokens"] += tokens
-            await conn.execute(
-                "UPDATE documents SET embedding_accounting = %s WHERE id = %s",
-                (Jsonb(ledger), document_id),
-            )
+            if receipt is not None:
+                await conn.execute(
+                    "UPDATE source_drift_acceptances SET embedding_accounting = %s "
+                    "WHERE acceptance_token = %s",
+                    (Jsonb(ledger), receipt),
+                )
+            else:
+                await conn.execute(
+                    "UPDATE documents SET embedding_accounting = %s WHERE id = %s",
+                    (Jsonb(ledger), document_id),
+                )
             return "admitted"
 
     async def _active_reviewed_receipt(
@@ -1129,6 +1165,7 @@ class PostgresContentStore(ContentStore):
             row = await cur.fetchone()
             if row is None or (text_repair and row[3] != expected_abstract):
                 return False
+            embedding_ledger = row[2]
             if accepted_source is not None:
                 acceptance_token = accepted_source.acceptance_token
                 observed_hash = accepted_source.observed_hash
@@ -1140,7 +1177,8 @@ class PostgresContentStore(ContentStore):
                     "AND a.lease_owner = %s AND a.lease_until > clock_timestamp() "
                     "AND d.version_token = a.reviewed_version + 1 "
                     "AND d.stored_content_hash = %s "
-                    "AND a.review->>'observed_content_hash' = %s",
+                    "AND a.review->>'observed_content_hash' = %s "
+                    "RETURNING a.abstraction_accounting, a.embedding_accounting",
                     (
                         acceptance_token,
                         document_id,
@@ -1150,8 +1188,10 @@ class PostgresContentStore(ContentStore):
                         observed_hash,
                     ),
                 )
-                if not accepted.rowcount:
+                accounting = await accepted.fetchone()
+                if accounting is None:
                     return False
+                abstraction_ledger, embedding_ledger = accounting
                 await conn.execute(
                     "DELETE FROM source_drift_vectors WHERE acceptance_token = %s",
                     (acceptance_token,),
@@ -1165,13 +1205,17 @@ class PostgresContentStore(ContentStore):
                 await conn.execute(
                     "UPDATE documents SET pipeline_status = %s, pipeline_error = NULL, "
                     "adapter_version = %s, media_properties = %s, projected_at = %s, "
-                    "updated_at = %s WHERE id = %s",
+                    "updated_at = %s, embedding_accounting = %s, "
+                    "abstraction_state = (COALESCE(abstraction_state, '{}'::jsonb) "
+                    "- 'accounting') || %s WHERE id = %s",
                     (
                         terminal,
                         accepted_source.adapter_version,
                         Jsonb(media.model_dump(mode="json", exclude_none=True)) if media else None,
                         datetime.now(timezone.utc).isoformat(),
                         datetime.now(timezone.utc).isoformat(),
+                        Jsonb(embedding_ledger) if embedding_ledger is not None else None,
+                        Jsonb({"accounting": abstraction_ledger} if abstraction_ledger else {}),
                         document_id,
                     ),
                 )
@@ -1189,7 +1233,7 @@ class PostgresContentStore(ContentStore):
             # Check the durable allowance in the same transaction as replacement.
             # A policy change must not erase established vectors before admission
             # discovers that an attributable expansion decision is required.
-            if chunks is not None and (ledger := row[2] or {}).get("identity"):
+            if chunks is not None and (ledger := embedding_ledger or {}).get("identity"):
                 identity = dimensions["passage_embeddings"].identity
                 if (
                     ledger.get("source") == row[1]
@@ -1197,6 +1241,8 @@ class PostgresContentStore(ContentStore):
                     and ledger["identity"]
                     != canonical_configuration_hash(identity.model_dump(mode="json"))
                 ):
+                    if accepted_source is not None:
+                        raise ReviewedSourceScopeChanged
                     raise ValueError(
                         "embedding scope changed; explicit reprocessing decision required"
                     )

@@ -6,7 +6,12 @@ import json
 from collections.abc import Iterable
 from dataclasses import dataclass, replace
 
-from sage.adapters.interfaces import Chunk, ContentStore, EmbeddingProvider
+from sage.adapters.interfaces import (
+    Chunk,
+    ContentStore,
+    EmbeddingProvider,
+    ReviewedSourceScopeChanged,
+)
 from sage.models.coverage import CoverageDimension, ProcessingIdentity, canonical_configuration_hash
 from sage.models.discovery import AuthoredExcerpt, EvidencePackage, SelectionConfig
 from sage.models.schemas import Document
@@ -226,6 +231,8 @@ async def embed_selected(
                     if not publish_increments:
                         if decision in {"limited", "consumed"}:
                             raise ReviewedSourceAllowanceExhausted
+                        if decision == "scope_changed":
+                            raise ReviewedSourceScopeChanged
                         raise RuntimeError("reviewed source embedding allowance " + decision)
                     limitations.append("embedding_" + decision)
                     continue

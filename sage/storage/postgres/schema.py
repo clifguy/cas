@@ -198,9 +198,50 @@ CREATE TABLE IF NOT EXISTS source_drift_acceptances (
     lease_until timestamptz,
     abstract_work jsonb,
     reprocessing_decisions jsonb,
+    abstraction_accounting jsonb,
+    embedding_accounting jsonb,
     PRIMARY KEY (document_id, reviewed_version)
 );
 """
+
+
+# Document writers acquire the document row before any receipt row. Fence
+# displaced work here so both processing ports and artifact rewrites settle it.
+SOURCE_DRIFT_OWNERSHIP_DDL = (
+    """\
+CREATE OR REPLACE FUNCTION settle_displaced_source_drift() RETURNS trigger
+LANGUAGE plpgsql AS $fn$
+DECLARE
+    same_attempt boolean := COALESCE(NEW.processing_coverage->>'attempt', '0') =
+                            COALESCE(OLD.processing_coverage->>'attempt', '0');
+    settled bigint;
+BEGIN
+    IF same_attempt AND NEW.stored_content_hash IS NOT DISTINCT FROM OLD.stored_content_hash THEN
+        RETURN NEW;
+    END IF;
+    EXECUTE format(
+        $sql$UPDATE %I.source_drift_acceptances SET status = 'failed', error = $1,
+         lease_owner = NULL, lease_until = NULL
+         WHERE document_id = $2 AND attempt = $3 AND status = 'pending'$sql$,
+        TG_TABLE_SCHEMA)
+    USING CASE WHEN same_attempt THEN 'retained baseline changed after acceptance'
+               ELSE 'reviewed source rebuild was superseded by a newer processing attempt' END,
+          OLD.id, COALESCE((OLD.processing_coverage->>'attempt')::bigint, 0);
+    GET DIAGNOSTICS settled = ROW_COUNT;
+    IF same_attempt AND settled > 0 THEN
+        NEW.pipeline_status := 'failed';
+        NEW.pipeline_error := 'retained baseline changed after acceptance';
+    END IF;
+    RETURN NEW;
+END;
+$fn$;
+""",
+    """\
+CREATE OR REPLACE TRIGGER trg_settle_displaced_source_drift
+    BEFORE UPDATE OF processing_coverage, stored_content_hash ON documents
+    FOR EACH ROW EXECUTE FUNCTION settle_displaced_source_drift();
+""",
+)
 
 
 SOURCE_DRIFT_VECTORS_TABLE = f"""\
@@ -579,6 +620,8 @@ ADDITIVE_COLUMNS: tuple[str, ...] = (
     "ALTER TABLE source_drift_acceptances ADD COLUMN IF NOT EXISTS lease_until timestamptz;",
     "ALTER TABLE source_drift_acceptances ADD COLUMN IF NOT EXISTS abstract_work jsonb;",
     "ALTER TABLE source_drift_acceptances ADD COLUMN IF NOT EXISTS reprocessing_decisions jsonb;",
+    "ALTER TABLE source_drift_acceptances ADD COLUMN IF NOT EXISTS abstraction_accounting jsonb;",
+    "ALTER TABLE source_drift_acceptances ADD COLUMN IF NOT EXISTS embedding_accounting jsonb;",
     "ALTER TABLE documents ADD COLUMN IF NOT EXISTS stored_content_hash text;",
     "ALTER TABLE documents ADD COLUMN IF NOT EXISTS processing_coverage jsonb;",
     # Intrinsic properties of a media recording (CAS-ADR-061). Nullable with no
@@ -860,6 +903,7 @@ def schema_statements(
     statements.append(vault_config_table_ddl(schema))
     statements += ddl_statements()
     statements.extend(EDGE_TYPE_FUNCTIONS_AND_TRIGGERS)
+    statements.extend(SOURCE_DRIFT_OWNERSHIP_DDL)
     return statements
 
 

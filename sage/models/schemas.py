@@ -6042,7 +6042,7 @@ class SourceDriftAcceptanceRequest(BaseModel):
         max_length=512,
         description=(
             "Separate operator reason authorizing one fresh bounded allowance "
-            "after confirmed exhaustion."
+            "after confirmed exhaustion or a processing scope change."
         ),
     )
 
@@ -6066,12 +6066,26 @@ class SourceDriftAcceptance(BaseModel):
     error: str | None = Field(description="Rebuild failure description, or null in other states.")
 
 
+def source_drift_baseline_needs_rebuild(
+    document: Document, prior_review: SourceDriftReview | None
+) -> bool:
+    """A restamping restore can move the baseline without rebuilding served artifacts."""
+    return (
+        prior_review is not None
+        and document.id == prior_review.document_id
+        and document.source_path == prior_review.source_path
+        and document.source_content_hash == prior_review.source_content_hash
+        and document.stored_content_hash is not None
+        and document.stored_content_hash != prior_review.observed_content_hash
+    )
+
+
 class SourceDriftPreview(BaseModel):
     review: SourceDriftReview = Field(
         description="Observed document identity and retained source digests."
     )
     eligible: bool = Field(
-        description="Whether the retained copy has readable drift that can be reviewed."
+        description="Whether readable retained bytes drifted or need a rebuild after restamping."
     )
     source_status: Literal["drifted", "intact", "missing", "unsafe", "linked", "unreadable"] = (
         Field(description="Condition of the retained source at preview.")

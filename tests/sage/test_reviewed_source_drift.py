@@ -174,7 +174,14 @@ async def test_stale_or_ineligible_acceptance_leaves_the_document_unchanged(vaul
     preview = await service.preview_source_drift(before.id)
     review = preview.review
     confirmed, reason = True, "operator review"
-    if field in type(review).model_fields:
+    if field == "source_path":
+        alternate = retained.with_name("alternate.docx")
+        alternate.write_bytes(changed)
+        assert alternate.read_bytes() == changed
+        review = review.model_copy(
+            update={"source_path": str(alternate.relative_to(vault.root / "sources"))}
+        )
+    elif field in type(review).model_fields:
         wrong = _digest(b"wrong") if field.endswith("_hash") else "wrong"
         review = review.model_copy(update={field: wrong})
     elif field == "confirmed":
@@ -190,10 +197,12 @@ async def test_stale_or_ineligible_acceptance_leaves_the_document_unchanged(vaul
         target.write_bytes(changed)
         retained.unlink()
         retained.symlink_to(target)
-    with pytest.raises((SourceDriftConflictError, SourceDriftDecisionError)):
+    with pytest.raises((SourceDriftConflictError, SourceDriftDecisionError)) as refusal:
         await service.accept_source_drift(
             before.id, review, confirmed=confirmed, reason=reason, actor="fixture"
         )
+    if field == "source_path":
+        assert refusal.value.detail["reason"] == "review conflicts with the record or rebuild state"
     assert await vault.graph_store.get_document(before.id) == before
     assert before.id not in vault.ingestion._inflight
 

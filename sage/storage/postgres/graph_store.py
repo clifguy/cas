@@ -40,6 +40,7 @@ from sage.adapters.interfaces import (
     DOCUMENT_FACET_FIELDS,
     NON_CANONICAL_SOURCE_PATH_PATTERN,
     REVIEWED_SOURCE_ALLOWANCE_EXHAUSTED,
+    REVIEWED_SOURCE_SCOPE_CHANGED,
     TIER3_FIELD_PREFIX,
     EdgeTypeNotDefined,
     EdgeTypeNotWritable,
@@ -75,6 +76,7 @@ from sage.models.schemas import (
     SourceDriftAcceptance,
     SourceDriftReview,
     StagingEdge,
+    source_drift_baseline_needs_rebuild,
 )
 from sage.storage.postgres.schema import DOCUMENT_COLUMNS
 from sage.storage.tier3_uniqueness import (
@@ -2102,14 +2104,19 @@ class PostgresGraphStore(GraphStore):
                     )
                 if replay:
                     if not prior_matches_record or (
-                        audit["status"] != "complete" and audit["attempt"] != expected_attempt
+                        not prior_current
+                        and audit["status"] != "complete"
+                        and current.pipeline_status not in TERMINAL_PIPELINE_STATUS_VALUES
                     ):
                         return None
-                    exhausted = (
-                        audit["status"] == "failed"
-                        and audit["error"] == REVIEWED_SOURCE_ALLOWANCE_EXHAUSTED
-                    )
-                    if exhausted != (reprocessing_decision is not None):
+                    failure = audit["error"] if audit["status"] == "failed" else None
+                    if failure == REVIEWED_SOURCE_ALLOWANCE_EXHAUSTED:
+                        if reprocessing_decision is None:
+                            return None
+                    elif (
+                        reprocessing_decision is not None
+                        and failure != REVIEWED_SOURCE_SCOPE_CHANGED
+                    ):
                         return None
                 elif (
                     reprocessing_decision is not None
@@ -2121,7 +2128,10 @@ class PostgresGraphStore(GraphStore):
                     or (current.stored_content_hash or current.source_content_hash)
                     != review.expected_content_hash
                     or review.observed_content_hash is None
-                    or review.expected_content_hash == review.observed_content_hash
+                    or (
+                        review.expected_content_hash == review.observed_content_hash
+                        and not source_drift_baseline_needs_rebuild(current, prior_review)
+                    )
                     or (
                         not prior_current
                         and current.pipeline_status not in TERMINAL_PIPELINE_STATUS_VALUES
@@ -2154,8 +2164,6 @@ class PostgresGraphStore(GraphStore):
                 }
                 if not replay:
                     updates.update(reprojection_skipped=None, passage_division_examined=None)
-                if not replay or reprocessing_decision is not None:
-                    updates["embedding_accounting"] = None
                 changed = await self._exec_update_document(
                     conn,
                     current.id,
@@ -2167,24 +2175,18 @@ class PostgresGraphStore(GraphStore):
                 if not changed:
                     return None
                 attempt = expected_attempt + 1
-                if not replay or reprocessing_decision is not None:
-                    await cur.execute(
-                        "UPDATE documents SET abstraction_state = abstraction_state - 'accounting' "
-                        "WHERE id = %s",
-                        (current.id,),
-                    )
                 if replay:
                     if reprocessing_decision is not None:
-                        work = row["abstraction_state"] or {}
                         decision = {
                             "actor": actor,
                             "reason": reprocessing_decision,
-                            "previous_attempt": expected_attempt,
-                            "embedding_accounting": row["embedding_accounting"],
-                            "abstraction_accounting": work.get("accounting"),
+                            "previous_attempt": audit["attempt"],
+                            "embedding_accounting": audit["embedding_accounting"],
+                            "abstraction_accounting": audit["abstraction_accounting"],
                         }
                         await cur.execute(
-                            "UPDATE source_drift_acceptances SET reprocessing_decisions = "
+                            "UPDATE source_drift_acceptances SET abstraction_accounting = NULL, "
+                            "embedding_accounting = NULL, reprocessing_decisions = "
                             "COALESCE(reprocessing_decisions, '[]'::jsonb) || "
                             "jsonb_build_array(%s::jsonb || "
                             "jsonb_build_object('at', clock_timestamp())) "
@@ -2219,14 +2221,16 @@ class PostgresGraphStore(GraphStore):
 
     async def _settle_source_drift(
         self, conn: Any, document_id: str, attempt: int, error: str
-    ) -> None:
-        failed = await conn.execute(
-            "UPDATE source_drift_acceptances SET status = 'failed', error = %s, "
-            "lease_owner = NULL, lease_until = NULL "
-            "WHERE document_id = %s AND attempt = %s AND status = 'pending'",
-            (error, document_id, attempt),
-        )
-        if failed.rowcount:
+    ) -> SourceDriftAcceptance | None:
+        async with conn.cursor(row_factory=dict_row) as cur:
+            await cur.execute(
+                "UPDATE source_drift_acceptances SET status = 'failed', error = %s, "
+                "lease_owner = NULL, lease_until = NULL "
+                "WHERE document_id = %s AND attempt = %s AND status = 'pending' RETURNING *",
+                (error, document_id, attempt),
+            )
+            failed = await cur.fetchone()
+        if failed is not None:
             await self._exec_update_document(
                 conn,
                 document_id,
@@ -2235,11 +2239,15 @@ class PostgresGraphStore(GraphStore):
                 expected_processing_attempt=attempt,
             )
 
-    async def fail_source_drift(self, document_id: str, attempt: int, error: str) -> None:
+        return SourceDriftAcceptance.model_validate(failed) if failed else None
+
+    async def fail_source_drift(
+        self, document_id: str, attempt: int, error: str
+    ) -> SourceDriftAcceptance | None:
         async with self._pool.connection() as conn, conn.transaction():
             # Admission and final publication take the same document lock first.
             await conn.execute("SELECT 1 FROM documents WHERE id = %s FOR UPDATE", (document_id,))
-            await self._settle_source_drift(conn, document_id, attempt, error)
+            return await self._settle_source_drift(conn, document_id, attempt, error)
 
     async def renew_source_drift_lease(self, document_id: str, owner: str) -> bool:
         async with self._pool.connection() as conn:

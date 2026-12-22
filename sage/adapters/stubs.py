@@ -1507,7 +1507,9 @@ class StubGraphStore(GraphStore):
     ) -> tuple[SourceDriftAcceptance, int | None] | None:
         raise self._unsupported("admit_source_drift")
 
-    async def fail_source_drift(self, document_id: str, attempt: int, error: str) -> None:
+    async def fail_source_drift(
+        self, document_id: str, attempt: int, error: str
+    ) -> SourceDriftAcceptance | None:
         raise self._unsupported("fail_source_drift")
 
     async def renew_source_drift_lease(self, document_id: str, owner: str) -> bool:

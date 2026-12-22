@@ -278,10 +278,16 @@ async def test_legacy_upgrade_is_idempotent_and_does_not_infer_success(
     )
     # Exercise a genuinely pre-extension store, not only repeated modern bootstrap.
     async with pg_pool.connection() as conn:
+        await conn.execute("DROP TRIGGER trg_settle_displaced_source_drift ON documents")
         await conn.execute("ALTER TABLE documents DROP COLUMN processing_coverage")
     for _ in range(2):
         async with pg_pool.connection() as conn:
             await bootstrap_schema(conn, schema=pg_schema)
+            trigger = await conn.execute(
+                "SELECT 1 FROM pg_trigger WHERE tgrelid = 'documents'::regclass "
+                "AND tgname = 'trg_settle_displaced_source_drift'"
+            )
+            assert await trigger.fetchone()
         read = await postgres_graph_store.get_document(_doc(1).id)
         assert read.processing_coverage.attempt == 0
         assert read.processing_coverage.projection.scope == "unknown"

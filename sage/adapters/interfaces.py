@@ -284,6 +284,11 @@ class EdgeReadFailure:
 
 
 REVIEWED_SOURCE_ALLOWANCE_EXHAUSTED = "reviewed source processing allowance exhausted"
+REVIEWED_SOURCE_SCOPE_CHANGED = "reviewed source processing scope changed"
+
+
+class ReviewedSourceScopeChanged(RuntimeError):
+    """A reviewed inference debit belongs to a different processing scope."""
 
 
 @dataclass(frozen=True)
@@ -1723,7 +1728,9 @@ class GraphStore(ABC):
         """Atomically record or resume a reviewed decision and fence its rebuild."""
 
     @abstractmethod
-    async def fail_source_drift(self, document_id: str, attempt: int, error: str) -> None:
+    async def fail_source_drift(
+        self, document_id: str, attempt: int, error: str
+    ) -> SourceDriftAcceptance | None:
         """Record a rebuild failure for the specific admitted attempt."""
 
     @abstractmethod

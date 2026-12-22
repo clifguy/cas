@@ -450,12 +450,15 @@ the approved bytes and document still match. A running rebuild renews its lease.
 After an abrupt process loss, allow up to two minutes for the lease to expire
 before retrying. The lease is released immediately when cancellation settles.
 
-If the receipt reports an exhausted processing allowance, add
-`reprocessing_decision` with a separate reason authorizing one fresh bounded
-allowance for that review. The original acceptance and the previous accounting
-remain in the audit. Ordinary retries retain their charges and reuse completed
-work. Integrity verification checks the stored baseline and can pass while
-rebuilding remains pending.
+If the receipt reports an exhausted processing allowance or a processing scope
+change, add `reprocessing_decision` with a separate reason authorizing one fresh
+bounded allowance for that review. After a scope change, restoring the previous
+policy also allows a retry within the original allowance. The original
+acceptance and previous debits remain in the audit. A later ordinary processing
+attempt can settle a pending receipt as failed. After that attempt finishes,
+retry the original review if the approved bytes and document still match.
+Integrity verification checks the stored baseline and can pass while rebuilding
+remains pending.
 
 If an accepted copy drifts again, distinguish the ingest original from the
 last accepted copy. `restore_vault_source_file` proves the ingest original.
@@ -464,9 +467,12 @@ saved copy using the store's version history if available. Verify that its
 digest matches the accepted baseline and retry an incomplete rebuild with the
 recorded review. If you restore the ingest original to a document whose
 baseline is a later accepted digest, verification can report a mismatch after
-the restore. Preview the restored bytes and explicitly accept them to bring the
-baseline and derived results back into agreement. For a substantive new
-revision, supersede the document.
+the restore. If the remote store restamps the original, the restore's
+`record_refreshed` flag indicates a changed baseline. Preview can then report
+`source_status: intact` and still mark the bytes eligible for a rebuild. In
+either case, preview the restored bytes and explicitly accept the new review
+to bring the baseline and derived results back into agreement. For a
+substantive new revision, supersede the document.
 
 ### 6.3 Restart the SAGE container
 

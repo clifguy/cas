@@ -2859,7 +2859,8 @@ def register_sage_tools(
         Requires maintenance authority. Returns the reviewed document identity, original digest,
         effective expected and observed digests, eligibility, effects and the latest acceptance
         receipt. Reads the configured source store without writing or dispatching work. Inspect the
-        retained copy separately before approving its digest. The original digest is
+        retained copy separately before approving its digest. An intact copy can be eligible
+        for a rebuild after a restamping restore. The original digest is
         ``source_content_hash``.
 
         Error modes:
@@ -2891,9 +2892,11 @@ def register_sage_tools(
         ],
         confirmed: model_param(StrictBool, SourceDriftAcceptanceRequest, "confirmed"),
         reason: model_param(str, SourceDriftAcceptanceRequest, "reason"),
-        reprocessing_decision: model_param(
-            str | None, SourceDriftAcceptanceRequest, "reprocessing_decision"
-        ) = None,
+        reprocessing_decision: Annotated[
+            str | None,
+            WithJsonSchema({"type": "string", "maxLength": 512}),
+            Field(description=param_doc(SourceDriftAcceptanceRequest, "reprocessing_decision")),
+        ] = None,
     ) -> dict:
         """Accept the exact reviewed bytes as a document's retained copy.
 
@@ -2903,8 +2906,9 @@ def register_sage_tools(
         owner. Rebuilds derived artifacts from the exact reviewed bytes. The file and original
         ingest digest stay intact. Poll the preview for pending, failed or complete. Retry with the
         same review after failure or interruption. Restore recoverable originals or supersede a
-        substantive revision. If the rebuild's allowance is exhausted, supply
-        a separate ``reprocessing_decision`` to authorize one fresh bounded allowance.
+        substantive revision. If the rebuild's allowance is exhausted or its processing
+        scope changed, supply a separate ``reprocessing_decision`` to authorize one fresh
+        bounded allowance. You can also retry a scope change with the previous policy.
         After an abrupt process loss, retry once the ownership lease has expired.
 
         Error modes:

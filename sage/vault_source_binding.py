@@ -1119,13 +1119,27 @@ class DocumentStoreVaultSourceStore(VaultSourceStore):
     def iter_review_source(
         self, vault_id: str, storage_root: Path, source_path: str
     ) -> Iterator[bytes]:
+        from httpx import TransportError
+
+        from sage.vault_source_document_store import SourceStoreRefusalError
+
         _assert_plain_vault_relative(source_path)
-        item = self._get_client().source_item(vault_id, source_path)  # type: ignore[attr-defined]
-        if item is None:
-            raise FileNotFoundError(source_path)
-        if "remoteItem" in item or "file" not in item:
-            raise VaultRootEscapeError("reviewed retained source must be a directly stored file")
-        yield from self.iter_source(vault_id, storage_root, source_path)
+        try:
+            item = self._get_client().source_item(vault_id, source_path)  # type: ignore[attr-defined]
+            if item is None:
+                raise FileNotFoundError(source_path)
+            if "remoteItem" in item or "file" not in item:
+                raise VaultRootEscapeError(
+                    "reviewed retained source must be a directly stored file"
+                )
+            yield from self.iter_source(vault_id, storage_root, source_path)
+        except TransportError as exc:
+            raise SourceStoreRefusalError(
+                "Document store connection failed while reading reviewed source bytes",
+                operation="read reviewed source",
+                target=f"{vault_id}/{source_path}",
+                retryable=True,
+            ) from exc
 
     def hash_source(self, vault_id: str, storage_root: Path, source_path: str) -> str:
         return self._get_client().hash_source_bytes(vault_id, source_path)  # type: ignore[attr-defined]

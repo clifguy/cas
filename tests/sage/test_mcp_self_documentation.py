@@ -1830,3 +1830,15 @@ def test_update_vault_config_states_the_vault_id_rule_on_both_surfaces() -> None
         prose = " ".join(text.split())
         assert "only on create" not in prose
         assert "must include the current vault.id" in prose
+
+
+def test_reviewed_source_reprocessing_decision_publishes_its_length_bound():
+    tool = published_tools_on("sage_maint")["update_accepted_source_drift"]
+    published = tool.parameters["properties"]["reprocessing_decision"]
+    request = SourceDriftAcceptanceRequest.model_json_schema()
+    rest_constraint = next(
+        branch["maxLength"]
+        for branch in request["properties"]["reprocessing_decision"]["anyOf"]
+        if branch["type"] == "string"
+    )
+    assert published["maxLength"] == rest_constraint == 512

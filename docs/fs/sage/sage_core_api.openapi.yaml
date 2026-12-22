@@ -4180,7 +4180,8 @@ paths:
         Requires maintenance authority. Returns the reviewed document identity, original digest,
         effective expected and observed digests, eligibility, effects and the latest acceptance
         receipt. Reads the configured source store without writing or dispatching work. Inspect the
-        retained copy separately before approving its digest. The original digest is ``source_content_hash``.
+        retained copy separately before approving its digest. An intact copy can be eligible
+        for a rebuild after a restamping restore. The original digest is ``source_content_hash``.
       tags: [Maintenance]
       parameters:
         - $ref: "#/components/parameters/VaultId"
@@ -4220,8 +4221,9 @@ paths:
         owner. Rebuilds derived artifacts from the exact reviewed bytes. The file and original
         ingest digest stay intact. Poll the preview for pending, failed or complete. Retry with the
         same review after failure or interruption. Restore recoverable originals or supersede a
-        substantive revision. If the rebuild's allowance is exhausted, supply
-        a separate ``reprocessing_decision`` to authorize one fresh bounded allowance.
+        substantive revision. If the rebuild's allowance is exhausted or its processing
+        scope changed, supply a separate ``reprocessing_decision`` to authorize one fresh
+        bounded allowance. You can also retry a scope change with the previous policy.
         After an abrupt process loss, retry once the ownership lease has expired.
       tags: [Maintenance]
       parameters:
@@ -10573,7 +10575,7 @@ components:
         reprocessing_decision:
           type: [string, "null"]
           maxLength: 512
-          description: Separate operator reason authorizing one fresh bounded allowance after confirmed exhaustion.
+          description: Separate operator reason authorizing one fresh bounded allowance after confirmed exhaustion or a processing scope change.
 
     SourceDriftAcceptance:
       type: object
@@ -10617,7 +10619,7 @@ components:
           description: "Observed document identity and retained source digests."
           $ref: "#/components/schemas/SourceDriftReview"
         eligible:
-          description: "Whether the retained copy has readable drift that can be reviewed."
+          description: "Whether readable retained bytes drifted or need a rebuild after restamping."
           type: boolean
         source_status:
           description: "Condition of the retained source at preview."

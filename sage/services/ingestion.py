@@ -46,6 +46,7 @@ from sage.adapters.abstraction_utils import (
 from sage.adapters.interfaces import (
     HEADING_PATH_SEPARATOR,
     REVIEWED_SOURCE_ALLOWANCE_EXHAUSTED,
+    REVIEWED_SOURCE_SCOPE_CHANGED,
     AbstractionProvider,
     BoundedEvidenceText,
     Chunk,
@@ -54,6 +55,7 @@ from sage.adapters.interfaces import (
     GraphStore,
     NonRetryableAbstractionError,
     ReviewedSourcePublication,
+    ReviewedSourceScopeChanged,
 )
 from sage.api.errors import (
     AdapterConfigInvalidError,
@@ -906,6 +908,10 @@ class IngestionService:
                         document_id,
                         job.processing_attempt,
                         REVIEWED_SOURCE_ALLOWANCE_EXHAUSTED,
+                    )
+                except ReviewedSourceScopeChanged:
+                    await self._store.fail_source_drift(
+                        document_id, job.processing_attempt, REVIEWED_SOURCE_SCOPE_CHANGED
                     )
                 except _SupersededProcessing:
                     await self._store.fail_source_drift(
@@ -3933,8 +3939,11 @@ class IngestionService:
         )
         if decision == "stale":
             raise _SupersededProcessing("stale abstraction admission")
-        if decision == "limited" and not publish_evidence:
-            raise ReviewedSourceAllowanceExhausted
+        if not publish_evidence:
+            if decision == "limited":
+                raise ReviewedSourceAllowanceExhausted
+            if decision == "scope_changed":
+                raise ReviewedSourceScopeChanged
         if decision != "admitted":
             raise AbstractionAllowanceExhausted("abstraction allowance " + decision)
         abstract = await self._generate_abstract_text(
@@ -4032,11 +4041,14 @@ class IngestionService:
                         doc, snapshot, review.observed_content_hash
                     )
                 except Exception as exc:
-                    await self._store.fail_source_drift(
+                    failed = await self._store.fail_source_drift(
                         document_id, attempt, f"source projection failed ({type(exc).__name__})"
                     )
-                    failed = await self._store.source_drift_acceptance(document_id)
-                    return failed or accepted
+                    if failed is None:
+                        raise SourceDriftConflictError(
+                            document_id, "reviewed source rebuild was superseded"
+                        ) from exc
+                    return failed
             self._enqueue_abstraction_job(
                 _AbstractionJob(
                     document_id=document_id,
