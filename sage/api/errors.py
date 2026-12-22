@@ -29,8 +29,20 @@ from sage.models.schemas import (
     canonical_fields,
     field_aliases,
     field_sets,
+    sendable_text,
 )
 from sage.models.wire import to_wire
+
+
+def _sendable(value: typing.Any) -> typing.Any:
+    """``value`` with the unpaired surrogates in its keys and strings escaped."""
+    if isinstance(value, str):
+        return sendable_text(value)
+    if isinstance(value, dict):
+        return {_sendable(key): _sendable(member) for key, member in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_sendable(member) for member in value]
+    return value
 
 
 class SAGEError(Exception):
@@ -45,6 +57,9 @@ class SAGEError(Exception):
         *,
         headers: dict[str, str] | None = None,
     ) -> None:
+        # Errors quote what the caller sent, and a reply holding an unpaired
+        # surrogate cannot be encoded, so it is escaped here for every error.
+        message = _sendable(message)
         super().__init__(message)
         self.code = code
         self.message = message
@@ -52,7 +67,7 @@ class SAGEError(Exception):
         # An empty detail is an absent one, as the published envelope states:
         # its keys vary by code, so an empty dict says nothing the code has not.
         # Normalized here, once, so every renderer applies the plain null rule.
-        self.detail = detail or None
+        self.detail = _sendable(detail) or None
         # Response headers the refusal carries alongside its envelope, such as
         # ``Retry-After`` on a rate-limit refusal.
         self.headers = headers

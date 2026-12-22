@@ -48,6 +48,7 @@ from sage.adapters.interfaces import (
     BoundedEvidenceText,
     Chunk,
     ContentStore,
+    EdgeEndpointMissing,
     EmbeddingProvider,
     GraphStore,
     NonRetryableAbstractionError,
@@ -64,6 +65,7 @@ from sage.api.errors import (
     IdenticalContentSupersedeError,
     InvalidDocTypeError,
     InvalidLifecycleTransitionError,
+    InvalidParameterError,
     LifecycleStateNotApplicableError,
     NoProjectionError,
     PipelineWorkInFlightError,
@@ -125,6 +127,7 @@ from sage.models.schemas import (
     SetLifecycleRequest,
     UploadRecipe,
     canonicalize_sha256,
+    jsonb_storable_value,
 )
 from sage.request_identity import (
     IDENTITY_VARS,
@@ -531,6 +534,17 @@ def _translate_projection_failure(project_path: Path, reported_source: str) -> I
         if translated is None:
             raise
         raise translated from exc
+
+
+def _refuse_unstorable_text(request: IngestRequest) -> IngestRequest:
+    """Refuse caller text the database cannot hold, before anything is written."""
+    for name in ("created_by", "metadata", "tier3_metadata"):
+        value = getattr(request, name)
+        try:
+            jsonb_storable_value(value)
+        except ValueError as exc:
+            raise InvalidParameterError(parameter=name, value=value, constraint=str(exc)) from exc
+    return request
 
 
 def _deep_merge_dicts(base: dict, override: dict) -> dict:
@@ -1712,14 +1726,16 @@ class IngestionService:
         ) as plan:
             if plan.recipe is not None:
                 if dry_run:
-                    ran = await self.validate_without_bytes(build_request(declaration.source))
+                    ran = await self.validate_without_bytes(
+                        _refuse_unstorable_text(build_request(declaration.source))
+                    )
                     (leg,) = plan.recipe.uploads
                     return plan.recipe.model_copy(
                         update={"uploads": [leg.model_copy(update={"dry_run_validated": ran})]}
                     )
                 return plan.recipe
             (delivery,) = plan.resolved
-            request = build_request(delivery.path)
+            request = _refuse_unstorable_text(build_request(delivery.path))
             result = await self.ingest(
                 request,
                 wait_for_pipeline=wait_for_pipeline,
@@ -2545,6 +2561,8 @@ class IngestionService:
                             transition.edge,
                             processing_stage="indexing",
                         )
+                    except EdgeEndpointMissing as exc:
+                        raise DocumentNotFoundError(exc.document_id) from exc
                     except Tier3UniqueViolation as exc:
                         raise Tier3UniqueConstraintViolation(
                             doc_type=exc.doc_type,

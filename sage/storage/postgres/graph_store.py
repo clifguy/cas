@@ -39,6 +39,7 @@ from sage.adapters.interfaces import (
     DOCUMENT_FACET_FIELDS,
     NON_CANONICAL_SOURCE_PATH_PATTERN,
     TIER3_FIELD_PREFIX,
+    EdgeEndpointMissing,
     EdgeTypeNotDefined,
     EdgeTypeNotWritable,
     FacetFieldCounts,
@@ -551,6 +552,14 @@ _EDGE_TYPE_FOREIGN_KEYS = frozenset(
 )
 
 
+#: The documents foreign keys of both edge tables, by the endpoint each holds.
+_EDGE_ENDPOINT_FOREIGN_KEYS = {
+    f"{table}_{endpoint}_fkey": endpoint
+    for table in ("edges", "staging_edges")
+    for endpoint in ("source_id", "target_id")
+}
+
+
 def is_edge_type_use_violation(exc: pg_errors.ForeignKeyViolation) -> bool:
     return exc.diag.constraint_name in _EDGE_TYPE_FOREIGN_KEYS
 
@@ -841,11 +850,12 @@ class PostgresGraphStore(GraphStore):
             # previous values; the write's own doc_type and tier3 are
             # overlaid to name the collision it attempted.
             current = await self.get_document(doc_id)
-            if current is not None:
-                attempted = current.model_copy(
-                    update={k: updates[k] for k in ("doc_type", "tier3_metadata") if k in updates}
-                )
-                await self._maybe_raise_tier3_violation(exc, attempted)
+            if current is None:
+                return None
+            attempted = current.model_copy(
+                update={k: updates[k] for k in ("doc_type", "tier3_metadata") if k in updates}
+            )
+            await self._maybe_raise_tier3_violation(exc, attempted)
             raise
 
     async def _update_document(
@@ -1437,8 +1447,13 @@ class PostgresGraphStore(GraphStore):
         return [EdgeDefinition.model_validate(row) for row in rows]
 
     @staticmethod
-    def _raise_edge_type_refusal(exc: pg_errors.IntegrityError, edge_type: str) -> None:
+    def _raise_edge_refusal(exc: pg_errors.IntegrityError, edge: Edge | StagingEdge) -> None:
+        """Raise the port's own signal for a refused edge write, else ``exc``."""
         constraint = exc.diag.constraint_name
+        edge_type = edge.edge_type
+        endpoint = _EDGE_ENDPOINT_FOREIGN_KEYS.get(constraint or "")
+        if endpoint is not None:
+            raise EdgeEndpointMissing(getattr(edge, endpoint)) from exc
         if isinstance(exc, pg_errors.ForeignKeyViolation) and is_edge_type_use_violation(exc):
             raise EdgeTypeNotDefined(
                 edge_type, policy_mismatch=constraint == "edges_edge_type_policy_fkey"
@@ -1473,7 +1488,7 @@ class PostgresGraphStore(GraphStore):
                     ) from exc
                 raise
             except pg_errors.IntegrityError as exc:
-                self._raise_edge_type_refusal(exc, edge.edge_type)
+                self._raise_edge_refusal(exc, edge)
             return edge, True
 
     async def _exec_insert_edge(self, conn: Any, edge: Edge) -> None:
@@ -1568,7 +1583,7 @@ class PostgresGraphStore(GraphStore):
                 raise NaturalKeyConflict(edge.source_id, edge.target_id, edge.edge_type) from exc
             raise
         except pg_errors.IntegrityError as exc:
-            self._raise_edge_type_refusal(exc, edge.edge_type)
+            self._raise_edge_refusal(exc, edge)
         return await self.get_document(predecessor_id)
 
     async def insert_with_supersede_atomic(
@@ -1609,7 +1624,7 @@ class PostgresGraphStore(GraphStore):
                 raise NaturalKeyConflict(edge.source_id, edge.target_id, edge.edge_type) from exc
             raise
         except pg_errors.IntegrityError as exc:
-            self._raise_edge_type_refusal(exc, edge.edge_type)
+            self._raise_edge_refusal(exc, edge)
         return inserted, updated_pred
 
     async def get_edges_by_source(self, source_id: str, edge_type: str | None = None) -> list[Edge]:
@@ -1799,7 +1814,7 @@ class PostgresGraphStore(GraphStore):
                     ) from exc
                 raise
             except pg_errors.IntegrityError as exc:
-                self._raise_edge_type_refusal(exc, merged_from_edge.edge_type)
+                self._raise_edge_refusal(exc, merged_from_edge)
 
     async def read_link_context(
         self, request: LinkRequest, policy: ResolutionPolicy
@@ -2160,7 +2175,7 @@ class PostgresGraphStore(GraphStore):
                     ) from exc
                 raise
             except pg_errors.IntegrityError as exc:
-                self._raise_edge_type_refusal(exc, edge.edge_type)
+                self._raise_edge_refusal(exc, edge)
             return edge, True
 
     async def _find_staging_edge_by_natural_key(

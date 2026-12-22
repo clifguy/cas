@@ -5,6 +5,7 @@ extensions like 'filed' that aren't in the base enum.
 """
 
 import enum
+import math
 import re
 import uuid
 from dataclasses import dataclass
@@ -104,6 +105,11 @@ class PublishedShape:
         return schema
 
 
+def sendable_text(value: str) -> str:
+    """``value`` with unpaired surrogates escaped, so a reply quoting it can be encoded."""
+    return value.encode("utf-8", "backslashreplace").decode("utf-8")
+
+
 # Document ID: 8 hex chars + "_" + slug, as sage/services/identity.py mints it.
 DOCUMENT_ID_PATTERN = r"^[0-9a-f]{8}_[a-z0-9_]+$"
 _DOCUMENT_ID_RE = re.compile(DOCUMENT_ID_PATTERN)
@@ -126,7 +132,11 @@ def _validate_document_id(v: str) -> str:
             "document_id {value} is not a well-formed document id "
             "(expected 8 hex characters, an underscore, then a lowercase "
             "alphanumeric/underscore slug)",
-            {"document_id": v, "value": v, "expected_pattern": _DOCUMENT_ID_RE.pattern},
+            {
+                "document_id": sendable_text(v),
+                "value": sendable_text(v),
+                "expected_pattern": _DOCUMENT_ID_RE.pattern,
+            },
         )
     return v
 
@@ -143,7 +153,7 @@ def _validate_edge_id(v: str) -> str:
         raise PydanticCustomError(
             "invalid_edge_id",
             "edge_id {value} is not a well-formed edge id (expected {expected})",
-            {"argument": "edge_id", "value": v, "expected": "an RFC 4122 UUID"},
+            {"argument": "edge_id", "value": sendable_text(v), "expected": "an RFC 4122 UUID"},
         ) from exc
 
 
@@ -198,7 +208,7 @@ def _validate_sha256(v: str) -> str:
                 "argument": "sha256",
                 # The caller's own string, not the normalization attempt --
                 # CAS-ADR-040 requires the error to name the offending value.
-                "value": v,
+                "value": sendable_text(v),
                 "expected": "'sha256:' followed by 64 lowercase hex characters",
             },
         )
@@ -233,7 +243,11 @@ def _validate_document_date(v: str | None) -> str | None:
         raise PydanticCustomError(
             "invalid_document_date",
             "document_date {value} is not a well-formed date (expected {expected})",
-            {"argument": "document_date", "value": v, "expected": "a YYYY-MM-DD calendar date"},
+            {
+                "argument": "document_date",
+                "value": sendable_text(v),
+                "expected": "a YYYY-MM-DD calendar date",
+            },
         )
     try:
         date.fromisoformat(v)
@@ -241,7 +255,11 @@ def _validate_document_date(v: str | None) -> str | None:
         raise PydanticCustomError(
             "invalid_document_date",
             "document_date {value} is not a valid calendar date (expected {expected})",
-            {"argument": "document_date", "value": v, "expected": "a YYYY-MM-DD calendar date"},
+            {
+                "argument": "document_date",
+                "value": sendable_text(v),
+                "expected": "a YYYY-MM-DD calendar date",
+            },
         ) from exc
     return v
 
@@ -275,7 +293,7 @@ def _validate_vault_id(v: str) -> str:
             "vault_id {value} is not a well-formed vault id (expected {expected})",
             {
                 "argument": "vault_id",
-                "value": v,
+                "value": sendable_text(v),
                 "expected": "a lowercase slug of ASCII alphanumerics, underscore, "
                 "or hyphen, starting alphanumeric, at most 64 characters",
             },
@@ -352,6 +370,37 @@ class FieldChange(BaseModel):
 # ---------------------------------------------------------------------------
 
 
+def _jsonb_storable_text(value: str) -> str:
+    """Refuse text the database cannot hold: a NUL or an unpaired surrogate."""
+    if "\x00" in value:
+        raise ValueError("must not contain a NUL character")
+    try:
+        value.encode("utf-8")
+    except UnicodeEncodeError as exc:
+        raise ValueError("must be valid Unicode text") from exc
+    return value
+
+
+def jsonb_storable_value(value: Any) -> Any:
+    """Refuse a JSON value whose keys, strings or numbers the database cannot hold."""
+    if isinstance(value, str):
+        _jsonb_storable_text(value)
+    elif isinstance(value, float) and not math.isfinite(value):
+        raise ValueError("must not contain NaN or an infinity")
+    elif isinstance(value, dict):
+        for key, member in value.items():
+            jsonb_storable_value(key)
+            jsonb_storable_value(member)
+    elif isinstance(value, list):
+        for member in value:
+            jsonb_storable_value(member)
+    return value
+
+
+_JsonbTextStr = Annotated[str, AfterValidator(_jsonb_storable_text)]
+_JsonbObject = Annotated[dict, AfterValidator(jsonb_storable_value)]
+
+
 class RelocationPointer(BaseModel):
     """Where a document's counterpart lives after a relocation between vaults.
 
@@ -411,7 +460,7 @@ class RelocationPointer(BaseModel):
             "The counterpart document's identifier, minted by and local to the counterpart vault."
         ),
     )
-    server_address: str | None = Field(
+    server_address: _JsonbTextStr | None = Field(
         default=None,
         description=(
             "Where the counterpart vault answered at the time of the "
@@ -568,20 +617,6 @@ MEDIA_TYPE_PATTERN = (
 )
 
 MediaTypeStr = Annotated[str, Field(pattern=MEDIA_TYPE_PATTERN)]
-
-
-def _jsonb_storable_text(value: str) -> str:
-    """Refuse text a jsonb value cannot hold: a NUL or an unpaired surrogate."""
-    if "\x00" in value:
-        raise ValueError("must not contain a NUL character")
-    try:
-        value.encode("utf-8")
-    except UnicodeEncodeError as exc:
-        raise ValueError("must be valid Unicode text") from exc
-    return value
-
-
-_JsonbTextStr = Annotated[str, AfterValidator(_jsonb_storable_text)]
 
 
 class MediaTrack(BaseModel):
@@ -2442,7 +2477,7 @@ class ListFieldPatch(BaseModel):
 
     model_config = {"extra": "forbid"}
 
-    add: list[str] | None = Field(
+    add: list[_JsonbTextStr] | None = Field(
         default=None,
         description=("Values to add. None may already be present on the field."),
     )
@@ -2488,7 +2523,7 @@ class Tier3Patch(BaseModel):
 
     model_config = {"extra": "forbid"}
 
-    set: dict | None = Field(
+    set: _JsonbObject | None = Field(
         default=None,
         description=("Key-value pairs to set. Overwrites existing keys."),
     )
@@ -2669,14 +2704,14 @@ class BulkMetadataItem(BaseModel):
             "exactly one of `document_id` or `doc_id` per item."
         ),
     )
-    title: str | None = Field(
+    title: _JsonbTextStr | None = Field(
         default=None, description="New human-readable title; omit to leave unchanged."
     )
-    version_label: str | None = Field(
+    version_label: _JsonbTextStr | None = Field(
         default=None,
         description="New caller-supplied version label; omit to leave unchanged.",
     )
-    project: str | None = Field(
+    project: _JsonbTextStr | None = Field(
         default=None,
         description="New project scope for the document; omit to leave unchanged.",
     )
@@ -2692,7 +2727,7 @@ class BulkMetadataItem(BaseModel):
         default=None,
         description="Must be a valid value in the vault's document_types configuration.",
     )
-    authority_scope: str | None = Field(
+    authority_scope: _JsonbTextStr | None = Field(
         default=None,
         description="New authority scope; omit to leave unchanged.",
     )
@@ -3343,8 +3378,8 @@ class BulkLinkItem(BaseModel):
         default=None,
         description="Required for `retracts` edges; null for every other edge type.",
     )
-    notes: str | None = Field(default=None, description="Optional annotation.")
-    rationale: str | None = Field(
+    notes: _JsonbTextStr | None = Field(default=None, description="Optional annotation.")
+    rationale: _JsonbTextStr | None = Field(
         default=None,
         description="Decision rationale for creating this relationship.",
     )

@@ -924,6 +924,19 @@ class EdgeTypeNotWritable(Exception):
         super().__init__(f"edge type {edge_type!r} is not writable")
 
 
+class EdgeEndpointMissing(Exception):
+    """Storage-layer signal that an edge names a document that no longer exists.
+
+    Backend-neutral by design, like ``NaturalKeyConflict``. A document can be
+    removed between the read that found it and the write that links it, so the
+    write is where its absence is settled.
+    """
+
+    def __init__(self, document_id: str) -> None:
+        super().__init__(f"edge endpoint {document_id!r} does not exist")
+        self.document_id = document_id
+
+
 class StorageQueryError(Exception):
     """Storage-layer signal that the backend refused a document query.
 

@@ -9,7 +9,12 @@ import uuid
 from dataclasses import dataclass
 from datetime import datetime, timezone
 
-from sage.adapters.interfaces import ContentStore, GraphStore, NaturalKeyConflict
+from sage.adapters.interfaces import (
+    ContentStore,
+    EdgeEndpointMissing,
+    GraphStore,
+    NaturalKeyConflict,
+)
 from sage.api.errors import (
     DocumentNotFoundError,
     InvalidActionError,
@@ -305,10 +310,17 @@ class LifecycleService:
                         updated_doc = await self._store.supersede_atomic(
                             document_id, predecessor_updates, edge
                         )
+                    except EdgeEndpointMissing as exc:
+                        raise DocumentNotFoundError(exc.document_id) from exc
                     except NaturalKeyConflict as exc:
                         existing = await self._store.find_edge_by_natural_key(
                             request.successor_id, document_id, "supersedes"
                         )
+                        if existing is None:
+                            # A purge of either document takes the edge with it.
+                            for endpoint in (document_id, request.successor_id):
+                                if await self._store.get_document(endpoint) is None:
+                                    raise DocumentNotFoundError(endpoint) from exc
                         raise SupersedesEdgeExistsError(
                             document_id,
                             request.successor_id,
@@ -331,6 +343,11 @@ class LifecycleService:
                 else:
                     updated_doc = await self._store.update_document(document_id, updates)
 
+            # A purge does not take the per-document lock, so the row can go
+            # between the read above and the write.
+            if updated_doc is None:
+                raise DocumentNotFoundError(document_id)
+
             # Sync the new lifecycle_status to the chunk store so its
             # pre-filter pushdown stays accurate after the
             # transition. Best-effort: legacy wiring that omits
@@ -346,7 +363,7 @@ class LifecycleService:
 
             # Generate warnings (BH-014, BH-015)
             warnings: list[str] = []
-            if updated_doc and updated_doc.pipeline_status not in TERMINAL_PIPELINE_STATUSES:
+            if updated_doc.pipeline_status not in TERMINAL_PIPELINE_STATUSES:
                 warnings.append(
                     f"Document pipeline is {updated_doc.pipeline_status}; "
                     f"lifecycle transition completed but pipeline is still in progress."

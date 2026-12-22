@@ -1,0 +1,9 @@
+classification: patch
+summary: >-
+  A bulk lifecycle, metadata or link item whose document is removed while the
+  call runs reports the document_not_found the operations already declare. Text
+  or numbers the database cannot hold, in stored metadata, link text or a single
+  ingest's metadata, are refused with the declared invalid_parameter before any
+  item is applied, on a dry run too. A refusal that quotes an unpaired surrogate
+  is sent with it escaped. Before, a removed document or such text usually ended
+  the call as an internal error. No published shape changes.
