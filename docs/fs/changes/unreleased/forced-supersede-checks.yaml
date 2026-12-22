@@ -3,7 +3,11 @@ summary: >-
   Forced re-ingest checks the expected head and supersede conditions before
   updating a reused document. No error codes change.
 for_callers: >-
-  Forced previews now report supersede refusals except a stale head.
-  The version check runs once before reuse. The lifecycle service checks
-  the supersede again after the update. A late refusal does not roll back
-  the update. Run recompute_pipeline if the document still exists.
+  When a forced ingest_document call reuses an existing document and names a
+  predecessor_id, SAGE now checks the supersede before it updates the reused
+  document. That includes expected_head_version, which such a call previously
+  ignored: a stale value is refused with stale_chain_head. A dry_run preview of
+  the call reports the same supersede refusals, except stale_chain_head. A
+  concurrent change can still cause a refusal after the update. The update then
+  stands, and the message names the document. Run recompute_pipeline on it to
+  finish its processing.
