@@ -7,11 +7,14 @@ here only end a hung test.
 """
 
 import asyncio
+import reprlib
 from collections.abc import AsyncIterator, Awaitable, Callable, Coroutine
 from contextlib import asynccontextmanager
 from typing import Any
 
 import pytest
+
+from sage.api.errors import SAGEError
 
 LIMIT = 10
 
@@ -83,34 +86,54 @@ class Seam:
             await asyncio.gather(task, reached, return_exceptions=True)
 
 
+@asynccontextmanager
+async def _ending_on_failure(writer: asyncio.Task) -> AsyncIterator[None]:
+    """Cancel ``writer`` when the proof that it waited fails."""
+    try:
+        yield
+    except BaseException:
+        writer.cancel()
+        await asyncio.gather(writer, return_exceptions=True)
+        raise
+
+
 async def blocked_on(store: Any, backend_pid: int | None, writer: asyncio.Task) -> None:
     """Return once Postgres reports a session waiting on ``backend_pid``."""
-    assert backend_pid is not None, "the held call exposed no Postgres backend"
-    async with asyncio.timeout(LIMIT), store._pool.connection() as observer:
-        while not writer.done():
-            waiting = await observer.execute(
-                "SELECT 1 FROM pg_locks WHERE NOT granted AND %s = ANY(pg_blocking_pids(pid))",
-                (backend_pid,),
-            )
-            if await waiting.fetchone():
-                return
-            await asyncio.sleep(0.01)
-    await writer
-    pytest.fail("the second writer never waited on the first")
+    async with _ending_on_failure(writer):
+        assert backend_pid is not None, "the held call exposed no Postgres backend"
+        async with asyncio.timeout(LIMIT), store._pool.connection() as observer:
+            while not writer.done():
+                waiting = await observer.execute(
+                    "SELECT 1 FROM pg_locks WHERE NOT granted AND %s = ANY(pg_blocking_pids(pid))",
+                    (backend_pid,),
+                )
+                if await waiting.fetchone():
+                    return
+                await asyncio.sleep(0.01)
+        await writer
+        pytest.fail("the second writer never waited on the first")
 
 
 async def queued_on(lock: asyncio.Lock, writer: asyncio.Task) -> None:
     """Return once ``writer`` is waiting for ``lock``, which another task holds."""
-    assert lock.locked(), "the first writer does not hold the lock"
-    async with asyncio.timeout(LIMIT):
-        while not writer.done():
-            if any(not waiter.done() for waiter in lock._waiters or ()):
-                return
-            await asyncio.sleep(0)
-    await writer
-    pytest.fail("the second writer never waited for the lock")
+    async with _ending_on_failure(writer):
+        assert lock.locked(), "the first writer does not hold the lock"
+        async with asyncio.timeout(LIMIT):
+            while not writer.done():
+                if any(not waiter.done() for waiter in lock._waiters or ()):
+                    return
+                await asyncio.sleep(0)
+        await writer
+        pytest.fail("the second writer never waited for the lock")
 
 
 async def outcome(writer: Awaitable[Any]) -> Any:
     """The writer's result, or the exception it raised."""
     return (await asyncio.gather(writer, return_exceptions=True))[0]
+
+
+def assert_refused(result: Any, code: str, status: int, **detail: Any) -> None:
+    """``result`` is the typed refusal, carrying at least these detail fields."""
+    assert isinstance(result, SAGEError), reprlib.repr(result)
+    assert (result.code, result.status_code) == (code, status)
+    assert {key: result.detail.get(key) for key in detail} == detail

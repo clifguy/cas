@@ -2,12 +2,10 @@
 
 import asyncio
 import copy
-import reprlib
 from types import SimpleNamespace
 
 import pytest
 
-from sage.api.errors import SAGEError
 from sage.config import VaultConfig
 from sage.models.enums import SourceType
 from sage.models.schemas import (
@@ -17,7 +15,7 @@ from sage.models.schemas import (
 )
 from sage.services.metadata import MetadataService
 from tests.helpers.pipeline_wait import await_pipeline_idle
-from tests.helpers.writer_schedules import Seam, outcome, queued_on
+from tests.helpers.writer_schedules import Seam, assert_refused, outcome, queued_on
 from tests.sage.test_lifecycle_doc_type_scoping import WORK_ITEM, _scoped
 from tests.sage.test_supersede_precondition_table_driven import _build_services, _seed_file
 
@@ -107,8 +105,13 @@ async def _document_count(vault):
 async def test_pin_invalid_from_the_start_is_refused(vault, pin):
     pinned = vault.old if pin == "old" else "0000000a_absent"
     result = await outcome(vault.ingestion.ingest(_force(document_id=pinned)))
-    assert isinstance(result, SAGEError), reprlib.repr(result)
-    assert (result.code, result.status_code) == ("force_reingest_pin_mismatch", 409)
+    assert_refused(
+        result,
+        "force_reingest_pin_mismatch",
+        409,
+        document_id=pinned,
+        existing_document_id=vault.new,
+    )
     assert await _document_count(vault) == 2
 
 
@@ -120,9 +123,7 @@ async def test_target_purged_before_a_superseding_reuse_is_refused(vault, monkey
     async with seam.holding(vault.ingestion.ingest(_force(predecessor_id=vault.old))) as writer:
         await vault.store.remove_document(vault.new)
     result = await outcome(writer)
-    assert isinstance(result, SAGEError), reprlib.repr(result)
-    assert (result.code, result.status_code) == ("document_not_found", 404)
-    assert result.detail["document_id"] == vault.new
+    assert_refused(result, "document_not_found", 404, document_id=vault.new)
     assert (await vault.store.get_document(vault.old)).lifecycle_status == "active"
     assert vault.new not in vault.ingestion._inflight
 
@@ -139,13 +140,19 @@ async def test_predecessor_lost_before_the_reuse_write_names_the_recovery(
         else:
             await vault.lifecycle._set_lifecycle(vault.old, SetLifecycleRequest(action="archive"))
     result = await outcome(writer)
-    assert isinstance(result, SAGEError), reprlib.repr(result)
-    assert result.code == (
-        "document_not_found" if change == "purge" else "supersede_target_not_active"
-    )
-    assert "recompute_pipeline" in result.message
+    if change == "purge":
+        assert_refused(result, "document_not_found", 404, document_id=vault.old)
+    else:
+        assert_refused(
+            result,
+            "supersede_target_not_active",
+            409,
+            predecessor_id=vault.old,
+            current_state="archived",
+        )
+    assert f"Document {vault.new} was updated" in result.message
+    assert "run recompute_pipeline on it" in result.message
     assert await vault.store.find_edge_by_natural_key(vault.new, vault.old, "supersedes") is None
-    monkeypatch.undo()
     await vault.ingestion.recompute_pipeline(vault.new)
     await await_pipeline_idle(vault.store, vault.new, service=vault.ingestion)
 
@@ -158,13 +165,21 @@ async def test_reuse_after_a_competing_edit_validates_against_it(vault, edit):
     """A forced re-ingest is checked against the document as last written."""
     if edit == "block":
         await vault.lifecycle._set_lifecycle(vault.new, SetLifecycleRequest(action="block"))
-        request, code = _force(metadata={"doc_type": "note"}), "lifecycle_state_not_applicable"
+        request = _force(metadata={"doc_type": "note"})
+        refusal = ("lifecycle_state_not_applicable", 409)
+        detail = {"current_state": "blocked", "doc_type": "note"}
     else:
-        await vault.metadata._update_metadata(vault.new, UpdateMetadataRequest(doc_type="note"))
-        request, code = _force(tier3_metadata={"ref": "R-1"}), "tier3_schema_violation"
+        # The payload fits the type the document had, and not the one it has now.
+        for doc_type in ("record", "note"):
+            await vault.metadata._update_metadata(
+                vault.new, UpdateMetadataRequest(doc_type=doc_type)
+            )
+        request = _force(tier3_metadata={"ref": "R-1"})
+        refusal, detail = ("tier3_schema_violation", 400), {"doc_type": "note"}
+    edited = await vault.store.get_document(vault.new)
     result = await outcome(vault.ingestion.ingest(request))
-    assert isinstance(result, SAGEError), reprlib.repr(result)
-    assert result.code == code
+    assert_refused(result, *refusal, **detail)
+    assert await vault.store.get_document(vault.new) == edited
 
 
 # --- Successors and moves --------------------------------------------------
@@ -220,9 +235,14 @@ async def test_new_successor_waits_out_another_successor(vault, monkeypatch):
         await queued_on(vault.ingestion._locks.lock(head.id), second)
     winner, loser = await outcome(first), await outcome(second)
     assert winner.is_new
-    assert isinstance(loser, SAGEError), reprlib.repr(loser)
-    assert loser.code == "stale_chain_head"
-    assert loser.detail["current_head_id"] == winner.document.id
+    assert_refused(
+        loser,
+        "stale_chain_head",
+        409,
+        predecessor_id=head.id,
+        expected_head_version=head.version_token,
+        current_head_id=winner.document.id,
+    )
     assert len(await vault.store.get_edges_by_target(head.id, "supersedes")) == 1
 
 
@@ -250,8 +270,16 @@ async def test_request_for_the_old_path_after_a_move_is_refused(vault):
     _seed_file(vault.root, "moved.md", "# new.md\n\nBody of new.md.")
     await vault.ingestion.ingest(_force("moved.md", document_id=vault.new))
     result = await outcome(vault.ingestion.ingest(_force("new.md")))
-    assert isinstance(result, SAGEError), reprlib.repr(result)
-    assert result.code == "force_reingest_path_mismatch"
+    assert_refused(
+        result,
+        "force_reingest_path_mismatch",
+        409,
+        existing_document_id=vault.new,
+        existing_source_path="moved.md",
+        new_source_path="new.md",
+    )
+    assert (await vault.store.get_document(vault.new)).source_path == "moved.md"
+    assert await _document_count(vault) == 2
 
 
 # --- Cancellation before the job is queued ---------------------------------
@@ -274,7 +302,6 @@ async def test_cancelled_recovery_releases_the_claim(vault, monkeypatch):
     writer.cancel()
     assert isinstance(await outcome(writer), asyncio.CancelledError)
     assert vault.new not in vault.ingestion._inflight, "a claim outlived its cancelled caller"
-    monkeypatch.undo()
     await vault.ingestion.recompute_pipeline(vault.new)
     await await_pipeline_idle(vault.store, vault.new, service=vault.ingestion)
 
@@ -295,6 +322,5 @@ async def test_cancelled_reuse_leaves_a_recoverable_document(vault, monkeypatch)
     stored = await vault.store.get_document(vault.new)
     assert stored.pipeline_status == "projection_complete"
     assert vault.new not in vault.ingestion._inflight
-    monkeypatch.undo()
     await vault.ingestion.recompute_pipeline(vault.new)
     await await_pipeline_idle(vault.store, vault.new, service=vault.ingestion)

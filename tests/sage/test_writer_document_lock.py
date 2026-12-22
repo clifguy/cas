@@ -1,22 +1,22 @@
-"""Metadata and lifecycle writers of one document, in both orders.
+"""Metadata and lifecycle writers that wait for each other.
 
-The first writer is held inside the per-document lock and the second is seen
-waiting for it, so the second always validates what the first committed.
+For two writers of one document, the first is held inside the per-document
+lock and the second is seen waiting for it, so the second validates what the
+first committed. Two documents that take one unique value wait in Postgres
+instead, on the unique index.
 """
 
 import asyncio
 import copy
-import reprlib
 from types import SimpleNamespace
 
 import pytest
 
-from sage.api.errors import SAGEError
 from sage.config import VaultConfig
 from sage.models.schemas import SetLifecycleRequest, Tier3Patch, UpdateMetadataRequest
 from sage.services.lifecycle import LifecycleService
 from sage.services.metadata import MetadataService
-from tests.helpers.writer_schedules import Seam, blocked_on, outcome, queued_on
+from tests.helpers.writer_schedules import Seam, assert_refused, blocked_on, outcome, queued_on
 from tests.sage.test_lifecycle_doc_type_scoping import WORK_ITEM, _doc, _scoped
 
 
@@ -63,11 +63,6 @@ async def _in_order(vault, monkeypatch, doc_id, first, second):
     return await outcome(leading), await outcome(following)
 
 
-def _assert_refused(result, code):
-    assert isinstance(result, SAGEError), reprlib.repr(result)
-    assert result.code == code
-
-
 @pytest.mark.parametrize("retype_first", [False, True])
 async def test_retype_and_scoped_transition(vault, monkeypatch, retype_first):
     doc_id = await vault.add("item", WORK_ITEM)
@@ -78,10 +73,16 @@ async def test_retype_and_scoped_transition(vault, monkeypatch, retype_first):
     assert not isinstance(first, Exception)
     stored = await vault.store.get_document(doc_id)
     if retype_first:
-        _assert_refused(second, "invalid_action")
+        assert_refused(second, "invalid_action", 400, attempted_action="block")
         assert (stored.doc_type, stored.lifecycle_status) == ("note", "active")
     else:
-        _assert_refused(second, "lifecycle_state_not_applicable")
+        assert_refused(
+            second,
+            "lifecycle_state_not_applicable",
+            409,
+            current_state="blocked",
+            doc_type="note",
+        )
         assert (stored.doc_type, stored.lifecycle_status) == (WORK_ITEM, "blocked")
 
 
@@ -98,10 +99,17 @@ async def test_retype_and_typed_metadata(vault, monkeypatch, retype_first):
     assert not isinstance(first, Exception)
     stored = await vault.store.get_document(doc_id)
     if retype_first:
-        _assert_refused(second, "tier3_schema_violation")
+        assert_refused(second, "tier3_schema_violation", 400, doc_type="report")
         assert (stored.doc_type, stored.tier3_metadata) == ("report", {"ref": "R-1"})
     else:
-        _assert_refused(second, "tier3_doc_type_change_stale_keys")
+        assert_refused(
+            second,
+            "tier3_doc_type_change_stale_keys",
+            400,
+            previous_doc_type="record",
+            new_doc_type="report",
+            stale_keys=["note"],
+        )
         assert stored.tier3_metadata == {"ref": "R-1", "note": "kept"}
         assert stored.doc_type == "record"
 
@@ -120,9 +128,16 @@ async def test_version_check_sees_the_write_it_waited_for(vault, monkeypatch, fi
     )
     leading, following = await _in_order(vault, monkeypatch, doc_id, first, second)
     assert not isinstance(leading, Exception)
-    _assert_refused(following, "stale_read")
-    assert following.detail["expected_version"] == token
-    assert (await vault.store.get_document(doc_id)).title != "Second"
+    stored = await vault.store.get_document(doc_id)
+    assert_refused(
+        following,
+        "stale_read",
+        409,
+        document_id=doc_id,
+        expected_version=token,
+        current_version=stored.version_token,
+    )
+    assert stored.title != "Second"
 
 
 @pytest.mark.parametrize("route", ["patch", "retype"])
@@ -138,11 +153,20 @@ async def test_competing_unique_values_admit_one(vault, monkeypatch, route):
         ]
         update = UpdateMetadataRequest(tier3_metadata=Tier3Patch(set={"ref": "R-1"}))
     follow = update if route == "patch" else UpdateMetadataRequest(doc_type="record")
+    before = await vault.store.get_document(ids[1])
     seam = Seam(monkeypatch, vault.store, "_exec_update_document", after=True)
     async with seam.holding(vault.metadata._update_metadata(ids[0], update)) as leading:
         following = asyncio.create_task(vault.metadata._update_metadata(ids[1], follow))
         await blocked_on(vault.store, seam.backend_pid, following)
     assert not isinstance(await outcome(leading), Exception)
-    refused = await outcome(following)
-    _assert_refused(refused, "tier3_unique_constraint_violation")
-    assert refused.detail["existing_document_id"] == ids[0]
+    assert_refused(
+        await outcome(following),
+        "tier3_unique_constraint_violation",
+        409,
+        doc_type="record",
+        field="ref",
+        colliding_value="R-1",
+        existing_document_id=ids[0],
+    )
+    assert (await vault.store.get_document(ids[0])).tier3_metadata == {"ref": "R-1"}
+    assert await vault.store.get_document(ids[1]) == before
