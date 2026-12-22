@@ -120,7 +120,7 @@ async def queued_on(lock: asyncio.Lock, writer: asyncio.Task) -> None:
         assert lock.locked(), "the first writer does not hold the lock"
         async with asyncio.timeout(LIMIT):
             while not writer.done():
-                if any(not waiter.done() for waiter in lock._waiters or ()):
+                if writer._fut_waiter is not None and writer._fut_waiter in (lock._waiters or ()):
                     return
                 await asyncio.sleep(0)
         await writer

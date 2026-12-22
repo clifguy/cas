@@ -1,4 +1,8 @@
-"""Forced re-ingests that overlap another writer of the document they reuse."""
+"""Forced re-ingests beside other writers of the document they reuse.
+
+Some cases overlap two writers, some run the same calls in sequence, and two
+cancel a single writer before its job is queued.
+"""
 
 import asyncio
 import copy
@@ -14,10 +18,17 @@ from sage.models.schemas import (
     UpdateMetadataRequest,
 )
 from sage.services.metadata import MetadataService
-from tests.helpers.pipeline_wait import await_pipeline_idle
+from tests.helpers.pipeline_wait import TERMINAL_PIPELINE_STATES, await_pipeline_idle
 from tests.helpers.writer_schedules import Seam, assert_refused, outcome, queued_on
 from tests.sage.test_lifecycle_doc_type_scoping import WORK_ITEM, _scoped
 from tests.sage.test_supersede_precondition_table_driven import _build_services, _seed_file
+
+
+async def _processed(store, ingestion, doc_id):
+    """Wait until the document's pipeline has succeeded; a failed one times out."""
+    await await_pipeline_idle(
+        store, doc_id, service=ingestion, accept=TERMINAL_PIPELINE_STATES - {"failed"}
+    )
 
 
 @pytest.fixture
@@ -61,7 +72,7 @@ async def vault(
                 source=name, source_type=SourceType.MARKDOWN, metadata={"doc_type": WORK_ITEM}
             )
         )
-        await await_pipeline_idle(graph_store, result.document.id, service=ingestion)
+        await _processed(graph_store, ingestion, result.document.id)
         ids.append(result.document.id)
     try:
         yield SimpleNamespace(
@@ -154,7 +165,7 @@ async def test_predecessor_lost_before_the_reuse_write_names_the_recovery(
     assert "run recompute_pipeline on it" in result.message
     assert await vault.store.find_edge_by_natural_key(vault.new, vault.old, "supersedes") is None
     await vault.ingestion.recompute_pipeline(vault.new)
-    await await_pipeline_idle(vault.store, vault.new, service=vault.ingestion)
+    await _processed(vault.store, vault.ingestion, vault.new)
 
 
 # --- Competing edits of the reused document --------------------------------
@@ -204,7 +215,7 @@ async def test_forced_update_of_the_head_ends_as_if_the_successor_landed_first(
             # Its pipeline stamps status under the lock the successor holds.
             await vault.ingestion.ingest(forced, wait_for_pipeline=False)
         result = await writer
-        await await_pipeline_idle(vault.store, head.id, service=vault.ingestion)
+        await _processed(vault.store, vault.ingestion, head.id)
     else:
         result = await vault.ingestion.ingest(successor)
         await vault.ingestion.ingest(forced)
@@ -260,7 +271,7 @@ async def test_request_for_the_old_path_does_not_undo_a_pinned_move(vault, monke
     else:
         await vault.ingestion.ingest(stay)
         await vault.ingestion.ingest(move)
-    await await_pipeline_idle(vault.store, vault.new, service=vault.ingestion)
+    await _processed(vault.store, vault.ingestion, vault.new)
     stored = await vault.store.get_document(vault.new)
     assert (stored.source_path, stored.title) == ("moved.md", "Renamed")
     assert await _document_count(vault) == 2
@@ -303,7 +314,7 @@ async def test_cancelled_recovery_releases_the_claim(vault, monkeypatch):
     assert isinstance(await outcome(writer), asyncio.CancelledError)
     assert vault.new not in vault.ingestion._inflight, "a claim outlived its cancelled caller"
     await vault.ingestion.recompute_pipeline(vault.new)
-    await await_pipeline_idle(vault.store, vault.new, service=vault.ingestion)
+    await _processed(vault.store, vault.ingestion, vault.new)
 
 
 async def test_cancelled_reuse_leaves_a_recoverable_document(vault, monkeypatch):
@@ -323,4 +334,4 @@ async def test_cancelled_reuse_leaves_a_recoverable_document(vault, monkeypatch)
     assert stored.pipeline_status == "projection_complete"
     assert vault.new not in vault.ingestion._inflight
     await vault.ingestion.recompute_pipeline(vault.new)
-    await await_pipeline_idle(vault.store, vault.new, service=vault.ingestion)
+    await _processed(vault.store, vault.ingestion, vault.new)
