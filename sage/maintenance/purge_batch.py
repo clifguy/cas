@@ -66,7 +66,9 @@ async def purge_batch(
     effective_until = until if until is not None else datetime.now(timezone.utc)
     targets = await graph_store.find_documents_ingested_between(since, effective_until)
 
-    print(f"Window:       [{since.isoformat()}, {effective_until.isoformat()})")
+    # Shown in UTC, as each target's created_at is, so the two can be compared.
+    shown = [bound.astimezone(timezone.utc).isoformat() for bound in (since, effective_until)]
+    print(f"Window:       [{shown[0]}, {shown[1]})")
     print(f"Reason:       {reason}")
     print(f"Target count: {len(targets)}")
     print()

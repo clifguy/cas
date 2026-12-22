@@ -1678,8 +1678,9 @@ class GraphStore(ABC):
 
         Selects on ``created_at`` (ingest time): lower bound inclusive, upper
         bound exclusive (``since <= created_at < until``). ``until=None``
-        leaves the window open at the top. Results are ordered by
-        ``created_at`` ascending.
+        leaves the window open at the top. Bounds are timezone-aware and are
+        compared as instants, whatever offset they carry. Results are ordered
+        by ``created_at`` ascending.
         """
 
     # --- Staging edges ---

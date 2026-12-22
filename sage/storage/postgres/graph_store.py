@@ -1477,7 +1477,18 @@ class PostgresGraphStore(GraphStore):
             return edge, True
 
     async def _exec_insert_edge(self, conn: Any, edge: Edge) -> None:
-        """Issue the INSERT for an edge on ``conn`` without committing."""
+        """Issue the INSERT for an edge on ``conn`` without committing.
+
+        A ``supersedes`` edge also clears its target's chain-head flag, through
+        a trigger. The target's row is locked before the edge is written, so
+        every writer of a supersession takes the two in the same order.
+        """
+        if edge.edge_type == EdgeType.SUPERSEDES and edge.target_id is not None:
+            # NO KEY, the strength of the trigger's own UPDATE: a plain FOR
+            # UPDATE would hold up every other edge naming this document.
+            await conn.execute(
+                "SELECT 1 FROM documents WHERE id = %s FOR NO KEY UPDATE", (edge.target_id,)
+            )
         await conn.execute(
             """INSERT INTO edges (
                 id, source_id, target_id, edge_type, resolution_policy,
@@ -2053,6 +2064,13 @@ class PostgresGraphStore(GraphStore):
                 async with observed_context(
                     conn.transaction(), "graph.begin", "graph.commit", "graph.rollback"
                 ):
+                    # The documents row is locked before any dependent row, as an
+                    # update of the document locks it. FOR UPDATE also waits for
+                    # an uncommitted edge naming the document, whose foreign key
+                    # holds the row, so the deletes below see that edge.
+                    await conn.execute(
+                        "SELECT 1 FROM documents WHERE id = %s FOR UPDATE", (document_id,)
+                    )
                     # Edges and staging edges reference documents with no ON
                     # DELETE CASCADE, so they must go before the documents row
                     # or the delete is FK-blocked. document_tags cascades, but
@@ -2076,22 +2094,15 @@ class PostgresGraphStore(GraphStore):
         self, since: datetime, until: datetime | None = None
     ) -> list[Document]:
         with self._query_timer.measure("find_documents_ingested_between"):
-            # created_at is stored as an ISO-8601 UTC string (see insert_document
-            # and get_last_ingestion_at); consistent-format ISO strings compare
-            # lexicographically in chronological order, so the window bounds are
-            # bound as isoformat strings.
-            if until is None:
-                rows = await self._fetch_rows(
-                    "SELECT * FROM documents WHERE created_at >= %s "  # noqa: S608 -- module constant; values are %s
-                    f"ORDER BY created_at{_ORDER_TIEBREAK}",
-                    (since.isoformat(),),
-                )
-            else:
-                rows = await self._fetch_rows(
-                    "SELECT * FROM documents WHERE created_at >= %s AND created_at < %s "  # noqa: S608 -- module constant; values are %s
-                    f"ORDER BY created_at{_ORDER_TIEBREAK}",
-                    (since.isoformat(), until.isoformat()),
-                )
+            # created_at is stored as ISO-8601 text but compared as an instant.
+            # Text order depends on the bound's own offset and, under a locale
+            # collation, on whether either side has a fraction of a second.
+            rows = await self._fetch_rows(
+                "SELECT * FROM documents WHERE created_at::timestamptz >= %s "  # noqa: S608 -- module constant; values are %s
+                "AND (%s::timestamptz IS NULL OR created_at::timestamptz < %s) "
+                f"ORDER BY created_at::timestamptz{_ORDER_TIEBREAK}",
+                (since, until, until),
+            )
             return [self._row_to_document(r) for r in rows]
 
     # ------------------------------------------------------------------
