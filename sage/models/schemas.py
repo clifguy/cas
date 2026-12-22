@@ -6037,6 +6037,15 @@ class SourceDriftAcceptanceRequest(BaseModel):
         description="Operator's nonblank explanation for accepting the retained bytes."
     )
 
+    reprocessing_decision: str | None = Field(
+        default=None,
+        max_length=512,
+        description=(
+            "Separate operator reason authorizing one fresh bounded allowance "
+            "after confirmed exhaustion."
+        ),
+    )
+
 
 class SourceDriftAcceptance(BaseModel):
     acceptance_token: str = Field(description="Stable receipt token for this acceptance decision.")

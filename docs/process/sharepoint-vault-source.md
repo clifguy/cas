@@ -445,10 +445,28 @@ Acceptance changes the stored baseline and records who accepted it, when and why
 The retained file and original ingest digest stay intact. A pending rebuild
 keeps serving the previous projection until the replacement is ready. Read the
 latest receipt through the preview to distinguish a pending, failed or complete
-rebuild. A failed or interrupted rebuild can be retried with the original review
-while the approved bytes and document still match. If the file changes again,
-review the new bytes separately. Integrity verification checks the stored
-baseline and can pass while rebuilding remains pending.
+rebuild. Retry a failed or interrupted rebuild with the original review while
+the approved bytes and document still match. A running rebuild renews its lease.
+After an abrupt process loss, allow up to two minutes for the lease to expire
+before retrying. The lease is released immediately when cancellation settles.
+
+If the receipt reports an exhausted processing allowance, add
+`reprocessing_decision` with a separate reason authorizing one fresh bounded
+allowance for that review. The original acceptance and the previous accounting
+remain in the audit. Ordinary retries retain their charges and reuse completed
+work. Integrity verification checks the stored baseline and can pass while
+rebuilding remains pending.
+
+If an accepted copy drifts again, distinguish the ingest original from the
+last accepted copy. `restore_vault_source_file` proves the ingest original.
+To recover the last accepted copy, have the source-store operator restore the
+saved copy using the store's version history if available. Verify that its
+digest matches the accepted baseline and retry an incomplete rebuild with the
+recorded review. If you restore the ingest original to a document whose
+baseline is a later accepted digest, verification can report a mismatch after
+the restore. Preview the restored bytes and explicitly accept them to bring the
+baseline and derived results back into agreement. For a substantive new
+revision, supersede the document.
 
 ### 6.3 Restart the SAGE container
 

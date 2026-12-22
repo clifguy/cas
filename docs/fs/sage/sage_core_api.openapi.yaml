@@ -4220,7 +4220,9 @@ paths:
         owner. Rebuilds derived artifacts from the exact reviewed bytes. The file and original
         ingest digest stay intact. Poll the preview for pending, failed or complete. Retry with the
         same review after failure or interruption. Restore recoverable originals or supersede a
-        substantive revision.
+        substantive revision. If the rebuild's allowance is exhausted, supply
+        a separate ``reprocessing_decision`` to authorize one fresh bounded allowance.
+        After an abrupt process loss, retry once the ownership lease has expired.
       tags: [Maintenance]
       parameters:
         - $ref: "#/components/parameters/VaultId"
@@ -10567,6 +10569,11 @@ components:
         reason:
           description: "Operator's nonblank explanation for accepting the retained bytes."
           type: string
+
+        reprocessing_decision:
+          type: [string, "null"]
+          maxLength: 512
+          description: Separate operator reason authorizing one fresh bounded allowance after confirmed exhaustion.
 
     SourceDriftAcceptance:
       type: object

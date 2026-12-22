@@ -345,6 +345,7 @@ async def update_accepted_source_drift(
         confirmed=body.confirmed,
         reason=body.reason,
         actor=service.source_drift_actor(),
+        reprocessing_decision=body.reprocessing_decision,
     )
 
 

@@ -2891,6 +2891,9 @@ def register_sage_tools(
         ],
         confirmed: model_param(StrictBool, SourceDriftAcceptanceRequest, "confirmed"),
         reason: model_param(str, SourceDriftAcceptanceRequest, "reason"),
+        reprocessing_decision: model_param(
+            str | None, SourceDriftAcceptanceRequest, "reprocessing_decision"
+        ) = None,
     ) -> dict:
         """Accept the exact reviewed bytes as a document's retained copy.
 
@@ -2900,7 +2903,9 @@ def register_sage_tools(
         owner. Rebuilds derived artifacts from the exact reviewed bytes. The file and original
         ingest digest stay intact. Poll the preview for pending, failed or complete. Retry with the
         same review after failure or interruption. Restore recoverable originals or supersede a
-        substantive revision.
+        substantive revision. If the rebuild's allowance is exhausted, supply
+        a separate ``reprocessing_decision`` to authorize one fresh bounded allowance.
+        After an abrupt process loss, retry once the ownership lease has expired.
 
         Error modes:
         - 400: ``invalid_vault_id``, ``invalid_document_id``, ``invalid_sha256``
@@ -2918,7 +2923,10 @@ def register_sage_tools(
                 raise RuntimeError("maintenance service is unavailable")
             try:
                 body = SourceDriftAcceptanceRequest(
-                    review=review, confirmed=confirmed, reason=reason
+                    review=review,
+                    confirmed=confirmed,
+                    reason=reason,
+                    reprocessing_decision=reprocessing_decision,
                 )
             except ValidationError as exc:
                 raise validation_error_envelope(
@@ -2930,6 +2938,7 @@ def register_sage_tools(
                 confirmed=body.confirmed,
                 reason=body.reason,
                 actor=service.source_drift_actor(),
+                reprocessing_decision=body.reprocessing_decision,
             )
             return serialize(result)
         except (SAGEError, ValueError) as e:

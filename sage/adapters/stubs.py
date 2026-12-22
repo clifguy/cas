@@ -290,6 +290,7 @@ class StubContentStore(ContentStore):
         max_calls: int,
         max_input: int,
         max_output: int,
+        reviewed: bool = False,
     ) -> str:
         from sage.models.abstraction_evidence import reserve_generation
 
@@ -303,6 +304,7 @@ class StubContentStore(ContentStore):
                 max_calls=max_calls,
                 max_input=max_input,
                 max_output=max_output,
+                **({"reviewed": True} if reviewed else {}),
             )
         doc = await self._processing_store.get_document(document_id)
         if doc.processing_coverage.attempt != attempt:
@@ -423,6 +425,36 @@ class StubContentStore(ContentStore):
             self._embedding_accounting.pop(document_id, None)
             self._embedding_authorizations[document_id] = decision
         return True
+
+    async def read_reviewed_abstract(self, receipt: str, scope: str) -> dict | None:
+        if self._processing_delegate is None:
+            raise NotImplementedError
+        return await self._processing_delegate.read_reviewed_abstract(receipt, scope)
+
+    async def save_reviewed_abstract(
+        self, document_id: str, attempt: int, scope: str, work: dict
+    ) -> bool:
+        if self._processing_delegate is None:
+            raise NotImplementedError
+        return await self._processing_delegate.save_reviewed_abstract(
+            document_id, attempt, scope, work
+        )
+
+    async def read_reviewed_vectors(
+        self, receipt: str, scope: str, inputs: list[str]
+    ) -> dict[str, list[float]]:
+        if self._processing_delegate is None:
+            raise NotImplementedError
+        return await self._processing_delegate.read_reviewed_vectors(receipt, scope, inputs)
+
+    async def save_reviewed_vectors(
+        self, document_id: str, attempt: int, scope: str, vectors: dict[str, list[float]]
+    ) -> bool:
+        if self._processing_delegate is None:
+            raise NotImplementedError
+        return await self._processing_delegate.save_reviewed_vectors(
+            document_id, attempt, scope, vectors
+        )
 
     async def publish_embedding_increment(
         self,
@@ -1457,7 +1489,9 @@ class StubGraphStore(GraphStore):
             if doc_id in self._docs
         }
 
-    async def source_drift_acceptance(self, document_id: str) -> SourceDriftAcceptance | None:
+    async def source_drift_acceptance(
+        self, document_id: str, *, attempt: int | None = None
+    ) -> SourceDriftAcceptance | None:
         return None
 
     async def admit_source_drift(
@@ -1467,12 +1501,20 @@ class StubGraphStore(GraphStore):
         actor: str,
         reason: str,
         expected_attempt: int,
-        verified_snapshot: Callable[[], Awaitable[None]],
+        lease_owner: str,
+        verified_snapshot: Callable[[], Awaitable[bool]],
+        reprocessing_decision: str | None = None,
     ) -> tuple[SourceDriftAcceptance, int | None] | None:
         raise self._unsupported("admit_source_drift")
 
     async def fail_source_drift(self, document_id: str, attempt: int, error: str) -> None:
         raise self._unsupported("fail_source_drift")
+
+    async def renew_source_drift_lease(self, document_id: str, owner: str) -> bool:
+        raise self._unsupported("renew_source_drift_lease")
+
+    async def release_source_drift_lease(self, document_id: str, owner: str) -> None:
+        raise self._unsupported("release_source_drift_lease")
 
     async def clear_reprojection_skip(self, document_id: str) -> None:
         self._reprojection_skips.pop(document_id, None)

@@ -992,15 +992,27 @@ class MaintenanceService:
         confirmed: bool,
         reason: str,
         actor: str,
+        reprocessing_decision: str | None = None,
     ) -> SourceDriftAcceptance:
-        if confirmed is not True or not reason.strip():
+        if (
+            confirmed is not True
+            or not reason.strip()
+            or (
+                reprocessing_decision is not None
+                and not 1 <= len(reprocessing_decision.strip()) <= 512
+            )
+        ):
             raise SourceDriftDecisionError()
         if self._vault_id != review.vault_id or document_id != review.document_id:
             raise SourceDriftConflictError(document_id, "review target differs")
         if self._ingestion is None:
             raise SourceDriftConflictError(document_id, "source rebuild is unavailable")
         return await self._ingestion.accept_source_drift(
-            review, actor=actor, reason=reason.strip(), store=self._vault_source_store()
+            review,
+            actor=actor,
+            reason=reason.strip(),
+            store=self._vault_source_store(),
+            reprocessing_decision=reprocessing_decision.strip() if reprocessing_decision else None,
         )
 
     def _check_document_source_file(

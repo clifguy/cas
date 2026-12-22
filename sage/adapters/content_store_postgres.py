@@ -33,6 +33,7 @@ from datetime import datetime, timedelta, timezone
 from functools import wraps
 from typing import TYPE_CHECKING
 
+from psycopg import AsyncConnection
 from psycopg import sql as pg_sql
 from psycopg.errors import ProgramLimitExceeded, UndefinedObject
 from psycopg.types.json import Jsonb
@@ -728,6 +729,7 @@ class PostgresContentStore(ContentStore):
         max_calls: int,
         max_input: int,
         max_output: int,
+        reviewed: bool = False,
     ) -> str:
         from sage.models.abstraction_evidence import reserve_generation
 
@@ -739,7 +741,9 @@ class PostgresContentStore(ContentStore):
                     (document_id, attempt),
                 )
             ).fetchone()
-            if row is None:
+            if row is None or (
+                reviewed and await self._active_reviewed_receipt(conn, document_id, attempt) is None
+            ):
                 return "stale"
             if row[1] != identity.source_hash:
                 return "scope_changed"
@@ -822,12 +826,7 @@ class PostgresContentStore(ContentStore):
             if retry_unpublished:
                 # A new attempt may replace a candidate that never became served.
                 # Charge every retry against the same source budget.
-                receipt = await conn.execute(
-                    "SELECT 1 FROM source_drift_acceptances "
-                    "WHERE document_id = %s AND attempt = %s AND status = 'pending'",
-                    (document_id, attempt),
-                )
-                if await receipt.fetchone() is None:
+                if await self._active_reviewed_receipt(conn, document_id, attempt) is None:
                     return "stale"
             previous_attempts = ledger.get("reviewed_attempts", {})
             retry = key in ledger["inputs"]
@@ -851,6 +850,76 @@ class PostgresContentStore(ContentStore):
                 (Jsonb(ledger), document_id),
             )
             return "admitted"
+
+    async def _active_reviewed_receipt(
+        self, conn: AsyncConnection, document_id: str, attempt: int
+    ) -> str | None:
+        result = await conn.execute(
+            "SELECT a.acceptance_token FROM documents d JOIN source_drift_acceptances a "
+            "ON a.document_id = d.id WHERE d.id = %s AND a.attempt = %s "
+            "AND (d.processing_coverage->>'attempt')::bigint = a.attempt "
+            "AND d.version_token = a.reviewed_version + 1 "
+            "AND d.stored_content_hash = a.review->>'observed_content_hash' "
+            "AND a.status = 'pending' AND a.lease_until > clock_timestamp() FOR UPDATE OF d",
+            (document_id, attempt),
+        )
+        row = await result.fetchone()
+        return row[0] if row else None
+
+    async def read_reviewed_abstract(self, receipt: str, scope: str) -> dict | None:
+        rows = await self._fetchall(
+            "SELECT abstract_work->'work' FROM source_drift_acceptances "
+            "WHERE acceptance_token = %s AND abstract_work->>'scope' = %s",
+            (receipt, scope),
+        )
+        return rows[0][0] if rows else None
+
+    async def save_reviewed_abstract(
+        self, document_id: str, attempt: int, scope: str, work: dict
+    ) -> bool:
+        async with self._pool.connection() as conn, conn.transaction():
+            receipt = await self._active_reviewed_receipt(conn, document_id, attempt)
+            if receipt is None:
+                return False
+            await conn.execute(
+                "UPDATE source_drift_acceptances SET abstract_work = %s "
+                "WHERE acceptance_token = %s",
+                (Jsonb({"scope": scope, "work": work}), receipt),
+            )
+            return True
+
+    async def read_reviewed_vectors(
+        self, receipt: str, scope: str, inputs: list[str]
+    ) -> dict[str, list[float]]:
+        if len(inputs) > 4096:
+            raise ValueError("too many selected reviewed embedding inputs")
+        rows = await self._fetchall(
+            "SELECT input_hash, embedding FROM source_drift_vectors "
+            "WHERE acceptance_token = %s AND scope = %s AND input_hash = ANY(%s)",
+            (receipt, scope, inputs),
+        )
+        return {
+            key: vector.tolist() if hasattr(vector, "tolist") else list(vector)
+            for key, vector in rows
+        }
+
+    async def save_reviewed_vectors(
+        self, document_id: str, attempt: int, scope: str, vectors: dict[str, list[float]]
+    ) -> bool:
+        if len(vectors) > 32:
+            raise ValueError("reviewed embedding increment exceeds provider window")
+        async with self._pool.connection() as conn, conn.transaction():
+            receipt = await self._active_reviewed_receipt(conn, document_id, attempt)
+            if receipt is None:
+                return False
+            async with conn.cursor() as cursor:
+                await cursor.executemany(
+                    "INSERT INTO source_drift_vectors "
+                    "(acceptance_token, scope, input_hash, embedding) VALUES (%s,%s,%s,%s) "
+                    "ON CONFLICT (acceptance_token, scope, input_hash) DO NOTHING",
+                    [(receipt, scope, key, vector) for key, vector in vectors.items()],
+                )
+            return True
 
     async def read_embedding_vectors(
         self, document_id: str, indices: list[int]
@@ -1064,16 +1133,30 @@ class PostgresContentStore(ContentStore):
                 acceptance_token = accepted_source.acceptance_token
                 observed_hash = accepted_source.observed_hash
                 accepted = await conn.execute(
-                    "UPDATE source_drift_acceptances AS a SET status = 'complete', error = NULL "
+                    "UPDATE source_drift_acceptances AS a SET status = 'complete', error = NULL, "
+                    "lease_owner = NULL, lease_until = NULL, abstract_work = NULL "
                     "FROM documents AS d WHERE a.acceptance_token = %s AND a.document_id = %s "
                     "AND d.id = a.document_id AND a.attempt = %s AND a.status = 'pending' "
+                    "AND a.lease_owner = %s AND a.lease_until > clock_timestamp() "
                     "AND d.version_token = a.reviewed_version + 1 "
                     "AND d.stored_content_hash = %s "
                     "AND a.review->>'observed_content_hash' = %s",
-                    (acceptance_token, document_id, attempt, observed_hash, observed_hash),
+                    (
+                        acceptance_token,
+                        document_id,
+                        attempt,
+                        accepted_source.lease_owner,
+                        observed_hash,
+                        observed_hash,
+                    ),
                 )
                 if not accepted.rowcount:
                     return False
+                await conn.execute(
+                    "DELETE FROM source_drift_vectors WHERE acceptance_token = %s",
+                    (acceptance_token,),
+                )
+                media = accepted_source.media_properties
                 terminal = (
                     "abstraction_complete"
                     if semantic_abstract is not None or abstraction_quality is not None
@@ -1081,10 +1164,12 @@ class PostgresContentStore(ContentStore):
                 )
                 await conn.execute(
                     "UPDATE documents SET pipeline_status = %s, pipeline_error = NULL, "
-                    "adapter_version = %s, projected_at = %s, updated_at = %s WHERE id = %s",
+                    "adapter_version = %s, media_properties = %s, projected_at = %s, "
+                    "updated_at = %s WHERE id = %s",
                     (
                         terminal,
                         accepted_source.adapter_version,
+                        Jsonb(media.model_dump(mode="json", exclude_none=True)) if media else None,
                         datetime.now(timezone.utc).isoformat(),
                         datetime.now(timezone.utc).isoformat(),
                         document_id,
@@ -1130,7 +1215,8 @@ class PostgresContentStore(ContentStore):
                     abstraction_quality or AbstractionQuality()
                 ).model_dump(mode="json")
             if accepted_source is not None and semantic_abstract is None:
-                changes["abstraction_quality"] = AbstractionQuality().model_dump(mode="json")
+                if abstraction_quality is None:
+                    changes["abstraction_quality"] = AbstractionQuality().model_dump(mode="json")
                 changes["served_abstraction_generation"] = None
             if abstraction_quality is not None and semantic_abstract is None:
                 changes["served_abstraction_generation"] = None

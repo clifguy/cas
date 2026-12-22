@@ -39,6 +39,7 @@ from sage.adapters.interfaces import (
     ALL_FACET_FIELDS,
     DOCUMENT_FACET_FIELDS,
     NON_CANONICAL_SOURCE_PATH_PATTERN,
+    REVIEWED_SOURCE_ALLOWANCE_EXHAUSTED,
     TIER3_FIELD_PREFIX,
     EdgeTypeNotDefined,
     EdgeTypeNotWritable,
@@ -2042,11 +2043,13 @@ class PostgresGraphStore(GraphStore):
             )
             return {row["id"]: row["passage_division_examined"] for row in rows}
 
-    async def source_drift_acceptance(self, document_id: str) -> SourceDriftAcceptance | None:
+    async def source_drift_acceptance(
+        self, document_id: str, *, attempt: int | None = None
+    ) -> SourceDriftAcceptance | None:
         row = await self._fetch_one(
             "SELECT * FROM source_drift_acceptances WHERE document_id = %s "
-            "ORDER BY reviewed_version DESC LIMIT 1",
-            (document_id,),
+            "AND (%s::bigint IS NULL OR attempt = %s) ORDER BY reviewed_version DESC LIMIT 1",
+            (document_id, attempt, attempt),
         )
         return SourceDriftAcceptance.model_validate(row) if row else None
 
@@ -2057,7 +2060,9 @@ class PostgresGraphStore(GraphStore):
         actor: str,
         reason: str,
         expected_attempt: int,
-        verified_snapshot: Callable[[], Awaitable[None]],
+        lease_owner: str,
+        verified_snapshot: Callable[[], Awaitable[bool]],
+        reprocessing_decision: str | None = None,
     ) -> tuple[SourceDriftAcceptance, int | None] | None:
         async with self._pool.connection() as conn, conn.transaction():
             async with conn.cursor(row_factory=dict_row) as cur:
@@ -2068,53 +2073,89 @@ class PostgresGraphStore(GraphStore):
                 if row is None:
                     return None
                 current = self._row_to_document(row)
+                if current.processing_coverage.attempt != expected_attempt:
+                    return None
                 await cur.execute(
-                    "SELECT * FROM source_drift_acceptances WHERE document_id = %s "
-                    "ORDER BY reviewed_version DESC LIMIT 1",
+                    "SELECT *, lease_until > clock_timestamp() AS lease_live "
+                    "FROM source_drift_acceptances WHERE document_id = %s "
+                    "ORDER BY reviewed_version DESC LIMIT 1 FOR UPDATE",
                     (current.id,),
                 )
                 audit = await cur.fetchone()
-                replay = (
-                    audit is not None
-                    and SourceDriftReview.model_validate(audit["review"]) == review
+                prior_review = SourceDriftReview.model_validate(audit["review"]) if audit else None
+                replay = prior_review == review
+                prior_pending = audit is not None and audit["status"] == "pending"
+                prior_current = prior_pending and audit["attempt"] == expected_attempt
+                if prior_current and audit["lease_live"]:
+                    return None
+                prior_matches_record = bool(
+                    prior_review is not None
+                    and row["version_token"] == audit["reviewed_version"] + 1
+                    and current.source_path == prior_review.source_path
+                    and current.lifecycle_status == prior_review.lifecycle_status
+                    and current.source_content_hash == prior_review.source_content_hash
+                    and current.stored_content_hash == prior_review.observed_content_hash
                 )
-                if (
-                    current.processing_coverage.attempt != expected_attempt
+                if prior_pending and (not prior_current or not prior_matches_record):
+                    await self._settle_source_drift(
+                        conn, current.id, audit["attempt"], "reviewed source record changed"
+                    )
+                if replay:
+                    if not prior_matches_record or (
+                        audit["status"] != "complete" and audit["attempt"] != expected_attempt
+                    ):
+                        return None
+                    exhausted = (
+                        audit["status"] == "failed"
+                        and audit["error"] == REVIEWED_SOURCE_ALLOWANCE_EXHAUSTED
+                    )
+                    if exhausted != (reprocessing_decision is not None):
+                        return None
+                elif (
+                    reprocessing_decision is not None
+                    or current.version_token != review.version_token
                     or current.source_path != review.source_path
                     or current.lifecycle_status != review.lifecycle_status
                     or current.source_content_hash != review.source_content_hash
-                    or review.observed_content_hash is None
-                ):
-                    return None
-                if replay:
-                    if (
-                        row["version_token"] != audit["reviewed_version"] + 1
-                        or current.stored_content_hash != review.observed_content_hash
-                    ):
-                        return None
-                elif (
-                    current.version_token != review.version_token
                     or current.stored_content_hash != review.stored_content_hash
                     or (current.stored_content_hash or current.source_content_hash)
                     != review.expected_content_hash
+                    or review.observed_content_hash is None
                     or review.expected_content_hash == review.observed_content_hash
-                    or current.pipeline_status not in TERMINAL_PIPELINE_STATUS_VALUES
+                    or (
+                        not prior_current
+                        and current.pipeline_status not in TERMINAL_PIPELINE_STATUS_VALUES
+                    )
                 ):
                     return None
-                await verified_snapshot()
+
+                if not await verified_snapshot():
+                    if replay and prior_current:
+                        await self._settle_source_drift(
+                            conn,
+                            current.id,
+                            expected_attempt,
+                            "retained source changed after acceptance",
+                        )
+                    return None
                 if replay and audit["status"] == "complete":
                     return SourceDriftAcceptance.model_validate(audit), None
+                if prior_current and not replay:
+                    await self._settle_source_drift(
+                        conn,
+                        current.id,
+                        expected_attempt,
+                        "retained source changed after acceptance",
+                    )
                 updates = {
                     "stored_content_hash": review.observed_content_hash,
                     "pipeline_status": PipelineStatus.PROJECTION_COMPLETE.value,
                     "pipeline_error": None,
                 }
                 if not replay:
-                    updates.update(
-                        reprojection_skipped=None,
-                        passage_division_examined=None,
-                        embedding_accounting=None,
-                    )
+                    updates.update(reprojection_skipped=None, passage_division_examined=None)
+                if not replay or reprocessing_decision is not None:
+                    updates["embedding_accounting"] = None
                 changed = await self._exec_update_document(
                     conn,
                     current.id,
@@ -2126,23 +2167,43 @@ class PostgresGraphStore(GraphStore):
                 if not changed:
                     return None
                 attempt = expected_attempt + 1
-                if replay:
-                    await cur.execute(
-                        "UPDATE source_drift_acceptances SET attempt = %s, status = 'pending', "
-                        "error = NULL WHERE acceptance_token = %s RETURNING *",
-                        (attempt, audit["acceptance_token"]),
-                    )
-                else:
+                if not replay or reprocessing_decision is not None:
                     await cur.execute(
                         "UPDATE documents SET abstraction_state = abstraction_state - 'accounting' "
                         "WHERE id = %s",
                         (current.id,),
                     )
+                if replay:
+                    if reprocessing_decision is not None:
+                        work = row["abstraction_state"] or {}
+                        decision = {
+                            "actor": actor,
+                            "reason": reprocessing_decision,
+                            "previous_attempt": expected_attempt,
+                            "embedding_accounting": row["embedding_accounting"],
+                            "abstraction_accounting": work.get("accounting"),
+                        }
+                        await cur.execute(
+                            "UPDATE source_drift_acceptances SET reprocessing_decisions = "
+                            "COALESCE(reprocessing_decisions, '[]'::jsonb) || "
+                            "jsonb_build_array(%s::jsonb || "
+                            "jsonb_build_object('at', clock_timestamp())) "
+                            "WHERE acceptance_token = %s",
+                            (Jsonb(decision), audit["acceptance_token"]),
+                        )
+                    await cur.execute(
+                        "UPDATE source_drift_acceptances SET attempt = %s, status = 'pending', "
+                        "error = NULL, lease_owner = %s, lease_until = clock_timestamp() "
+                        "+ interval '2 minutes' WHERE acceptance_token = %s RETURNING *",
+                        (attempt, lease_owner, audit["acceptance_token"]),
+                    )
+                else:
                     await cur.execute(
                         "INSERT INTO source_drift_acceptances "
                         "(document_id, reviewed_version, acceptance_token, review, actor, reason, "
-                        "attempt, status) VALUES (%s, %s, %s, %s, %s, %s, %s, 'pending') "
-                        "RETURNING *",
+                        "attempt, status, lease_owner, lease_until) VALUES "
+                        "(%s, %s, %s, %s, %s, %s, %s, 'pending', %s, "
+                        "clock_timestamp() + interval '2 minutes') RETURNING *",
                         (
                             current.id,
                             row["version_token"],
@@ -2151,28 +2212,51 @@ class PostgresGraphStore(GraphStore):
                             actor,
                             reason,
                             attempt,
+                            lease_owner,
                         ),
                     )
-                accepted = await cur.fetchone()
-                return SourceDriftAcceptance.model_validate(accepted), attempt
+                return SourceDriftAcceptance.model_validate(await cur.fetchone()), attempt
+
+    async def _settle_source_drift(
+        self, conn: Any, document_id: str, attempt: int, error: str
+    ) -> None:
+        failed = await conn.execute(
+            "UPDATE source_drift_acceptances SET status = 'failed', error = %s, "
+            "lease_owner = NULL, lease_until = NULL "
+            "WHERE document_id = %s AND attempt = %s AND status = 'pending'",
+            (error, document_id, attempt),
+        )
+        if failed.rowcount:
+            await self._exec_update_document(
+                conn,
+                document_id,
+                {"pipeline_status": PipelineStatus.FAILED.value, "pipeline_error": error},
+                advance_version=False,
+                expected_processing_attempt=attempt,
+            )
 
     async def fail_source_drift(self, document_id: str, attempt: int, error: str) -> None:
         async with self._pool.connection() as conn, conn.transaction():
-            # Take locks in the same order as admission and final publication.
+            # Admission and final publication take the same document lock first.
             await conn.execute("SELECT 1 FROM documents WHERE id = %s FOR UPDATE", (document_id,))
-            failed = await conn.execute(
-                "UPDATE source_drift_acceptances SET status = 'failed', error = %s "
-                "WHERE document_id = %s AND attempt = %s AND status = 'pending'",
-                (error, document_id, attempt),
+            await self._settle_source_drift(conn, document_id, attempt, error)
+
+    async def renew_source_drift_lease(self, document_id: str, owner: str) -> bool:
+        async with self._pool.connection() as conn:
+            result = await conn.execute(
+                "UPDATE source_drift_acceptances SET lease_until = clock_timestamp() "
+                "+ interval '2 minutes' WHERE document_id = %s AND lease_owner = %s "
+                "AND status = 'pending' AND lease_until > clock_timestamp()",
+                (document_id, owner),
             )
-            if failed.rowcount:
-                await self._exec_update_document(
-                    conn,
-                    document_id,
-                    {"pipeline_status": PipelineStatus.FAILED.value, "pipeline_error": error},
-                    advance_version=False,
-                    expected_processing_attempt=attempt,
-                )
+            return bool(result.rowcount)
+
+    async def release_source_drift_lease(self, document_id: str, owner: str) -> None:
+        await self._execute(
+            "UPDATE source_drift_acceptances SET lease_owner = NULL, lease_until = NULL "
+            "WHERE document_id = %s AND lease_owner = %s",
+            (document_id, owner),
+        )
 
     async def clear_reprojection_skip(self, document_id: str) -> None:
         with self._query_timer.measure("clear_reprojection_skip"):

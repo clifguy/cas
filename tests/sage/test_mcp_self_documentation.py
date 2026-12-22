@@ -1697,7 +1697,7 @@ _MAINTENANCE_REQUEST_FIELDS: Final[dict[tuple[str, str], tuple[type, str]]] = {
     ("recompute_deferred_vault_abstracts", "include_pdf"): (ReabstractRequest, "include_pdf"),
     **{
         ("update_accepted_source_drift", field): (SourceDriftAcceptanceRequest, field)
-        for field in ("confirmed", "reason", "review")
+        for field in ("confirmed", "reason", "review", "reprocessing_decision")
     },
     ("restore_vault_source_file", "source"): (SourceFileRestoreRequest, "source"),
     ("restore_vault_source_file", "document_id"): (SourceFileRestoreRequest, "document_id"),

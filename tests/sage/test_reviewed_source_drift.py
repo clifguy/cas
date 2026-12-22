@@ -587,3 +587,58 @@ async def test_empty_accepted_source_clears_previous_abstract(vault):
     assert after.semantic_abstract is None
     assert after.processing_coverage.served_abstraction_generation is None
     assert await vault.store.get_all_chunks(before.id) == []
+
+
+@pytest.mark.parametrize(
+    ("retained_name", "expected_snapshot", "before_bytes", "after_bytes"),
+    [
+        pytest.param(
+            "quarterly ledger.TSV",
+            "source.tsv",
+            b"plant\tfield\noldcrop\twest\n",
+            b"plant\tfield\nnewcrop\twest\n",
+            id="tsv",
+        ),
+        pytest.param(
+            "subject record.JSONL",
+            "source.jsonl",
+            b'{"plant":"oldcrop"}\n{"field":"west"}\n',
+            b'{"plant":"newcrop"}\n{"field":"west"}\n',
+            id="jsonl",
+        ),
+    ],
+)
+async def test_accepted_source_uses_a_private_name_and_preserves_the_parser(
+    vault, retained_name, expected_snapshot, before_bytes, after_bytes
+):
+    from sage.source_adapters.structured_data_adapter import StructuredDataAdapter
+
+    class RecordingAdapter(StructuredDataAdapter):
+        def __init__(self):
+            self.names = []
+
+        async def project(self, source_path, config=None):
+            self.names.append(source_path.name)
+            return await super().project(source_path, config)
+
+    adapter = RecordingAdapter()
+    vault.ingestion._adapters[SourceType.STRUCTURED_DATA] = adapter
+    document_id = await vault.ingest(retained_name, before_bytes, SourceType.STRUCTURED_DATA)
+    initial = await vault.graph_store.get_document(document_id)
+    retained = vault.root / "sources" / initial.source_path
+    assert retained.name != expected_snapshot
+    retained.write_bytes(after_bytes)
+    adapter.names.clear()
+
+    service = _maintenance(vault)
+    review = (await service.preview_source_drift(document_id)).review
+    await _accept(service, review)
+    await await_pipeline_idle(vault.graph_store, document_id, service=vault.ingestion)
+
+    assert adapter.names == [expected_snapshot]
+    accepted = await vault.graph_store.source_drift_acceptance(document_id)
+    assert accepted.status == "complete"
+    assert {hit.document_id for hit in await vault.store.search_bm25("newcrop")} == {document_id}
+    assert not await vault.store.search_bm25("oldcrop")
+    assert (await vault.graph_store.get_document(document_id)).source_path == initial.source_path
+    assert retained.read_bytes() == after_bytes

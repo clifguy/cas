@@ -28,6 +28,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING, TypeVar
+from uuid import uuid4
 from zoneinfo import ZoneInfo
 
 import jsonschema
@@ -44,6 +45,7 @@ from sage.adapters.abstraction_utils import (
 )
 from sage.adapters.interfaces import (
     HEADING_PATH_SEPARATOR,
+    REVIEWED_SOURCE_ALLOWANCE_EXHAUSTED,
     AbstractionProvider,
     BoundedEvidenceText,
     Chunk,
@@ -109,6 +111,7 @@ from sage.models.coverage import (
     AbstractionQuality,
     CoverageDimension,
     ProcessingIdentity,
+    canonical_configuration_hash,
     has_empty_readable_projection,
 )
 from sage.models.discovery import EvidencePackage
@@ -178,6 +181,7 @@ from sage.services.passage_structure import indexed_structure
 from sage.services.selective_embedding import (
     PassageSelection,
     PassageWork,
+    ReviewedSourceAllowanceExhausted,
     embed_selected,
     embedding_coverage,
     passage_division_mark,
@@ -575,6 +579,8 @@ class _AbstractionJob:
     attempts: int = 0
     processing_attempt: int | None = None
     accepted_source: SourceDriftAcceptance | None = None
+    lease_owner: str | None = None
+    lease_heartbeat: asyncio.Task[None] | None = None
     queued_ns: int = dataclasses.field(default_factory=time.perf_counter_ns)
 
 
@@ -895,6 +901,12 @@ class IngestionService:
             if job.accepted_source is not None:
                 try:
                     await self._rebuild_accepted_source(job)
+                except ReviewedSourceAllowanceExhausted:
+                    await self._store.fail_source_drift(
+                        document_id,
+                        job.processing_attempt,
+                        REVIEWED_SOURCE_ALLOWANCE_EXHAUSTED,
+                    )
                 except _SupersededProcessing:
                     await self._store.fail_source_drift(
                         document_id,
@@ -959,7 +971,13 @@ class IngestionService:
             # newer live attempt owns the status. Neither permits an old stamp.
             logger.info("processing attempt superseded for document %s", document_id)
         finally:
-            self._release_claim(document_id)
+            try:
+                if job.lease_owner is not None:
+                    await self._release_reviewed_source_lease(
+                        document_id, job.lease_owner, job.lease_heartbeat
+                    )
+            finally:
+                self._release_claim(document_id)
 
     async def _run_job_work(self, job: _AbstractionJob) -> None:
         """Execute a single job attempt, dispatching by available input:
@@ -1211,7 +1229,11 @@ class IngestionService:
                 await task
             except asyncio.CancelledError:
                 pass
-        self._drain_abandoned_jobs()
+        for job in self._drain_abandoned_jobs():
+            if job.lease_owner is not None:
+                await self._release_reviewed_source_lease(
+                    job.document_id, job.lease_owner, job.lease_heartbeat
+                )
         if not restamp or not pending:
             return
         try:
@@ -1219,7 +1241,7 @@ class IngestionService:
         except Exception:
             logger.exception("abstraction worker: could not settle interrupted work")
 
-    def _drain_abandoned_jobs(self) -> None:
+    def _drain_abandoned_jobs(self) -> list[_AbstractionJob]:
         """Empty the queue of jobs no worker will run, releasing their claims.
 
         A queued job never enters ``_process_abstraction_job``, so it never
@@ -1228,15 +1250,18 @@ class IngestionService:
         that document as already in flight.
         """
         queue = self._abstraction_queue
+        abandoned = []
         if queue is None:
-            return
+            return abandoned
         while True:
             try:
                 job = queue.get_nowait()
             except asyncio.QueueEmpty:
-                return
+                return abandoned
             queue.task_done()
             self._release_claim(job.document_id)
+            if isinstance(job, _AbstractionJob) and job.lease_owner is not None:
+                abandoned.append(job)
 
     async def _restamp_interrupted(self, document_ids: dict[str, int | None]) -> None:
         """Settle each document whose abstraction work was dropped.
@@ -1305,25 +1330,25 @@ class IngestionService:
         for doc in documents:
             if doc.pipeline_status not in recoverable:
                 continue
-            accepted = await self._store.source_drift_acceptance(doc.id)
+            accepted = await self._store.source_drift_acceptance(
+                doc.id, attempt=doc.processing_coverage.attempt
+            )
             if accepted is not None and accepted.status != "complete":
-                if (
-                    accepted.status == "pending"
-                    and doc.stored_content_hash == accepted.review.observed_content_hash
-                ):
+                if accepted.status == "pending":
                     from sage.mcp_init import get_stack_config, resolve_stack_vault_source_store
 
                     try:
-                        await self.accept_source_drift(
+                        recovered = await self.accept_source_drift(
                             accepted.review,
                             actor=accepted.actor,
                             reason=accepted.reason,
                             store=resolve_stack_vault_source_store(get_stack_config()),
                         )
                     except SourceDriftConflictError:
-                        logger.warning("reviewed source recovery refused for %s", doc.id)
+                        logger.info("reviewed source recovery could not resume %s", doc.id)
                     else:
-                        enqueued += 1
+                        if recovered.status == "pending":
+                            enqueued += 1
                 continue
             # Skip documents a live operation already claimed.
             if self._try_claim(doc.id, "recovery") is not None:
@@ -3904,9 +3929,12 @@ class IngestionService:
             max_calls=config.max_generation_calls,
             max_input=config.max_total_input_tokens,
             max_output=config.max_total_output_tokens,
+            **({"reviewed": True} if not publish_evidence else {}),
         )
         if decision == "stale":
             raise _SupersededProcessing("stale abstraction admission")
+        if decision == "limited" and not publish_evidence:
+            raise ReviewedSourceAllowanceExhausted
         if decision != "admitted":
             raise AbstractionAllowanceExhausted("abstraction allowance " + decision)
         abstract = await self._generate_abstract_text(
@@ -3933,63 +3961,72 @@ class IngestionService:
         actor: str,
         reason: str,
         store: "VaultSourceStore",
+        reprocessing_decision: str | None = None,
     ) -> SourceDriftAcceptance:
         self.refuse_during_migration()
         document_id = review.document_id
         if self._try_claim(document_id, "source_drift") is not None:
             raise SourceDriftConflictError(document_id, "source pipeline work is in flight")
         handed_off = False
+        attempted_admission = False
+        lease_owner = uuid4().hex
+        heartbeat = None
         try:
             doc = await self._store.get_document(document_id)
             if doc is None:
                 raise DocumentNotFoundError(document_id)
-            prior = await self._store.source_drift_acceptance(document_id)
-            if (
-                review.observed_content_hash is None
-                or review.source_path != doc.source_path
-                or doc.source_type not in self._adapters
-                or (prior is None or prior.review != review)
-                and (
-                    review.lifecycle_status != doc.lifecycle_status
-                    or review.version_token != doc.version_token
-                    or review.source_content_hash != doc.source_content_hash
-                    or review.stored_content_hash != doc.stored_content_hash
-                    or review.expected_content_hash
-                    != (doc.stored_content_hash or doc.source_content_hash)
-                    or review.observed_content_hash == review.expected_content_hash
-                )
-            ):
+            if review.observed_content_hash is None or doc.source_type not in self._adapters:
                 raise SourceDriftConflictError(
-                    document_id, "review no longer describes the document"
+                    document_id, "review has no observed bytes or supported source adapter"
                 )
+            # Retained names select the parser only through the installed adapter's
+            # format list. The scratch path uses server-owned filename components.
+            retained_suffix = Path(doc.source_path).suffix.lower()
+            extension = next(
+                (
+                    supported
+                    for supported in self._adapters[doc.source_type].EXTENSIONS
+                    if supported.lower() == retained_suffix
+                ),
+                "",
+            )
             with tempfile.TemporaryDirectory(prefix="sage-reviewed-source-") as staging:
-                snapshot = Path(staging) / Path(review.source_path).name
+                snapshot = Path(staging) / f"source{extension}"
 
-                async def verified_snapshot() -> None:
+                async def verified_snapshot() -> bool:
                     # Wait for the copy task before unlinking its temporary
                     # directory, even when the request is cancelled.
                     reading = asyncio.create_task(
                         asyncio.to_thread(self._capture_reviewed_source, store, review, snapshot)
                     )
                     try:
-                        await asyncio.shield(reading)
+                        return await asyncio.shield(reading)
                     except asyncio.CancelledError:
                         await asyncio.gather(reading, return_exceptions=True)
                         raise
 
+                attempted_admission = True
                 admission = await self._store.admit_source_drift(
                     review,
                     actor=actor,
                     reason=reason,
                     expected_attempt=doc.processing_coverage.attempt,
+                    lease_owner=lease_owner,
                     verified_snapshot=verified_snapshot,
+                    reprocessing_decision=reprocessing_decision,
                 )
                 if admission is None:
-                    raise SourceDriftConflictError(document_id, "review or pipeline state changed")
+                    raise SourceDriftConflictError(
+                        document_id, "review conflicts with the record or rebuild state"
+                    )
                 accepted, attempt = admission
                 if attempt is None:
                     return accepted
                 self._inflight[document_id].processing_attempt = attempt
+                heartbeat = asyncio.create_task(
+                    self._renew_reviewed_source_lease(document_id, lease_owner),
+                    context=contextvars.Context(),
+                )
                 try:
                     projection = await self._project_reviewed_source(
                         doc, snapshot, review.observed_content_hash
@@ -4007,17 +4044,47 @@ class IngestionService:
                     doc_type=doc.doc_type,
                     processing_attempt=attempt,
                     accepted_source=accepted,
+                    lease_owner=lease_owner,
+                    lease_heartbeat=heartbeat,
                 )
             )
             handed_off = True
             return accepted
         finally:
             if not handed_off:
-                self._release_claim(document_id)
+                try:
+                    if attempted_admission:
+                        await self._release_reviewed_source_lease(
+                            document_id, lease_owner, heartbeat
+                        )
+                finally:
+                    self._release_claim(document_id)
+
+    async def _renew_reviewed_source_lease(self, document_id: str, owner: str) -> None:
+        while True:
+            await asyncio.sleep(30)
+            try:
+                if not await self._store.renew_source_drift_lease(document_id, owner):
+                    return
+            except Exception:
+                logger.exception(
+                    "could not renew reviewed source rebuild lease for %s", document_id
+                )
+
+    async def _release_reviewed_source_lease(
+        self, document_id: str, owner: str, heartbeat: asyncio.Task[None] | None
+    ) -> None:
+        if heartbeat is not None:
+            heartbeat.cancel()
+            await asyncio.gather(heartbeat, return_exceptions=True)
+        try:
+            await self._store.release_source_drift_lease(document_id, owner)
+        except Exception:
+            logger.exception("could not release reviewed source rebuild lease for %s", document_id)
 
     def _capture_reviewed_source(
         self, store: "VaultSourceStore", review: SourceDriftReview, snapshot: Path
-    ) -> None:
+    ) -> bool:
         root = Path(self._config.vault.storage_root).expanduser().resolve()
         address = (review.vault_id, root, review.source_path)
         digest = hashlib.sha256()
@@ -4030,10 +4097,7 @@ class IngestionService:
                     digest.update(block)
         except (SAGEError, OSError, VaultRootEscapeError) as exc:
             raise SourceDriftConflictError(review.document_id, "source is unreadable") from exc
-        if "sha256:" + digest.hexdigest() != review.observed_content_hash:
-            raise SourceDriftConflictError(
-                review.document_id, "source differs from the reviewed bytes"
-            )
+        return "sha256:" + digest.hexdigest() == review.observed_content_hash
 
     async def _project_reviewed_source(
         self, doc: Document, snapshot: Path, observed_hash: str
@@ -4047,9 +4111,63 @@ class IngestionService:
             raise SourceDriftConflictError(doc.id, "source snapshot changed during projection")
         return projection
 
+    async def _reviewed_abstract(
+        self,
+        accepted: SourceDriftAcceptance,
+        doc_type: str | None,
+        attempt: int,
+        package: EvidencePackage,
+    ) -> _PreparedAbstract:
+        from sage.abstraction_policy import validate_promotions
+
+        abstraction = self._config.abstraction
+        calibrations = (
+            validate_promotions(abstraction.withholding_classes)
+            if abstraction.hybrid_description
+            else {}
+        )
+        scope = canonical_configuration_hash(
+            {
+                "evidence": package.identity.processing_identity().model_dump(mode="json"),
+                "calibrations": calibrations,
+                "abstraction": self._config.abstraction.model_dump(mode="json"),
+                "doc_type": doc_type,
+                "provider": type(self._abstraction).__qualname__,
+            }
+        )
+        store = self._content_store
+        cached = await store.read_reviewed_abstract(accepted.acceptance_token, scope)
+        if cached is not None:
+            quality = cached["quality"]
+            candidate = cached["candidate"]
+            return _PreparedAbstract(
+                CoverageDimension.model_validate(cached["evidence"]),
+                cached["text"],
+                AbstractionQuality.model_validate({**quality, "generation": attempt})
+                if quality is not None
+                else None,
+                {**candidate, "generation": attempt} if candidate is not None else None,
+            )
+        prepared = await self._prepare_abstract(
+            accepted.document_id, doc_type, attempt, package, publish_evidence=False
+        )
+        if not await store.save_reviewed_abstract(
+            accepted.document_id,
+            attempt,
+            scope,
+            {
+                "evidence": prepared.evidence.model_dump(mode="json"),
+                "text": prepared.text,
+                "quality": prepared.quality.model_dump(mode="json") if prepared.quality else None,
+                "candidate": prepared.candidate,
+            },
+        ):
+            raise _SupersededProcessing("stale private abstraction candidate")
+        return prepared
+
     async def _rebuild_accepted_source(self, job: _AbstractionJob) -> None:
         accepted, projection, attempt = job.accepted_source, job.projection, job.processing_attempt
-        if accepted is None or projection is None or attempt is None:
+        if accepted is None or projection is None or attempt is None or job.lease_owner is None:
             raise RuntimeError("incomplete reviewed source dispatch")
         document_id = job.document_id
         observed = accepted.review.observed_content_hash
@@ -4057,9 +4175,9 @@ class IngestionService:
             raise RuntimeError("reviewed source dispatch has no digest")
         package = projection.discovery_evidence
         if self._config.abstraction.enabled and projection.text.strip():
-            abstract = await self._prepare_abstract(
-                document_id, job.doc_type, attempt, package, publish_evidence=False
-            )
+            if package is None:
+                raise AbstractionAllowanceExhausted("bounded authored evidence unavailable")
+            abstract = await self._reviewed_abstract(accepted, job.doc_type, attempt, package)
         else:
             abstract = _PreparedAbstract(
                 CoverageDimension(
@@ -4083,7 +4201,7 @@ class IngestionService:
                 attempt,
                 prepared.selection,
                 chunks,
-                publish_increments=False,
+                reviewed_receipt=accepted.acceptance_token,
             )
         evidence["abstraction_evidence"] = abstract.evidence
         async with self._locks.lock(document_id):
@@ -4103,7 +4221,12 @@ class IngestionService:
                 abstraction_quality=abstract.quality,
                 abstraction_candidate=abstract.candidate,
                 accepted_source=ReviewedSourcePublication(
-                    accepted.acceptance_token, observed, projection.adapter_version, package
+                    accepted.acceptance_token,
+                    observed,
+                    projection.adapter_version,
+                    package,
+                    job.lease_owner,
+                    projection.media_properties,
                 ),
             ):
                 raise _SupersededProcessing("stale reviewed source publication")

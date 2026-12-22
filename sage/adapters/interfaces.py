@@ -30,6 +30,7 @@ from sage.models.schemas import (
     Edge,
     EdgeDefinition,
     LinkRequest,
+    MediaProperties,
     SourceDriftAcceptance,
     SourceDriftReview,
     StagingEdge,
@@ -282,12 +283,17 @@ class EdgeReadFailure:
     error: str
 
 
+REVIEWED_SOURCE_ALLOWANCE_EXHAUSTED = "reviewed source processing allowance exhausted"
+
+
 @dataclass(frozen=True)
 class ReviewedSourcePublication:
     acceptance_token: str
     observed_hash: str
     adapter_version: str
     package: EvidencePackage | None
+    lease_owner: str
+    media_properties: MediaProperties | None
 
 
 class ContentStoreOptimizeSnapshot(TypedDict):
@@ -399,6 +405,7 @@ class ContentStore(ABC):
         max_calls: int,
         max_input: int,
         max_output: int,
+        reviewed: bool = False,
     ) -> str:
         """Durably reserve a provider call and complete input/output upper bounds."""
         raise NotImplementedError
@@ -420,6 +427,28 @@ class ContentStore(ABC):
         Returns admitted, consumed, limited, scope_changed or stale. Scope changes
         require explicit reprocessing and cannot be smuggled through a retry.
         """
+        raise NotImplementedError
+
+    async def read_reviewed_abstract(self, receipt: str, scope: str) -> dict | None:
+        """Read completed, unpublished abstract work for the same approved inputs."""
+        raise NotImplementedError
+
+    async def save_reviewed_abstract(
+        self, document_id: str, attempt: int, scope: str, work: dict
+    ) -> bool:
+        """Save completed abstract work under the active reviewed attempt fence."""
+        raise NotImplementedError
+
+    async def read_reviewed_vectors(
+        self, receipt: str, scope: str, inputs: list[str]
+    ) -> dict[str, list[float]]:
+        """Read bounded, completed unpublished vectors for the exact selected inputs."""
+        raise NotImplementedError
+
+    async def save_reviewed_vectors(
+        self, document_id: str, attempt: int, scope: str, vectors: dict[str, list[float]]
+    ) -> bool:
+        """Save a bounded completed embedding increment privately under the reviewed fence."""
         raise NotImplementedError
 
     async def publish_embedding_increment(
@@ -1674,7 +1703,9 @@ class GraphStore(ABC):
         """
 
     @abstractmethod
-    async def source_drift_acceptance(self, document_id: str) -> SourceDriftAcceptance | None:
+    async def source_drift_acceptance(
+        self, document_id: str, *, attempt: int | None = None
+    ) -> SourceDriftAcceptance | None:
         """Read the latest accepted drift decision, if any."""
 
     @abstractmethod
@@ -1685,13 +1716,23 @@ class GraphStore(ABC):
         actor: str,
         reason: str,
         expected_attempt: int,
-        verified_snapshot: Callable[[], Awaitable[None]],
+        lease_owner: str,
+        verified_snapshot: Callable[[], Awaitable[bool]],
+        reprocessing_decision: str | None = None,
     ) -> tuple[SourceDriftAcceptance, int | None] | None:
         """Atomically record or resume a reviewed decision and fence its rebuild."""
 
     @abstractmethod
     async def fail_source_drift(self, document_id: str, attempt: int, error: str) -> None:
         """Record a rebuild failure for the specific admitted attempt."""
+
+    @abstractmethod
+    async def renew_source_drift_lease(self, document_id: str, owner: str) -> bool:
+        """Extend the lease only while it is still owned and has not expired."""
+
+    @abstractmethod
+    async def release_source_drift_lease(self, document_id: str, owner: str) -> None:
+        """Relinquish ownership after dispatch or processing stops."""
 
     # --- Out-of-band removal / selection ---
     # These exist to support out-of-band operator purge tooling. Document

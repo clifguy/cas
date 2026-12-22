@@ -194,7 +194,23 @@ CREATE TABLE IF NOT EXISTS source_drift_acceptances (
     attempt bigint NOT NULL,
     status text NOT NULL CHECK (status IN ('pending', 'failed', 'complete')),
     error text,
+    lease_owner text,
+    lease_until timestamptz,
+    abstract_work jsonb,
+    reprocessing_decisions jsonb,
     PRIMARY KEY (document_id, reviewed_version)
+);
+"""
+
+
+SOURCE_DRIFT_VECTORS_TABLE = f"""\
+CREATE TABLE IF NOT EXISTS source_drift_vectors (
+    acceptance_token text NOT NULL REFERENCES source_drift_acceptances(acceptance_token)
+        ON DELETE CASCADE,
+    scope text NOT NULL,
+    input_hash text NOT NULL,
+    embedding vector({EMBEDDING_DIM}) NOT NULL,
+    PRIMARY KEY (acceptance_token, scope, input_hash)
 );
 """
 
@@ -541,6 +557,7 @@ UNREAD_VECTOR_INDEXES: tuple[str, ...] = (
 _TABLES: tuple[str, ...] = (
     DOCUMENTS_TABLE,
     SOURCE_DRIFT_ACCEPTANCES_TABLE,
+    SOURCE_DRIFT_VECTORS_TABLE,
     EDGE_TYPE_DEFINITIONS_TABLE,
     EDGES_TABLE,
     STAGING_EDGES_TABLE,
@@ -558,6 +575,10 @@ _TABLES: tuple[str, ...] = (
 # a vault that already has it is unaffected. Every statement must be idempotent,
 # like the table and index DDL it runs alongside.
 ADDITIVE_COLUMNS: tuple[str, ...] = (
+    "ALTER TABLE source_drift_acceptances ADD COLUMN IF NOT EXISTS lease_owner text;",
+    "ALTER TABLE source_drift_acceptances ADD COLUMN IF NOT EXISTS lease_until timestamptz;",
+    "ALTER TABLE source_drift_acceptances ADD COLUMN IF NOT EXISTS abstract_work jsonb;",
+    "ALTER TABLE source_drift_acceptances ADD COLUMN IF NOT EXISTS reprocessing_decisions jsonb;",
     "ALTER TABLE documents ADD COLUMN IF NOT EXISTS stored_content_hash text;",
     "ALTER TABLE documents ADD COLUMN IF NOT EXISTS processing_coverage jsonb;",
     # Intrinsic properties of a media recording (CAS-ADR-061). Nullable with no

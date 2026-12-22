@@ -1,18 +1,23 @@
 """Bounded deterministic passage inference, separate from readable content publication."""
 
 import asyncio
+import hashlib
 import json
 from collections.abc import Iterable
 from dataclasses import dataclass, replace
 
 from sage.adapters.interfaces import Chunk, ContentStore, EmbeddingProvider
-from sage.models.coverage import CoverageDimension, ProcessingIdentity
+from sage.models.coverage import CoverageDimension, ProcessingIdentity, canonical_configuration_hash
 from sage.models.discovery import AuthoredExcerpt, EvidencePackage, SelectionConfig
 from sage.models.schemas import Document
 from sage.services.discovery_selection import select_discovery
 from sage.services.passage_split import embedding_input
 from sage.source_adapters.base import ProjectionResult
 from sage.source_adapters.structure import SourceFact
+
+
+class ReviewedSourceAllowanceExhausted(RuntimeError):
+    """The approved source's bounded inference allowance has been consumed."""
 
 
 @dataclass(frozen=True)
@@ -175,7 +180,7 @@ async def embed_selected(
     selection: PassageSelection,
     chunks: list[Chunk],
     *,
-    publish_increments: bool = True,
+    reviewed_receipt: str | None = None,
 ) -> CoverageDimension:
     """Debit before inference, publish after each bounded shared-provider call.
 
@@ -186,6 +191,19 @@ async def embed_selected(
     """
     limitations = [*selection.recovery_limitations, *selection.package.limitations]
     selected = selection.package.selected
+    publish_increments = reviewed_receipt is None
+    if reviewed_receipt is not None:
+        scope = canonical_configuration_hash(selection.identity.model_dump(mode="json"))
+        hashes = {
+            excerpt.order: hashlib.sha256(excerpt.input_text.encode()).hexdigest()
+            for excerpt in selected
+        }
+        cached = await store.read_reviewed_vectors(reviewed_receipt, scope, list(hashes.values()))
+        for excerpt in selected:
+            vector = cached.get(hashes[excerpt.order])
+            if vector is not None:
+                for index in associated_indices(excerpt):
+                    chunks[index].embedding = vector
     try:
         for start in range(0, len(selected), selection.config.max_in_flight):
             pending = []
@@ -206,6 +224,8 @@ async def embed_selected(
                     raise RuntimeError("stale embedding admission")
                 if decision != "admitted":
                     if not publish_increments:
+                        if decision in {"limited", "consumed"}:
+                            raise ReviewedSourceAllowanceExhausted
                         raise RuntimeError("reviewed source embedding allowance " + decision)
                     limitations.append("embedding_" + decision)
                     continue
@@ -215,6 +235,16 @@ async def embed_selected(
             vectors = await provider.embed([x.input_text for x in pending])
             if len(vectors) != len(pending):
                 raise RuntimeError("embedding provider returned an incomplete increment")
+            if reviewed_receipt is not None and not await store.save_reviewed_vectors(
+                document_id,
+                attempt,
+                scope,
+                {
+                    hashes[excerpt.order]: vector
+                    for excerpt, vector in zip(pending, vectors, strict=True)
+                },
+            ):
+                raise RuntimeError("stale private embedding candidate")
             updates = {}
             for excerpt, vector in zip(pending, vectors, strict=True):
                 for index in associated_indices(excerpt):

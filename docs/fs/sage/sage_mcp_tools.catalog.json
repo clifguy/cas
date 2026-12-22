@@ -29425,7 +29425,7 @@
           "openWorldHint": false,
           "readOnlyHint": false
         },
-        "description": "Accept the exact reviewed bytes as a document's retained copy.\n\nSubmit the review from get_source_drift_preview. Requires maintenance authority, explicit\nconfirmation and a nonblank reason. Updates the\nintegrity baseline and records the decision as the authenticated actor or configured local\nowner. Rebuilds derived artifacts from the exact reviewed bytes. The file and original\ningest digest stay intact. Poll the preview for pending, failed or complete. Retry with the\nsame review after failure or interruption. Restore recoverable originals or supersede a\nsubstantive revision.\n\nError modes:\n- 400: ``invalid_vault_id``, ``invalid_document_id``, ``invalid_sha256``\n- 400: ``source_drift_invalid_decision``, ``undeclared_key``\n- 403: ``source_drift_maintenance_required``\n- ``vault_not_found`` (404), ``document_not_found`` (404)\n- 409: ``source_drift_review_conflict``, ``vault_migration_in_flight``\n- 422: ``invalid_parameter``\n",
+        "description": "Accept the exact reviewed bytes as a document's retained copy.\n\nSubmit the review from get_source_drift_preview. Requires maintenance authority, explicit\nconfirmation and a nonblank reason. Updates the\nintegrity baseline and records the decision as the authenticated actor or configured local\nowner. Rebuilds derived artifacts from the exact reviewed bytes. The file and original\ningest digest stay intact. Poll the preview for pending, failed or complete. Retry with the\nsame review after failure or interruption. Restore recoverable originals or supersede a\nsubstantive revision. If the rebuild's allowance is exhausted, supply\na separate ``reprocessing_decision`` to authorize one fresh bounded allowance.\nAfter an abrupt process loss, retry once the ownership lease has expired.\n\nError modes:\n- 400: ``invalid_vault_id``, ``invalid_document_id``, ``invalid_sha256``\n- 400: ``source_drift_invalid_decision``, ``undeclared_key``\n- 403: ``source_drift_maintenance_required``\n- ``vault_not_found`` (404), ``document_not_found`` (404)\n- 409: ``source_drift_review_conflict``, ``vault_migration_in_flight``\n- 422: ``invalid_parameter``\n",
         "inputSchema": {
           "additionalProperties": false,
           "properties": {
@@ -29440,6 +29440,11 @@
             },
             "reason": {
               "description": "Operator's nonblank explanation for accepting the retained bytes.",
+              "type": "string"
+            },
+            "reprocessing_decision": {
+              "default": null,
+              "description": "Separate operator reason authorizing one fresh bounded allowance after confirmed exhaustion.",
               "type": "string"
             },
             "review": {
