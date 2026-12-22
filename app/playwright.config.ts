@@ -2,6 +2,8 @@ import { defineConfig } from '@playwright/test';
 
 export default defineConfig({
   testDir: './e2e',
+  // These need the production bundle; see playwright.built.config.ts.
+  testIgnore: 'built/**',
   globalSetup: './e2e/global-setup.ts',
   use: {
     baseURL: 'http://localhost:5173',
