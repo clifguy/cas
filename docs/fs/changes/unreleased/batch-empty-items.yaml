@@ -1,5 +1,0 @@
-classification: patch
-summary: >-
-  The descriptions of update_lifecycles, create_edges and update_metadata
-  now agree that an empty items list returns empty results and zero counts.
-  Request validation and responses are unchanged.
