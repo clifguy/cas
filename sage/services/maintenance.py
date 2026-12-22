@@ -9,13 +9,14 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import hashlib
 import hmac
 import json
 from collections.abc import AsyncGenerator, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import TYPE_CHECKING, NamedTuple
+from typing import TYPE_CHECKING, Literal, NamedTuple
 
 from sage.adapters.interfaces import ContentStore, GraphStore
 from sage.api.errors import (
@@ -26,7 +27,11 @@ from sage.api.errors import (
     RestoreProvenanceMismatchError,
     RestoreSourceNotAbsoluteError,
     RestoreTargetUnresolvedError,
+    SAGEError,
     SourceDigestMismatchError,
+    SourceDriftConflictError,
+    SourceDriftDecisionError,
+    SourceDriftMaintenanceRequiredError,
     SourceFileNotFoundError,
     VaultSourcePathRefusedError,
 )
@@ -51,6 +56,9 @@ from sage.models.schemas import (
     ReabstractReport,
     ReabstractReportEntry,
     ReabstractSummaryEvent,
+    SourceDriftAcceptance,
+    SourceDriftPreview,
+    SourceDriftReview,
     SourceFileIntegrityEntry,
     SourceFileIntegrityReport,
     SourceFileRestoreReport,
@@ -60,6 +68,7 @@ from sage.models.schemas import (
     UploadRecipe,
     canonicalize_sha256,
 )
+from sage.request_identity import current_actor, request_principal
 from sage.services._tier3_uniqueness import (
     activate_unique_pairs,
     declared_unique_pairs,
@@ -70,6 +79,7 @@ from sage.services.maintenance_log import MAINTENANCE_LOG_FILENAME
 from sage.services.passage_structure import indexed_structure
 from sage.services.transfer import DeliveryDeclaration, caller_local_delivery
 from sage.vault_management import vault_dir_for_vault
+from sage.vault_source_binding import VaultRootEscapeError
 
 # Union type for events yielded by reabstract_deferred_events.
 ReabstractEvent = ReabstractProgressEvent | ReabstractSummaryEvent
@@ -896,6 +906,101 @@ class MaintenanceService:
             check_hashes=check_hashes,
             summary=summary,
             entries=entries,
+        )
+
+    def source_drift_actor(self) -> str:
+        """Resolve a maintainer through the existing deployment admission policy."""
+        from sage.mcp_init import get_stack_config
+
+        stack = get_stack_config()
+        principal = request_principal.get()
+        actor = current_actor()
+        if (
+            actor
+            and principal is not None
+            and stack.auth is not None
+            and principal.scopes.intersection(stack.auth.required_scopes)
+        ):
+            return actor
+        if (
+            stack.profile == "local"
+            and (stack.auth is None or not stack.auth.enabled)
+            and (principal is None or principal.anonymous)
+        ):
+            return self._config.vault.owner
+        raise SourceDriftMaintenanceRequiredError()
+
+    async def preview_source_drift(self, document_id: str) -> SourceDriftPreview:
+        doc = await self._graph_store.get_document(document_id)
+        if doc is None:
+            raise DocumentNotFoundError(document_id)
+        status, observed = await asyncio.to_thread(self._observe_review_source, doc)
+        return SourceDriftPreview(
+            review=self._source_drift_review(doc, observed),
+            eligible=status == "drifted",
+            source_status=status,
+            effects=[
+                "Record the reviewed digest as the new baseline and audit the decision.",
+                "Rebuild projection, keyword passages, vectors and any applicable abstract.",
+            ],
+            acceptance=await self._graph_store.source_drift_acceptance(doc.id),
+        )
+
+    def _source_drift_review(self, doc: Document, observed: str | None) -> SourceDriftReview:
+        return SourceDriftReview(
+            vault_id=self._vault_id,
+            document_id=doc.id,
+            source_path=doc.source_path,
+            lifecycle_status=doc.lifecycle_status,
+            version_token=doc.version_token,
+            source_content_hash=doc.source_content_hash,
+            stored_content_hash=doc.stored_content_hash,
+            expected_content_hash=_expected_stored_hash(doc),
+            observed_content_hash=observed,
+        )
+
+    def _observe_review_source(
+        self, doc: Document
+    ) -> tuple[
+        Literal["drifted", "intact", "missing", "unsafe", "linked", "unreadable"], str | None
+    ]:
+        store = self._vault_source_store()
+        root = self._storage_root()
+        address = (self._vault_id, root, doc.source_path)
+        try:
+            if store.source_is_symlink(*address):
+                return "linked", None
+            if store.source_is_out_of_root(*address):
+                return "unsafe", None
+            digest = hashlib.sha256()
+            for chunk in store.iter_review_source(*address):
+                digest.update(chunk)
+        except VaultRootEscapeError:
+            return "unsafe", None
+        except FileNotFoundError:
+            return "missing", None
+        except SAGEError, OSError:
+            return "unreadable", None
+        observed = "sha256:" + digest.hexdigest()
+        return ("intact" if observed == _expected_stored_hash(doc) else "drifted"), observed
+
+    async def accept_source_drift(
+        self,
+        document_id: str,
+        review: SourceDriftReview,
+        *,
+        confirmed: bool,
+        reason: str,
+        actor: str,
+    ) -> SourceDriftAcceptance:
+        if confirmed is not True or not reason.strip():
+            raise SourceDriftDecisionError()
+        if self._vault_id != review.vault_id or document_id != review.document_id:
+            raise SourceDriftConflictError(document_id, "review target differs")
+        if self._ingestion is None:
+            raise SourceDriftConflictError(document_id, "source rebuild is unavailable")
+        return await self._ingestion.accept_source_drift(
+            review, actor=actor, reason=reason.strip(), store=self._vault_source_store()
         )
 
     def _check_document_source_file(

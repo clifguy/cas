@@ -174,7 +174,9 @@ async def embed_selected(
     attempt: int,
     selection: PassageSelection,
     chunks: list[Chunk],
-) -> None:
+    *,
+    publish_increments: bool = True,
+) -> CoverageDimension:
     """Debit before inference, publish after each bounded shared-provider call.
 
     The configured input window (default eight, hard ceiling 32) and total
@@ -198,10 +200,13 @@ async def embed_selected(
                     excerpt.token_count,
                     max_inputs=selection.config.max_excerpts,
                     max_tokens=selection.config.max_tokens,
+                    **({"retry_unpublished": True} if not publish_increments else {}),
                 )
                 if decision == "stale":
                     raise RuntimeError("stale embedding admission")
                 if decision != "admitted":
+                    if not publish_increments:
+                        raise RuntimeError("reviewed source embedding allowance " + decision)
                     limitations.append("embedding_" + decision)
                     continue
                 pending.append(excerpt)
@@ -215,7 +220,7 @@ async def embed_selected(
                 for index in associated_indices(excerpt):
                     chunks[index].embedding = vector
                     updates[index] = vector
-                    if len(updates) == 128:
+                    if publish_increments and len(updates) == 128:
                         if not await store.publish_embedding_increment(
                             document_id,
                             attempt,
@@ -224,22 +229,26 @@ async def embed_selected(
                         ):
                             raise RuntimeError("stale embedding publication")
                         updates = {}
-            if updates and not await store.publish_embedding_increment(
-                document_id,
-                attempt,
-                updates,
-                embedding_coverage(selection, chunks, limitations),
+            if (
+                publish_increments
+                and updates
+                and not await store.publish_embedding_increment(
+                    document_id,
+                    attempt,
+                    updates,
+                    embedding_coverage(selection, chunks, limitations),
+                )
             ):
                 raise RuntimeError("stale embedding publication")
-        if not await store.publish_embedding_increment(
-            document_id,
-            attempt,
-            {},
-            embedding_coverage(selection, chunks, limitations),
-            indexing_complete=True,
+        evidence = embedding_coverage(selection, chunks, limitations)
+        if publish_increments and not await store.publish_embedding_increment(
+            document_id, attempt, {}, evidence, indexing_complete=True
         ):
             raise RuntimeError("stale indexing completion")
+        return evidence
     except (Exception, asyncio.CancelledError) as exc:
+        if not publish_increments:
+            raise
         limitations.append(
             "embedding_interrupted"
             if isinstance(exc, asyncio.CancelledError)

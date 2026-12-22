@@ -10,7 +10,7 @@ port depends only on the models leaf, never on a concrete store module.
 """
 
 from abc import ABC, abstractmethod
-from collections.abc import AsyncIterator, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import datetime, timedelta
@@ -25,7 +25,15 @@ from sage.models.coverage import (
 from sage.models.discovery import EvidencePackage
 from sage.models.enums import ResolutionPolicy
 from sage.models.graph_rows import EdgeQueryRow, LinkReadContext, OnConflict
-from sage.models.schemas import Document, Edge, EdgeDefinition, LinkRequest, StagingEdge
+from sage.models.schemas import (
+    Document,
+    Edge,
+    EdgeDefinition,
+    LinkRequest,
+    SourceDriftAcceptance,
+    SourceDriftReview,
+    StagingEdge,
+)
 from sage.temporal import TemporalFormat
 
 # The legacy document-level marker, in both the spellings a stored row carries
@@ -274,6 +282,14 @@ class EdgeReadFailure:
     error: str
 
 
+@dataclass(frozen=True)
+class ReviewedSourcePublication:
+    acceptance_token: str
+    observed_hash: str
+    adapter_version: str
+    package: EvidencePackage | None
+
+
 class ContentStoreOptimizeSnapshot(TypedDict):
     """Pre/post observations captured around ContentStore.optimize().
 
@@ -348,6 +364,7 @@ class ContentStore(ABC):
         indexing_complete: bool = True,
         text_repair: bool = False,
         expected_abstract: str | None = None,
+        accepted_source: ReviewedSourcePublication | None = None,
     ) -> bool:
         """Atomically publish evidence and artifacts, refusing stale attempts.
 
@@ -396,6 +413,7 @@ class ContentStore(ABC):
         *,
         max_inputs: int,
         max_tokens: int,
+        retry_unpublished: bool = False,
     ) -> str:
         """Debit source-scoped inference before dispatch; retries retain consumption.
 
@@ -1654,6 +1672,26 @@ class GraphStore(ABC):
         what the record expects -- so the record does not outlive the condition
         it describes.
         """
+
+    @abstractmethod
+    async def source_drift_acceptance(self, document_id: str) -> SourceDriftAcceptance | None:
+        """Read the latest accepted drift decision, if any."""
+
+    @abstractmethod
+    async def admit_source_drift(
+        self,
+        review: SourceDriftReview,
+        *,
+        actor: str,
+        reason: str,
+        expected_attempt: int,
+        verified_snapshot: Callable[[], Awaitable[None]],
+    ) -> tuple[SourceDriftAcceptance, int | None] | None:
+        """Atomically record or resume a reviewed decision and fence its rebuild."""
+
+    @abstractmethod
+    async def fail_source_drift(self, document_id: str, attempt: int, error: str) -> None:
+        """Record a rebuild failure for the specific admitted attempt."""
 
     # --- Out-of-band removal / selection ---
     # These exist to support out-of-band operator purge tooling. Document

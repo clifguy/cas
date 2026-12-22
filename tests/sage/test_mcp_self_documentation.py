@@ -50,6 +50,7 @@ from sage.models.schemas import (
     ExportProjectionRequest,
     OptimizeContentStoreRequest,
     ReabstractRequest,
+    SourceDriftAcceptanceRequest,
     SourceFileIntegrityRequest,
     SourceFileRestoreRequest,
     UpdateVaultConfigRequest,
@@ -1694,6 +1695,10 @@ _MAINTENANCE_REQUEST_FIELDS: Final[dict[tuple[str, str], tuple[type, str]]] = {
         "cleanup_older_than_days",
     ),
     ("recompute_deferred_vault_abstracts", "include_pdf"): (ReabstractRequest, "include_pdf"),
+    **{
+        ("update_accepted_source_drift", field): (SourceDriftAcceptanceRequest, field)
+        for field in ("confirmed", "reason", "review")
+    },
     ("restore_vault_source_file", "source"): (SourceFileRestoreRequest, "source"),
     ("restore_vault_source_file", "document_id"): (SourceFileRestoreRequest, "document_id"),
     ("restore_vault_source_file", "transfer_token"): (SourceFileRestoreRequest, "transfer_token"),
@@ -1724,6 +1729,8 @@ _MCP_SUPPLEMENT_MARKERS: Final[dict[tuple[str, str], str]] = {
 #: Maintenance-surface parameters with no request-body field to derive from,
 #: each with the reason. A path or query parameter is described on its own.
 _MAINTENANCE_AUTHORED_PARAMETERS: Final[dict[tuple[str, str], str]] = {
+    ("get_source_drift_preview", "document_id"): "a path parameter on the REST route",
+    ("update_accepted_source_drift", "document_id"): "a path parameter on the REST route",
     ("export_projection", "document_id"): "a path parameter on the REST route",
     ("get_default_vault_config", "vault_id"): "names a vault that need not exist",
     ("update_vault_config", "force"): "a query parameter on the REST route",

@@ -61,6 +61,7 @@ CALL_ARGS: dict[str, tuple] = {
     "source_size": ("v", _STORAGE_ROOT, _RETAINED),
     "read_source": ("v", _STORAGE_ROOT, _RETAINED),
     "iter_source": ("v", _STORAGE_ROOT, _RETAINED),
+    "iter_review_source": ("v", _STORAGE_ROOT, _RETAINED),
     "hash_source": ("v", _STORAGE_ROOT, _RETAINED),
     "delete_source_tree": ("v", _STORAGE_ROOT),
 }
@@ -80,13 +81,14 @@ EXPECTED_REPORTED_PATH: dict[str, str] = {
     "source_size": _RETAINED,
     "read_source": _RETAINED,
     "iter_source": _RETAINED,
+    "iter_review_source": _RETAINED,
     "hash_source": _RETAINED,
     "delete_source_tree": "v",
 }
 
 #: Operations returning an iterator, which have to be drained for the store
 #: call to happen at all.
-_ITERATING = {"iter_source"}
+_ITERATING = {"iter_source", "iter_review_source"}
 
 
 def _refusing_binding(refusal: Exception) -> VaultSourceStore:
@@ -106,7 +108,7 @@ def _refusing_binding(refusal: Exception) -> VaultSourceStore:
         yield  # pragma: no cover -- unreachable; makes this a generator function
 
     namespace: dict = dict.fromkeys(VaultSourceStore.__abstractmethods__, _refuse)
-    namespace["iter_source"] = _refuse_on_pull
+    namespace.update(dict.fromkeys(_ITERATING, _refuse_on_pull))
     return type("_RefusingBinding", (VaultSourceStore,), namespace)()
 
 

@@ -1,0 +1,13 @@
+classification: minor
+category: [capability, caller-adaptation]
+summary: >-
+  Add maintenance operations for previewing and accepting reviewed drift in a
+  retained source. An atomic decision retains the original ingest digest and
+  records an audited baseline. A fenced rebuild replaces derived artifacts
+  after successful processing and exposes its outcome for recovery.
+for_callers: >-
+  Vault maintainers can inspect retained source drift and explicitly accept the
+  bytes they reviewed when the original cannot be recovered. The decision
+  preserves ingest provenance and can be retried if rebuilding is interrupted.
+  The shared error schema now reserves and types the new operation's refusal
+  codes, so clients that validate shared error envelopes should use the updated schema.

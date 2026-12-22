@@ -488,6 +488,8 @@ ENROLLED_PAIRS: Final[frozenset[tuple[str, str]]] = frozenset(
         ("sage_core", "update_vault_config"),
         ("sage_core", "recompute_pipeline"),
         ("sage_core", "reload_vault"),
+        ("sage_core", "get_source_drift_preview"),
+        ("sage_core", "update_accepted_source_drift"),
         ("sage_core", "restore_vault_source_file"),
         ("sage_core", "verify_preconditions"),
         ("sage_core", "verify_vault_retrieval"),

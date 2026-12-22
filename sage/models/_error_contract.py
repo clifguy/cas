@@ -1266,6 +1266,9 @@ SCHEMAS = json.loads(
         "self_referential_edge": "#/components/schemas/SelfReferentialEdgeError",
         "semantic_query_too_long": "#/components/schemas/SemanticQueryTooLongError",
         "source_digest_mismatch": "#/components/schemas/SourceDigestMismatchError",
+        "source_drift_invalid_decision": "#/components/schemas/SourceDriftDecisionError",
+        "source_drift_maintenance_required": "#/components/schemas/SourceDriftMaintenanceRequiredError",
+        "source_drift_review_conflict": "#/components/schemas/SourceDriftConflictError",
         "source_file_not_found": "#/components/schemas/SourceFileNotFoundError",
         "source_type_unresolved": "#/components/schemas/SourceTypeUnresolvedError",
         "source_unreadable": "#/components/schemas/SourceUnreadableError",
@@ -1581,6 +1584,15 @@ SCHEMAS = json.loads(
       },
       {
         "$ref": "#/components/schemas/SourceDigestMismatchError"
+      },
+      {
+        "$ref": "#/components/schemas/SourceDriftConflictError"
+      },
+      {
+        "$ref": "#/components/schemas/SourceDriftDecisionError"
+      },
+      {
+        "$ref": "#/components/schemas/SourceDriftMaintenanceRequiredError"
       },
       {
         "$ref": "#/components/schemas/SourceFileNotFoundError"
@@ -1920,6 +1932,17 @@ SCHEMAS = json.loads(
         "internal_error",
         "invalid_parameter",
         "invalid_vault_id",
+        "statement_timeout",
+        "unknown_parameter",
+        "vault_not_found"
+      ],
+      "get_source_drift_preview": [
+        "document_not_found",
+        "internal_error",
+        "invalid_document_id",
+        "invalid_parameter",
+        "invalid_vault_id",
+        "source_drift_maintenance_required",
         "statement_timeout",
         "unknown_parameter",
         "vault_not_found"
@@ -2270,6 +2293,22 @@ SCHEMAS = json.loads(
         "unknown_parameter",
         "vault_not_found"
       ],
+      "update_accepted_source_drift": [
+        "document_not_found",
+        "internal_error",
+        "invalid_document_id",
+        "invalid_parameter",
+        "invalid_sha256",
+        "invalid_vault_id",
+        "source_drift_invalid_decision",
+        "source_drift_maintenance_required",
+        "source_drift_review_conflict",
+        "statement_timeout",
+        "undeclared_key",
+        "unknown_parameter",
+        "vault_migration_in_flight",
+        "vault_not_found"
+      ],
       "update_lifecycles": [
         "ambiguous_document_identifier",
         "document_not_found",
@@ -2538,6 +2577,9 @@ SCHEMAS = json.loads(
             "local_profile_only",
             "self_referential_edge",
             "source_digest_mismatch",
+            "source_drift_review_conflict",
+            "source_drift_invalid_decision",
+            "source_drift_maintenance_required",
             "source_file_not_found",
             "source_type_unresolved",
             "source_unreadable",
@@ -5606,6 +5648,107 @@ SCHEMAS = json.loads(
         "type": "object"
       }
     ]
+  },
+  "SourceDriftConflictError": {
+    "additionalProperties": false,
+    "description": "The refusal envelope for this error code.",
+    "properties": {
+      "code": {
+        "const": "source_drift_review_conflict",
+        "description": "Machine-readable error code selecting this envelope.",
+        "type": "string"
+      },
+      "detail": {
+        "$ref": "#/components/schemas/SourceDriftConflictErrorDetail",
+        "description": "Additional context for this refusal."
+      },
+      "message": {
+        "description": "Human-readable error description.",
+        "type": "string"
+      },
+      "read_meta": {
+        "$ref": "#/components/schemas/ReadMeta"
+      }
+    },
+    "required": [
+      "code",
+      "message",
+      "detail"
+    ],
+    "type": "object"
+  },
+  "SourceDriftConflictErrorDetail": {
+    "additionalProperties": false,
+    "description": "The reviewed document and the reason acceptance was refused.",
+    "properties": {
+      "document_id": {
+        "description": "Reviewed document id.",
+        "type": "string"
+      },
+      "reason": {
+        "description": "Acceptance refusal reason.",
+        "type": "string"
+      }
+    },
+    "required": [
+      "document_id",
+      "reason"
+    ],
+    "type": "object"
+  },
+  "SourceDriftDecisionError": {
+    "additionalProperties": false,
+    "description": "The refusal envelope for this error code.",
+    "properties": {
+      "code": {
+        "const": "source_drift_invalid_decision",
+        "description": "Machine-readable error code selecting this envelope.",
+        "type": "string"
+      },
+      "detail": {
+        "description": "Additional context for this refusal.",
+        "type": "null"
+      },
+      "message": {
+        "description": "Human-readable error description.",
+        "type": "string"
+      },
+      "read_meta": {
+        "$ref": "#/components/schemas/ReadMeta"
+      }
+    },
+    "required": [
+      "code",
+      "message"
+    ],
+    "type": "object"
+  },
+  "SourceDriftMaintenanceRequiredError": {
+    "additionalProperties": false,
+    "description": "The refusal envelope for this error code.",
+    "properties": {
+      "code": {
+        "const": "source_drift_maintenance_required",
+        "description": "Machine-readable error code selecting this envelope.",
+        "type": "string"
+      },
+      "detail": {
+        "description": "Additional context for this refusal.",
+        "type": "null"
+      },
+      "message": {
+        "description": "Human-readable error description.",
+        "type": "string"
+      },
+      "read_meta": {
+        "$ref": "#/components/schemas/ReadMeta"
+      }
+    },
+    "required": [
+      "code",
+      "message"
+    ],
+    "type": "object"
   },
   "SourceFileNotFoundError": {
     "additionalProperties": false,

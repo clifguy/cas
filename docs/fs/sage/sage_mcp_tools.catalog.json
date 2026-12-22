@@ -23680,6 +23680,467 @@
         "_meta": {
           "org.sage/errorSchema": {
             "$defs": {
+              "DocumentNotFoundError": {
+                "additionalProperties": false,
+                "description": "The refusal envelope for this error code.",
+                "properties": {
+                  "detail": {
+                    "$ref": "#/$defs/DocumentNotFoundErrorDetail"
+                  },
+                  "error": {
+                    "const": "document_not_found",
+                    "description": "Machine-readable error code selecting this envelope.",
+                    "type": "string"
+                  },
+                  "message": {
+                    "description": "Human-readable error description.",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "error",
+                  "message",
+                  "detail"
+                ],
+                "type": "object"
+              },
+              "DocumentNotFoundErrorDetail": {
+                "description": "Additional context for this refusal.",
+                "oneOf": [
+                  {
+                    "additionalProperties": false,
+                    "properties": {
+                      "document_id": {
+                        "description": "Document id.",
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "document_id"
+                    ],
+                    "type": "object"
+                  },
+                  {
+                    "additionalProperties": false,
+                    "properties": {
+                      "document_id": {
+                        "description": "Document id.",
+                        "type": "string"
+                      },
+                      "ever_existed": {
+                        "description": "Ever existed.",
+                        "type": "boolean"
+                      },
+                      "id_well_formed": {
+                        "description": "Id well formed.",
+                        "type": "boolean"
+                      },
+                      "slug_matches_catalog": {
+                        "description": "Slug matches catalog.",
+                        "type": "boolean"
+                      }
+                    },
+                    "required": [
+                      "document_id",
+                      "id_well_formed",
+                      "ever_existed",
+                      "slug_matches_catalog"
+                    ],
+                    "type": "object"
+                  }
+                ]
+              },
+              "InternalErrorError": {
+                "additionalProperties": false,
+                "description": "The refusal envelope for this error code.",
+                "properties": {
+                  "detail": {
+                    "description": "No additional context is emitted for this error.",
+                    "maxProperties": 0,
+                    "type": [
+                      "object",
+                      "null"
+                    ]
+                  },
+                  "error": {
+                    "const": "internal_error",
+                    "description": "Machine-readable error code selecting this envelope.",
+                    "type": "string"
+                  },
+                  "message": {
+                    "description": "Human-readable error description.",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "error",
+                  "message"
+                ],
+                "type": "object"
+              },
+              "InvalidDocumentIdError": {
+                "additionalProperties": false,
+                "description": "The refusal envelope for this error code.",
+                "properties": {
+                  "detail": {
+                    "$ref": "#/$defs/InvalidDocumentIdErrorDetail"
+                  },
+                  "error": {
+                    "const": "invalid_document_id",
+                    "description": "Machine-readable error code selecting this envelope.",
+                    "type": "string"
+                  },
+                  "message": {
+                    "description": "Human-readable error description.",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "error",
+                  "message",
+                  "detail"
+                ],
+                "type": "object"
+              },
+              "InvalidDocumentIdErrorDetail": {
+                "additionalProperties": false,
+                "description": "Additional context for this refusal.",
+                "properties": {
+                  "document_id": {
+                    "description": "Document id."
+                  }
+                },
+                "required": [
+                  "document_id"
+                ],
+                "type": "object"
+              },
+              "InvalidParameterError": {
+                "additionalProperties": false,
+                "description": "The refusal envelope for this error code.",
+                "properties": {
+                  "detail": {
+                    "$ref": "#/$defs/InvalidParameterErrorDetail"
+                  },
+                  "error": {
+                    "const": "invalid_parameter",
+                    "description": "Machine-readable error code selecting this envelope.",
+                    "type": "string"
+                  },
+                  "message": {
+                    "description": "Human-readable error description.",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "error",
+                  "message",
+                  "detail"
+                ],
+                "type": "object"
+              },
+              "InvalidParameterErrorDetail": {
+                "additionalProperties": false,
+                "description": "Additional context for this refusal.",
+                "properties": {
+                  "constraint": {
+                    "description": "Constraint.",
+                    "type": "string"
+                  },
+                  "hint": {
+                    "description": "Hint.",
+                    "type": "string"
+                  },
+                  "parameter": {
+                    "description": "Parameter.",
+                    "type": "string"
+                  },
+                  "value": {
+                    "description": "The rejected JSON value, echoed without successful-input constraints."
+                  }
+                },
+                "required": [
+                  "parameter",
+                  "value",
+                  "constraint"
+                ],
+                "type": "object"
+              },
+              "InvalidVaultIdError": {
+                "additionalProperties": false,
+                "description": "The refusal envelope for this error code.",
+                "properties": {
+                  "detail": {
+                    "$ref": "#/$defs/InvalidVaultIdErrorDetail"
+                  },
+                  "error": {
+                    "const": "invalid_vault_id",
+                    "description": "Machine-readable error code selecting this envelope.",
+                    "type": "string"
+                  },
+                  "message": {
+                    "description": "Human-readable error description.",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "error",
+                  "message",
+                  "detail"
+                ],
+                "type": "object"
+              },
+              "InvalidVaultIdErrorDetail": {
+                "additionalProperties": false,
+                "description": "Additional context for this refusal.",
+                "properties": {
+                  "expected": {
+                    "description": "Expected.",
+                    "type": "string"
+                  },
+                  "vault_id": {
+                    "description": "Vault id."
+                  }
+                },
+                "required": [
+                  "vault_id",
+                  "expected"
+                ],
+                "type": "object"
+              },
+              "SourceDriftMaintenanceRequiredError": {
+                "additionalProperties": false,
+                "description": "The refusal envelope for this error code.",
+                "properties": {
+                  "detail": {
+                    "description": "Additional context for this refusal.",
+                    "type": "null"
+                  },
+                  "error": {
+                    "const": "source_drift_maintenance_required",
+                    "description": "Machine-readable error code selecting this envelope.",
+                    "type": "string"
+                  },
+                  "message": {
+                    "description": "Human-readable error description.",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "error",
+                  "message"
+                ],
+                "type": "object"
+              },
+              "StatementTimeoutError": {
+                "additionalProperties": false,
+                "description": "The refusal envelope for this error code.",
+                "properties": {
+                  "detail": {
+                    "description": "No additional context is emitted for this error.",
+                    "maxProperties": 0,
+                    "type": [
+                      "object",
+                      "null"
+                    ]
+                  },
+                  "error": {
+                    "const": "statement_timeout",
+                    "description": "Machine-readable error code selecting this envelope.",
+                    "type": "string"
+                  },
+                  "message": {
+                    "description": "Human-readable error description.",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "error",
+                  "message"
+                ],
+                "type": "object"
+              },
+              "UnknownParameterError": {
+                "additionalProperties": false,
+                "description": "The refusal envelope for this error code.",
+                "properties": {
+                  "detail": {
+                    "$ref": "#/$defs/UnknownParameterErrorDetail"
+                  },
+                  "error": {
+                    "const": "unknown_parameter",
+                    "description": "Machine-readable error code selecting this envelope.",
+                    "type": "string"
+                  },
+                  "message": {
+                    "description": "Human-readable error description.",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "error",
+                  "message",
+                  "detail"
+                ],
+                "type": "object"
+              },
+              "UnknownParameterErrorDetail": {
+                "additionalProperties": false,
+                "description": "Additional context for this refusal.",
+                "properties": {
+                  "rejected_params": {
+                    "description": "Rejected params.",
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  "tool": {
+                    "description": "Tool.",
+                    "type": "string"
+                  },
+                  "valid_params": {
+                    "description": "Valid params.",
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  }
+                },
+                "required": [
+                  "tool",
+                  "rejected_params",
+                  "valid_params"
+                ],
+                "type": "object"
+              },
+              "VaultNotFoundError": {
+                "additionalProperties": false,
+                "description": "The refusal envelope for this error code.",
+                "properties": {
+                  "detail": {
+                    "$ref": "#/$defs/VaultNotFoundErrorDetail"
+                  },
+                  "error": {
+                    "const": "vault_not_found",
+                    "description": "Machine-readable error code selecting this envelope.",
+                    "type": "string"
+                  },
+                  "message": {
+                    "description": "Human-readable error description.",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "error",
+                  "message",
+                  "detail"
+                ],
+                "type": "object"
+              },
+              "VaultNotFoundErrorDetail": {
+                "additionalProperties": false,
+                "description": "Additional context for this refusal.",
+                "properties": {
+                  "available_vaults": {
+                    "description": "Available vaults.",
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  "vault_id": {
+                    "description": "Vault id.",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "vault_id",
+                  "available_vaults"
+                ],
+                "type": "object"
+              }
+            },
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "discriminator": {
+              "mapping": {
+                "document_not_found": "#/$defs/DocumentNotFoundError",
+                "internal_error": "#/$defs/InternalErrorError",
+                "invalid_document_id": "#/$defs/InvalidDocumentIdError",
+                "invalid_parameter": "#/$defs/InvalidParameterError",
+                "invalid_vault_id": "#/$defs/InvalidVaultIdError",
+                "source_drift_maintenance_required": "#/$defs/SourceDriftMaintenanceRequiredError",
+                "statement_timeout": "#/$defs/StatementTimeoutError",
+                "unknown_parameter": "#/$defs/UnknownParameterError",
+                "vault_not_found": "#/$defs/VaultNotFoundError"
+              },
+              "propertyName": "error"
+            },
+            "oneOf": [
+              {
+                "$ref": "#/$defs/DocumentNotFoundError"
+              },
+              {
+                "$ref": "#/$defs/InternalErrorError"
+              },
+              {
+                "$ref": "#/$defs/InvalidDocumentIdError"
+              },
+              {
+                "$ref": "#/$defs/InvalidParameterError"
+              },
+              {
+                "$ref": "#/$defs/InvalidVaultIdError"
+              },
+              {
+                "$ref": "#/$defs/SourceDriftMaintenanceRequiredError"
+              },
+              {
+                "$ref": "#/$defs/StatementTimeoutError"
+              },
+              {
+                "$ref": "#/$defs/UnknownParameterError"
+              },
+              {
+                "$ref": "#/$defs/VaultNotFoundError"
+              }
+            ]
+          }
+        },
+        "annotations": {
+          "destructiveHint": false,
+          "openWorldHint": false,
+          "readOnlyHint": true
+        },
+        "description": "Preview retained source drift and the latest rebuild outcome for a document.\n\nRequires maintenance authority. Returns the reviewed document identity, original digest,\neffective expected and observed digests, eligibility, effects and the latest acceptance\nreceipt. Reads the configured source store without writing or dispatching work. Inspect the\nretained copy separately before approving its digest. The original digest is\n``source_content_hash``.\n\nError modes:\n- 400: ``invalid_vault_id``, ``invalid_document_id``\n- 403: ``source_drift_maintenance_required``\n- ``vault_not_found`` (404), ``document_not_found`` (404)\n",
+        "inputSchema": {
+          "additionalProperties": false,
+          "properties": {
+            "document_id": {
+              "description": "Document whose retained source to review.",
+              "pattern": "^[0-9a-f]{8}_[a-z0-9_]+$",
+              "type": "string"
+            },
+            "vault_id": {
+              "description": "Target vault identifier. `list_vaults` names the registered vaults.",
+              "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$",
+              "type": "string"
+            }
+          },
+          "required": [
+            "vault_id",
+            "document_id"
+          ],
+          "type": "object"
+        },
+        "name": "get_source_drift_preview",
+        "outputSchema": null,
+        "title": null
+      },
+      {
+        "_meta": {
+          "org.sage/errorSchema": {
+            "$defs": {
               "InternalErrorError": {
                 "additionalProperties": false,
                 "description": "The refusal envelope for this error code.",
@@ -28251,6 +28712,826 @@
           "type": "object"
         },
         "name": "restore_vault_source_file",
+        "outputSchema": null,
+        "title": null
+      },
+      {
+        "_meta": {
+          "org.sage/errorSchema": {
+            "$defs": {
+              "DocumentNotFoundError": {
+                "additionalProperties": false,
+                "description": "The refusal envelope for this error code.",
+                "properties": {
+                  "detail": {
+                    "$ref": "#/$defs/DocumentNotFoundErrorDetail"
+                  },
+                  "error": {
+                    "const": "document_not_found",
+                    "description": "Machine-readable error code selecting this envelope.",
+                    "type": "string"
+                  },
+                  "message": {
+                    "description": "Human-readable error description.",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "error",
+                  "message",
+                  "detail"
+                ],
+                "type": "object"
+              },
+              "DocumentNotFoundErrorDetail": {
+                "description": "Additional context for this refusal.",
+                "oneOf": [
+                  {
+                    "additionalProperties": false,
+                    "properties": {
+                      "document_id": {
+                        "description": "Document id.",
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "document_id"
+                    ],
+                    "type": "object"
+                  },
+                  {
+                    "additionalProperties": false,
+                    "properties": {
+                      "document_id": {
+                        "description": "Document id.",
+                        "type": "string"
+                      },
+                      "ever_existed": {
+                        "description": "Ever existed.",
+                        "type": "boolean"
+                      },
+                      "id_well_formed": {
+                        "description": "Id well formed.",
+                        "type": "boolean"
+                      },
+                      "slug_matches_catalog": {
+                        "description": "Slug matches catalog.",
+                        "type": "boolean"
+                      }
+                    },
+                    "required": [
+                      "document_id",
+                      "id_well_formed",
+                      "ever_existed",
+                      "slug_matches_catalog"
+                    ],
+                    "type": "object"
+                  }
+                ]
+              },
+              "InternalErrorError": {
+                "additionalProperties": false,
+                "description": "The refusal envelope for this error code.",
+                "properties": {
+                  "detail": {
+                    "description": "No additional context is emitted for this error.",
+                    "maxProperties": 0,
+                    "type": [
+                      "object",
+                      "null"
+                    ]
+                  },
+                  "error": {
+                    "const": "internal_error",
+                    "description": "Machine-readable error code selecting this envelope.",
+                    "type": "string"
+                  },
+                  "message": {
+                    "description": "Human-readable error description.",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "error",
+                  "message"
+                ],
+                "type": "object"
+              },
+              "InvalidDocumentIdError": {
+                "additionalProperties": false,
+                "description": "The refusal envelope for this error code.",
+                "properties": {
+                  "detail": {
+                    "$ref": "#/$defs/InvalidDocumentIdErrorDetail"
+                  },
+                  "error": {
+                    "const": "invalid_document_id",
+                    "description": "Machine-readable error code selecting this envelope.",
+                    "type": "string"
+                  },
+                  "message": {
+                    "description": "Human-readable error description.",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "error",
+                  "message",
+                  "detail"
+                ],
+                "type": "object"
+              },
+              "InvalidDocumentIdErrorDetail": {
+                "additionalProperties": false,
+                "description": "Additional context for this refusal.",
+                "properties": {
+                  "document_id": {
+                    "description": "Document id."
+                  }
+                },
+                "required": [
+                  "document_id"
+                ],
+                "type": "object"
+              },
+              "InvalidParameterError": {
+                "additionalProperties": false,
+                "description": "The refusal envelope for this error code.",
+                "properties": {
+                  "detail": {
+                    "$ref": "#/$defs/InvalidParameterErrorDetail"
+                  },
+                  "error": {
+                    "const": "invalid_parameter",
+                    "description": "Machine-readable error code selecting this envelope.",
+                    "type": "string"
+                  },
+                  "message": {
+                    "description": "Human-readable error description.",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "error",
+                  "message",
+                  "detail"
+                ],
+                "type": "object"
+              },
+              "InvalidParameterErrorDetail": {
+                "additionalProperties": false,
+                "description": "Additional context for this refusal.",
+                "properties": {
+                  "constraint": {
+                    "description": "Constraint.",
+                    "type": "string"
+                  },
+                  "hint": {
+                    "description": "Hint.",
+                    "type": "string"
+                  },
+                  "parameter": {
+                    "description": "Parameter.",
+                    "type": "string"
+                  },
+                  "value": {
+                    "description": "The rejected JSON value, echoed without successful-input constraints."
+                  }
+                },
+                "required": [
+                  "parameter",
+                  "value",
+                  "constraint"
+                ],
+                "type": "object"
+              },
+              "InvalidSha256Error": {
+                "additionalProperties": false,
+                "description": "The refusal envelope for this error code.",
+                "properties": {
+                  "detail": {
+                    "$ref": "#/$defs/InvalidSha256ErrorDetail"
+                  },
+                  "error": {
+                    "const": "invalid_sha256",
+                    "description": "Machine-readable error code selecting this envelope.",
+                    "type": "string"
+                  },
+                  "message": {
+                    "description": "Human-readable error description.",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "error",
+                  "message",
+                  "detail"
+                ],
+                "type": "object"
+              },
+              "InvalidSha256ErrorDetail": {
+                "additionalProperties": false,
+                "description": "Additional context for this refusal.",
+                "maxProperties": 2,
+                "minProperties": 2,
+                "patternProperties": {
+                  "^files\\.[0-9]+\\.sha256$": {}
+                },
+                "properties": {
+                  "expected": {
+                    "description": "Expected.",
+                    "type": "string"
+                  },
+                  "sha256": {
+                    "description": "Sha256."
+                  }
+                },
+                "required": [
+                  "expected"
+                ],
+                "type": "object"
+              },
+              "InvalidVaultIdError": {
+                "additionalProperties": false,
+                "description": "The refusal envelope for this error code.",
+                "properties": {
+                  "detail": {
+                    "$ref": "#/$defs/InvalidVaultIdErrorDetail"
+                  },
+                  "error": {
+                    "const": "invalid_vault_id",
+                    "description": "Machine-readable error code selecting this envelope.",
+                    "type": "string"
+                  },
+                  "message": {
+                    "description": "Human-readable error description.",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "error",
+                  "message",
+                  "detail"
+                ],
+                "type": "object"
+              },
+              "InvalidVaultIdErrorDetail": {
+                "additionalProperties": false,
+                "description": "Additional context for this refusal.",
+                "properties": {
+                  "expected": {
+                    "description": "Expected.",
+                    "type": "string"
+                  },
+                  "vault_id": {
+                    "description": "Vault id."
+                  }
+                },
+                "required": [
+                  "vault_id",
+                  "expected"
+                ],
+                "type": "object"
+              },
+              "SourceDriftConflictError": {
+                "additionalProperties": false,
+                "description": "The refusal envelope for this error code.",
+                "properties": {
+                  "detail": {
+                    "$ref": "#/$defs/SourceDriftConflictErrorDetail"
+                  },
+                  "error": {
+                    "const": "source_drift_review_conflict",
+                    "description": "Machine-readable error code selecting this envelope.",
+                    "type": "string"
+                  },
+                  "message": {
+                    "description": "Human-readable error description.",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "error",
+                  "message",
+                  "detail"
+                ],
+                "type": "object"
+              },
+              "SourceDriftConflictErrorDetail": {
+                "additionalProperties": false,
+                "description": "The reviewed document and the reason acceptance was refused.",
+                "properties": {
+                  "document_id": {
+                    "description": "Reviewed document id.",
+                    "type": "string"
+                  },
+                  "reason": {
+                    "description": "Acceptance refusal reason.",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "document_id",
+                  "reason"
+                ],
+                "type": "object"
+              },
+              "SourceDriftDecisionError": {
+                "additionalProperties": false,
+                "description": "The refusal envelope for this error code.",
+                "properties": {
+                  "detail": {
+                    "description": "Additional context for this refusal.",
+                    "type": "null"
+                  },
+                  "error": {
+                    "const": "source_drift_invalid_decision",
+                    "description": "Machine-readable error code selecting this envelope.",
+                    "type": "string"
+                  },
+                  "message": {
+                    "description": "Human-readable error description.",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "error",
+                  "message"
+                ],
+                "type": "object"
+              },
+              "SourceDriftMaintenanceRequiredError": {
+                "additionalProperties": false,
+                "description": "The refusal envelope for this error code.",
+                "properties": {
+                  "detail": {
+                    "description": "Additional context for this refusal.",
+                    "type": "null"
+                  },
+                  "error": {
+                    "const": "source_drift_maintenance_required",
+                    "description": "Machine-readable error code selecting this envelope.",
+                    "type": "string"
+                  },
+                  "message": {
+                    "description": "Human-readable error description.",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "error",
+                  "message"
+                ],
+                "type": "object"
+              },
+              "StatementTimeoutError": {
+                "additionalProperties": false,
+                "description": "The refusal envelope for this error code.",
+                "properties": {
+                  "detail": {
+                    "description": "No additional context is emitted for this error.",
+                    "maxProperties": 0,
+                    "type": [
+                      "object",
+                      "null"
+                    ]
+                  },
+                  "error": {
+                    "const": "statement_timeout",
+                    "description": "Machine-readable error code selecting this envelope.",
+                    "type": "string"
+                  },
+                  "message": {
+                    "description": "Human-readable error description.",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "error",
+                  "message"
+                ],
+                "type": "object"
+              },
+              "UndeclaredKeyError": {
+                "additionalProperties": false,
+                "description": "The refusal envelope for this error code.",
+                "properties": {
+                  "detail": {
+                    "$ref": "#/$defs/UndeclaredKeyErrorDetail"
+                  },
+                  "error": {
+                    "const": "undeclared_key",
+                    "description": "Machine-readable error code selecting this envelope.",
+                    "type": "string"
+                  },
+                  "message": {
+                    "description": "Human-readable error description.",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "error",
+                  "message",
+                  "detail"
+                ],
+                "type": "object"
+              },
+              "UndeclaredKeyErrorDetail": {
+                "additionalProperties": false,
+                "description": "Additional context for this refusal.",
+                "properties": {
+                  "aliases": {
+                    "additionalProperties": {
+                      "type": "string"
+                    },
+                    "description": "Aliases.",
+                    "type": "object"
+                  },
+                  "example": {
+                    "description": "Example.",
+                    "type": "string"
+                  },
+                  "key": {
+                    "description": "Key.",
+                    "type": "string"
+                  },
+                  "keys": {
+                    "description": "Keys.",
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  "parameter": {
+                    "description": "Parameter.",
+                    "type": "string"
+                  },
+                  "recognized": {
+                    "description": "Recognized.",
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  "see_also": {
+                    "description": "See also.",
+                    "items": {
+                      "additionalProperties": false,
+                      "properties": {
+                        "key": {
+                          "description": "Key.",
+                          "type": "string"
+                        },
+                        "location": {
+                          "description": "Location.",
+                          "type": "string"
+                        },
+                        "operation": {
+                          "description": "Operation.",
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "key",
+                        "operation",
+                        "location"
+                      ],
+                      "type": "object"
+                    },
+                    "type": "array"
+                  }
+                },
+                "required": [
+                  "parameter",
+                  "key",
+                  "keys",
+                  "recognized",
+                  "example"
+                ],
+                "type": "object"
+              },
+              "UnknownParameterError": {
+                "additionalProperties": false,
+                "description": "The refusal envelope for this error code.",
+                "properties": {
+                  "detail": {
+                    "$ref": "#/$defs/UnknownParameterErrorDetail"
+                  },
+                  "error": {
+                    "const": "unknown_parameter",
+                    "description": "Machine-readable error code selecting this envelope.",
+                    "type": "string"
+                  },
+                  "message": {
+                    "description": "Human-readable error description.",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "error",
+                  "message",
+                  "detail"
+                ],
+                "type": "object"
+              },
+              "UnknownParameterErrorDetail": {
+                "additionalProperties": false,
+                "description": "Additional context for this refusal.",
+                "properties": {
+                  "rejected_params": {
+                    "description": "Rejected params.",
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  "tool": {
+                    "description": "Tool.",
+                    "type": "string"
+                  },
+                  "valid_params": {
+                    "description": "Valid params.",
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  }
+                },
+                "required": [
+                  "tool",
+                  "rejected_params",
+                  "valid_params"
+                ],
+                "type": "object"
+              },
+              "VaultMigrationInFlightError": {
+                "additionalProperties": false,
+                "description": "The refusal envelope for this error code.",
+                "properties": {
+                  "detail": {
+                    "$ref": "#/$defs/VaultMigrationInFlightErrorDetail"
+                  },
+                  "error": {
+                    "const": "vault_migration_in_flight",
+                    "description": "Machine-readable error code selecting this envelope.",
+                    "type": "string"
+                  },
+                  "message": {
+                    "description": "Human-readable error description.",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "error",
+                  "message",
+                  "detail"
+                ],
+                "type": "object"
+              },
+              "VaultMigrationInFlightErrorDetail": {
+                "additionalProperties": false,
+                "description": "Additional context for this refusal.",
+                "properties": {
+                  "start_time": {
+                    "description": "Start time.",
+                    "type": "string"
+                  },
+                  "vault_id": {
+                    "description": "Vault id.",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "vault_id",
+                  "start_time"
+                ],
+                "type": "object"
+              },
+              "VaultNotFoundError": {
+                "additionalProperties": false,
+                "description": "The refusal envelope for this error code.",
+                "properties": {
+                  "detail": {
+                    "$ref": "#/$defs/VaultNotFoundErrorDetail"
+                  },
+                  "error": {
+                    "const": "vault_not_found",
+                    "description": "Machine-readable error code selecting this envelope.",
+                    "type": "string"
+                  },
+                  "message": {
+                    "description": "Human-readable error description.",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "error",
+                  "message",
+                  "detail"
+                ],
+                "type": "object"
+              },
+              "VaultNotFoundErrorDetail": {
+                "additionalProperties": false,
+                "description": "Additional context for this refusal.",
+                "properties": {
+                  "available_vaults": {
+                    "description": "Available vaults.",
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  "vault_id": {
+                    "description": "Vault id.",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "vault_id",
+                  "available_vaults"
+                ],
+                "type": "object"
+              }
+            },
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "discriminator": {
+              "mapping": {
+                "document_not_found": "#/$defs/DocumentNotFoundError",
+                "internal_error": "#/$defs/InternalErrorError",
+                "invalid_document_id": "#/$defs/InvalidDocumentIdError",
+                "invalid_parameter": "#/$defs/InvalidParameterError",
+                "invalid_sha256": "#/$defs/InvalidSha256Error",
+                "invalid_vault_id": "#/$defs/InvalidVaultIdError",
+                "source_drift_invalid_decision": "#/$defs/SourceDriftDecisionError",
+                "source_drift_maintenance_required": "#/$defs/SourceDriftMaintenanceRequiredError",
+                "source_drift_review_conflict": "#/$defs/SourceDriftConflictError",
+                "statement_timeout": "#/$defs/StatementTimeoutError",
+                "undeclared_key": "#/$defs/UndeclaredKeyError",
+                "unknown_parameter": "#/$defs/UnknownParameterError",
+                "vault_migration_in_flight": "#/$defs/VaultMigrationInFlightError",
+                "vault_not_found": "#/$defs/VaultNotFoundError"
+              },
+              "propertyName": "error"
+            },
+            "oneOf": [
+              {
+                "$ref": "#/$defs/DocumentNotFoundError"
+              },
+              {
+                "$ref": "#/$defs/InternalErrorError"
+              },
+              {
+                "$ref": "#/$defs/InvalidDocumentIdError"
+              },
+              {
+                "$ref": "#/$defs/InvalidParameterError"
+              },
+              {
+                "$ref": "#/$defs/InvalidSha256Error"
+              },
+              {
+                "$ref": "#/$defs/InvalidVaultIdError"
+              },
+              {
+                "$ref": "#/$defs/SourceDriftDecisionError"
+              },
+              {
+                "$ref": "#/$defs/SourceDriftMaintenanceRequiredError"
+              },
+              {
+                "$ref": "#/$defs/SourceDriftConflictError"
+              },
+              {
+                "$ref": "#/$defs/StatementTimeoutError"
+              },
+              {
+                "$ref": "#/$defs/UndeclaredKeyError"
+              },
+              {
+                "$ref": "#/$defs/UnknownParameterError"
+              },
+              {
+                "$ref": "#/$defs/VaultMigrationInFlightError"
+              },
+              {
+                "$ref": "#/$defs/VaultNotFoundError"
+              }
+            ]
+          }
+        },
+        "annotations": {
+          "destructiveHint": true,
+          "openWorldHint": false,
+          "readOnlyHint": false
+        },
+        "description": "Accept the exact reviewed bytes as a document's retained copy.\n\nSubmit the review from get_source_drift_preview. Requires maintenance authority, explicit\nconfirmation and a nonblank reason. Updates the\nintegrity baseline and records the decision as the authenticated actor or configured local\nowner. Rebuilds derived artifacts from the exact reviewed bytes. The file and original\ningest digest stay intact. Poll the preview for pending, failed or complete. Retry with the\nsame review after failure or interruption. Restore recoverable originals or supersede a\nsubstantive revision.\n\nError modes:\n- 400: ``invalid_vault_id``, ``invalid_document_id``, ``invalid_sha256``\n- 400: ``source_drift_invalid_decision``, ``undeclared_key``\n- 403: ``source_drift_maintenance_required``\n- ``vault_not_found`` (404), ``document_not_found`` (404)\n- 409: ``source_drift_review_conflict``, ``vault_migration_in_flight``\n- 422: ``invalid_parameter``\n",
+        "inputSchema": {
+          "additionalProperties": false,
+          "properties": {
+            "confirmed": {
+              "description": "Must be true to accept or retry the reviewed change.",
+              "type": "boolean"
+            },
+            "document_id": {
+              "description": "Document named in the review.",
+              "pattern": "^[0-9a-f]{8}_[a-z0-9_]+$",
+              "type": "string"
+            },
+            "reason": {
+              "description": "Operator's nonblank explanation for accepting the retained bytes.",
+              "type": "string"
+            },
+            "review": {
+              "additionalProperties": false,
+              "description": "Unchanged review object from the retained source preview.",
+              "properties": {
+                "document_id": {
+                  "description": "Document whose retained source was reviewed.",
+                  "pattern": "^[0-9a-f]{8}_[a-z0-9_]+$",
+                  "type": "string"
+                },
+                "expected_content_hash": {
+                  "description": "Effective integrity baseline before this review.",
+                  "pattern": "^(sha256:)?[0-9a-fA-F]{64}$",
+                  "type": "string"
+                },
+                "lifecycle_status": {
+                  "description": "Document lifecycle state at preview.",
+                  "type": "string"
+                },
+                "observed_content_hash": {
+                  "anyOf": [
+                    {
+                      "pattern": "^(sha256:)?[0-9a-fA-F]{64}$",
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "description": "Digest observed on the retained copy, or null when unreadable."
+                },
+                "source_content_hash": {
+                  "description": "Original ingest digest.",
+                  "pattern": "^(sha256:)?[0-9a-fA-F]{64}$",
+                  "type": "string"
+                },
+                "source_path": {
+                  "description": "Vault-relative path recorded for the retained source.",
+                  "type": "string"
+                },
+                "stored_content_hash": {
+                  "anyOf": [
+                    {
+                      "pattern": "^(sha256:)?[0-9a-fA-F]{64}$",
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "description": "Recorded retained digest, or null for a legacy document."
+                },
+                "vault_id": {
+                  "description": "Vault whose retained source was reviewed.",
+                  "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$",
+                  "type": "string"
+                },
+                "version_token": {
+                  "description": "Document concurrency token at preview.",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "vault_id",
+                "document_id",
+                "source_path",
+                "lifecycle_status",
+                "version_token",
+                "source_content_hash",
+                "stored_content_hash",
+                "expected_content_hash",
+                "observed_content_hash"
+              ],
+              "type": "object"
+            },
+            "vault_id": {
+              "description": "Target vault identifier. `list_vaults` names the registered vaults.",
+              "pattern": "^[a-z0-9][a-z0-9_-]{0,63}$",
+              "type": "string"
+            }
+          },
+          "required": [
+            "vault_id",
+            "document_id",
+            "review",
+            "confirmed",
+            "reason"
+          ],
+          "type": "object"
+        },
+        "name": "update_accepted_source_drift",
         "outputSchema": null,
         "title": null
       },

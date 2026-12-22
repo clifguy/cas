@@ -5,7 +5,7 @@ These return predictable results and require no external services.
 
 import math
 import re
-from collections.abc import Sequence
+from collections.abc import Awaitable, Callable, Sequence
 from datetime import datetime, timedelta, timezone
 
 from sage.adapters.interfaces import (
@@ -23,6 +23,7 @@ from sage.adapters.interfaces import (
     FacetFieldCounts,
     GraphStore,
     KeywordQueryParse,
+    ReviewedSourcePublication,
     SearchResult,
     Tier3FacetSpec,
 )
@@ -37,7 +38,15 @@ from sage.models.discovery import EvidencePackage
 from sage.models.edge_registry import EdgeTypeRegistry
 from sage.models.enums import ResolutionPolicy
 from sage.models.graph_rows import EdgeQueryRow, LinkReadContext, OnConflict
-from sage.models.schemas import Document, Edge, EdgeDefinition, LinkRequest, StagingEdge
+from sage.models.schemas import (
+    Document,
+    Edge,
+    EdgeDefinition,
+    LinkRequest,
+    SourceDriftAcceptance,
+    SourceDriftReview,
+    StagingEdge,
+)
 from sage.temporal import TemporalFormat
 
 
@@ -132,6 +141,7 @@ class StubContentStore(ContentStore):
         indexing_complete: bool = True,
         text_repair: bool = False,
         expected_abstract: str | None = None,
+        accepted_source: ReviewedSourcePublication | None = None,
     ) -> bool:
         if text_repair and (
             dimensions
@@ -154,6 +164,7 @@ class StubContentStore(ContentStore):
                 indexing_complete=indexing_complete,
                 text_repair=text_repair,
                 expected_abstract=expected_abstract,
+                **({"accepted_source": accepted_source} if accepted_source is not None else {}),
             )
             if published:
                 if chunks is not None:
@@ -322,6 +333,7 @@ class StubContentStore(ContentStore):
         *,
         max_inputs: int,
         max_tokens: int,
+        retry_unpublished: bool = False,
     ) -> str:
         if self._processing_delegate is not None:
             return await self._processing_delegate.admit_embedding(
@@ -332,6 +344,7 @@ class StubContentStore(ContentStore):
                 tokens,
                 max_inputs=max_inputs,
                 max_tokens=max_tokens,
+                retry_unpublished=retry_unpublished,
             )
         doc = await self._processing_store.get_document(document_id)
         if doc.processing_coverage.attempt != attempt:
@@ -1443,6 +1456,23 @@ class StubGraphStore(GraphStore):
             for doc_id, mark in self._passage_division_examined.items()
             if doc_id in self._docs
         }
+
+    async def source_drift_acceptance(self, document_id: str) -> SourceDriftAcceptance | None:
+        return None
+
+    async def admit_source_drift(
+        self,
+        review: SourceDriftReview,
+        *,
+        actor: str,
+        reason: str,
+        expected_attempt: int,
+        verified_snapshot: Callable[[], Awaitable[None]],
+    ) -> tuple[SourceDriftAcceptance, int | None] | None:
+        raise self._unsupported("admit_source_drift")
+
+    async def fail_source_drift(self, document_id: str, attempt: int, error: str) -> None:
+        raise self._unsupported("fail_source_drift")
 
     async def clear_reprojection_skip(self, document_id: str) -> None:
         self._reprojection_skips.pop(document_id, None)

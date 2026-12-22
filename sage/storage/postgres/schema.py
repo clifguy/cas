@@ -182,6 +182,23 @@ DOCUMENT_COLUMNS: frozenset[str] = frozenset(
     re.findall(r"^    ([a-z_][a-z0-9_]*) ", DOCUMENTS_TABLE, flags=re.MULTILINE)
 )
 
+SOURCE_DRIFT_ACCEPTANCES_TABLE = """\
+CREATE TABLE IF NOT EXISTS source_drift_acceptances (
+    document_id text NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
+    reviewed_version bigint NOT NULL,
+    acceptance_token text NOT NULL UNIQUE,
+    review jsonb NOT NULL,
+    actor text NOT NULL,
+    accepted_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+    reason text NOT NULL,
+    attempt bigint NOT NULL,
+    status text NOT NULL CHECK (status IN ('pending', 'failed', 'complete')),
+    error text,
+    PRIMARY KEY (document_id, reviewed_version)
+);
+"""
+
+
 EDGE_TYPE_DEFINITIONS_TABLE = """\
 CREATE TABLE IF NOT EXISTS edge_type_definitions (
     name text PRIMARY KEY,
@@ -523,6 +540,7 @@ UNREAD_VECTOR_INDEXES: tuple[str, ...] = (
 
 _TABLES: tuple[str, ...] = (
     DOCUMENTS_TABLE,
+    SOURCE_DRIFT_ACCEPTANCES_TABLE,
     EDGE_TYPE_DEFINITIONS_TABLE,
     EDGES_TABLE,
     STAGING_EDGES_TABLE,

@@ -1168,6 +1168,9 @@ EXPECTED_ANNOTATIONS: dict[str, tuple[bool, bool, bool]] = {
     # Overwrites a retained source file in place. The copy it replaces is
     # the drifted one an operator asked to have repaired, but the bytes it
     # writes over are unrecoverable, so this is not additive.
+    # Preview reads the bound copy. Acceptance changes the baseline and derived artifacts.
+    "get_source_drift_preview": (True, False, False),
+    "update_accepted_source_drift": (False, True, False),
     "restore_vault_source_file": (False, True, False),
     # Writes into the vault's storage root and overwrites a file already at
     # the target, whatever it held.

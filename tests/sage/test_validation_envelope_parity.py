@@ -39,9 +39,11 @@ from sage.adapters.stubs import (
 )
 from sage.app import create_app
 from sage.config import VaultConfig
+from sage.mcp_init import initialize_services
 from sage.mcp_server import _vaults as _mcp_vaults
 from sage.mcp_server import mcp
 from sage.models.schemas import BulkLifecycleItem, canonical_fields, field_aliases
+from sage.services.vault_registry import VaultRegistryService
 from tests.sage.conftest import initialize_services_for_test
 
 VAULT_ID = "test_vault"
@@ -65,6 +67,7 @@ async def vault_services(minimal_vault_config_dict, tmp_vault_dir):
         content_store=StubContentStore(),
         embedding_provider=StubEmbeddingProvider(),
         abstraction_provider=StubAbstractionProvider(),
+        registry_service=VaultRegistryService(_mcp_vaults, initialize_services),
     ) as services:
         _mcp_vaults[VAULT_ID] = services
         try:
@@ -83,13 +86,16 @@ async def http_client(minimal_vault_config_dict):
     """
     config = VaultConfig.model_validate(minimal_vault_config_dict)
     app = create_app(config=config)
+    registry = {}
+    app.state.vault_registry = registry
     async with initialize_services_for_test(
         config,
         content_store=StubContentStore(),
         embedding_provider=StubEmbeddingProvider(),
         abstraction_provider=StubAbstractionProvider(),
+        registry_service=VaultRegistryService(registry, initialize_services),
     ) as services:
-        app.state.vault_registry = {VAULT_ID: services}
+        registry[VAULT_ID] = services
         transport = ASGITransport(app=app)
         async with AsyncClient(transport=transport, base_url="http://test") as client:
             yield client
@@ -810,7 +816,28 @@ _SHADOWED_NESTINGS: frozenset[str] = frozenset(
 #: exactly one of them. Hand-written because each call takes a different
 #: shape; the *pairs* are derived, and a derived pair with no entry fails the
 #: gate rather than being skipped.
+_SOURCE_DRIFT_BODY = {
+    "confirmed": True,
+    "reason": "Reviewed",
+    "review": {
+        "vault_id": VAULT_ID,
+        "document_id": "00000000_absent_document",
+        "source_path": "imports/probe.md",
+        "lifecycle_status": "active",
+        "version_token": "1",
+        "source_content_hash": "sha256:" + "a" * 64,
+        "stored_content_hash": None,
+        "expected_content_hash": "sha256:" + "a" * 64,
+        "observed_content_hash": "sha256:" + "b" * 64,
+        "bogus_field_x": 1,
+    },
+}
+
 _NESTED_KEY_PROBES: dict[tuple[str, str], dict] = {
+    ("update_accepted_source_drift", "SourceDriftReview"): {
+        "document_id": "00000000_absent_document",
+        **_SOURCE_DRIFT_BODY,
+    },
     ("ingest_document", "RelocationPointer"): {
         "source": "test/sample.md",
         "source_type": "markdown",
@@ -914,6 +941,10 @@ async def test_every_tool_building_a_nesting_model_names_the_accepted_keys(vault
 #: name is the handler's, which is what the derivation returns and is not
 #: always the published operation id.
 _HTTP_NESTED_KEY_PROBES: dict[tuple[str, str], tuple[str, dict]] = {
+    ("update_accepted_source_drift", "SourceDriftReview"): (
+        "maintenance/source-drift/00000000_absent_document",
+        _SOURCE_DRIFT_BODY,
+    ),
     ("ingest", "RelocationPointer"): (
         "documents",
         {"source": "test/sample.md", "relocated_from": {"bogus_field_x": 1}},
@@ -1056,6 +1087,9 @@ async def test_both_surfaces_locate_a_nested_key_at_the_same_parameter(vault_ser
 #: pairs, so an entry with no probe fails, and so does a probe for a pair the
 #: table does not list.
 _FAMILY_TABLE_PROBES: dict[tuple[str, str], dict] = {
+    ("update_accepted_source_drift", "undeclared_key"): _NESTED_KEY_PROBES[
+        ("update_accepted_source_drift", "SourceDriftReview")
+    ],
     ("ingest_document", "undeclared_key"): {
         "source": "test/sample.md",
         "source_type": "markdown",

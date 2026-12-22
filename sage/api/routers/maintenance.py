@@ -22,6 +22,7 @@ from sage.api.dependencies import (
 from sage.api.response_docs import boundary_400, invalid_parameter_422
 from sage.api.wire_route import WireRoute
 from sage.models.schemas import (
+    DocumentIdStr,
     DriftReport,
     ErrorResponse,
     MigrationReport,
@@ -29,6 +30,9 @@ from sage.models.schemas import (
     OptimizeContentStoreRequest,
     ReabstractRequest,
     ReloadVaultResponse,
+    SourceDriftAcceptance,
+    SourceDriftAcceptanceRequest,
+    SourceDriftPreview,
     SourceFileIntegrityReport,
     SourceFileIntegrityRequest,
     SourceFileRestoreReport,
@@ -277,6 +281,70 @@ async def verify_vault_source_files(
 ) -> SourceFileIntegrityReport:
     return await service.verify_vault_source_files(
         check_hashes=body.check_hashes, document_ids=body.document_ids
+    )
+
+
+_SOURCE_DRIFT_PATH = "/maintenance/source-drift/{document_id}"
+_SOURCE_DRIFT_ERRORS = {
+    403: {"model": ErrorResponse, "description": "`source_drift_maintenance_required`"},
+    404: {
+        "model": ErrorResponse,
+        "description": (
+            "`vault_not_found`: `detail.available_vaults` lists registered vaults. "
+            "`document_not_found`: no document resolved to the supplied id."
+        ),
+    },
+}
+
+
+@router.get(
+    _SOURCE_DRIFT_PATH,
+    response_model=SourceDriftPreview,
+    responses={
+        **_SOURCE_DRIFT_ERRORS,
+        400: boundary_400(
+            path=("invalid_vault_id", "invalid_document_id"), request=("unknown_parameter",)
+        ),
+    },
+)
+async def get_source_drift_preview(
+    document_id: DocumentIdStr,
+    vault_id: VaultIdStr = Depends(get_vault_id),
+    service: MaintenanceService = Depends(get_maintenance_service),
+) -> SourceDriftPreview:
+    service.source_drift_actor()
+    return await service.preview_source_drift(document_id)
+
+
+@router.post(
+    _SOURCE_DRIFT_PATH,
+    response_model=SourceDriftAcceptance,
+    responses={
+        **_SOURCE_DRIFT_ERRORS,
+        400: boundary_400(
+            path=("invalid_vault_id", "invalid_document_id"),
+            request=("unknown_parameter", "invalid_sha256", "undeclared_key"),
+            extra="`source_drift_invalid_decision`: confirm the review and give a nonblank reason.",
+        ),
+        409: {
+            "model": ErrorResponse,
+            "description": "`source_drift_review_conflict` or `vault_migration_in_flight`",
+        },
+        422: invalid_parameter_422(),
+    },
+)
+async def update_accepted_source_drift(
+    document_id: DocumentIdStr,
+    body: SourceDriftAcceptanceRequest,
+    vault_id: VaultIdStr = Depends(get_vault_id),
+    service: MaintenanceService = Depends(get_maintenance_service),
+) -> SourceDriftAcceptance:
+    return await service.accept_source_drift(
+        document_id,
+        body.review,
+        confirmed=body.confirmed,
+        reason=body.reason,
+        actor=service.source_drift_actor(),
     )
 
 

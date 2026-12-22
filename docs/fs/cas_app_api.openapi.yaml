@@ -5974,6 +5974,9 @@ components:
             - local_profile_only
             - self_referential_edge
             - source_digest_mismatch
+            - source_drift_review_conflict
+            - source_drift_invalid_decision
+            - source_drift_maintenance_required
             - source_file_not_found
             - source_type_unresolved
             - source_unreadable
@@ -6035,6 +6038,79 @@ components:
           description: No additional context is emitted for this error.
         read_meta:
           $ref: '#/components/schemas/ReadMeta'
+      additionalProperties: false
+      description: The refusal envelope for this error code.
+    SourceDriftConflictErrorDetail:
+      type: object
+      additionalProperties: false
+      required: [document_id, reason]
+      properties:
+        document_id:
+          type: string
+          description: Reviewed document id.
+        reason:
+          type: string
+          description: Acceptance refusal reason.
+      description: The reviewed document and the reason acceptance was refused.
+    SourceDriftConflictError:
+      type: object
+      required:
+      - code
+      - message
+      - detail
+      properties:
+        code:
+          type: string
+          const: source_drift_review_conflict
+          description: Machine-readable error code selecting this envelope.
+        message:
+          type: string
+          description: Human-readable error description.
+        read_meta:
+          $ref: '#/components/schemas/ReadMeta'
+        detail:
+          description: Additional context for this refusal.
+          $ref: '#/components/schemas/SourceDriftConflictErrorDetail'
+      additionalProperties: false
+      description: The refusal envelope for this error code.
+    SourceDriftDecisionError:
+      type: object
+      required:
+      - code
+      - message
+      properties:
+        code:
+          type: string
+          const: source_drift_invalid_decision
+          description: Machine-readable error code selecting this envelope.
+        message:
+          type: string
+          description: Human-readable error description.
+        read_meta:
+          $ref: '#/components/schemas/ReadMeta'
+        detail:
+          description: Additional context for this refusal.
+          type: "null"
+      additionalProperties: false
+      description: The refusal envelope for this error code.
+    SourceDriftMaintenanceRequiredError:
+      type: object
+      required:
+      - code
+      - message
+      properties:
+        code:
+          type: string
+          const: source_drift_maintenance_required
+          description: Machine-readable error code selecting this envelope.
+        message:
+          type: string
+          description: Human-readable error description.
+        read_meta:
+          $ref: '#/components/schemas/ReadMeta'
+        detail:
+          description: Additional context for this refusal.
+          type: "null"
       additionalProperties: false
       description: The refusal envelope for this error code.
     ErrorResponse:
@@ -6460,6 +6536,31 @@ components:
         - vault_config_validation_error
         - vault_migration_in_flight
         - vault_not_found
+        get_source_drift_preview:
+        - document_not_found
+        - internal_error
+        - invalid_document_id
+        - invalid_parameter
+        - invalid_vault_id
+        - source_drift_maintenance_required
+        - statement_timeout
+        - unknown_parameter
+        - vault_not_found
+        update_accepted_source_drift:
+        - document_not_found
+        - internal_error
+        - invalid_document_id
+        - invalid_parameter
+        - invalid_sha256
+        - invalid_vault_id
+        - source_drift_invalid_decision
+        - source_drift_maintenance_required
+        - source_drift_review_conflict
+        - statement_timeout
+        - undeclared_key
+        - unknown_parameter
+        - vault_migration_in_flight
+        - vault_not_found
         restore_vault_source_file:
         - ambiguous_ingest_source
         - document_not_found
@@ -6742,6 +6843,9 @@ components:
       - $ref: '#/components/schemas/LocalProfileOnlyError'
       - $ref: '#/components/schemas/SelfReferentialEdgeError'
       - $ref: '#/components/schemas/SourceDigestMismatchError'
+      - $ref: '#/components/schemas/SourceDriftConflictError'
+      - $ref: '#/components/schemas/SourceDriftDecisionError'
+      - $ref: '#/components/schemas/SourceDriftMaintenanceRequiredError'
       - $ref: '#/components/schemas/SourceFileNotFoundError'
       - $ref: '#/components/schemas/SourceTypeUnresolvedError'
       - $ref: '#/components/schemas/SourceUnreadableError'
@@ -6883,6 +6987,9 @@ components:
           local_profile_only: '#/components/schemas/LocalProfileOnlyError'
           self_referential_edge: '#/components/schemas/SelfReferentialEdgeError'
           source_digest_mismatch: '#/components/schemas/SourceDigestMismatchError'
+          source_drift_review_conflict: '#/components/schemas/SourceDriftConflictError'
+          source_drift_invalid_decision: '#/components/schemas/SourceDriftDecisionError'
+          source_drift_maintenance_required: '#/components/schemas/SourceDriftMaintenanceRequiredError'
           source_file_not_found: '#/components/schemas/SourceFileNotFoundError'
           source_type_unresolved: '#/components/schemas/SourceTypeUnresolvedError'
           source_unreadable: '#/components/schemas/SourceUnreadableError'
@@ -6950,6 +7057,7 @@ components:
       - code
       - message
       type: object
+
     ReadMeta:
       type: object
       description: Self-describing markers for a SAGE read response (CAS-ADR-039). Nested as `read_meta` on every read-path response model so a caller can tell a delivered success apart from a transport-truncated fragment, and a thin/empty body apart from a populated one. The same carrier rides the error envelope with `success=false`.

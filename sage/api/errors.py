@@ -1644,6 +1644,36 @@ class SourceUnreadableError(SAGEError):
         )
 
 
+class SourceDriftDecisionError(SAGEError):
+    """400: the caller has not supplied an explicit acceptance decision."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            "source_drift_invalid_decision", "Confirm the review and give a nonblank reason", 400
+        )
+
+
+class SourceDriftConflictError(SAGEError):
+    """409: the reviewed target cannot be accepted as presented."""
+
+    def __init__(self, document_id: str, reason: str) -> None:
+        super().__init__(
+            "source_drift_review_conflict",
+            "Cannot accept the retained source review",
+            409,
+            {"document_id": document_id, "reason": reason},
+        )
+
+
+class SourceDriftMaintenanceRequiredError(SAGEError):
+    """403: an admitted maintainer must make the review decision."""
+
+    def __init__(self) -> None:
+        super().__init__(
+            "source_drift_maintenance_required", "A delegated maintenance request is required", 403
+        )
+
+
 class SourceFileNotFoundError(SAGEError):
     """404: source file does not exist at the resolved path."""
 

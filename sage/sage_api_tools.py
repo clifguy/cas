@@ -17,7 +17,15 @@ from collections.abc import Callable
 from typing import Annotated, Any, Literal
 
 from mcp.server.fastmcp import FastMCP
-from pydantic import MISSING, BaseModel, Field, TypeAdapter, ValidationError, WithJsonSchema
+from pydantic import (
+    MISSING,
+    BaseModel,
+    Field,
+    StrictBool,
+    TypeAdapter,
+    ValidationError,
+    WithJsonSchema,
+)
 
 from sage._mcp_item_schema import published_item_list
 from sage._mcp_param import (
@@ -76,6 +84,8 @@ from sage.models.schemas import (
     RecomputePipelineStartedResponse,
     RetrievalFilters,
     Sha256Str,
+    SourceDriftAcceptanceRequest,
+    SourceDriftReview,
     SourceFileIntegrityRequest,
     SourceFileRestoreRequest,
     StagingEdgeConfirmRequest,
@@ -2839,6 +2849,92 @@ def register_sage_tools(
         except (SAGEError, ValueError) as e:
             return error_response(e)
 
+    @mcp.tool(annotations=READ_ONLY)
+    async def get_source_drift_preview(
+        vault_id: VaultIdParam,
+        document_id: shaped_param(str, DocumentIdStr, "Document whose retained source to review."),
+    ) -> dict:
+        """Preview retained source drift and the latest rebuild outcome for a document.
+
+        Requires maintenance authority. Returns the reviewed document identity, original digest,
+        effective expected and observed digests, eligibility, effects and the latest acceptance
+        receipt. Reads the configured source store without writing or dispatching work. Inspect the
+        retained copy separately before approving its digest. The original digest is
+        ``source_content_hash``.
+
+        Error modes:
+        - 400: ``invalid_vault_id``, ``invalid_document_id``
+        - 403: ``source_drift_maintenance_required``
+        - ``vault_not_found`` (404), ``document_not_found`` (404)
+        """
+        try:
+            vault_id = _VAULT_ID_ADAPTER.validate_python(vault_id)
+            document_id = _DOCUMENT_ID_ADAPTER.validate_python(document_id)
+            service = get_vault(vault_id).maintenance_service
+            if service is None:
+                raise RuntimeError("maintenance service is unavailable")
+            service.source_drift_actor()
+            return serialize(await service.preview_source_drift(document_id))
+        except (SAGEError, ValueError) as e:
+            return error_response(e)
+
+    @mcp.tool(annotations=WRITE_DESTRUCTIVE)
+    async def update_accepted_source_drift(
+        vault_id: VaultIdParam,
+        document_id: shaped_param(str, DocumentIdStr, "Document named in the review."),
+        review: Annotated[
+            dict,
+            WithJsonSchema(SourceDriftReview.model_json_schema()),
+            Field(
+                description=param_doc(SourceDriftAcceptanceRequest, "review"),
+            ),
+        ],
+        confirmed: model_param(StrictBool, SourceDriftAcceptanceRequest, "confirmed"),
+        reason: model_param(str, SourceDriftAcceptanceRequest, "reason"),
+    ) -> dict:
+        """Accept the exact reviewed bytes as a document's retained copy.
+
+        Submit the review from get_source_drift_preview. Requires maintenance authority, explicit
+        confirmation and a nonblank reason. Updates the
+        integrity baseline and records the decision as the authenticated actor or configured local
+        owner. Rebuilds derived artifacts from the exact reviewed bytes. The file and original
+        ingest digest stay intact. Poll the preview for pending, failed or complete. Retry with the
+        same review after failure or interruption. Restore recoverable originals or supersede a
+        substantive revision.
+
+        Error modes:
+        - 400: ``invalid_vault_id``, ``invalid_document_id``, ``invalid_sha256``
+        - 400: ``source_drift_invalid_decision``, ``undeclared_key``
+        - 403: ``source_drift_maintenance_required``
+        - ``vault_not_found`` (404), ``document_not_found`` (404)
+        - 409: ``source_drift_review_conflict``, ``vault_migration_in_flight``
+        - 422: ``invalid_parameter``
+        """
+        try:
+            vault_id = _VAULT_ID_ADAPTER.validate_python(vault_id)
+            document_id = _DOCUMENT_ID_ADAPTER.validate_python(document_id)
+            service = get_vault(vault_id).maintenance_service
+            if service is None:
+                raise RuntimeError("maintenance service is unavailable")
+            try:
+                body = SourceDriftAcceptanceRequest(
+                    review=review, confirmed=confirmed, reason=reason
+                )
+            except ValidationError as exc:
+                raise validation_error_envelope(
+                    exc, root_model=SourceDriftAcceptanceRequest
+                ) from exc
+            result = await service.accept_source_drift(
+                document_id,
+                body.review,
+                confirmed=body.confirmed,
+                reason=body.reason,
+                actor=service.source_drift_actor(),
+            )
+            return serialize(result)
+        except (SAGEError, ValueError) as e:
+            return error_response(e)
+
     @mcp.tool(name="restore_vault_source_file", annotations=WRITE_DESTRUCTIVE)
     async def restore_vault_source_file(
         vault_id: VaultIdParam,
@@ -3237,6 +3333,8 @@ def register_sage_tools(
         "migrate_vault": migrate_vault,
         "verify_vault_drift": verify_vault_drift,
         "verify_vault_source_files": verify_vault_source_files,
+        "get_source_drift_preview": get_source_drift_preview,
+        "update_accepted_source_drift": update_accepted_source_drift,
         "restore_vault_source_file": restore_vault_source_file,
         "recompute_deferred_vault_abstracts": recompute_deferred_vault_abstracts,
         "optimize_vault_content_store": optimize_vault_content_store,

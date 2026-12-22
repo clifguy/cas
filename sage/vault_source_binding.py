@@ -31,6 +31,7 @@ import time
 from abc import ABC, abstractmethod
 from collections.abc import Iterator
 from pathlib import Path, PurePosixPath
+from stat import S_ISREG
 from typing import Protocol, runtime_checkable
 
 from sage.config import SageCoreConfig, StackDocumentStoreConfig
@@ -431,6 +432,14 @@ class VaultSourceStore(ABC):
         ``_SOURCE_CHUNK_BYTES`` long; closing the iterator early releases any
         binding-held resources (open file, live HTTP response).
         """
+
+    @abstractmethod
+    def iter_review_source(
+        self, vault_id: str, storage_root: Path, source_path: str
+    ) -> Iterator[bytes]:
+        """Read a regular retained copy through the configured binding for source review."""
+        _assert_plain_vault_relative(source_path)
+        yield from self.iter_source(vault_id, storage_root, source_path)
 
     @abstractmethod
     def hash_source(self, vault_id: str, storage_root: Path, source_path: str) -> str:
@@ -908,6 +917,28 @@ class FilesystemVaultSourceStore(VaultSourceStore):
         with (storage_root / source_path).open("rb") as f:
             yield from iter(lambda: f.read(_SOURCE_CHUNK_BYTES), b"")
 
+    def iter_review_source(
+        self, vault_id: str, storage_root: Path, source_path: str
+    ) -> Iterator[bytes]:
+        # Walk beneath the root by descriptor. Separate resolved-path checks
+        # cannot prevent a concurrent ancestor replacement between check and open.
+        _assert_plain_vault_relative(source_path)
+        parts = PurePosixPath(source_path).parts
+        root = os.open(storage_root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            for part in parts[:-1]:
+                child = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=root)
+                os.close(root)
+                root = child
+            fd = os.open(parts[-1], os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=root)
+            with os.fdopen(fd, "rb") as stream:
+                info = os.fstat(stream.fileno())
+                if not S_ISREG(info.st_mode) or info.st_nlink != 1:
+                    raise OSError("retained source must be an unlinked regular file")
+                yield from iter(lambda: stream.read(_SOURCE_CHUNK_BYTES), b"")
+        finally:
+            os.close(root)
+
     def hash_source(self, vault_id: str, storage_root: Path, source_path: str) -> str:
         return hash_file(storage_root / source_path)
 
@@ -1084,6 +1115,17 @@ class DocumentStoreVaultSourceStore(VaultSourceStore):
 
     def iter_source(self, vault_id: str, storage_root: Path, source_path: str) -> Iterator[bytes]:
         yield from self._get_client().stream_source_bytes(vault_id, source_path)  # type: ignore[attr-defined]
+
+    def iter_review_source(
+        self, vault_id: str, storage_root: Path, source_path: str
+    ) -> Iterator[bytes]:
+        _assert_plain_vault_relative(source_path)
+        item = self._get_client().source_item(vault_id, source_path)  # type: ignore[attr-defined]
+        if item is None:
+            raise FileNotFoundError(source_path)
+        if "remoteItem" in item or "file" not in item:
+            raise VaultRootEscapeError("reviewed retained source must be a directly stored file")
+        yield from self.iter_source(vault_id, storage_root, source_path)
 
     def hash_source(self, vault_id: str, storage_root: Path, source_path: str) -> str:
         return self._get_client().hash_source_bytes(vault_id, source_path)  # type: ignore[attr-defined]

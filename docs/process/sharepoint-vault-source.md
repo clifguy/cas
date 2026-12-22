@@ -422,6 +422,34 @@ second copy — and it refuses rather than repairing if the file handed to it is
 not the one the document was ingested from. Re-ingesting is not a substitute: it
 homes the document at a second path and leaves the damaged copy in place.
 
+#### Accept reviewed retained bytes
+
+Use `restore_vault_source_file` when you can supply the original bytes. For a
+substantive new revision, use supersession to create a new document version.
+When the original is unavailable and the maintained record should retain its
+identity, review the actual retained copy and use
+`get_source_drift_preview` followed by `update_accepted_source_drift` on
+`sage_maint`. Both operations are available at
+`/sage_vaults/{vault_id}/maintenance/source-drift/{document_id}` using GET and
+POST respectively.
+
+The read-only preview shows the original digest, nullable stored digest,
+effective baseline and the digest observed through the configured source store.
+Confirm the review only after verifying those are the bytes you intend to keep.
+Send the review object unchanged with `confirmed: true` and a reason explaining
+the decision. An authenticated call requires the deployment's existing delegated
+SAGE scope. An unauthenticated local deployment attributes the decision to the
+configured vault owner. The API accepts no actor input.
+
+Acceptance changes the stored baseline and records who accepted it, when and why.
+The retained file and original ingest digest stay intact. A pending rebuild
+keeps serving the previous projection until the replacement is ready. Read the
+latest receipt through the preview to distinguish a pending, failed or complete
+rebuild. A failed or interrupted rebuild can be retried with the original review
+while the approved bytes and document still match. If the file changes again,
+review the new bytes separately. Integrity verification checks the stored
+baseline and can pass while rebuilding remains pending.
+
 ### 6.3 Restart the SAGE container
 
 Roll a new revision so the next phase runs against a freshly-started container

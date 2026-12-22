@@ -24,9 +24,10 @@ covering both directions while satisfying the one-reference rule.
 from __future__ import annotations
 
 import re
-from collections.abc import Sequence
+from collections.abc import Awaitable, Callable, Sequence
 from datetime import datetime
 from typing import Any, Final
+from uuid import uuid4
 
 from psycopg import AsyncConnection
 from psycopg import errors as pg_errors
@@ -54,6 +55,7 @@ from sage.instrumentation.performance import observed_context
 from sage.instrumentation.timing import NULL_QUERY_TIMER, NullQueryTimer, QueryTimer
 from sage.models.coverage import ProcessingCoverage
 from sage.models.enums import (
+    TERMINAL_PIPELINE_STATUS_VALUES,
     EdgeType,
     PipelineStatus,
     RationaleKind,
@@ -69,6 +71,8 @@ from sage.models.schemas import (
     LinkRequest,
     MediaProperties,
     RelocationPointer,
+    SourceDriftAcceptance,
+    SourceDriftReview,
     StagingEdge,
 )
 from sage.storage.postgres.schema import DOCUMENT_COLUMNS
@@ -2037,6 +2041,138 @@ class PostgresGraphStore(GraphStore):
                 "WHERE passage_division_examined IS NOT NULL"
             )
             return {row["id"]: row["passage_division_examined"] for row in rows}
+
+    async def source_drift_acceptance(self, document_id: str) -> SourceDriftAcceptance | None:
+        row = await self._fetch_one(
+            "SELECT * FROM source_drift_acceptances WHERE document_id = %s "
+            "ORDER BY reviewed_version DESC LIMIT 1",
+            (document_id,),
+        )
+        return SourceDriftAcceptance.model_validate(row) if row else None
+
+    async def admit_source_drift(
+        self,
+        review: SourceDriftReview,
+        *,
+        actor: str,
+        reason: str,
+        expected_attempt: int,
+        verified_snapshot: Callable[[], Awaitable[None]],
+    ) -> tuple[SourceDriftAcceptance, int | None] | None:
+        async with self._pool.connection() as conn, conn.transaction():
+            async with conn.cursor(row_factory=dict_row) as cur:
+                await cur.execute(
+                    "SELECT * FROM documents WHERE id = %s FOR UPDATE", (review.document_id,)
+                )
+                row = await cur.fetchone()
+                if row is None:
+                    return None
+                current = self._row_to_document(row)
+                await cur.execute(
+                    "SELECT * FROM source_drift_acceptances WHERE document_id = %s "
+                    "ORDER BY reviewed_version DESC LIMIT 1",
+                    (current.id,),
+                )
+                audit = await cur.fetchone()
+                replay = (
+                    audit is not None
+                    and SourceDriftReview.model_validate(audit["review"]) == review
+                )
+                if (
+                    current.processing_coverage.attempt != expected_attempt
+                    or current.source_path != review.source_path
+                    or current.lifecycle_status != review.lifecycle_status
+                    or current.source_content_hash != review.source_content_hash
+                    or review.observed_content_hash is None
+                ):
+                    return None
+                if replay:
+                    if (
+                        row["version_token"] != audit["reviewed_version"] + 1
+                        or current.stored_content_hash != review.observed_content_hash
+                    ):
+                        return None
+                elif (
+                    current.version_token != review.version_token
+                    or current.stored_content_hash != review.stored_content_hash
+                    or (current.stored_content_hash or current.source_content_hash)
+                    != review.expected_content_hash
+                    or review.expected_content_hash == review.observed_content_hash
+                    or current.pipeline_status not in TERMINAL_PIPELINE_STATUS_VALUES
+                ):
+                    return None
+                await verified_snapshot()
+                if replay and audit["status"] == "complete":
+                    return SourceDriftAcceptance.model_validate(audit), None
+                updates = {
+                    "stored_content_hash": review.observed_content_hash,
+                    "pipeline_status": PipelineStatus.PROJECTION_COMPLETE.value,
+                    "pipeline_error": None,
+                }
+                if not replay:
+                    updates.update(
+                        reprojection_skipped=None,
+                        passage_division_examined=None,
+                        embedding_accounting=None,
+                    )
+                changed = await self._exec_update_document(
+                    conn,
+                    current.id,
+                    updates,
+                    advance_version=not replay,
+                    processing_stage="indexing",
+                    expected_processing_attempt=expected_attempt,
+                )
+                if not changed:
+                    return None
+                attempt = expected_attempt + 1
+                if replay:
+                    await cur.execute(
+                        "UPDATE source_drift_acceptances SET attempt = %s, status = 'pending', "
+                        "error = NULL WHERE acceptance_token = %s RETURNING *",
+                        (attempt, audit["acceptance_token"]),
+                    )
+                else:
+                    await cur.execute(
+                        "UPDATE documents SET abstraction_state = abstraction_state - 'accounting' "
+                        "WHERE id = %s",
+                        (current.id,),
+                    )
+                    await cur.execute(
+                        "INSERT INTO source_drift_acceptances "
+                        "(document_id, reviewed_version, acceptance_token, review, actor, reason, "
+                        "attempt, status) VALUES (%s, %s, %s, %s, %s, %s, %s, 'pending') "
+                        "RETURNING *",
+                        (
+                            current.id,
+                            row["version_token"],
+                            uuid4().hex,
+                            Jsonb(review.model_dump(mode="json")),
+                            actor,
+                            reason,
+                            attempt,
+                        ),
+                    )
+                accepted = await cur.fetchone()
+                return SourceDriftAcceptance.model_validate(accepted), attempt
+
+    async def fail_source_drift(self, document_id: str, attempt: int, error: str) -> None:
+        async with self._pool.connection() as conn, conn.transaction():
+            # Take locks in the same order as admission and final publication.
+            await conn.execute("SELECT 1 FROM documents WHERE id = %s FOR UPDATE", (document_id,))
+            failed = await conn.execute(
+                "UPDATE source_drift_acceptances SET status = 'failed', error = %s "
+                "WHERE document_id = %s AND attempt = %s AND status = 'pending'",
+                (error, document_id, attempt),
+            )
+            if failed.rowcount:
+                await self._exec_update_document(
+                    conn,
+                    document_id,
+                    {"pipeline_status": PipelineStatus.FAILED.value, "pipeline_error": error},
+                    advance_version=False,
+                    expected_processing_attempt=attempt,
+                )
 
     async def clear_reprojection_skip(self, document_id: str) -> None:
         with self._query_timer.measure("clear_reprojection_skip"):

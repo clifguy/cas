@@ -46,6 +46,7 @@ from sage.adapters.interfaces import (
     ContentStoreOptimizeSnapshot,
     DocumentSurface,
     KeywordQueryParse,
+    ReviewedSourcePublication,
     SearchResult,
 )
 from sage.instrumentation.performance import observed_context, span
@@ -770,6 +771,7 @@ class PostgresContentStore(ContentStore):
         *,
         max_inputs: int,
         max_tokens: int,
+        retry_unpublished: bool = False,
     ) -> str:
         """Conservatively retain pre-dispatch debits across every attempt of a source."""
         if not 1 <= max_inputs <= 4096 or not 1 <= max_tokens <= 32768 or tokens < 0:
@@ -817,10 +819,31 @@ class PostgresContentStore(ContentStore):
                 or ledger["max_tokens"] != max_tokens
             ):
                 return "scope_changed"
-            if key in ledger["inputs"]:
+            if retry_unpublished:
+                # A new attempt may replace a candidate that never became served.
+                # Charge every retry against the same source budget.
+                receipt = await conn.execute(
+                    "SELECT 1 FROM source_drift_acceptances "
+                    "WHERE document_id = %s AND attempt = %s AND status = 'pending'",
+                    (document_id, attempt),
+                )
+                if await receipt.fetchone() is None:
+                    return "stale"
+            previous_attempts = ledger.get("reviewed_attempts", {})
+            retry = key in ledger["inputs"]
+            if retry and (not retry_unpublished or previous_attempts.get(key) == attempt):
                 return "consumed"
-            if len(ledger["inputs"]) >= max_inputs or ledger["tokens"] + tokens > max_tokens:
+            retries = ledger.get("reviewed_retries", 0)
+            if (
+                len(ledger["inputs"]) + retries >= max_inputs
+                or ledger["tokens"] + tokens > max_tokens
+            ):
                 return "limited"
+            if retry_unpublished:
+                previous_attempts[key] = attempt
+                ledger["reviewed_attempts"] = previous_attempts
+                if retry:
+                    ledger["reviewed_retries"] = retries + 1
             ledger["inputs"][key] = tokens
             ledger["tokens"] += tokens
             await conn.execute(
@@ -963,6 +986,7 @@ class PostgresContentStore(ContentStore):
         indexing_complete: bool = True,
         text_repair: bool = False,
         expected_abstract: str | None = None,
+        accepted_source: ReviewedSourcePublication | None = None,
     ) -> bool:
         """Commit artifact replacements and their evidence together under a database fence.
 
@@ -1036,6 +1060,36 @@ class PostgresContentStore(ContentStore):
             row = await cur.fetchone()
             if row is None or (text_repair and row[3] != expected_abstract):
                 return False
+            if accepted_source is not None:
+                acceptance_token = accepted_source.acceptance_token
+                observed_hash = accepted_source.observed_hash
+                accepted = await conn.execute(
+                    "UPDATE source_drift_acceptances AS a SET status = 'complete', error = NULL "
+                    "FROM documents AS d WHERE a.acceptance_token = %s AND a.document_id = %s "
+                    "AND d.id = a.document_id AND a.attempt = %s AND a.status = 'pending' "
+                    "AND d.version_token = a.reviewed_version + 1 "
+                    "AND d.stored_content_hash = %s "
+                    "AND a.review->>'observed_content_hash' = %s",
+                    (acceptance_token, document_id, attempt, observed_hash, observed_hash),
+                )
+                if not accepted.rowcount:
+                    return False
+                terminal = (
+                    "abstraction_complete"
+                    if semantic_abstract is not None or abstraction_quality is not None
+                    else "abstraction_skipped"
+                )
+                await conn.execute(
+                    "UPDATE documents SET pipeline_status = %s, pipeline_error = NULL, "
+                    "adapter_version = %s, projected_at = %s, updated_at = %s WHERE id = %s",
+                    (
+                        terminal,
+                        accepted_source.adapter_version,
+                        datetime.now(timezone.utc).isoformat(),
+                        datetime.now(timezone.utc).isoformat(),
+                        document_id,
+                    ),
+                )
             if abstraction_quality is not None:
                 from sage.models.abstraction_evidence import validate_quality_publication
 
@@ -1075,6 +1129,9 @@ class PostgresContentStore(ContentStore):
                 changes["abstraction_quality"] = (
                     abstraction_quality or AbstractionQuality()
                 ).model_dump(mode="json")
+            if accepted_source is not None and semantic_abstract is None:
+                changes["abstraction_quality"] = AbstractionQuality().model_dump(mode="json")
+                changes["served_abstraction_generation"] = None
             if abstraction_quality is not None and semantic_abstract is None:
                 changes["served_abstraction_generation"] = None
             merged = ProcessingCoverage.model_validate({**current.model_dump(), **changes})
@@ -1168,7 +1225,25 @@ class PostgresContentStore(ContentStore):
                     "COALESCE(abstraction_state, '{}'::jsonb) || %s WHERE id = %s",
                     (Jsonb({"candidate": abstraction_candidate}), document_id),
                 )
-            if semantic_abstract is not None or abstraction_quality is not None:
+            if accepted_source is not None and accepted_source.package is not None:
+                from sage.models.abstraction_evidence import encode_package
+
+                await conn.execute(
+                    "UPDATE documents SET abstraction_state = "
+                    "COALESCE(abstraction_state, '{}'::jsonb) || %s WHERE id = %s",
+                    (Jsonb({"package": encode_package(accepted_source.package)}), document_id),
+                )
+            if accepted_source is not None and abstraction_candidate is None:
+                await conn.execute(
+                    "UPDATE documents SET abstraction_state = abstraction_state - 'candidate' "
+                    "WHERE id = %s",
+                    (document_id,),
+                )
+            if (
+                accepted_source is not None
+                or semantic_abstract is not None
+                or abstraction_quality is not None
+            ):
                 await conn.execute(
                     "UPDATE documents SET semantic_abstract = %s, updated_at = %s WHERE id = %s",
                     (semantic_abstract, datetime.now(timezone.utc).isoformat(), document_id),

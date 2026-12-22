@@ -51,6 +51,7 @@ from sage.adapters.interfaces import (
     EmbeddingProvider,
     GraphStore,
     NonRetryableAbstractionError,
+    ReviewedSourcePublication,
 )
 from sage.api.errors import (
     AdapterConfigInvalidError,
@@ -74,6 +75,7 @@ from sage.api.errors import (
     ReservedTransitionError,
     SAGEError,
     SourceDigestMismatchError,
+    SourceDriftConflictError,
     SourceFileNotFoundError,
     SourceTypeUnresolvedError,
     SourceUnreadableError,
@@ -104,6 +106,7 @@ from sage.instrumentation.performance import (
 from sage.models.coverage import (
     EMPTY_READABLE_PROJECTION,
     MEDIA_RECORDING,
+    AbstractionQuality,
     CoverageDimension,
     ProcessingIdentity,
     has_empty_readable_projection,
@@ -123,6 +126,8 @@ from sage.models.schemas import (
     IngestRequest,
     ParseFilenameResponse,
     SetLifecycleRequest,
+    SourceDriftAcceptance,
+    SourceDriftReview,
     UploadRecipe,
     canonicalize_sha256,
 )
@@ -146,7 +151,11 @@ from sage.services.bounded_abstraction import (
 )
 from sage.services.caller_paths import caller_basename
 from sage.services.deprecations import coverage_warnings, warnings_for
-from sage.services.discovery_inspection import InspectionAttempt, publish_inspection
+from sage.services.discovery_inspection import (
+    InspectionAttempt,
+    inspection_evidence,
+    publish_inspection,
+)
 from sage.services.discovery_selection import select_discovery, selection_identity
 from sage.services.document_surface import (
     compose_document_surface,
@@ -167,6 +176,7 @@ from sage.services.passage_split import (
 )
 from sage.services.passage_structure import indexed_structure
 from sage.services.selective_embedding import (
+    PassageSelection,
     PassageWork,
     embed_selected,
     embedding_coverage,
@@ -188,6 +198,7 @@ from sage.source_adapters.structure import FactLimits, check_projection_work
 from sage.storage.locks import DocumentLockManager
 from sage.storage.tier3_uniqueness import Tier3UniqueViolation
 from sage.temporal import describe_violation
+from sage.vault_source_binding import VaultRootEscapeError
 
 if TYPE_CHECKING:
     from sage.vault_source_binding import VaultSourceStore
@@ -563,7 +574,23 @@ class _AbstractionJob:
     doc_type: str | None
     attempts: int = 0
     processing_attempt: int | None = None
+    accepted_source: SourceDriftAcceptance | None = None
     queued_ns: int = dataclasses.field(default_factory=time.perf_counter_ns)
+
+
+@dataclass(frozen=True)
+class _PreparedIndex:
+    chunks: list[Chunk]
+    selection: PassageSelection
+    evidence: dict[str, CoverageDimension]
+
+
+@dataclass(frozen=True)
+class _PreparedAbstract:
+    evidence: CoverageDimension
+    text: str | None
+    quality: AbstractionQuality | None = None
+    candidate: dict | None = None
 
 
 @dataclass
@@ -865,6 +892,23 @@ class IngestionService:
         )
         last_exc: Exception | None = None
         try:
+            if job.accepted_source is not None:
+                try:
+                    await self._rebuild_accepted_source(job)
+                except _SupersededProcessing:
+                    await self._store.fail_source_drift(
+                        document_id,
+                        job.processing_attempt,
+                        "reviewed source rebuild was superseded",
+                    )
+                except Exception as exc:
+                    logger.exception("reviewed source rebuild failed for %s", document_id)
+                    await self._store.fail_source_drift(
+                        document_id,
+                        job.processing_attempt,
+                        f"reviewed source rebuild failed ({type(exc).__name__})",
+                    )
+                return
             for attempt in range(1, max_attempts + 1):
                 try:
                     trace = current_trace()
@@ -1260,6 +1304,26 @@ class IngestionService:
         enqueued = 0
         for doc in documents:
             if doc.pipeline_status not in recoverable:
+                continue
+            accepted = await self._store.source_drift_acceptance(doc.id)
+            if accepted is not None and accepted.status != "complete":
+                if (
+                    accepted.status == "pending"
+                    and doc.stored_content_hash == accepted.review.observed_content_hash
+                ):
+                    from sage.mcp_init import get_stack_config, resolve_stack_vault_source_store
+
+                    try:
+                        await self.accept_source_drift(
+                            accepted.review,
+                            actor=accepted.actor,
+                            reason=accepted.reason,
+                            store=resolve_stack_vault_source_store(get_stack_config()),
+                        )
+                    except SourceDriftConflictError:
+                        logger.warning("reviewed source recovery refused for %s", doc.id)
+                    else:
+                        enqueued += 1
                 continue
             # Skip documents a live operation already claimed.
             if self._try_claim(doc.id, "recovery") is not None:
@@ -3012,7 +3076,8 @@ class IngestionService:
         attempt: int | None = None,
         *,
         reprocessing_decision: str | None = None,
-    ) -> None:
+        accepted_digest: str | None = None,
+    ) -> _PreparedIndex | None:
         """Stage 2: Chunk projection, embed, store in content store.
         Sets indexed_at on completion (BH-008).
         """
@@ -3041,16 +3106,20 @@ class IngestionService:
         # while the retained source was open; current mutable defaults cannot
         # reconstruct its provenance. The storage fence rejects delayed work.
         package = projection.discovery_evidence
+        captured_evidence = None
         if package is not None:
-            if not await self._content_store.save_abstraction_evidence(
-                document_id, attempt, package
-            ):
-                raise _SupersededProcessing("stale abstraction evidence capture")
             captured = InspectionAttempt(
                 document_id, attempt, package.identity.processing_identity().model_dump_json()
             )
-            if not await publish_inspection(self._content_store, captured, package):
-                raise RuntimeError("stale inspection publication")
+            if accepted_digest is not None:
+                captured_evidence = inspection_evidence(captured, package)
+            else:
+                if not await self._content_store.save_abstraction_evidence(
+                    document_id, attempt, package
+                ):
+                    raise _SupersededProcessing("stale abstraction evidence capture")
+                if not await publish_inspection(self._content_store, captured, package):
+                    raise RuntimeError("stale inspection publication")
 
         # Build body chunks from the projection. Document-identity signals
         # live on the document surface (CAS-ADR-049), not inlined into
@@ -3067,7 +3136,12 @@ class IngestionService:
         if doc is None:
             raise _SupersededProcessing("processing document disappeared")
         selection = await _run_passage_work(
-            lambda: select_passages(chunks, projection, self._embedding, doc.source_content_hash)
+            lambda: select_passages(
+                chunks,
+                projection,
+                self._embedding,
+                doc.source_content_hash,
+            )
         )
         if reprocessing_decision is not None:
             if not await self._content_store.authorize_embedding_scope(
@@ -3170,6 +3244,10 @@ class IngestionService:
                     name: CoverageDimension(scope="not_applicable", limitations=[MEDIA_RECORDING])
                     for name in evidence
                 }
+            if accepted_digest is not None:
+                if captured_evidence is not None:
+                    evidence["inspection"] = captured_evidence
+                return _PreparedIndex(chunks, selection, evidence)
             if not await self._content_store.publish_processing(
                 document_id,
                 attempt,
@@ -3749,11 +3827,37 @@ class IngestionService:
     async def _abstract_package(
         self, document_id: str, doc_type: str | None, attempt: int, package
     ) -> None:
+        prepared = await self._prepare_abstract(document_id, doc_type, attempt, package)
+        if prepared.text is not None or prepared.quality is not None:
+            await self._publish_abstract(
+                document_id,
+                prepared.text,
+                attempt,
+                quality=prepared.quality,
+                candidate=prepared.candidate,
+            )
+        await self._stamp_pipeline_status(
+            document_id,
+            PipelineStatus.ABSTRACTION_COMPLETE
+            if prepared.text is not None or prepared.quality is not None
+            else PipelineStatus.ABSTRACTION_SKIPPED,
+            expected_attempt=attempt,
+        )
+
+    async def _prepare_abstract(
+        self,
+        document_id: str,
+        doc_type: str | None,
+        attempt: int,
+        package: EvidencePackage | None,
+        *,
+        publish_evidence: bool = True,
+    ) -> _PreparedAbstract:
         if package is None:
             raise AbstractionAllowanceExhausted("bounded authored evidence unavailable")
         config = self._config.abstraction
         request = abstraction_request(package, config, doc_type, generation=attempt)
-        if not await self._content_store.publish_processing(
+        if publish_evidence and not await self._content_store.publish_processing(
             document_id, attempt, {"abstraction_evidence": request.evidence}
         ):
             raise _SupersededProcessing("stale abstraction evidence")
@@ -3770,10 +3874,7 @@ class IngestionService:
             provider_text = request.provider_text
             publication_budget = prepare_publication(package, request, config.max_abstract_tokens)
         if not provider_text:
-            await self._stamp_pipeline_status(
-                document_id, PipelineStatus.ABSTRACTION_SKIPPED, expected_attempt=attempt
-            )
-            return
+            return _PreparedAbstract(request.evidence, None)
         from sage.adapters.abstraction_prompt import _format_system_prompt, wrap_source_document
 
         # UTF-8 bytes upper-bound tokenizer work for the complete protected
@@ -3820,18 +3921,192 @@ class IngestionService:
             publication = compose_publication(
                 package, request, abstract, publication_budget, attempt, calibration_refs
             )
-            await self._publish_abstract(
-                document_id,
-                publication.text,
-                attempt,
-                quality=publication.quality,
-                candidate=publication.candidate,
+            return _PreparedAbstract(
+                request.evidence, publication.text, publication.quality, publication.candidate
+            )
+        return _PreparedAbstract(request.evidence, abstract)
+
+    async def accept_source_drift(
+        self,
+        review: SourceDriftReview,
+        *,
+        actor: str,
+        reason: str,
+        store: "VaultSourceStore",
+    ) -> SourceDriftAcceptance:
+        self.refuse_during_migration()
+        document_id = review.document_id
+        if self._try_claim(document_id, "source_drift") is not None:
+            raise SourceDriftConflictError(document_id, "source pipeline work is in flight")
+        handed_off = False
+        try:
+            doc = await self._store.get_document(document_id)
+            if doc is None:
+                raise DocumentNotFoundError(document_id)
+            prior = await self._store.source_drift_acceptance(document_id)
+            if (
+                review.observed_content_hash is None
+                or review.source_path != doc.source_path
+                or doc.source_type not in self._adapters
+                or (prior is None or prior.review != review)
+                and (
+                    review.lifecycle_status != doc.lifecycle_status
+                    or review.version_token != doc.version_token
+                    or review.source_content_hash != doc.source_content_hash
+                    or review.stored_content_hash != doc.stored_content_hash
+                    or review.expected_content_hash
+                    != (doc.stored_content_hash or doc.source_content_hash)
+                    or review.observed_content_hash == review.expected_content_hash
+                )
+            ):
+                raise SourceDriftConflictError(
+                    document_id, "review no longer describes the document"
+                )
+            with tempfile.TemporaryDirectory(prefix="sage-reviewed-source-") as staging:
+                snapshot = Path(staging) / Path(review.source_path).name
+
+                async def verified_snapshot() -> None:
+                    # Wait for the copy task before unlinking its temporary
+                    # directory, even when the request is cancelled.
+                    reading = asyncio.create_task(
+                        asyncio.to_thread(self._capture_reviewed_source, store, review, snapshot)
+                    )
+                    try:
+                        await asyncio.shield(reading)
+                    except asyncio.CancelledError:
+                        await asyncio.gather(reading, return_exceptions=True)
+                        raise
+
+                admission = await self._store.admit_source_drift(
+                    review,
+                    actor=actor,
+                    reason=reason,
+                    expected_attempt=doc.processing_coverage.attempt,
+                    verified_snapshot=verified_snapshot,
+                )
+                if admission is None:
+                    raise SourceDriftConflictError(document_id, "review or pipeline state changed")
+                accepted, attempt = admission
+                if attempt is None:
+                    return accepted
+                self._inflight[document_id].processing_attempt = attempt
+                try:
+                    projection = await self._project_reviewed_source(
+                        doc, snapshot, review.observed_content_hash
+                    )
+                except Exception as exc:
+                    await self._store.fail_source_drift(
+                        document_id, attempt, f"source projection failed ({type(exc).__name__})"
+                    )
+                    failed = await self._store.source_drift_acceptance(document_id)
+                    return failed or accepted
+            self._enqueue_abstraction_job(
+                _AbstractionJob(
+                    document_id=document_id,
+                    projection=projection,
+                    doc_type=doc.doc_type,
+                    processing_attempt=attempt,
+                    accepted_source=accepted,
+                )
+            )
+            handed_off = True
+            return accepted
+        finally:
+            if not handed_off:
+                self._release_claim(document_id)
+
+    def _capture_reviewed_source(
+        self, store: "VaultSourceStore", review: SourceDriftReview, snapshot: Path
+    ) -> None:
+        root = Path(self._config.vault.storage_root).expanduser().resolve()
+        address = (review.vault_id, root, review.source_path)
+        digest = hashlib.sha256()
+        try:
+            if store.source_is_symlink(*address) or store.source_is_out_of_root(*address):
+                raise SourceDriftConflictError(review.document_id, "source path is unsafe")
+            with snapshot.open("xb") as stream:
+                for block in store.iter_review_source(*address):
+                    stream.write(block)
+                    digest.update(block)
+        except (SAGEError, OSError, VaultRootEscapeError) as exc:
+            raise SourceDriftConflictError(review.document_id, "source is unreadable") from exc
+        if "sha256:" + digest.hexdigest() != review.observed_content_hash:
+            raise SourceDriftConflictError(
+                review.document_id, "source differs from the reviewed bytes"
+            )
+
+    async def _project_reviewed_source(
+        self, doc: Document, snapshot: Path, observed_hash: str
+    ) -> ProjectionResult:
+        adapter = self._adapters[doc.source_type]
+        config = self._merge_adapter_config(doc.source_type, doc.adapter_config)
+        projection = await _run_inspected_projection(
+            adapter, snapshot, config, source_hash=doc.source_content_hash
+        )
+        if canonicalize_sha256(projection.content_hash) != observed_hash:
+            raise SourceDriftConflictError(doc.id, "source snapshot changed during projection")
+        return projection
+
+    async def _rebuild_accepted_source(self, job: _AbstractionJob) -> None:
+        accepted, projection, attempt = job.accepted_source, job.projection, job.processing_attempt
+        if accepted is None or projection is None or attempt is None:
+            raise RuntimeError("incomplete reviewed source dispatch")
+        document_id = job.document_id
+        observed = accepted.review.observed_content_hash
+        if observed is None:
+            raise RuntimeError("reviewed source dispatch has no digest")
+        package = projection.discovery_evidence
+        if self._config.abstraction.enabled and projection.text.strip():
+            abstract = await self._prepare_abstract(
+                document_id, job.doc_type, attempt, package, publish_evidence=False
             )
         else:
-            await self._publish_abstract(document_id, abstract, attempt)
-        await self._stamp_pipeline_status(
-            document_id, PipelineStatus.ABSTRACTION_COMPLETE, expected_attempt=attempt
+            abstract = _PreparedAbstract(
+                CoverageDimension(
+                    scope="not_applicable",
+                    limitations=[EMPTY_READABLE_PROJECTION] if not projection.text.strip() else [],
+                ),
+                None,
+            )
+        prepared = await self._stage2_indexing(
+            document_id, projection, attempt, accepted_digest=observed
         )
+        if prepared is None:
+            raise RuntimeError("reviewed source passages were not prepared")
+        chunks = prepared.chunks
+        evidence = prepared.evidence
+        if projection.text_bearing:
+            evidence["passage_embeddings"] = await embed_selected(
+                self._content_store,
+                self._embedding,
+                document_id,
+                attempt,
+                prepared.selection,
+                chunks,
+                publish_increments=False,
+            )
+        evidence["abstraction_evidence"] = abstract.evidence
+        async with self._locks.lock(document_id):
+            doc = await self._store.get_document(document_id)
+            if doc is None:
+                raise _SupersededProcessing("accepted document was removed")
+            surface = compose_document_surface(
+                document_id, doc.model_copy(update={"semantic_abstract": abstract.text})
+            )
+            if not await self._content_store.publish_processing(
+                document_id,
+                attempt,
+                evidence,
+                chunks=chunks,
+                surface=surface,
+                semantic_abstract=abstract.text,
+                abstraction_quality=abstract.quality,
+                abstraction_candidate=abstract.candidate,
+                accepted_source=ReviewedSourcePublication(
+                    accepted.acceptance_token, observed, projection.adapter_version, package
+                ),
+            ):
+                raise _SupersededProcessing("stale reviewed source publication")
 
     async def recompute_pipeline(self, document_id: str) -> dict:
         """Re-run Stages 1-3 against an existing document via the abstraction queue.

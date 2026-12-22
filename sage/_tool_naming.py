@@ -179,6 +179,8 @@ SERVER_ASSIGNMENT: Final[dict[str, str]] = {
     "update_vault_config": "sage_maint",
     "verify_vault_drift": "sage_maint",
     "verify_vault_source_files": "sage_maint",
+    "get_source_drift_preview": "sage_maint",
+    "update_accepted_source_drift": "sage_maint",
     "restore_vault_source_file": "sage_maint",
     "migrate_vault": "sage_maint",
     "recompute_views": "sage_maint",

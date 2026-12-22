@@ -48,7 +48,7 @@ SOURCE_BYTE_METHOD_NAMES = frozenset(VaultSourceStore.__abstractmethods__)
 #: Source-byte methods that return an iterator rather than a value. The store
 #: call happens on the first pull, not at the call, so wrapping the call
 #: catches nothing and the delegate has to wrap the iteration instead.
-_STREAMING_METHOD_NAMES = frozenset({"iter_source"})
+_STREAMING_METHOD_NAMES = frozenset({"iter_source", "iter_review_source"})
 
 
 @contextlib.contextmanager

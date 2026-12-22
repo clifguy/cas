@@ -63,6 +63,16 @@ async def publish_inspection(
     with the current defaults. The existing publication merges only inspection,
     preserving unrelated dimensions and their coherently served artifacts.
     """
+    evidence = inspection_evidence(attempt, package)
+    return await store.publish_processing(
+        attempt.document_id, attempt.generation, {"inspection": evidence}
+    )
+
+
+def inspection_evidence(
+    attempt: InspectionAttempt, package: "EvidencePackage"
+) -> CoverageDimension:
+    """Build the coverage recorded for a validated, bounded inspection."""
     identity = ProcessingIdentity.model_validate_json(attempt.identity_json)
     if package.identity.processing_identity() != identity:
         raise ValueError("inspection package differs from captured attempt identity")
@@ -111,14 +121,11 @@ async def publish_inspection(
             ("characters", package.observed_characters),
         )
     ]
-    evidence = CoverageDimension(
+    return CoverageDimension(
         scope="complete" if complete else "limited",
         identity=identity,
         counts=counts,
         limitations=limitations,
         unknown_remainder=not complete,
         selection_summary=selection_summary,
-    )
-    return await store.publish_processing(
-        attempt.document_id, attempt.generation, {"inspection": evidence}
     )

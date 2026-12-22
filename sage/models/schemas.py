@@ -22,6 +22,7 @@ from pydantic import (
     PlainValidator,
     PrivateAttr,
     SerializeAsAny,
+    StrictBool,
     TypeAdapter,
     model_validator,
 )
@@ -6000,6 +6001,75 @@ class SourceFileIntegrityReport(BaseModel):
             "Per-document rows; one per document whose source file is "
             "missing, symlinked, out of root, or hash-mismatched."
         )
+    )
+
+
+class SourceDriftReview(BaseModel):
+    model_config = ConfigDict(extra="forbid", json_schema_mode_override="validation")
+
+    vault_id: VaultIdStr = Field(description="Vault whose retained source was reviewed.")
+    document_id: DocumentIdStr = Field(description="Document whose retained source was reviewed.")
+    source_path: str = Field(description="Vault-relative path recorded for the retained source.")
+    lifecycle_status: str = Field(description="Document lifecycle state at preview.")
+    version_token: str = Field(description="Document concurrency token at preview.")
+    source_content_hash: Sha256Str = Field(description="Original ingest digest.")
+    stored_content_hash: Sha256Str | None = Field(
+        description="Recorded retained digest, or null for a legacy document."
+    )
+    expected_content_hash: Sha256Str = Field(
+        description="Effective integrity baseline before this review."
+    )
+    observed_content_hash: Sha256Str | None = Field(
+        description="Digest observed on the retained copy, or null when unreadable."
+    )
+
+
+class SourceDriftAcceptanceRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    review: SourceDriftReview = Field(
+        description="Unchanged review object from the retained source preview."
+    )
+    confirmed: StrictBool = Field(
+        description="Must be true to accept or retry the reviewed change."
+    )
+    reason: str = Field(
+        description="Operator's nonblank explanation for accepting the retained bytes."
+    )
+
+
+class SourceDriftAcceptance(BaseModel):
+    acceptance_token: str = Field(description="Stable receipt token for this acceptance decision.")
+    document_id: DocumentIdStr = Field(description="Document whose retained source was accepted.")
+    review: SourceDriftReview = Field(
+        description="Recorded review and digests on which the acceptance was based."
+    )
+    actor: str = Field(
+        description="Trusted request actor, or the configured owner in local no-auth mode."
+    )
+    accepted_at: datetime = Field(
+        description="Server timestamp at which the decision was recorded."
+    )
+    reason: str = Field(description="Operator explanation recorded with the original decision.")
+    status: Literal["pending", "failed", "complete"] = Field(
+        description="Current rebuild outcome. Recheck the preview to observe progress."
+    )
+    error: str | None = Field(description="Rebuild failure description, or null in other states.")
+
+
+class SourceDriftPreview(BaseModel):
+    review: SourceDriftReview = Field(
+        description="Observed document identity and retained source digests."
+    )
+    eligible: bool = Field(
+        description="Whether the retained copy has readable drift that can be reviewed."
+    )
+    source_status: Literal["drifted", "intact", "missing", "unsafe", "linked", "unreadable"] = (
+        Field(description="Condition of the retained source at preview.")
+    )
+    effects: list[str] = Field(description="Effects of accepting the reviewed retained bytes.")
+    acceptance: SourceDriftAcceptance | None = Field(
+        description="Latest acceptance and rebuild outcome, or null if none exists."
     )
 
 

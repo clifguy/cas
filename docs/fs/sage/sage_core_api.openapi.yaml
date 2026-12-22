@@ -4172,6 +4172,103 @@ paths:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
 
+  /sage_vaults/{vault_id}/maintenance/source-drift/{document_id}:
+    get:
+      operationId: get_source_drift_preview
+      summary: Preview retained source drift for one document.
+      description: >-
+        Requires maintenance authority. Returns the reviewed document identity, original digest,
+        effective expected and observed digests, eligibility, effects and the latest acceptance
+        receipt. Reads the configured source store without writing or dispatching work. Inspect the
+        retained copy separately before approving its digest. The original digest is ``source_content_hash``.
+      tags: [Maintenance]
+      parameters:
+        - $ref: "#/components/parameters/VaultId"
+        - $ref: "#/components/parameters/DocumentId"
+      responses:
+        "200":
+          description: Current review facts and rebuild status.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SourceDriftPreview"
+        "400":
+          description: "`invalid_vault_id`: `vault_id` is not a well-formed vault id.\n\n`invalid_document_id`: `document_id` is not a well-formed document id.\n\n`unknown_parameter`: the request carries a body field or query parameter the operation does not declare."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "403":
+          description: "`source_drift_maintenance_required`"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          description: "`vault_not_found`: `detail.available_vaults` lists registered vaults. `document_not_found`: no document resolved to the supplied id."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+    post:
+      operationId: update_accepted_source_drift
+      summary: Accept the exact reviewed bytes as a document's retained copy.
+      description: >-
+        Submit the review from get_source_drift_preview. Requires maintenance authority, explicit
+        confirmation and a nonblank reason. Updates the
+        integrity baseline and records the decision as the authenticated actor or configured local
+        owner. Rebuilds derived artifacts from the exact reviewed bytes. The file and original
+        ingest digest stay intact. Poll the preview for pending, failed or complete. Retry with the
+        same review after failure or interruption. Restore recoverable originals or supersede a
+        substantive revision.
+      tags: [Maintenance]
+      parameters:
+        - $ref: "#/components/parameters/VaultId"
+        - $ref: "#/components/parameters/DocumentId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/SourceDriftAcceptanceRequest"
+      responses:
+        "200":
+          description: Durable acceptance and current rebuild status.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SourceDriftAcceptance"
+        "400":
+          description: "`source_drift_invalid_decision`: confirm the review and give a nonblank reason.\n\n`invalid_vault_id`: `vault_id` is not a well-formed vault id.\n\n`invalid_document_id`: `document_id` is not a well-formed document id.\n\n`invalid_sha256`: a content hash in the request is not a well-formed sha256 digest.\n\n`unknown_parameter`: the request carries a body field or query parameter the operation does not declare.\n\n`undeclared_key`: an object nested inside the request carries a key its schema does not declare. `detail.parameter` locates the object, `detail.keys` names every undeclared key in it, sorted, with `detail.key` the first, and `detail.recognized` lists the names that object does accept; `detail.aliases`, when present, maps an accepted alias to its canonical name, and `detail.see_also`, when present, names a sibling operation that accepts an undeclared key and where it goes there. Undeclared keys in another object are reported once this one is repaired."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "403":
+          description: "`source_drift_maintenance_required`"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          description: "`vault_not_found`: `detail.available_vaults` lists registered vaults. `document_not_found`: no document resolved to the supplied id."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "409":
+          description: "`source_drift_review_conflict` or `vault_migration_in_flight`"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "422":
+          description: "`invalid_parameter`: a value in the request failed validation -- a wrong type, a bound, a malformed value -- and no more specific code reports it. `detail.parameter` locates the value as a dotted path from the top of the request, with a list position as its index, `detail.value` carries it, and `detail.constraint` states the rule it broke."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+
   /sage_vaults/{vault_id}/maintenance/restore-source-file:
     post:
       operationId: restore_vault_source_file
@@ -10414,6 +10511,122 @@ components:
             Per-document rows; one per document whose source file is
             missing, symlinked, out of root, or hash-mismatched.
 
+    SourceDriftReview:
+      type: object
+      description: Review facts pinning the document and exact retained bytes.
+      additionalProperties: false
+      required: [vault_id, document_id, source_path, lifecycle_status, version_token,
+        source_content_hash, stored_content_hash, expected_content_hash, observed_content_hash]
+      properties:
+        vault_id:
+          description: "Vault whose retained source was reviewed."
+          type: string
+          pattern: "^[a-z0-9][a-z0-9_-]{0,63}$"
+        document_id:
+          description: "Document whose retained source was reviewed."
+          type: string
+          pattern: "^[0-9a-f]{8}_[a-z0-9_]+$"
+        source_path:
+          description: "Vault-relative path recorded for the retained source."
+          type: string
+        lifecycle_status:
+          description: "Document lifecycle state at preview."
+          type: string
+        version_token:
+          description: "Document concurrency token at preview."
+          type: string
+        source_content_hash:
+          description: "Original ingest digest."
+          type: string
+          pattern: "^(sha256:)?[0-9a-fA-F]{64}$"
+        stored_content_hash:
+          description: "Recorded retained digest, or null for a legacy document."
+          type: [string, "null"]
+          pattern: "^(sha256:)?[0-9a-fA-F]{64}$"
+        expected_content_hash:
+          description: "Effective integrity baseline before this review."
+          type: string
+          pattern: "^(sha256:)?[0-9a-fA-F]{64}$"
+        observed_content_hash:
+          description: "Digest observed on the retained copy, or null when unreadable."
+          type: [string, "null"]
+          pattern: "^(sha256:)?[0-9a-fA-F]{64}$"
+
+    SourceDriftAcceptanceRequest:
+      type: object
+      description: Explicit decision to accept or resume a retained source review.
+      additionalProperties: false
+      required: [review, confirmed, reason]
+      properties:
+        review:
+          description: "Unchanged review object from the retained source preview."
+          $ref: "#/components/schemas/SourceDriftReview"
+        confirmed:
+          description: "Must be true to accept or retry the reviewed change."
+          type: boolean
+        reason:
+          description: "Operator's nonblank explanation for accepting the retained bytes."
+          type: string
+
+    SourceDriftAcceptance:
+      type: object
+      description: Durable decision and current status of its rebuild.
+      required: [acceptance_token, document_id, review, actor, accepted_at, reason, status, error]
+      properties:
+        acceptance_token:
+          description: "Stable receipt token for this acceptance decision."
+          type: string
+        document_id:
+          pattern: "^[0-9a-f]{8}_[a-z0-9_]+$"
+          description: "Document whose retained source was accepted."
+          type: string
+        review:
+          description: "Recorded review and digests on which the acceptance was based."
+          $ref: "#/components/schemas/SourceDriftReview"
+        actor:
+          description: "Trusted request actor, or the configured owner in local no-auth mode."
+          type: string
+        accepted_at:
+          description: "Server timestamp at which the decision was recorded."
+          type: string
+          format: date-time
+        reason:
+          description: "Operator explanation recorded with the original decision."
+          type: string
+        status:
+          description: "Current rebuild outcome. Recheck the preview to observe progress."
+          type: string
+          enum: [pending, failed, complete]
+        error:
+          description: "Rebuild failure description, or null in other states."
+          type: [string, "null"]
+
+    SourceDriftPreview:
+      type: object
+      description: Read-only view of integrity, eligibility and the latest acceptance.
+      required: [review, eligible, source_status, effects, acceptance]
+      properties:
+        review:
+          description: "Observed document identity and retained source digests."
+          $ref: "#/components/schemas/SourceDriftReview"
+        eligible:
+          description: "Whether the retained copy has readable drift that can be reviewed."
+          type: boolean
+        source_status:
+          description: "Condition of the retained source at preview."
+          type: string
+          enum: [drifted, intact, missing, unsafe, linked, unreadable]
+        effects:
+          description: "Effects of accepting the reviewed retained bytes."
+          type: array
+          items:
+            type: string
+        acceptance:
+          description: "Latest acceptance and rebuild outcome, or null if none exists."
+          anyOf:
+            - $ref: "#/components/schemas/SourceDriftAcceptance"
+            - type: "null"
+
     SourceFileRestoreRequest:
       type: object
       additionalProperties: false
@@ -14572,6 +14785,79 @@ components:
           $ref: '#/components/schemas/SourceDigestMismatchErrorDetail'
       additionalProperties: false
       description: The refusal envelope for this error code.
+    SourceDriftConflictErrorDetail:
+      type: object
+      additionalProperties: false
+      required: [document_id, reason]
+      properties:
+        document_id:
+          type: string
+          description: Reviewed document id.
+        reason:
+          type: string
+          description: Acceptance refusal reason.
+      description: The reviewed document and the reason acceptance was refused.
+    SourceDriftConflictError:
+      type: object
+      required:
+      - code
+      - message
+      - detail
+      properties:
+        code:
+          type: string
+          const: source_drift_review_conflict
+          description: Machine-readable error code selecting this envelope.
+        message:
+          type: string
+          description: Human-readable error description.
+        read_meta:
+          $ref: '#/components/schemas/ReadMeta'
+        detail:
+          description: Additional context for this refusal.
+          $ref: '#/components/schemas/SourceDriftConflictErrorDetail'
+      additionalProperties: false
+      description: The refusal envelope for this error code.
+    SourceDriftDecisionError:
+      type: object
+      required:
+      - code
+      - message
+      properties:
+        code:
+          type: string
+          const: source_drift_invalid_decision
+          description: Machine-readable error code selecting this envelope.
+        message:
+          type: string
+          description: Human-readable error description.
+        read_meta:
+          $ref: '#/components/schemas/ReadMeta'
+        detail:
+          description: Additional context for this refusal.
+          type: "null"
+      additionalProperties: false
+      description: The refusal envelope for this error code.
+    SourceDriftMaintenanceRequiredError:
+      type: object
+      required:
+      - code
+      - message
+      properties:
+        code:
+          type: string
+          const: source_drift_maintenance_required
+          description: Machine-readable error code selecting this envelope.
+        message:
+          type: string
+          description: Human-readable error description.
+        read_meta:
+          $ref: '#/components/schemas/ReadMeta'
+        detail:
+          description: Additional context for this refusal.
+          type: "null"
+      additionalProperties: false
+      description: The refusal envelope for this error code.
     SourceFileNotFoundErrorDetail:
       type: object
       additionalProperties: false
@@ -16288,6 +16574,9 @@ components:
             - local_profile_only
             - self_referential_edge
             - source_digest_mismatch
+            - source_drift_review_conflict
+            - source_drift_invalid_decision
+            - source_drift_maintenance_required
             - source_file_not_found
             - source_type_unresolved
             - source_unreadable
@@ -16774,6 +17063,31 @@ components:
         - vault_config_validation_error
         - vault_migration_in_flight
         - vault_not_found
+        get_source_drift_preview:
+        - document_not_found
+        - internal_error
+        - invalid_document_id
+        - invalid_parameter
+        - invalid_vault_id
+        - source_drift_maintenance_required
+        - statement_timeout
+        - unknown_parameter
+        - vault_not_found
+        update_accepted_source_drift:
+        - document_not_found
+        - internal_error
+        - invalid_document_id
+        - invalid_parameter
+        - invalid_sha256
+        - invalid_vault_id
+        - source_drift_invalid_decision
+        - source_drift_maintenance_required
+        - source_drift_review_conflict
+        - statement_timeout
+        - undeclared_key
+        - unknown_parameter
+        - vault_migration_in_flight
+        - vault_not_found
         restore_vault_source_file:
         - ambiguous_ingest_source
         - document_not_found
@@ -17056,6 +17370,9 @@ components:
       - $ref: '#/components/schemas/LocalProfileOnlyError'
       - $ref: '#/components/schemas/SelfReferentialEdgeError'
       - $ref: '#/components/schemas/SourceDigestMismatchError'
+      - $ref: '#/components/schemas/SourceDriftConflictError'
+      - $ref: '#/components/schemas/SourceDriftDecisionError'
+      - $ref: '#/components/schemas/SourceDriftMaintenanceRequiredError'
       - $ref: '#/components/schemas/SourceFileNotFoundError'
       - $ref: '#/components/schemas/SourceTypeUnresolvedError'
       - $ref: '#/components/schemas/SourceUnreadableError'
@@ -17197,6 +17514,9 @@ components:
           local_profile_only: '#/components/schemas/LocalProfileOnlyError'
           self_referential_edge: '#/components/schemas/SelfReferentialEdgeError'
           source_digest_mismatch: '#/components/schemas/SourceDigestMismatchError'
+          source_drift_review_conflict: '#/components/schemas/SourceDriftConflictError'
+          source_drift_invalid_decision: '#/components/schemas/SourceDriftDecisionError'
+          source_drift_maintenance_required: '#/components/schemas/SourceDriftMaintenanceRequiredError'
           source_file_not_found: '#/components/schemas/SourceFileNotFoundError'
           source_type_unresolved: '#/components/schemas/SourceTypeUnresolvedError'
           source_unreadable: '#/components/schemas/SourceUnreadableError'
