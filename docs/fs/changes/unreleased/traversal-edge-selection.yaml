@@ -3,5 +3,7 @@ summary: >-
   Traversal now shows the newest visible edge as documented and resolves
   timestamp ties by the smaller edge id. Both-direction walks omit the start.
 for_callers: >-
-  The displayed edge can come from a longer path than the reported depth.
-  A both-direction walk never lists the starting document.
+  When several visible edges reach a document, traverse now always shows the
+  newest one, with ties going to the smaller edge id. That edge can come from a
+  longer path than the reported depth. A traverse with direction both never
+  lists the starting document.
