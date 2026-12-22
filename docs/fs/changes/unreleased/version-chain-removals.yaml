@@ -1,6 +1,0 @@
-classification: patch
-summary: >-
-  Batch inference guidance now explains when a version-chain repair stages
-  its additions and withholds removals. Only a supersedes edge the repair
-  would remove can trigger this downgrade, and only when its rationale
-  kind differs from version_chain.

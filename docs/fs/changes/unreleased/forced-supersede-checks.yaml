@@ -1,9 +1,0 @@
-classification: patch
-summary: >-
-  Forced re-ingest checks the expected head and supersede conditions before
-  updating a reused document. No error codes change.
-for_callers: >-
-  Forced previews now report supersede refusals except a stale head.
-  The version check runs once before reuse. The lifecycle service checks
-  the supersede again after the update. A late refusal does not roll back
-  the update. Run recompute_pipeline if the document still exists.

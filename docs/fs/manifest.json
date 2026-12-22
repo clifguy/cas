@@ -2,7 +2,7 @@
   "title": "CAS Formal Substrate Manifest",
   "description": "Inventory and version tracking for the CAS Formal Substrate (CAS-ADR-008). Each artifact's version is the release MAJOR.MINOR in which it last changed, or null until a release first publishes it; no counter is assigned when a change is authored. revision_history is assembled per release: a change adds a numberless change record under changes/unreleased/, and the release step folds every unreleased record into one entry for the new release, newest first. Entries written before this scheme, which carry a substrate counter in their version field, follow the release entries and are kept verbatim.",
   "manifest_version": "1.0",
-  "manifest_date": "2026-12-19",
+  "manifest_date": "2026-12-21",
   "json_schema_dialect": "https://json-schema.org/draft/2020-12/schema",
   "organization": {
     "description": "The formal substrate is organized by component (SAGE, ROOT Harness) with domain-specific configuration files produced by domain instantiation documents. Each component directory contains configuration schemas (JSON Schema), API operation contracts (OpenAPI 3.1.0), and data model schemas (JSON Schema) as appropriate.",
@@ -84,7 +84,7 @@
       "path": "sage/sage_core_api.openapi.yaml",
       "title": "SAGE Core API",
       "status": "draft",
-      "version": "3.13",
+      "version": "3.14",
       "role": "OpenAPI 3.1.0 specification for the SAGE Core API. Defines the REST surface for discovery, ingestion, lifecycle management, graph operations, access control, utilities, and the token-gated transfer endpoints (the byte legs of the caller-local transfer channel), plus the transfer recipe schemas the MCP tools return. Consumed by the ROOT Harness Integration Layer, MCP adapter, and CAS Application. Source authority: SAGE Architecture Reference Section 7.",
       "instantiation_checklist_items": []
     },
@@ -92,7 +92,7 @@
       "path": "cas_app_api.openapi.yaml",
       "title": "CAS Application API",
       "status": "draft",
-      "version": "3.13",
+      "version": "3.14",
       "role": "OpenAPI 3.1.0 specification for the CAS Application backend HTTP surface (mounted at the /app prefix). Defines directory scan and batch-ingest endpoints used by the CAS Application UI. Architecturally distinct from the SAGE Core API; the two specs are validated together by tests/sage/test_openapi_conformance.py and must respect URL-prefix boundaries (sage_core_api owns /sage_vaults/*, cas_app_api owns /app/*).",
       "instantiation_checklist_items": []
     },
@@ -100,7 +100,7 @@
       "path": "sage/sage_mcp_tools.catalog.json",
       "title": "SAGE MCP Tool Catalog",
       "status": "draft",
-      "version": "3.13",
+      "version": "3.14",
       "role": "The tools the SAGE MCP surfaces publish through tools/list: name, input and output schemas, annotations, and description, for the ordinary surface (/mcp) and the maintenance surface (/mcp_maint). Generated from the servers by scripts/dump_mcp_catalog.py and held to them by a test gate; the contract comparison reads it as the MCP half of the published contract.",
       "instantiation_checklist_items": []
     },
@@ -197,6 +197,42 @@
   ],
   "deferred": [],
   "revision_history": [
+    {
+      "release": "3.14",
+      "date": "2026-12-21",
+      "changes": [
+        {
+          "classification": "patch",
+          "summary": "The descriptions of update_lifecycles, create_edges and update_metadata now agree that an empty items list returns empty results and zero counts. Request validation and responses are unchanged."
+        },
+        {
+          "classification": "patch",
+          "summary": "Forced re-ingest checks the expected head and supersede conditions before updating a reused document. No error codes change.",
+          "for_callers": "Forced previews now report supersede refusals except a stale head. The version check runs once before reuse. The lifecycle service checks the supersede again after the update. A late refusal does not roll back the update. Run recompute_pipeline if the document still exists."
+        },
+        {
+          "classification": "minor",
+          "category": [
+            "caller-adaptation"
+          ],
+          "summary": "Staged supersedes confirmation now refuses an edge that would remove chain head status without changing lifecycle. Lifecycle supersede and forced re-ingest return supersedes_edge_exists in place of an untyped server error. Ingest with a predecessor checks all supersede rules before retention to prevent orphaned imports during concurrent changes. Batch inference enforces the relocation reservation on the selected transition.",
+          "for_callers": "On invalid_parameter for staged supersedes, dismiss the candidate and use update_lifecycles. Confirmation alone left the predecessor off the chain head with its old lifecycle. Handle supersedes_edge_exists per lifecycle item or as a 409 on forced ingest, normally before the reused document changes. The message says when it was already updated. This replaces a server failure with no typed response. Check the chain if existing_edge_id is null. If the edge remains, use another action to change the predecessor's lifecycle. Repair a supersede rule from any document state into relocated on reserved_transition. Such a rule blocks every ingest naming a predecessor (409), even for another document type. The error identifies the rule to repair. Batch inference warns and drops an edge whose transition would land there."
+        },
+        {
+          "classification": "patch",
+          "summary": "Traversal now excludes paths through suppressed edges and reports the shortest surviving depth. Nodes are returned in ascending depth order, as the response schema states, including walks where nothing is suppressed. The core API clarifies that an anchor hit records a lineage match even when the edge is absent from the result."
+        },
+        {
+          "classification": "patch",
+          "summary": "Traversal now shows the newest visible edge as documented and resolves timestamp ties by the smaller edge id. Both-direction walks omit the start.",
+          "for_callers": "The displayed edge can come from a longer path than the reported depth. A both-direction walk never lists the starting document."
+        },
+        {
+          "classification": "patch",
+          "summary": "Batch inference guidance now explains when a version-chain repair stages its additions and withholds removals. Only a supersedes edge the repair would remove can trigger this downgrade, and only when its rationale kind differs from version_chain."
+        }
+      ]
+    },
     {
       "release": "3.13",
       "date": "2026-12-19",
