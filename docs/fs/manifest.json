@@ -208,7 +208,7 @@
         {
           "classification": "patch",
           "summary": "Forced re-ingest checks the expected head and supersede conditions before updating a reused document. No error codes change.",
-          "for_callers": "Forced previews now report supersede refusals except a stale head. The version check runs once before reuse. The lifecycle service checks the supersede again after the update. A late refusal does not roll back the update. Run recompute_pipeline if the document still exists."
+          "for_callers": "When a forced ingest_document call reuses an existing document and names a predecessor_id, SAGE now checks the supersede before it updates the reused document. That includes expected_head_version, which such a call previously ignored: a stale value is refused with stale_chain_head. A dry_run preview of the call reports the same supersede refusals, except stale_chain_head. A concurrent change can still cause a refusal after the update. The update then stands, and the message names the document. Run recompute_pipeline on it to finish its processing."
         },
         {
           "classification": "minor",
@@ -216,16 +216,17 @@
             "caller-adaptation"
           ],
           "summary": "Staged supersedes confirmation now refuses an edge that would remove chain head status without changing lifecycle. Lifecycle supersede and forced re-ingest return supersedes_edge_exists in place of an untyped server error. Ingest with a predecessor checks all supersede rules before retention to prevent orphaned imports during concurrent changes. Batch inference enforces the relocation reservation on the selected transition.",
-          "for_callers": "On invalid_parameter for staged supersedes, dismiss the candidate and use update_lifecycles. Confirmation alone left the predecessor off the chain head with its old lifecycle. Handle supersedes_edge_exists per lifecycle item or as a 409 on forced ingest, normally before the reused document changes. The message says when it was already updated. This replaces a server failure with no typed response. Check the chain if existing_edge_id is null. If the edge remains, use another action to change the predecessor's lifecycle. Repair a supersede rule from any document state into relocated on reserved_transition. Such a rule blocks every ingest naming a predecessor (409), even for another document type. The error identifies the rule to repair. Batch inference warns and drops an edge whose transition would land there."
+          "for_callers": "A staged supersedes edge can no longer be confirmed. update_staging_edge with action confirm refuses every such candidate with invalid_parameter. In 3.13 and earlier, as the 3.12 notes described, confirming one wrote an ordinary edge. Dismiss the candidate and supersede the document with update_lifecycles. There was no deprecation window because confirming such a candidate left the predecessor replaced in its version chain but unchanged in lifecycle. Superseding a document through update_lifecycles, or through a forced ingest_document call, now returns supersedes_edge_exists when that supersedes edge already exists. Before, this was an untyped server error. update_lifecycles reports it per item and ingest_document as a 409. To change the predecessor's lifecycle while the edge exists, use an action other than supersede. If existing_edge_id is null, the edge was gone on recheck, so check the chain before retrying. An ingest that names a predecessor_id is refused with reserved_transition (409) if any supersede rule in the vault moves documents into the relocated state, even a rule for another document type. Configuration validation already rejects such a rule, so only a vault whose configuration loaded leniently can have one. The error identifies the rule to repair. Batch ingest instead warns and drops an inferred supersedes edge whose own transition would land there."
         },
         {
           "classification": "patch",
-          "summary": "Traversal now excludes paths through suppressed edges and reports the shortest surviving depth. Nodes are returned in ascending depth order, as the response schema states, including walks where nothing is suppressed. The core API clarifies that an anchor hit records a lineage match even when the edge is absent from the result."
+          "summary": "Traversal now excludes paths through suppressed edges and reports the shortest surviving depth. Nodes are returned in ascending depth order, as the response schema states, including walks where nothing is suppressed. The core API clarifies that an anchor hit records a lineage match even when the edge is absent from the result.",
+          "for_callers": "Traverse no longer returns documents or edges reachable only through a suppressed edge, such as a retracted one, so some results are smaller. Each node's depth is now its shortest path through visible edges, and nodes are always returned in ascending depth order."
         },
         {
           "classification": "patch",
           "summary": "Traversal now shows the newest visible edge as documented and resolves timestamp ties by the smaller edge id. Both-direction walks omit the start.",
-          "for_callers": "The displayed edge can come from a longer path than the reported depth. A both-direction walk never lists the starting document."
+          "for_callers": "When several visible edges reach a document, traverse now always shows the newest one, with ties going to the smaller edge id. That edge can come from a longer path than the reported depth. A traverse with direction both never lists the starting document."
         },
         {
           "classification": "patch",
