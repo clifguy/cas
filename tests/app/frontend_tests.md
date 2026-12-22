@@ -5,8 +5,8 @@ design decision or verifiable UI behavior derived from the CAS Application Spec
 v0.4. Tests are grouped by view in navigation order.
 
 Tests cover the six views: Dashboard, Ingest, Review (metadata + edge sub-tabs),
-Search, Document Detail, and Graph Explorer, plus cross-view navigation and the
-vault selector.
+Search, Document Detail, and Graph Explorer, plus cross-view navigation, the
+vault selector, the authentication gate and the production-built client.
 
 ---
 
@@ -1316,7 +1316,8 @@ list stubbed.
 - The dashboard route renders with the sidebar navigation and vault selector.
 - Every page script is loaded from `/assets/`.
 - The page response carries an enforcing `Content-Security-Policy`.
-- No uncaught page error and no policy violation occurs.
+- No uncaught page error and no policy violation occurs up to the point where
+  the view has rendered. A later fault is not observed.
 
 **Anti-coincidental control:** Each of these turns the test red: a built script
 that throws on load, an inline script in the built `index.html`, a missing
@@ -1338,7 +1339,8 @@ directly.
 
 **Expected:**
 - Both reach `/maintenance` and render the maintenance panel.
-- No uncaught page error and no policy violation occurs.
+- No uncaught page error and no policy violation occurs up to the point where
+  the view has rendered. A later fault is not observed.
 
 **Rationale:** The two paths differ: the first is client-side navigation, the
 second relies on the backend answering an unmatched path with the application
@@ -1353,7 +1355,8 @@ shell.
 client.
 
 **Expected:** Node and edge labels are painted on the canvas as they are under
-the development server.
+the development server. No uncaught page error and no policy violation occurs
+while they are.
 
 **Rationale:** The graph library is the largest dependency in the bundle and
 draws to a canvas, so a fault there leaves the rest of the page intact.
