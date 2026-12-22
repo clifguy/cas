@@ -19,16 +19,17 @@ Cancellation stops only the local watcher; do not cancel remote CI or deployment
 
 ## Cohort worker and dispatched contexts
 
-The cohort worker is the Claude Code session the owner launched with the cohort's launch
-message; it builds every slice itself. Keep it in one session for the whole run and resume from
-the ledger after compaction. Dispatch the pre-launch checker and reviewers through the actually
-exposed independent Agent mechanism with a fresh context and only the scope the cohort procedure
-gives them. Verify the host supports no inherited author history; a conversation fork or a
-claim in the prompt does not prove it. Retain the returned handle and await actual terminal
-completion using supported facilities. Never invent resume or stop arguments; if a handle
-cannot be continued, retain partial evidence and dispatch a fresh context for the same scope.
-When the run redirects a cache (only one whose default location is not writable), set that
-variable in each shell invocation, since shell state does not carry between calls.
+The cohort worker is the Claude Code session in which the owner typed `cohort run <cohort-dir>`
+(or `/cohort run <cohort-dir>`, the same command through the skill); it builds every slice
+itself. Keep it in one session for the whole run and resume from the ledger after compaction.
+Dispatch the pre-launch checker and reviewers through the actually exposed independent Agent
+mechanism with a fresh context and only the scope the cohort procedure gives them. Verify the
+host supports no inherited author history; a conversation fork or a claim in the prompt does not
+prove it. Retain the returned handle and await actual terminal completion using supported
+facilities. Never invent resume or stop arguments; if a handle cannot be continued, retain
+partial evidence and dispatch a fresh context for the same scope. When the run redirects a cache
+(only one whose default location is not writable), set that variable in each shell invocation,
+since shell state does not carry between calls.
 
 ## Reviewers
 

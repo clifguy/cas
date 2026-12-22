@@ -8,6 +8,11 @@ metadata:
 # CAS cohort
 
 Distribution source entry point.
+Before any handoff, read the shared bundle's `project-policy/references/cohort-launch.md` and
+enforce it for `cohort plan <tickets>`, `cohort run <cohort-dir>` and
+`cohort land <cohort-dir>`. Preserve the owner's phase and arguments, including when the
+transitional `batch` spelling routed here. Only the owner starts a phase. A refused launch
+check stops the phase before any effect.
 Resolve the intended project root, then read the compatible shared project-policy
 skill and resolve operation `cohort`.
 Require a selected, required binding with responsibility `cohort-procedure`

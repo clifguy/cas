@@ -8,7 +8,9 @@ Local procedure files and runtime references are retained at canonical repositor
 The separately verified eleven-skill shared core supplies project-policy, kickoff,
 commit, converge-review, review-pr, disposition, merge, ticket-management,
 open-ticket, close-ticket and transfer. Read each selected skill's runtime resources;
-a name alone does not satisfy the dependency. The selected SAGE capability is an
+a name alone does not satisfy the dependency. A cohort phase also needs project-policy's
+`references/cohort-launch.md` and `scripts/cohort_launch.py`; a bundle without them blocks the
+phase. The selected SAGE capability is an
 explicit external dependency and must be resolved through shared project-policy.
 
 Resolve only authorities applicable to the selected operation and effects. Read

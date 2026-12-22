@@ -15,7 +15,7 @@ cancellation; remote CI/deployment cancellation requires separate authorization.
 
 ## Cohort worker and dispatched contexts
 
-The cohort worker is the Codex session the owner launched with the cohort's launch message; it
+The cohort worker is the Codex session in which the owner typed `cohort run <cohort-dir>`; it
 builds every slice itself and does not end its turn while a slice is in progress. Dispatch the
 pre-launch checker and reviewers with `collaboration.spawn_agent`, `fork_turns="none"`, a
 descriptive task name and the exact scoped prompt as `message`. Record the returned agent id;
@@ -27,6 +27,6 @@ writable), set that variable on every execution.
 ## Reviewers
 
 Implementation defaults do not configure independent reviewers. Apply the shared
-Codex same-model/next-supported-higher-effort contract using the originating author's
-exposed or explicitly supplied baseline. Record requested and observed settings
+bundle's `project-policy/references/model-defaults.md` for the review role; the author's own
+model and effort do not change that selection. Record requested and observed settings
 separately; unavailable required capability blocks review pending an owner alternative.
