@@ -1,11 +1,13 @@
-"""Advisories the dependency audit ignores stay narrow and temporary.
+"""Advisories the dependency audit ignores stay recorded, narrow and temporary.
 
 ``security.yml`` runs pip-audit over the root lock with no exception file, so an
-accepted advisory is an ``--ignore-vuln`` flag on that command. A flag carries no
-expiry: left behind after the fix is locked, it would go on hiding the advisory if
-a later resolve moved back to an affected version. Each flag is therefore recorded
-here with the last affected version, and the tests fail once the lock moves past it
-or once the reason for accepting it stops being true.
+accepted advisory is an ``--ignore-vuln`` flag on that command. pip-audit honors
+the flag forever, including after a fixed release exists. Each flag is therefore
+recorded here with its last affected version and a review date. The tests fail when
+a flag has no record, when the lock moves past the last affected version, when the
+review is overdue, or when code in this repository starts using the affected module.
+They do not check whether a fixed release exists or what dependencies call; the
+review does that.
 """
 
 from __future__ import annotations
@@ -13,41 +15,62 @@ from __future__ import annotations
 import re
 import shlex
 import tomllib
+from datetime import UTC, date, datetime
 from pathlib import Path
-from typing import Final
+from typing import Final, NamedTuple
 
-import yaml
 from packaging.version import Version
 
-REPO_ROOT: Final[Path] = Path(__file__).resolve().parents[2]
-WORKFLOW: Final[Path] = REPO_ROOT / ".github" / "workflows" / "security.yml"
-UV_LOCK: Final[Path] = REPO_ROOT / "uv.lock"
+from tests.infra._workflow import workflow
 
-# Advisory id -> (package, last affected version).
-ACCEPTED: Final[dict[str, tuple[str, str]]] = {
-    "CVE-2026-137940": ("pillow", "13.0.0"),
+REPO_ROOT: Final[Path] = Path(__file__).resolve().parents[2]
+UV_LOCK: Final[Path] = REPO_ROOT / "uv.lock"
+MAX_REVIEW_DAYS: Final[int] = 90
+
+
+class Acceptance(NamedTuple):
+    """One ignored advisory: what it affects, and the module that makes it reachable."""
+
+    package: str
+    last_affected: str
+    module: str
+    reviewed_on: date
+    review_due: date
+
+
+ACCEPTED: Final[dict[str, Acceptance]] = {
+    "CVE-2026-137940": Acceptance(
+        package="pillow",
+        last_affected="13.0.0",
+        module="ImageMath",
+        reviewed_on=date(2026, 12, 22),
+        review_due=date(2027, 1, 31),
+    ),
 }
+
+RETIRE: Final[str] = (
+    "To retire it, remove its --ignore-vuln flag and its reason in the job comment "
+    "from security.yml, and its ACCEPTED entry here."
+)
 
 # Python that ships in an image or runs in a job, as opposed to test code.
 _SHIPPED_SOURCE: Final[tuple[str, ...]] = ("sage", "app/backend", "scripts", "deploy")
 
 
 def _ignored_advisories() -> list[str]:
-    """Every advisory id passed to pip-audit's ``--ignore-vuln`` in the workflow."""
-    workflow = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
-    commands = [
-        step["run"]
-        for step in workflow["jobs"]["dependency-audit"]["steps"]
-        if "/bin/pip-audit" in str(step.get("run") or "") and "--strict" in step["run"]
-    ]
-    assert len(commands) == 1, "expected exactly one pip-audit invocation in dependency-audit"
-    words = shlex.split(commands[0])
+    """Every advisory id given to ``--ignore-vuln`` by any step of the workflow."""
     ignored = []
-    for index, word in enumerate(words):
-        if word == "--ignore-vuln":
-            ignored.append(words[index + 1])
-        elif word.startswith("--ignore-vuln="):
-            ignored.append(word.partition("=")[2])
+    for job in workflow("security")["jobs"].values():
+        for step in job["steps"]:
+            run = str(step.get("run") or "")
+            if "--ignore-vuln" not in run:
+                continue
+            words = shlex.split(run)
+            for index, word in enumerate(words):
+                if word == "--ignore-vuln":
+                    ignored.append(words[index + 1])
+                elif word.startswith("--ignore-vuln="):
+                    ignored.append(word.partition("=")[2])
     return ignored
 
 
@@ -57,33 +80,47 @@ def _locked_versions(package: str) -> list[str]:
 
 
 def test_ignored_advisories_are_exactly_the_accepted_ones() -> None:
-    ignored = _ignored_advisories()
-    assert sorted(ignored) == sorted(ACCEPTED), (
+    assert sorted(_ignored_advisories()) == sorted(ACCEPTED), (
         "every --ignore-vuln flag in security.yml needs one ACCEPTED entry, and the reverse"
     )
 
 
 def test_accepted_advisories_still_affect_the_lock() -> None:
-    for advisory, (package, last_affected) in ACCEPTED.items():
-        versions = _locked_versions(package)
-        assert versions, f"{package} left uv.lock; remove the {advisory} exception"
-        moved = [v for v in versions if Version(v) > Version(last_affected)]
+    for advisory, accepted in ACCEPTED.items():
+        versions = _locked_versions(accepted.package)
+        assert versions, f"{accepted.package} left uv.lock, so {advisory} is moot. {RETIRE}"
+        moved = [v for v in versions if Version(v) > Version(accepted.last_affected)]
         assert not moved, (
-            f"uv.lock resolves {package} {moved}, past {last_affected}, the last version "
-            f"{advisory} is known to affect. Remove its --ignore-vuln flag from security.yml "
-            "and its ACCEPTED entry; if the new version is still affected, record it instead."
+            f"uv.lock resolves {accepted.package} {moved}, past {accepted.last_affected}, the "
+            f"last version {advisory} is known to affect. {RETIRE} If the new version is still "
+            "affected, record it as last_affected instead."
         )
 
 
-def test_imagemath_stays_unused_while_its_advisory_is_accepted() -> None:
-    """The Pillow flaw is reachable only through ``PIL.ImageMath``."""
-    if "CVE-2026-137940" not in ACCEPTED:
-        return
-    sources = [path for root in _SHIPPED_SOURCE for path in (REPO_ROOT / root).rglob("*.py")]
-    assert REPO_ROOT / "sage/source_adapters/image_adapter.py" in sources
-    users = [
-        str(path.relative_to(REPO_ROOT))
-        for path in sources
-        if re.search(r"\bImageMath\b", path.read_text(encoding="utf-8"))
-    ]
-    assert not users, f"{users} use ImageMath, which CVE-2026-137940 makes unsafe on this Pillow"
+def test_accepted_advisories_are_within_their_review_window() -> None:
+    today = datetime.now(UTC).date()
+    for advisory, accepted in ACCEPTED.items():
+        assert accepted.reviewed_on <= today, f"{advisory}: reviewed_on is in the future"
+        window = (accepted.review_due - accepted.reviewed_on).days
+        assert 0 <= window <= MAX_REVIEW_DAYS, (
+            f"{advisory}: review_due must be within {MAX_REVIEW_DAYS} days of reviewed_on"
+        )
+        assert today <= accepted.review_due, (
+            f"{advisory}: review overdue since {accepted.review_due}. Upgrade {accepted.package} "
+            f"if a fixed release exists. {RETIRE} Otherwise recheck the exposure and renew."
+        )
+
+
+def test_affected_modules_stay_unused_while_their_advisory_is_accepted() -> None:
+    sources = []
+    for root in _SHIPPED_SOURCE:
+        found = list((REPO_ROOT / root).rglob("*.py"))
+        assert found, f"{root} holds no Python source; update _SHIPPED_SOURCE"
+        sources += found
+    for advisory, accepted in ACCEPTED.items():
+        users = [
+            str(path.relative_to(REPO_ROOT))
+            for path in sources
+            if re.search(rf"\b{accepted.module}\b", path.read_text(encoding="utf-8"))
+        ]
+        assert not users, f"{users} use {accepted.module}, which makes {advisory} reachable"

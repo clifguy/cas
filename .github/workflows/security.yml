@@ -78,11 +78,11 @@ jobs:
     # any package it still cannot audit.
     #
     # An accepted advisory is an --ignore-vuln flag below, with its reason here.
-    # tests/infra/test_dependency_audit_exceptions.py fails once the lock moves
-    # past the last affected version, so the flag is removed with the upgrade.
+    # tests/infra/test_dependency_audit_exceptions.py records each one with its
+    # last affected version and a review date, and fails when either has passed.
     #   CVE-2026-137940 (pillow <= 13.0.0): ImageMath division or modulo by -1
-    #     can crash the process. No fixed release exists yet, and nothing here
-    #     or in the locked dependencies calls ImageMath.
+    #     can crash the process. When accepted, no fixed release existed and
+    #     nothing here or in the locked dependencies called ImageMath.
     needs: versions
     runs-on: ubuntu-latest
     timeout-minutes: 10
