@@ -140,8 +140,8 @@ async def recompute_abstract(
             "config the document's ingest recorded. The detail names the source "
             "type, the key and the value.\n\n"
             "`source_unreadable`: the source adapter could not read the "
-            "document's retained source. The detail names the source type and "
-            "the document's `source_path`.",
+            "document's retained source, or the bytes differ from the reviewed baseline. "
+            "The detail names the source type and the document's `source_path`.",
         ),
         404: {
             "model": ErrorResponse,
@@ -157,8 +157,8 @@ async def recompute_abstract(
             "model": ErrorResponse,
             "description": (
                 "`recompute_pipeline_already_in_flight`: a recompute is already "
-                "running on this document. Detail carries `document_id` and the "
-                "in-flight call's ISO 8601 `start_time`.\n\n"
+                "running or processing changed while projection ran. Detail carries "
+                "`document_id` and the relevant recompute's ISO 8601 `start_time`.\n\n"
                 "`vault_migration_in_flight`: `migrate_vault` is running on this "
                 "vault. Detail carries `vault_id` and the migration's ISO 8601 "
                 "`start_time`; retry once it has returned."

@@ -119,6 +119,20 @@ class SourceStoreRefusalError(Exception):
         self.retryable = retryable
 
 
+@contextlib.contextmanager
+def _source_read(operation: str, target: str) -> Iterator[None]:
+    """Give item and content reads the same transient failure boundary."""
+    try:
+        yield
+    except httpx.RequestError as exc:
+        raise SourceStoreRefusalError(
+            "Document store connection failed while reading the retained source",
+            operation=operation,
+            target=target,
+            retryable=True,
+        ) from exc
+
+
 def _file_range(source_file: Path, start: int, length: int) -> Iterator[bytes]:
     """Yield ``length`` bytes of ``source_file`` from ``start`` in bounded chunks.
 
@@ -366,18 +380,33 @@ class SharePointGraphClient:
         A metadata read, not a content download, so ``source_exists`` and
         ``source_size`` resolve without pulling the bytes.
         """
-        resp = self._request("GET", self._item_url(vault_id, *source_path.split("/")))
+        target = f"{vault_id}/{source_path}"
+        with _source_read("stat source", target):
+            resp = self._request("GET", self._item_url(vault_id, *source_path.split("/")))
         if resp.status_code == 404:
             return None
         if resp.status_code >= 400:
-            self._fail(resp, "stat source", f"{vault_id}/{source_path}")
-        return resp.json()
+            self._fail(resp, "stat source", target)
+        try:
+            item = resp.json()
+        except ValueError, UnicodeError:
+            item = None
+        if not isinstance(item, dict):
+            raise SourceStoreRefusalError(
+                "Document store returned incomplete source metadata",
+                operation="stat source",
+                target=target,
+                retryable=True,
+            )
+        return item
 
     def read_source_bytes(self, vault_id: str, source_path: str) -> bytes:
         """Return a retained source's bytes (a content download)."""
-        resp = self._request("GET", self._content_url(vault_id, *source_path.split("/")))
+        target = f"{vault_id}/{source_path}"
+        with _source_read("read source", target):
+            resp = self._request("GET", self._content_url(vault_id, *source_path.split("/")))
         if resp.status_code >= 400:
-            self._fail(resp, "read source", f"{vault_id}/{source_path}")
+            self._fail(resp, "read source", target)
         return resp.content
 
     def upload_source(self, vault_id: str, source_path: str, source_file: Path) -> None:
@@ -525,7 +554,10 @@ class SharePointGraphClient:
         target = f"{vault_id}/{source_path}"
         for attempt in range(2):
             headers = {"Authorization": f"Bearer {self._token_provider()}"}
-            with self._http.stream("GET", url, headers=headers) as resp:
+            with (
+                _source_read("hash source", target),
+                self._http.stream("GET", url, headers=headers) as resp,
+            ):
                 if resp.status_code in _RETRY_STATUSES and attempt == 0:
                     retry_after = resp.headers.get("Retry-After")
                     self._sleep(float(retry_after) if retry_after else 0.0)
@@ -555,7 +587,10 @@ class SharePointGraphClient:
         target = f"{vault_id}/{source_path}"
         for attempt in range(2):
             headers = {"Authorization": f"Bearer {self._token_provider()}"}
-            with self._http.stream("GET", url, headers=headers) as resp:
+            with (
+                _source_read("stream source", target),
+                self._http.stream("GET", url, headers=headers) as resp,
+            ):
                 if resp.status_code in _RETRY_STATUSES and attempt == 0:
                     retry_after = resp.headers.get("Retry-After")
                     self._sleep(float(retry_after) if retry_after else 0.0)

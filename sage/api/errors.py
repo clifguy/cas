@@ -2089,13 +2089,16 @@ class RecomputePipelineAlreadyInFlightError(SAGEError):
     continue to run in parallel.
     """
 
-    def __init__(self, document_id: str, start_time: datetime) -> None:
+    def __init__(self, document_id: str, start_time: datetime, *, superseded: bool = False) -> None:
+        message = (
+            f"Processing changed on document {document_id!r} after this recompute started."
+            if superseded
+            else f"A recompute_pipeline is already running on document "
+            f"{document_id!r}; started at {start_time.isoformat()}."
+        )
         super().__init__(
             "recompute_pipeline_already_in_flight",
-            (
-                f"A recompute_pipeline is already running on document "
-                f"{document_id!r}; started at {start_time.isoformat()}."
-            ),
+            message,
             409,
             {"document_id": document_id, "start_time": start_time.isoformat()},
         )

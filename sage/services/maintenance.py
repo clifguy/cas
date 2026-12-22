@@ -67,7 +67,7 @@ from sage.models.schemas import (
     Tier3UniquenessCollision,
     UploadRecipe,
     canonicalize_sha256,
-    source_drift_baseline_needs_rebuild,
+    source_drift_baseline_rebuild_reason,
 )
 from sage.request_identity import current_actor, request_principal
 from sage.services._tier3_uniqueness import (
@@ -937,17 +937,18 @@ class MaintenanceService:
             raise DocumentNotFoundError(document_id)
         status, observed = await asyncio.to_thread(self._observe_review_source, doc)
         acceptance = await self._graph_store.source_drift_acceptance(doc.id)
-        rebuild_after_restamp = status == "intact" and source_drift_baseline_needs_rebuild(
-            doc, acceptance.review if acceptance is not None else None
+        rebuild_reason = (
+            source_drift_baseline_rebuild_reason(doc, acceptance) if status == "intact" else None
         )
-        baseline_effect = (
-            "Audit the rebuild of the intact baseline after a restamping restore."
-            if rebuild_after_restamp
-            else "Record the reviewed digest as the new baseline and audit the decision."
+        baseline_effect = {
+            "restamped": "Audit the rebuild of the intact baseline after a restamping restore.",
+            "record_changed": "Audit the fresh review of the intact baseline after a record edit.",
+        }.get(
+            rebuild_reason, "Record the reviewed digest as the new baseline and audit the decision."
         )
         return SourceDriftPreview(
             review=self._source_drift_review(doc, observed),
-            eligible=status == "drifted" or rebuild_after_restamp,
+            eligible=status == "drifted" or rebuild_reason is not None,
             source_status=status,
             effects=[
                 baseline_effect,

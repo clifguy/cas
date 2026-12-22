@@ -669,18 +669,24 @@ class PostgresContentStore(ContentStore):
             )
             return bool(cur.rowcount)
 
-    async def begin_processing_attempt(self, document_id: str) -> int:
+    async def begin_processing_attempt(
+        self, document_id: str, *, expected_attempt: int | None = None
+    ) -> int | None:
         """Allocate a monotonic fence without changing any served artifact evidence."""
         async with self._pool.connection() as conn:
             cur = await conn.execute(
                 "UPDATE documents SET processing_coverage = "
                 "jsonb_set(COALESCE(processing_coverage, '{}'::jsonb), '{attempt}', "
                 "to_jsonb(COALESCE((processing_coverage->>'attempt')::bigint, 0) + 1)) "
-                "WHERE id = %s RETURNING (processing_coverage->>'attempt')::bigint",
-                (document_id,),
+                "WHERE id = %s AND (%s::bigint IS NULL OR "
+                "COALESCE((processing_coverage->>'attempt')::bigint, 0) = %s) "
+                "RETURNING (processing_coverage->>'attempt')::bigint",
+                (document_id, expected_attempt, expected_attempt),
             )
             row = await cur.fetchone()
             if row is None:
+                if expected_attempt is not None:
+                    return None
                 raise ValueError("processing document does not exist")
             return row[0]
 
@@ -747,11 +753,13 @@ class PostgresContentStore(ContentStore):
             if row[1] != identity.source_hash:
                 return "scope_changed"
             state = row[0] or {}
-            receipt = None
             if reviewed:
                 receipt = await self._active_reviewed_receipt(conn, document_id, attempt)
                 if receipt is None:
                     return "stale"
+            else:
+                receipt = await self._unfinished_reviewed_receipt(conn, document_id, identity)
+            if receipt is not None:
                 prior = await conn.execute(
                     "SELECT abstraction_accounting FROM source_drift_acceptances "
                     "WHERE acceptance_token = %s",
@@ -812,13 +820,13 @@ class PostgresContentStore(ContentStore):
                 return "stale"
             if row[1] != identity.source_hash:
                 raise ValueError("embedding source identity mismatch")
-            receipt = None
             if retry_unpublished:
-                # Reviewed work has its own ledger. An ordinary writer can
-                # replace its attempt without resetting or consuming this budget.
                 receipt = await self._active_reviewed_receipt(conn, document_id, attempt)
                 if receipt is None:
                     return "stale"
+            else:
+                receipt = await self._unfinished_reviewed_receipt(conn, document_id, identity)
+            if receipt is not None:
                 prior = await conn.execute(
                     "SELECT embedding_accounting FROM source_drift_acceptances "
                     "WHERE acceptance_token = %s",
@@ -898,6 +906,28 @@ class PostgresContentStore(ContentStore):
             "AND d.stored_content_hash = a.review->>'observed_content_hash' "
             "AND a.status = 'pending' AND a.lease_until > clock_timestamp() FOR UPDATE OF d",
             (document_id, attempt),
+        )
+        row = await result.fetchone()
+        return row[0] if row else None
+
+    async def _unfinished_reviewed_receipt(
+        self, conn: AsyncConnection, document_id: str, identity: ProcessingIdentity
+    ) -> str | None:
+        """Use the approved digest's allowance while ordinary work inspects those exact bytes."""
+        inspected = identity.configuration.get("inspected_source_hash")
+        if inspected is None:
+            return None
+        # Writers already hold the document lock. The latest receipt is the
+        # authority for unfinished work, including after metadata-only edits.
+        result = await conn.execute(
+            "SELECT a.acceptance_token FROM documents d CROSS JOIN LATERAL ("
+            "SELECT acceptance_token, status, review FROM source_drift_acceptances "
+            "WHERE document_id = d.id ORDER BY reviewed_version DESC LIMIT 1"
+            ") a WHERE d.id = %s AND d.stored_content_hash = %s "
+            "AND a.status <> 'complete' AND a.review->>'observed_content_hash' = %s "
+            "AND a.review->>'source_path' = d.source_path "
+            "AND a.review->>'source_content_hash' = d.source_content_hash",
+            (document_id, inspected, inspected),
         )
         row = await result.fetchone()
         return row[0] if row else None
@@ -1233,14 +1263,20 @@ class PostgresContentStore(ContentStore):
             # Check the durable allowance in the same transaction as replacement.
             # A policy change must not erase established vectors before admission
             # discovers that an attributable expansion decision is required.
-            if chunks is not None and (ledger := embedding_ledger or {}).get("identity"):
-                identity = dimensions["passage_embeddings"].identity
-                if (
-                    ledger.get("source") == row[1]
-                    and identity is not None
-                    and ledger["identity"]
-                    != canonical_configuration_hash(identity.model_dump(mode="json"))
-                ):
+            identity = dimensions["passage_embeddings"].identity if chunks is not None else None
+            if identity is not None and accepted_source is None:
+                receipt = await self._unfinished_reviewed_receipt(conn, document_id, identity)
+                if receipt is not None:
+                    accounting = await conn.execute(
+                        "SELECT embedding_accounting FROM source_drift_acceptances "
+                        "WHERE acceptance_token = %s",
+                        (receipt,),
+                    )
+                    (embedding_ledger,) = await accounting.fetchone()
+            if identity is not None and (ledger := embedding_ledger or {}).get("identity"):
+                if ledger.get("source") == row[1] and ledger[
+                    "identity"
+                ] != canonical_configuration_hash(identity.model_dump(mode="json")):
                     if accepted_source is not None:
                         raise ReviewedSourceScopeChanged
                     raise ValueError(

@@ -2,6 +2,7 @@
 
 import asyncio
 import csv
+import hashlib
 import io
 import threading
 
@@ -94,10 +95,11 @@ async def test_stage2_sizing_leaves_the_request_loop_responsive(ingestion_servic
         return original_count(text)
 
     ingestion_service._embedding.count_tokens = count
+    text = "event," * 2000
     projection = ProjectionResult(
-        text="event," * 2000,
+        text=text,
         headings=[],
-        content_hash="sha256:test",
+        content_hash=hashlib.sha256(text.encode()).hexdigest(),
         adapter_version="1",
         title="Test",
     )

@@ -544,9 +544,19 @@ async def test_remote_archived_revision_rebuild_preserves_chain_neighbor_and_edg
     assert not await vault.store.search_bm25("larkspur")
     vectors = await vault.store.read_embedding_vectors(before.id, [0, 1])
     assert set(vectors) == {0, 1}
-    hits = await vault.store.search_semantic(vectors[0], limit=1)
+    expected_text = "foxglove holds the quarterly archive."
+    old_text = "larkspur holds the quarterly archive."
+    expected_vector, old_vector = await SeededEmbeddingProvider().embed([expected_text, old_text])
+    assert vectors[0] == pytest.approx(expected_vector)
+    hits = await vault.store.search_semantic(expected_vector, limit=1)
     assert hits[0].document_id == before.id
     assert hits[0].score == pytest.approx(1.0)
+    old_hits = await vault.store.search_semantic(old_vector)
+    assert not any(hit.document_id == before.id and hit.score >= 0.999 for hit in old_hits)
+    for dimension in ("inspection", "projection", "keyword_indexing", "passage_embeddings"):
+        identity = getattr(after.processing_coverage, dimension).identity
+        assert identity.source_hash == before.source_content_hash
+        assert identity.configuration["inspected_source_hash"] == review.observed_content_hash
     assert after.processing_coverage.projection.generation == after.processing_coverage.attempt
 
 

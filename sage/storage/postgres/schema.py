@@ -228,9 +228,14 @@ BEGIN
                ELSE 'reviewed source rebuild was superseded by a newer processing attempt' END,
           OLD.id, COALESCE((OLD.processing_coverage->>'attempt')::bigint, 0);
     GET DIAGNOSTICS settled = ROW_COUNT;
-    IF same_attempt AND settled > 0 THEN
-        NEW.pipeline_status := 'failed';
-        NEW.pipeline_error := 'retained baseline changed after acceptance';
+    IF same_attempt THEN
+        NEW.processing_coverage := jsonb_set(
+            COALESCE(NEW.processing_coverage, '{}'::jsonb), '{attempt}',
+            to_jsonb(COALESCE((OLD.processing_coverage->>'attempt')::bigint, 0) + 1));
+        IF settled > 0 THEN
+            NEW.pipeline_status := 'failed';
+            NEW.pipeline_error := 'retained baseline changed after acceptance';
+        END IF;
     END IF;
     RETURN NEW;
 END;

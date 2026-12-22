@@ -2640,9 +2640,10 @@ def register_sage_tools(
         - ``vault_not_found`` (404)
         - ``invalid_document_id`` (400)
         - ``document_not_found`` (404)
-        - ``adapter_not_found``, ``adapter_config_invalid``, ``source_unreadable`` (400)
+        - ``adapter_not_found``, ``adapter_config_invalid``, ``source_unreadable`` (400).
+          Reviewed sources must match the stored baseline.
         - ``source_file_not_found`` (404): the retained source no longer resolves
-        - ``recompute_pipeline_already_in_flight`` (409)
+        - ``recompute_pipeline_already_in_flight`` (409): processing overlapped this request
         - ``vault_migration_in_flight`` (409)
         - ``vault_source_store_refused`` (502) / ``vault_source_store_unavailable`` (503)
         """
@@ -2860,7 +2861,8 @@ def register_sage_tools(
         effective expected and observed digests, eligibility, effects and the latest acceptance
         receipt. Reads the configured source store without writing or dispatching work. Inspect the
         retained copy separately before approving its digest. An intact copy can be eligible
-        for a rebuild after a restamping restore. The original digest is
+        for a rebuild after a restamping restore or a record edit that interrupted the rebuild.
+        The original digest is
         ``source_content_hash``.
 
         Error modes:

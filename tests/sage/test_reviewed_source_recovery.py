@@ -6,7 +6,7 @@ from copy import copy
 import pytest
 from docx import Document as WordDocument
 
-from sage.api.errors import SourceDriftConflictError
+from sage.api.errors import RecomputePipelineAlreadyInFlightError, SourceDriftConflictError
 from sage.models.enums import SourceType
 from sage.source_adapters.audio_video_adapter import AudioAdapter
 from tests.helpers.media_fixtures import wav
@@ -15,6 +15,7 @@ from tests.helpers.writer_schedules import Seam
 from tests.sage.test_hybrid_abstraction_publication import register_test_calibration
 from tests.sage.test_reviewed_source_drift import (
     _accept,
+    _digest,
     _docx,
     _drift,
     _maintenance,
@@ -55,8 +56,12 @@ async def test_restart_settles_a_stale_review_and_allows_a_fresh_decision(
     assert settled.status == "failed"
     assert (await vault.graph_store.get_document(before.id)).pipeline_status == "failed"
     if change == "metadata":
-        retained.write_bytes(_docx("camellia"))
-    second_review = (await service.preview_source_drift(before.id)).review
+        assert _digest(retained.read_bytes()) == review.observed_content_hash
+        with pytest.raises(SourceDriftConflictError):
+            await _accept(service, review)
+    preview = await service.preview_source_drift(before.id)
+    assert preview.eligible
+    second_review = preview.review
     second = await _accept(service, second_review)
     await await_pipeline_idle(vault.graph_store, before.id, service=vault.ingestion)
     assert second.acceptance_token != first.acceptance_token
@@ -530,6 +535,17 @@ async def test_restamp_makes_the_intact_original_eligible_for_a_reviewed_rebuild
 async def test_truncated_remote_review_read_is_recoverable_and_does_not_skip_other_work(
     vault, monkeypatch
 ):
+    await _assert_interrupted_remote_review_read(vault, monkeypatch, "stream")
+
+
+@pytest.mark.parametrize("failure", ["json", "missing_item_facet", "null_item", "stat_connection"])
+async def test_unusable_remote_item_metadata_leaves_all_reviewed_work_recoverable(
+    vault, monkeypatch, failure
+):
+    await _assert_interrupted_remote_review_read(vault, monkeypatch, failure)
+
+
+async def _assert_interrupted_remote_review_read(vault, monkeypatch, failure):
     import httpx
 
     from sage import mcp_init
@@ -559,9 +575,17 @@ async def test_truncated_remote_review_read_is_recoverable_and_does_not_skip_oth
         first = before.source_path in request.url.path
         data = changed if first else other_bytes
         if request.url.path.endswith(":/content"):
-            if first:
+            if first and failure == "stream":
                 return httpx.Response(200, stream=TruncatedStream())
             return httpx.Response(200, content=data)
+        if first and failure == "json":
+            return httpx.Response(200, content=b'{"file":')
+        if first and failure == "missing_item_facet":
+            return httpx.Response(200, json={"size": len(data)})
+        if first and failure == "null_item":
+            return httpx.Response(200, content=b"null")
+        if first and failure == "stat_connection":
+            raise httpx.ConnectError("metadata unavailable")
         return httpx.Response(200, json={"file": {}, "size": len(data)})
 
     with httpx.Client(transport=httpx.MockTransport(answer)) as http:
@@ -733,3 +757,256 @@ async def test_changed_embedding_scope_requires_reviewed_reauthorization(vault, 
         )
         (decisions,) = await saved.fetchone()
     assert len(decisions) == 1 and decisions[0]["embedding_accounting"]["tokens"] > 0
+
+
+async def test_ordinary_projection_taken_before_acceptance_cannot_admit_after_it(
+    vault, monkeypatch
+):
+    vault.ship_adapters()
+    vault.config.abstraction.enabled = False
+    document_id = await vault.ingest("ledger.docx", _docx("larkspur"), SourceType.DOCX)
+    before = await vault.graph_store.get_document(document_id)
+    retained = vault.root / "sources" / before.source_path
+    service = _maintenance(vault)
+    ordinary = copy(vault.ingestion)
+    ordinary._inflight = {}
+    ordinary._abstraction_queue = None
+    ordinary._worker_task = None
+    seam = Seam(
+        monkeypatch,
+        vault.graph_store,
+        "update_document",
+        when=lambda *_args, **kwargs: kwargs.get("processing_stage") == "indexing",
+    )
+    try:
+        async with seam.holding(ordinary.recompute_pipeline(document_id)) as delayed:
+            assert await vault.store.search_bm25("larkspur")
+            retained.write_bytes(_docx("foxglove"))
+            review = (await service.preview_source_drift(document_id)).review
+            await _accept(service, review)
+            accepted = await await_pipeline_idle(
+                vault.graph_store, document_id, service=vault.ingestion
+            )
+            assert await vault.store.search_bm25("foxglove")
+        with pytest.raises(RecomputePipelineAlreadyInFlightError):
+            await delayed
+        assert await vault.graph_store.get_document(document_id) == accepted
+        assert (await _accept(service, review)).status == "complete"
+        assert await vault.store.search_bm25("foxglove")
+        assert not await vault.store.search_bm25("larkspur")
+    finally:
+        if ordinary._abstraction_queue is not None:
+            await ordinary._abstraction_queue.join()
+        await ordinary.stop_worker()
+
+
+async def test_fresh_review_after_metadata_change_preserves_prior_charges(vault, monkeypatch):
+    from sage.models.schemas import UpdateMetadataRequest
+    from sage.services.metadata import MetadataService
+
+    before, retained, changed = await _drift(vault)
+    service = _maintenance(vault)
+    prior = (await service.preview_source_drift(before.id)).review
+    vault.config.abstraction.max_generation_calls = 1
+
+    async def fail(*_args, **_kw):
+        raise RuntimeError("fixture provider unavailable after debit")
+
+    with monkeypatch.context() as failure:
+        failure.setattr(vault.abstraction, "generate_abstract", fail)
+        first = await _accept(service, prior)
+        await await_pipeline_idle(vault.graph_store, before.id, service=vault.ingestion)
+    original_calls = vault.abstraction.calls
+
+    metadata = MetadataService(vault.graph_store, vault.ingestion._locks, vault.config, vault.store)
+    await metadata._update_metadata(
+        before.id, UpdateMetadataRequest(version_label="Reviewed label")
+    )
+    assert retained.read_bytes() == changed
+    with pytest.raises(SourceDriftConflictError):
+        await _accept(service, prior)
+    preview = await service.preview_source_drift(before.id)
+    assert preview.source_status == "intact" and preview.eligible
+    second = await _accept(service, preview.review, actor="current-reviewer")
+    assert second.acceptance_token != first.acceptance_token
+    await await_pipeline_idle(vault.graph_store, before.id, service=vault.ingestion)
+    exhausted = await vault.graph_store.source_drift_acceptance(before.id)
+    assert exhausted.status == "failed" and "allowance exhausted" in exhausted.error
+    assert vault.abstraction.calls == original_calls
+
+    await service.accept_source_drift(
+        before.id,
+        preview.review,
+        confirmed=True,
+        reason="Metadata re-review",
+        actor="budget-approver",
+        reprocessing_decision="Authorize a fresh bounded allowance",
+    )
+    await await_pipeline_idle(vault.graph_store, before.id, service=vault.ingestion)
+    final = await vault.graph_store.source_drift_acceptance(before.id)
+    assert final.status == "complete" and final.actor == second.actor == "current-reviewer"
+    assert vault.abstraction.calls == original_calls + 1
+    assert await vault.store.search_bm25("foxglove")
+    async with vault.graph_store._pool.connection() as conn:
+        saved = await conn.execute(
+            "SELECT actor, abstraction_accounting FROM source_drift_acceptances "
+            "WHERE acceptance_token = %s",
+            (first.acceptance_token,),
+        )
+        actor, ledger = await saved.fetchone()
+    assert actor == first.actor and ledger["calls"] == 1
+
+
+async def test_ordinary_recompute_of_reviewed_bytes_still_finishes_after_metadata_edit(
+    vault, monkeypatch
+):
+    from sage.models.schemas import UpdateMetadataRequest
+    from sage.services.metadata import MetadataService
+
+    before, _, _ = await _drift(vault)
+    vault.ship_adapters()
+    service = _maintenance(vault)
+    review = (await service.preview_source_drift(before.id)).review
+    await _cancel_after_admission(vault, monkeypatch, service, review)
+    metadata = MetadataService(vault.graph_store, vault.ingestion._locks, vault.config, vault.store)
+    await metadata._update_metadata(before.id, UpdateMetadataRequest(version_label="Current label"))
+    assert await vault.ingestion.recover_incomplete_documents() == 0
+
+    calls = vault.abstraction.calls
+    assert (await vault.ingestion.recompute_pipeline(before.id))[
+        "status"
+    ] == "recompute_pipeline_started"
+    complete = await await_pipeline_idle(vault.graph_store, before.id, service=vault.ingestion)
+    assert complete.pipeline_status == "abstraction_complete"
+    assert vault.abstraction.calls == calls + 1
+    assert await vault.store.search_bm25("foxglove")
+    await vault.ingestion.recompute_pipeline(before.id)
+    again = await await_pipeline_idle(vault.graph_store, before.id, service=vault.ingestion)
+    assert again.pipeline_status == "abstraction_complete"
+    assert vault.abstraction.calls == calls + 2
+    for dimension in ("inspection", "projection", "keyword_indexing", "passage_embeddings"):
+        identity = getattr(again.processing_coverage, dimension).identity
+        assert identity.source_hash == before.source_content_hash
+        assert identity.configuration["inspected_source_hash"] == review.observed_content_hash
+
+
+async def test_reviewed_surface_uses_new_inspection_when_abstract_disabled(vault):
+    from sage.services.document_surface import compose_document_surface
+
+    vault.ship_adapters()
+    before, retained, _ = await _drift(vault)
+    vault.config.abstraction.enabled = False
+    retained.write_bytes(_docx("butternut-squash-gnocchi"))
+    service = _maintenance(vault)
+    review = (await service.preview_source_drift(before.id)).review
+    await _accept(service, review)
+    after = await await_pipeline_idle(vault.graph_store, before.id, service=vault.ingestion)
+    assert after.semantic_abstract is None
+    assert (
+        before.processing_coverage.inspection.counts != after.processing_coverage.inspection.counts
+    )
+    async with vault.graph_store._pool.connection() as conn:
+        row = await conn.execute(
+            "SELECT orienting FROM document_surface WHERE document_id = %s", (before.id,)
+        )
+        (orienting,) = await row.fetchone()
+    assert orienting == compose_document_surface(before.id, after).orienting
+
+
+async def test_baseline_only_restamp_fences_an_older_ordinary_projection(vault, monkeypatch):
+    before, retained, changed = await _drift(vault)
+    service = _maintenance(vault)
+    review = (await service.preview_source_drift(before.id)).review
+    await _accept(service, review)
+    accepted = await await_pipeline_idle(vault.graph_store, before.id, service=vault.ingestion)
+    assert retained.read_bytes() == changed
+
+    seam = Seam(
+        monkeypatch,
+        vault.graph_store,
+        "update_document",
+        when=lambda *_args, **kwargs: kwargs.get("processing_stage") == "indexing",
+    )
+    async with seam.holding(vault.ingestion.recompute_pipeline(before.id)) as ordinary:
+        restored = _docx("larkspur") + b" "
+        retained.write_bytes(restored)
+        refreshed = await vault.graph_store.update_document(
+            before.id, {"stored_content_hash": _digest(restored)}, advance_version=False
+        )
+        assert refreshed.version_token == accepted.version_token
+        assert refreshed.processing_coverage.attempt > accepted.processing_coverage.attempt
+    with pytest.raises(RecomputePipelineAlreadyInFlightError):
+        await ordinary
+    assert await vault.graph_store.get_document(before.id) == refreshed
+    assert await vault.store.search_bm25("foxglove")
+    preview = await service.preview_source_drift(before.id)
+    assert preview.eligible and preview.source_status == "intact"
+    await _accept(service, preview.review)
+    await await_pipeline_idle(vault.graph_store, before.id, service=vault.ingestion)
+    assert await vault.store.search_bm25("larkspur")
+    assert not await vault.store.search_bm25("foxglove")
+
+
+async def _seed(vault):
+    vault.ship_adapters()
+    vault.config.abstraction.enabled = False
+    document_id = await vault.ingest("ledger.docx", _docx("larkspur"), SourceType.DOCX)
+    return await vault.graph_store.get_document(document_id)
+
+
+async def _replace(vault, prior):
+    source = vault.root / "sources" / prior.source_path
+    source.write_bytes(_docx("foxglove"))
+    service = _maintenance(vault)
+    review = (await service.preview_source_drift(prior.id)).review
+    await _accept(service, review)
+    await await_pipeline_idle(vault.graph_store, prior.id, service=vault.ingestion)
+    assert await vault.store.search_bm25("foxglove")
+
+
+async def test_forced_snapshot_cannot_override_completed_review(vault, monkeypatch):
+    from sage.api.errors import SourceUnreadableError
+    from sage.models.schemas import IngestRequest
+    from sage.services import ingestion
+
+    before = await _seed(vault)
+    seam = Seam(
+        monkeypatch,
+        ingestion,
+        "_run_inspected_projection",
+        after=True,
+        when=lambda _adapter, path, *_args, **_kwargs: path.name == "ledger.docx",
+    )
+    request = IngestRequest(
+        source=before.source_path,
+        source_type=SourceType.DOCX,
+        force=True,
+        document_id=before.id,
+    )
+    async with seam.holding(vault.ingestion.ingest(request)) as force:
+        await _replace(vault, before)
+    with pytest.raises(SourceUnreadableError):
+        await force
+    assert await vault.store.search_bm25("foxglove")
+    assert not await vault.store.search_bm25("larkspur")
+
+
+async def test_delayed_reindex_keeps_new_reviewed_chunks(vault, monkeypatch):
+    from sage.services.selective_embedding import reindex_passages
+
+    before = await _seed(vault)
+    chunks = await vault.store.get_all_chunks(before.id)
+    seam = Seam(monkeypatch, vault.store, "begin_processing_attempt")
+    async with seam.holding(
+        reindex_passages(
+            vault.store,
+            vault.embedder,
+            before,
+            chunks,
+            decision="Explicit synthetic rewrite",
+        )
+    ) as reindex:
+        await _replace(vault, before)
+    assert not await reindex
+    assert await vault.store.search_bm25("foxglove")
+    assert not await vault.store.search_bm25("larkspur")

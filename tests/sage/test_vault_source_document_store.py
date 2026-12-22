@@ -1748,3 +1748,28 @@ def test_list_sources_tolerates_an_absent_folder(root):
         )
 
     assert _client(handler).list_sources("v") == ([] if root else _PAGED_FILES[:1])
+
+
+@pytest.mark.parametrize(
+    ("method", "operation"),
+    [
+        ("source_item", "stat source"),
+        ("read_source_bytes", "read source"),
+        ("hash_source_bytes", "hash source"),
+        ("stream_source_bytes", "stream source"),
+        ("source_download_url", "stat source"),
+    ],
+)
+def test_graph_retained_read_routes_classify_connection_failures(method, operation):
+    from sage.vault_source_document_store import SourceStoreRefusalError
+
+    def unavailable(request):
+        raise httpx.ConnectError("fixture connection dropped", request=request)
+
+    client = _client(unavailable)
+    with pytest.raises(SourceStoreRefusalError) as failure:
+        result = getattr(client, method)("vault_a", "imports/x.md")
+        if method == "stream_source_bytes":
+            list(result)
+    assert failure.value.operation == operation
+    assert failure.value.retryable

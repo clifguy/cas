@@ -449,6 +449,9 @@ rebuild. Retry a failed or interrupted rebuild with the original review while
 the approved bytes and document still match. A running rebuild renews its lease.
 After an abrupt process loss, allow up to two minutes for the lease to expire
 before retrying. The lease is released immediately when cancellation settles.
+If a record edit invalidates the original review during an incomplete rebuild,
+preview the intact bytes and confirm a new review. Its allowance carries the
+earlier charges for those bytes.
 
 If the receipt reports an exhausted processing allowance or a processing scope
 change, add `reprocessing_decision` with a separate reason authorizing one fresh

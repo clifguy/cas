@@ -76,7 +76,7 @@ from sage.models.schemas import (
     SourceDriftAcceptance,
     SourceDriftReview,
     StagingEdge,
-    source_drift_baseline_needs_rebuild,
+    source_drift_baseline_rebuild_reason,
 )
 from sage.storage.postgres.schema import DOCUMENT_COLUMNS
 from sage.storage.tier3_uniqueness import (
@@ -2084,7 +2084,13 @@ class PostgresGraphStore(GraphStore):
                     (current.id,),
                 )
                 audit = await cur.fetchone()
-                prior_review = SourceDriftReview.model_validate(audit["review"]) if audit else None
+                prior = SourceDriftAcceptance.model_validate(audit) if audit else None
+                prior_review = prior.review if prior is not None else None
+                rebuild_reason = source_drift_baseline_rebuild_reason(current, prior)
+                carry_forward = (
+                    rebuild_reason == "record_changed"
+                    and review.observed_content_hash == current.stored_content_hash
+                )
                 replay = prior_review == review
                 prior_pending = audit is not None and audit["status"] == "pending"
                 prior_current = prior_pending and audit["attempt"] == expected_attempt
@@ -2130,7 +2136,7 @@ class PostgresGraphStore(GraphStore):
                     or review.observed_content_hash is None
                     or (
                         review.expected_content_hash == review.observed_content_hash
-                        and not source_drift_baseline_needs_rebuild(current, prior_review)
+                        and rebuild_reason is None
                     )
                     or (
                         not prior_current
@@ -2150,7 +2156,7 @@ class PostgresGraphStore(GraphStore):
                     return None
                 if replay and audit["status"] == "complete":
                     return SourceDriftAcceptance.model_validate(audit), None
-                if prior_current and not replay:
+                if prior_current and prior_matches_record and not replay:
                     await self._settle_source_drift(
                         conn,
                         current.id,
@@ -2203,9 +2209,10 @@ class PostgresGraphStore(GraphStore):
                     await cur.execute(
                         "INSERT INTO source_drift_acceptances "
                         "(document_id, reviewed_version, acceptance_token, review, actor, reason, "
-                        "attempt, status, lease_owner, lease_until) VALUES "
+                        "attempt, status, lease_owner, lease_until, abstraction_accounting, "
+                        "embedding_accounting, abstract_work) VALUES "
                         "(%s, %s, %s, %s, %s, %s, %s, 'pending', %s, "
-                        "clock_timestamp() + interval '2 minutes') RETURNING *",
+                        "clock_timestamp() + interval '2 minutes', %s, %s, %s) RETURNING *",
                         (
                             current.id,
                             row["version_token"],
@@ -2215,9 +2222,21 @@ class PostgresGraphStore(GraphStore):
                             reason,
                             attempt,
                             lease_owner,
+                            Jsonb(audit["abstraction_accounting"]) if carry_forward else None,
+                            Jsonb(audit["embedding_accounting"]) if carry_forward else None,
+                            Jsonb(audit["abstract_work"]) if carry_forward else None,
                         ),
                     )
-                return SourceDriftAcceptance.model_validate(await cur.fetchone()), attempt
+                accepted = SourceDriftAcceptance.model_validate(await cur.fetchone())
+                if not replay and carry_forward:
+                    await cur.execute(
+                        "INSERT INTO source_drift_vectors "
+                        "(acceptance_token, scope, input_hash, embedding) "
+                        "SELECT %s, scope, input_hash, embedding FROM source_drift_vectors "
+                        "WHERE acceptance_token = %s",
+                        (accepted.acceptance_token, audit["acceptance_token"]),
+                    )
+                return accepted, attempt
 
     async def _settle_source_drift(
         self, conn: Any, document_id: str, attempt: int, error: str

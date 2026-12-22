@@ -11,3 +11,7 @@ for_callers: >-
   preserves ingest provenance and can be retried if rebuilding is interrupted.
   The shared error schema now reserves and types the new operation's refusal
   codes, so clients that validate shared error envelopes should use the updated schema.
+  Recompute refuses a projection superseded by another processing attempt,
+  and force re-ingest refuses a projection superseded by a reviewed acceptance
+  or baseline change. Once a source has a reviewed baseline, these operations
+  require retained bytes that match it.

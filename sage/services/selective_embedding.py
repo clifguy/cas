@@ -83,6 +83,8 @@ def select_passages(
     projection: ProjectionResult,
     provider: EmbeddingProvider,
     source_hash: str,
+    *,
+    inspected_source_hash: str | None = None,
 ) -> PassageSelection:
     """Use the shared selector on complete passage inputs and exact inference tokens.
 
@@ -115,6 +117,7 @@ def select_passages(
     package = select_discovery(
         facts(),
         source_hash=source_hash,
+        inspected_source_hash=inspected_source_hash,
         adapter_version=projection.adapter_version,
         tokenizer=tokens,
         tokenizer_identity=tokenizer_identity(provider),
@@ -322,6 +325,7 @@ async def reindex_passages(
     chunks: list[Chunk],
     *,
     decision: str | None = None,
+    inspected_source_hash: str | None = None,
 ) -> bool:
     """The migration/script seam uses the same source ledger and incremental writer.
 
@@ -329,6 +333,13 @@ async def reindex_passages(
     source projection. Ordinary second runs reuse vectors and consume no inference.
     Explicit scope expansion is attributable to the operator's recorded decision.
     """
+    coverage, previous, _ = await store.read_processing_artifacts(doc.id)
+    if coverage.attempt != doc.processing_coverage.attempt:
+        return False
+    prior_projection = coverage.projection.identity
+    served_hash = (
+        prior_projection.configuration.get("inspected_source_hash") if prior_projection else None
+    )
     chunks = [replace(chunk, embedding=None) for chunk in chunks]
     projection = ProjectionResult(
         "",
@@ -337,12 +348,17 @@ async def reindex_passages(
         doc.adapter_version or "unknown",
         doc.title or "",
     )
-    selection = select_passages(chunks, projection, provider, doc.source_content_hash)
+    selection = select_passages(
+        chunks,
+        projection,
+        provider,
+        doc.source_content_hash,
+        inspected_source_hash=inspected_source_hash or served_hash,
+    )
     await restore_selected_vectors(store, doc.id, selection, chunks)
     if decision is None:
         if not await store.embedding_scope_is_compatible(doc.id, selection.identity):
             raise ValueError("embedding scope changed; explicit reprocessing decision required")
-        coverage, previous, _ = await store.read_processing_artifacts(doc.id)
         if (
             coverage.passage_embeddings.identity == selection.identity
             and all(
@@ -353,7 +369,9 @@ async def reindex_passages(
             == [(c.heading_path, c.content, c.keyword_indexed, c.keyword_content) for c in previous]
         ):
             return False
-    attempt = await store.begin_processing_attempt(doc.id)
+    attempt = await store.begin_processing_attempt(doc.id, expected_attempt=coverage.attempt)
+    if attempt is None:
+        return False
     if decision is not None:
         if not await store.authorize_embedding_scope(doc.id, attempt, decision):
             raise RuntimeError("stale reprocessing decision")

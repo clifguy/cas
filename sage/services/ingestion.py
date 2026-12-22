@@ -2428,6 +2428,8 @@ class IngestionService:
         )
 
         if existing_doc is not None:
+            if not retained:
+                await self._require_reviewed_baseline(existing_doc, projection)
             self._refuse_retype_out_of_scope(
                 existing_doc, field_updates.get("doc_type", existing_doc.doc_type)
             )
@@ -2501,8 +2503,31 @@ class IngestionService:
             )
             try:
                 doc = await self._store.update_document(
-                    existing_doc.id, updates, processing_stage="indexing"
+                    existing_doc.id,
+                    updates,
+                    processing_stage="indexing",
+                    expected_processing_attempt=(
+                        force_target.processing_coverage.attempt
+                        if retained and force_target is not None
+                        else existing_doc.processing_coverage.attempt
+                    ),
                 )
+                if doc is None:
+                    current = await self._store.get_document(existing_doc.id)
+                    if (
+                        current is not None
+                        and current.source_content_hash == existing_doc.source_content_hash
+                        and current.stored_content_hash == existing_doc.stored_content_hash
+                        and await self._store.source_drift_acceptance(existing_doc.id) is None
+                    ):
+                        # Preserve the same-byte, never-reviewed overlap case.
+                        # A review between this read and admission still wins.
+                        doc = await self._store.update_document(
+                            existing_doc.id,
+                            updates,
+                            processing_stage="indexing",
+                            expected_processing_attempt=current.processing_coverage.attempt,
+                        )
             except Tier3UniqueViolation as exc:
                 raise Tier3UniqueConstraintViolation(
                     doc_type=exc.doc_type,
@@ -2510,8 +2535,14 @@ class IngestionService:
                     colliding_value=exc.colliding_value,
                     existing_document_id=exc.existing_document_id,
                 ) from exc
-            if doc is None and predecessor is not None and self._lifecycle_service is not None:
-                raise DocumentNotFoundError(existing_doc.id)
+            if doc is None:
+                if await self._store.get_document(existing_doc.id) is None:
+                    raise DocumentNotFoundError(existing_doc.id)
+                raise SourceUnreadableError(
+                    request.source_type.value,
+                    reported_source,
+                    "processing changed while the retained source was being inspected",
+                )
             is_new = False
 
             if predecessor is not None and self._lifecycle_service is not None:
@@ -3166,12 +3197,14 @@ class IngestionService:
 
         if doc is None:
             raise _SupersededProcessing("processing document disappeared")
+        inspected_digest = accepted_digest or await self._reviewed_passage_digest(doc, projection)
         selection = await _run_passage_work(
             lambda: select_passages(
                 chunks,
                 projection,
                 self._embedding,
                 doc.source_content_hash,
+                inspected_source_hash=inspected_digest,
             )
         )
         if reprocessing_decision is not None:
@@ -4220,8 +4253,17 @@ class IngestionService:
             doc = await self._store.get_document(document_id)
             if doc is None:
                 raise _SupersededProcessing("accepted document was removed")
+            next_coverage = doc.processing_coverage.model_copy(
+                update={"inspection": evidence["inspection"]} if "inspection" in evidence else {}
+            )
             surface = compose_document_surface(
-                document_id, doc.model_copy(update={"semantic_abstract": abstract.text})
+                document_id,
+                doc.model_copy(
+                    update={
+                        "semantic_abstract": abstract.text,
+                        "processing_coverage": next_coverage,
+                    }
+                ),
             )
             if not await self._content_store.publish_processing(
                 document_id,
@@ -4318,6 +4360,7 @@ class IngestionService:
                     projection = await _run_inspected_projection(
                         adapter, project_path, merged_config, source_hash=doc.source_content_hash
                     )
+            await self._require_reviewed_baseline(doc, projection)
             admitted = await self._store.update_document(
                 document_id,
                 {
@@ -4329,9 +4372,15 @@ class IngestionService:
                 },
                 advance_version=False,
                 processing_stage="indexing",
+                expected_processing_attempt=doc.processing_coverage.attempt,
             )
             if admitted is None:
-                raise DocumentNotFoundError(document_id)
+                current = await self._store.get_document(document_id)
+                if current is None:
+                    raise DocumentNotFoundError(document_id)
+                raise RecomputePipelineAlreadyInFlightError(
+                    document_id, start_time, superseded=True
+                )
             self._inflight[document_id].processing_attempt = admitted.processing_coverage.attempt
         except Exception:
             self._release_claim(document_id)
@@ -4354,6 +4403,31 @@ class IngestionService:
             "document_id": document_id,
             "dispatched_at": start_time.isoformat(),
         }
+
+    async def _reviewed_passage_digest(
+        self, doc: Document, projection: ProjectionResult
+    ) -> str | None:
+        # Established passage ledger keys for never-reviewed sources used
+        # the ingest digest. Reviewed processing has a separate byte identity
+        # and must carry it across ordinary recomputes of that retained copy.
+        if (
+            doc.stored_content_hash is not None
+            and doc.stored_content_hash != doc.source_content_hash
+            and await self._store.source_drift_acceptance(doc.id) is not None
+        ):
+            return canonicalize_sha256(projection.content_hash)
+        return None
+
+    async def _require_reviewed_baseline(self, doc: Document, projection: ProjectionResult) -> None:
+        baseline = doc.stored_content_hash or doc.source_content_hash
+        if canonicalize_sha256(projection.content_hash) != baseline and (
+            await self._store.source_drift_acceptance(doc.id) is not None
+        ):
+            raise SourceUnreadableError(
+                doc.source_type.value,
+                doc.source_path,
+                "retained source differs from the reviewed baseline",
+            )
 
     @observe_operation("reproject")
     async def _reproject_from_source(
@@ -4397,6 +4471,7 @@ class IngestionService:
                 projection = await _run_inspected_projection(
                     adapter, project_path, merged_config, source_hash=doc.source_content_hash
                 )
+        await self._require_reviewed_baseline(doc, projection)
         now = datetime.now(timezone.utc)
         await self._stamp_pipeline_status(
             document_id,
@@ -5308,7 +5383,8 @@ class IngestionService:
             Whether the passages were rewritten.
         """
         async with self._locks.lock(document_id):
-            if await self._store.get_document(document_id) is None:
+            doc = await self._store.get_document(document_id)
+            if doc is None:
                 return False
             stored = await self._content_store.get_all_chunks(document_id)
             if any(chunk.keyword_content is not None for chunk in stored):
@@ -5332,8 +5408,7 @@ class IngestionService:
                 chunk.doc_type = origin.doc_type
                 chunk.lifecycle_status = origin.lifecycle_status
                 chunk.project = origin.project
-            doc = await self._store.get_document(document_id)
-            await reindex_passages(
+            return await reindex_passages(
                 self._content_store,
                 self._embedding,
                 doc,
@@ -5344,7 +5419,6 @@ class IngestionService:
                     else None
                 ),
             )
-            return True
 
     async def store_text_before_first_heading(
         self, *, reprocessing_decision: str | None = None
@@ -5464,8 +5538,10 @@ class IngestionService:
                     "its source now projects text; recompute_pipeline indexes it",
                 )
             else:
-                attempt = await self._content_store.begin_processing_attempt(doc.id)
-                if await self._content_store.publish_processing(
+                attempt = await self._content_store.begin_processing_attempt(
+                    doc.id, expected_attempt=doc.processing_coverage.attempt
+                )
+                if attempt is not None and await self._content_store.publish_processing(
                     doc.id,
                     attempt,
                     {
@@ -5604,32 +5680,45 @@ class IngestionService:
             # rewrite must derive from the same title rather than the one read
             # before projection.
             current = await self._store.get_document(document_id)
-            if current is None:
+            if current is None or (
+                current.source_path,
+                current.source_content_hash,
+                current.stored_content_hash,
+                current.adapter_config,
+            ) != (
+                doc.source_path,
+                doc.source_content_hash,
+                doc.stored_content_hash,
+                doc.adapter_config,
+            ):
                 return False
+            expected_attempt = current.processing_coverage.attempt
             stored = await self._content_store.get_all_chunks(document_id)
             if not stored or [(c.heading_path, c.content) for c in fresh] == [
                 (c.heading_path, c.content) for c in stored
             ]:
-                await self._stamp_examined(document_id, adapter.VERSION)
+                await self._stamp_examined(document_id, adapter.VERSION, expected_attempt)
                 return False
             for chunk in fresh:
                 chunk.indexed_structure = indexed_structure(chunk.heading_path, current.title)
                 chunk.doc_type = stored[0].doc_type
                 chunk.lifecycle_status = stored[0].lifecycle_status
                 chunk.project = stored[0].project
-            await reindex_passages(
+            rewritten = await reindex_passages(
                 self._content_store,
                 self._embedding,
                 current,
                 fresh,
+                inspected_source_hash=await self._reviewed_passage_digest(current, projection),
                 decision=(
                     f"{reprocessing_decision}:{current.source_content_hash}:{current.adapter_version}->{adapter.VERSION}"
                     if reprocessing_decision is not None
                     else None
                 ),
             )
-        await self._stamp_examined(document_id, adapter.VERSION)
-        return True
+        if rewritten:
+            await self._stamp_examined(document_id, adapter.VERSION, expected_attempt + 1)
+        return rewritten
 
     async def _reproject_retained_source(
         self, doc: Document, vault_source_store: "VaultSourceStore"
@@ -5668,13 +5757,18 @@ class IngestionService:
             )
         return adapter, projection
 
-    async def _stamp_examined(self, document_id: str, adapter_version: str) -> None:
+    async def _stamp_examined(
+        self, document_id: str, adapter_version: str, expected_attempt: int | None = None
+    ) -> None:
         """Record that the stored passages are what ``adapter_version`` writes.
 
         The candidate filter reads this, so a document it records is not read again.
         """
         await self._store.update_document(
-            document_id, {"adapter_version": adapter_version}, advance_version=False
+            document_id,
+            {"adapter_version": adapter_version},
+            advance_version=False,
+            expected_processing_attempt=expected_attempt,
         )
 
     async def _preamble_skipped(

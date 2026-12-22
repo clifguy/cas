@@ -82,6 +82,14 @@ async def test_retained_office_inspection_identity_across_actual_paths(
         )
     else:
         assert actual_retained == delivered
+    if handle.fake_client is not None and operation == "recompute":
+        # An existing restamped copy without a review keeps using the
+        # original passage ledger identity through ordinary recompute.
+        assert await services.graph_store.source_drift_acceptance(doc_id) is None
+        before_identity = before.processing_coverage.passage_embeddings.identity
+        after_identity = terminal.processing_coverage.passage_embeddings.identity
+        assert before_identity == after_identity
+        assert after_identity.configuration["inspected_source_hash"] == delivered
     inspection = terminal.processing_coverage.inspection
     assert inspection.scope == "complete"
     assert inspection.identity.source_hash == delivered

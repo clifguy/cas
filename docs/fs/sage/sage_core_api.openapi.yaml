@@ -755,10 +755,9 @@ paths:
             each registered source type to the extensions it is inferred
             from.
 
-            `source_unreadable`: the source adapter could not read the source
-            -- malformed, truncated, encrypted, or not in the format its source
-            type names. The detail names the source type and the source as the
-            caller sent it.
+            `source_unreadable`: the adapter could not read the source in the declared format,
+            or the approved baseline or processing ownership changed during force re-ingest.
+            The detail names the source type and source path.
 
             `ambiguous_ingest_source`: both `source` and `transfer_token`
             were supplied.
@@ -3411,8 +3410,8 @@ paths:
             the source type, the key and the value.
 
             `source_unreadable`: the source adapter could not read the
-            document's retained source. The detail names the source type and
-            the document's `source_path`.
+            document's retained source, or the bytes differ from the reviewed baseline.
+            The detail names the source type and the document's `source_path`.
 
             `invalid_vault_id`: `vault_id` is not a well-formed vault id.
 
@@ -3441,8 +3440,8 @@ paths:
         "409":
           description: >-
             `recompute_pipeline_already_in_flight`: a recompute is already
-            running on this document. Detail carries `document_id` and the
-            in-flight call's ISO 8601 `start_time`.
+            running or processing changed while projection ran. Detail carries
+            `document_id` and the relevant recompute's ISO 8601 `start_time`.
 
             `vault_migration_in_flight`: `migrate_vault` is running on this
             vault. Detail carries `vault_id` and the migration's ISO 8601
@@ -4181,7 +4180,8 @@ paths:
         effective expected and observed digests, eligibility, effects and the latest acceptance
         receipt. Reads the configured source store without writing or dispatching work. Inspect the
         retained copy separately before approving its digest. An intact copy can be eligible
-        for a rebuild after a restamping restore. The original digest is ``source_content_hash``.
+        for a rebuild after a restamping restore or a record edit that interrupted the rebuild.
+        The original digest is ``source_content_hash``.
       tags: [Maintenance]
       parameters:
         - $ref: "#/components/parameters/VaultId"
@@ -10619,7 +10619,7 @@ components:
           description: "Observed document identity and retained source digests."
           $ref: "#/components/schemas/SourceDriftReview"
         eligible:
-          description: "Whether readable retained bytes drifted or need a rebuild after restamping."
+          description: "Whether readable retained bytes drifted or qualify for a new rebuild review."
           type: boolean
         source_status:
           description: "Condition of the retained source at preview."

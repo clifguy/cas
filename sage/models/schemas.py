@@ -6066,18 +6066,26 @@ class SourceDriftAcceptance(BaseModel):
     error: str | None = Field(description="Rebuild failure description, or null in other states.")
 
 
-def source_drift_baseline_needs_rebuild(
-    document: Document, prior_review: SourceDriftReview | None
-) -> bool:
-    """A restamping restore can move the baseline without rebuilding served artifacts."""
-    return (
-        prior_review is not None
-        and document.id == prior_review.document_id
-        and document.source_path == prior_review.source_path
-        and document.source_content_hash == prior_review.source_content_hash
-        and document.stored_content_hash is not None
-        and document.stored_content_hash != prior_review.observed_content_hash
-    )
+def source_drift_baseline_rebuild_reason(
+    document: Document, acceptance: SourceDriftAcceptance | None
+) -> Literal["restamped", "record_changed"] | None:
+    """Identify an intact baseline that can be reviewed again for a rebuild."""
+    if acceptance is None:
+        return None
+    review = acceptance.review
+    if (
+        document.id != review.document_id
+        or document.source_path != review.source_path
+        or document.source_content_hash != review.source_content_hash
+        or document.stored_content_hash is None
+    ):
+        return None
+    if document.stored_content_hash != review.observed_content_hash:
+        return "restamped"
+    accepted_version = str(int(review.version_token) + 1)
+    if acceptance.status != "complete" and document.version_token != accepted_version:
+        return "record_changed"
+    return None
 
 
 class SourceDriftPreview(BaseModel):
@@ -6085,7 +6093,7 @@ class SourceDriftPreview(BaseModel):
         description="Observed document identity and retained source digests."
     )
     eligible: bool = Field(
-        description="Whether readable retained bytes drifted or need a rebuild after restamping."
+        description="Whether readable retained bytes drifted or qualify for a new rebuild review."
     )
     source_status: Literal["drifted", "intact", "missing", "unsafe", "linked", "unreadable"] = (
         Field(description="Condition of the retained source at preview.")

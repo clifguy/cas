@@ -357,8 +357,10 @@ class ContentStore(ABC):
         """
         raise NotImplementedError
 
-    async def begin_processing_attempt(self, document_id: str) -> int:
-        """Allocate a durable monotonically increasing publication fence."""
+    async def begin_processing_attempt(
+        self, document_id: str, *, expected_attempt: int | None = None
+    ) -> int | None:
+        """Allocate a publication fence, or return None if a supplied snapshot lost ownership."""
         raise NotImplementedError
 
     async def publish_processing(
