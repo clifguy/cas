@@ -51,6 +51,12 @@ owner explicitly renews or retires them. Trivy applies its native expiry.
   entry when the package no longer needs the deferral. A changed identity
   needs a new decision reference. Triage automatically
   excludes alerts without a published fix.
+- **pip-audit.** An accepted advisory is an `--ignore-vuln` flag in the
+  `dependency-audit` job of [the Security workflow](.github/workflows/security.yml),
+  with its reason in the job comment. [Its test](tests/infra/test_dependency_audit_exceptions.py)
+  records the last affected version, `reviewed_on` and `review_due`, and fails
+  in required CI once `uv.lock` moves past that version or the review is
+  overdue. Retire the flag, the reason and the record together.
 - **Trivy.** Use the [native ignore file](.trivyignore.yaml) for the
   vulnerability ID, `statement` and `expired_at`, with the `owner`,
   `reviewed_on` and Git `decision_ref`. Write the expiry as an unquoted
@@ -63,6 +69,7 @@ exposure, record the rationale, owner and next revisit condition, update the
 Git decision reference, and set `reviewed_on` and a new `review_due` within
 90 days. Renew Trivy entries by updating the native rationale and setting
 `expired_at` within 90 days of the new `reviewed_on`, along with the owner
-and decision reference. For an offline check, run
+and decision reference. Renew a pip-audit entry by rechecking for a fixed
+release and the exposure, then updating both dates in its test. For an offline check, run
 `.venv/bin/python -m scripts.check_scanner_exception_reviews`. Pass
 `--today YYYY-MM-DD` to test a specific UTC date.

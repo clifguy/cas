@@ -1,4 +1,4 @@
-import { test, expect } from '@playwright/test';
+import { test, expect } from './page-faults';
 
 for (const { names, reverse } of [
   { names: ['pays', 'historical'], reverse: false },

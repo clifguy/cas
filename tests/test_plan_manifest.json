@@ -1,8 +1,8 @@
 {
   "title": "CAS Test Plan Manifest",
   "description": "Inventory of test specification files, their coverage targets, and implementation status. Follows the pattern of docs/fs/manifest.json.",
-  "manifest_version": "0.9.24",
-  "manifest_date": "2026-09-26",
+  "manifest_version": "0.9.25",
+  "manifest_date": "2026-12-22",
   "tiers": {
     "1": "Contract tests: schema validation and API contract shape verification, mechanically derived from the formal substrate.",
     "2": "Behavioral tests: semantic rules, error paths, lifecycle logic, policy enforcement. Requires design decisions.",
@@ -106,9 +106,9 @@
       "covers": [
         "CAS Application Spec (CAS SAGE vault)"
       ],
-      "test_count": 59,
+      "test_count": 62,
       "decision_date": "2026-04-08",
-      "notes": "UI behavior specifications for Dashboard, Ingest, Metadata Review, Edge Review, Search, Document Detail, Graph Explorer and navigation/vault selection. Counts are enforced by tests/test_plan_manifest.py."
+      "notes": "UI behavior specifications for Dashboard, Ingest, Metadata Review, Edge Review, Search, Document Detail, Graph Explorer, navigation/vault selection, the authentication gate and the built client. Counts are enforced by tests/test_plan_manifest.py."
     },
     {
       "path": "tests/app/backend_tests.md",
@@ -392,6 +392,11 @@
       "version": "0.9.24",
       "date": "2026-09-26",
       "summary": "check_preconditions resolves depends_on through version chains (CAS-ADR-017). tests/sage/chain_resolution_tests.md gains TEST-SAGE-CR-054 (a superseded target is judged on its chain head), CR-055 (edges are collected through the source lineage with the traverse pipeline: inheritance, later anchors, retracts, one row per target) and CR-056 (a forked target chain is reported, not resolved), pinned in tests/sage/test_preconditions_chain_resolution.py. TEST-SAGE-BH-036a notes that title and doc_type describe the chain head. Chain resolution test count: 53 -> 56."
+    },
+    {
+      "version": "0.9.25",
+      "date": "2026-12-22",
+      "summary": "tests/app/frontend_tests.md gains a Built Client section: TEST-APP-BUILT-001 (the production bundle starts under the enforced page policy), BUILT-002 (client-side navigation and a deep link both reach a view) and BUILT-003 (the graph draws). Implemented in app/e2e/built/bundle-smoke.spec.ts and app/e2e/parallel-relationships.spec.ts, run by npm run test:e2e:built. Frontend test count: 59 -> 62."
     }
   ]
 }
