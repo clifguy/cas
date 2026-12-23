@@ -376,10 +376,27 @@ async def test_failed_artifact_rewrite_rolls_back_interruption_and_fence(
             await conn.execute("DROP FUNCTION refuse_rewrite()")
 
 
-@pytest.mark.parametrize("sweep_of", ["service", "bulk"])
+def _run_script(service, monkeypatch):
+    """The command-line sweep, over a service that is already running."""
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from scripts import reabstract_deferred as script
+
+    services = SimpleNamespace(graph_store=service._store, ingestion_service=service)
+    monkeypatch.setattr(script, "bind_process_stack_config", lambda: None)
+    monkeypatch.setattr(script, "load_vault_config_by_id", AsyncMock(return_value=service._config))
+    monkeypatch.setattr(script, "initialize_services", AsyncMock(return_value=services))
+    monkeypatch.setattr(service._store, "close", AsyncMock())
+    return script.run(
+        "test_vault", include_all_statuses=False, include_pdf=False, poll_interval=0.01
+    )
+
+
+@pytest.mark.parametrize("sweep_of", ["service", "bulk", "script"])
 @pytest.mark.parametrize("cause", ["edit", "stop"])
 async def test_a_sweep_reports_an_interruption_only_once_nothing_resumes_it(
-    ingestion_service, pg_pool, tmp_vault_dir, monkeypatch, caplog, cause, sweep_of
+    ingestion_service, pg_pool, tmp_vault_dir, monkeypatch, caplog, capsys, cause, sweep_of
 ):
     from sage.maintenance.reabstract_bulk import run_sweep
     from tests.sage.test_reabstract_deferred_service import _build_maintenance
@@ -406,17 +423,19 @@ async def test_a_sweep_reports_an_interruption_only_once_nothing_resumes_it(
         content_store=service._content_store,
         ingestion_service=service,
     )
-    sweep = asyncio.create_task(
-        maintenance.reabstract_deferred()
-        if sweep_of == "service"
-        else run_sweep(
+    if sweep_of == "service":
+        sweep = maintenance.reabstract_deferred()
+    elif sweep_of == "bulk":
+        sweep = run_sweep(
             graph_store=service._store,
             ingestion_service=service,
             vault_id="test_vault",
             worklist=[result.document],
             poll_interval=0.01,
         )
-    )
+    else:
+        sweep = _run_script(service, monkeypatch)
+    sweep = asyncio.create_task(sweep)
     try:
         await asyncio.wait_for(entered.wait(), 5)
         if cause == "stop":
@@ -446,6 +465,11 @@ async def test_a_sweep_reports_an_interruption_only_once_nothing_resumes_it(
     await drain_abstraction_queue(service)
     assert not service._inflight
     assert not any("unhandled error" in record.message for record in caplog.records)
+    if sweep_of == "script":
+        assert report == (cause == "stop")
+        expected = "abstraction_complete" if cause == "edit" else "abstraction_interrupted"
+        assert f"({expected})" in capsys.readouterr().out
+        return
     if cause == "edit":
         assert (report.failed_count, report.reabstracted_count) == (0, 1)
         return

@@ -859,14 +859,14 @@ def register_sage_tools(
     ) -> dict:
         """Ingest a file through projection, indexing and abstraction.
 
-        Stages 2-3 (indexing, abstraction) run in the background; a
-        requested supersede runs synchronously, so the version chain is
-        complete on return. The document can at once be read, patched,
-        linked and superseded; only passage search and the abstract wait.
+        Stages 2-3 run in the background; a requested supersede runs
+        synchronously, so the version chain is complete on return. The
+        document can at once be read, patched, linked and superseded;
+        only passage search and the abstract wait.
         Wait for a terminal ``pipeline_status`` if the next step needs
         it, else once per batch, bounded: ``abstraction_complete``,
         ``abstraction_skipped``, ``failed`` (sets ``pipeline_error``) or
-        ``abstraction_interrupted`` (re-runs itself).
+        ``abstraction_interrupted`` (resumes after an edit, else at restart).
 
         Metadata is caller-authoritative. ``dry_run=true`` previews the
         call, persisting nothing.
@@ -2553,9 +2553,8 @@ def register_sage_tools(
         reprocessing_decision: _REPROCESSING_DECISION = None,
     ) -> dict:
         """Re-run abstraction on an existing document (fire-and-forget).
-        The regenerated abstract is written by a background task, not by this
-        call. If it is still off-topic, change the configured abstraction
-        model.
+        A background task writes the regenerated abstract. If it is
+        still off-topic, change the configured abstraction model.
 
         The call flips ``pipeline_status=abstraction_in_progress`` and
         returns ``{"status": "reabstract_started", "document_id",
@@ -2565,7 +2564,7 @@ def register_sage_tools(
         the outcome, wait for a terminal ``pipeline_status``, as one bounded
         wait. It must also accept ``abstraction_interrupted``: the queue stopped
         or an artifact rewrite superseded the attempt. After an edit it resumes
-        at once, else at the next server start.
+        at once, else at the next start.
         A document left at ``abstraction_in_progress`` after a process
         restart never reaches a terminal status on its own: enumerate such
         documents via ``search(mode="catalog", filters={"pipeline_status":
@@ -2618,9 +2617,10 @@ def register_sage_tools(
         wait for a terminal ``pipeline_status`` with
         ``get_document``, as one bounded wait: ``abstraction_complete`` or
         ``abstraction_skipped`` on success, ``failed`` with ``pipeline_error``
-        populated, or ``abstraction_interrupted``, which re-runs itself.
-        A run with a spent abstract allowance keeps the served abstract and
-        says so in ``abstraction_evidence`` coverage. A document left in
+        populated, or ``abstraction_interrupted``, which resumes after an
+        edit, else at the next start. A run with a spent abstract
+        allowance keeps the served abstract and says so in
+        ``abstraction_evidence`` coverage. A document left in
         ``indexing_in_progress`` or
         ``abstraction_in_progress`` after a process restart never reaches a
         terminal status on its own.

@@ -313,6 +313,65 @@ async def test_an_edit_does_not_widen_recompute_abstract_to_indexing(vault, link
     assert links == [] and vault.embedder.embedded == []
 
 
+def _edit_before_admission(vault, monkeypatch, edits):
+    """Edit the title between each read of a document and the write it decides."""
+    current, left = vault.ingestion._indexed_projection_is_current, list(range(edits))
+
+    async def checking(document_id):
+        answer = await current(document_id)
+        doc = await _document(vault, document_id)
+        if left and doc.pipeline_status == PipelineStatus.ABSTRACTION_INTERRUPTED:
+            await _retitle(vault, document_id, f"Again {left.pop()}")
+        return answer
+
+    monkeypatch.setattr(vault.ingestion, "_indexed_projection_is_current", checking)
+    return left
+
+
+async def test_an_edit_while_the_document_is_being_resumed(vault, monkeypatch):
+    left = _edit_before_admission(vault, monkeypatch, 2)
+
+    async def edit(call):
+        if call == 1:
+            await _retitle(vault, (await _only(vault)).id, "Edited")
+
+    _when_generating(vault, edit)
+    doc = await _idle(vault, await _queue(vault))
+    assert left == [], "control: both edits must land before the admission"
+    assert (doc.pipeline_status, doc.title) == (COMPLETE, "Again 0")
+    assert vault.abstraction.calls == 2
+
+
+async def test_an_edit_while_startup_recovery_takes_up_a_document(vault, monkeypatch):
+    document_id = await _hold_abstract(vault)
+    left = _edit_before_admission(vault, monkeypatch, 1)
+    assert await vault.ingestion.recover_incomplete_documents() == 1
+    doc = await _idle(vault, document_id)
+    assert left == [], "control: the edit must land before the admission"
+    assert (doc.pipeline_status, doc.title) == (COMPLETE, "Again 0")
+
+
+@pytest.mark.parametrize("inline", [False, True], ids=["queued", "inline"])
+async def test_an_edit_is_not_a_failed_attempt(vault, monkeypatch, caplog, inline):
+    waits = []
+
+    async def backoff(attempt):
+        waits.append(attempt)
+
+    monkeypatch.setattr(vault.ingestion, "_sleep_for_backoff", backoff)
+
+    async def during():
+        if any("Part saffron" in text for text in vault.embedder.embedded):
+            vault.embedder.during_embed = None
+            await _retitle(vault, (await _only(vault)).id, "Edited")
+
+    vault.embedder.during_embed = during
+    doc = await _idle(vault, await _queue(vault, inline=inline))
+    assert vault.embedder.during_embed is None, "control: the edit must land during the call"
+    assert doc.pipeline_status == COMPLETE and waits == []
+    assert not [record for record in caplog.records if "failed" in record.getMessage()]
+
+
 async def test_two_servers_do_not_both_resume(vault, monkeypatch):
     """The check and the admission are one write, so the second one is refused."""
     stamp = vault.ingestion._stamp_pipeline_status

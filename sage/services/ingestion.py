@@ -182,6 +182,7 @@ from sage.services.selective_embedding import (
     TITLE_NOT_EMBEDDED,
     PassageSelection,
     PassageWork,
+    StaleAttemptError,
     embed_selected,
     embedding_coverage,
     passage_division_mark,
@@ -632,8 +633,8 @@ class _AbstractionJob:
     queued_ns: int = dataclasses.field(default_factory=time.perf_counter_ns)
 
 
-#: How often recompute_abstract checks a document another process keeps changing.
-_REABSTRACT_ADMISSIONS = 3
+#: How often work is admitted on a fresh read of a document that keeps changing.
+_ADMISSION_CHECKS = 3
 
 #: Coverage that says an input was charged and its vector is not there. A budget
 #: limit is not among them: indexing again would not lift it.
@@ -1095,19 +1096,13 @@ class IngestionService:
         and startup recovery takes it up.
         """
         try:
-            doc = await self._store.get_document(job.document_id)
-            if (
-                doc is None
-                or doc.pipeline_status != PipelineStatus.ABSTRACTION_INTERRUPTED
-                or doc.source_content_hash != source_hash
-            ):
-                return False
-            attempt, restores_vectors = await self._readmit(doc)
-        except _SupersededProcessing:
-            return False
+            admitted = await self._readmit_interrupted(job.document_id, source_hash)
         except Exception:
             logger.exception("could not resume processing of document %s", job.document_id)
             return False
+        if admitted is None:
+            return False
+        doc, attempt, restores_vectors = admitted
         logger.info("processing resumed after an edit for document %s", doc.id)
         job.projection = None
         job.doc_type = doc.doc_type
@@ -1118,6 +1113,33 @@ class IngestionService:
         if (claim := self._inflight.get(doc.id)) is not None:
             claim.processing_attempt = attempt
         return True
+
+    async def _readmit_interrupted(
+        self, document_id: str, source_hash: str | None
+    ) -> tuple[Document, int, bool] | None:
+        """Admit a document an edit left interrupted, unless something else has it.
+
+        Another edit can land between the read and the write that depends on it,
+        and leaves the document as much without an owner as the first did, so it
+        is read again.
+
+        Returns:
+            The document as read, and what ``_readmit`` returns; None when newer
+            work has it, its source changed or it keeps changing.
+        """
+        for _ in range(_ADMISSION_CHECKS):
+            doc = await self._store.get_document(document_id)
+            if (
+                doc is None
+                or doc.pipeline_status != PipelineStatus.ABSTRACTION_INTERRUPTED
+                or doc.source_content_hash != source_hash
+            ):
+                return None
+            try:
+                return doc, *await self._readmit(doc)
+            except _SupersededProcessing:
+                logger.info("%s changed while it was being resumed", document_id)
+        return None
 
     async def _readmit(self, doc: Document) -> tuple[int, bool]:
         """Admit unfinished work again from its stored checkpoint.
@@ -1537,8 +1559,12 @@ class IngestionService:
                 try:
                     attempt, restores_vectors = await self._readmit(doc)
                 except _SupersededProcessing:
-                    self._release_claim(doc.id)
-                    continue
+                    # Finished or taken since it was listed, or only edited.
+                    admitted = await self._readmit_interrupted(doc.id, doc.source_content_hash)
+                    if admitted is None:
+                        self._release_claim(doc.id)
+                        continue
+                    doc, attempt, restores_vectors = admitted
                 self._inflight[doc.id].processing_attempt = attempt
                 self._enqueue_abstraction_job(
                     _AbstractionJob(
@@ -3633,15 +3659,18 @@ class IngestionService:
         retains bounded dispatch windows for direct helper callers.
         """
         if isinstance(chunks, PassageWork):
-            await embed_selected(
-                self._content_store,
-                self._embedding,
-                chunks.document_id,
-                chunks.attempt,
-                chunks.selection,
-                chunks,
-                chunks.embedded,
-            )
+            try:
+                await embed_selected(
+                    self._content_store,
+                    self._embedding,
+                    chunks.document_id,
+                    chunks.attempt,
+                    chunks.selection,
+                    chunks,
+                    chunks.embedded,
+                )
+            except StaleAttemptError as exc:
+                raise _SupersededProcessing(str(exc)) from exc
             return
         for start in range(0, len(chunks), 8):
             window = chunks[start : start + 8]
@@ -3998,7 +4027,7 @@ class IngestionService:
         document as it was checked. If another process changed it, the check runs
         again and answers for what the document has become.
         """
-        for _ in range(_REABSTRACT_ADMISSIONS):
+        for _ in range(_ADMISSION_CHECKS):
             doc = await self._refuse_uncovered_reabstract(document_id, reprocessing_decision)
             try:
                 return await self._stamp_pipeline_status(

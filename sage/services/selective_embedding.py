@@ -66,6 +66,10 @@ TITLE_SHARE = 32
 PASSAGE_DIVISION_RULE = 1
 
 
+class StaleAttemptError(RuntimeError):
+    """The document moved to a newer processing attempt, so this one may not write."""
+
+
 def tokenizer_identity(provider: EmbeddingProvider) -> str:
     """Name the tokenizer and input bound passages are sized against.
 
@@ -241,7 +245,7 @@ async def embed_selected(
                     reserved_tokens=selection.config.max_tokens // TITLE_SHARE,
                 )
                 if decision == "stale":
-                    raise RuntimeError("stale embedding admission")
+                    raise StaleAttemptError("stale embedding admission")
                 if decision != "admitted":
                     limitations.append("embedding_" + decision)
                     continue
@@ -263,7 +267,7 @@ async def embed_selected(
                             updates,
                             embedding_coverage(selection, chunks, limitations),
                         ):
-                            raise RuntimeError("stale embedding publication")
+                            raise StaleAttemptError("stale embedding publication")
                         updates = {}
             if updates and not await store.publish_embedding_increment(
                 document_id,
@@ -271,7 +275,7 @@ async def embed_selected(
                 updates,
                 embedding_coverage(selection, chunks, limitations),
             ):
-                raise RuntimeError("stale embedding publication")
+                raise StaleAttemptError("stale embedding publication")
         if not await store.publish_embedding_increment(
             document_id,
             attempt,
@@ -279,7 +283,7 @@ async def embed_selected(
             embedding_coverage(selection, chunks, limitations),
             indexing_complete=True,
         ):
-            raise RuntimeError("stale indexing completion")
+            raise StaleAttemptError("stale indexing completion")
     except (Exception, asyncio.CancelledError) as exc:
         limitations.append(
             "embedding_interrupted"

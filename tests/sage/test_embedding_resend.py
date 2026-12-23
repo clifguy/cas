@@ -122,6 +122,7 @@ def _fail_on(vault, wanted, error=ConnectionError("embedder unavailable")):
 async def ledger(request, vault):
     """An admission bound to one document, over either store."""
     document_id = await vault.ingest("a.md", BODY, SourceType.MARKDOWN)
+    await _idle(vault, document_id)
     package = await vault.store.read_abstraction_evidence(document_id)
     identity = package.identity.processing_identity()
     store = vault.store
