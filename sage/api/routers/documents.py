@@ -8,7 +8,7 @@ mutually-exclusive content-delivery modes:
   exceed MCP tool-result size ceilings.
 """
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Body, Depends, Query
 from fastapi.responses import StreamingResponse
 
 from sage.api._disposition import delivery_headers
@@ -28,6 +28,7 @@ from sage.models.schemas import (
     OpenDocumentResponse,
     ReabstractStartedResponse,
     RecomputePipelineStartedResponse,
+    ReprocessingRequest,
     VaultIdStr,
 )
 from sage.services.documents import DocumentsService
@@ -98,11 +99,11 @@ async def open_document(
                 "`reabstract_document_already_in_flight`: a re-abstraction is "
                 "already running for this document.\n\n"
                 "`processing_allowance_unavailable`: the document's abstract "
-                "allowance is spent, or was opened for other source bytes, "
-                "another adapter version or another configuration. The document "
-                "is unchanged and repeating the call is refused again. Detail "
-                "carries `document_id`, `allowance` and `reason` (`spent` or "
-                "`changed`).\n\n"
+                "allowance is spent, or was opened for another adapter version, "
+                "configuration or limit. The document is unchanged. A "
+                "`reprocessing_decision` not already given for it "
+                "continues. Detail carries `document_id`, `allowance` and "
+                "`reason` (`spent` or `changed`).\n\n"
                 "`reabstract_requires_recompute`: the document's indexing did "
                 "not finish, or it has no usable stored evidence to abstract "
                 "from. Call `recompute_pipeline` on it instead. Detail carries "
@@ -113,10 +114,12 @@ async def open_document(
                 "`start_time`; retry once it has returned."
             ),
         },
+        422: invalid_parameter_422(),
     },
 )
 async def recompute_abstract(
     document_id: DocumentIdStr,
+    body: ReprocessingRequest = Body(default_factory=ReprocessingRequest),
     vault_id: VaultIdStr = Depends(get_vault_id),
     service: IngestionService = Depends(get_ingestion_service),
 ) -> ReabstractStartedResponse:
@@ -131,10 +134,10 @@ async def recompute_abstract(
     returns 409 rather than dispatching a parallel task. Regenerates regardless
     of the document's current terminal ``pipeline_status`` as long as its
     projection chunks are still stored, its indexing finished, and its abstract
-    allowance covers the work; otherwise the call is refused with a 409 and the
-    document is unchanged.
+    allowance covers the work or a new reprocessing decision opens another;
+    otherwise the call is refused with a 409 and the document is unchanged.
     """
-    result = await service.reabstract(document_id)
+    result = await service.reabstract(document_id, reprocessing_decision=body.reprocessing_decision)
     return ReabstractStartedResponse(**result)
 
 
@@ -172,16 +175,19 @@ async def recompute_abstract(
                 "`recompute_pipeline_already_in_flight`: a recompute is already "
                 "running on this document. Detail carries `document_id` and the "
                 "in-flight call's ISO 8601 `start_time`.\n\n"
-                "`processing_allowance_unavailable`: the retained bytes, the "
-                "adapter version or the effective configuration are not those "
-                "the document's embedding allowance was opened for. The "
-                "document is unchanged and repeating the call is refused again. "
-                "Detail carries `document_id`, `allowance` and `reason`.\n\n"
+                "`processing_allowance_unavailable`: the adapter version or the "
+                "effective configuration is not the one the document's embedding "
+                "allowance was opened for; a `reprocessing_decision` not "
+                "already given for it continues. Or the retained bytes are not "
+                "those ingested (`source_changed`), which no decision covers. The "
+                "document is unchanged. Detail carries `document_id`, `allowance` "
+                "and `reason`.\n\n"
                 "`vault_migration_in_flight`: `migrate_vault` is running on this "
                 "vault. Detail carries `vault_id` and the migration's ISO 8601 "
                 "`start_time`; retry once it has returned."
             ),
         },
+        422: invalid_parameter_422(),
         502: {
             "model": ErrorResponse,
             "description": (
@@ -203,6 +209,7 @@ async def recompute_abstract(
 )
 async def recompute_pipeline(
     document_id: DocumentIdStr,
+    body: ReprocessingRequest = Body(default_factory=ReprocessingRequest),
     vault_id: VaultIdStr = Depends(get_vault_id),
     service: IngestionService = Depends(get_ingestion_service),
 ) -> RecomputePipelineStartedResponse:
@@ -216,7 +223,9 @@ async def recompute_pipeline(
     per unit of caller work. A concurrent call against the same document
     returns 409 rather than dispatching a parallel task.
     """
-    result = await service.recompute_pipeline(document_id)
+    result = await service.recompute_pipeline(
+        document_id, reprocessing_decision=body.reprocessing_decision
+    )
     return RecomputePipelineStartedResponse(**result)
 
 

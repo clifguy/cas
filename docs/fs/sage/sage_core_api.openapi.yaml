@@ -927,9 +927,11 @@ paths:
 
             `processing_allowance_unavailable`: `force: true` and the
             document's embedding allowance was opened for another adapter
-            version or configuration, including another `config`. The
-            document is unchanged. Detail carries `document_id`, `allowance`
-            and `reason`.
+            version or vault default configuration. The document is
+            unchanged; `recompute_pipeline` with a `reprocessing_decision`
+            continues. Another `config` is not refused: it opens a fresh
+            allowance. Detail carries `document_id`, `allowance` and
+            `reason`.
 
 
             `lifecycle_state_not_applicable`: `force: true` would change
@@ -3306,28 +3308,25 @@ paths:
       operationId: recompute_abstract
       summary: Regenerate the semantic abstract for a single document.
       description: >-
-        Re-runs abstraction on one existing document regardless of its
-        current terminal pipeline_status (abstraction_complete,
-        abstraction_skipped, abstraction_interrupted, or failed),
-        reusing the shared per-document
-        queue and single-flight machinery. Fire-and-forget: the call
-        validates the document and its stored projection chunks, claims the
-        document, flips pipeline_status to abstraction_in_progress,
-        dispatches the abstraction work as a background task, and returns
-        immediately. The regenerated abstract is written by that task, not
-        by this call. The document can be read and patched throughout; only
-        its abstract waits on the task. Wait on
-        `GET /documents/{document_id}` for a terminal pipeline_status to
-        observe the outcome, as a single bounded wait
-        rather than one status read per unit of caller work. A wait must also
-        accept `abstraction_interrupted`: the queue stopped or an artifact
-        rewrite superseded the attempt. The next server start re-runs it. Use this to
-        refresh a stale-but-complete abstract after an abstraction-provider
-        or model swap.
+        Re-runs abstraction on an existing document (fire-and-forget). The
+        call flips `pipeline_status=abstraction_in_progress` and returns. The
+        regenerated abstract is written by a background task, not by this
+        call. The document can be read and patched throughout; only its
+        abstract waits on the task. To observe the outcome, wait for a
+        terminal `pipeline_status`, as one bounded wait. It must also accept `abstraction_interrupted`: the
+        queue stopped or an artifact rewrite superseded the attempt. The next
+        server start re-runs it. Use this to refresh a stale-but-complete
+        abstract after an abstraction-provider or model swap.
       tags: [Document Metadata]
       parameters:
         - $ref: "#/components/parameters/VaultId"
         - $ref: "#/components/parameters/DocumentId"
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ReprocessingRequest"
       responses:
         "200":
           description: Re-abstraction job accepted and dispatched.
@@ -3366,11 +3365,10 @@ paths:
 
 
             `processing_allowance_unavailable`: the document's abstract
-            allowance is spent, or was opened for other source bytes,
-            another adapter version or another configuration. The document
-            is unchanged and repeating the call is refused again. Detail
-            carries `document_id`, `allowance` and `reason` (`spent` or
-            `changed`).
+            allowance is spent, or was opened for another adapter version,
+            configuration or limit. The document is unchanged. A
+            `reprocessing_decision` not already given for it continues. Detail carries `document_id`, `allowance` and
+            `reason` (`spent` or `changed`).
 
 
             `reabstract_requires_recompute`: the document's indexing did not
@@ -3383,6 +3381,18 @@ paths:
             `vault_migration_in_flight`: `migrate_vault` is running on this
             vault. Detail carries `vault_id` and the migration's ISO 8601
             `start_time`; retry once it has returned.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "422":
+          description: >-
+            `invalid_parameter`: a value in the request failed validation -- a
+            wrong type, a bound, a malformed value -- and no more specific
+            code reports it. `detail.parameter` locates the value as a dotted
+            path from the top of the request, with a list position as its
+            index, `detail.value` carries it, and `detail.constraint` states
+            the rule it broke.
           content:
             application/json:
               schema:
@@ -3414,8 +3424,7 @@ paths:
         terminal status on its own.
 
 
-        One recompute runs per document at a time, while calls against
-        different documents run in parallel. After a process-level kill,
+        One recompute runs per document at a time. After a process-level kill,
         enumerate the stuck documents with a catalog `search` filtered on
         `pipeline_status=projection_complete`, and re-issue this call
         against each.
@@ -3423,6 +3432,12 @@ paths:
       parameters:
         - $ref: "#/components/parameters/VaultId"
         - $ref: "#/components/parameters/DocumentId"
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ReprocessingRequest"
       responses:
         "200":
           description: Projection re-ran; indexing and abstraction dispatched.
@@ -3474,15 +3489,29 @@ paths:
             running on this document. Detail carries `document_id` and the
             in-flight call's ISO 8601 `start_time`.
 
-            `processing_allowance_unavailable`: the retained bytes, the
-            adapter version or the effective configuration are not those the
-            document's embedding allowance was opened for. The document is
-            unchanged and repeating the call is refused again. Detail
-            carries `document_id`, `allowance` and `reason`.
+            `processing_allowance_unavailable`: the adapter version or the
+            effective configuration is not the one the document's embedding
+            allowance was opened for; a `reprocessing_decision` not already
+            given for it continues. Or the retained bytes are not
+            those ingested (`source_changed`), which no decision covers. The
+            document is unchanged. Detail carries `document_id`, `allowance`
+            and `reason`.
 
             `vault_migration_in_flight`: `migrate_vault` is running on this
             vault. Detail carries `vault_id` and the migration's ISO 8601
             `start_time`; retry once it has returned.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "422":
+          description: >-
+            `invalid_parameter`: a value in the request failed validation -- a
+            wrong type, a bound, a malformed value -- and no more specific
+            code reports it. `detail.parameter` locates the value as a dotted
+            path from the top of the request, with a list position as its
+            index, `detail.value` carries it, and `detail.constraint` states
+            the rule it broke.
           content:
             application/json:
               schema:
@@ -10065,6 +10094,21 @@ components:
         abstraction, wait expiry, and queue interruption are reported separately from
         background failures.
 
+    ReprocessingRequest:
+      type: object
+      additionalProperties: false
+      description: Request body for recompute_abstract and recompute_pipeline.
+      properties:
+        reprocessing_decision:
+          type: [string, "null"]
+          minLength: 1
+          maxLength: 512
+          default: null
+          description: >-
+            Why this document is processed again once its allowance is spent or
+            changed. Recorded; each new reason opens one fresh allowance for the
+            same source bytes.
+
     ReabstractRequest:
       type: object
       additionalProperties: false
@@ -12613,8 +12657,9 @@ components:
           enum:
           - spent
           - changed
+          - source_changed
           description: >-
-            `spent` when what is left cannot cover the work; `changed` when the allowance was opened for other source bytes, another adapter version or another configuration.
+            `spent` when what is left cannot cover the work; `changed` when the allowance was opened for another adapter version, configuration or limit; `source_changed` when the retained bytes are not those ingested. A `reprocessing_decision` continues past the first two.
       description: Additional context for this refusal.
     ProcessingAllowanceUnavailableError:
       type: object

@@ -2647,6 +2647,20 @@ async def _ingested_by_an_earlier_adapter(tmp_vault_dir, ingestion_service, grap
     return doc.id
 
 
+async def test_recompute_pipeline_stamps_the_adapter_version_that_re_projected(
+    tmp_vault_dir, ingestion_service, graph_store
+):
+    """A recomputed document's adapter_version names the adapter that rebuilt its passages."""
+    doc_id = await _ingested_by_an_earlier_adapter(
+        tmp_vault_dir, ingestion_service, graph_store, "samples/stamp_recompute.md"
+    )
+
+    await ingestion_service.recompute_pipeline(doc_id, reprocessing_decision="newer adapter")
+    terminal = await _await_pipeline_terminal(graph_store, doc_id, service=ingestion_service)
+
+    assert terminal.adapter_version == MarkdownAdapter.VERSION
+
+
 async def test_recompute_pipeline_does_not_stamp_an_adapter_it_refuses(
     tmp_vault_dir, ingestion_service, graph_store
 ):
@@ -4070,11 +4084,11 @@ async def test_ingest_persists_the_request_adapter_config(
 
 
 @requires_docx
-async def test_a_refused_force_reingest_keeps_the_stored_adapter_config(
+async def test_force_reingest_replaces_the_stored_adapter_config(
     tmp_vault_dir, graph_store, request_config_service
 ):
     """The stored config describes the passages the latest ingest wrote, so a
-    re-ingest under another, which the allowance does not cover, leaves it."""
+    re-ingest replaces it -- and one with no config clears it."""
     service, _ = request_config_service
     name = _subtitled_docx(tmp_vault_dir, "reingested.docx")
     first = await service.ingest(
@@ -4082,13 +4096,13 @@ async def test_a_refused_force_reingest_keeps_the_stored_adapter_config(
     )
     other = {"heading_style_map": {"Subtitle": 2}}
 
-    for config in (other, None):
-        with pytest.raises(ProcessingAllowanceUnavailableError):
-            await service.ingest(
-                IngestRequest(source=name, source_type=SourceType.DOCX, config=config, force=True)
-            )
-        stored = await graph_store.get_document(first.document.id)
-        assert stored.adapter_config == _REQUEST_DOCX_CONFIG
+    await service.ingest(
+        IngestRequest(source=name, source_type=SourceType.DOCX, config=other, force=True)
+    )
+    assert (await graph_store.get_document(first.document.id)).adapter_config == other
+
+    await service.ingest(IngestRequest(source=name, source_type=SourceType.DOCX, force=True))
+    assert (await graph_store.get_document(first.document.id)).adapter_config is None
 
 
 @requires_docx

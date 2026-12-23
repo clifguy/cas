@@ -75,7 +75,9 @@ class RecordingIngestion:
         self._raises_on = set(raises_on)
         self.dispatched: list[str] = []
 
-    async def reabstract(self, document_id: str) -> dict:
+    async def reabstract(
+        self, document_id: str, *, reprocessing_decision: str | None = None
+    ) -> dict:
         self.dispatched.append(document_id)
         if document_id in self._raises_on:
             raise RuntimeError("simulated dispatch failure")
@@ -484,7 +486,9 @@ async def test_a_document_that_never_settles_is_reported_and_passed(corpus, monk
     graph = RecordingGraphStore(corpus)
 
     class Stranding(RecordingIngestion):
-        async def reabstract(self, document_id: str) -> dict:
+        async def reabstract(
+            self, document_id: str, *, reprocessing_decision: str | None = None
+        ) -> dict:
             if document_id != corpus[0].id:
                 return await super().reabstract(document_id)
             self.dispatched.append(document_id)

@@ -15,7 +15,7 @@ ceiling.
 The request is per-invocation and arrives as environment variables the CI
 dispatch applies to the job before starting it (never baked into the job's
 deployed template): the vault id, the status selector, an optional worklist cap,
-the typed confirmation, and the apply flag. Everything else -- the Postgres
+the typed confirmation, the reason, and the apply flag. Everything else -- the Postgres
 coordinates, the SharePoint site/drive, the Key Vault URI, and the abstraction
 model -- is the deployed configuration the job's image already carries.
 
@@ -53,6 +53,7 @@ from sage.maintenance._cloud_env import config_from_env as _config_from_env
 from sage.maintenance._cloud_env import truthy as _truthy
 from sage.maintenance._internal import resolve_vault_config
 from sage.maintenance.reabstract_bulk import parse_status_selector, reabstract_bulk
+from sage.models.abstraction_evidence import reprocessing_reason
 
 # Per-invocation request, applied to the job's environment by the CI dispatch
 # (``az containerapp job update --set-env-vars``) immediately before each start.
@@ -72,7 +73,7 @@ async def _run_cloud(
     vault_id: str,
     statuses: frozenset[str],
     limit: int | None,
-    reason: str,
+    reason: str | None,
     apply: bool,
     env: Mapping[str, str],
 ) -> int:
@@ -161,12 +162,21 @@ def main(argv: list[str] | None = None) -> int:
         if limit < 1:
             print(f"refuse: {_ENV_LIMIT} must be at least 1; got {limit}.", file=sys.stderr)
             return 2
+    # No default: a standing one would open an allowance on the first run and
+    # nothing on any later one.
+    reason = env.get(_ENV_REASON, "").strip() or None
+    if reason is not None:
+        try:
+            reason = reprocessing_reason(reason)
+        except ValueError as exc:
+            print(f"refuse: {_ENV_REASON}: {exc}", file=sys.stderr)
+            return 2
     return asyncio.run(
         _run_cloud(
             vault_id=vault_id,
             statuses=statuses,
             limit=limit,
-            reason=env.get(_ENV_REASON, "").strip() or "cloud reabstract (in-VNet job)",
+            reason=reason,
             apply=_truthy(env.get(_ENV_APPLY), default=False),
             env=env,
         )

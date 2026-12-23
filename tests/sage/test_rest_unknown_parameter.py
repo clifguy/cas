@@ -364,8 +364,6 @@ async def test_open_mapping_fields_accept_any_key(client, declare_vault, minimal
 # Operations that declare no request body: (operationId, method, path).
 BODYLESS_ROWS: list[tuple[str, str, str]] = [
     ("open_document", "POST", f"{VS}/documents/{DOC_ID}/open"),
-    ("recompute_abstract", "POST", f"{VS}/documents/{DOC_ID}/reabstract"),
-    ("recompute_pipeline", "POST", f"{VS}/documents/{DOC_ID}/recompute-pipeline"),
     ("reload_vault", "POST", f"{VS}/maintenance/reload"),
     ("recompute_views", "POST", f"{VS}/refresh-views"),
 ]
@@ -393,6 +391,22 @@ async def test_empty_object_body_on_bodyless_operation_accepted(client, tool, me
     resp = await client.request(method, path, json={})
 
     assert _code(resp) != "unknown_parameter", resp.text
+
+
+@pytest.mark.parametrize(
+    ("tool", "route"),
+    [("recompute_abstract", "reabstract"), ("recompute_pipeline", "recompute-pipeline")],
+)
+async def test_optional_reprocessing_body_names_its_one_field(client, tool, route):
+    """The body may be absent or empty; another field in it is refused by name."""
+    path = f"{VS}/documents/{DOC_ID}/{route}"
+    refused = await client.post(path, json={BOGUS_FIELD: 1})
+    _assert_unknown_parameter(
+        refused, tool=tool, rejected=[BOGUS_FIELD], valid=["reprocessing_decision"]
+    )
+    for body in ({}, {"json": {}}):
+        accepted = await client.post(path, **body)
+        assert _code(accepted) == "document_not_found", accepted.text
 
 
 async def test_raw_upload_body_is_not_read_as_parameters(client):

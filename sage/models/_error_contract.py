@@ -4796,10 +4796,11 @@ SCHEMAS = json.loads(
         "type": "string"
       },
       "reason": {
-        "description": "`spent` when what is left cannot cover the work; `changed` when the allowance was opened for other source bytes, another adapter version or another configuration.",
+        "description": "`spent` when what is left cannot cover the work; `changed` when the allowance was opened for another adapter version, configuration or limit; `source_changed` when the retained bytes are not those ingested. A `reprocessing_decision` continues past the first two.",
         "enum": [
           "spent",
-          "changed"
+          "changed",
+          "source_changed"
         ],
         "type": "string"
       }

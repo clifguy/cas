@@ -893,36 +893,52 @@ class PostgresContentStore(ContentStore):
             or ledger["identity"] == canonical_configuration_hash(identity.model_dump(mode="json"))
         )
 
-    async def authorize_embedding_scope(
+    async def authorize_reprocessing(
         self,
         document_id: str,
-        attempt: int,
+        attempt: int | None,
         decision: str,
+        *,
+        embedding: bool = True,
+        abstract: bool = True,
     ) -> bool:
-        if not decision.strip() or len(decision) > 512:
-            raise ValueError("reprocessing requires a nonempty bounded operator decision")
+        from sage.models.abstraction_evidence import authorize_allowance, reprocessing_reason
+
+        reason = reprocessing_reason(decision)
         async with self._pool.connection() as conn, conn.transaction():
             cur = await conn.execute(
-                "SELECT embedding_accounting FROM documents WHERE id = %s "
-                "AND (processing_coverage->>'attempt')::bigint = %s FOR UPDATE",
-                (document_id, attempt),
+                "SELECT embedding_accounting, abstraction_state, "
+                "COALESCE((processing_coverage->>'attempt')::bigint, 0) "
+                "FROM documents WHERE id = %s AND (%s::bigint IS NULL "
+                "OR (processing_coverage->>'attempt')::bigint = %s) FOR UPDATE",
+                (document_id, attempt, attempt),
             )
             row = await cur.fetchone()
             if row is None:
                 return False
-            previous = row[0] or {}
-            if (previous.get("authorization") or {}).get("decision") == decision:
-                return True
-            authorization = {
-                "decision": decision,
-                "attempt": attempt,
-                "at": datetime.now(timezone.utc).isoformat(),
-                "previous_identity": previous.get("identity"),
-                "previous_tokens": previous.get("tokens", 0),
-            }
+            accounting, state, current = row
+            if embedding and (
+                opened := authorize_allowance(accounting, reason, current, ("tokens",))
+            ):
+                accounting = opened
+            if abstract and (
+                opened := authorize_allowance(
+                    (state or {}).get("accounting"),
+                    reason,
+                    current,
+                    ("calls", "input_tokens", "output_tokens"),
+                )
+            ):
+                state = {**(state or {}), "accounting": opened}
+            # One statement, so a failure opens both allowances or neither.
             await conn.execute(
-                "UPDATE documents SET embedding_accounting = %s WHERE id = %s",
-                (Jsonb({"authorization": authorization}), document_id),
+                "UPDATE documents SET embedding_accounting = %s, abstraction_state = %s "
+                "WHERE id = %s",
+                (
+                    None if accounting is None else Jsonb(accounting),
+                    None if state is None else Jsonb(state),
+                    document_id,
+                ),
             )
             return True
 

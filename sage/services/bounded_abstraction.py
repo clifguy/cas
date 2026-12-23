@@ -26,8 +26,8 @@ class AbstractAllowanceUnavailable(AbstractionAllowanceExhausted):
     def __init__(self, decision: str) -> None:
         self.reason = "spent" if decision == "limited" else "changed"
         super().__init__(
-            f"abstract allowance {self.reason} for this source; generating again "
-            "requires an explicit reprocessing decision"
+            f"abstract allowance {self.reason} for this source; to generate again, "
+            "call recompute_abstract with a reprocessing_decision"
         )
 
 

@@ -332,7 +332,7 @@ async def reindex_passages(
             return False
     attempt = await store.begin_processing_attempt(doc.id)
     if decision is not None:
-        if not await store.authorize_embedding_scope(doc.id, attempt, decision):
+        if not await store.authorize_reprocessing(doc.id, attempt, decision, abstract=False):
             raise RuntimeError("stale reprocessing decision")
     available = CoverageDimension(
         scope="limited",

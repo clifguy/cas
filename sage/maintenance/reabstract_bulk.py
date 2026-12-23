@@ -211,6 +211,7 @@ async def run_sweep(
     ingestion_service,
     vault_id: str,
     worklist: list[Document],
+    reason: str | None = None,
     poll_interval: float = _POLL_INTERVAL_SECONDS,
 ) -> ReabstractReport:
     """Dispatch reabstraction for every document in ``worklist`` and report.
@@ -219,6 +220,11 @@ async def run_sweep(
     that raises and a document that settles anywhere other than
     ``abstraction_complete`` are both recorded as failures and the sweep
     continues to the next document.
+
+    ``reason`` is recorded on each document as the decision to process it again,
+    and opens one fresh abstract allowance for it. Without one, a document whose
+    allowance is spent is reported as refused. A sweep dispatched again with the
+    same reason opens nothing more for a document it already reached.
 
     ``skipped_pdf_count`` is always zero: a failed PDF is exactly as worth
     recovering as any other document, so this sweep applies no source-type
@@ -235,7 +241,7 @@ async def run_sweep(
     for index, doc in enumerate(worklist, start=1):
         started = datetime.now(timezone.utc)
         try:
-            await ingestion_service.reabstract(doc.id)
+            await ingestion_service.reabstract(doc.id, reprocessing_decision=reason)
         except Exception as exc:
             elapsed = (datetime.now(timezone.utc) - started).total_seconds()
             message = f"dispatch failed: {exc!r}"
@@ -326,7 +332,7 @@ async def reabstract_bulk(
     vault_id: str,
     statuses: frozenset[str],
     limit: int | None,
-    reason: str,
+    reason: str | None,
     apply: bool,
     poll_interval: float = _POLL_INTERVAL_SECONDS,
 ) -> int:
@@ -342,7 +348,7 @@ async def reabstract_bulk(
 
     print(f"Vault:      {vault_id}")
     print(f"Statuses:   {', '.join(sorted(statuses))}")
-    print(f"Reason:     {reason}")
+    print(f"Reason:     {reason or '(none given; spent allowances stay closed)'}")
     print(f"Matching:   {total}")
     print(f"Worklist:   {len(worklist)}")
     if limit is not None and total > len(worklist):
@@ -365,6 +371,7 @@ async def reabstract_bulk(
         ingestion_service=ingestion_service,
         vault_id=vault_id,
         worklist=worklist,
+        reason=reason,
         poll_interval=poll_interval,
     )
 

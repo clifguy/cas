@@ -13,9 +13,8 @@ summary: >-
 for_callers: >-
   Treat processing_allowance_unavailable as final for the call as made: the
   document is unchanged and repeating it is refused again. Its detail names the
-  allowance (embedding or abstract) and why (spent or changed). This includes a
-  forced ingest whose config differs from the one the document was ingested
-  under. On reabstract_requires_recompute call recompute_pipeline. After a
+  allowance (embedding or abstract) and why (spent, changed or source_changed).
+  On reabstract_requires_recompute call recompute_pipeline. After a
   recompute, abstraction_complete can mean the previous abstract was kept; the
   document's abstraction_evidence coverage then lists
   abstract_not_regenerated_allowance_spent or

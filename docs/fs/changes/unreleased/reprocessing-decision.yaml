@@ -1,0 +1,15 @@
+classification: minor
+category: [capability, caller-adaptation]
+summary: >-
+  recompute_abstract and recompute_pipeline accept an optional
+  reprocessing_decision, a reason of up to 512 characters. It is recorded and
+  opens one fresh processing allowance for the same source bytes: the abstract
+  allowance, or on recompute_pipeline the embedding and abstract allowances
+  together. A forced ingest under another config is recorded as such a decision.
+  The bulk re-abstraction job passes its reason on. Both operations now
+  publish the 422 invalid_parameter an unusable reason answers.
+for_callers: >-
+  To continue past processing_allowance_unavailable with reason spent or changed,
+  repeat recompute_abstract or recompute_pipeline with a reprocessing_decision.
+  Repeating a reason already given for the document opens nothing more, so a retry
+  is safe and a further allowance needs a new reason. No reason covers source_changed.

@@ -447,13 +447,25 @@ class ContentStore(ABC):
         """Read-only preflight before an unapproved maintenance attempt changes state."""
         raise NotImplementedError
 
-    async def authorize_embedding_scope(
+    async def authorize_reprocessing(
         self,
         document_id: str,
-        attempt: int,
+        attempt: int | None,
         decision: str,
+        *,
+        embedding: bool = True,
+        abstract: bool = True,
     ) -> bool:
-        """Explicit operator reprocessing decision; retries never invoke this reset."""
+        """Record an explicit reprocessing decision, opening one fresh allowance of each kind.
+
+        Both kinds asked for open together or not at all. A decision an
+        allowance already recorded opens nothing more, so repeating a request
+        is safe; retries of admitted work never invoke this reset. ``attempt``
+        fences work already running; None is for a caller admitting new work
+        under the document's claim.
+
+        Returns False when the document, or that attempt of it, is gone.
+        """
         raise NotImplementedError
 
     @abstractmethod

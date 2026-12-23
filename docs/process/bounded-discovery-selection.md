@@ -243,6 +243,11 @@ explicit operator decision, supported by the stored-passage reindex script's
 `--reprocessing-decision` argument; the ledger retains its reason, prior consumption
 and attempt. Omitting it is a conservative retry, and a second completed run consumes
 no further inference. Normal ingest/recompute never silently invokes that reset.
+A caller of `recompute_abstract` or `recompute_pipeline` makes the decision by passing
+`reprocessing_decision`: it opens the abstract allowance, or both, and is recorded
+with its time and the consumption it replaced before the document changes. A forced
+ingest under another `config` is recorded as such a decision. The bulk re-abstraction
+job passes its operator's reason. None of them accepts other source bytes.
 An unchanged decision identifier is idempotent and retains consumed or uncertain
 debits. An unapproved maintenance scope change is refused before changing the
 attempt, checkpoints, coverage or artifacts, with a transactional recheck before
@@ -255,7 +260,7 @@ ingest and binds its decision to that configuration and inspected source digest.
 Migration, evidence recovery and stored-passage reindexing open an allowance under
 the configuration ingest would record, so a later recompute finds it compatible.
 Allowances opened by migration backfills before that rule name a bare
-configuration, and are refused as changed until an operator decides.
+configuration, and are refused as changed until a caller gives a reason.
 Durable identity comparisons use canonical JSON, so a database key-order change
 cannot turn metadata reconciliation into an unapproved policy change.
 
