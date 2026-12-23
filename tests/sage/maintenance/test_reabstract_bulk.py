@@ -86,6 +86,9 @@ class RecordingIngestion:
         self._graph.set_status(document_id, self._settles_to)
         return {"status": "reabstract_started", "document_id": document_id}
 
+    def is_processing(self, document_id: str) -> bool:
+        return False
+
 
 @pytest.fixture
 def corpus(make_doc):

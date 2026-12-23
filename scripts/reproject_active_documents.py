@@ -26,7 +26,10 @@ Per-document flow:
    ``source_content_hash``. On mismatch, the source file has drifted
    since original ingest; skip with a warning (override via
    ``--allow-hash-drift``).
-5. Snapshot the document's current ``pipeline_status``.
+5. Take the document over and snapshot its ``pipeline_status``. A document
+   whose abstract is pending or running (``indexing_complete``,
+   ``abstraction_in_progress``) is left alone and counted as failed, because
+   replacing its passages would discard that work.
 6. Call ``IngestionService._stage2_indexing`` to re-chunk (now with the
    heading fix), re-embed, and atomically replace stored chunks. The
    synthetic header chunk is rebuilt as part of Stage 2.
@@ -38,7 +41,8 @@ Per-document flow:
    seam, so a restored successful terminal status clears any
    ``pipeline_error`` the document still carried, exactly as the same
    transition does during ingestion. A restored ``failed`` keeps its
-   recorded error.
+   recorded error. Work that took the document over meanwhile keeps its own
+   status, and the document is counted as failed.
 
 The script does NOT:
 
@@ -277,14 +281,19 @@ async def reproject_vault_with_services(
                 )
                 continue
 
+            # Raises, and is reported below, if an abstract is pending or running.
+            attempt = await content_store.begin_processing_attempt(doc.id, spare_abstraction=True)
             # Snapshot pipeline_status so we can restore terminal states
             # after Stage 2 (which would otherwise mark INDEXING_COMPLETE).
-            prior_status = doc.pipeline_status
+            # Read once the document is ours: it may have settled since listing.
+            taken = await graph.get_document(doc.id)
+            prior_status = taken.pipeline_status if taken is not None else None
 
             # Stage 2: re-chunk (fix), re-embed, atomic replace.
             await ingestion._stage2_indexing(
                 doc.id,
                 projection,
+                attempt,
                 reprocessing_decision=(
                     f"reproject_active_documents:{doc.source_content_hash}:{adapter.VERSION}:"
                     f"{canonical_configuration_hash(json.loads(projection.discovery_evidence.identity.configuration_json))}"
@@ -298,7 +307,9 @@ async def reproject_vault_with_services(
             # store, so the rule that a successful terminal status clears
             # `pipeline_error` holds here as it does in the service.
             if prior_status in TERMINAL_PIPELINE_STATUSES:
-                await ingestion._stamp_pipeline_status(doc.id, prior_status)
+                await ingestion._stamp_pipeline_status(
+                    doc.id, prior_status, expected_attempt=attempt
+                )
             n_done += 1
             print(f"  {label}  ✓")
         except Exception as exc:

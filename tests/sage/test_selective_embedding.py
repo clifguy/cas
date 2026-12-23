@@ -96,8 +96,8 @@ async def test_embedding_admission_is_durable_and_fenced(pg_pool, postgres_graph
         await content.admit_embedding(
             doc.id, newer, identity, "first", 3, max_inputs=2, max_tokens=5
         )
-        == "consumed"
-    )
+        == "limited"
+    ), "a later run is charged again, and the allowance has no room for it"
     assert (
         await content.admit_embedding(
             doc.id, attempt, identity, "stale", 1, max_inputs=2, max_tokens=5
@@ -229,7 +229,7 @@ async def test_inference_failure_keeps_prior_increment_and_full_keyword_scope(
 
         async def embed(self, texts):
             self.calls.append(list(texts))
-            if len(self.calls) == 2:
+            if len(self.calls) == 3:  # The title, then two windows of passages.
                 raise RuntimeError("injected inference failure")
             return await super().embed(texts)
 
@@ -306,13 +306,14 @@ async def test_explicit_keyword_budget_is_independent_of_embedding_and_content(
     service._content_store = content = PostgresContentStore(pg_pool)
     headings = [HeadingNode(1, f"S{i}", f"S{i}", f"authored saffron{i}") for i in range(4)]
     projection = _projection_with_limits(
-        doc, headings, max_excerpts=2, max_tokens=200, max_keyword_characters=30, max_in_flight=1
+        doc, headings, max_excerpts=3, max_tokens=200, max_keyword_characters=30, max_in_flight=1
     )
     await service._stage2_indexing(doc.id, projection)
     stored = await content.get_all_chunks(doc.id)
     assert len(stored) == 4
     assert stored[-1].content.endswith("saffron3")
-    assert len(provider.calls) == 2 and all(len(call) == 1 for call in provider.calls)
+    # The title, then the two passages the rest of the allowance covers.
+    assert len(provider.calls) == 3 and all(len(call) == 1 for call in provider.calls)
     assert sum(provider.count_tokens(text) for call in provider.calls for text in call) <= 200
     assert await content.search_bm25("saffron0")
     assert not await content.search_bm25("saffron3")
@@ -391,9 +392,9 @@ async def test_exact_input_dedup_preserves_distinct_values_and_all_addresses(
         HeadingNode(1, "Operation", "Operation", value)
         for value in ("value alpha", "value beta", "value alpha")
     ]
-    projection = _projection_with_limits(doc, headings, max_excerpts=2)
+    projection = _projection_with_limits(doc, headings, max_excerpts=3)
     await service._stage2_indexing(doc.id, projection)
-    assert len(provider.inputs) == 2
+    assert len(provider.inputs) == 3, "the title and two distinct passages"
 
     assert any("value alpha" in text for text in provider.inputs)
     assert any("value beta" in text for text in provider.inputs)
@@ -405,7 +406,7 @@ async def test_exact_input_dedup_preserves_distinct_values_and_all_addresses(
     assert found[0].matched_chunk_count == 3
     # Recompute under the same source/selection cannot buy additional inference.
     await service._stage2_indexing(doc.id, projection)
-    assert len(provider.inputs) == 2
+    assert len(provider.inputs) == 3
 
 
 async def test_backend_keyword_ceiling_keeps_the_projection_with_honest_scope(
@@ -444,7 +445,7 @@ async def test_backend_keyword_ceiling_keeps_the_projection_with_honest_scope(
     assert not await content.search_bm25("lexeme0000001")
 
 
-async def test_cancellation_retains_content_and_debit_without_replaying_uncertain_inference(
+async def test_cancellation_retains_content_and_debit_and_the_next_run_sends_again(
     pg_pool,
     ingestion_service_no_abstraction,
     graph_store,
@@ -463,8 +464,8 @@ async def test_cancellation_retains_content_and_debit_without_replaying_uncertai
 
         async def embed(self, texts):
             self.calls += 1
-            self.entered.set()
-            if self.calls == 1:
+            if self.calls == 2:  # The title is embedded first.
+                self.entered.set()
                 try:
                     await asyncio.Event().wait()
                 except asyncio.CancelledError:
@@ -480,7 +481,7 @@ async def test_cancellation_retains_content_and_debit_without_replaying_uncertai
     projection = _projection_with_limits(
         doc,
         [HeadingNode(1, "Held", "Held", "authored saffron")],
-        max_excerpts=1,
+        max_excerpts=3,
     )
     task = asyncio.create_task(service._stage2_indexing(doc.id, projection))
     await asyncio.wait_for(provider.entered.wait(), 5)
@@ -494,11 +495,17 @@ async def test_cancellation_retains_content_and_debit_without_replaying_uncertai
     assert coverage.passage_embeddings.counts[0].represented == 0
     assert "embedding_interrupted" in coverage.passage_embeddings.limitations
     await service._stage2_indexing(doc.id, projection)
-    assert provider.calls == 1
+    assert provider.calls == 3
     coverage, _ = await content.read_processing_snapshot(doc.id)
-    assert coverage.passage_embeddings.scope == "limited"
-    assert "embedding_consumed" in coverage.passage_embeddings.limitations
-    assert "embedding_prior_uncertain_work" in coverage.passage_embeddings.limitations
+    assert coverage.passage_embeddings.scope == "complete"
+    assert coverage.passage_embeddings.limitations == []
+    async with pg_pool.connection() as conn:
+        [ledger] = await (
+            await conn.execute(
+                "SELECT embedding_accounting FROM documents WHERE id = %s", (doc.id,)
+            )
+        ).fetchone()
+    assert (len(ledger["inputs"]), ledger["resent"]) == (2, 1), "the lost send stays charged"
 
 
 @pytest.mark.skipif(
@@ -808,6 +815,10 @@ async def test_reindex_keeps_existing_vectors_on_unapproved_scope_change(
     await service._stage2_indexing(doc.id, projection)
     before = await content.read_embedding_vectors(doc.id, [0])
     assert len(before) == 1
+    # The script leaves alone a document whose abstract is still pending.
+    await graph_store.update_document(
+        doc.id, {"pipeline_status": "abstraction_skipped"}, advance_version=False
+    )
     current = await graph_store.get_document(doc.id)
     chunks = await content.get_all_chunks(doc.id)
     calls = list(provider.calls)
@@ -884,7 +895,7 @@ async def test_trial_reads_atomic_sparse_evidence(
     projection = _projection_with_limits(
         doc,
         [HeadingNode(1, f"H{i}", f"H{i}", f"Authored unique value {i}") for i in range(3)],
-        max_excerpts=2,
+        max_excerpts=3,
     )
     await service._stage2_indexing(doc.id, projection)
     evidence = await read_embedding_evidence(content, doc.id, 768)
@@ -930,7 +941,7 @@ async def test_trial_reads_atomic_sparse_evidence(
 
 
 @pytest.mark.parametrize("window", [1, 8])
-async def test_trial_worker_interruption_keeps_fresh_source_debits_and_consumed_medium(
+async def test_trial_worker_interruption_keeps_fresh_source_debits_and_sends_them_again(
     pg_pool, ingestion_service_no_abstraction, tmp_vault_dir, window
 ):
     import asyncio
@@ -1013,7 +1024,7 @@ async def test_trial_worker_interruption_keeps_fresh_source_debits_and_consumed_
     assert interrupted.pipeline_status == "abstraction_interrupted"
     assert fresh.id not in service._inflight
     prior = await read_embedding_evidence(content, fresh.id, provider.dimensions)
-    assert len(prior["embedding_accounting"]["inputs"]) == window
+    assert len(prior["embedding_accounting"]["inputs"]) == window + 1, "the title and one window"
     assert (
         prior["processing_coverage"]["passage_embeddings"]["identity"]["configuration"][
             "selection"
@@ -1035,15 +1046,18 @@ async def test_trial_worker_interruption_keeps_fresh_source_debits_and_consumed_
     old = prior["embedding_accounting"]
     new = final["embedding_accounting"]
     assert old["identity"] == new["identity"] and old["source"] == new["source"] == source_hash
-    assert all(new["inputs"].get(key) == value for key, value in old["inputs"].items())
-    assert new["tokens"] >= old["tokens"]
-    assert not set(submitted) & set(provider.inputs[len(submitted) :])
+    assert all(new["inputs"][key] >= value for key, value in old["inputs"].items())
+    resent = provider.inputs[len(submitted) :]
+    lost = [text for text in submitted if "FRESH_WITNESS" in text]
+    assert len(lost) == window and set(lost) <= set(resent)
+    assert len(resent) == len(set(resent)) == 12, "each input once in a run"
+    assert new["resent"] == window
     assert (
         final["vectors_valid"]
         and final["embedding_coverage_valid"]
         and final["embedding_accounting_valid"]
     )
-    assert final["embedded_passages"] == 12 - window
+    assert final["embedded_passages"] == 12
     assert (
         final["processing_coverage"]["passage_embeddings"]["identity"]["configuration"][
             "selection"

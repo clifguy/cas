@@ -236,9 +236,19 @@ the durable attempt fence. Earlier committed increments survive later failures.
 
 The document's internal source ledger debits before inference. Retry and recompute
 retain consumption, including uncertain interrupted calls, and reuse only positively
-established matching input vectors. Exhaustion or an unapproved scope change records
+established matching input vectors. The ledger records the processing attempt that
+last sent each input. An input whose vector was not stored may be sent once more by
+each later attempt, and is charged again: every send counts toward `max_excerpts` and
+its tokens toward `max_tokens`. Within one attempt it is refused as consumed. An
+entry without a recorded attempt was sent by an earlier one. Limitations about lost
+vectors leave coverage once every selected input has its vector. Exhaustion or an unapproved scope change records
 a limitation rather than opening a transient retry loop. A source hash replacement
-records a new source decision. Changing scope for the same source requires an
+records a new source decision. The document's title and tags are embedded first,
+while indexing is still marked unfinished, so an interruption there resumes indexing.
+One thirty-second of each budget is withheld from passages for later title edits. A
+title without a vector, because the budget is spent, the call failed or the text is
+too long, is reported as `document_title_not_embedded` on `passage_embeddings`.
+Changing scope for the same source requires an
 explicit operator decision, supported by the stored-passage reindex script's
 `--reprocessing-decision` argument; the ledger retains its reason, prior consumption
 and attempt. Omitting it is a conservative retry, and a second completed run consumes
@@ -251,12 +261,16 @@ counts once for the document, whichever allowance recorded it: given again, to e
 operation, it opens neither. The bulk re-abstraction
 job passes its operator's reason. None of them accepts other source bytes.
 An unchanged decision identifier is idempotent and retains consumed or uncertain
-debits. An unapproved maintenance scope change is refused before changing the
+debits. An edit or an artifact rewrite during processing supersedes the running
+attempt, and the resumed work is a new attempt under the same allowances, so repeated
+edits can spend them. An unapproved maintenance scope change is refused before changing the
 attempt, checkpoints, coverage or artifacts, with a transactional recheck before
 replacement. The served `migrate_vault` operator action authorizes its named passage
 backfills; each records a decision bound to the source and adapter transition or
 input bound. Helpers and startup do not infer that authorization. Retrying the same
 transition preserves consumption. Migration tests exercise this actual entry point.
+The stored-passage reindex and reprojection scripts leave alone a document whose
+abstract is pending or running, and name it.
 The explicit reprojection script captures the same inspected effective policy as
 ingest and binds its decision to that configuration and inspected source digest.
 Migration, evidence recovery and stored-passage reindexing open an allowance under

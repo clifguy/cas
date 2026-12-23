@@ -93,7 +93,8 @@ _POLL_INTERVAL_SECONDS = 0.05
 # stop advancing toward a terminal one: a generation that runs long enough
 # outlasts any waiter, and the process holding it can go away mid-flight.
 # Stopping the worker is no longer such a case -- it settles the work it
-# drops at `abstraction_interrupted`, which is terminal -- but a ceiling is
+# drops at `abstraction_interrupted`, which is terminal once no job holds the
+# document -- but a ceiling is
 # still what bounds the wait, because without one the waiter polls a slow
 # document forever, holding the SSE response open with no further events
 # and giving the report-and-return MCP caller nothing to time out against.
@@ -1902,7 +1903,11 @@ class MaintenanceService:
             if doc is None:
                 return _WAIT_MISSING
             status = doc.pipeline_status
-            if status in TERMINAL_PIPELINE_STATUS_VALUES:
+            # An edit interrupts the document only until its job resumes it.
+            resuming = status == PipelineStatus.ABSTRACTION_INTERRUPTED and (
+                self._ingestion.is_processing(document_id)
+            )
+            if status in TERMINAL_PIPELINE_STATUS_VALUES and not resuming:
                 return status
             # Checked after the status read so a document that settled
             # exactly at the deadline is reported as settled rather than

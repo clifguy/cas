@@ -1,0 +1,379 @@
+"""Stopped processing continues from its stored checkpoint.
+
+A title or tag edit replaces text a running job was about to publish, so the job
+loses its attempt. The server that ran it admits the document again. Startup
+recovery does the same for work a restart dropped.
+"""
+
+from __future__ import annotations
+
+import asyncio
+
+import pytest
+
+from sage.models.enums import PipelineStatus, SourceType
+from sage.models.schemas import IngestRequest
+from tests.sage.test_embedding_resend import (
+    TITLE_GAP,
+    _gaps,
+    _idle,
+    _queue,
+    _retitle,
+    _title_embedded,
+    _vectors,
+)
+from tests.sage.test_embedding_resend import shipped as _shipped
+from tests.sage.test_embedding_resend import vault as _shared_vault
+
+pytestmark = pytest.mark.asyncio
+
+vault = _shared_vault
+shipped = _shipped
+
+COMPLETE = PipelineStatus.ABSTRACTION_COMPLETE
+
+
+@pytest.fixture(autouse=True)
+def links(vault, monkeypatch, shipped):
+    """Record each document whose mentions are linked."""
+    linked = []
+
+    async def link(document_id):
+        linked.append(document_id)
+
+    monkeypatch.setattr(vault.ingestion, "_infer_identifier_mention_edges", link)
+    return linked
+
+
+async def _document(vault, document_id):
+    return await vault.graph_store.get_document(document_id)
+
+
+async def _only(vault):
+    [doc] = await vault.graph_store.list_all_documents()
+    return doc
+
+
+def _when_generating(vault, action):
+    """Run ``action`` once, inside each abstract call it is given a turn in."""
+    generate = vault.abstraction.generate_abstract
+
+    async def generating(*args, **kwargs):
+        result = await generate(*args, **kwargs)
+        await action(vault.abstraction.calls)
+        return result
+
+    vault.abstraction.generate_abstract = generating
+
+
+async def _hold_abstract(vault):
+    """Queue a document and stop the server while its abstract is generated."""
+    entered = asyncio.Event()
+
+    async def hold(call):
+        if call == 1:
+            entered.set()
+            await asyncio.Future()
+
+    _when_generating(vault, hold)
+    document_id = await _queue(vault)
+    await asyncio.wait_for(entered.wait(), 10)
+    await vault.ingestion.stop_worker()
+    assert await vault.graph_store.get_processing_stage(document_id) == "abstraction"
+    return document_id
+
+
+async def _lose_a_vector(vault, document_id, limitation="embedding_failed"):
+    async with vault.store._pool.connection() as conn:
+        await conn.execute(
+            "UPDATE chunks SET embedding = NULL WHERE document_id = %s AND chunk_index = 1",
+            (document_id,),
+        )
+        await conn.execute(
+            "UPDATE documents SET processing_coverage = jsonb_set(processing_coverage, "
+            "'{passage_embeddings,limitations}', to_jsonb(%s::text[])) WHERE id = %s",
+            ([limitation], document_id),
+        )
+
+
+# --- Startup recovery --------------------------------------------------------
+
+
+async def test_a_run_resumed_after_indexing_links_mentions(vault, links):
+    document_id = await _hold_abstract(vault)
+    links.clear()
+    assert await vault.ingestion.recover_incomplete_documents() == 1
+    assert (await _idle(vault, document_id)).pipeline_status == COMPLETE
+    assert links == [document_id]
+
+
+async def test_recompute_abstract_links_nothing(vault, links):
+    document_id = await _queue(vault)
+    await _idle(vault, document_id)
+    links.clear()
+    await vault.ingestion.reabstract(document_id)
+    await _idle(vault, document_id)
+    assert vault.abstraction.calls == 2 and links == []
+
+
+async def test_recovery_leaves_a_document_finished_after_it_was_listed(vault, monkeypatch):
+    document_id = await _queue(vault)
+    finished = await _idle(vault, document_id)
+    listed = finished.model_copy(update={"pipeline_status": PipelineStatus.ABSTRACTION_IN_PROGRESS})
+
+    async def stale_listing():
+        return [listed]
+
+    monkeypatch.setattr(vault.graph_store, "list_all_documents", stale_listing)
+    assert await vault.ingestion.recover_incomplete_documents() == 0
+    assert await _document(vault, document_id) == finished
+    assert document_id not in vault.ingestion._inflight
+
+
+@pytest.mark.parametrize("limitation", ["embedding_failed", "embedding_consumed", TITLE_GAP])
+async def test_recovery_of_a_pending_abstract_restores_lost_vectors(vault, limitation):
+    document_id = await _hold_abstract(vault)
+    await _lose_a_vector(vault, document_id, limitation)
+    vault.embedder.embedded.clear()
+    assert await vault.ingestion.recover_incomplete_documents() == 1
+    assert (await _idle(vault, document_id)).pipeline_status == COMPLETE
+    assert await _vectors(vault, document_id) == (2, 2)
+    assert len(vault.embedder.embedded) == 1
+
+
+async def test_recovery_does_not_index_again_for_a_budget_limit(vault):
+    document_id = await _hold_abstract(vault)
+    await _lose_a_vector(vault, document_id, "embedding_limited")
+    before = await _document(vault, document_id)
+    assert await vault.ingestion.recover_incomplete_documents() == 1
+    after = await _idle(vault, document_id)
+    assert after.pipeline_status == COMPLETE
+    assert after.projected_at == before.projected_at
+
+
+@pytest.mark.parametrize("cause", ["adapter", "source"])
+async def test_recovery_completes_the_abstract_when_vectors_cannot_be_restored(
+    vault, monkeypatch, cause
+):
+    document_id = await _hold_abstract(vault)
+    await _lose_a_vector(vault, document_id)
+    before = await vault.store.get_all_chunks(document_id)
+    if cause == "adapter":
+        adapter = type(vault.ingestion.registered_adapters[SourceType.MARKDOWN])
+        monkeypatch.setattr(adapter, "VERSION", "99.0.0")
+    else:
+
+        async def unreadable(*_args, **_kwargs):
+            raise ConnectionError("source store unavailable")
+
+        monkeypatch.setattr("sage.services.ingestion._run_inspected_projection", unreadable)
+    # A restart before the work is reached leaves the same choice open.
+    monkeypatch.setattr(vault.ingestion, "_enqueue_abstraction_job", lambda job: None)
+    assert await vault.ingestion.recover_incomplete_documents() == 1
+    vault.ingestion._inflight.clear()
+    monkeypatch.undo()
+    if cause == "adapter":
+        monkeypatch.setattr(adapter, "VERSION", "99.0.0")
+    else:
+        monkeypatch.setattr("sage.services.ingestion._run_inspected_projection", unreadable)
+    stages = []
+
+    async def generating(_call):
+        stages.append(await vault.graph_store.get_processing_stage(document_id))
+
+    _when_generating(vault, generating)
+    assert await vault.ingestion.recover_incomplete_documents() == 1
+    after = await _idle(vault, document_id)
+    assert (after.pipeline_status, after.pipeline_error) == (COMPLETE, None)
+    assert after.semantic_abstract
+    assert stages == ["abstraction"], "a retry must not index from a source it cannot read"
+    assert await vault.store.get_all_chunks(document_id) == before
+
+
+# --- An edit during processing -----------------------------------------------
+
+
+@pytest.mark.parametrize("inline", [False, True], ids=["queued", "inline"])
+@pytest.mark.parametrize("edits", [1, 2])
+@pytest.mark.parametrize("stage", ["title", "passages", "abstract"])
+async def test_an_edit_during_processing_is_resumed(vault, links, stage, edits, inline):
+    left = list(range(edits))
+
+    async def edit():
+        if left:
+            await _retitle(vault, (await _only(vault)).id, f"Edited {left.pop()}")
+
+    async def embedding():
+        passages = any("Part saffron" in text for text in vault.embedder.embedded)
+        if passages == (stage == "passages"):
+            await edit()
+
+    async def generating(_call):
+        await edit()
+
+    if stage == "abstract":
+        _when_generating(vault, generating)
+    else:
+        vault.embedder.during_embed = embedding
+    document_id = await _queue(vault, inline=inline)
+    doc = await _idle(vault, document_id)
+    assert left == [], "control: every edit must land during processing"
+    assert (doc.pipeline_status, doc.pipeline_error) == (COMPLETE, None)
+    assert doc.title == "Edited 0" and doc.semantic_abstract
+    assert await _vectors(vault, document_id) == (2, 2)
+    assert await _gaps(vault, document_id) == []
+    assert document_id in links
+    # An edit after indexing does not repeat it, so the title waits for a recompute.
+    assert await _title_embedded(vault, document_id) is (stage != "abstract")
+    assert vault.abstraction.calls == (1 + edits if stage == "abstract" else 1)
+    assert document_id not in vault.ingestion._inflight
+
+
+async def test_edits_that_spend_the_abstract_allowance_end_as_failed(vault):
+    async def edit(call):
+        await _retitle(vault, (await _only(vault)).id, f"Edited {call}")
+
+    _when_generating(vault, edit)
+    document_id = await _queue(vault)
+    doc = await _idle(vault, document_id)
+    assert vault.abstraction.calls == 3
+    assert doc.pipeline_status == PipelineStatus.FAILED
+    assert "spent" in doc.pipeline_error and doc.semantic_abstract is None
+
+
+async def test_a_resumed_document_reads_as_in_progress(vault):
+    seen = []
+
+    async def edit(call):
+        doc = await _only(vault)
+        seen.append(doc.pipeline_status)
+        if call == 1:
+            await _retitle(vault, doc.id, "Edited")
+
+    _when_generating(vault, edit)
+    await _idle(vault, await _queue(vault))
+    assert seen == [PipelineStatus.ABSTRACTION_IN_PROGRESS] * 2
+
+
+async def test_a_newer_run_is_not_taken_over(vault):
+    """The edit and a newer admission both land before the old job looks."""
+    admitted = []
+
+    async def replace(call):
+        doc = await _only(vault)
+        if call > 1:
+            return
+        await _retitle(vault, doc.id, "Edited")
+        newer = await vault.graph_store.update_document(
+            doc.id,
+            {"pipeline_status": "projection_complete"},
+            advance_version=False,
+            processing_stage="indexing",
+        )
+        admitted.append(newer)
+
+    _when_generating(vault, replace)
+    document_id = await _queue(vault)
+    while document_id in vault.ingestion._inflight:
+        await asyncio.sleep(0.01)
+    assert await _document(vault, document_id) == admitted[0]
+    assert vault.abstraction.calls == 1
+
+
+async def test_a_document_whose_source_changed_is_not_resumed(vault):
+    async def replace(_call):
+        doc = await _only(vault)
+        await vault.graph_store.update_document(doc.id, {"source_content_hash": "sha256:other"})
+        await _retitle(vault, doc.id, "Edited")
+
+    _when_generating(vault, replace)
+    document_id = await _queue(vault)
+    while document_id in vault.ingestion._inflight:
+        await asyncio.sleep(0.01)
+    doc = await _document(vault, document_id)
+    assert doc.pipeline_status == PipelineStatus.ABSTRACTION_INTERRUPTED
+    assert vault.abstraction.calls == 1
+
+
+async def test_an_edit_does_not_widen_recompute_abstract_to_indexing(vault, links):
+    document_id = await _queue(vault)
+    await _idle(vault, document_id)
+    await _lose_a_vector(vault, document_id)
+    links.clear()
+    vault.embedder.embedded.clear()
+
+    async def edit(call):
+        if call == 2:
+            await _retitle(vault, document_id, "Edited")
+
+    _when_generating(vault, edit)
+    await vault.ingestion.reabstract(document_id)
+    assert (await _idle(vault, document_id)).pipeline_status == COMPLETE
+    assert vault.abstraction.calls == 3, "control: the edit interrupted the abstract"
+    assert links == [] and vault.embedder.embedded == []
+
+
+async def test_two_servers_do_not_both_resume(vault, monkeypatch):
+    """The check and the admission are one write, so the second one is refused."""
+    stamp = vault.ingestion._stamp_pipeline_status
+    raced = []
+
+    async def racing(document_id, status, *args, **kwargs):
+        if "expected_admission_attempt" in kwargs and not raced:
+            raced.append(
+                await vault.graph_store.update_document(
+                    document_id,
+                    {"pipeline_status": "projection_complete"},
+                    advance_version=False,
+                    processing_stage="indexing",
+                )
+            )
+        return await stamp(document_id, status, *args, **kwargs)
+
+    monkeypatch.setattr(vault.ingestion, "_stamp_pipeline_status", racing)
+
+    async def edit(_call):
+        await _retitle(vault, (await _only(vault)).id, "Edited")
+
+    _when_generating(vault, edit)
+    document_id = await _queue(vault)
+    while document_id in vault.ingestion._inflight:
+        await asyncio.sleep(0.01)
+    assert await _document(vault, document_id) == raced[0]
+
+
+async def test_a_stopping_server_does_not_resume(vault):
+    entered = asyncio.Event()
+
+    async def edit_then_hold(_call):
+        await _retitle(vault, (await _only(vault)).id, "Edited")
+        entered.set()
+        await asyncio.Future()
+
+    _when_generating(vault, edit_then_hold)
+    document_id = await _queue(vault)
+    await asyncio.wait_for(entered.wait(), 10)
+    await vault.ingestion.stop_worker()
+    doc = await _document(vault, document_id)
+    assert doc.pipeline_status == PipelineStatus.ABSTRACTION_INTERRUPTED
+    assert vault.abstraction.calls == 1
+    assert document_id not in vault.ingestion._inflight
+
+
+async def test_an_edit_after_a_forced_reingest_is_resumed(vault):
+    document_id = await _queue(vault)
+    await _idle(vault, document_id)
+    pending = [True]
+
+    async def edit(_call):
+        if pending:
+            pending.pop()
+            await _retitle(vault, document_id, "Edited")
+
+    _when_generating(vault, edit)
+    await vault.ingestion.ingest(
+        IngestRequest(source="a.md", source_type=SourceType.MARKDOWN, force=True),
+        wait_for_pipeline=False,
+    )
+    doc = await _idle(vault, document_id)
+    assert not pending and doc.pipeline_status == COMPLETE

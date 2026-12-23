@@ -154,11 +154,11 @@ class PipelineStatus(StrEnum):
 
     `abstraction_interrupted` records abstraction work that was dropped
     before publication: its queue was stopped or an artifact rewrite
-    superseded its attempt. It is terminal because nothing is left running
-    to advance the document, and it is not a success -- `pipeline_error`
-    carries the cause. Unlike the other non-success terminal status it
-    says nothing about the document or the provider, so startup recovery
-    re-enqueues it where it leaves `failed` alone.
+    superseded its attempt. It is not a success -- `pipeline_error` carries
+    the cause. Unlike the other non-success terminal status it says nothing
+    about the document or the provider, so the work is taken up again where
+    `failed` is left alone: at once by the server that was running it when an
+    edit superseded it, and otherwise by startup recovery.
     """
 
     PROJECTION_COMPLETE = "projection_complete"
@@ -377,6 +377,11 @@ TERMINAL_PIPELINE_STATUSES: frozenset[PipelineStatus] = frozenset(
         PipelineStatus.ABSTRACTION_INTERRUPTED,
         PipelineStatus.FAILED,
     }
+)
+
+# The passages are stored and the abstract that reads them is pending or running.
+ABSTRACTION_UNDERWAY_STATUSES: frozenset[PipelineStatus] = frozenset(
+    {PipelineStatus.INDEXING_COMPLETE, PipelineStatus.ABSTRACTION_IN_PROGRESS}
 )
 
 # The same set as raw ``pipeline_status`` strings. Every consumer that

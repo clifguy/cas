@@ -120,7 +120,11 @@ async def test_recovery_publishes_the_requested_generation_without_repeating_com
             )
         release.set()
         await drain_abstraction_queue(service)
-    if interruption != "none":
+    if interruption == "metadata":
+        # The service that was stopped by the edit has already resumed.
+        assert await service.recover_incomplete_documents() == 0
+        assert len(project_calls) == (0 if entry == "reabstract" else 2 if stage == 2 else 1)
+    if interruption == "shutdown":
         interrupted = await service._store.get_document(document_id)
         assert interrupted.pipeline_status.value == "abstraction_interrupted"
         # A fresh owner has neither the old projection nor any stage-selection memory.

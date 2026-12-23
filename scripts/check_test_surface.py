@@ -209,6 +209,41 @@ KNOWN_TEST_REMOVALS: Final[dict[str, str]] = {
     "test_confirming_a_staged_supersedes_leaves_the_predecessor_lifecycle_unchanged": (
         "Replaced by test_staged_supersedes_confirmation_leaves_chain_and_lifecycle_untouched"
     ),
+    "tests/sage/test_selective_embedding.py::"
+    "test_cancellation_retains_content_and_debit_without_replaying_uncertain_inference": (
+        "The next run now sends it, in "
+        "test_cancellation_retains_content_and_debit_and_the_next_run_sends_again"
+    ),
+    **{
+        "tests/sage/test_selective_embedding.py::"
+        f"test_trial_worker_interruption_keeps_fresh_source_debits_and_consumed_medium[{n}]": (
+            "Resending is now allowed, in "
+            "test_trial_worker_interruption_keeps_fresh_source_debits_and_sends_them_again"
+        )
+        for n in (1, 8)
+    },
+    **{
+        "tests/sage/test_processing_execution.py::"
+        f"test_metadata_during_active_processing_settles_the_owned_attempt[{stage}-patch{n}]": (
+            "The job now resumes, in "
+            "test_metadata_during_active_processing_resumes_the_owned_attempt"
+        )
+        for stage in ("initial_index", "replacement_index", "abstract")
+        for n in (0, 1)
+    },
+    **{
+        "tests/sage/test_processing_execution.py::"
+        "test_inline_invalidation_returns_interruption_without_obsolete_failure_stamp"
+        f"[{error}]": (
+            "The call now resumes, in "
+            "test_inline_invalidation_resumes_without_obsolete_failure_stamp"
+        )
+        for error in (False, True)
+    },
+    "tests/sage/test_processing_execution.py::"
+    "test_interruption_report_does_not_infer_provider_failure_from_supersession": (
+        "Covered by test_a_sweep_reports_an_interruption_only_once_nothing_resumes_it"
+    ),
     **{
         "tests/sage/test_graph_store_seam.py::"
         + name: "Only the vault storage provisioner counts edge type uses, outside the graph port"
