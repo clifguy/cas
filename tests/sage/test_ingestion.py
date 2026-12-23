@@ -14,10 +14,11 @@ import re
 import shutil
 from datetime import datetime, timezone
 from pathlib import Path
+from unittest.mock import AsyncMock
 
 import pytest
 
-from sage.adapters.interfaces import Chunk, DocumentSurface
+from sage.adapters.interfaces import Chunk, DocumentSurface, EmbeddingScopeChangedError
 from sage.adapters.stubs import SeededEmbeddingProvider, StubEmbeddingProvider
 from sage.api.errors import (
     DuplicateContentError,
@@ -2664,11 +2665,20 @@ async def test_recompute_pipeline_does_not_stamp_an_adapter_it_refuses(
 async def test_recovery_re_projection_stamps_the_adapter_version(
     tmp_vault_dir, ingestion_service, graph_store
 ):
-    """The recovery path's re-projection stamps the adapter that re-projected."""
+    """The recovery path's re-projection stamps the adapter that re-projected.
+
+    Unless the document's allowance belongs to the earlier adapter: the passages
+    then cannot be replaced, and the version goes on naming the one that made them.
+    """
     doc_id = await _ingested_by_an_earlier_adapter(
         tmp_vault_dir, ingestion_service, graph_store, "samples/stamp_recovery.md"
     )
 
+    with pytest.raises(EmbeddingScopeChangedError):
+        await ingestion_service._reproject_from_source(doc_id)
+    assert (await graph_store.get_document(doc_id)).adapter_version == "0.0.1"
+
+    ingestion_service._content_store.embedding_scope_is_compatible = AsyncMock(return_value=True)
     projection = await ingestion_service._reproject_from_source(doc_id)
 
     assert projection.adapter_version == MarkdownAdapter.VERSION

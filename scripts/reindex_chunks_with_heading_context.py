@@ -27,9 +27,11 @@ from __future__ import annotations
 import argparse
 import asyncio
 import sys
+from collections.abc import Awaitable, Callable
 from datetime import datetime, timedelta, timezone
 
 from sage.mcp_init import bind_process_stack_config, initialize_services
+from sage.models.schemas import Document
 from sage.services.selective_embedding import reindex_passages
 from sage.vault_management import load_vault_config_by_id
 
@@ -45,6 +47,7 @@ async def reindex_with_services(
     graph,
     store,
     embedder,
+    configuration_for: Callable[[Document], Awaitable[dict]],
     execute: bool,
     batch_size: int,
     label: str = "vault",
@@ -105,6 +108,7 @@ async def reindex_with_services(
             embedder,
             doc,
             chunks,
+            configuration=await configuration_for(doc),
             decision=reprocessing_decision,
         )
 
@@ -166,6 +170,7 @@ async def reindex_vault(
             store=services.content_store,
             # NomicEmbeddingProvider constructed by initialize_services.
             embedder=services.ingestion_service._embedding,
+            configuration_for=services.ingestion_service.passage_configuration,
             execute=execute,
             batch_size=batch_size,
             label=vault_id,

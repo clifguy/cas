@@ -258,7 +258,7 @@ def _codes_and_tags_conflict(
                 "type. Detail carries `document_id`, `existing_source_type` and "
                 "`source_type`.\n\n"
                 "`processing_allowance_unavailable`: `force: true` and the "
-                "document's embedding allowance was opened for another adapter "
+                "document's embedding or abstract allowance was opened for another adapter "
                 "version or configuration, including another `config`. The "
                 "document is unchanged. Detail carries `document_id`, "
                 "`allowance` and `reason`.\n\n"

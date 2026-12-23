@@ -174,7 +174,7 @@ async def recompute_abstract(
                 "in-flight call's ISO 8601 `start_time`.\n\n"
                 "`processing_allowance_unavailable`: the retained bytes, the "
                 "adapter version or the effective configuration are not those "
-                "the document's embedding allowance was opened for. The "
+                "the document's embedding or abstract allowance was opened for. The "
                 "document is unchanged and repeating the call is refused again. "
                 "Detail carries `document_id`, `allowance` and `reason`.\n\n"
                 "`vault_migration_in_flight`: `migrate_vault` is running on this "

@@ -926,7 +926,7 @@ paths:
 
 
             `processing_allowance_unavailable`: `force: true` and the
-            document's embedding allowance was opened for another adapter
+            document's embedding or abstract allowance was opened for another adapter
             version or configuration, including another `config`. The
             document is unchanged. Detail carries `document_id`, `allowance`
             and `reason`.
@@ -3407,7 +3407,7 @@ paths:
         `get_document`, as one bounded wait: `abstraction_complete` or
         `abstraction_skipped` on success, `failed` with `pipeline_error`
         populated, or `abstraction_interrupted`, which the next server start
-        re-runs. A run the abstract allowance does not cover keeps the served
+        re-runs. A run with a spent abstract allowance keeps the served
         abstract and says so in `abstraction_evidence` coverage. A document
         left in `indexing_in_progress` or
         `abstraction_in_progress` after a process restart never reaches a
@@ -3476,7 +3476,7 @@ paths:
 
             `processing_allowance_unavailable`: the retained bytes, the
             adapter version or the effective configuration are not those the
-            document's embedding allowance was opened for. The document is
+            document's embedding or abstract allowance was opened for. The document is
             unchanged and repeating the call is refused again. Detail
             carries `document_id`, `allowance` and `reason`.
 

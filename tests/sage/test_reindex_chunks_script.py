@@ -26,6 +26,10 @@ from scripts.reindex_chunks_with_heading_context import reindex_with_services
 _DOC_ID_RE = re.compile(r"^[0-9a-f]{8}_[a-z0-9_]+$")
 
 
+async def _no_configuration(_doc):
+    return {}
+
+
 def _id(name: str) -> str:
     """Translate a short test name to a shape-conformant document ID.
 
@@ -86,6 +90,7 @@ async def test_completed_reindex_second_run_is_an_exact_noop(graph_store, stub_c
     embedder = _RecordingEmbedder()
     assert (
         await reindex_with_services(
+            configuration_for=_no_configuration,
             graph=graph_store,
             store=stub_content_store,
             embedder=embedder,
@@ -99,6 +104,7 @@ async def test_completed_reindex_second_run_is_an_exact_noop(graph_store, stub_c
     assert calls == 1
     assert (
         await reindex_with_services(
+            configuration_for=_no_configuration,
             graph=graph_store,
             store=stub_content_store,
             embedder=embedder,
@@ -162,6 +168,7 @@ async def test_reindex_replaces_embeddings_with_heading_context_combined_text(
 
     embedder = _RecordingEmbedder()
     rc = await reindex_with_services(
+        configuration_for=_no_configuration,
         graph=graph_store,
         store=stub_content_store,
         embedder=embedder,
@@ -208,6 +215,7 @@ async def test_reindex_selects_documents_by_chunks_not_version(graph_store, stub
 
     embedder = _RecordingEmbedder()
     rc = await reindex_with_services(
+        configuration_for=_no_configuration,
         graph=graph_store,
         store=stub_content_store,
         embedder=embedder,
@@ -236,6 +244,7 @@ async def test_reindex_dry_run_does_not_mutate(graph_store, stub_content_store):
 
     embedder = _RecordingEmbedder()
     rc = await reindex_with_services(
+        configuration_for=_no_configuration,
         graph=graph_store,
         store=stub_content_store,
         embedder=embedder,
@@ -261,6 +270,7 @@ async def test_reindex_skips_documents_with_no_chunks(graph_store, stub_content_
 
     embedder = _RecordingEmbedder()
     rc = await reindex_with_services(
+        configuration_for=_no_configuration,
         graph=graph_store,
         store=stub_content_store,
         embedder=embedder,
@@ -296,6 +306,7 @@ async def test_reindex_preserves_chunk_doc_type(graph_store, stub_content_store)
 
     embedder = _RecordingEmbedder()
     rc = await reindex_with_services(
+        configuration_for=_no_configuration,
         graph=graph_store,
         store=stub_content_store,
         embedder=embedder,
@@ -334,6 +345,7 @@ async def test_reindex_reembeds_whatever_the_source_type(graph_store, stub_conte
 
     embedder = _RecordingEmbedder()
     rc = await reindex_with_services(
+        configuration_for=_no_configuration,
         graph=graph_store,
         store=stub_content_store,
         embedder=embedder,

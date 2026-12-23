@@ -929,6 +929,9 @@ class IngestionService:
         its attempts.
         """
         document_id = job.document_id
+        if (claim := self._inflight.get(document_id)) is not None:
+            # Left by an earlier job that shared this claim.
+            claim.generation_error = None
         max_attempts = min(
             self._config.abstraction.max_attempts, self._config.abstraction.max_generation_calls
         )
@@ -958,16 +961,25 @@ class IngestionService:
                             cause,
                             expected_attempt=job.processing_attempt,
                         )
-                    elif not await self._keep_served_abstract(
-                        document_id, job.processing_attempt, exc
-                    ):
-                        await self._stamp_abstraction_failed(
-                            document_id,
-                            attempt,
-                            exc,
-                            retried=False,
-                            expected_attempt=job.processing_attempt,
-                        )
+                        return
+                    failure: Exception = exc
+                    try:
+                        if await self._keep_served_abstract(
+                            document_id, job.processing_attempt, exc
+                        ):
+                            return
+                    except _SupersededProcessing:
+                        raise
+                    except Exception as lost:
+                        logger.exception("could not keep the abstract of %s", document_id)
+                        failure = lost
+                    await self._stamp_abstraction_failed(
+                        document_id,
+                        attempt,
+                        failure,
+                        retried=False,
+                        expected_attempt=job.processing_attempt,
+                    )
                     return
                 except (NonRetryableAbstractionError, EmbeddingScopeChangedError) as exc:
                     # Deterministic in the input: every remaining attempt would
@@ -3937,39 +3949,56 @@ class IngestionService:
             ProcessingAllowanceUnavailableError: the allowance is spent, or was
                 opened for a different processing scope.
         """
+        decision = await self._abstract_decision(doc, package)
+        if decision in ("limited", "scope_changed"):
+            raise ProcessingAllowanceUnavailableError(
+                doc.id, "abstract", "spent" if decision == "limited" else "changed"
+            )
+
+    async def _abstract_decision(self, doc: Document, package: EvidencePackage | None) -> str:
+        """What the abstract allowance would answer the next generation, unspent."""
         # The attempt the admitted work would run under is part of its input.
         prepared = self._prepare_generation(
             package, doc.doc_type, doc.processing_coverage.attempt + 1
         )
         if not prepared.provider_text:
-            return
-        decision = await self._content_store.abstraction_admission(
+            return "admitted"
+        return await self._content_store.abstraction_admission(
             doc.id,
             prepared.request.identity,
             prepared.input_tokens,
             prepared.target_tokens,
             **self._abstract_limits(),
         )
-        if decision in ("limited", "scope_changed"):
-            raise ProcessingAllowanceUnavailableError(
-                doc.id, "abstract", "spent" if decision == "limited" else "changed"
-            )
 
     async def _refuse_uncovered_indexing(self, doc: Document, projection: ProjectionResult) -> None:
-        """Refuse to index a projection the embedding allowance was not opened for.
+        """Refuse to process a projection the document's allowances were not opened for.
 
-        Only the scope is compared. A spent embedding allowance does not refuse:
-        passages keep the vectors they have, and coverage records the rest.
+        Only the scopes are compared. A spent embedding allowance does not
+        refuse: passages keep the vectors they have, and coverage records the
+        rest. Nor does a spent abstract one: the served abstract is kept. One
+        opened for another scope does, because the abstract it would keep was
+        made from something else.
 
         Raises:
-            ProcessingAllowanceUnavailableError: the allowance was opened for
-                another adapter version, configuration or embedder.
+            ProcessingAllowanceUnavailableError: an allowance was opened for
+                another adapter version, configuration, limit or embedder.
         """
+        if not await self._embedding_scope_covers(doc, projection):
+            raise ProcessingAllowanceUnavailableError(doc.id, "embedding", "changed")
+        if (
+            self._config.abstraction.enabled
+            and projection.text.strip()
+            and await self._abstract_decision(doc, projection.discovery_evidence) == "scope_changed"
+        ):
+            raise ProcessingAllowanceUnavailableError(doc.id, "abstract", "changed")
+
+    async def _embedding_scope_covers(self, doc: Document, projection: ProjectionResult) -> bool:
+        """Whether the document's embedding allowance was opened for this projection."""
         selection = await _run_passage_work(
             lambda: select_passages([], projection, self._embedding, doc.source_content_hash)
         )
-        if not await self._content_store.embedding_scope_is_compatible(doc.id, selection.identity):
-            raise ProcessingAllowanceUnavailableError(doc.id, "embedding", "changed")
+        return await self._content_store.embedding_scope_is_compatible(doc.id, selection.identity)
 
     async def _keep_served_abstract(
         self, document_id: str, attempt: int, refusal: AbstractAllowanceUnavailable
@@ -3980,8 +4009,12 @@ class IngestionService:
         that made it, and coverage records that this run did not make another.
 
         Returns:
-            False when the document has no abstract to keep.
+            False when the document has no abstract to keep, or the allowance
+            was opened for another scope: the abstract made under it does not
+            describe this run.
         """
+        if refusal.reason != "spent":
+            return False
         doc = await self._store.get_document(document_id)
         if doc is None or not doc.semantic_abstract:
             return False
@@ -3990,7 +4023,7 @@ class IngestionService:
             update={
                 "scope": "limited",
                 "limitations": [
-                    f"abstract_not_regenerated_allowance_{refusal.reason}",
+                    "abstract_not_regenerated_allowance_spent",
                     *evidence.limitations,
                 ][:16],
             }
@@ -4118,7 +4151,7 @@ class IngestionService:
                 queued or in flight for this document_id.
             ProcessingAllowanceUnavailableError: the retained bytes, adapter
                 version or configuration are not those the document's embedding
-                allowance was opened for.
+                or abstract allowance was opened for.
         """
         doc = await self._store.get_document(document_id)
         if doc is None:
@@ -4247,6 +4280,10 @@ class IngestionService:
                 projection = await _run_inspected_projection(
                     adapter, project_path, merged_config, source_hash=doc.source_content_hash
                 )
+        if not await self._embedding_scope_covers(doc, projection):
+            # Before the stamp: the served passages stay, and so does the
+            # version of the adapter that made them.
+            raise EmbeddingScopeChangedError
         now = datetime.now(timezone.utc)
         await self._stamp_pipeline_status(
             document_id,
@@ -5203,7 +5240,7 @@ class IngestionService:
                 self._embedding,
                 doc,
                 divided,
-                configuration=await self._passage_configuration(doc),
+                configuration=await self.passage_configuration(doc),
                 decision=(
                     f"{reprocessing_decision}:{doc.source_content_hash}:{self._embedding.max_input_tokens}"
                     if reprocessing_decision is not None
@@ -5212,7 +5249,7 @@ class IngestionService:
             )
             return True
 
-    async def _passage_configuration(self, doc: Document) -> dict:
+    async def passage_configuration(self, doc: Document) -> dict:
         """The configuration a document's stored passages were made under.
 
         Its stored evidence recorded that. A document without any predates the

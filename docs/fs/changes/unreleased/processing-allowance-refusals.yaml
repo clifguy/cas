@@ -8,7 +8,7 @@ summary: >-
   reabstract_requires_recompute when only a full recompute can help; and a forced
   ingest naming another source type than the document's answers 409
   force_reingest_source_type_mismatch. A recompute whose abstract allowance alone
-  is spent or changed rebuilds the passages and keeps the served abstract. Every
+  is spent rebuilds the passages and keeps the served abstract. Every
   path that opens an allowance now records the configuration ingest records.
 for_callers: >-
   Treat processing_allowance_unavailable as final for the call as made: the
@@ -18,6 +18,5 @@ for_callers: >-
   under. On reabstract_requires_recompute call recompute_pipeline. After a
   recompute, abstraction_complete can mean the previous abstract was kept; the
   document's abstraction_evidence coverage then lists
-  abstract_not_regenerated_allowance_spent or
-  abstract_not_regenerated_allowance_changed. A document whose passages
+  abstract_not_regenerated_allowance_spent. A document whose passages
   migrate_vault rewrote before this release may be refused as changed.

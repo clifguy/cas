@@ -379,12 +379,11 @@ additional startup probe; direct legacy adapter calls retain their probe behavio
 
 The same rules are asked, without reserving anything, before a call is admitted.
 `recompute_abstract` refuses a spent or changed abstract allowance, and
-`recompute_pipeline` and a forced re-ingest refuse a changed embedding scope, with
+`recompute_pipeline` and a forced re-ingest refuse either allowance's changed scope, with
 `processing_allowance_unavailable` and no change to the document. The atomic
-reservation stays the authority. A pipeline run that may rebuild passages but not
-generate keeps the served abstract, ends at `abstraction_complete`, and records
-`abstract_not_regenerated_allowance_spent` or `..._changed` in
-`abstraction_evidence`. With no abstract to keep it ends at `failed`. A provider
+reservation stays the authority. A pipeline run whose abstract allowance is spent
+rebuilds passages, keeps the served abstract, ends at `abstraction_complete`, and
+records `abstract_not_regenerated_allowance_spent` in `abstraction_evidence`. With no abstract to keep it ends at `failed`. A provider
 failure earlier in the same run is reported in place of the refusal its retry met.
 
 The bounded package is persisted separately from passages in
