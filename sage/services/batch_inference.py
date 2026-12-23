@@ -159,6 +159,9 @@ class EdgePlan:
     # it, so that it does not hold the place of a document that exists.
     unsettled_files: set[str] = field(default_factory=set)
     replan_chains: Callable[[set[str]], EdgePlan] | None = None
+    # Distinguish an already superseded predecessor in a historical repair
+    # from one another writer superseded while the files were ingesting.
+    planned_states: dict[str, str] = field(default_factory=dict)
 
     def without(self, failed: set[str]) -> EdgePlan:
         """This plan, with its version chains planned as if ``failed`` had not been sent."""
@@ -168,6 +171,7 @@ class EdgePlan:
         return EdgePlan(
             edges=chains.edges + [e for e in self.edges if e.method != "version_chain"],
             removals=chains.removals,
+            planned_states=self.planned_states,
             warnings=chains.warnings
             + [w for w in self.warnings if w.reason != "version_order_undetermined"],
         )
@@ -420,8 +424,6 @@ class EdgeInferenceEngine:
             versioned = [it for it in group if it.parsed.version is not None]
             if not versioned:
                 continue  # all versionless
-            if len(group) < 2:
-                continue
 
             sorted_group, unplaced = _place_members(group, existing_edges)
             versions = {normalize_version(it.parsed.version or "") for it in group}
@@ -667,7 +669,7 @@ async def plan_batch_edges(
             candidate_docs.append(doc)
 
     existing_items: list[InferenceItem] = []
-    existing_chain_doc_ids: list[str] = []
+    planned_states: dict[str, str] = {}
     for doc in list(active_docs) + candidate_docs:
         doc_chain_key = (
             doc.title.lower() if doc.title else "",
@@ -690,27 +692,28 @@ async def plan_batch_edges(
                 )
             )
             if in_repair_scope:
-                existing_chain_doc_ids.append(doc.id)
+                planned_states[doc.id] = doc.lifecycle_status
 
     # Fetch existing supersedes edges between chain-scope members so the
     # engine can diff existing vs desired chain.
     existing_supersedes_edges: list[Edge] = []
     seen_edge_ids: set[str] = set()
-    chain_id_set = set(existing_chain_doc_ids)
-    for doc_id in existing_chain_doc_ids:
+    for doc_id in planned_states:
         edges = await vault_services.graph_store.get_edges_by_source(doc_id, "supersedes")
         for e in edges:
             if e.id in seen_edge_ids:
                 continue
-            if e.target_id in chain_id_set:
+            if e.target_id in planned_states:
                 existing_supersedes_edges.append(e)
                 seen_edge_ids.add(e.id)
 
-    return engine.build_edge_plan(
+    plan = engine.build_edge_plan(
         scan_items,
         existing_items,
         existing_supersedes_edges=existing_supersedes_edges,
     )
+    plan.planned_states = planned_states
+    return plan
 
 
 async def resolve_and_execute(
@@ -739,9 +742,10 @@ async def resolve_and_execute(
       database transaction under the same per-predecessor lock every
       other supersede surface takes (CAS-ADR-038), against a fresh
       in-lock read of the target;
-    * the target already holds a state a supersession lands in -- the edge
-      is created and nothing is written, the chain-repair case where an
-      earlier supersession already moved it;
+    * the target was already in the same supersession landing state at
+      planning time -- a historical repair links it without another
+      transition. A newly superseded target instead follows the refusal
+      path below;
     * neither -- no edge is created, ``edges_dropped`` advances, and a
       ``supersede_target_not_transitionable`` warning names the observed
       state and the permitted ones. A target that does not resolve, or
@@ -783,8 +787,8 @@ async def resolve_and_execute(
     severed chain.
 
     The residuals, stated exactly: the chunk sync is best-effort; the
-    already-landed case links against the advisory settlement read with
-    no lock; the convergence write is a single unguarded call; and a
+    predecessor lock coordinates writers in this process only; the
+    convergence write is a single unguarded call; and a
     partially landed repair group keeps both its old and its new edges
     until a rerun converges it.
 
@@ -1005,10 +1009,14 @@ async def resolve_and_execute(
                     planned, source_id, target_id, _PROCEED, supersede_to_state=transition[0]
                 )
             )
-        elif current_state in landing_states:
-            # Already where a supersession leaves a document. The edge is
-            # sound and there is nothing to write -- the ordinary
-            # chain-repair case, not an anomaly, so it is not warned.
+        elif (
+            current_state in landing_states
+            and planned.target_ref not in path_to_id
+            and edge_plan.planned_states.get(target_id, current_state) == current_state
+        ):
+            # Only a historical repair may omit the transition. If the
+            # predecessor changed state since planning, adding another
+            # successor here would bypass the locked recheck below.
             logger.debug(
                 "Supersedes target %s already in state '%s'; no transition needed",
                 target_id,
@@ -1255,17 +1263,47 @@ async def resolve_and_execute(
                         source_id,
                         target_id,
                     )
-                _edge, created = await graph_ops_service._create_edge(
-                    LinkRequest(
-                        source_id=source_id,
-                        target_id=target_id,
-                        edge_type=planned.edge_type,
-                        source_valid_from_version=source_anchor,
-                        target_valid_from_version=target_anchor,
-                        rationale=planned.evidence,
-                        rationale_kind=rationale_kind,
-                    )
+                request = LinkRequest(
+                    source_id=source_id,
+                    target_id=target_id,
+                    edge_type=planned.edge_type,
+                    source_valid_from_version=source_anchor,
+                    target_valid_from_version=target_anchor,
+                    rationale=planned.evidence,
+                    rationale_kind=rationale_kind,
                 )
+                if (
+                    planned.edge_type == EdgeType.SUPERSEDES
+                    and target_id in edge_plan.planned_states
+                ):
+                    # Two corrections to a historical version can race without
+                    # changing its archived state. Only replace the links this
+                    # repair actually saw, under the same predecessor lock.
+                    expected = {
+                        r.edge_id
+                        for r in edge_plan.removals
+                        if r.target_id == target_id and r.repair_group == planned.repair_group
+                    }
+                    async with lock_manager.lock(target_id):
+                        incoming = await graph_store.get_edges_by_target(target_id, "supersedes")
+                        if {e.id for e in incoming if e.source_id != source_id} != expected:
+                            result.edges_dropped += 1
+                            result.warnings.append(
+                                EdgeWarning(
+                                    source=source_id,
+                                    target=target_id,
+                                    edge_type=planned.edge_type,
+                                    reason="supersede_target_not_transitionable",
+                                    detail=f"Document {target_id} has different successor links "
+                                    "than the version plan expected.",
+                                )
+                            )
+                            if planned.repair_group in groups_with_removals:
+                                withheld_groups.add(planned.repair_group)
+                            continue
+                        _edge, created = await graph_ops_service._create_edge(request)
+                else:
+                    _edge, created = await graph_ops_service._create_edge(request)
                 key = planned.edge_type
                 if created:
                     result.edges_created[key] = result.edges_created.get(key, 0) + 1

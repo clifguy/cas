@@ -430,3 +430,62 @@ async def test_a_dry_run_infers_and_warns_nothing(vault, tmp_path):
 
 def test_the_warning_reason_is_documented():
     assert "`version_order_undetermined`" in EdgeWarning.model_fields["reason"].description
+
+
+async def test_unreadable_label_warns_even_without_a_neighbour(vault, tmp_path):
+    summary = await _batch(vault, _file(tmp_path, "draft.md", "draft"))
+    assert await _graph(vault) == {"draft.md": ("active", [])}
+    assert await _warned(vault, summary) == ["draft.md"]
+
+
+@pytest.mark.parametrize("waiting,first", [("v2", "v3"), ("v3", "v2"), ("v2", "v2")])
+async def test_an_overlapping_batch_cannot_fork_the_planned_head(vault, tmp_path, waiting, first):
+    await _batch(vault, _file(tmp_path, "original.md", "v2"))
+
+    async def advance_head(*_):
+        await _batch(vault, _file(tmp_path, "first.md", first))
+
+    summary = await BatchIngestService().run(
+        [_file(tmp_path, "waiting.md", waiting)], vault, on_file_start=advance_head
+    )
+    assert await _graph(vault) == {
+        "original.md": ("archived", []),
+        "first.md": ("active", ["original.md"]),
+        "waiting.md": ("active", []),
+    }
+    assert summary.edges_dropped == 1
+    assert [w.reason for w in summary.edge_warnings] == ["supersede_target_not_transitionable"]
+
+
+@pytest.mark.parametrize("order", [("fixed", "next"), ("next", "fixed")])
+async def test_serial_correction_and_later_version_form_one_chain(vault, tmp_path, order):
+    await _batch(vault, _file(tmp_path, "original.md", "v2"))
+    for name in order:
+        version = "v2" if name == "fixed" else "v3"
+        result = await _batch(vault, _file(tmp_path, f"{name}.md", version))
+        assert not result.edge_warnings
+    assert await _graph(vault) == {
+        "original.md": ("archived", []),
+        "fixed.md": ("archived", ["original.md"]),
+        "next.md": ("active", ["fixed.md"]),
+    }
+
+
+async def test_overlapping_historical_corrections_keep_the_newer_repair(vault, tmp_path):
+    await _batch(vault, _file(tmp_path, "old.md", "v2"), _file(tmp_path, "head.md", "v3"))
+
+    async def correct(*_):
+        result = await _batch(vault, _file(tmp_path, "first.md", "v2"))
+        assert not result.edge_warnings
+
+    summary = await BatchIngestService().run(
+        [_file(tmp_path, "waiting.md", "v2")], vault, on_file_start=correct
+    )
+    assert await _graph(vault) == {
+        "old.md": ("archived", []),
+        "first.md": ("archived", ["old.md"]),
+        "head.md": ("active", ["first.md"]),
+        "waiting.md": ("active", []),
+    }
+    assert summary.edges_dropped == 2
+    assert any(w.reason == "chain_repair_withheld" for w in summary.edge_warnings)
