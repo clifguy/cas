@@ -429,6 +429,17 @@ async def test_a_failed_title_call_still_embeds_the_passages(vault):
     assert await _gaps(vault, document_id) == []
 
 
+async def test_a_failed_run_reports_the_missing_title_too(vault):
+    async def unavailable():
+        raise ConnectionError("embedder unavailable")
+
+    vault.embedder.during_embed = unavailable
+    document_id = await _queue(vault, inline=True)
+    doc = await _idle(vault, document_id)
+    assert doc.pipeline_status == PipelineStatus.FAILED
+    assert {TITLE_GAP, "embedding_failed"} <= set(await _gaps(vault, document_id))
+
+
 async def test_a_restart_during_the_title_call_resumes_indexing(vault):
     entered = asyncio.Event()
 

@@ -1110,8 +1110,6 @@ class IngestionService:
         # Indexing again also links mentions, so an abstract asked for alone waits
         # for a recompute to restore the vectors.
         job.restores_vectors = restores_vectors and job.links_mentions
-        if (claim := self._inflight.get(doc.id)) is not None:
-            claim.processing_attempt = attempt
         return True
 
     async def _readmit_interrupted(
@@ -1145,7 +1143,9 @@ class IngestionService:
         """Admit unfinished work again from its stored checkpoint.
 
         One conditional write against ``doc`` as it was read, so a document that
-        finished or was admitted elsewhere in the meantime is left alone.
+        finished or was admitted elsewhere in the meantime is left alone. The
+        document's claim names the attempt before it is written, so that a stop
+        which cancels this after the write can still settle the document.
 
         Returns:
             The admitted attempt, and whether its lost vectors are to be restored.
@@ -1164,14 +1164,23 @@ class IngestionService:
                 PipelineStatus.INDEXING_COMPLETE if indexed else PipelineStatus.PROJECTION_COMPLETE
             )
             extra = {"pipeline_error": None}
-        attempt = await self._stamp_pipeline_status(
-            doc.id,
-            status,
-            extra,
-            processing_stage="abstraction" if indexed else "indexing",
-            expected_admission_attempt=doc.processing_coverage.attempt,
-            expected_admission_status=doc.pipeline_status,
-        )
+        read = doc.processing_coverage.attempt
+        claim = self._inflight.get(doc.id)
+        if claim is not None:
+            claim.processing_attempt = read + 1
+        try:
+            attempt = await self._stamp_pipeline_status(
+                doc.id,
+                status,
+                extra,
+                processing_stage="abstraction" if indexed else "indexing",
+                expected_admission_attempt=read,
+                expected_admission_status=doc.pipeline_status,
+            )
+        except _SupersededProcessing:
+            if claim is not None:
+                claim.processing_attempt = read
+            raise
         return attempt, indexed and bool(lost)
 
     async def _run_job_work(self, job: _AbstractionJob) -> None:
@@ -1565,7 +1574,6 @@ class IngestionService:
                         self._release_claim(doc.id)
                         continue
                     doc, attempt, restores_vectors = admitted
-                self._inflight[doc.id].processing_attempt = attempt
                 self._enqueue_abstraction_job(
                     _AbstractionJob(
                         document_id=doc.id,
@@ -3377,7 +3385,7 @@ class IngestionService:
                 document_id, attempt, package.identity.processing_identity().model_dump_json()
             )
             if not await publish_inspection(self._content_store, captured, package):
-                raise RuntimeError("stale inspection publication")
+                raise _SupersededProcessing("stale inspection publication")
 
         # Build body chunks from the projection. Document-identity signals
         # live on the document surface (CAS-ADR-049), not inlined into

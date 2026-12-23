@@ -299,7 +299,6 @@ async def embed_selected(
                     dict.fromkeys(
                         [
                             *current.passage_embeddings.limitations,
-                            *selection.document_limitations,
                             *selection.recovery_limitations,
                             *limitations,
                         ]

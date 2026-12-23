@@ -11,6 +11,7 @@ import asyncio
 
 import pytest
 
+from sage.adapters.stubs import StubGraphStore
 from sage.models.enums import PipelineStatus, SourceType
 from sage.models.schemas import IngestRequest
 from tests.sage.test_embedding_resend import (
@@ -351,8 +352,39 @@ async def test_an_edit_while_startup_recovery_takes_up_a_document(vault, monkeyp
     assert (doc.pipeline_status, doc.title) == (COMPLETE, "Again 0")
 
 
+def _edit_before_write(vault, monkeypatch, write):
+    """Edit the title just before the first write of one kind, and say if it did."""
+    method = "admit_embedding" if write == "admission" else "publish_embedding_increment"
+    owner = vault.store
+    if write == "inspection":
+        import sage.services.ingestion as owner
+
+        method = "publish_inspection"
+    original, landed = getattr(owner, method), []
+
+    async def writing(*args, **kwargs):
+        vectors = len(args[2]) if method == "publish_embedding_increment" else 0
+        due = {
+            "inspection": True,
+            "admission": "reserved_inputs" in kwargs,
+            "full batch": vectors == 128,
+            "last batch": 0 < vectors < 128,
+            "completion": bool(kwargs.get("indexing_complete")),
+        }[write]
+        if due and not landed:
+            landed.append(write)
+            await _retitle(vault, (await _only(vault)).id, "Edited")
+        return await original(*args, **kwargs)
+
+    monkeypatch.setattr(owner, method, writing)
+    return landed
+
+
 @pytest.mark.parametrize("inline", [False, True], ids=["queued", "inline"])
-async def test_an_edit_is_not_a_failed_attempt(vault, monkeypatch, caplog, inline):
+@pytest.mark.parametrize(
+    "write", ["inspection", "admission", "full batch", "last batch", "completion"]
+)
+async def test_an_edit_is_not_a_failed_attempt(vault, monkeypatch, caplog, write, inline):
     waits = []
 
     async def backoff(attempt):
@@ -360,14 +392,19 @@ async def test_an_edit_is_not_a_failed_attempt(vault, monkeypatch, caplog, inlin
 
     monkeypatch.setattr(vault.ingestion, "_sleep_for_backoff", backoff)
 
-    async def during():
-        if any("Part saffron" in text for text in vault.embedder.embedded):
-            vault.embedder.during_embed = None
-            await _retitle(vault, (await _only(vault)).id, "Edited")
-
-    vault.embedder.during_embed = during
-    doc = await _idle(vault, await _queue(vault, inline=inline))
-    assert vault.embedder.during_embed is None, "control: the edit must land during the call"
+    # Equal sections share one input, so one call fills more than one batch.
+    body = b"# Guide\n\n" + b"## Part\n\nPart saffron.\n\n" * 130
+    if write == "inspection":
+        # An edit replaces nothing until a first run has stored something.
+        await _idle(vault, await _queue(vault, body))
+    landed = _edit_before_write(vault, monkeypatch, write)
+    if write == "inspection":
+        request = IngestRequest(source="a.md", source_type=SourceType.MARKDOWN, force=True)
+        result = await vault.ingestion.ingest(request, wait_for_pipeline=inline)
+        doc = await _idle(vault, result.document.id)
+    else:
+        doc = await _idle(vault, await _queue(vault, body, inline=inline))
+    assert landed == [write], "control: the edit must land before that write"
     assert doc.pipeline_status == COMPLETE and waits == []
     assert not [record for record in caplog.records if "failed" in record.getMessage()]
 
@@ -396,9 +433,12 @@ async def test_two_servers_do_not_both_resume(vault, monkeypatch):
 
     _when_generating(vault, edit)
     document_id = await _queue(vault)
+    claim = vault.ingestion._inflight[document_id]
     while document_id in vault.ingestion._inflight:
         await asyncio.sleep(0.01)
     assert await _document(vault, document_id) == raced[0]
+    # The other server's attempt is not this one's to settle when it stops.
+    assert claim.processing_attempt < raced[0].processing_coverage.attempt
 
 
 async def test_a_stopping_server_does_not_resume(vault):
@@ -417,6 +457,89 @@ async def test_a_stopping_server_does_not_resume(vault):
     assert doc.pipeline_status == PipelineStatus.ABSTRACTION_INTERRUPTED
     assert vault.abstraction.calls == 1
     assert document_id not in vault.ingestion._inflight
+
+
+async def test_a_server_that_stops_while_readmitting_leaves_nothing_in_progress(vault, monkeypatch):
+    """The admission is stored, but the job is cancelled before it hears of it."""
+    update, admitted = vault.graph_store.update_document, asyncio.Event()
+
+    async def held(*args, **kwargs):
+        doc = await update(*args, **kwargs)
+        if kwargs.get("expected_pipeline_status") is not None:
+            admitted.set()
+            await asyncio.Future()
+        return doc
+
+    monkeypatch.setattr(vault.graph_store, "update_document", held)
+
+    async def edit(_call):
+        await _retitle(vault, (await _only(vault)).id, "Edited")
+
+    _when_generating(vault, edit)
+    document_id = await _queue(vault)
+    await asyncio.wait_for(admitted.wait(), 10)
+    doc = await _document(vault, document_id)
+    assert doc.pipeline_status == PipelineStatus.INDEXING_COMPLETE, "control: it was admitted"
+    await asyncio.wait_for(vault.ingestion.stop_worker(), 10)
+    doc = await _document(vault, document_id)
+    assert doc.pipeline_status == PipelineStatus.ABSTRACTION_INTERRUPTED
+    assert "stopped" in doc.pipeline_error
+    assert document_id not in vault.ingestion._inflight
+
+
+async def test_a_resumed_document_no_longer_reports_the_interruption(vault):
+    document_id = await _hold_abstract(vault)
+    assert (await _document(vault, document_id)).pipeline_error, "control: the stop is reported"
+    errors = []
+
+    async def generating(_call):
+        errors.append((await _document(vault, document_id)).pipeline_error)
+
+    _when_generating(vault, generating)
+    assert await vault.ingestion.recover_incomplete_documents() == 1
+    await _idle(vault, document_id)
+    assert errors == [None]
+
+
+async def test_lost_vectors_are_restored_once_per_job(vault, monkeypatch):
+    document_id = await _hold_abstract(vault)
+    await _lose_a_vector(vault, document_id)
+    reads = []
+
+    async def unreadable(*_args, **_kwargs):
+        reads.append(True)
+        raise ConnectionError("source store unavailable")
+
+    monkeypatch.setattr("sage.services.ingestion._run_inspected_projection", unreadable)
+
+    async def fail_first(call):
+        if call == 2:
+            raise ConnectionError("model unavailable")
+
+    _when_generating(vault, fail_first)
+    assert await vault.ingestion.recover_incomplete_documents() == 1
+    assert (await _idle(vault, document_id)).pipeline_status == COMPLETE
+    assert vault.abstraction.calls == 3, "control: the job was tried twice"
+    assert len(reads) == 1
+
+
+@pytest.mark.parametrize("over", ["postgres", "stub"])
+async def test_an_update_can_depend_on_the_status_it_read(vault, over):
+    document_id = await _queue(vault)
+    doc = await _idle(vault, document_id)
+    store = vault.graph_store
+    if over == "stub":
+        store = StubGraphStore()
+        await store.insert_document(doc)
+
+    async def update(title, status):
+        return await store.update_document(
+            document_id, {"title": title}, expected_pipeline_status=status
+        )
+
+    assert await update("Refused", "abstraction_interrupted") is None
+    assert (await store.get_document(document_id)).title == doc.title
+    assert (await update("Accepted", "abstraction_complete")).title == "Accepted"
 
 
 async def test_an_edit_after_a_forced_reingest_is_resumed(vault):
