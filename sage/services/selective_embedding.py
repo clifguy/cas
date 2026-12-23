@@ -285,9 +285,9 @@ async def reindex_passages(
     doc: Document,
     chunks: list[Chunk],
     *,
+    configuration: dict,
     decision: str | None = None,
     adapter_version: str | None = None,
-    configuration: dict | None = None,
 ) -> bool:
     """The migration/script seam uses the same source ledger and incremental writer.
 
@@ -297,13 +297,9 @@ async def reindex_passages(
 
     The allowance is opened for the adapter version and configuration that made
     these passages, so a later recompute under the same ones finds it open.
-    ``adapter_version`` defaults to the document's, and ``configuration`` to the
-    one its stored evidence was captured under.
+    ``configuration`` has no default because a wrong one is not noticed until
+    then. ``adapter_version`` defaults to the document's.
     """
-    if configuration is None:
-        evidence = await store.read_abstraction_evidence(doc.id)
-        if evidence is not None:
-            configuration = json.loads(evidence.identity.configuration_json)
     chunks = [replace(chunk, embedding=None) for chunk in chunks]
     projection = ProjectionResult(
         "",

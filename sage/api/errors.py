@@ -2137,7 +2137,12 @@ class ProcessingAllowanceUnavailableError(SAGEError):
         allowance: Literal["embedding", "abstract"],
         reason: Literal["spent", "changed", "source_changed"],
     ) -> None:
-        tool = "recompute_abstract" if allowance == "abstract" else "recompute_pipeline"
+        # A pipeline recompute opens both, so it continues from either.
+        tool = (
+            "recompute_abstract, or recompute_pipeline to rebuild the passages too,"
+            if allowance == "abstract"
+            else "recompute_pipeline"
+        )
         remedy = (
             "A reprocessing_decision does not cover changed bytes: restore the "
             "ingested source with restore_vault_source_file, or ingest the new "

@@ -27,6 +27,7 @@ from sage.models.enums import SourceType
 from sage.models.schemas import IngestRequest
 from sage.source_adapters.markdown_adapter import MarkdownAdapter
 from sage.source_adapters.structured_data_adapter import StructuredDataAdapter
+from scripts.reindex_chunks_with_heading_context import reindex_with_services
 from tests.helpers.pipeline_wait import await_pipeline_idle
 from tests.sage.conftest import initialize_services_for_test
 from tests.sage.test_adapters import requires_docx
@@ -205,6 +206,30 @@ async def test_other_retained_bytes_are_refused(vault, abstracts):
     _assert_unavailable(refusal, document_id, "embedding", "source_changed")
 
 
+@pytest.mark.parametrize("change", ["facts", "limits"])
+@pytest.mark.parametrize("forced", [False, True], ids=["recompute", "forced"])
+async def test_a_change_only_abstracts_are_scoped_to_is_refused(vault, change, forced):
+    """The passages would be the same, but the kept abstract would not describe this run."""
+    document_id = await vault.ingest("a.md", TEXT, SourceType.MARKDOWN)
+    if change == "facts":
+        vault.config.adapter_defaults = {"markdown": {"discovery_facts": {"max_rows": 5}}}
+    else:
+        vault.config.abstraction.max_generation_calls = 2
+    operation = _force(vault) if forced else vault.ingestion.recompute_pipeline
+    refusal = await _assert_refused_untouched(vault, operation, document_id)
+    _assert_unavailable(refusal, document_id, "abstract", "changed")
+
+
+@pytest.mark.parametrize("why", ["disabled", "no-text"])
+async def test_no_abstract_scope_is_compared_when_none_would_be_generated(vault, why):
+    text = b"" if why == "no-text" else TEXT
+    document_id = await vault.ingest("a.md", text, SourceType.MARKDOWN)
+    vault.config.abstraction.enabled = why != "disabled"
+    vault.config.abstraction.max_generation_calls = 2
+    refusal, _, (status, _) = await _run(vault, vault.ingestion.recompute_pipeline, document_id)
+    assert (refusal, status) == (None, "abstraction_skipped")
+
+
 async def test_a_forced_reingest_as_another_format_is_refused(vault):
     document_id = await vault.ingest("a.md", TEXT, SourceType.MARKDOWN)
     for dry_run in (False, True):
@@ -295,6 +320,58 @@ async def test_a_spent_abstract_allowance_keeps_the_served_abstract(vault, pg_po
     assert coverage.projection.generation == coverage.attempt > before.attempt
     assert coverage.served_abstraction_generation == before.served_abstraction_generation
     assert KEPT in coverage.abstraction_evidence.limitations
+
+
+async def test_an_abstract_of_another_scope_is_not_kept_as_complete(vault, monkeypatch):
+    """The limits change after the call was admitted, so only the worker meets it."""
+    document_id = await vault.ingest("a.md", TEXT, SourceType.MARKDOWN)
+    stages = vault.ingestion._execute_pipeline_stages
+
+    async def changed(*args):
+        vault.config.abstraction.max_generation_calls = 2
+        return await stages(*args)
+
+    monkeypatch.setattr(vault.ingestion, "_execute_pipeline_stages", changed)
+    _, _, (status, error) = await _run(vault, vault.ingestion.recompute_pipeline, document_id)
+    assert status == "failed"
+    assert "allowance changed" in error
+
+
+async def test_a_failure_to_keep_the_abstract_does_not_strand_the_document(
+    vault, pg_pool, monkeypatch
+):
+    document_id = await vault.ingest("a.md", TEXT, SourceType.MARKDOWN)
+    await _spend_calls(pg_pool, document_id)
+    publish = type(vault.store).publish_processing
+
+    async def lost(self, doc_id, attempt, dimensions, **kwargs):
+        if KEPT in getattr(dimensions.get("abstraction_evidence"), "limitations", ()):
+            raise ConnectionError("store unavailable")
+        return await publish(self, doc_id, attempt, dimensions, **kwargs)
+
+    monkeypatch.setattr(type(vault.store), "publish_processing", lost)
+    _, _, (status, error) = await _run(vault, vault.ingestion.recompute_pipeline, document_id)
+    assert status == "failed"
+    assert "store unavailable" in error
+
+
+async def test_another_jobs_provider_failure_is_not_reported_for_this_one(vault, pg_pool):
+    """Two jobs can share a claim; each reports only what its own run met."""
+    document_id = await vault.ingest("a.md", TEXT, SourceType.MARKDOWN)
+    await _spend_calls(pg_pool, document_id, calls=2)
+    joined = []
+
+    async def down(*_args, **_kwargs):
+        await _force(vault)(document_id)
+        joined.append(vault.ingestion._inflight[document_id].pending)
+        raise ConnectionError("provider unavailable")
+
+    vault.abstraction.generate_abstract = down
+    await _force(vault)(document_id)
+    doc = await await_pipeline_idle(vault.graph_store, document_id, service=vault.ingestion)
+    assert joined == [2], "control: one failed call, and a second job on the same claim"
+    assert (doc.pipeline_status, doc.pipeline_error) == COMPLETE
+    assert KEPT in doc.processing_coverage.abstraction_evidence.limitations
 
 
 async def test_a_regenerated_abstract_drops_the_kept_mark(vault, pg_pool):
@@ -431,6 +508,33 @@ async def test_a_migrated_document_recomputes(vault, pg_pool):
     await vault.migrate()
     assert vault.store.writes == 1, "control: the migration must have rewritten"
 
+    refusal, _, state = await _run(vault, vault.ingestion.recompute_pipeline, document_id)
+    assert (refusal, state) == (None, COMPLETE)
+
+
+@pytest.mark.parametrize("evidence", [True, False], ids=["with-evidence", "without-evidence"])
+async def test_a_document_reindexed_by_the_script_recomputes(vault, pg_pool, evidence):
+    vault.config.adapter_defaults = {"markdown": {"dialect": "gfm"}}
+    document_id = await vault.ingest("a.md", TEXT, SourceType.MARKDOWN)
+    if evidence:
+        async with pg_pool.connection() as conn:
+            await conn.execute(
+                "UPDATE documents SET embedding_accounting = NULL, processing_coverage = NULL "
+                "WHERE id = %s",
+                (document_id,),
+            )
+    else:
+        await _forget_allowance(pg_pool, document_id)
+    vault.store.writes = 0
+    await reindex_with_services(
+        graph=vault.graph_store,
+        store=vault.store,
+        embedder=vault.embedder,
+        configuration_for=vault.ingestion.passage_configuration,
+        execute=True,
+        batch_size=8,
+    )
+    assert vault.store.writes == 1, "control: the script must have rewritten it"
     refusal, _, state = await _run(vault, vault.ingestion.recompute_pipeline, document_id)
     assert (refusal, state) == (None, COMPLETE)
 

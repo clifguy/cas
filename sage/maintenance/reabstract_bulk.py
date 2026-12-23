@@ -90,9 +90,11 @@ _PAGE_SIZE = 500
 _POLL_INTERVAL_SECONDS = 0.05
 
 # How long one document may take to settle before the sweep reports it and moves
-# on. Generous, because slow generation and its retries are legitimate, and well
-# inside the hosted job's own time limit: a longer wait would let the platform
-# stop the job first, and the rest of the worklist would go unreported.
+# on. Generous, because slow generation and its retries are legitimate. One
+# worker abstracts every document, so one that stalls there holds the next as
+# well, and the sweep ends after two such waits in a row. Both fit inside the
+# hosted job's own time limit: a longer wait would let the platform stop the
+# job before it reported anything.
 _WAIT_TIMEOUT_SECONDS = 1200.0
 
 # Sentinel returned when a document does not settle within that time.
@@ -219,7 +221,9 @@ async def run_sweep(
     Each document is dispatched, then polled to a terminal status. A dispatch
     that raises and a document that settles anywhere other than
     ``abstraction_complete`` are both recorded as failures and the sweep
-    continues to the next document.
+    continues to the next document. Two documents in a row that do not settle
+    in time mean the worker itself has stalled: the sweep then ends, says how
+    many documents it did not dispatch, and reports the rest.
 
     ``reason`` is recorded on each document as the decision to process it again,
     and opens one fresh abstract allowance for it. Without one, a document whose
@@ -237,6 +241,7 @@ async def run_sweep(
     reabstracted = 0
     failed = 0
     total = len(worklist)
+    timeouts_in_a_row = 0
 
     for index, doc in enumerate(worklist, start=1):
         started = datetime.now(timezone.utc)
@@ -259,6 +264,7 @@ async def run_sweep(
 
         status = await _wait_for_terminal(graph_store, doc.id, poll_interval)
         elapsed = (datetime.now(timezone.utc) - started).total_seconds()
+        timeouts_in_a_row = timeouts_in_a_row + 1 if status == _WAIT_TIMEOUT else 0
         if status == PipelineStatus.ABSTRACTION_COMPLETE.value:
             entries.append(
                 ReabstractReportEntry(
@@ -284,6 +290,13 @@ async def run_sweep(
             )
             failed += 1
             print(f"[{index:5d}/{total}]  x  {doc.id}  {message}", flush=True)
+            if timeouts_in_a_row == 2 and index < total:
+                print(
+                    f"Stopping: two documents in a row did not settle, so the abstraction "
+                    f"worker has stalled. {total - index} document(s) not dispatched.",
+                    flush=True,
+                )
+                break
         elif status == PipelineStatus.ABSTRACTION_INTERRUPTED.value:
             # Named before the residual arm for the same reason the service
             # sweep names it: stopped or superseded work does not establish

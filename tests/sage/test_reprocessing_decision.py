@@ -135,6 +135,18 @@ async def test_an_adapter_upgrade_continues_with_a_reason(vault, pg_pool, monkey
     _assert_unavailable(refusal, document_id, "embedding", "changed")
 
 
+async def test_changed_abstract_limits_continue_with_a_reason(vault):
+    document_id = await vault.ingest("a.md", TEXT, SourceType.MARKDOWN)
+    vault.config.abstraction.max_generation_calls = 2
+    recompute = vault.ingestion.recompute_pipeline
+    refusal = await _assert_refused_untouched(vault, recompute, document_id)
+    _assert_unavailable(refusal, document_id, "abstract", "changed")
+    assert "recompute_pipeline" in refusal.message
+    refusal, _, state = await _run(vault, _because(recompute, "new limits"), document_id)
+    assert (refusal, state) == (None, COMPLETE)
+    assert (await _run(vault, recompute, document_id))[2] == COMPLETE
+
+
 async def test_reabstract_opens_only_the_abstract_allowance(vault, pg_pool, monkeypatch):
     document_id = await vault.ingest("a.md", TEXT, SourceType.MARKDOWN)
     await _embeddings_spent(pg_pool, document_id)
@@ -199,9 +211,14 @@ async def test_the_refusal_names_the_way_to_continue(vault, pg_pool):
 # --- A forced ingest under another config is itself the decision ------------
 
 
-async def test_a_changed_config_continues_and_can_be_changed_back(vault, pg_pool):
+@pytest.mark.parametrize(
+    "changed",
+    [{"dialect": "gfm"}, {"discovery_facts": {"max_rows": 5}}],
+    ids=["passages", "abstract-only"],
+)
+async def test_a_changed_config_continues_and_can_be_changed_back(vault, pg_pool, changed):
     document_id = await vault.ingest("a.md", TEXT, SourceType.MARKDOWN)
-    for config in ({"dialect": "gfm"}, None, {"dialect": "gfm"}):
+    for config in (changed, None, changed):
         await _spend_calls(pg_pool, document_id)
         refusal, doc, state = await _run(vault, _force(vault, config=config), document_id)
         assert (refusal, state, doc.adapter_config) == (None, COMPLETE, config)

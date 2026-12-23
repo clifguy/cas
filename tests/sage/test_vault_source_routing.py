@@ -1102,7 +1102,11 @@ async def test_vsbb_049_migration_makes_a_legacy_dotted_record_reprojectable(
     guard was installed to refuse in the first place.
     """
     first = await _ingest_internal(
-        ingestion_service, tmp_vault_dir, "imports/legacy2.md", "# Legacy2\n\nBody."
+        ingestion_service,
+        tmp_vault_dir,
+        "imports/legacy2.md",
+        # What the store below serves: other bytes would be refused as changed.
+        _BackendOnlyStore.SENTINEL_BYTES.decode(),
     )
     # The pre-normalization spelling of the record's own path.
     await graph_store.update_document(first.id, {"source_path": "./imports/legacy2.md"})

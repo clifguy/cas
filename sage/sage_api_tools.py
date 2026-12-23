@@ -2619,7 +2619,7 @@ def register_sage_tools(
         ``get_document``, as one bounded wait: ``abstraction_complete`` or
         ``abstraction_skipped`` on success, ``failed`` with ``pipeline_error``
         populated, or ``abstraction_interrupted``, which the next server start
-        re-runs. A run the abstract allowance does not cover keeps the served
+        re-runs. A run with a spent abstract allowance keeps the served
         abstract and says so in ``abstraction_evidence`` coverage. A
         document left in ``indexing_in_progress`` or
         ``abstraction_in_progress`` after a process restart never reaches a
