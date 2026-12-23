@@ -24,7 +24,6 @@ plain Python lists.
 
 from __future__ import annotations
 
-import hashlib
 import re
 from collections.abc import AsyncIterator, Sequence
 from contextlib import asynccontextmanager
@@ -41,6 +40,7 @@ from sage.adapters.interfaces import (
     HEADING_PATH_SEPARATOR,
     LEGACY_DOCUMENT_HEADER_CHUNK_INDEX,
     LEGACY_DOCUMENT_HEADER_HEADING_PATH,
+    AbstractionUnderwayError,
     Chunk,
     ContentStore,
     ContentStoreOptimizeSnapshot,
@@ -51,6 +51,7 @@ from sage.adapters.interfaces import (
 )
 from sage.instrumentation.performance import observed_context, span
 from sage.instrumentation.timing import NULL_QUERY_TIMER, NullQueryTimer, QueryTimer
+from sage.models.abstraction_evidence import embedded_from_source, reserve_embedding
 from sage.models.coverage import (
     DIMENSIONS,
     AbstractionQuality,
@@ -60,7 +61,11 @@ from sage.models.coverage import (
     canonical_configuration_hash,
 )
 from sage.models.discovery import EvidencePackage
-from sage.models.enums import TERMINAL_PIPELINE_STATUSES, PipelineStatus
+from sage.models.enums import (
+    ABSTRACTION_UNDERWAY_STATUSES,
+    TERMINAL_PIPELINE_STATUSES,
+    PipelineStatus,
+)
 from sage.storage.postgres.schema import (
     CHUNKS_TSV_CURRENT_MARKERS,
     CHUNKS_TSV_GENERATION_EXPRESSION_PROBE,
@@ -667,18 +672,28 @@ class PostgresContentStore(ContentStore):
             )
             return bool(cur.rowcount)
 
-    async def begin_processing_attempt(self, document_id: str) -> int:
+    async def begin_processing_attempt(
+        self, document_id: str, *, spare_abstraction: bool = False
+    ) -> int:
         """Allocate a monotonic fence without changing any served artifact evidence."""
+        spared = [str(s) for s in ABSTRACTION_UNDERWAY_STATUSES] if spare_abstraction else []
         async with self._pool.connection() as conn:
             cur = await conn.execute(
                 "UPDATE documents SET processing_coverage = "
                 "jsonb_set(COALESCE(processing_coverage, '{}'::jsonb), '{attempt}', "
                 "to_jsonb(COALESCE((processing_coverage->>'attempt')::bigint, 0) + 1)) "
-                "WHERE id = %s RETURNING (processing_coverage->>'attempt')::bigint",
-                (document_id,),
+                "WHERE id = %s AND NOT (pipeline_status = ANY(%s::text[])) "
+                "RETURNING (processing_coverage->>'attempt')::bigint",
+                (document_id, spared),
             )
             row = await cur.fetchone()
             if row is None:
+                if spared:
+                    cur = await conn.execute(
+                        "SELECT 1 FROM documents WHERE id = %s", (document_id,)
+                    )
+                    if await cur.fetchone() is not None:
+                        raise AbstractionUnderwayError
                 raise ValueError("processing document does not exist")
             return row[0]
 
@@ -804,12 +819,10 @@ class PostgresContentStore(ContentStore):
         *,
         max_inputs: int,
         max_tokens: int,
+        reserved_inputs: int = 0,
+        reserved_tokens: int = 0,
     ) -> str:
         """Conservatively retain pre-dispatch debits across every attempt of a source."""
-        if not 1 <= max_inputs <= 4096 or not 1 <= max_tokens <= 32768 or tokens < 0:
-            raise ValueError("invalid embedding allowance")
-        key = hashlib.sha256(input_key.encode()).hexdigest()
-        identity_key = canonical_configuration_hash(identity.model_dump(mode="json"))
         async with self._pool.connection() as conn, conn.transaction():
             cur = await conn.execute(
                 "SELECT embedding_accounting, source_content_hash FROM documents WHERE id = %s "
@@ -821,47 +834,23 @@ class PostgresContentStore(ContentStore):
                 return "stale"
             if row[1] != identity.source_hash:
                 raise ValueError("embedding source identity mismatch")
-            previous = row[0] or {}
-            if previous.get("source") not in (None, identity.source_hash):
-                previous = {
-                    "authorization": {
-                        "decision": "source_replaced",
-                        "attempt": attempt,
-                        "previous_source": previous["source"],
-                        "previous_tokens": previous.get("tokens", 0),
-                    }
-                }
-            ledger = (
-                previous
-                if previous.get("identity")
-                else {
-                    "identity": identity_key,
-                    "source": identity.source_hash,
-                    "inputs": {},
-                    "tokens": 0,
-                    "max_inputs": max_inputs,
-                    "max_tokens": max_tokens,
-                    "authorization": previous.get("authorization"),
-                }
+            decision, ledger = reserve_embedding(
+                row[0],
+                identity,
+                input_key,
+                tokens,
+                attempt,
+                max_inputs=max_inputs,
+                max_tokens=max_tokens,
+                reserved_inputs=reserved_inputs,
+                reserved_tokens=reserved_tokens,
             )
-            if (
-                ledger["identity"] != identity_key
-                or ledger["source"] != identity.source_hash
-                or ledger["max_inputs"] != max_inputs
-                or ledger["max_tokens"] != max_tokens
-            ):
-                return "scope_changed"
-            if key in ledger["inputs"]:
-                return "consumed"
-            if len(ledger["inputs"]) >= max_inputs or ledger["tokens"] + tokens > max_tokens:
-                return "limited"
-            ledger["inputs"][key] = tokens
-            ledger["tokens"] += tokens
-            await conn.execute(
-                "UPDATE documents SET embedding_accounting = %s WHERE id = %s",
-                (Jsonb(ledger), document_id),
-            )
-            return "admitted"
+            if decision == "admitted":
+                await conn.execute(
+                    "UPDATE documents SET embedding_accounting = %s WHERE id = %s",
+                    (Jsonb(ledger), document_id),
+                )
+            return decision
 
     async def read_embedding_vectors(
         self, document_id: str, indices: list[int]
@@ -1173,8 +1162,7 @@ class PostgresContentStore(ContentStore):
                         surface.authored_embedding = bool(
                             prior[1]
                             and prior[2] == surface.matchable
-                            and current.passage_embeddings.identity is not None
-                            and current.passage_embeddings.identity.source_hash == row[1]
+                            and embedded_from_source(row[1], current, row[2])
                         )
                 await conn.execute(
                     "DELETE FROM document_surface WHERE document_id = %s", (document_id,)

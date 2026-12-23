@@ -4,7 +4,13 @@ import copy
 
 import pytest
 
-from scripts.embedding_contention_trial import trial_passed, unexpected_pipeline_errors
+from scripts.embedding_contention_trial import (
+    debits_preserved,
+    sent_at_most_once,
+    sparse_embedding_evidence,
+    trial_passed,
+    unexpected_pipeline_errors,
+)
 
 
 def valid_report():
@@ -53,7 +59,7 @@ def valid_report():
             for key in (
                 "same_identity",
                 "uncertain_debits_preserved",
-                "no_uncertain_replay",
+                "uncertain_sent_at_most_once",
                 "retained_source_matches",
                 "reconstruction_matches",
                 "vectors_valid",
@@ -80,7 +86,7 @@ def valid_report():
             "provider_entry_observed": True,
             "owned_claim_observed": True,
             "uncertain_debits_preserved": True,
-            "no_uncertain_replay": True,
+            "uncertain_sent_at_most_once": True,
             "interrupted": True,
             "claim_released_on_stop": True,
             "settled": True,
@@ -637,6 +643,59 @@ def test_trial_requires_observed_fresh_startup_interruption(phase, missing):
     assert trial_passed(report)
     del report["startup_interruption"][missing]
     assert not trial_passed(report)
+
+
+@pytest.mark.parametrize(
+    "inputs,tokens,kept",
+    [
+        ({"a": 5, "b": 3}, 8, True),
+        ({"a": 10, "b": 3, "c": 2}, 15, True),
+        ({"a": 4, "b": 3}, 8, False),
+        ({"a": 5}, 8, False),
+        ({"a": 5, "b": 3}, 7, False),
+    ],
+)
+def test_earlier_charges_may_grow_but_never_shrink(inputs, tokens, kept):
+    prior = {"inputs": {"a": 5, "b": 3}, "tokens": 8}
+    assert debits_preserved(prior, {"inputs": inputs, "tokens": tokens}) is kept
+
+
+@pytest.mark.parametrize(
+    "after,allowed", [({}, True), ({"a": 1}, True), ({"a": 2}, False), ({"b": 9}, True)]
+)
+def test_a_run_may_send_a_charged_input_once(after, allowed):
+    assert sent_at_most_once({"a": 0}, after) is allowed
+    assert sent_at_most_once({"a": 3}, {"a": 3 + after.get("a", 0)}) is allowed
+
+
+@pytest.mark.parametrize(
+    "ledger,valid", [({}, True), ({"resent": 1}, True), ({"resent": 2}, False)]
+)
+def test_repeated_sends_count_toward_the_input_limit(ledger, valid):
+    from sage.models.coverage import canonical_configuration_hash
+
+    identity = {
+        "source_hash": "s",
+        "configuration": {"selection": {"max_excerpts": 2, "max_tokens": 9}},
+    }
+    counts = [{"unit": "passages", "observed": 1, "represented": 1, "total": 1}]
+    evidence = {"counts": counts, "generation": 1, "identity": identity, "scope": "complete"}
+    coverage = {
+        "attempt": 1,
+        **dict.fromkeys(("projection", "keyword_indexing", "passage_embeddings"), evidence),
+    }
+    ledger = {
+        "inputs": {"a" * 64: 5},
+        "tokens": 5,
+        "max_inputs": 2,
+        "max_tokens": 9,
+        "source": "s",
+        "identity": canonical_configuration_hash(identity),
+        **ledger,
+    }
+    result = sparse_embedding_evidence([[1.0]], 1, coverage, ledger, "s", 1)
+    assert result["embedding_coverage_valid"], "control: only the ledger varies"
+    assert result["embedding_accounting_valid"] is valid
 
 
 @pytest.mark.parametrize("section", ["startup_recovery", "unchanged_medium"])

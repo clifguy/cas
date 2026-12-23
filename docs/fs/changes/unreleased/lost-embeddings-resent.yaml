@@ -1,0 +1,17 @@
+classification: minor
+category: [caller-adaptation]
+summary: >-
+  A document whose processing an edit superseded is resumed at once by the server that was running it,
+  where it used to stay at abstraction_interrupted until the next server start. The PipelineStatus and
+  interrupted_abstract_count descriptions and the ingest_document, recompute_abstract and
+  recompute_pipeline operations say so (OpenAPI specification and MCP catalog). An embedding input whose
+  vector was lost is sent again by each later run, charged to the same allowance, and passage_embeddings
+  coverage reports a title without a vector as document_title_not_embedded. recompute_abstract no longer
+  takes over a rebuild another process started. No field, parameter or error code is added. The two
+  meanings of the status cannot be served side by side, so there was no deprecation to offer.
+for_callers: >-
+  Do not treat abstraction_interrupted as final right after an edit: read the document again, because the
+  status moves on without a call. Do not re-issue recompute_abstract for it; while the server holds the
+  document that is refused as already in flight. A document that lost vectors, and still has allowance, is
+  repaired by recompute_pipeline without a reason. One whose allowance is spent still needs
+  reprocessing_decision. Each edit during processing can use another embedding send or abstract call.

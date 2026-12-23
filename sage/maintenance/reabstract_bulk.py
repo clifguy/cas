@@ -186,7 +186,7 @@ async def collect_worklist(
 
 
 async def _wait_for_terminal(
-    graph_store: GraphStore, document_id: str, poll_interval: float
+    graph_store: GraphStore, ingestion_service, document_id: str, poll_interval: float
 ) -> str:
     """Poll a document's pipeline status until terminal, then return it.
 
@@ -201,7 +201,11 @@ async def _wait_for_terminal(
         if doc is None:
             return _MISSING
         status = str(doc.pipeline_status)
-        if status in TERMINAL_PIPELINE_STATUS_VALUES:
+        # An edit interrupts the document only until its job resumes it.
+        resuming = status == PipelineStatus.ABSTRACTION_INTERRUPTED and (
+            ingestion_service.is_processing(document_id)
+        )
+        if status in TERMINAL_PIPELINE_STATUS_VALUES and not resuming:
             return status
         if asyncio.get_running_loop().time() >= deadline:
             return _WAIT_TIMEOUT
@@ -263,7 +267,7 @@ async def run_sweep(
             print(f"[{index:5d}/{total}]  x  {doc.id}  {message}", flush=True)
             continue
 
-        status = await _wait_for_terminal(graph_store, doc.id, poll_interval)
+        status = await _wait_for_terminal(graph_store, ingestion_service, doc.id, poll_interval)
         elapsed = (datetime.now(timezone.utc) - started).total_seconds()
         timeouts_in_a_row = timeouts_in_a_row + 1 if status == _WAIT_TIMEOUT else 0
         if status == PipelineStatus.ABSTRACTION_COMPLETE.value:

@@ -54,6 +54,7 @@ async def test_dispatch_failure_classification_and_continuation(
     ingestion = SimpleNamespace(
         reabstract=AsyncMock(side_effect=[dispatch_error, {}]),
         refuse_during_migration=lambda: None,
+        is_processing=lambda _id: False,
     )
     if surface != "bulk":
         graph.list_all_documents = AsyncMock(return_value=[rejected, accepted])

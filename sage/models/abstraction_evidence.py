@@ -5,7 +5,12 @@ import json
 from dataclasses import asdict
 from datetime import datetime, timezone
 
-from sage.models.coverage import AbstractionQuality, ProcessingIdentity
+from sage.models.coverage import (
+    AbstractionQuality,
+    ProcessingCoverage,
+    ProcessingIdentity,
+    canonical_configuration_hash,
+)
 from sage.models.discovery import (
     AuthoredExcerpt,
     DerivedObservation,
@@ -71,7 +76,9 @@ def authorize_allowances(
     if digest in _decisions_given(embedding_ledger) + _decisions_given(abstract_ledger):
         return embedding_ledger, abstract_ledger
     if embedding:
+        source = embedding_ledger_source(embedding_ledger)
         embedding_ledger = _authorized(embedding_ledger, decision, attempt, ("tokens",))
+        embedding_ledger["authorization"]["previous_source"] = source
     if abstract:
         abstract_ledger = _authorized(
             abstract_ledger, decision, attempt, ("calls", "input_tokens", "output_tokens")
@@ -120,6 +127,93 @@ def reprocessing_reason(decision: str) -> str:
     return reason
 
 
+def embedding_ledger_source(ledger: dict | None) -> str | None:
+    """The source an embedding ledger was last charged for.
+
+    A ledger that holds only the decision that opened it still names the source
+    of the one it replaced.
+    """
+    ledger = ledger or {}
+    return ledger.get("source") or (ledger.get("authorization") or {}).get("previous_source")
+
+
+def embedded_from_source(
+    source_hash: str, coverage: ProcessingCoverage, ledger: dict | None
+) -> bool:
+    """Whether a document's stored vectors were made while it held this source.
+
+    A document without passages has no selection identity to say so, and its
+    ledger does instead.
+    """
+    identity = coverage.passage_embeddings.identity
+    return source_hash in (
+        identity.source_hash if identity is not None else None,
+        embedding_ledger_source(ledger),
+    )
+
+
+def reserve_embedding(
+    previous: dict | None,
+    identity: ProcessingIdentity,
+    text: str,
+    tokens: int,
+    attempt: int,
+    *,
+    max_inputs: int,
+    max_tokens: int,
+    reserved_inputs: int = 0,
+    reserved_tokens: int = 0,
+) -> tuple[str, dict]:
+    """Charge one send of one input, at most once in a processing attempt.
+
+    ``inputs`` holds what each distinct input has been charged in all, and
+    ``attempts`` the attempt that last sent it. ``resent`` counts the sends
+    beyond the first. A ledger from before sends were recorded has neither, and
+    reads as one whose inputs were each sent once, in an earlier attempt.
+    """
+    if not 1 <= max_inputs <= 4096 or not 1 <= max_tokens <= 32768 or tokens < 0:
+        raise ValueError("invalid embedding allowance")
+    ledger = dict(previous or {})
+    if ledger.get("source") not in (None, identity.source_hash):
+        ledger = {
+            "authorization": {
+                "decision": "source_replaced",
+                "attempt": attempt,
+                "previous_source": ledger["source"],
+                "previous_tokens": ledger.get("tokens", 0),
+            }
+        }
+    scope = {
+        "identity": canonical_configuration_hash(identity.model_dump(mode="json")),
+        "source": identity.source_hash,
+        "max_inputs": max_inputs,
+        "max_tokens": max_tokens,
+    }
+    if not ledger.get("identity"):
+        # Nothing is recorded, or only the decision that opened this allowance.
+        authorization = ledger.get("authorization")
+        ledger = {**scope, "inputs": {}, "tokens": 0, "authorization": authorization}
+    elif any(ledger[name] != value for name, value in scope.items()):
+        return "scope_changed", ledger
+    key = hashlib.sha256(text.encode()).hexdigest()
+    inputs, attempts = ledger["inputs"], ledger.get("attempts", {})
+    resent = ledger.get("resent", 0)
+    if attempts.get(key) == attempt:
+        return "consumed", ledger
+    if (
+        len(inputs) + resent >= max_inputs - reserved_inputs
+        or ledger["tokens"] + tokens > max_tokens - reserved_tokens
+    ):
+        return "limited", ledger
+    ledger.update(
+        inputs={**inputs, key: inputs.get(key, 0) + tokens},
+        attempts={**attempts, key: attempt},
+        resent=resent + (key in inputs),
+        tokens=ledger["tokens"] + tokens,
+    )
+    return "admitted", ledger
+
+
 def reserve_generation(
     previous: dict | None,
     identity: ProcessingIdentity,
@@ -131,8 +225,6 @@ def reserve_generation(
     max_output: int,
 ) -> tuple[str, dict]:
     """Reserve upper bounds atomically; uncertain dispatch remains consumed."""
-    from sage.models.coverage import canonical_configuration_hash
-
     if (
         not 1 <= max_calls <= 3
         or not 1 <= max_input <= 98304

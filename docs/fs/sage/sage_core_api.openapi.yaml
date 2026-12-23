@@ -621,8 +621,8 @@ paths:
         abstract on abstraction, so wait for a terminal `pipeline_status` only
         when the next step needs one, else once per batch, bounded:
         `abstraction_complete`, `abstraction_skipped`, `failed` (sets
-        `pipeline_error`) or `abstraction_interrupted` (re-run at the next
-        server start). This
+        `pipeline_error`) or `abstraction_interrupted` (resumed at once after
+        an edit, else at the next start). This
         exists because the MCP client transport imposes a 60-second RPC timeout
         that abstraction on large documents can exceed (BH-130).
 
@@ -3309,13 +3309,12 @@ paths:
       summary: Regenerate the semantic abstract for a single document.
       description: >-
         Re-runs abstraction on an existing document (fire-and-forget). The
-        call flips `pipeline_status=abstraction_in_progress` and returns. The
-        regenerated abstract is written by a background task, not by this
-        call. The document can be read and patched throughout; only its
+        call flips `pipeline_status=abstraction_in_progress` and returns. A
+        background task writes the regenerated abstract. The document can be read and patched throughout; only its
         abstract waits on the task. To observe the outcome, wait for a
         terminal `pipeline_status`, as one bounded wait. It must also accept `abstraction_interrupted`: the
-        queue stopped or an artifact rewrite superseded the attempt. The next
-        server start re-runs it. Use this to refresh a stale-but-complete
+        queue stopped or an artifact rewrite superseded the attempt. After an
+        edit it resumes at once, else at the next start. Use this to refresh a stale-but-complete
         abstract after an abstraction-provider or model swap.
       tags: [Document Metadata]
       parameters:
@@ -3416,8 +3415,9 @@ paths:
         wait for a terminal `pipeline_status` with
         `get_document`, as one bounded wait: `abstraction_complete` or
         `abstraction_skipped` on success, `failed` with `pipeline_error`
-        populated, or `abstraction_interrupted`, which the next server start
-        re-runs. A run with a spent abstract allowance keeps the served
+        populated, or `abstraction_interrupted`, which resumes
+        after an edit, else at the next start.
+        A run with a spent abstract allowance keeps the served
         abstract and says so in `abstraction_evidence` coverage. A document
         left in `indexing_in_progress` or
         `abstraction_in_progress` after a process restart never reaches a
@@ -5199,12 +5199,14 @@ components:
 
         "abstraction_interrupted" records abstraction work that was
         dropped before publication: its queue was stopped or an
-        artifact rewrite superseded its attempt. It is terminal
-        because nothing is left running to advance the document, and
-        it is not a success -- pipeline_error carries the cause.
-        Unlike the other non-success terminal status it says nothing
-        about the document or the provider, so startup recovery
-        re-enqueues it where it leaves "failed" alone.
+        artifact rewrite superseded its attempt. It is not a success --
+        pipeline_error carries the cause. Unlike the other non-success
+        terminal status it says nothing about the document or the
+        provider, so the work is taken up again where "failed" is left
+        alone: at once by the server that was running it when an edit
+        superseded it, and otherwise by startup recovery. A document
+        read just after such an edit can therefore show this status and
+        then move on.
 
     TraversalDirection:
       type: string
@@ -9099,10 +9101,11 @@ components:
           description: >-
             Documents with pipeline_status=abstraction_interrupted, excluding
             those in a terminal lifecycle state: abstraction work a stopped
-            worker dropped rather than attempted. Counted apart from
+            worker dropped rather than attempted, or an edit superseded and
+            the server is about to resume. Counted apart from
             failed_ingestion_count because no stage failed and nothing is
-            wrong with the document; the next server start re-runs it, and the
-            bulk reabstract sweep reaches it before then.
+            wrong with the document; dropped work re-runs at the next server
+            start, and the bulk reabstract sweep reaches it before then.
 
     LastOptimizeSummary:
       type: object

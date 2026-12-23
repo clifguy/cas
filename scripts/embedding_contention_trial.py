@@ -412,7 +412,7 @@ def trial_passed(report: dict) -> bool:
             for key in (
                 "same_identity",
                 "uncertain_debits_preserved",
-                "no_uncertain_replay",
+                "uncertain_sent_at_most_once",
                 "retained_source_matches",
                 "reconstruction_matches",
                 "vectors_valid",
@@ -448,7 +448,7 @@ def trial_passed(report: dict) -> bool:
             "provider_entry_observed",
             "owned_claim_observed",
             "uncertain_debits_preserved",
-            "no_uncertain_replay",
+            "uncertain_sent_at_most_once",
         )
         if (
             not all(control.get(key) is True for key in required)
@@ -475,6 +475,18 @@ def trial_passed(report: dict) -> bool:
         and report["memory"]["process_peak_bytes"] <= 3 * 1024**3
         and int(report["memory"].get("memory.peak", 4 * 1024**3)) < 4 * 1024**3
     )
+
+
+def debits_preserved(prior: dict, current: dict) -> bool:
+    """Every earlier charge still stands; sending an input again adds to its own."""
+    return current["tokens"] >= prior["tokens"] and all(
+        current["inputs"].get(key, -1) >= charged for key, charged in prior["inputs"].items()
+    )
+
+
+def sent_at_most_once(before: dict[str, int], after: dict[str, int]) -> bool:
+    """One processing run sent each input charged before it no more than once."""
+    return all(after.get(key, 0) - sent in (0, 1) for key, sent in before.items())
 
 
 def unexpected_pipeline_errors(documents: list[dict], stopped_ids: set[str]) -> list[str]:
@@ -578,7 +590,7 @@ def sparse_embedding_evidence(
         and 1 <= max_tokens <= 32768
         and type(tokens) is int
         and tokens == sum(inputs.values()) <= max_tokens
-        and len(inputs) <= max_inputs
+        and len(inputs) + ledger.get("resent", 0) <= max_inputs
         and ledger.get("source") == source_hash
         and ledger.get("identity")
         == canonical_configuration_hash(coverage["passage_embeddings"]["identity"])
@@ -1008,12 +1020,9 @@ async def worker(args: argparse.Namespace) -> int:
             report["startup_recovery"] = {
                 "same_identity": prior["identity"] == current["identity"]
                 and prior["source"] == current["source"],
-                "uncertain_debits_preserved": all(
-                    current["inputs"].get(k) == v for k, v in prior["inputs"].items()
-                )
-                and current["tokens"] >= prior["tokens"],
-                "no_uncertain_replay": not any(
-                    submitted_input_counts.get(k, 0) for k in prior["inputs"]
+                "uncertain_debits_preserved": debits_preserved(prior, current),
+                "uncertain_sent_at_most_once": sent_at_most_once(
+                    dict.fromkeys(prior["inputs"], 0), submitted_input_counts
                 ),
                 "retained_source_matches": resumed["retained_source_matches"],
                 "reconstruction_matches": resumed["reconstruction_matches"],
@@ -1023,7 +1032,7 @@ async def worker(args: argparse.Namespace) -> int:
             }
             require(
                 all(report["startup_recovery"].values()),
-                "cold recovery changed source, replayed uncertain debits or lost integrity",
+                "cold recovery changed source, repeated uncertain inputs or lost integrity",
             )
             # A retry is deliberately not a work generator. Prove the original
             # medium benchmark stays unchanged, then ingest a distinct source
@@ -1088,15 +1097,10 @@ async def worker(args: argparse.Namespace) -> int:
             control["uncertain_debits_preserved"] = (
                 old_ledger["identity"] == new_ledger["identity"]
                 and old_ledger["source"] == new_ledger["source"]
-                and all(
-                    new_ledger["inputs"].get(key) == value
-                    for key, value in old_ledger["inputs"].items()
-                )
-                and new_ledger["tokens"] >= old_ledger["tokens"]
+                and debits_preserved(old_ledger, new_ledger)
             )
-            control["no_uncertain_replay"] = all(
-                submitted_input_counts.get(key, 0) == value
-                for key, value in control["interrupted_input_counts"].items()
+            control["uncertain_sent_at_most_once"] = sent_at_most_once(
+                control["interrupted_input_counts"], submitted_input_counts
             )
             delivery = await svc.documents_service.get_document_content(witness_id)
             digest = hashlib.sha256()

@@ -13,6 +13,7 @@ from sage.adapters.interfaces import (
     LEGACY_DOCUMENT_HEADER_HEADING_PATH,
     NON_CANONICAL_SOURCE_PATH_PATTERN,
     AbstractionProvider,
+    AbstractionUnderwayError,
     Chunk,
     ContentStore,
     ContentStoreOptimizeSnapshot,
@@ -27,6 +28,7 @@ from sage.adapters.interfaces import (
     SearchResult,
     Tier3FacetSpec,
 )
+from sage.models.abstraction_evidence import embedded_from_source, reserve_embedding
 from sage.models.coverage import (
     AbstractionQuality,
     CoverageDimension,
@@ -36,7 +38,7 @@ from sage.models.coverage import (
 )
 from sage.models.discovery import EvidencePackage
 from sage.models.edge_registry import EdgeTypeRegistry
-from sage.models.enums import ResolutionPolicy
+from sage.models.enums import ABSTRACTION_UNDERWAY_STATUSES, ResolutionPolicy
 from sage.models.graph_rows import EdgeQueryRow, LinkReadContext, OnConflict
 from sage.models.schemas import Document, Edge, EdgeDefinition, LinkRequest, StagingEdge
 from sage.temporal import TemporalFormat
@@ -107,10 +109,16 @@ class StubContentStore(ContentStore):
         )
         return True
 
-    async def begin_processing_attempt(self, document_id: str) -> int:
+    async def begin_processing_attempt(
+        self, document_id: str, *, spare_abstraction: bool = False
+    ) -> int:
         if self._processing_delegate is not None:
-            return await self._processing_delegate.begin_processing_attempt(document_id)
+            return await self._processing_delegate.begin_processing_attempt(
+                document_id, spare_abstraction=spare_abstraction
+            )
         doc = await self._processing_store.get_document(document_id)
+        if spare_abstraction and doc.pipeline_status in ABSTRACTION_UNDERWAY_STATUSES:
+            raise AbstractionUnderwayError
         attempt = doc.processing_coverage.attempt + 1
         coverage = doc.processing_coverage.model_copy(update={"attempt": attempt})
         await self._processing_store.update_document(
@@ -196,9 +204,11 @@ class StubContentStore(ContentStore):
                 surface.authored_embedding = bool(
                     previous.authored_embedding
                     and previous.matchable == surface.matchable
-                    and doc.processing_coverage.passage_embeddings.identity is not None
-                    and doc.processing_coverage.passage_embeddings.identity.source_hash
-                    == doc.source_content_hash
+                    and embedded_from_source(
+                        doc.source_content_hash,
+                        doc.processing_coverage,
+                        self._embedding_accounting.get(document_id),
+                    )
                 )
         coverage = ProcessingCoverage.model_validate(
             {
@@ -361,7 +371,10 @@ class StubContentStore(ContentStore):
         *,
         max_inputs: int,
         max_tokens: int,
+        reserved_inputs: int = 0,
+        reserved_tokens: int = 0,
     ) -> str:
+        reserved = {"reserved_inputs": reserved_inputs, "reserved_tokens": reserved_tokens}
         if self._processing_delegate is not None:
             return await self._processing_delegate.admit_embedding(
                 document_id,
@@ -371,36 +384,24 @@ class StubContentStore(ContentStore):
                 tokens,
                 max_inputs=max_inputs,
                 max_tokens=max_tokens,
+                **reserved,
             )
         doc = await self._processing_store.get_document(document_id)
         if doc.processing_coverage.attempt != attempt:
             return "stale"
-        previous = self._embedding_accounting.get(document_id)
-        if not previous or previous.get("source") != identity.source_hash:
-            self._embedding_accounting[document_id] = {
-                "identity": canonical_configuration_hash(identity.model_dump(mode="json")),
-                "source": identity.source_hash,
-                "inputs": {},
-                "tokens": 0,
-                "max_inputs": max_inputs,
-                "max_tokens": max_tokens,
-                # Kept when the ledger held only the decision that opened it.
-                "authorization": (previous or {}).get("authorization"),
-            }
-        ledger = self._embedding_accounting[document_id]
-        if (
-            ledger["identity"] != canonical_configuration_hash(identity.model_dump(mode="json"))
-            or ledger["max_inputs"] != max_inputs
-            or ledger["max_tokens"] != max_tokens
-        ):
-            return "scope_changed"
-        if input_key in ledger["inputs"]:
-            return "consumed"
-        if len(ledger["inputs"]) >= max_inputs or ledger["tokens"] + tokens > max_tokens:
-            return "limited"
-        ledger["inputs"][input_key] = tokens
-        ledger["tokens"] += tokens
-        return "admitted"
+        decision, ledger = reserve_embedding(
+            self._embedding_accounting.get(document_id),
+            identity,
+            input_key,
+            tokens,
+            attempt,
+            max_inputs=max_inputs,
+            max_tokens=max_tokens,
+            **reserved,
+        )
+        if decision == "admitted":
+            self._embedding_accounting[document_id] = ledger
+        return decision
 
     async def read_embedding_vectors(
         self, document_id: str, indices: list[int]
@@ -1180,6 +1181,7 @@ class StubGraphStore(GraphStore):
         processing_stage: str | None = None,
         advance_processing_attempt: bool = True,
         expected_processing_attempt: int | None = None,
+        expected_pipeline_status: str | None = None,
     ) -> Document | None:
         doc = self._docs.get(doc_id)
         if doc is None:
@@ -1187,7 +1189,7 @@ class StubGraphStore(GraphStore):
         if (
             expected_processing_attempt is not None
             and doc.processing_coverage.attempt != expected_processing_attempt
-        ):
+        ) or expected_pipeline_status not in (None, doc.pipeline_status):
             return None
         if "version_token" in updates:
             raise ValueError("version_token is advanced, never set")

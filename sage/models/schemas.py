@@ -6870,10 +6870,11 @@ class HealthIndicators(BaseModel):
         description=(
             "Documents with pipeline_status=abstraction_interrupted, excluding "
             "those in a terminal lifecycle state: abstraction work a stopped "
-            "worker dropped rather than attempted. Counted apart from "
+            "worker dropped rather than attempted, or an edit superseded and "
+            "the server is about to resume. Counted apart from "
             "failed_ingestion_count because no stage failed and nothing is "
-            "wrong with the document; the next server start re-runs it, and the "
-            "bulk reabstract sweep reaches it before then."
+            "wrong with the document; dropped work re-runs at the next server "
+            "start, and the bulk reabstract sweep reaches it before then."
         )
     )
 

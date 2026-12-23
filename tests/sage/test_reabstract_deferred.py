@@ -269,7 +269,8 @@ async def test_script_wait_settles_on_abstraction_skipped():
     )
 
     status = await asyncio.wait_for(
-        _wait_for_terminal(store, "d1", 0.0, timeout_seconds=1.0), timeout=10
+        _wait_for_terminal(store, "d1", 0.0, timeout_seconds=1.0, is_processing=lambda _id: False),
+        timeout=10,
     )
 
     assert status == PipelineStatus.ABSTRACTION_SKIPPED.value
@@ -292,7 +293,8 @@ async def test_script_wait_gives_up_on_a_document_that_never_settles():
     store = _FakeGraphStore([PipelineStatus.ABSTRACTION_IN_PROGRESS.value])
 
     status = await asyncio.wait_for(
-        _wait_for_terminal(store, "d1", 0.0, timeout_seconds=0.05), timeout=10
+        _wait_for_terminal(store, "d1", 0.0, timeout_seconds=0.05, is_processing=lambda _id: False),
+        timeout=10,
     )
 
     assert status == WAIT_TIMEOUT
@@ -310,10 +312,17 @@ async def test_script_wait_prefers_a_settled_status_over_an_elapsed_deadline():
     stranded = _FakeGraphStore([PipelineStatus.ABSTRACTION_IN_PROGRESS.value])
 
     assert (
-        await _wait_for_terminal(settled, "d1", 0.0, timeout_seconds=0.0)
+        await _wait_for_terminal(
+            settled, "d1", 0.0, timeout_seconds=0.0, is_processing=lambda _id: False
+        )
         == PipelineStatus.ABSTRACTION_COMPLETE.value
     )
-    assert await _wait_for_terminal(stranded, "d1", 0.0, timeout_seconds=0.0) == WAIT_TIMEOUT
+    assert (
+        await _wait_for_terminal(
+            stranded, "d1", 0.0, timeout_seconds=0.0, is_processing=lambda _id: False
+        )
+        == WAIT_TIMEOUT
+    )
 
 
 async def test_script_wait_reports_a_vanished_document():
@@ -322,7 +331,10 @@ async def test_script_wait_reports_a_vanished_document():
 
     assert (
         await asyncio.wait_for(
-            _wait_for_terminal(store, "d1", 0.0, timeout_seconds=1.0), timeout=10
+            _wait_for_terminal(
+                store, "d1", 0.0, timeout_seconds=1.0, is_processing=lambda _id: False
+            ),
+            timeout=10,
         )
         == WAIT_MISSING
     )

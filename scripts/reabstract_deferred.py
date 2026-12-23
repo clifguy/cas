@@ -76,6 +76,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import sys
+from collections.abc import Callable
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -198,13 +199,17 @@ async def _wait_for_terminal(
     document_id: str,
     poll_interval: float,
     timeout_seconds: float = WAIT_TIMEOUT_SECONDS,
+    *,
+    is_processing: Callable[[str], bool],
 ) -> str:
     """Poll the document until pipeline_status is terminal, then return it.
 
     Terminal is read from the shared vocabulary rather than restated: this
     sweep's own worklist is built from ``abstraction_skipped``, so a
     restatement omitting it would leave the poller waiting on a document
-    that had already settled back where it started.
+    that had already settled back where it started. An interruption is not
+    settled while ``is_processing`` says the job still holds the document: an
+    edit caused it, and the job is about to resume.
 
     Returns :data:`WAIT_MISSING` if the document disappears mid-flight and
     :data:`WAIT_TIMEOUT` if it has not settled within ``timeout_seconds``.
@@ -215,7 +220,8 @@ async def _wait_for_terminal(
         if doc is None:
             return WAIT_MISSING
         status = doc.pipeline_status
-        if status in TERMINAL_PIPELINE_STATUS_VALUES:
+        resuming = status == PipelineStatus.ABSTRACTION_INTERRUPTED and is_processing(document_id)
+        if status in TERMINAL_PIPELINE_STATUS_VALUES and not resuming:
             return status
         # Checked after the status read so a document that settled exactly
         # at the deadline is reported as settled rather than abandoned one
@@ -309,7 +315,12 @@ async def run(
                 failed.append((doc.id, doc.title or "", doc.version_label))
                 continue
 
-            status = await _wait_for_terminal(services.graph_store, doc.id, poll_interval)
+            status = await _wait_for_terminal(
+                services.graph_store,
+                doc.id,
+                poll_interval,
+                is_processing=services.ingestion_service.is_processing,
+            )
             elapsed_s = (datetime.now(timezone.utc) - doc_started).total_seconds()
             title_disp = _truncate(doc.title, 60)
             version_disp = doc.version_label or ""

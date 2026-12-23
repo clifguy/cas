@@ -24,7 +24,10 @@ from sage.source_adapters.structure import SourceFact
 class PassageSelection:
     package: EvidencePackage
     config: SelectionConfig
+    #: Reported while a selected passage still lacks a vector.
     recovery_limitations: tuple[str, ...] = ()
+    #: Reported whatever the passages have: gaps in the document's own row.
+    document_limitations: tuple[str, ...] = ()
 
     @property
     def identity(self) -> ProcessingIdentity:
@@ -40,17 +43,31 @@ class PassageWork(list[Chunk]):
         document_id: str,
         attempt: int,
         selection: PassageSelection,
+        embedded: dict[str, list[float]] | None = None,
     ) -> None:
         super().__init__(chunks)
         self.document_id = document_id
         self.attempt = attempt
         self.selection = selection
+        #: Vectors this attempt already has, by the text they were made from.
+        self.embedded = embedded or {}
 
+
+# Coverage's report that a document's title and tags have no vector.
+TITLE_NOT_EMBEDDED = "document_title_not_embedded"
+
+# Passages leave one part in this many of the embedding allowance unused, so a
+# title or tag edited later can still be embedded.
+TITLE_SHARE = 32
 
 # The version of the rule that divides sections into passages
 # (``IngestionService._passages_for_sections``). Raise it when that rule changes
 # what it writes, so passages examined under the earlier rule are examined again.
 PASSAGE_DIVISION_RULE = 1
+
+
+class StaleAttemptError(RuntimeError):
+    """The document moved to a newer processing attempt, so this one may not write."""
 
 
 def tokenizer_identity(provider: EmbeddingProvider) -> str:
@@ -137,6 +154,7 @@ def embedding_coverage(
 ) -> CoverageDimension:
     represented = sum(c.embedding is not None for c in chunks)
     complete = represented == len(chunks)
+    recovering = any(chunks[x.order].embedding is None for x in selection.package.selected)
     return CoverageDimension(
         scope="complete" if complete else "limited",
         identity=selection.identity,
@@ -148,7 +166,15 @@ def embedding_coverage(
                 "total": len(chunks),
             }
         ],
-        limitations=list(dict.fromkeys([*selection.recovery_limitations, *limitations]))[:16],
+        limitations=list(
+            dict.fromkeys(
+                [
+                    *selection.document_limitations,
+                    *(selection.recovery_limitations if recovering else ()),
+                    *limitations,
+                ]
+            )
+        )[:16],
         unknown_remainder=False,
     )
 
@@ -184,21 +210,28 @@ async def embed_selected(
     attempt: int,
     selection: PassageSelection,
     chunks: list[Chunk],
+    embedded: dict[str, list[float]] | None = None,
 ) -> None:
     """Debit before inference, publish after each bounded shared-provider call.
 
     The configured input window (default eight, hard ceiling 32) and total
     token budget bound in-flight work. Association writes use windows of 128 references.
-    Uncertain debits are never replayed, so an interrupted call cannot reset a
-    source allowance on retry or recompute.
+    An input is sent at most once in an attempt. One that an earlier attempt sent
+    and whose vector is missing is sent and charged again, so an interrupted call
+    costs its debit and never resets a source allowance. ``embedded`` holds
+    vectors this attempt already made, by input text; they are stored, not sent.
     """
-    limitations = [*selection.recovery_limitations, *selection.package.limitations]
+    embedded = embedded or {}
+    limitations = list(selection.package.limitations)
     selected = selection.package.selected
     try:
         for start in range(0, len(selected), selection.config.max_in_flight):
-            pending = []
+            pending, established = [], []
             for excerpt in selected[start : start + selection.config.max_in_flight]:
                 if chunks[excerpt.order].embedding is not None:
+                    continue
+                if excerpt.input_text in embedded:
+                    established.append((excerpt, embedded[excerpt.input_text]))
                     continue
                 decision = await store.admit_embedding(
                     document_id,
@@ -208,20 +241,22 @@ async def embed_selected(
                     excerpt.token_count,
                     max_inputs=selection.config.max_excerpts,
                     max_tokens=selection.config.max_tokens,
+                    reserved_inputs=selection.config.max_excerpts // TITLE_SHARE,
+                    reserved_tokens=selection.config.max_tokens // TITLE_SHARE,
                 )
                 if decision == "stale":
-                    raise RuntimeError("stale embedding admission")
+                    raise StaleAttemptError("stale embedding admission")
                 if decision != "admitted":
                     limitations.append("embedding_" + decision)
                     continue
                 pending.append(excerpt)
-            if not pending:
-                continue
-            vectors = await provider.embed([x.input_text for x in pending])
-            if len(vectors) != len(pending):
-                raise RuntimeError("embedding provider returned an incomplete increment")
+            if pending:
+                vectors = await provider.embed([x.input_text for x in pending])
+                if len(vectors) != len(pending):
+                    raise RuntimeError("embedding provider returned an incomplete increment")
+                established.extend(zip(pending, vectors, strict=True))
             updates = {}
-            for excerpt, vector in zip(pending, vectors, strict=True):
+            for excerpt, vector in established:
                 for index in associated_indices(excerpt):
                     chunks[index].embedding = vector
                     updates[index] = vector
@@ -232,7 +267,7 @@ async def embed_selected(
                             updates,
                             embedding_coverage(selection, chunks, limitations),
                         ):
-                            raise RuntimeError("stale embedding publication")
+                            raise StaleAttemptError("stale embedding publication")
                         updates = {}
             if updates and not await store.publish_embedding_increment(
                 document_id,
@@ -240,7 +275,7 @@ async def embed_selected(
                 updates,
                 embedding_coverage(selection, chunks, limitations),
             ):
-                raise RuntimeError("stale embedding publication")
+                raise StaleAttemptError("stale embedding publication")
         if not await store.publish_embedding_increment(
             document_id,
             attempt,
@@ -248,7 +283,7 @@ async def embed_selected(
             embedding_coverage(selection, chunks, limitations),
             indexing_complete=True,
         ):
-            raise RuntimeError("stale indexing completion")
+            raise StaleAttemptError("stale indexing completion")
     except (Exception, asyncio.CancelledError) as exc:
         limitations.append(
             "embedding_interrupted"
@@ -264,6 +299,7 @@ async def embed_selected(
                     dict.fromkeys(
                         [
                             *current.passage_embeddings.limitations,
+                            *selection.recovery_limitations,
                             *limitations,
                         ]
                     )
@@ -288,6 +324,7 @@ async def reindex_passages(
     configuration: dict,
     decision: str | None = None,
     adapter_version: str | None = None,
+    spare_abstraction: bool = False,
 ) -> bool:
     """The migration/script seam uses the same source ledger and incremental writer.
 
@@ -299,6 +336,9 @@ async def reindex_passages(
     these passages, so a later recompute under the same ones finds it open.
     ``configuration`` has no default because a wrong one is not noticed until
     then. ``adapter_version`` defaults to the document's.
+
+    With ``spare_abstraction``, a document whose abstract is pending or running
+    raises ``AbstractionUnderwayError`` and is not written.
     """
     chunks = [replace(chunk, embedding=None) for chunk in chunks]
     projection = ProjectionResult(
@@ -311,6 +351,10 @@ async def reindex_passages(
     selection = select_passages(
         chunks, projection, provider, doc.source_content_hash, configuration=configuration
     )
+    prior, _, _ = await store.read_processing_artifacts(doc.id)
+    if TITLE_NOT_EMBEDDED in prior.passage_embeddings.limitations:
+        # Only the passages are written here, so the title's gap stands.
+        selection = replace(selection, document_limitations=(TITLE_NOT_EMBEDDED,))
     await restore_selected_vectors(store, doc.id, selection, chunks)
     if decision is None:
         if not await store.embedding_scope_is_compatible(doc.id, selection.identity):
@@ -326,7 +370,7 @@ async def reindex_passages(
             == [(c.heading_path, c.content, c.keyword_indexed, c.keyword_content) for c in previous]
         ):
             return False
-    attempt = await store.begin_processing_attempt(doc.id)
+    attempt = await store.begin_processing_attempt(doc.id, spare_abstraction=spare_abstraction)
     if decision is not None:
         if not await store.authorize_reprocessing(doc.id, attempt, decision, abstract=False):
             raise RuntimeError("stale reprocessing decision")

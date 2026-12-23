@@ -330,8 +330,15 @@ class ContentStore(ABC):
         """
         raise NotImplementedError
 
-    async def begin_processing_attempt(self, document_id: str) -> int:
-        """Allocate a durable monotonically increasing publication fence."""
+    async def begin_processing_attempt(
+        self, document_id: str, *, spare_abstraction: bool = False
+    ) -> int:
+        """Allocate a durable monotonically increasing publication fence.
+
+        With ``spare_abstraction``, a document whose abstract is pending or running
+        raises :class:`AbstractionUnderwayError` and is left as it is. The status is
+        judged in the write that allocates the fence.
+        """
         raise NotImplementedError
 
     async def publish_processing(
@@ -415,11 +422,17 @@ class ContentStore(ABC):
         *,
         max_inputs: int,
         max_tokens: int,
+        reserved_inputs: int = 0,
+        reserved_tokens: int = 0,
     ) -> str:
-        """Debit source-scoped inference before dispatch; retries retain consumption.
+        """Debit source-scoped inference before dispatch; every send is charged.
 
-        Returns admitted, consumed, limited, scope_changed or stale. Scope changes
-        require explicit reprocessing and cannot be smuggled through a retry.
+        Returns admitted, consumed, limited, scope_changed or stale. An input
+        already sent in this attempt is consumed; one sent in an earlier attempt,
+        whose vector its caller found missing, may be sent and charged again.
+        ``reserved_inputs`` and ``reserved_tokens`` are held back from this caller.
+        Scope changes require explicit reprocessing and cannot be smuggled
+        through a retry.
         """
         raise NotImplementedError
 
@@ -999,6 +1012,13 @@ class EmbeddingScopeChangedError(ValueError):
         super().__init__("embedding scope changed; explicit reprocessing decision required")
 
 
+class AbstractionUnderwayError(RuntimeError):
+    """The document's abstract is pending or running, so its passages were left alone."""
+
+    def __init__(self) -> None:
+        super().__init__("the document's abstract is pending or running")
+
+
 class NonRetryableAbstractionError(Exception):
     """Abstraction failure that is deterministic in its input.
 
@@ -1228,6 +1248,7 @@ class GraphStore(ABC):
         processing_stage: str | None = None,
         advance_processing_attempt: bool = True,
         expected_processing_attempt: int | None = None,
+        expected_pipeline_status: str | None = None,
     ) -> Document | None:
         """Apply a partial update; return the updated document or None if absent.
 
@@ -1242,7 +1263,9 @@ class GraphStore(ABC):
         scheduling authority. When supplied, atomically admit that stage, the
         metadata update, and a new publication attempt. Internal fenced status
         observations use ``advance_processing_attempt=False``. An expected
-        attempt mismatch returns None without changing metadata or checkpoint.
+        attempt or pipeline status that is no longer the stored one returns None
+        without changing metadata or checkpoint. A finished run keeps its attempt,
+        so a caller that read a document as unfinished has to expect both.
         The returned row includes this operation's admitted attempt.
         """
 

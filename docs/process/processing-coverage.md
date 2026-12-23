@@ -64,9 +64,10 @@ with its document; manifests are embedded bounded detail rather than separate or
 Maintenance passage replacement invalidates affected evidence transactionally unless
 it publishes fresh evidence through the shared seam. If the invalidated attempt is
 still active, the same transaction records `abstraction_interrupted` and its cause.
-The superseded worker releases its claim without publishing or stamping a newer
-attempt. Existing status-based recovery can resume interrupted work; no second
-schedule is created. Metadata changes preserve source and selected passage scope. Rewriting derived
+The superseded worker publishes nothing under the old attempt. If the source is
+unchanged and nothing newer owns the document, it admits the document again and
+continues from the stored checkpoint, keeping its claim; otherwise it releases the
+claim, and startup recovery takes up whatever is still interrupted. Metadata changes preserve source and selected passage scope. Rewriting derived
 keyword text invalidates published keyword evidence; rewriting a document surface
 invalidates its published abstraction evidence. Unsupported producer facts stay unknown.
 

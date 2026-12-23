@@ -454,7 +454,7 @@ async def test_workbook_independent_limits_partial_failure_and_stale_fence(
 
         async def embed(self, texts):
             self.calls += 1
-            if fail and self.calls == 2:
+            if fail and self.calls == 3:  # The title, then two windows.
                 raise RuntimeError("controlled workbook provider failure")
             return await super().embed(texts)
 

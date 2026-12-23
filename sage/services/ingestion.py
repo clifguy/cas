@@ -21,7 +21,7 @@ import re
 import shutil
 import tempfile
 import time
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Coroutine, Iterator, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
 from dataclasses import dataclass
@@ -48,6 +48,7 @@ from sage.adapters.interfaces import (
     BoundedEvidenceText,
     Chunk,
     ContentStore,
+    DocumentSurface,
     EdgeEndpointMissing,
     EmbeddingProvider,
     EmbeddingScopeChangedError,
@@ -178,7 +179,10 @@ from sage.services.passage_split import (
 )
 from sage.services.passage_structure import indexed_structure
 from sage.services.selective_embedding import (
+    TITLE_NOT_EMBEDDED,
+    PassageSelection,
     PassageWork,
+    StaleAttemptError,
     embed_selected,
     embedding_coverage,
     passage_division_mark,
@@ -612,6 +616,11 @@ class _AbstractionJob:
     (Stage 2-3). When ``None`` the worker derives the input at processing
     time from the document's durable next-stage checkpoint. Queue reconstruction
     loses no operation intent; only pipeline_status selects pending documents.
+
+    ``links_mentions`` is False for work asked to replace the abstract alone.
+    ``restores_vectors`` marks a document whose indexing finished without every
+    vector: it is indexed again if its source still allows, and otherwise only
+    its abstract is generated.
     """
 
     document_id: str
@@ -619,7 +628,25 @@ class _AbstractionJob:
     doc_type: str | None
     attempts: int = 0
     processing_attempt: int | None = None
+    links_mentions: bool = True
+    restores_vectors: bool = False
     queued_ns: int = dataclasses.field(default_factory=time.perf_counter_ns)
+
+
+#: How often work is admitted on a fresh read of a document that keeps changing.
+_ADMISSION_CHECKS = 3
+
+#: Coverage that says an input was charged and its vector is not there. A budget
+#: limit is not among them: indexing again would not lift it.
+_LOST_VECTOR_LIMITATIONS: frozenset[str] = frozenset(
+    {
+        "embedding_failed",
+        "embedding_interrupted",
+        "embedding_consumed",
+        "embedding_prior_uncertain_work",
+        TITLE_NOT_EMBEDDED,
+    }
+)
 
 
 @dataclass(frozen=True)
@@ -860,6 +887,14 @@ class IngestionService:
         finally:
             self._migration_started_at = None
 
+    def is_processing(self, document_id: str) -> bool:
+        """Whether this service still has work queued or running for a document.
+
+        A document an edit just interrupted reads as settled until its job
+        resumes it; this tells the two apart.
+        """
+        return document_id in self._inflight
+
     def _release_claim(self, document_id: str) -> None:
         """Decrement a document's in-flight claim, dropping it when the last
         queued/in-flight job terminates."""
@@ -923,12 +958,27 @@ class IngestionService:
 
     @observe_operation("pipeline")
     async def _process_abstraction_job(self, job: _AbstractionJob) -> None:
+        """Run one job until it settles, resuming it after each edit that stops it.
+
+        The claim is held throughout and released when the job terminates,
+        whether it succeeded, exhausted its attempts or gave way to newer work.
+        """
+        try:
+            source_hash = await self._source_before_work(job.document_id)
+            while not await self._attempt_job(job):
+                if not await self._resume_after_edit(job, source_hash):
+                    return
+        finally:
+            self._release_claim(job.document_id)
+
+    async def _attempt_job(self, job: _AbstractionJob) -> bool:
         """Run one job with bounded retry.
 
         On terminal failure (after ``max_attempts``) stamp a structured
-        ``pipeline_error`` rather than stranding the document. The claim is
-        released when the job terminates, whether it succeeded or exhausted
-        its attempts.
+        ``pipeline_error`` rather than stranding the document.
+
+        Returns:
+            False when the processing attempt was superseded.
         """
         document_id = job.document_id
         if (claim := self._inflight.get(document_id)) is not None:
@@ -946,7 +996,7 @@ class IngestionService:
                         trace.count("pipeline.attempts", 1)
                     with span("pipeline.attempt"):
                         await self._run_job_work(job)
-                    return
+                    return True
                 except asyncio.CancelledError:
                     raise
                 except _SupersededProcessing:
@@ -963,13 +1013,13 @@ class IngestionService:
                             cause,
                             expected_attempt=job.processing_attempt,
                         )
-                        return
+                        return True
                     failure: Exception = exc
                     try:
                         if await self._keep_served_abstract(
                             document_id, job.processing_attempt, exc
                         ):
-                            return
+                            return True
                     except _SupersededProcessing:
                         raise
                     except Exception as lost:
@@ -982,7 +1032,7 @@ class IngestionService:
                         retried=False,
                         expected_attempt=job.processing_attempt,
                     )
-                    return
+                    return True
                 except (NonRetryableAbstractionError, EmbeddingScopeChangedError) as exc:
                     # Deterministic in the input: every remaining attempt would
                     # reproduce it identically, so the budget is spent here
@@ -1001,7 +1051,7 @@ class IngestionService:
                         retried=False,
                         expected_attempt=job.processing_attempt,
                     )
-                    return
+                    return True
                 except Exception as exc:
                     last_exc = exc
                     logger.warning(
@@ -1016,17 +1066,131 @@ class IngestionService:
             await self._stamp_abstraction_failed(
                 document_id, max_attempts, last_exc, expected_attempt=job.processing_attempt
             )
+            return True
         except _SupersededProcessing:
             # Invalidation settled the interrupted work transactionally, or a
             # newer live attempt owns the status. Neither permits an old stamp.
             logger.info("processing attempt superseded for document %s", document_id)
-        finally:
-            self._release_claim(document_id)
+            return False
+
+    async def _source_before_work(self, document_id: str) -> str | None:
+        """The source a job starts on, or None when it cannot be read.
+
+        Only a resumption needs it, so an unreadable record is left for the work
+        itself to report.
+        """
+        try:
+            doc = await self._store.get_document(document_id)
+        except Exception:
+            logger.warning("could not read %s before processing", document_id, exc_info=True)
+            return None
+        return doc.source_content_hash if doc is not None else None
+
+    async def _resume_after_edit(self, job: _AbstractionJob, source_hash: str | None) -> bool:
+        """Admit a superseded job again when an edit, not newer work, stopped it.
+
+        An edit leaves the document ``abstraction_interrupted`` with no owner.
+        Newer work gives it a status of its own, and this job gives way to it.
+        The resumed job starts from the stored checkpoint, never from the
+        projection it was carrying. If that fails the document stays interrupted,
+        and startup recovery takes it up.
+        """
+        try:
+            admitted = await self._readmit_interrupted(job.document_id, source_hash)
+        except Exception:
+            logger.exception("could not resume processing of document %s", job.document_id)
+            return False
+        if admitted is None:
+            return False
+        doc, attempt, restores_vectors = admitted
+        logger.info("processing resumed after an edit for document %s", doc.id)
+        job.projection = None
+        job.doc_type = doc.doc_type
+        job.processing_attempt = attempt
+        # Indexing again also links mentions, so an abstract asked for alone waits
+        # for a recompute to restore the vectors.
+        job.restores_vectors = restores_vectors and job.links_mentions
+        return True
+
+    async def _readmit_interrupted(
+        self, document_id: str, source_hash: str | None
+    ) -> tuple[Document, int, bool] | None:
+        """Admit a document an edit left interrupted, unless something else has it.
+
+        Another edit can land between the read and the write that depends on it,
+        and leaves the document as much without an owner as the first did, so it
+        is read again.
+
+        Returns:
+            The document as read, and what ``_readmit`` returns; None when newer
+            work has it, its source changed or it keeps changing.
+        """
+        for _ in range(_ADMISSION_CHECKS):
+            doc = await self._store.get_document(document_id)
+            if (
+                doc is None
+                or doc.pipeline_status != PipelineStatus.ABSTRACTION_INTERRUPTED
+                or doc.source_content_hash != source_hash
+            ):
+                return None
+            try:
+                return doc, *await self._readmit(doc)
+            except _SupersededProcessing:
+                logger.info("%s changed while it was being resumed", document_id)
+        return None
+
+    async def _readmit(self, doc: Document) -> tuple[int, bool]:
+        """Admit unfinished work again from its stored checkpoint.
+
+        One conditional write against ``doc`` as it was read, so a document that
+        finished or was admitted elsewhere in the meantime is left alone. The
+        document's claim names the attempt before it is written, so that a stop
+        which cancels this after the write can still settle the document.
+
+        Returns:
+            The admitted attempt, and whether its lost vectors are to be restored.
+
+        Raises:
+            _SupersededProcessing: the document is no longer as it was read.
+        """
+        indexed = await self._indexed_projection_is_current(doc.id)
+        lost = _LOST_VECTOR_LIMITATIONS.intersection(
+            doc.processing_coverage.passage_embeddings.limitations
+        )
+        status, extra = PipelineStatus(doc.pipeline_status), {}
+        if status == PipelineStatus.ABSTRACTION_INTERRUPTED:
+            # No longer interrupted: it has an owner again.
+            status = (
+                PipelineStatus.INDEXING_COMPLETE if indexed else PipelineStatus.PROJECTION_COMPLETE
+            )
+            extra = {"pipeline_error": None}
+        read = doc.processing_coverage.attempt
+        claim = self._inflight.get(doc.id)
+        if claim is not None:
+            claim.processing_attempt = read + 1
+        try:
+            attempt = await self._stamp_pipeline_status(
+                doc.id,
+                status,
+                extra,
+                processing_stage="abstraction" if indexed else "indexing",
+                expected_admission_attempt=read,
+                expected_admission_status=doc.pipeline_status,
+            )
+        except _SupersededProcessing:
+            if claim is not None:
+                claim.processing_attempt = read
+            raise
+        return attempt, indexed and bool(lost)
 
     async def _run_job_work(self, job: _AbstractionJob) -> None:
         """Execute a single job attempt, dispatching by available input:
         in-memory projection (Stage 2-3), current indexed projection (Stage 3
-        only), or re-projection from source (Stage 1 then Stage 2-3)."""
+        only), or re-projection from source (Stage 1 then Stage 2-3).
+
+        Stage 3 alone may follow a run that stopped between indexing and linking
+        the documents it mentions, so it links them first; the edges that exist
+        are kept as they are."""
         document_id = job.document_id
         if job.processing_attempt is None:
             job.processing_attempt = await self._content_store.begin_processing_attempt(document_id)
@@ -1040,15 +1204,39 @@ class IngestionService:
             await self._execute_pipeline_stages(
                 document_id, job.projection, job.doc_type, job.processing_attempt
             )
-        elif await self._indexed_projection_is_current(document_id):
-            await self._execute_abstract_from_chunks(
-                document_id, job.doc_type, job.processing_attempt
-            )
+            return
+        if await self._indexed_projection_is_current(document_id):
+            projection = await self._project_to_restore(job) if job.restores_vectors else None
+            if projection is None:
+                if job.links_mentions:
+                    await self._infer_identifier_mention_edges(document_id)
+                await self._execute_abstract_from_chunks(
+                    document_id, job.doc_type, job.processing_attempt
+                )
+                return
         else:
             projection = await self._reproject_from_source(document_id, job.processing_attempt)
-            await self._execute_pipeline_stages(
-                document_id, projection, job.doc_type, job.processing_attempt
+        await self._execute_pipeline_stages(
+            document_id, projection, job.doc_type, job.processing_attempt
+        )
+
+    async def _project_to_restore(self, job: _AbstractionJob) -> ProjectionResult | None:
+        """Project a document again only to restore its lost vectors.
+
+        Tried once. The checkpoint stays past indexing until the projection is in
+        hand, so a source that can no longer be processed under the document's
+        scope, or read at all, still leaves the abstract to be generated.
+        """
+        job.restores_vectors = False
+        try:
+            return await self._reproject_from_source(
+                job.document_id, job.processing_attempt, checkpoint=False
             )
+        except _SupersededProcessing:
+            raise
+        except Exception:
+            logger.warning("lost vectors of %s not restored", job.document_id, exc_info=True)
+            return None
 
     async def _indexed_projection_is_current(self, document_id: str) -> bool:
         """Reuse passages only after indexing the latest source projection.
@@ -1096,6 +1284,7 @@ class IngestionService:
         expected_attempt: int | None = None,
         processing_stage: str | None = None,
         expected_admission_attempt: int | None = None,
+        expected_admission_status: str | None = None,
     ) -> int | None:
         """Write a pipeline_status transition under the document lock.
 
@@ -1153,6 +1342,11 @@ class IngestionService:
                     **(
                         {"expected_processing_attempt": expected_admission_attempt}
                         if expected_admission_attempt is not None
+                        else {}
+                    ),
+                    **(
+                        {"expected_pipeline_status": expected_admission_status}
+                        if expected_admission_status is not None
                         else {}
                     ),
                 )
@@ -1371,28 +1565,22 @@ class IngestionService:
             if self._try_claim(doc.id, "recovery") is not None:
                 continue
             try:
-                stage = (
-                    "abstraction"
-                    if await self._indexed_projection_is_current(doc.id)
-                    else "indexing"
-                )
                 try:
-                    attempt = await self._stamp_pipeline_status(
-                        doc.id,
-                        doc.pipeline_status,
-                        processing_stage=stage,
-                        expected_admission_attempt=doc.processing_coverage.attempt,
-                    )
+                    attempt, restores_vectors = await self._readmit(doc)
                 except _SupersededProcessing:
-                    self._release_claim(doc.id)
-                    continue
-                self._inflight[doc.id].processing_attempt = attempt
+                    # Finished or taken since it was listed, or only edited.
+                    admitted = await self._readmit_interrupted(doc.id, doc.source_content_hash)
+                    if admitted is None:
+                        self._release_claim(doc.id)
+                        continue
+                    doc, attempt, restores_vectors = admitted
                 self._enqueue_abstraction_job(
                     _AbstractionJob(
                         document_id=doc.id,
                         projection=None,
                         doc_type=doc.doc_type,
                         processing_attempt=attempt,
+                        restores_vectors=restores_vectors,
                     )
                 )
                 enqueued += 1
@@ -2984,18 +3172,33 @@ class IngestionService:
         Fail-fast: a stage failure stamps pipeline_status=failed with no
         retry. Queued work runs the same stages through the worker
         (``_process_abstraction_job``), which layers bounded retry on top of
-        ``_execute_pipeline_stages``.
+        ``_execute_pipeline_stages``. An edit that stops the run is not a
+        failure: the run resumes from its checkpoint, as queued work does.
         """
         if attempt is None:
             attempt = await self._content_store.begin_processing_attempt(document_id)
+        source_hash = await self._source_before_work(document_id)
+        job = _AbstractionJob(document_id, None, doc_type, processing_attempt=attempt)
+        work = self._execute_pipeline_stages(document_id, projection, doc_type, attempt)
+        while not await self._attempt_inline(job, work):
+            if not await self._resume_after_edit(job, source_hash):
+                return
+            work = self._run_job_work(job)
+
+    async def _attempt_inline(
+        self, job: _AbstractionJob, work: Coroutine[None, None, None]
+    ) -> bool:
+        """Await one inline run and stamp its failure; False when superseded."""
+        document_id = job.document_id
         try:
             try:
-                await self._execute_pipeline_stages(document_id, projection, doc_type, attempt)
+                await work
             except AbstractAllowanceUnavailable as exc:
-                if not await self._keep_served_abstract(document_id, attempt, exc):
+                if not await self._keep_served_abstract(document_id, job.processing_attempt, exc):
                     raise
         except _SupersededProcessing:
             logger.info("processing attempt superseded for document %s", document_id)
+            return False
         except Exception as exc:
             logger.exception("Pipeline failed for document %s", document_id)
             try:
@@ -3003,10 +3206,12 @@ class IngestionService:
                     document_id,
                     PipelineStatus.FAILED,
                     {"pipeline_error": str(exc)},
-                    expected_attempt=attempt,
+                    expected_attempt=job.processing_attempt,
                 )
             except _SupersededProcessing:
                 logger.info("processing attempt superseded for document %s", document_id)
+                return False
+        return True
 
     @observe_operation("pipeline.execute")
     async def _execute_pipeline_stages(
@@ -3180,7 +3385,7 @@ class IngestionService:
                 document_id, attempt, package.identity.processing_identity().model_dump_json()
             )
             if not await publish_inspection(self._content_store, captured, package):
-                raise RuntimeError("stale inspection publication")
+                raise _SupersededProcessing("stale inspection publication")
 
         # Build body chunks from the projection. Document-identity signals
         # live on the document surface (CAS-ADR-049), not inlined into
@@ -3257,6 +3462,7 @@ class IngestionService:
                 raise _SupersededProcessing("processing document disappeared")
             published_metadata = (
                 current.title,
+                tuple(current.tags or ()),
                 current.doc_type,
                 current.lifecycle_status,
                 current.project,
@@ -3306,31 +3512,40 @@ class IngestionService:
                 evidence,
                 chunks=chunks,
                 surface=surface,
-                # Without text dimensions nothing is left to embed, so this
-                # publication completes indexing.
-                indexing_complete=not projection.text_bearing,
+                indexing_complete=False,
             ):
                 raise _SupersededProcessing("stale processing publication")
 
+        # The title comes before the passages, so they cannot spend its share
+        # and an interruption here still resumes as unfinished indexing.
+        embedded: dict[str, list[float]] = {}
+        if not await self._embed_title(document_id, attempt, surface, selection, embedded):
+            selection = dataclasses.replace(selection, document_limitations=(TITLE_NOT_EMBEDDED,))
         if projection.text_bearing:
-            await self._embed_chunks(PassageWork(chunks, document_id, attempt, selection))
+            await self._embed_chunks(PassageWork(chunks, document_id, attempt, selection, embedded))
         async with self._locks.lock(document_id):
             current = await self._store.get_document(document_id)
             if current is None:
                 raise _SupersededProcessing("processing document disappeared")
             latest_metadata = (
                 current.title,
+                tuple(current.tags or ()),
                 current.doc_type,
                 current.lifecycle_status,
                 current.project,
             )
-            if latest_metadata != published_metadata:
+            edited = latest_metadata != published_metadata
+            if edited:
                 for chunk in chunks:
                     chunk.doc_type = current.doc_type
                     chunk.lifecycle_status = current.lifecycle_status
                     chunk.project = current.project
                     chunk.indexed_structure = indexed_structure(chunk.heading_path, current.title)
                 coverage, _ = await self._content_store.read_processing_snapshot(document_id)
+                # The edited title has yet to be tried.
+                coverage.passage_embeddings.limitations = [
+                    x for x in coverage.passage_embeddings.limitations if x != TITLE_NOT_EMBEDDED
+                ]
                 surface = compose_document_surface(document_id, current)
                 if not await self._content_store.publish_processing(
                     document_id,
@@ -3343,38 +3558,105 @@ class IngestionService:
                     surface=surface,
                 ):
                     raise _SupersededProcessing("stale metadata reconciliation")
-        # Title/tags remain authored document-level evidence. Derived discovery
-        # prose never becomes an independent semantic admission vector.
-        if surface.matchable and len(surface.matchable) <= 32768:
-            surface_tokens = await _run_passage_work(
-                lambda: self._embedding.count_tokens(surface.matchable)
-            )
-            if surface_tokens <= self._embedding.max_input_tokens:
-                admission = await self._content_store.admit_embedding(
-                    document_id,
-                    attempt,
-                    selection.identity,
-                    surface.matchable,
-                    surface_tokens,
-                    max_inputs=selection.config.max_excerpts,
-                    max_tokens=selection.config.max_tokens,
-                )
-                if admission == "admitted":
-                    [surface.embedding] = await self._embedding.embed([surface.matchable])
-                    surface.authored_embedding = True
-                    if not await self._content_store.publish_processing(
-                        document_id,
-                        attempt,
-                        {},
-                        surface=surface,
-                    ):
-                        raise _SupersededProcessing("stale document surface publication")
+        if edited:
+            await self._embed_title(document_id, attempt, surface, selection, embedded)
 
-        # Mark indexing complete (BH-008)
+        # Mark indexing complete (BH-008). Passage embedding records the
+        # checkpoint itself; a recording has none to embed.
         await self._stamp_pipeline_status(
             document_id,
             PipelineStatus.INDEXING_COMPLETE,
+            None
+            if projection.text_bearing
+            else {"indexed_at": datetime.now(timezone.utc).isoformat()},
             expected_attempt=attempt,
+            processing_stage=None if projection.text_bearing else "abstraction",
+        )
+
+    async def _embed_title(
+        self,
+        document_id: str,
+        attempt: int,
+        surface: DocumentSurface,
+        selection: PassageSelection,
+        embedded: dict[str, list[float]],
+    ) -> bool:
+        """Give the title and tags a vector, and record it when they get none.
+
+        Title/tags remain authored document-level evidence. Derived discovery
+        prose never becomes an independent semantic admission vector.
+
+        Args:
+            surface: The document's row as last published. A vector made from
+                its present text stands, and costs nothing.
+            embedded: Vectors made in this attempt by input text; added to.
+
+        Returns:
+            Whether the title and tags have a vector, or have no text.
+        """
+        try:
+            while surface.matchable and not (
+                surface.embedding is not None and surface.authored_embedding
+            ):
+                text = surface.matchable
+                if text not in embedded:
+                    if not await self._admit_title(document_id, attempt, text, selection):
+                        await self._record_title_gap(document_id, attempt)
+                        return False
+                    [embedded[text]] = await self._embedding.embed([text])
+                async with self._locks.lock(document_id):
+                    # The text may have been edited while it was embedded.
+                    current = await self._store.get_document(document_id)
+                    if current is None:
+                        raise _SupersededProcessing("processing document disappeared")
+                    surface = compose_document_surface(document_id, current)
+                    if surface.matchable == text:
+                        surface.embedding = embedded[text]
+                    if not await self._content_store.publish_processing(
+                        document_id, attempt, {}, surface=surface
+                    ):
+                        raise _SupersededProcessing("stale document surface publication")
+        except _SupersededProcessing:
+            raise
+        except Exception:
+            await self._record_title_gap(document_id, attempt, "embedding_failed")
+            raise
+        return True
+
+    async def _admit_title(
+        self, document_id: str, attempt: int, text: str, selection: PassageSelection
+    ) -> bool:
+        """Charge the title's embedding input, unless it is too long to embed."""
+        if len(text) > 32768:
+            return False
+        tokens = await _run_passage_work(lambda: self._embedding.count_tokens(text))
+        if tokens > self._embedding.max_input_tokens:
+            return False
+        admission = await self._content_store.admit_embedding(
+            document_id,
+            attempt,
+            selection.identity,
+            text,
+            tokens,
+            max_inputs=selection.config.max_excerpts,
+            max_tokens=selection.config.max_tokens,
+        )
+        if admission == "stale":
+            raise _SupersededProcessing("stale title admission")
+        return admission == "admitted"
+
+    async def _record_title_gap(self, document_id: str, attempt: int, *causes: str) -> None:
+        """Say in the document's embedding coverage that its title has no vector."""
+        doc = await self._store.get_document(document_id)
+        if doc is None:
+            raise _SupersededProcessing("processing document disappeared")
+        recorded = doc.processing_coverage.passage_embeddings
+        limitations = [TITLE_NOT_EMBEDDED, *causes, *recorded.limitations]
+        await self._content_store.publish_embedding_increment(
+            document_id,
+            attempt,
+            {},
+            recorded.model_copy(update={"limitations": list(dict.fromkeys(limitations))[:16]}),
         )
 
     @observe_operation("embedding.chunks")
@@ -3385,14 +3667,18 @@ class IngestionService:
         retains bounded dispatch windows for direct helper callers.
         """
         if isinstance(chunks, PassageWork):
-            await embed_selected(
-                self._content_store,
-                self._embedding,
-                chunks.document_id,
-                chunks.attempt,
-                chunks.selection,
-                chunks,
-            )
+            try:
+                await embed_selected(
+                    self._content_store,
+                    self._embedding,
+                    chunks.document_id,
+                    chunks.attempt,
+                    chunks.selection,
+                    chunks,
+                    chunks.embedded,
+                )
+            except StaleAttemptError as exc:
+                raise _SupersededProcessing(str(exc)) from exc
             return
         for start in range(0, len(chunks), 8):
             window = chunks[start : start + 8]
@@ -3693,7 +3979,8 @@ class IngestionService:
             DocumentNotFoundError: Document does not exist.
             NoProjectionError: Document has no stored projection chunks.
             ReabstractDocumentAlreadyInFlightError: Abstraction work is already
-                queued or in flight for this document_id.
+                queued or in flight for this document_id, or another process
+                kept changing the document while it was being admitted.
             ReabstractRequiresRecomputeError: the document's indexing did not
                 finish, or it has no evidence to abstract from.
             ProcessingAllowanceUnavailableError: the abstract allowance is
@@ -3711,21 +3998,13 @@ class IngestionService:
         if existing is not None:
             raise ReabstractDocumentAlreadyInFlightError(document_id, existing.start_time)
 
+        # Pre-mark in-progress before enqueue. If the check refuses or the status
+        # write fails, drop the claim so future calls can proceed (otherwise the
+        # orphan claim would permanently 409 every subsequent reabstract).
         try:
-            await self._refuse_uncovered_reabstract(document_id, reprocessing_decision)
-        except BaseException:
-            self._release_claim(document_id)
-            raise
-
-        # Pre-mark in-progress before enqueue. If the status write fails, drop
-        # the claim so future calls can proceed (otherwise the orphan claim
-        # would permanently 409 every subsequent reabstract against this doc).
-        try:
-            attempt = await self._stamp_pipeline_status(
-                document_id, PipelineStatus.ABSTRACTION_IN_PROGRESS, processing_stage="abstraction"
-            )
+            attempt = await self._admit_reabstract(document_id, reprocessing_decision)
             self._inflight[document_id].processing_attempt = attempt
-        except Exception:
+        except BaseException:
             self._release_claim(document_id)
             raise
 
@@ -3735,6 +4014,7 @@ class IngestionService:
                 projection=None,
                 doc_type=doc.doc_type,
                 processing_attempt=attempt,
+                links_mentions=False,
             )
         )
 
@@ -3745,6 +4025,31 @@ class IngestionService:
             "document_id": document_id,
             "dispatched_at": now.isoformat(),
         }
+
+    async def _admit_reabstract(
+        self, document_id: str, reprocessing_decision: str | None
+    ) -> int | None:
+        """Check the document and mark its abstract in progress; return the attempt.
+
+        The claim excludes only this process, so the write succeeds only on the
+        document as it was checked. If another process changed it, the check runs
+        again and answers for what the document has become.
+        """
+        for _ in range(_ADMISSION_CHECKS):
+            doc = await self._refuse_uncovered_reabstract(document_id, reprocessing_decision)
+            try:
+                return await self._stamp_pipeline_status(
+                    document_id,
+                    PipelineStatus.ABSTRACTION_IN_PROGRESS,
+                    processing_stage="abstraction",
+                    expected_admission_attempt=doc.processing_coverage.attempt,
+                    expected_admission_status=doc.pipeline_status,
+                )
+            except _SupersededProcessing:
+                logger.info("%s changed while its abstract was being admitted", document_id)
+        raise ReabstractDocumentAlreadyInFlightError(
+            document_id, self._inflight[document_id].start_time
+        )
 
     async def _open_allowances(
         self, document_id: str, decision: str, *, embedding: bool = True
@@ -3780,12 +4085,12 @@ class IngestionService:
 
     async def _refuse_uncovered_reabstract(
         self, document_id: str, reprocessing_decision: str | None = None
-    ) -> None:
+    ) -> Document:
         """Refuse a re-abstraction that could only fail, before the document changes.
 
-        Only a reprocessing decision is stored, once no other cause refuses:
-        evidence read back here from the retained source is read back again by
-        the work this admits.
+        Returns the document as it was before the checks. Only a reprocessing
+        decision is stored, once no other cause refuses: evidence read back here
+        from the retained source is read back again by the work this admits.
         """
         doc = await self._store.get_document(document_id)
         if doc is None:
@@ -3795,7 +4100,7 @@ class IngestionService:
         if await self._store.get_processing_stage(document_id) == "indexing":
             raise ReabstractRequiresRecomputeError(document_id, "indexing_unfinished")
         if not self._config.abstraction.enabled:
-            return
+            return doc
         package = await self._content_store.read_abstraction_evidence(document_id)
         if package is None:
             try:
@@ -3810,6 +4115,7 @@ class IngestionService:
                 raise ProcessingAllowanceUnavailableError(document_id, "abstract", "spent")
             await self._open_allowances(document_id, reprocessing_decision, embedding=False)
         await self._refuse_uncovered_abstract(doc, package)
+        return doc
 
     async def update_semantic_abstract(
         self, document_id: str, abstract: str, *, expected_abstract: str | None = None
@@ -3873,6 +4179,9 @@ class IngestionService:
                 document_id, PipelineStatus.ABSTRACTION_SKIPPED, expected_attempt=attempt
             )
             return
+        await self._stamp_pipeline_status(
+            document_id, PipelineStatus.ABSTRACTION_IN_PROGRESS, expected_attempt=attempt
+        )
         package = await self._content_store.read_abstraction_evidence(document_id)
         if package is None:
             package = await self._recover_abstraction_evidence(document_id, attempt)
@@ -4329,7 +4638,7 @@ class IngestionService:
 
     @observe_operation("reproject")
     async def _reproject_from_source(
-        self, document_id: str, attempt: int | None = None
+        self, document_id: str, attempt: int | None = None, *, checkpoint: bool = True
     ) -> ProjectionResult:
         """Stage 1 for the startup-recovery path: re-project a document from
         its source file while retaining served chunks.
@@ -4338,13 +4647,14 @@ class IngestionService:
         the latest completed adapter run (e.g. interrupted replacement). Raises
         if the document, adapter, or source file is missing -- the worker treats
         that as an attempt failure
-        and ultimately stamps FAILED.
+        and ultimately stamps FAILED. ``checkpoint=False`` leaves the stored
+        stage as it is until there is a projection to index.
         """
         await self._stamp_pipeline_status(
             document_id,
             PipelineStatus.INDEXING_IN_PROGRESS,
             expected_attempt=attempt,
-            processing_stage="indexing",
+            processing_stage="indexing" if checkpoint else None,
         )
         doc = await self._store.get_document(document_id)
         if doc is None:

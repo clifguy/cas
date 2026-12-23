@@ -13,7 +13,7 @@ from tests.helpers.pipeline_wait import drain_abstraction_queue
 
 @pytest.mark.parametrize("patch", [{"title": "Renamed"}, {"tags": {"add": ["fresh"]}}])
 @pytest.mark.parametrize("stage", ["initial_index", "replacement_index", "abstract"])
-async def test_metadata_during_active_processing_settles_the_owned_attempt(
+async def test_metadata_during_active_processing_resumes_the_owned_attempt(
     ingestion_service, pg_pool, tmp_vault_dir, monkeypatch, caplog, patch, stage
 ):
     service = ingestion_service
@@ -65,17 +65,15 @@ async def test_metadata_during_active_processing_settles_the_owned_attempt(
     else:
         assert "fresh" in after.tags
     assert not any("unhandled error" in r.message for r in caplog.records)
-    assert len(calls) == 1
-    assert after.pipeline_status.value == "abstraction_interrupted"
-    assert after.processing_coverage.attempt > before.processing_coverage.attempt
-    assert after.pipeline_error and "artifact" in after.pipeline_error
-    assert after.semantic_abstract == before.semantic_abstract
-    assert await service.recover_incomplete_documents() == 1
-    await drain_abstraction_queue(service)
-    recovered = await service._store.get_document(document_id)
-    assert recovered.pipeline_status.value == "abstraction_complete"
-    assert recovered.pipeline_error is None
-    assert recovered.processing_coverage.attempt > after.processing_coverage.attempt
+    assert len(calls) == 2
+    interrupted = changed.results[0].document
+    assert interrupted.pipeline_status.value == "abstraction_interrupted"
+    assert "artifact" in interrupted.pipeline_error
+    assert interrupted.semantic_abstract == before.semantic_abstract
+    assert after.pipeline_status.value == "abstraction_complete"
+    assert after.pipeline_error is None
+    assert after.processing_coverage.attempt > interrupted.processing_coverage.attempt
+    assert await service.recover_incomplete_documents() == 0
 
 
 @pytest.mark.parametrize("established", [False, True])
@@ -231,7 +229,7 @@ async def test_superseded_worker_cannot_settle_a_newer_live_worker(
 
 
 @pytest.mark.parametrize("provider_error", [False, True])
-async def test_inline_invalidation_returns_interruption_without_obsolete_failure_stamp(
+async def test_inline_invalidation_resumes_without_obsolete_failure_stamp(
     ingestion_service, pg_pool, tmp_vault_dir, monkeypatch, caplog, provider_error
 ):
     service = ingestion_service
@@ -239,6 +237,8 @@ async def test_inline_invalidation_returns_interruption_without_obsolete_failure
     entered, release = asyncio.Event(), asyncio.Event()
 
     async def held(*args, **kwargs):
+        if entered.is_set():
+            return "Current abstract."
         entered.set()
         await release.wait()
         if provider_error:
@@ -262,9 +262,9 @@ async def test_inline_invalidation_returns_interruption_without_obsolete_failure
     finally:
         release.set()
     result = await task
-    assert result.document.pipeline_status.value == "abstraction_interrupted"
-    assert "artifact" in result.document.pipeline_error
-    assert result.document.semantic_abstract != "Obsolete abstract."
+    assert result.document.pipeline_status.value == "abstraction_complete"
+    assert result.document.pipeline_error is None
+    assert result.document.semantic_abstract == "Current abstract."
     if provider_error:
         assert any(
             record.exc_info
@@ -376,9 +376,29 @@ async def test_failed_artifact_rewrite_rolls_back_interruption_and_fence(
             await conn.execute("DROP FUNCTION refuse_rewrite()")
 
 
-async def test_interruption_report_does_not_infer_provider_failure_from_supersession(
-    ingestion_service, pg_pool, tmp_vault_dir, monkeypatch, caplog
+def _run_script(service, monkeypatch):
+    """The command-line sweep, over a service that is already running."""
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from scripts import reabstract_deferred as script
+
+    services = SimpleNamespace(graph_store=service._store, ingestion_service=service)
+    monkeypatch.setattr(script, "bind_process_stack_config", lambda: None)
+    monkeypatch.setattr(script, "load_vault_config_by_id", AsyncMock(return_value=service._config))
+    monkeypatch.setattr(script, "initialize_services", AsyncMock(return_value=services))
+    monkeypatch.setattr(service._store, "close", AsyncMock())
+    return script.run(
+        "test_vault", include_all_statuses=False, include_pdf=False, poll_interval=0.01
+    )
+
+
+@pytest.mark.parametrize("sweep_of", ["service", "bulk", "script"])
+@pytest.mark.parametrize("cause", ["edit", "stop"])
+async def test_a_sweep_reports_an_interruption_only_once_nothing_resumes_it(
+    ingestion_service, pg_pool, tmp_vault_dir, monkeypatch, caplog, capsys, cause, sweep_of
 ):
+    from sage.maintenance.reabstract_bulk import run_sweep
     from tests.sage.test_reabstract_deferred_service import _build_maintenance
 
     service = ingestion_service
@@ -394,7 +414,7 @@ async def test_interruption_report_does_not_infer_provider_failure_from_superses
     async def held(*args, **kwargs):
         entered.set()
         await release.wait()
-        return "Obsolete abstract."
+        return "An abstract."
 
     monkeypatch.setattr(service, "_generate_abstract_text", held)
     maintenance = _build_maintenance(
@@ -403,21 +423,56 @@ async def test_interruption_report_does_not_infer_provider_failure_from_superses
         content_store=service._content_store,
         ingestion_service=service,
     )
-    sweep = asyncio.create_task(maintenance.reabstract_deferred())
+    if sweep_of == "service":
+        sweep = maintenance.reabstract_deferred()
+    elif sweep_of == "bulk":
+        sweep = run_sweep(
+            graph_store=service._store,
+            ingestion_service=service,
+            vault_id="test_vault",
+            worklist=[result.document],
+            poll_interval=0.01,
+        )
+    else:
+        sweep = _run_script(service, monkeypatch)
+    sweep = asyncio.create_task(sweep)
     try:
         await asyncio.wait_for(entered.wait(), 5)
-        metadata = MetadataService(
-            service._store, service._locks, service._config, service._content_store
-        )
-        await metadata.bulk_update_metadata(
-            BulkMetadataRequest(items=[{"document_id": result.document.id, "title": "Renamed"}])
-        )
+        if cause == "stop":
+            await service.stop_worker()
+        else:
+            metadata = MetadataService(
+                service._store, service._locks, service._config, service._content_store
+            )
+            await metadata.bulk_update_metadata(
+                BulkMetadataRequest(items=[{"document_id": result.document.id, "title": "Renamed"}])
+            )
+            read, polls = service._store.get_document, []
+
+            async def polled(document_id):
+                current = await read(document_id)
+                polls.append(current.pipeline_status.value)
+                return current
+
+            monkeypatch.setattr(service._store, "get_document", polled)
+            while len(polls) < 3 and not sweep.done():
+                await asyncio.sleep(0.01)
+            assert set(polls) == {"abstraction_interrupted"}
+            assert not sweep.done(), "the job still holds the document"
     finally:
         release.set()
     report = await asyncio.wait_for(sweep, 10)
     await drain_abstraction_queue(service)
     assert not service._inflight
     assert not any("unhandled error" in record.message for record in caplog.records)
+    if sweep_of == "script":
+        assert report == (cause == "stop")
+        expected = "abstraction_complete" if cause == "edit" else "abstraction_interrupted"
+        assert f"({expected})" in capsys.readouterr().out
+        return
+    if cause == "edit":
+        assert (report.failed_count, report.reabstracted_count) == (0, 1)
+        return
     assert report.failed_count == 1 and report.reabstracted_count == 0
     assert report.entries[0].outcome.value == "interrupted"
     assert "No provider failure is inferred" in report.entries[0].error_message

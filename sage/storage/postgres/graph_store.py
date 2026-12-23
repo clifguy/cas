@@ -833,6 +833,7 @@ class PostgresGraphStore(GraphStore):
         processing_stage: str | None = None,
         advance_processing_attempt: bool = True,
         expected_processing_attempt: int | None = None,
+        expected_pipeline_status: str | None = None,
     ) -> Document | None:
         if not updates and processing_stage is None:
             return await self.get_document(doc_id)
@@ -844,6 +845,7 @@ class PostgresGraphStore(GraphStore):
                 processing_stage=processing_stage,
                 advance_processing_attempt=advance_processing_attempt,
                 expected_processing_attempt=expected_processing_attempt,
+                expected_pipeline_status=expected_pipeline_status,
             )
         except pg_errors.UniqueViolation as exc:
             # The update rolled back, so the stored row still carries its
@@ -867,6 +869,7 @@ class PostgresGraphStore(GraphStore):
         processing_stage: str | None,
         advance_processing_attempt: bool,
         expected_processing_attempt: int | None,
+        expected_pipeline_status: str | None,
     ) -> Document | None:
         """The body of ``update_document``, run in one transaction."""
         async with observed_context(
@@ -883,6 +886,7 @@ class PostgresGraphStore(GraphStore):
                     processing_stage=processing_stage,
                     advance_processing_attempt=advance_processing_attempt,
                     expected_processing_attempt=expected_processing_attempt,
+                    expected_pipeline_status=expected_pipeline_status,
                 )
                 if not changed:
                     return None
@@ -903,6 +907,7 @@ class PostgresGraphStore(GraphStore):
         processing_stage: str | None = None,
         advance_processing_attempt: bool = True,
         expected_processing_attempt: int | None = None,
+        expected_pipeline_status: str | None = None,
     ) -> bool:
         """Issue the UPDATE for a document on ``conn`` without committing.
 
@@ -980,6 +985,9 @@ class PostgresGraphStore(GraphStore):
         if expected_processing_attempt is not None:
             predicate += " AND COALESCE((processing_coverage->>'attempt')::bigint, 0) = %s"
             values.append(expected_processing_attempt)
+        if expected_pipeline_status is not None:
+            predicate += " AND pipeline_status = %s"
+            values.append(expected_pipeline_status)
         cur = await conn.execute(
             f"UPDATE documents SET {set_clause} WHERE {predicate}",  # noqa: S608 -- keys are checked against DOCUMENT_COLUMNS; values are %s params
             values,
