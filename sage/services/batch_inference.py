@@ -39,6 +39,7 @@ import logging
 import re
 import uuid
 from collections.abc import Callable
+from contextlib import AsyncExitStack
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING
@@ -754,6 +755,10 @@ async def resolve_and_execute(
       the three are distinct because only the first is a statement about
       a document's lifecycle state.
 
+    Changed version links can also prevent the planned supersession,
+    even for a historical target. The same ``supersede_target_not_transitionable``
+    warning then identifies the link mismatch.
+
     If the in-lock transition would land in the relocated state,
     ``reserved_transition`` reports the refusal, ``edges_dropped`` advances
     and the remaining repair group is withheld.
@@ -790,7 +795,7 @@ async def resolve_and_execute(
     predecessor lock coordinates writers in this process only; the
     convergence write is a single unguarded call; and a
     partially landed repair group keeps both its old and its new edges
-    until a rerun converges it.
+    and may require manual repair.
 
     Args:
         edge_plan: The pre-ingest edge plan.
@@ -820,6 +825,35 @@ async def resolve_and_execute(
             unresolved bare filename can be distinguished from a document id.
     """
     edge_plan = edge_plan.without(edge_plan.unsettled_files - path_to_id.keys())
+    # Serialize overlapping version repairs from settlement through removal.
+    # Use a separate namespace from the document locks taken during writes.
+    groups = {e.repair_group for e in edge_plan.edges if e.tier == 1 and e.repair_group}
+    async with AsyncExitStack() as stack:
+        for group in sorted(groups):
+            await stack.enter_async_context(lock_manager.lock(f"version-chain:{group}"))
+        return await _execute_plan(
+            edge_plan,
+            path_to_id,
+            graph_store,
+            graph_ops_service,
+            lifecycle_service,
+            lock_manager,
+            content_store,
+            path_to_declared=path_to_declared,
+        )
+
+
+async def _execute_plan(
+    edge_plan: EdgePlan,
+    path_to_id: dict[str, str],
+    graph_store: GraphStore,
+    graph_ops_service: GraphOpsService,
+    lifecycle_service: LifecycleService,
+    lock_manager: DocumentLockManager,
+    content_store: ContentStore | None = None,
+    *,
+    path_to_declared: dict[str, str] | None = None,
+) -> EdgeResult:
     # The planner knows a new file by its path, which for an upload is where it was staged.
     result = EdgeResult(
         warnings=[
@@ -884,6 +918,18 @@ async def resolve_and_execute(
     # supersedes whose target cannot be superseded has to be known before
     # the removal pass runs, so that chain repair does not commit a removal
     # whose replacement has already been refused.
+    # A planned insertion may displace only the links it will remove.
+    by_target: dict[tuple[str, str], set[str]] = {}
+    by_source: dict[tuple[str, str], set[str]] = {}
+    for removal in edge_plan.removals:
+        if removal.repair_group:
+            by_target.setdefault((removal.repair_group, removal.target_id), set()).add(
+                removal.edge_id
+            )
+            by_source.setdefault((removal.repair_group, removal.source_id), set()).add(
+                removal.edge_id
+            )
+
     settled: list[_SettledEdge] = []
     for planned in edge_plan.edges:
         source_id = path_to_id.get(planned.source_ref, planned.source_ref)
@@ -955,9 +1001,39 @@ async def resolve_and_execute(
 
         try:
             target_doc = await graph_store.get_document(target_id)
+            # An insertion replaces both directions of a chain segment.
+            # Check every occupied endpoint before writing the first link:
+            # rejecting a later replacement at write time leaves a fork.
+            if planned.repair_group:
+                stale = False
+                if target_id in edge_plan.planned_states or planned.target_ref in path_to_id:
+                    incoming = await graph_store.get_edges_by_target(target_id, "supersedes")
+                    expected = by_target.get((planned.repair_group, target_id), set())
+                    stale = {e.id for e in incoming if e.source_id != source_id} != expected
+                if source_id in edge_plan.planned_states or planned.source_ref in path_to_id:
+                    outgoing = await graph_store.get_edges_by_source(source_id, "supersedes")
+                    expected = by_source.get((planned.repair_group, source_id), set())
+                    stale |= {e.id for e in outgoing if e.target_id != target_id} != expected
+                if stale:
+                    settled.append(
+                        _SettledEdge(
+                            planned,
+                            source_id,
+                            target_id,
+                            _REFUSED,
+                            warning=EdgeWarning(
+                                source=source_id,
+                                target=target_id,
+                                edge_type=planned.edge_type,
+                                reason="supersede_target_not_transitionable",
+                                detail="Version links changed since planning.",
+                            ),
+                        )
+                    )
+                    continue
         except Exception as exc:
             logger.exception(
-                "Failed to read supersedes target %s; edge not created",
+                "Failed to read supersedes target %s or version links; edge not created",
                 target_id,
             )
             settled.append(
@@ -1275,15 +1351,12 @@ async def resolve_and_execute(
                 if (
                     planned.edge_type == EdgeType.SUPERSEDES
                     and target_id in edge_plan.planned_states
+                    and planned.repair_group
                 ):
                     # Two corrections to a historical version can race without
                     # changing its archived state. Only replace the links this
                     # repair actually saw, under the same predecessor lock.
-                    expected = {
-                        r.edge_id
-                        for r in edge_plan.removals
-                        if r.target_id == target_id and r.repair_group == planned.repair_group
-                    }
+                    expected = by_target.get((planned.repair_group, target_id), set())
                     async with lock_manager.lock(target_id):
                         incoming = await graph_store.get_edges_by_target(target_id, "supersedes")
                         if {e.id for e in incoming if e.source_id != source_id} != expected:

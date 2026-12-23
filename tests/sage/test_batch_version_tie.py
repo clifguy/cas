@@ -489,3 +489,51 @@ async def test_overlapping_historical_corrections_keep_the_newer_repair(vault, t
     }
     assert summary.edges_dropped == 2
     assert any(w.reason == "chain_repair_withheld" for w in summary.edge_warnings)
+
+
+@pytest.mark.parametrize(
+    "initial,waiting,first", [("135", "24", "4"), ("123", "12", "2"), ("3", "2", "1")]
+)
+async def test_stale_chain_is_withheld_before_any_replacement(
+    vault, tmp_path, initial, waiting, first
+):
+    def files(prefix, labels):
+        return [_file(tmp_path, f"{prefix}{v}.md", f"v{v}") for v in labels]
+
+    await _batch(vault, *files("old", initial))
+    committed = {}
+
+    async def advance(*_):
+        if not committed:
+            result = await _batch(vault, *files("first", first))
+            assert not result.edge_warnings
+            committed.update(await _graph(vault))
+
+    pending = files("waiting", waiting)
+    summary = await BatchIngestService().run(pending, vault, on_file_start=advance)
+    expected = committed | {f"waiting{v}.md": ("active", []) for v in waiting}
+    assert await _graph(vault) == expected
+    assert not summary.edges_created
+    assert summary.edges_removed == 0
+    assert any(w.reason == "supersede_target_not_transitionable" for w in summary.edge_warnings)
+    await _batch(vault, *pending)
+    assert await _graph(vault) == expected
+
+
+async def test_new_source_gains_a_predecessor_during_ingest(vault, tmp_path):
+    async def insert_middle(_index, _total, filename, _doc_id):
+        if filename == "head.md":
+            await _batch(vault, _file(tmp_path, "middle.md", "v2"))
+
+    summary = await BatchIngestService().run(
+        [_file(tmp_path, "head.md", "v3"), _file(tmp_path, "old.md", "v1")],
+        vault,
+        on_file_done=insert_middle,
+    )
+    assert await _graph(vault) == {
+        "head.md": ("active", ["middle.md"]),
+        "middle.md": ("archived", []),
+        "old.md": ("active", []),
+    }
+    assert summary.edges_dropped == 1
+    assert [w.reason for w in summary.edge_warnings] == ["supersede_target_not_transitionable"]

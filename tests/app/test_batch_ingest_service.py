@@ -198,6 +198,7 @@ def _make_services(
 
     services.graph_store.query_documents = AsyncMock(side_effect=_query_documents)
     services.graph_store.get_edges_by_source = AsyncMock(return_value=[])
+    services.graph_store.get_edges_by_target = AsyncMock(return_value=[])
 
     # Ingestion service -- default: succeed and return new doc
     call_count = 0

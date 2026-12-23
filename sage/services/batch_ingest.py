@@ -316,16 +316,15 @@ class BatchIngestService:
         and the state it lands in (in the create-vault scaffold, from
         ``active`` or ``completed``, landing in ``archived``).
 
-        A target already holding a state a supersession lands in
-        gets the edge and no write — the chain-repair case, where an
-        earlier supersession already moved it. A target in any other
-        state is not superseded at all: the edge is not created,
-        ``edges_dropped`` advances, and a
-        ``supersede_target_not_transitionable`` warning names the
-        observed state and the permitted ones (an absent or unreadable
-        target refuses the edge the same way, under
+        A historical repair can link a target still in its planned
+        landing state without a transition. A changed version link or
+        a state that prevents supersession drops the edge and increments
+        ``edges_dropped``. The ``supersede_target_not_transitionable``
+        warning reports the link mismatch or names the observed and
+        permitted states. An absent or unreadable target refuses the
+        edge under
         ``supersede_target_missing`` and
-        ``supersede_target_read_failed``). A supersede into
+        ``supersede_target_read_failed``. A supersede into
         ``relocated`` is refused under the predecessor lock with
         ``reserved_transition`` and counts as a dropped edge. A repair whose
         replacement add is refused withholds its removals as well,
