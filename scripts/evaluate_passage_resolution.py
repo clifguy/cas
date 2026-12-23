@@ -30,6 +30,7 @@ Usage::
 
     python -m scripts.evaluate_passage_resolution dilution --cache CACHE
     python -m scripts.evaluate_passage_resolution warm --vault VAULT --spec SPEC --cache CACHE
+    python -m scripts.evaluate_passage_resolution time --vault VAULT --spec SPEC --cache CACHE
     python -m scripts.evaluate_passage_resolution tune QUERIES... --cache CACHE --out FROZEN
     python -m scripts.evaluate_passage_resolution approve QUERIES --approval APPROVAL --by NAME
     python -m scripts.evaluate_passage_resolution evaluate QUERIES --approval APPROVAL \
@@ -72,6 +73,7 @@ from sage.services.passage_split import (  # noqa: E402
 from sage.storage.postgres.schema import (  # noqa: E402
     assert_disposable_target,
     bootstrap_schema,
+    validate_schema_name,
 )
 from sage.utils.keyword_fidelity_eval import reciprocal_rank, success_at_k  # noqa: E402
 from sage.utils.rrf import rrf_fuse  # noqa: E402
@@ -485,13 +487,20 @@ def assert_public(text: str, private: Iterable[str]) -> None:
 
 
 class VectorCache:
-    """Embeddings and token counts kept by content, so a rerun embeds nothing twice."""
+    """One model's embeddings, kept by content so a rerun embeds nothing twice."""
 
-    def __init__(self, path: Path, provider) -> None:  # noqa: ANN001
+    def __init__(self, path: Path, provider, model: str) -> None:  # noqa: ANN001
         self.provider = provider
         self._db = sqlite3.connect(path, timeout=120)
         self._db.execute("PRAGMA journal_mode=WAL")
         self._db.execute("CREATE TABLE IF NOT EXISTS vectors (key BLOB PRIMARY KEY, v BLOB)")
+        self._db.execute("CREATE TABLE IF NOT EXISTS model (name TEXT)")
+        named = self._db.execute("SELECT name FROM model").fetchone()
+        if named is None and not self._db.execute("SELECT 1 FROM vectors LIMIT 1").fetchone():
+            self._db.execute("INSERT INTO model VALUES (?)", (model,))
+            self._db.commit()
+        elif named != (model,):
+            raise ValueError(f"{path} holds vectors of another model, not of {model}")
         self._counts: dict[str, int] = {}
         self.embedded = 0
         self.seconds = 0.0
@@ -548,10 +557,15 @@ class VectorCache:
 def open_cache(path: Path, threads: int) -> VectorCache:
     import torch
 
-    from sage.adapters.embedding_nomic import NomicEmbeddingProvider
+    from sage.adapters.embedding_nomic import (
+        MODEL_REVISIONS,
+        NOMIC_MODEL_NAME,
+        NomicEmbeddingProvider,
+    )
 
     torch.set_num_threads(threads)
-    return VectorCache(path, NomicEmbeddingProvider())
+    model = f"{NOMIC_MODEL_NAME}@{MODEL_REVISIONS[NOMIC_MODEL_NAME]}"
+    return VectorCache(path, NomicEmbeddingProvider(), model)
 
 
 # ---------------------------------------------------------------------------
@@ -610,6 +624,9 @@ def _vector(text: str) -> np.ndarray:
 
 async def read_vault(dsn: str, vault: str, cache: VectorCache) -> Corpus:
     """Load a vault's current documents, reusing the vectors it already holds."""
+    # The name is placed in SQL on the live connection, where quoting out of it
+    # could lift the read-only setting.
+    validate_schema_name(vault)
     states = list(STATES.get(vault, ("active",)))
     async with await live_connection(dsn) as conn:
         await conn.execute(f'SET search_path TO "{vault}", public')
@@ -1077,7 +1094,7 @@ async def stored_run(
         async with await psycopg.AsyncConnection.connect(
             args.scratch_dsn, autocommit=True, options=f"-c search_path={base},public"
         ) as conn:
-            await conn.execute("ANALYZE")
+            await conn.execute("ANALYZE " + ", ".join(f'"{base}".{t}' for t in _COPIED))
         keyword = PostgresContentStore(pool)
         graph = PostgresGraphStore(pool)
         lexical = {q.id: await keyword.search_bm25(q.query, FUSION_DEPTH) for q in queries}
@@ -1139,6 +1156,40 @@ async def stored_run(
                 for arm in indexes:
                     await conn.execute(f'DROP SCHEMA IF EXISTS "{base}_{arm}" CASCADE')
     return out
+
+
+def embedding_time(corpus: Corpus, spec: SmallSpec, cache: VectorCache, count: int) -> dict:
+    """Seconds to embed the same randomly drawn sections in each arm, uncached.
+
+    Each arm runs twice, in opposite orders, and the faster run is kept. The
+    corpus estimate scales by text, and covers embedding alone.
+    """
+    size = min(count, len(corpus.sections))
+    places = np.random.default_rng(869).choice(len(corpus.sections), size, replace=False)
+    drawn = [corpus.sections[i] for i in places]
+    share = sum(len(s.text) for s in drawn) / sum(len(s.text) for s in corpus.sections)
+    inputs = {}
+    for arm in ARMS:
+        units = build_arm(arm, drawn, spec, cache.count, cache.bound)
+        inputs[arm] = sorted((u.input for u in units), key=len)
+
+    def seconds(texts: list[str]) -> float:
+        started = time.perf_counter()
+        cache.provider._model.encode(texts, normalize_embeddings=True, batch_size=16)
+        return time.perf_counter() - started
+
+    seconds(inputs["baseline"][:20])
+    taken: dict[str, list[float]] = defaultdict(list)
+    for arm in (*ARMS, *reversed(ARMS)):
+        taken[arm].append(seconds(inputs[arm]))
+    return {
+        arm: {
+            "inputs": len(inputs[arm]),
+            "seconds": min(taken[arm]),
+            "corpus_minutes": min(taken[arm]) / share / 60,
+        }
+        for arm in ARMS
+    }
 
 
 def integrity(corpus: Corpus, indexes: dict[str, Index], cache: VectorCache) -> dict:
@@ -1286,7 +1337,14 @@ def _change(rows: list[tuple[dict, dict, str]], metric: str = "rr") -> tuple[flo
 
 def render_report(results: list[dict]) -> str:
     """Aggregates only: no query, title, id or per-query row reaches the text."""
-    lines = ["# Passage resolution: held-out results", ""]
+    lines = [
+        "# Passage resolution: held-out results",
+        "",
+        f"Reciprocal ranks count a target down to rank {DEPTH}. The service returns ten",
+        "results, so in the service rows a target below tenth counts as missing.",
+        "Compare arms within a search, not one search with another.",
+        "",
+    ]
     modes = ("semantic", "hybrid", "service_semantic", "service_hybrid", "budgeted")
     for result in (*results, None):
         name = result["corpus"] if result else "all corpora"
@@ -1344,9 +1402,9 @@ def render_report(results: list[dict]) -> str:
             f"- stored-vector agreement {result['stored_agreement']}; passages given a vector "
             f"for this run {result['passages_without_stored_vector']}",
             "",
-            "| arm | vectors | tokens | table MB | index MB | p50 ms | p95 ms | "
+            "| arm | vectors | tokens | table MB | index MB | load s | p50 ms | p95 ms | "
             "budget coverage | store parity | right section | wrong-top length |",
-            "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
+            "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
         ]
         for arm in ARMS:
             units, cost, late = (result[k][arm] for k in ("units", "cost", "latency_ms"))
@@ -1354,6 +1412,7 @@ def render_report(results: list[dict]) -> str:
             lines.append(
                 f"| {arm} | {units['vectors']} | {units['tokens']} | "
                 f"{cost['total_bytes'] / 1e6:.1f} | {cost['index_bytes'] / 1e6:.1f} | "
+                f"{cost['load_seconds']:.1f} | "
                 f"{late['p50']:.1f} | {late['p95']:.1f} | {units['budget_coverage']:.3f} | "
                 f"{result['parity'][arm]:.2f} | "
                 f"{np.mean(list(result['sections'][arm].values())):.3f} | "
@@ -1361,6 +1420,10 @@ def render_report(results: list[dict]) -> str:
             )
         lines.append("")
     lines += ["## Decision rule", ""]
+    asked = {q["type"] for r in results for q in r["queries"].values()}
+    if absent := [kind for kind in TYPES if kind not in asked]:
+        lines.append(f"Not applied: no queries of type {', '.join(absent)}.")
+        return "\n".join(lines) + "\n"
     for arm in ("small", "two_level"):
         for mode in ("semantic", "hybrid"):
             by_type = {
@@ -1403,6 +1466,10 @@ def main() -> int:
     warm = commands.add_parser("warm", parents=[shared])
     warm.add_argument("--vault", required=True)
     warm.add_argument("--spec", choices=[s.label for s in SPECS], required=True)
+    timed = commands.add_parser("time", parents=[shared])
+    timed.add_argument("--vault", required=True)
+    timed.add_argument("--spec", choices=[s.label for s in SPECS], required=True)
+    timed.add_argument("--sections", type=int, default=200)
     tune = commands.add_parser("tune", parents=[shared])
     tune.add_argument("queries", type=Path, nargs="+")
     tune.add_argument("--out", type=Path, required=True)
@@ -1446,6 +1513,10 @@ def main() -> int:
         units = index_for(corpus, "two_level", spec, cache).units
         print(f"{args.vault} {spec.label}: {len(units)} units, {cache.embedded} embedded "
               f"in {cache.seconds:.0f}s")  # fmt: skip
+    elif args.command == "time":
+        corpus = asyncio.run(load_corpus(args.vault, args, cache))
+        spec = next(s for s in SPECS if s.label == args.spec)
+        print(json.dumps(embedding_time(corpus, spec, cache, args.sections), indent=2))
     elif args.command == "tune":
         _write_new(args.out, json.dumps(asyncio.run(run_tune(args, cache)), indent=2))
     else:

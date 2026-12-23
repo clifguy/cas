@@ -2,8 +2,9 @@
 
 The experiment ends in a recommendation about how sections are embedded, so an
 instrument that lost text, counted a document twice or scored an unreviewed
-query set would mislead whoever acts on it. These cover the parts that decide
-what the report claims, and the two guards that keep a run away from live data.
+query set would mislead whoever acts on it. These cover the arithmetic, the
+report and its verdicts, the entry-point refusals, and the guards that keep a
+run away from live data. The embedding model is a stand-in throughout.
 """
 
 from __future__ import annotations
@@ -11,6 +12,8 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import re
+from collections import Counter
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -26,6 +29,7 @@ from sage.adapters.tokenization import (
 from scripts.evaluate_passage_resolution import (
     ARMS,
     ApprovalError,
+    ArmContentStore,
     Corpus,
     Index,
     PrivateTextError,
@@ -33,13 +37,18 @@ from scripts.evaluate_passage_resolution import (
     Section,
     SmallSpec,
     Unit,
+    VectorCache,
+    _length_bias,
     approve_queries,
     assert_public,
+    budgeted,
     build_arm,
     cap_small_units,
     coverage,
     disposable_schema,
     divide_small,
+    embedding_time,
+    integrity,
     live_connection,
     load_held_out,
     load_queries,
@@ -48,8 +57,13 @@ from scripts.evaluate_passage_resolution import (
     prevalence,
     quality,
     rank_documents,
+    read_vault,
     recommend,
+    render_report,
+    run_evaluate,
+    run_tune,
     scoreable,
+    seed_synthetic,
     stored_run,
     summarize,
 )
@@ -132,6 +146,20 @@ def test_two_level_keeps_every_baseline_vector_and_never_embeds_a_section_twice(
         assert "".join(mine) == section.text
 
 
+def test_a_small_passage_already_stored_is_not_embedded_again() -> None:
+    section = Section("a", 0, "a/0", ("one two three four\n\n", "five six seven eight"))
+    units = build_arm("two_level", [section], SmallSpec("paragraph", 4), words, bound=64)
+
+    assert [(u.level, u.text) for u in units] == [("section", p) for p in section.pieces]
+
+
+def test_a_heading_that_leaves_no_room_keeps_the_stored_division() -> None:
+    heading = " ".join(["heading"] * 50)
+
+    assert divide_small(PARAGRAPHS, heading, SmallSpec("paragraph", 4), words, 60) == [PARAGRAPHS]
+    assert len(divide_small(PARAGRAPHS, "h", SmallSpec("paragraph", 4), words, 60)) > 1
+
+
 def unit(doc: str, section: int, text: str, level: str = "section") -> Unit:
     return Unit(doc, section, f"{doc}/{section}", text, level)
 
@@ -165,6 +193,20 @@ def test_the_blend_scores_a_small_passage_with_its_parent() -> None:
     assert rank_documents(query, units, vectors, parents, 5)[0].document_id == "a"
     blended = rank_documents(query, units, vectors, parents, 5, section_weight=0.5)
     assert [(r.document_id, round(r.score, 3)) for r in blended] == [("b", 0.6), ("a", 0.5)]
+    # A quarter on the section leaves three quarters on the passage.
+    lighter = rank_documents(query, units, vectors, parents, 5, section_weight=0.25)
+    assert [(r.document_id, round(r.score, 3)) for r in lighter] == [("a", 0.75), ("b", 0.6)]
+    # A divided section never competes on its whole vector alone.
+    strong_whole = rank_documents(query, units, vectors[[1, 0, 2]], parents, 5, section_weight=0.25)
+    assert [(r.document_id, round(r.score, 3)) for r in strong_whole] == [("b", 0.6), ("a", 0.25)]
+
+
+def test_tied_documents_rank_by_id_as_the_store_ranks_them() -> None:
+    parents = {(d, 0): Section(d, 0, f"{d}/0", (d,)) for d in "cab"}
+    units = [unit(d, 0, d) for d in "cab"]
+    ranked = rank_documents(np.array([1.0]), units, np.ones((3, 1)), parents, limit=3)
+
+    assert [r.document_id for r in ranked] == ["a", "b", "c"]
 
 
 def test_the_cap_limits_small_passages_per_document_only() -> None:
@@ -237,7 +279,10 @@ def test_metrics_match_hand_worked_rankings_including_a_missing_target() -> None
     scores = quality(q, rankings)
 
     assert [scores[f"q{i}"]["rr"] for i in range(4)] == pytest.approx([1, 0.5, 1 / 11, 0])
-    summary = summarize(q, scores)["detail"]
+    theme = Query("other", "theme", "held_out", "c", "?", "t", 0)
+    scores |= quality([theme], {"other": ["t"]})
+    assert summarize([*q, theme], scores)["all"]["n"] == 5
+    summary = summarize([*q, theme], scores)["detail"]
     assert summary["n"] == 4
     assert summary["top1"] == pytest.approx(0.25)
     assert summary["recall10"] == pytest.approx(0.5)
@@ -251,8 +296,11 @@ def test_the_interval_is_paired_and_repeatable() -> None:
     # The spread between queries is large and the paired difference is constant,
     # so an unpaired interval would be wide and this one has no width.
     assert paired_bootstrap(before, after) == pytest.approx((0.1, 0.1, 0.1))
-    noisy = [x + (0.3 if i % 2 else -0.1) for i, x in enumerate(before)]
-    assert paired_bootstrap(before, noisy) == paired_bootstrap(before, noisy)
+    drawn = np.random.default_rng(1).normal(0.1, 0.3, 400)
+    mean, low, high = paired_bootstrap(np.zeros(400), drawn)
+    assert paired_bootstrap(np.zeros(400), drawn) == (mean, low, high)
+    # A 95% interval reaches 1.96 standard errors each way; 80% would reach 1.28.
+    assert (high - low) / (2 * drawn.std() / 20) == pytest.approx(1.96, rel=0.05)
 
 
 @pytest.mark.parametrize(
@@ -278,6 +326,16 @@ def write_queries(path: Path) -> None:
         {"id": "b", "type": "theme", "split": "held_out", "query": "??", "target": "d"},
     ]
     path.write_text(yaml.safe_dump({"corpus": "c", "queries": rows}))
+
+
+def test_unmarked_rows_split_three_to_one_and_struck_rows_are_dropped(tmp_path: Path) -> None:
+    rows = [{"id": f"q{i}", "type": "detail", "query": "?", "target": "t"} for i in range(8)]
+    rows[5]["struck"] = True
+    path = tmp_path / "queries"
+    path.write_text(yaml.safe_dump({"queries": rows}))
+
+    assert [q.id for q in load_queries(path, "tuning")] == ["q0", "q4"]
+    assert [q.id for q in load_queries(path, "held_out")] == ["q1", "q2", "q3", "q6", "q7"]
 
 
 def test_held_out_scoring_refuses_an_unapproved_or_changed_query_file(tmp_path: Path) -> None:
@@ -398,6 +456,16 @@ async def test_a_stored_run_ranks_as_the_index_does_and_leaves_nothing_behind(
     assert await leftovers() == []
 
 
+async def test_what_a_killed_run_left_is_dropped_first(pg_dsn: str) -> None:
+    schema = "sage_test_passres_left"
+    async with await psycopg.AsyncConnection.connect(pg_dsn, autocommit=True) as conn:
+        await conn.execute(f'CREATE SCHEMA "{schema}"')
+        await conn.execute(f'CREATE TABLE "{schema}".stale (x int)')
+    async with disposable_schema(pg_dsn, schema) as pool, pool.connection() as conn:
+        found = await (await conn.execute("SELECT to_regclass('stale')")).fetchone()
+    assert found == (None,)
+
+
 def test_an_existing_output_is_refused_before_any_scoring(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -440,6 +508,9 @@ def test_a_query_whose_answer_is_not_in_the_corpus_is_excluded_and_named() -> No
 
 
 def test_the_committed_queries_point_at_real_paragraphs() -> None:
+    # The last two entries hold one subject each, unlike the others: they are the
+    # single-topic controls. The fixture is approved by its bytes, so the
+    # exception is stated here instead of in its header.
     data = yaml.safe_load(FIXTURE.read_text())
     documents = {d["id"]: d["paragraphs"] for d in data["documents"]}
 
@@ -448,3 +519,350 @@ def test_the_committed_queries_point_at_real_paragraphs() -> None:
     for query in data["queries"]:
         assert max(query["paragraphs"]) < len(documents[query["target"]]), query["id"]
     assert json.dumps(data), "the fixture stays plain data"
+
+
+# ---------------------------------------------------------------------------
+# Whole runs, over a stand-in model whose similarity is shared vocabulary
+# ---------------------------------------------------------------------------
+
+
+class VocabularyProvider(HashProvider):
+    """Texts are as similar as the words they share, so dilution is expressible."""
+
+    def __init__(self) -> None:
+        self._model = SimpleNamespace(encode=self.encode)
+
+    def vector(self, text: str) -> np.ndarray:
+        total = np.zeros(self.dimensions)
+        for word in re.findall(r"[a-z]+", text.lower()):
+            total += super().vector(word)
+        return (total / (np.linalg.norm(total) or 1)).astype(np.float32)
+
+    def encode(self, texts: list[str], **_: object) -> np.ndarray:
+        return np.array([self.vector(t) for t in texts])
+
+
+def vocabulary_cache(path: Path) -> VectorCache:
+    return VectorCache(path, VocabularyProvider(), "stand-in")
+
+
+# "Two" answers the query in one paragraph and is about something else in the
+# next, so its whole section loses to "one" and its small passage wins.
+ENTRIES = {
+    "one": "harbour gulls today\n\nharbour boats again",
+    "two": "harbour walk\n\n" + " ".join(f"kitchen{c} repair{c}" for c in "abcdefgh"),
+    "three": "garden beans\n\nlibrary books",
+}
+
+
+def entries_corpus() -> Corpus:
+    sections = [Section(name, 0, "", (text,)) for name, text in ENTRIES.items()]
+    return Corpus("synthetic", sections, titles={name: f"Entry {name}" for name in ENTRIES})
+
+
+def arm_indexes(corpus: Corpus, cache: VectorCache) -> dict[str, Index]:
+    built = {}
+    for arm in ARMS:
+        units = build_arm(arm, corpus.sections, SmallSpec("paragraph", 2), cache.count, 2048)
+        built[arm] = Index(units, cache.embed([u.input for u in units]), corpus.parents)
+    return built
+
+
+HARBOUR = Query("q", "detail", "held_out", "synthetic", "harbour walk", "two", 0, (0,))
+
+
+async def test_the_service_searches_the_arm_it_is_given(pg_dsn: str, tmp_path: Path) -> None:
+    corpus, cache = entries_corpus(), vocabulary_cache(tmp_path / "cache")
+    args = argparse.Namespace(scratch_dsn=pg_dsn, repeats=1)
+    outcome = await stored_run(args, corpus, arm_indexes(corpus, cache), [HARBOUR], cache, "arms")
+
+    first = {arm: modes["service_semantic"]["q"][0] for arm, modes in outcome["rankings"].items()}
+    assert first == {"baseline": "one", "small": "two", "two_level": "two"}
+
+
+async def test_a_stored_run_reports_disagreement_and_changed_keywords(
+    pg_dsn: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from sage.adapters.content_store_postgres import PostgresContentStore
+
+    corpus, cache = entries_corpus(), vocabulary_cache(tmp_path / "cache")
+    index = arm_indexes(corpus, cache)["baseline"]
+    honest, search, calls = index.rank, PostgresContentStore.search_bm25, Counter()
+    monkeypatch.setattr(index, "rank", lambda *a, **k: honest(*a, **k)[::-1])
+
+    async def fading(self: object, *args: object, **kwargs: object) -> list:
+        calls["bm25"] += 1
+        rows = await search(self, *args, **kwargs)
+        assert rows
+        return rows if calls["bm25"] == 1 else []
+
+    monkeypatch.setattr(PostgresContentStore, "search_bm25", fading)
+    args = argparse.Namespace(scratch_dsn=pg_dsn, repeats=1)
+    outcome = await stored_run(args, corpus, {"baseline": index}, [HARBOUR], cache, "differs")
+
+    assert outcome["parity"] == {"baseline": 0.0}
+    assert outcome["keyword_unchanged"] is False
+
+
+async def test_a_stored_small_hit_is_returned_with_its_whole_section() -> None:
+    whole = Section("a", 0, "h", ("first ", "second"))
+    hits = [
+        SimpleNamespace(
+            document_id="a", section_index=0, is_document_surface=surface, content="second"
+        )
+        for surface in (False, True)
+    ]
+
+    async def found(*_: object, **__: object) -> list:
+        return hits
+
+    store = ArmContentStore(object(), SimpleNamespace(search_semantic=found), {whole.key: whole})
+
+    assert [row.content for row in await store.search_semantic([])] == ["first second", "second"]
+
+
+async def test_a_vault_is_evaluated_and_reported_from_the_command_line(
+    pg_dsn: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Read, copy, tune, approve, score and report, with a disposable schema as the vault."""
+    from psycopg.types.json import Jsonb
+
+    from sage.services.vault_registry import VaultRegistryService
+
+    vault = "sage_test_passres_vault"
+    corpus, cache = entries_corpus(), vocabulary_cache(tmp_path / "cache")
+    whole = arm_indexes(corpus, cache)["baseline"]
+    async with disposable_schema(pg_dsn, vault) as pool:
+        await seed_synthetic(pool, corpus)
+        config = VaultRegistryService.get_default_config(vault, "Vault", "evaluation")
+        async with pool.connection() as conn:
+            for section, vector in zip(corpus.sections, whole.vectors, strict=True):
+                await conn.execute(
+                    "UPDATE chunks SET embedding = %s::vector WHERE content = %s",
+                    (str(vector.tolist()), section.text),
+                )
+            await conn.execute("INSERT INTO vault_config (config) VALUES (%s)", (Jsonb(config),))
+            rows = await (await conn.execute("SELECT id, title FROM documents")).fetchall()
+        ids = {title.removeprefix("Entry "): name for name, title in rows}
+
+        def row(name: str, split: str, target: str, query: str) -> dict:
+            common = {"id": name, "type": "detail", "split": split, "query": query}
+            return common | {"target": target, "paragraphs": [0]}
+
+        queries = tmp_path / "queries"
+        rows = [
+            row("t1", "tuning", ids["two"], "harbour walk"),
+            row("h1", "held_out", ids["two"], "a harbour walk"),
+            row("h2", "held_out", "00000000_gone", "a query with no document"),
+        ]
+        queries.write_text(yaml.safe_dump({"corpus": vault, "queries": rows}))
+        shared = {"live_dsn": pg_dsn, "scratch_dsn": pg_dsn, "repeats": 1}
+        tuned = await run_tune(argparse.Namespace(queries=[queries], **shared), cache)
+        frozen, approval = tmp_path / "frozen", tmp_path / "approval"
+        frozen.write_text(json.dumps(tuned | {"spec": {"kind": "paragraph", "size": 2}}))
+        approve_queries(queries, approval, "a reviewer")
+        args = argparse.Namespace(
+            queries=queries, approval=approval, frozen=frozen, split="held_out", **shared
+        )
+        result = await run_evaluate(args, cache)
+
+        async with pool.connection() as conn:
+            analyzed = await conn.execute(
+                "SELECT count(last_analyze) FROM pg_stat_user_tables WHERE schemaname = %s",
+                (vault,),
+            )
+            # Statistics are gathered for the run's own schemas and no others.
+            assert await analyzed.fetchone() == (0,)
+            other = str((np.ones(768) / 768**0.5).tolist())
+            await conn.execute("UPDATE chunks SET embedding = %s::vector", (other,))
+        with pytest.raises(RuntimeError, match="stored vectors differ"):
+            await read_vault(pg_dsn, vault, cache)
+
+    assert result["excluded"] == ["h2"]
+    assert result["documents"] == 3
+    assert result["scores"]["baseline"]["semantic"]["h1"]["rr"] < 1
+    assert result["scores"]["small"]["semantic"]["h1"]["rr"] == 1
+    assert result["prevalence"]["h1"]["diluted"]
+    assert result["integrity"]["sections_rejoined"] == 3
+    assert result["keyword_unchanged"] and set(result["parity"].values()) == {1.0}
+    # Every query in the file is private, the excluded and tuning ones included.
+    assert set(result["private"]) == (
+        {r["query"] for r in rows} | set(ids.values()) | {f"Entry {name}" for name in ids}
+    )
+
+    saved, public = tmp_path / "results", tmp_path / "report"
+    saved.write_text(json.dumps(result))
+    report = ["evaluate_passage_resolution", "report", str(saved), "--out", str(public)]
+    monkeypatch.setattr("sys.argv", report)
+    assert main() == 0
+    assert "queries scored 1; left out because the corpus lacks their answer 1" in (
+        public.read_text()
+    )
+    assert "Not applied: no queries of type theme, neighbour, control." in public.read_text()
+    public.unlink()
+    saved.write_text(json.dumps(result | {"private": ["the decision rule", "Decision rule"]}))
+    with pytest.raises(PrivateTextError):
+        main()
+    assert not public.exists()
+
+
+async def test_a_vault_name_that_leaves_its_quotes_is_refused_unread(tmp_path: Path) -> None:
+    name = 'x"; SET TRANSACTION READ WRITE; CREATE SCHEMA "sage_test_escaped'
+
+    with pytest.raises(ValueError, match="schema name"):
+        await read_vault(
+            "postgresql://unreachable.invalid/x", name, vocabulary_cache(tmp_path / "c")
+        )
+
+
+async def test_settings_frozen_on_another_file_are_refused(tmp_path: Path) -> None:
+    frozen = tmp_path / "frozen"
+    frozen.write_text(json.dumps({"query_files": ["another"], "spec": {}}))
+    args = argparse.Namespace(queries=FIXTURE, split="tuning", frozen=frozen)
+
+    with pytest.raises(ApprovalError, match="not frozen on this query file"):
+        await run_evaluate(args, vocabulary_cache(tmp_path / "cache"))
+
+
+def test_held_out_scoring_needs_an_approval_named(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    arguments = ["evaluate", str(FIXTURE), "--frozen", "f", "--cache", "c"]
+    arguments += ["--out", str(tmp_path / "results")]
+    monkeypatch.setattr("sys.argv", ["evaluate_passage_resolution", *arguments])
+    monkeypatch.setattr("scripts.evaluate_passage_resolution.open_cache", None)
+
+    with pytest.raises(SystemExit):
+        main()
+    assert "needs --approval" in capsys.readouterr().err
+
+
+async def test_tuning_freezes_the_best_two_level_size(tmp_path: Path) -> None:
+    args = argparse.Namespace(queries=[FIXTURE])
+    tuned = await run_tune(args, vocabulary_cache(tmp_path / "cache"))
+
+    label = f"{tuned['spec']['kind']}{tuned['spec']['size']}"
+    means = {k: v for k, v in tuned["mean_rr"].items() if k.startswith("two_level/")}
+    assert len(set(means.values())) > 1
+    assert means[f"two_level/{label}"] == max(means.values())
+
+
+def test_a_cache_is_not_shared_between_models(tmp_path: Path) -> None:
+    provider = VocabularyProvider()
+    VectorCache(tmp_path / "cache", provider, "first").embed(["text"])
+    VectorCache(tmp_path / "cache", provider, "first")
+    with pytest.raises(ValueError, match="another model"):
+        VectorCache(tmp_path / "cache", provider, "second")
+
+
+def test_the_budget_applies_to_each_document_separately(tmp_path: Path) -> None:
+    cache = vocabulary_cache(tmp_path / "cache")
+    units = [unit("long", i, f"{i} " + "word " * 1500) for i in range(12)]
+    units += [unit("short", 0, "a few words")]
+    kept = budgeted(units, cache)
+
+    long = [i for i in kept if units[i].document_id == "long"]
+    assert 0 < sum(cache.count(units[i].input) for i in long) <= 8192
+    assert 12 in kept
+
+
+def test_integrity_reports_a_section_that_does_not_rejoin(tmp_path: Path) -> None:
+    corpus, cache = entries_corpus(), vocabulary_cache(tmp_path / "cache")
+    indexes = arm_indexes(corpus, cache)
+    assert integrity(corpus, indexes, cache)["sections_rejoined"] == 3
+
+    indexes["small"].units = indexes["small"].units[1:]
+    indexes["two_level"].units = indexes["two_level"].units[1:]
+    broken = integrity(corpus, indexes, cache)
+    assert (broken["sections_rejoined"], broken["baseline_vectors_kept"]) == (2, False)
+
+
+def test_length_is_measured_over_wrong_first_results_only() -> None:
+    lengths = Counter({"a": 10, "b": 20, "c": 30, "d": 40})
+    queries = [Query(q, "detail", "held_out", "c", "?", "a", 0) for q in ("right", "wrong")]
+
+    found = _length_bias(queries, {"right": ["a"], "wrong": ["d", "a"]}, lengths)
+    assert found == {"n": 1, "mean": 1.0}
+    assert _length_bias(queries[:1], {"right": ["a"]}, lengths) == {"n": 0, "mean": None}
+
+
+def test_embedding_time_is_taken_for_every_arm_and_scaled_by_text(tmp_path: Path) -> None:
+    corpus, cache = entries_corpus(), vocabulary_cache(tmp_path / "cache")
+    taken = embedding_time(corpus, SmallSpec("paragraph", 2), cache, 99)
+
+    assert {arm: row["inputs"] for arm, row in taken.items()} == {
+        "baseline": 3,
+        "small": 6,
+        "two_level": 9,
+    }
+    for row in taken.values():
+        assert row["corpus_minutes"] == pytest.approx(row["seconds"] / 60)
+
+
+def saved_result(corpus: str, coverage_change: float, gains: dict[str, float]) -> dict:
+    """A saved run whose reciprocal ranks move by ``gains`` in both compared arms."""
+    queries = {f"{kind}{i}": {"type": kind} for kind in gains for i in range(4)}
+
+    def rows(moved: bool) -> dict:
+        return {
+            q: {"rr": 0.4 + moved * gains[v["type"]], "top1": 0.0, "recall10": 1.0}
+            for q, v in queries.items()
+        }
+
+    modes = ("semantic", "hybrid", "service_semantic", "service_hybrid", "budgeted")
+    changes = {"baseline": 0.0, "small": coverage_change, "two_level": coverage_change}
+    return {
+        "corpus": corpus,
+        "documents": 1,
+        "spec": {},
+        "excluded": [],
+        "queries": queries,
+        "scores": {arm: dict.fromkeys(modes, rows(arm != "baseline")) for arm in ARMS},
+        "prevalence": {q: {"target_first": False, "diluted": True} for q in queries},
+        "integrity": {},
+        "keyword_unchanged": True,
+        "stored_agreement": 1.0,
+        "passages_without_stored_vector": 0,
+        "units": {
+            a: {"vectors": 1, "tokens": 1, "budget_coverage": 0.9 + c} for a, c in changes.items()
+        },
+        "cost": dict.fromkeys(ARMS, {"total_bytes": 1, "index_bytes": 1, "load_seconds": 7.5}),
+        "latency_ms": dict.fromkeys(ARMS, {"p50": 1.0, "p95": 1.0}),
+        "parity": dict.fromkeys(ARMS, 1.0),
+        "sections": dict.fromkeys(ARMS, {"detail0": True}),
+        "wrong_top_length_percentile": dict.fromkeys(ARMS, {"n": 0, "mean": None}),
+    }
+
+
+STEADY = {"detail": 0.2, "theme": 0.0, "neighbour": 0.0, "control": 0.0}
+
+
+def test_the_report_gives_each_type_its_own_change() -> None:
+    text = render_report([saved_result("c", 0.0, STEADY)])
+
+    assert "| semantic | baseline | detail | 4 | 0.000 | 1.000 | 0.400 | – | – |" in text
+    assert "| semantic | small | detail | 4 | 0.000 | 1.000 | 0.600 | +0.200 (+0.200 to" in text
+    assert "| semantic | small | theme | 4 | 0.000 | 1.000 | 0.400 | +0.000 (+0.000 to" in text
+    assert "| semantic | small | all | 16 | 0.000 | 1.000 | 0.450 | +0.050 (" in text
+    assert "lost to a wrong document 4/4, of which the answer alone would have won 4" in text
+    assert "| 7.5 |" in text
+
+
+@pytest.mark.parametrize(
+    ("coverage", "gains", "expected"),
+    [
+        ((0.0, 0.0), STEADY, "adopt"),
+        # One corpus losing coverage is enough, whatever the other does.
+        ((0.0, -0.2), STEADY, "further_study"),
+        ((0.0, 0.0), STEADY | {"theme": -0.2}, "retain"),
+        ((0.0, 0.0), STEADY | {"control": -0.2}, "retain"),
+        ((0.0, 0.0), STEADY | {"detail": 0.0}, "retain"),
+    ],
+)
+def test_the_reported_verdict_uses_every_type_and_the_worst_coverage(
+    coverage: tuple, gains: dict, expected: str
+) -> None:
+    text = render_report([saved_result(f"c{i}", c, gains) for i, c in enumerate(coverage)])
+
+    verdicts = re.findall(r"^- (?:small|two_level), \w+: \*\*(\w+)\*\*", text, re.MULTILINE)
+    assert verdicts == [expected] * 4
