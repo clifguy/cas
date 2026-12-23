@@ -435,7 +435,11 @@ async def delete_vault(
     if has_local_trees:
         held = await _directories_of_other_vaults(provisioner, vault_id, vault_root)
         for name, target in fs_targets:
+            # Brain and vault removal use the path resolved before the snapshot.
+            # A symlink may now point elsewhere. Check the actual removal path too.
             other = _holder(target, held)
+            if other is None and name in guarded and name != "storage_root":
+                other = _holder(guarded[name], held)
             if other is not None:
                 guarded.pop(name, None)
                 held_by[name] = other

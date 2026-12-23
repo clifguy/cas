@@ -322,3 +322,25 @@ async def test_an_unreadable_claim_stops_the_delete(shared, tmp_path, monkeypatc
     assert (root / GOING / "sources").exists()
     assert kept.exists()
     assert await provisioner.schema_exists(GOING)
+
+
+async def test_snapshot_retargets_link_but_the_guarded_brain_tree_is_shared(
+    shared, tmp_path, monkeypatch
+):
+    root, vaults, _, provisioner, source = shared
+    retained = source.read_bytes()
+    alias = root / "brain-link"
+    alias.symlink_to(source.parent, target_is_directory=True)
+    await _repoint(vaults, GOING, brain_root=alias)
+    exists = provisioner.schema_exists
+
+    async def switch_link(vault_id):
+        alias.unlink()
+        alias.symlink_to(root / GOING, target_is_directory=True)
+        return await exists(vault_id)
+
+    monkeypatch.setattr(type(provisioner), "schema_exists", lambda _, vid: switch_link(vid))
+    code, targets = await _delete(shared, tmp_path)
+    assert code == 0
+    assert source.read_bytes() == retained
+    assert targets["brain_root"]["status"] == "skipped (held by another vault)"
