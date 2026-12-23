@@ -180,9 +180,10 @@ async def test_a_claim_made_while_the_prompt_waits_counts(shared, tmp_path, monk
         await _repoint(vaults, KEEPER, storage_root=claimed)
         return await exists(vault_id)
 
-    monkeypatch.setattr(type(provisioner), "schema_exists", lambda _self, vid: repoint_first(vid))
-    code, _ = await _delete(shared, tmp_path)
-    monkeypatch.undo()
+    # The shared fixture still needs its database settings for teardown.
+    with monkeypatch.context() as patch:
+        patch.setattr(type(provisioner), "schema_exists", lambda _self, vid: repoint_first(vid))
+        code, _ = await _delete(shared, tmp_path)
     assert code == 0
     assert (claimed / "late.md").exists()
 
