@@ -20,6 +20,7 @@ from sage.adapters.interfaces import (
     EdgeTypeNotDefined,
     EdgeTypeNotWritable,
     EmbeddingProvider,
+    EmbeddingScopeChangedError,
     FacetFieldCounts,
     GraphStore,
     KeywordQueryParse,
@@ -188,7 +189,7 @@ class StubContentStore(ContentStore):
                 and ledger["identity"]
                 != canonical_configuration_hash(identity.model_dump(mode="json"))
             ):
-                raise ValueError("embedding scope changed; explicit reprocessing decision required")
+                raise EmbeddingScopeChangedError
         if surface is not None and surface.embedding is None:
             previous = self._surfaces.get(document_id)
             if previous is not None and previous.embedding is not None:
@@ -267,6 +268,45 @@ class StubContentStore(ContentStore):
             return None
         doc = await self._processing_store.get_document(document_id)
         return package if package.identity.source_hash == doc.source_content_hash else None
+
+    async def abstraction_admission(
+        self,
+        document_id: str,
+        identity: ProcessingIdentity,
+        input_tokens: int,
+        output_tokens: int,
+        *,
+        max_calls: int,
+        max_input: int,
+        max_output: int,
+    ) -> str:
+        from sage.models.abstraction_evidence import reserve_generation
+
+        if self._processing_delegate is not None:
+            return await self._processing_delegate.abstraction_admission(
+                document_id,
+                identity,
+                input_tokens,
+                output_tokens,
+                max_calls=max_calls,
+                max_input=max_input,
+                max_output=max_output,
+            )
+        doc = await self._processing_store.get_document(document_id)
+        if doc is None:
+            return "stale"
+        if doc.source_content_hash != identity.source_hash:
+            return "scope_changed"
+        result, _ = reserve_generation(
+            self._abstraction_state.get(document_id, {}).get("accounting"),
+            identity,
+            input_tokens,
+            output_tokens,
+            max_calls=max_calls,
+            max_input=max_input,
+            max_output=max_output,
+        )
+        return result
 
     async def admit_abstraction(
         self,

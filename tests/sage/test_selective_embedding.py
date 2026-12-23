@@ -13,6 +13,10 @@ from tests.sage.test_postgres_graph_store import _doc
 from tests.sage.test_processing_coverage import _identity
 
 
+async def _no_configuration(_doc):
+    return {}
+
+
 async def test_absent_vectors_preserve_authored_reads_and_keyword_search(
     pg_pool, postgres_graph_store
 ):
@@ -810,7 +814,7 @@ async def test_reindex_keeps_existing_vectors_on_unapproved_scope_change(
     chunks = await content.get_all_chunks(doc.id)
     calls = list(provider.calls)
     with pytest.raises(ValueError, match="embedding scope changed"):
-        await reindex_passages(content, provider, current, chunks)
+        await reindex_passages(content, provider, current, chunks, configuration={})
     after = await graph_store.get_document(doc.id)
     assert after.processing_coverage == current.processing_coverage
     assert after.indexed_at == current.indexed_at
@@ -823,13 +827,14 @@ async def test_reindex_keeps_existing_vectors_on_unapproved_scope_change(
 
     with patch.object(content, "embedding_scope_is_compatible", AsyncMock(return_value=True)):
         with pytest.raises(ValueError, match="embedding scope changed"):
-            await reindex_passages(content, provider, current, chunks)
+            await reindex_passages(content, provider, current, chunks, configuration={})
     assert await content.read_embedding_vectors(doc.id, [0]) == before
     assert await content.get_all_chunks(doc.id) == chunks
     assert (await graph_store.get_document(doc.id)).indexed_at == current.indexed_at
     for _ in range(2):
         assert (
             await reindex_with_services(
+                configuration_for=_no_configuration,
                 graph=graph_store,
                 store=content,
                 embedder=provider,

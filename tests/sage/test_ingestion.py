@@ -14,10 +14,11 @@ import re
 import shutil
 from datetime import datetime, timezone
 from pathlib import Path
+from unittest.mock import AsyncMock
 
 import pytest
 
-from sage.adapters.interfaces import Chunk, DocumentSurface
+from sage.adapters.interfaces import Chunk, DocumentSurface, EmbeddingScopeChangedError
 from sage.adapters.stubs import SeededEmbeddingProvider, StubEmbeddingProvider
 from sage.api.errors import (
     DuplicateContentError,
@@ -25,6 +26,7 @@ from sage.api.errors import (
     ForceReingestPinMismatchError,
     ForceReingestRetainedCopyError,
     IdenticalContentSupersedeError,
+    ProcessingAllowanceUnavailableError,
 )
 from sage.config import STORED_CONFIG_CONTEXT, VaultConfig
 from sage.models.enums import PipelineStatus, SourceType
@@ -2480,14 +2482,14 @@ async def test_reabstract_succeeds_again_after_prior_reabstract_completes(
     await _await_pipeline_terminal(graph_store, doc_id, service=ingestion_service)
 
 
-async def test_reabstract_succeeds_again_after_prior_reabstract_failed(
+async def test_reabstract_is_released_after_prior_reabstract_failed(
     tmp_vault_dir,
     ingestion_service_failing_llm,
     graph_store,
 ):
     """After a reabstract's background task transitions to FAILED the
-    reservation must still be released so a subsequent reabstract can
-    proceed.
+    reservation must still be released, so a subsequent reabstract is answered
+    on its merits: the failures spent the allowance, which is what it is told.
     """
     from sage.adapters.stubs import StubAbstractionProvider
 
@@ -2509,16 +2511,11 @@ async def test_reabstract_succeeds_again_after_prior_reabstract_failed(
     doc = await _await_pipeline_terminal(graph_store, doc_id, service=ingestion_service_failing_llm)
     assert doc.pipeline_status == PipelineStatus.FAILED
 
-    # Swap back to a working provider so the second call has a chance
-    # to dispatch without immediately re-failing; the assertion is only
-    # that the synchronous prefix returns started_status (which proves
-    # the reservation was released).
     ingestion_service_failing_llm._abstraction = StubAbstractionProvider()
-    second = await ingestion_service_failing_llm.reabstract(doc_id)
-    assert second["status"] == "reabstract_started"
-
-    # Drain the second background job so teardown does not race it.
-    await _await_pipeline_terminal(graph_store, doc_id, service=ingestion_service_failing_llm)
+    with pytest.raises(ProcessingAllowanceUnavailableError) as refused:
+        await ingestion_service_failing_llm.reabstract(doc_id)
+    assert refused.value.detail["reason"] == "spent"
+    assert doc_id not in ingestion_service_failing_llm._inflight
 
 
 # ---------------------------------------------------------------------------
@@ -2651,28 +2648,37 @@ async def _ingested_by_an_earlier_adapter(tmp_vault_dir, ingestion_service, grap
     return doc.id
 
 
-async def test_recompute_pipeline_stamps_the_adapter_version_that_re_projected(
+async def test_recompute_pipeline_does_not_stamp_an_adapter_it_refuses(
     tmp_vault_dir, ingestion_service, graph_store
 ):
-    """A recomputed document's adapter_version names the adapter that rebuilt its passages."""
+    """A refused recompute leaves adapter_version naming the adapter that made its passages."""
     doc_id = await _ingested_by_an_earlier_adapter(
         tmp_vault_dir, ingestion_service, graph_store, "samples/stamp_recompute.md"
     )
 
-    await ingestion_service.recompute_pipeline(doc_id)
-    terminal = await _await_pipeline_terminal(graph_store, doc_id, service=ingestion_service)
+    with pytest.raises(ProcessingAllowanceUnavailableError):
+        await ingestion_service.recompute_pipeline(doc_id)
 
-    assert terminal.adapter_version == MarkdownAdapter.VERSION
+    assert (await graph_store.get_document(doc_id)).adapter_version == "0.0.1"
 
 
 async def test_recovery_re_projection_stamps_the_adapter_version(
     tmp_vault_dir, ingestion_service, graph_store
 ):
-    """The recovery path's re-projection stamps the adapter that re-projected."""
+    """The recovery path's re-projection stamps the adapter that re-projected.
+
+    Unless the document's allowance belongs to the earlier adapter: the passages
+    then cannot be replaced, and the version goes on naming the one that made them.
+    """
     doc_id = await _ingested_by_an_earlier_adapter(
         tmp_vault_dir, ingestion_service, graph_store, "samples/stamp_recovery.md"
     )
 
+    with pytest.raises(EmbeddingScopeChangedError):
+        await ingestion_service._reproject_from_source(doc_id)
+    assert (await graph_store.get_document(doc_id)).adapter_version == "0.0.1"
+
+    ingestion_service._content_store.embedding_scope_is_compatible = AsyncMock(return_value=True)
     projection = await ingestion_service._reproject_from_source(doc_id)
 
     assert projection.adapter_version == MarkdownAdapter.VERSION
@@ -4074,11 +4080,11 @@ async def test_ingest_persists_the_request_adapter_config(
 
 
 @requires_docx
-async def test_force_reingest_replaces_the_stored_adapter_config(
+async def test_a_refused_force_reingest_keeps_the_stored_adapter_config(
     tmp_vault_dir, graph_store, request_config_service
 ):
     """The stored config describes the passages the latest ingest wrote, so a
-    re-ingest replaces it -- and one with no config clears it."""
+    re-ingest under another, which the allowance does not cover, leaves it."""
     service, _ = request_config_service
     name = _subtitled_docx(tmp_vault_dir, "reingested.docx")
     first = await service.ingest(
@@ -4086,13 +4092,13 @@ async def test_force_reingest_replaces_the_stored_adapter_config(
     )
     other = {"heading_style_map": {"Subtitle": 2}}
 
-    await service.ingest(
-        IngestRequest(source=name, source_type=SourceType.DOCX, config=other, force=True)
-    )
-    assert (await graph_store.get_document(first.document.id)).adapter_config == other
-
-    await service.ingest(IngestRequest(source=name, source_type=SourceType.DOCX, force=True))
-    assert (await graph_store.get_document(first.document.id)).adapter_config is None
+    for config in (other, None):
+        with pytest.raises(ProcessingAllowanceUnavailableError):
+            await service.ingest(
+                IngestRequest(source=name, source_type=SourceType.DOCX, config=config, force=True)
+            )
+        stored = await graph_store.get_document(first.document.id)
+        assert stored.adapter_config == _REQUEST_DOCX_CONFIG
 
 
 @requires_docx

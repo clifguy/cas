@@ -10,7 +10,7 @@ import typing
 from collections.abc import Collection, Iterable
 from datetime import datetime
 from enum import StrEnum
-from typing import Final
+from typing import Final, Literal
 
 from fastapi import FastAPI, Request
 from fastapi.dependencies.utils import get_flat_dependant
@@ -342,6 +342,31 @@ class ForceReingestRetainedCopyError(SAGEError):
             {
                 "document_id": document_id,
                 "source_content_hash": content_hash,
+            },
+        )
+
+
+class ForceReingestSourceTypeMismatchError(SAGEError):
+    """409: a force-reingest names another source type than the document's.
+
+    The document keeps the source type it was ingested as, so projecting its
+    bytes with another type's adapter would leave the record describing
+    passages its own adapter did not make.
+    """
+
+    def __init__(self, document_id: str, existing_source_type: str, source_type: str) -> None:
+        super().__init__(
+            "force_reingest_source_type_mismatch",
+            (
+                f"Force re-ingest named source type {source_type!r}, but document "
+                f"{document_id!r} was ingested as {existing_source_type!r}; "
+                "re-ingest it as that type."
+            ),
+            409,
+            {
+                "document_id": document_id,
+                "existing_source_type": existing_source_type,
+                "source_type": source_type,
             },
         )
 
@@ -2083,6 +2108,71 @@ class RecomputePipelineAlreadyInFlightError(SAGEError):
             ),
             409,
             {"document_id": document_id, "start_time": start_time.isoformat()},
+        )
+
+
+class ProcessingAllowanceUnavailableError(SAGEError):
+    """409: a document's processing allowance does not cover the work asked for.
+
+    Each document has one allowance for embeddings and one for generated
+    abstracts, opened for its source bytes, adapter and effective
+    configuration (CAS-ADR-059). ``reason`` is ``spent`` when what is left
+    cannot cover the work, or ``changed`` when the work is not what the
+    allowance was opened for. Refused before the document changes: its
+    passages, abstract and status are as they were.
+    """
+
+    def __init__(
+        self,
+        document_id: str,
+        allowance: Literal["embedding", "abstract"],
+        reason: Literal["spent", "changed"],
+    ) -> None:
+        cause = (
+            "is spent"
+            if reason == "spent"
+            else "was opened for other source bytes, another adapter version "
+            "or another configuration"
+        )
+        super().__init__(
+            "processing_allowance_unavailable",
+            (
+                f"The {allowance} allowance of document {document_id!r} {cause}. "
+                "Nothing was changed, and repeating the call is refused again: "
+                "continuing requires an operator's reprocessing decision."
+            ),
+            409,
+            {"document_id": document_id, "allowance": allowance, "reason": reason},
+        )
+
+
+class ReabstractRequiresRecomputeError(SAGEError):
+    """409: an abstract cannot be regenerated from what the document has stored.
+
+    ``reason`` is ``indexing_unfinished`` when the document's passages are not
+    those of its latest projection, or ``evidence_unavailable`` when no
+    authored evidence is stored and none can be read back from the retained
+    source. Either way the pipeline has to run from the source first.
+    """
+
+    def __init__(
+        self,
+        document_id: str,
+        reason: Literal["indexing_unfinished", "evidence_unavailable"],
+    ) -> None:
+        cause = (
+            "its indexing did not finish"
+            if reason == "indexing_unfinished"
+            else "it has no usable stored evidence to abstract from"
+        )
+        super().__init__(
+            "reabstract_requires_recompute",
+            (
+                f"The abstract of document {document_id!r} cannot be regenerated "
+                f"alone: {cause}. Call recompute_pipeline on it instead."
+            ),
+            409,
+            {"document_id": document_id, "reason": reason},
         )
 
 

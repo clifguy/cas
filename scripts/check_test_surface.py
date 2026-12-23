@@ -158,6 +158,18 @@ _CONFORMANCE_STREAMS: Final[str] = (
 )
 
 KNOWN_TEST_REMOVALS: Final[dict[str, str]] = {
+    "tests/sage/test_ingestion.py::test_reabstract_succeeds_again_after_prior_reabstract_failed": (
+        "A spent allowance is now refused, in "
+        "test_reabstract_is_released_after_prior_reabstract_failed"
+    ),
+    "tests/sage/test_ingestion.py::"
+    "test_recompute_pipeline_stamps_the_adapter_version_that_re_projected": (
+        "An upgrade is now refused, in test_recompute_pipeline_does_not_stamp_an_adapter_it_refuses"
+    ),
+    "tests/sage/test_ingestion.py::test_force_reingest_replaces_the_stored_adapter_config": (
+        "A changed config is now refused, in "
+        "test_a_refused_force_reingest_keeps_the_stored_adapter_config"
+    ),
     "tests/sage/test_writer_edge_order.py::"
     "test_purge_rolls_back_whole_when_a_reference_lands_first": (
         "A purge now takes the reference with it, in test_purge_takes_a_reference_that_lands_first"

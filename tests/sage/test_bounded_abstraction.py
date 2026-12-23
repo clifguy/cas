@@ -217,7 +217,7 @@ async def test_exhaustion_prevents_an_actual_second_provider_call(ingestion_serv
     newer = await service._content_store.begin_processing_attempt(doc.id)
     from sage.services.bounded_abstraction import AbstractionAllowanceExhausted
 
-    with pytest.raises(AbstractionAllowanceExhausted, match="limited"):
+    with pytest.raises(AbstractionAllowanceExhausted, match="spent"):
         await service._execute_abstract_from_chunks(doc.id, None, newer)
     assert len(calls) == 1
 

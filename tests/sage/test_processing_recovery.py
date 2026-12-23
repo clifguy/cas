@@ -5,6 +5,7 @@ import asyncio
 import pytest
 
 from sage.adapters.content_store_postgres import PostgresContentStore
+from sage.api.errors import ReabstractRequiresRecomputeError
 from sage.models.schemas import BulkMetadataRequest, IngestRequest
 from sage.services.ingestion import IngestionService
 from sage.services.metadata import MetadataService
@@ -316,10 +317,10 @@ async def test_explicit_reabstract_refuses_unverified_legacy_passages(
         return await real_generate(text, *args, **kwargs)
 
     monkeypatch.setattr(service, "_generate_abstract_text", observe)
-    await service.reabstract(doc.id)
-    await drain_abstraction_queue(service)
+    with pytest.raises(ReabstractRequiresRecomputeError):
+        await service.reabstract(doc.id)
     after = await postgres_graph_store.get_document(doc.id)
-    assert after.pipeline_status.value == "failed"
+    assert after == before
     assert generated == []
     assert after.semantic_abstract is None
     assert after.processing_coverage.abstraction_evidence.scope == "unknown"

@@ -861,9 +861,13 @@ async def test_vsbb_019_recompute_projection_via_port(
     local file deleted, the pre-port code raised ``SourceFileNotFoundError``;
     routing through ``read_source`` lets the re-projection succeed."""
     doc = await _ingest_internal(ingestion_service, tmp_vault_dir, "reports/r.md", "# Real\n\nX.")
-    (tmp_vault_dir / "sources" / doc.source_path).unlink()
+    local = tmp_vault_dir / "sources" / doc.source_path
+    store = _SentinelProjectStore(_UNUSED_ROOT)
+    # The retained bytes themselves: any others are refused as a changed source.
+    store.SENTINEL_BYTES = local.read_bytes()
+    local.unlink()
 
-    _patch_store(monkeypatch, _SentinelProjectStore(_UNUSED_ROOT))
+    _patch_store(monkeypatch, store)
     result = await ingestion_service.recompute_pipeline(doc.id)
 
     assert result["status"] == "recompute_pipeline_started"
@@ -1098,7 +1102,11 @@ async def test_vsbb_049_migration_makes_a_legacy_dotted_record_reprojectable(
     guard was installed to refuse in the first place.
     """
     first = await _ingest_internal(
-        ingestion_service, tmp_vault_dir, "imports/legacy2.md", "# Legacy2\n\nBody."
+        ingestion_service,
+        tmp_vault_dir,
+        "imports/legacy2.md",
+        # What the store below serves: other bytes would be refused as changed.
+        _BackendOnlyStore.SENTINEL_BYTES.decode(),
     )
     # The pre-normalization spelling of the record's own path.
     await graph_store.update_document(first.id, {"source_path": "./imports/legacy2.md"})

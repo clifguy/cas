@@ -257,6 +257,7 @@ async def test_large_numeric_workbook_ingest_recovery_and_wire_parity(
 
     from sage.adapters.content_store_postgres import PostgresContentStore
     from sage.adapters.stubs import SeededEmbeddingProvider, StubAbstractionProvider
+    from sage.api.errors import ProcessingAllowanceUnavailableError
     from sage.app import create_app
     from sage.mcp_server import _vaults, build_partitioned_server
     from sage.models.schemas import IngestRequest
@@ -407,8 +408,11 @@ async def test_large_numeric_workbook_ingest_recovery_and_wire_parity(
         assert current.processing_coverage.projection.scope == "complete"
         assert provider.inputs == before
         assert len(abstraction.calls) == 1
-        await service.reabstract(doc.id)
-        await drain_abstraction_queue(service)
+        # The one call allowed was spent at ingest, so the abstract is kept.
+        assert current.pipeline_status.value == "abstraction_complete"
+        assert current.semantic_abstract == doc.semantic_abstract
+        with pytest.raises(ProcessingAllowanceUnavailableError):
+            await service.reabstract(doc.id)
         assert len(abstraction.calls) == 1
         assert len(await store.get_all_chunks(doc.id)) == 3001
         assert await store.search_bm25("lateauthoredneedle")

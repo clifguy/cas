@@ -5,7 +5,12 @@ import json
 from collections.abc import Iterable
 from dataclasses import dataclass, replace
 
-from sage.adapters.interfaces import Chunk, ContentStore, EmbeddingProvider
+from sage.adapters.interfaces import (
+    Chunk,
+    ContentStore,
+    EmbeddingProvider,
+    EmbeddingScopeChangedError,
+)
 from sage.models.coverage import CoverageDimension, ProcessingIdentity
 from sage.models.discovery import AuthoredExcerpt, EvidencePackage, SelectionConfig
 from sage.models.schemas import Document
@@ -73,15 +78,20 @@ def select_passages(
     projection: ProjectionResult,
     provider: EmbeddingProvider,
     source_hash: str,
+    *,
+    configuration: dict | None = None,
 ) -> PassageSelection:
     """Use the shared selector on complete passage inputs and exact inference tokens.
 
     A passage remains the same source slice and address whether selected or not.
     Unlike source-fact inspection, this selection's unit is the stored passage;
     occurrence runs therefore refer directly to stable chunk indexes.
+
+    ``configuration`` is the inspection configuration the passages were made
+    under, for a caller whose projection does not carry its evidence.
     """
     prior = projection.discovery_evidence
-    captured = json.loads(prior.identity.configuration_json) if prior else {}
+    captured = json.loads(prior.identity.configuration_json) if prior else configuration or {}
     config = SelectionConfig(**captured.get("selection", {}))
 
     def facts() -> Iterable[SourceFact]:
@@ -275,27 +285,36 @@ async def reindex_passages(
     doc: Document,
     chunks: list[Chunk],
     *,
+    configuration: dict,
     decision: str | None = None,
+    adapter_version: str | None = None,
 ) -> bool:
     """The migration/script seam uses the same source ledger and incremental writer.
 
     Stored passages alone establish their availability, never historical full
     source projection. Ordinary second runs reuse vectors and consume no inference.
     Explicit scope expansion is attributable to the operator's recorded decision.
+
+    The allowance is opened for the adapter version and configuration that made
+    these passages, so a later recompute under the same ones finds it open.
+    ``configuration`` has no default because a wrong one is not noticed until
+    then. ``adapter_version`` defaults to the document's.
     """
     chunks = [replace(chunk, embedding=None) for chunk in chunks]
     projection = ProjectionResult(
         "",
         [],
         doc.source_content_hash,
-        doc.adapter_version or "unknown",
+        adapter_version or doc.adapter_version or "unknown",
         doc.title or "",
     )
-    selection = select_passages(chunks, projection, provider, doc.source_content_hash)
+    selection = select_passages(
+        chunks, projection, provider, doc.source_content_hash, configuration=configuration
+    )
     await restore_selected_vectors(store, doc.id, selection, chunks)
     if decision is None:
         if not await store.embedding_scope_is_compatible(doc.id, selection.identity):
-            raise ValueError("embedding scope changed; explicit reprocessing decision required")
+            raise EmbeddingScopeChangedError
         coverage, previous, _ = await store.read_processing_artifacts(doc.id)
         if (
             coverage.passage_embeddings.identity == selection.identity

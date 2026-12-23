@@ -1204,6 +1204,7 @@ SCHEMAS = json.loads(
         "force_reingest_path_mismatch": "#/components/schemas/ForceReingestPathMismatchError",
         "force_reingest_pin_mismatch": "#/components/schemas/ForceReingestPinMismatchError",
         "force_reingest_retained_copy": "#/components/schemas/ForceReingestRetainedCopyError",
+        "force_reingest_source_type_mismatch": "#/components/schemas/ForceReingestSourceTypeMismatchError",
         "heading_not_found": "#/components/schemas/HeadingNotFoundError",
         "http_error": "#/components/schemas/HttpErrorError",
         "identical_content_supersede": "#/components/schemas/IdenticalContentSupersedeError",
@@ -1247,9 +1248,11 @@ SCHEMAS = json.loads(
         "path_traversal_denied": "#/components/schemas/PathTraversalDeniedError",
         "pipeline_incomplete": "#/components/schemas/PipelineIncompleteError",
         "pipeline_work_in_flight": "#/components/schemas/PipelineWorkInFlightError",
+        "processing_allowance_unavailable": "#/components/schemas/ProcessingAllowanceUnavailableError",
         "rate_limited": "#/components/schemas/RateLimitedError",
         "reabstract_already_in_flight": "#/components/schemas/ReabstractAlreadyInFlightError",
         "reabstract_document_already_in_flight": "#/components/schemas/ReabstractDocumentAlreadyInFlightError",
+        "reabstract_requires_recompute": "#/components/schemas/ReabstractRequiresRecomputeError",
         "recompute_pipeline_already_in_flight": "#/components/schemas/RecomputePipelineAlreadyInFlightError",
         "relocated_from_provenance_mismatch": "#/components/schemas/RelocatedFromProvenanceMismatchError",
         "relocated_to_provenance_mismatch": "#/components/schemas/RelocatedToProvenanceMismatchError",
@@ -1607,6 +1610,15 @@ SCHEMAS = json.loads(
         "$ref": "#/components/schemas/EdgeTypePolicyChangeRefusedError"
       },
       {
+        "$ref": "#/components/schemas/ForceReingestSourceTypeMismatchError"
+      },
+      {
+        "$ref": "#/components/schemas/ProcessingAllowanceUnavailableError"
+      },
+      {
+        "$ref": "#/components/schemas/ReabstractRequiresRecomputeError"
+      },
+      {
         "$ref": "#/components/schemas/StaleVaultConfigError"
       },
       {
@@ -1769,6 +1781,7 @@ SCHEMAS = json.loads(
         "force_reingest_path_mismatch",
         "force_reingest_pin_mismatch",
         "force_reingest_retained_copy",
+        "force_reingest_source_type_mismatch",
         "identical_content_supersede",
         "internal_error",
         "invalid_action",
@@ -1785,6 +1798,7 @@ SCHEMAS = json.loads(
         "missing_ingest_source",
         "missing_relocated_to",
         "missing_successor_id",
+        "processing_allowance_unavailable",
         "relocated_from_provenance_mismatch",
         "relocated_to_provenance_mismatch",
         "relocation_source_undelivered",
@@ -1957,6 +1971,7 @@ SCHEMAS = json.loads(
         "force_reingest_path_mismatch",
         "force_reingest_pin_mismatch",
         "force_reingest_retained_copy",
+        "force_reingest_source_type_mismatch",
         "identical_content_supersede",
         "internal_error",
         "invalid_action",
@@ -1975,6 +1990,7 @@ SCHEMAS = json.loads(
         "missing_ingest_source",
         "missing_relocated_to",
         "missing_successor_id",
+        "processing_allowance_unavailable",
         "relocated_from_provenance_mismatch",
         "relocated_to_provenance_mismatch",
         "relocation_source_undelivered",
@@ -2124,7 +2140,9 @@ SCHEMAS = json.loads(
         "invalid_vault_id",
         "merged_from_validation",
         "no_projection",
+        "processing_allowance_unavailable",
         "reabstract_document_already_in_flight",
+        "reabstract_requires_recompute",
         "retract_target_not_edge",
         "self_referential_edge",
         "source_file_not_found",
@@ -2147,8 +2165,10 @@ SCHEMAS = json.loads(
         "invalid_vault_id",
         "merged_from_validation",
         "no_projection",
+        "processing_allowance_unavailable",
         "reabstract_already_in_flight",
         "reabstract_document_already_in_flight",
+        "reabstract_requires_recompute",
         "retract_target_not_edge",
         "self_referential_edge",
         "source_file_not_found",
@@ -2172,6 +2192,7 @@ SCHEMAS = json.loads(
         "invalid_parameter",
         "invalid_vault_id",
         "merged_from_validation",
+        "processing_allowance_unavailable",
         "recompute_pipeline_already_in_flight",
         "retract_target_not_edge",
         "self_referential_edge",
@@ -2478,6 +2499,7 @@ SCHEMAS = json.loads(
             "force_reingest_path_mismatch",
             "force_reingest_pin_mismatch",
             "force_reingest_retained_copy",
+            "force_reingest_source_type_mismatch",
             "heading_not_found",
             "http_error",
             "identical_content_supersede",
@@ -2520,9 +2542,11 @@ SCHEMAS = json.loads(
             "path_traversal_denied",
             "pipeline_incomplete",
             "pipeline_work_in_flight",
+            "processing_allowance_unavailable",
             "rate_limited",
             "reabstract_already_in_flight",
             "reabstract_document_already_in_flight",
+            "reabstract_requires_recompute",
             "recompute_pipeline_already_in_flight",
             "relocated_from_provenance_mismatch",
             "relocated_to_provenance_mismatch",
@@ -2782,6 +2806,57 @@ SCHEMAS = json.loads(
     "required": [
       "document_id",
       "source_content_hash"
+    ],
+    "type": "object"
+  },
+  "ForceReingestSourceTypeMismatchError": {
+    "additionalProperties": false,
+    "description": "The refusal envelope for this error code.",
+    "properties": {
+      "code": {
+        "const": "force_reingest_source_type_mismatch",
+        "description": "Machine-readable error code selecting this envelope.",
+        "type": "string"
+      },
+      "detail": {
+        "$ref": "#/components/schemas/ForceReingestSourceTypeMismatchErrorDetail"
+      },
+      "message": {
+        "description": "Human-readable error description.",
+        "type": "string"
+      },
+      "read_meta": {
+        "$ref": "#/components/schemas/ReadMeta"
+      }
+    },
+    "required": [
+      "code",
+      "message",
+      "detail"
+    ],
+    "type": "object"
+  },
+  "ForceReingestSourceTypeMismatchErrorDetail": {
+    "additionalProperties": false,
+    "description": "Additional context for this refusal.",
+    "properties": {
+      "document_id": {
+        "description": "Document id.",
+        "type": "string"
+      },
+      "existing_source_type": {
+        "description": "Source type the document was ingested as.",
+        "type": "string"
+      },
+      "source_type": {
+        "description": "Source type the call named.",
+        "type": "string"
+      }
+    },
+    "required": [
+      "document_id",
+      "existing_source_type",
+      "source_type"
     ],
     "type": "object"
   },
@@ -4677,6 +4752,65 @@ SCHEMAS = json.loads(
     ],
     "type": "object"
   },
+  "ProcessingAllowanceUnavailableError": {
+    "additionalProperties": false,
+    "description": "The refusal envelope for this error code.",
+    "properties": {
+      "code": {
+        "const": "processing_allowance_unavailable",
+        "description": "Machine-readable error code selecting this envelope.",
+        "type": "string"
+      },
+      "detail": {
+        "$ref": "#/components/schemas/ProcessingAllowanceUnavailableErrorDetail"
+      },
+      "message": {
+        "description": "Human-readable error description.",
+        "type": "string"
+      },
+      "read_meta": {
+        "$ref": "#/components/schemas/ReadMeta"
+      }
+    },
+    "required": [
+      "code",
+      "message",
+      "detail"
+    ],
+    "type": "object"
+  },
+  "ProcessingAllowanceUnavailableErrorDetail": {
+    "additionalProperties": false,
+    "description": "Additional context for this refusal.",
+    "properties": {
+      "allowance": {
+        "description": "The allowance that does not cover the work.",
+        "enum": [
+          "embedding",
+          "abstract"
+        ],
+        "type": "string"
+      },
+      "document_id": {
+        "description": "Document id.",
+        "type": "string"
+      },
+      "reason": {
+        "description": "`spent` when what is left cannot cover the work; `changed` when the allowance was opened for other source bytes, another adapter version or another configuration.",
+        "enum": [
+          "spent",
+          "changed"
+        ],
+        "type": "string"
+      }
+    },
+    "required": [
+      "document_id",
+      "allowance",
+      "reason"
+    ],
+    "type": "object"
+  },
   "RateLimitedError": {
     "additionalProperties": false,
     "description": "The refusal envelope for this error code.",
@@ -4807,6 +4941,56 @@ SCHEMAS = json.loads(
     "required": [
       "document_id",
       "start_time"
+    ],
+    "type": "object"
+  },
+  "ReabstractRequiresRecomputeError": {
+    "additionalProperties": false,
+    "description": "The refusal envelope for this error code.",
+    "properties": {
+      "code": {
+        "const": "reabstract_requires_recompute",
+        "description": "Machine-readable error code selecting this envelope.",
+        "type": "string"
+      },
+      "detail": {
+        "$ref": "#/components/schemas/ReabstractRequiresRecomputeErrorDetail"
+      },
+      "message": {
+        "description": "Human-readable error description.",
+        "type": "string"
+      },
+      "read_meta": {
+        "$ref": "#/components/schemas/ReadMeta"
+      }
+    },
+    "required": [
+      "code",
+      "message",
+      "detail"
+    ],
+    "type": "object"
+  },
+  "ReabstractRequiresRecomputeErrorDetail": {
+    "additionalProperties": false,
+    "description": "Additional context for this refusal.",
+    "properties": {
+      "document_id": {
+        "description": "Document id.",
+        "type": "string"
+      },
+      "reason": {
+        "description": "`indexing_unfinished` when the document's indexing did not finish; `evidence_unavailable` when no authored evidence is stored or recoverable.",
+        "enum": [
+          "indexing_unfinished",
+          "evidence_unavailable"
+        ],
+        "type": "string"
+      }
+    },
+    "required": [
+      "document_id",
+      "reason"
     ],
     "type": "object"
   },

@@ -614,7 +614,8 @@ _INGEST_DRY_RUN = _ingest_param(
         "would_create: false, not duplicate_content. Unchecked, because each "
         "turns on state only the real write reaches: "
         "tier3_unique_constraint_violation, "
-        "force_reingest_path_mismatch, stale_chain_head, and, for a "
+        "force_reingest_path_mismatch, processing_allowance_unavailable, "
+        "stale_chain_head, and, for a "
         "store-resident source with no record, force_reingest_pin_mismatch "
         "and force_reingest_retained_copy. A clean preview is not a promise that the "
         "real run commits. For an upload, the checks that need the bytes "
@@ -859,15 +860,14 @@ def register_sage_tools(
         Stages 2-3 (indexing, abstraction) run in the background; a
         requested supersede runs synchronously, so the version chain is
         complete on return. The document can at once be read, patched,
-        linked and superseded. Only passage search waits on indexing, and
-        the abstract on abstraction, so wait for a terminal
-        ``pipeline_status`` only when the next step needs one, else once per
-        batch, bounded: ``abstraction_complete``,
+        linked and superseded; only passage search and the abstract wait.
+        Wait for a terminal ``pipeline_status`` if the next step needs
+        it, else once per batch, bounded: ``abstraction_complete``,
         ``abstraction_skipped``, ``failed`` (sets ``pipeline_error``) or
-        ``abstraction_interrupted`` (re-run at the next server start).
+        ``abstraction_interrupted`` (re-run at the next start).
 
         Metadata is caller-authoritative. ``dry_run=true`` previews the
-        call and the doc_type's requirements, persisting nothing.
+        call, persisting nothing.
 
         Error modes:
         - ``vault_not_found`` (404)
@@ -883,6 +883,7 @@ def register_sage_tools(
         - 404: ``source_file_not_found``, ``document_not_found``
         - 409: ``duplicate_content``, ``force_reingest_path_mismatch``,
           ``force_reingest_pin_mismatch``, ``force_reingest_retained_copy``,
+          ``force_reingest_source_type_mismatch``, ``processing_allowance_unavailable``,
           ``lifecycle_state_not_applicable``, ``supersede_target_not_active``,
           ``identical_content_supersede``, ``stale_chain_head``,
           ``tier3_unique_constraint_inactive``, ``transfer_not_staged``,
@@ -2563,9 +2564,8 @@ def register_sage_tools(
         "dispatched_at"}``. The task ends at ``abstraction_complete`` or
         ``failed`` (with ``pipeline_error``). The document can be read and
         patched throughout; only its abstract waits on the task. To observe
-        the outcome, wait for a terminal ``pipeline_status`` -- a single caller-side wait that
-        returns once the status leaves ``abstraction_in_progress``, not one
-        status request per unit of caller work. A wait must also accept
+        the outcome, wait for a terminal ``pipeline_status`` -- a
+        single bounded wait, not one status read per unit of caller work. A wait must also accept
         ``abstraction_interrupted``: the queue stopped or an artifact rewrite
         superseded the attempt. The next server start re-runs it.
         A document left at ``abstraction_in_progress`` after a process
@@ -2580,6 +2580,8 @@ def register_sage_tools(
         - ``document_not_found`` (404)
         - ``no_projection`` (404): no stored chunks to abstract from
         - ``reabstract_document_already_in_flight`` (409): ``detail.start_time`` names it
+        - ``processing_allowance_unavailable`` (409): do not repeat
+        - ``reabstract_requires_recompute`` (409)
         - ``vault_migration_in_flight`` (409)
         """
         try:
@@ -2615,7 +2617,9 @@ def register_sage_tools(
         ``get_document``, as one bounded wait: ``abstraction_complete`` or
         ``abstraction_skipped`` on success, ``failed`` with ``pipeline_error``
         populated, or ``abstraction_interrupted``, which the next server start
-        re-runs. A document left in ``indexing_in_progress`` or
+        re-runs. A run with a spent abstract allowance keeps the served
+        abstract and says so in ``abstraction_evidence`` coverage. A
+        document left in ``indexing_in_progress`` or
         ``abstraction_in_progress`` after a process restart never reaches a
         terminal status on its own.
 
@@ -2633,6 +2637,7 @@ def register_sage_tools(
         - ``adapter_not_found``, ``adapter_config_invalid``, ``source_unreadable`` (400)
         - ``source_file_not_found`` (404): the retained source no longer resolves
         - ``recompute_pipeline_already_in_flight`` (409)
+        - ``processing_allowance_unavailable`` (409)
         - ``vault_migration_in_flight`` (409)
         - ``vault_source_store_refused`` (502) / ``vault_source_store_unavailable`` (503)
         """

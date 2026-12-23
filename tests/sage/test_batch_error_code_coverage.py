@@ -89,6 +89,8 @@ UNREACHABLE_PER_FILE: dict[str, tuple[str, ...]] = {
     "force_reingest_path_mismatch": ("force",),
     "force_reingest_pin_mismatch": ("force", "document_id"),
     "force_reingest_retained_copy": ("force",),
+    "force_reingest_source_type_mismatch": ("force",),
+    "processing_allowance_unavailable": ("force",),
     "lifecycle_state_not_applicable": ("force",),
     "relocated_from_provenance_mismatch": ("relocated_from",),
     "relocation_source_undelivered": ("relocated_from",),
@@ -409,6 +411,7 @@ def test_the_walk_reaches_the_ingest_path_and_only_it():
     siblings_only = {
         "no_projection",
         "reabstract_document_already_in_flight",
+        "reabstract_requires_recompute",
         "recompute_pipeline_already_in_flight",
     }
     assert not (siblings_only & raised), (
