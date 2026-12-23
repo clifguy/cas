@@ -66,7 +66,7 @@ async def test_pdf_nulls_removed_on_native_and_ocr_paths(pdf_source, monkeypatch
         source = pdf_source("scan.pdf", blank=True, title=False, outline=False)
         derivative = extracted.with_name("ocr-temp.pdf")
         shutil.copyfile(extracted, derivative)
-        monkeypatch.setattr(pdf_adapter, "_ocr_to_tempfile", lambda _: derivative)
+        monkeypatch.setattr(pdf_adapter, "_ocr_to_tempfile", lambda *_: derivative)
     original = source.read_bytes()
     projection = await pdf_adapter.PdfAdapter().project(source)
     assert projection.text == "beforeafter"

@@ -29,6 +29,7 @@ from tests.helpers.adapter_scratch_fixtures import (
     fail_zip_writes,
     retype_docx_main_part,
 )
+from tests.helpers.fake_ocrmypdf import fake_ocrmypdf
 from tests.helpers.real_models import (
     REAL_MODELS_SKIP_REASON,
     loaded_provider,
@@ -3291,7 +3292,7 @@ class TestPdfAdapter:
 
         recorded: dict[str, threading.Thread] = {}
 
-        def _spy_ocr(source_path):
+        def _spy_ocr(source_path, page_limit):
             # Record the thread the OCR pre-pass runs on, then hand back a PDF
             # carrying known text so the post-OCR re-extraction yields a real
             # pdf:ocr_applied projection (proving the offload is transparent).
@@ -3389,20 +3390,16 @@ class TestPdfAdapter:
         """AD-096: ocrmypdf.ocr raising mid-call → ValueError; tempfile is unlinked."""
         import sys
         import tempfile as _tempfile
-        import types
         from pathlib import Path
 
         from sage.source_adapters import pdf_adapter as pdf_adapter_mod
         from sage.source_adapters.pdf_adapter import PdfAdapter
 
         # Fake ocrmypdf module whose .ocr() raises mid-call.
-        fake_ocrmypdf = types.ModuleType("ocrmypdf")
-
         def _failing_ocr(*args, **kwargs):
             raise RuntimeError("simulated tesseract failure")
 
-        fake_ocrmypdf.ocr = _failing_ocr
-        monkeypatch.setitem(sys.modules, "ocrmypdf", fake_ocrmypdf)
+        monkeypatch.setitem(sys.modules, "ocrmypdf", fake_ocrmypdf(_failing_ocr))
 
         # Capture the tempfile path the helper creates so we can assert
         # it has been unlinked after the raise propagates.
@@ -3542,7 +3539,7 @@ class TestPdfAdapter:
         src = tmp_path / "scanned.pdf"
         src.write_bytes(b"%PDF-1.4 dummy")
 
-        out = pdf_adapter_mod._ocr_to_tempfile(src)
+        out = pdf_adapter_mod._ocr_to_tempfile(src, 1)
         try:
             assert "tempdir" in seen, "ocrmypdf.ocr must have been invoked"
             assert not seen["tempdir"].startswith(("/tmp", "/private/tmp")), (
@@ -3637,7 +3634,6 @@ class TestPdfAdapter:
         """
         import sys
         import tempfile as _tempfile
-        import types
 
         from sage.source_adapters import pdf_adapter as pdf_adapter_mod
         from sage.source_adapters.base import TEMP_LOCATION_MARKER
@@ -3653,13 +3649,10 @@ class TestPdfAdapter:
 
         monkeypatch.setattr(pdf_adapter_mod.tempfile, "NamedTemporaryFile", _spy_named_tempfile)
 
-        fake_ocrmypdf = types.ModuleType("ocrmypdf")
-
         def _failing_ocr(input_path, output_path, *args, **kwargs):
             raise RuntimeError(f"tesseract exited 1 while writing {output_path}")
 
-        fake_ocrmypdf.ocr = _failing_ocr
-        monkeypatch.setitem(sys.modules, "ocrmypdf", fake_ocrmypdf)
+        monkeypatch.setitem(sys.modules, "ocrmypdf", fake_ocrmypdf(_failing_ocr))
 
         path = _make_scanned_pdf(tmp_path / "scanned-tool-error.pdf")
 
@@ -3706,13 +3699,11 @@ class TestPdfAdapter:
         """
         import sys
         import tempfile as _tempfile
-        import types
 
         from sage.source_adapters.base import TEMP_LOCATION_MARKER
         from sage.source_adapters.pdf_adapter import PdfAdapter
 
         seen: dict[str, str] = {}
-        fake_ocrmypdf = types.ModuleType("ocrmypdf")
 
         def _raster_failure(input_path, output_path, *args, **kwargs):
             # The raster is built from the temp dir *in effect at call time*,
@@ -3726,8 +3717,7 @@ class TestPdfAdapter:
             seen["raster"] = raster
             raise RuntimeError(f"leptonica cannot read {raster} for input {input_path}")
 
-        fake_ocrmypdf.ocr = _raster_failure
-        monkeypatch.setitem(sys.modules, "ocrmypdf", fake_ocrmypdf)
+        monkeypatch.setitem(sys.modules, "ocrmypdf", fake_ocrmypdf(_raster_failure))
 
         path = _make_scanned_pdf(tmp_path / "scanned-raster-error.pdf")
 
@@ -3774,7 +3764,6 @@ class TestPdfAdapter:
         """
         import sys
         import tempfile as _tempfile
-        import types
 
         # The base the adapter will actually use, derived the way it derives it
         # rather than guessed: on a platform whose temp dir sits under /tmp the
@@ -3792,7 +3781,6 @@ class TestPdfAdapter:
             assert str(path).startswith(base), (path, base)
 
             seen: dict[str, str] = {}
-            fake_ocrmypdf = types.ModuleType("ocrmypdf")
 
             def _raster_failure(input_path, output_path, *args, **kwargs):
                 # Names the input it was handed, which on this fixture is the
@@ -3803,8 +3791,7 @@ class TestPdfAdapter:
                 seen["base"] = _tempfile.gettempdir()
                 raise RuntimeError(f"leptonica cannot read input {input_path}")
 
-            fake_ocrmypdf.ocr = _raster_failure
-            monkeypatch.setitem(sys.modules, "ocrmypdf", fake_ocrmypdf)
+            monkeypatch.setitem(sys.modules, "ocrmypdf", fake_ocrmypdf(_raster_failure))
 
             with pytest.raises(ValueError) as excinfo:
                 await PdfAdapter().project(path)

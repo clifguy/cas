@@ -26,6 +26,7 @@ import tempfile
 import threading
 from collections.abc import Iterator
 from datetime import datetime, timezone
+from functools import partial
 from pathlib import Path
 
 import pdfplumber
@@ -295,7 +296,13 @@ def _extract_from_path(
                 with pdfplumber.open(str(path)) as pdf:
                     for i in range(pages_extracted):
                         try:
-                            pt = pdf.pages[i].extract_text() or ""
+                            page = pdf.pages[i]
+                            try:
+                                pt = page.extract_text() or ""
+                            finally:
+                                # The page caches its whole layout, which would
+                                # otherwise stay in memory until the file closes.
+                                page.close()
                         except Exception:
                             pt = ""
                         # PostgreSQL text and JSONB cannot represent U+0000. Normalize
@@ -309,8 +316,16 @@ def _extract_from_path(
     return page_texts, outline_entries, info_title, actual_page_count, pages_extracted
 
 
-def _ocr_to_tempfile(source_path: Path) -> Path:
-    """OCR ``source_path`` to a new tempfile and return the tempfile path.
+def _ocr_to_tempfile(source_path: Path, page_limit: int) -> Path:
+    """OCR the first ``page_limit`` pages of ``source_path`` to a new tempfile.
+
+    Returns the tempfile path; pages past the limit are copied without OCR.
+    The tool refuses a tagged PDF, and one whose text layer holds only blanks,
+    unless OCR is forced. The caller has found no text on these pages, so
+    forcing loses none, but it replaces each page with a new image that can be
+    many times larger. So OCR is forced only in a second call, after a refusal.
+    It also refuses a signed PDF unless told that its output may invalidate the
+    signature. That affects the tempfile alone; the source is never written.
 
     Lazy-imports ``ocrmypdf``. ImportError surfaces as a ValueError that
     names the [ocr] extra and the required Homebrew binaries. Any
@@ -334,16 +349,26 @@ def _ocr_to_tempfile(source_path: Path) -> Path:
     with ocr_tempdir_off_tmp():
         out = tempfile.NamedTemporaryFile(suffix=".pdf", delete=False)
         out.close()
+        recognise = partial(
+            ocrmypdf.ocr,
+            str(source_path),
+            out.name,
+            language="eng",
+            progress_bar=False,
+            quiet=True,
+            jobs=_OCR_JOBS,
+            tesseract_timeout=_OCR_TESSERACT_TIMEOUT_SECONDS,
+            pages=f"1-{page_limit}",
+            invalidate_digital_signatures=True,
+        )
         try:
-            ocrmypdf.ocr(
-                str(source_path),
-                out.name,
-                language="eng",
-                progress_bar=False,
-                quiet=True,
-                jobs=_OCR_JOBS,
-                tesseract_timeout=_OCR_TESSERACT_TIMEOUT_SECONDS,
-            )
+            try:
+                recognise()
+            except (
+                ocrmypdf.exceptions.TaggedPDFError,
+                ocrmypdf.exceptions.PriorOcrFoundError,
+            ):
+                recognise(force_ocr=True)
         except Exception as e:
             Path(out.name).unlink(missing_ok=True)
             # The prefix names the caller's file by construction, but the tool's
@@ -361,7 +386,7 @@ def _ocr_to_tempfile(source_path: Path) -> Path:
 
 
 def _ocr_and_extract(
-    source_path: Path, max_pages: int
+    source_path: Path, page_limit: int
 ) -> tuple[list[str], list[tuple[int, str, int]], str | None, int, int]:
     """OCR ``source_path`` and re-extract from the OCR output, in one call.
 
@@ -370,10 +395,10 @@ def _ocr_and_extract(
     dispatch it to the OCR executor as a single unit, with the tempfile's
     lifecycle contained here (unlinked whether extraction succeeds or raises).
     """
-    ocr_path = _ocr_to_tempfile(source_path)
+    ocr_path = _ocr_to_tempfile(source_path, page_limit)
     try:
         try:
-            return _extract_from_path(ocr_path, max_pages)
+            return _extract_from_path(ocr_path, page_limit)
         except Exception as exc:
             # ``_extract_from_path`` is shared with the native-text path and names
             # whichever file it was handed, which on this branch is always the OCR
@@ -464,7 +489,7 @@ class PdfAdapter(SourceAdapter):
                 _ocr_page_count,
                 _ocr_pages_extracted,
             ) = await loop.run_in_executor(
-                get_ocr_executor(), _ocr_and_extract, source_path, max_pages
+                get_ocr_executor(), _ocr_and_extract, source_path, pages_extracted
             )
 
             total_chars = sum(len(p.strip()) for p in page_texts)

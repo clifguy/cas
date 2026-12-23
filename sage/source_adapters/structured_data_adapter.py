@@ -159,7 +159,9 @@ def _project(suffix: str, source: str) -> tuple[object, str]:
         data = loads(source)
         return data, _emit_json(data, 0) + "\n"
     if suffix == _JSON_LINES:
-        lines = [line.strip() for line in source.splitlines() if line.strip()]
+        # Not splitlines(), which also divides at U+2028, U+2029 and U+0085:
+        # JSON allows those inside a string.
+        lines = [line.strip() for line in io.StringIO(source, newline=None) if line.strip()]
         records = [loads(line) for line in lines]
         return records, "\n\n".join(lines) + "\n"
     if suffix in _YAML:
