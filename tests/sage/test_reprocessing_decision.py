@@ -399,6 +399,8 @@ async def test_both_stores_open_the_same_allowances(vault, graph_store, backend)
     )
     assert await store.authorize_reprocessing(document_id, None, "baseline")
     assert await admitted(other) == ("scope_changed", False), "an earlier reason opened another"
+    assert await store.authorize_reprocessing(document_id, None, "abstracts", embedding=False)
+    assert await admitted(other) == ("admitted", False)
     for unusable in ("", "  ", "x" * 513):
         with pytest.raises(ValueError, match="reprocessing"):
             await store.authorize_reprocessing(document_id, attempt, unusable)
