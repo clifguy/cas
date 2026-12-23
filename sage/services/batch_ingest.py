@@ -37,6 +37,7 @@ from sage.models.schemas import (
     EdgeWarning,
     IngestPreview,
     IngestRequest,
+    jsonb_storable_value,
 )
 from sage.models.wire import to_wire
 from sage.request_identity import asserted_agent
@@ -548,6 +549,14 @@ class BatchIngestService:
         for fd in first.values():
             pm = fd.parsed_metadata
             if pm:
+                # Version lookup binds these values as database filters before
+                # the per-file loop can report the bad entry. Leave that entry
+                # to the loop, preserving its index and the first-path rule.
+                try:
+                    jsonb_storable_value(pm.project)
+                    jsonb_storable_value(pm.doc_type)
+                except ValueError:
+                    continue
                 parsed = ParsedMetadata(
                     title=pm.title,
                     date=pm.date,

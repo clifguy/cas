@@ -273,3 +273,46 @@ async def test_a_batch_file_with_such_text_costs_only_itself(vault, tmp_path, fi
     body = await _tool("bulk_ingest_document", {"vault_id": vault_id, "files": files})
     assert [entry["file_index"] for entry in body["errors"]] == [1], body
     assert await store.get_total_document_count() == 4
+
+
+@pytest.mark.parametrize("surface", SURFACES)
+@pytest.mark.parametrize("field", ["project", "doc_type"])
+@pytest.mark.parametrize("text", BAD.values(), ids=BAD)
+async def test_bad_version_group_isolated_before_inference(vault, tmp_path, surface, field, text):
+    from tests.sage.test_batch_ingest_endpoint import _md_part, _parse_sse_events
+
+    app, vault_id, store, *_ = vault
+    files = []
+    uploads = []
+    for index in (1, 2, 3):
+        path = tmp_path / f"report{index}.md"
+        path.write_text(f"# Report\n\nRevision {index}")
+        parsed = {"title": "Report", "version": f"v{index}", "doc_type": "note"}
+        if index == 2:
+            parsed[field] = text
+        files.append({"source_type": "markdown", "parsed_metadata": parsed})
+        uploads.append(_md_part(path.name, path.read_bytes()))
+    args = {"infer_edges": True, "files": files}
+    if surface == "mcp":
+        for index, entry in enumerate(files, 1):
+            entry["file_path"] = str(tmp_path / f"report{index}.md")
+        body = await _tool("bulk_ingest_document", {"vault_id": vault_id, **args})
+    else:
+        async with _client(app) as client:
+            response = await client.post(
+                f"/sage_vaults/{vault_id}/documents:batch",
+                files=uploads,
+                data={"metadata": json.dumps(args)},
+            )
+        if text == BAD["surrogate"]:
+            # The multipart JSON parser rejects the envelope before a batch exists.
+            assert response.status_code == 400
+            assert response.json()["code"] == "invalid_batch_metadata"
+            assert await store.get_total_document_count() == 2
+            return
+        assert response.status_code == 200, response.text
+        body = _parse_sse_events(response.text)[-1]
+        assert body["event_type"] == "summary"
+    assert [entry["file_index"] for entry in body["errors"]] == [1], body
+    assert body["edges_created"].get("supersedes") == 1
+    assert await store.get_total_document_count() == 4
