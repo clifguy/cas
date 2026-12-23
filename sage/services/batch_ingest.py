@@ -335,6 +335,20 @@ class BatchIngestService:
         removals the same way, so a repair never leaves the graph
         holding fewer supersedes edges than it found.
 
+        Version order comes from the version labels. One new file whose
+        label is the same as that of the chain's existing document
+        supersedes it, and existing documents with equal labels keep the
+        order their ``supersedes`` edges give them. A file gets no edge and
+        no lifecycle change when its label has no leading number, differs
+        from the one it ties with only in a part the order ignores (``v6a``
+        and ``v6b``, two dates in one year), or is shared with another new
+        file. It stays active and is named under
+        ``version_order_undetermined``, and the other files are still
+        chained unless that could fork the chain. In a chain where labels tie
+        or cannot be read, a file that fails to ingest is left out as if it
+        had not been sent, so the document it would have replaced keeps its
+        place.
+
         For a repeated file path, inference uses only the first entry and
         warns once, while ingestion processes every entry.
 

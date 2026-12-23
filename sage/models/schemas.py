@@ -6495,7 +6495,8 @@ class EdgeWarning(BaseModel):
     """A single warning from post-ingest edge resolution.
 
     An edge that was dropped, an edge whose lifecycle side effects did
-    not fully apply, or a chain repair that was withheld.
+    not fully apply, a chain repair that was withheld, or a document no
+    version-chain edge was inferred for.
     """
 
     source: str = Field(
@@ -6505,6 +6506,8 @@ class EdgeWarning(BaseModel):
             "or filename the caller supplied, never a server-side resolved or "
             "staging location, the same spelling the `errors` entry for that "
             "file carries in `source_path`."
+            " When reason is `version_order_undetermined`, the document no edge "
+            "was inferred for."
             " Empty when a rule is skipped before it identifies a pair."
         ),
     )
@@ -6544,7 +6547,11 @@ class EdgeWarning(BaseModel):
             "so nothing was written or staged); `duplicate_batch_entry` (one "
             "file was listed more than once in the batch and edge inference "
             "read its first entry only; `source`, `target` and `edge_type` are "
-            "empty and `detail` names the file as the caller did). The "
+            "empty and `detail` names the file as the caller did); "
+            "`version_order_undetermined` (the version labels and existing edges do "
+            "not settle where the document named by `source` belongs in its "
+            "version chain, so no supersedes edge was inferred for it; `target` "
+            "is empty). The "
             "vocabulary is extensible; consumers should tolerate unknown "
             "reasons."
         ),

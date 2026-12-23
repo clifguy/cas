@@ -36,7 +36,9 @@ verbatim.
 from __future__ import annotations
 
 import logging
+import re
 import uuid
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING
@@ -152,6 +154,23 @@ class EdgePlan:
     edges: list[PlannedEdge] = field(default_factory=list)
     removals: list[PlannedEdgeRemoval] = field(default_factory=list)
     warnings: list[EdgeWarning] = field(default_factory=list)
+    # The new files of every version chain in which labels tie or cannot be
+    # read. If one of them fails to ingest, its chain is planned again without
+    # it, so that it does not hold the place of a document that exists.
+    unsettled_files: set[str] = field(default_factory=set)
+    replan_chains: Callable[[set[str]], EdgePlan] | None = None
+
+    def without(self, failed: set[str]) -> EdgePlan:
+        """This plan, with its version chains planned as if ``failed`` had not been sent."""
+        if not failed or self.replan_chains is None:
+            return self
+        chains = self.replan_chains(failed)
+        return EdgePlan(
+            edges=chains.edges + [e for e in self.edges if e.method != "version_chain"],
+            removals=chains.removals,
+            warnings=chains.warnings
+            + [w for w in self.warnings if w.reason != "version_order_undetermined"],
+        )
 
 
 # Dispositions a planned edge can carry out of the settlement pass.
@@ -193,6 +212,70 @@ class EdgeResult:
     warnings: list[EdgeWarning] = field(default_factory=list)
 
 
+def _same_label(one: InferenceItem, other: InferenceItem) -> bool:
+    """Whether both carry one version label; v2, V2, 2, v2.0 and v2_0 are the same one."""
+    texts = {
+        re.sub(r"(\.0+)+$", "", (it.parsed.version or "").lstrip("vV").replace("_", "."))
+        for it in (one, other)
+    }
+    return len(texts) == 1 and texts != {""}
+
+
+def _linked_order(items: list[InferenceItem], edges: list[Edge]) -> list[InferenceItem] | None:
+    """Existing items oldest first, or None when their supersedes edges do not form one line."""
+    if not items:
+        return []
+    by_ref = {it.ref: it for it in items}
+    pairs = [(e.source_id, e.target_id) for e in edges if {e.source_id, e.target_id} <= set(by_ref)]
+    oldest = by_ref.keys() - {source for source, _ in pairs}
+    # One item supersedes nothing and each other item supersedes exactly one,
+    # so the walk below visits an item at most once.
+    if len(oldest) != 1 or len(pairs) != len(items) - 1:
+        return None
+    newer = {target: source for source, target in pairs}
+    ref: str | None = oldest.pop()
+    ordered: list[InferenceItem] = []
+    while ref is not None:
+        ordered.append(by_ref[ref])
+        ref = newer.get(ref)
+    return ordered if len(ordered) == len(items) else None
+
+
+def _place_members(
+    group: list[InferenceItem], edges: list[Edge]
+) -> tuple[list[InferenceItem], list[InferenceItem]]:
+    """Split a chain group into members in version order and members with no certain place.
+
+    Existing members with equal versions keep the order of the supersedes edges
+    between them. One new file whose label equals the newest of them follows it.
+    Without a label a file is the original and sorts first. A label with no
+    leading number, or a tie nothing settles, leaves a member unplaced.
+    """
+    ties: dict[tuple[int, int, int], list[InferenceItem]] = {}
+    placed: list[InferenceItem] = []
+    unplaced: list[InferenceItem] = []
+    for it in group:
+        label = it.parsed.version
+        if not label:
+            ties.setdefault((-1, 0, 0), []).append(it)
+        elif re.match(r"[vV]*\d", label):
+            ties.setdefault(normalize_version(label), []).append(it)
+        else:
+            unplaced.append(it)
+    for _version, tie in sorted(ties.items(), key=lambda entry: entry[0]):
+        new = [it for it in tie if not it.is_existing]
+        ordered = _linked_order([it for it in tie if it.is_existing], edges)
+        if ordered is None:
+            unplaced.extend(tie)
+            continue
+        if len(new) == 1 and (not ordered or _same_label(new[0], ordered[-1])):
+            ordered += new
+        else:
+            unplaced.extend(new)
+        placed.extend(ordered)
+    return placed, unplaced
+
+
 def _is_workflow(doc_type: str | None) -> bool:
     return doc_type is not None and doc_type in WORKFLOW_DOC_TYPES
 
@@ -227,13 +310,12 @@ class EdgeInferenceEngine:
                 to diff existing vs desired chain and emit removals.
         """
         all_items = scan_items + existing_items
-        plan = EdgePlan()
+        existing_edges = existing_supersedes_edges or []
 
-        chain_edges, chain_removals = self._chain_repair_plan(
-            all_items, existing_supersedes_edges or []
+        plan = self._chain_repair_plan(all_items, existing_edges)
+        plan.replan_chains = lambda failed: self._chain_repair_plan(
+            [it for it in all_items if it.ref not in failed], existing_edges
         )
-        plan.edges.extend(chain_edges)
-        plan.removals.extend(chain_removals)
         # Version-chain construction above runs independently of its configured tier.
         # Check declarations under that method for diagnostics only.
         effective_rules(self._edge_inference, "version_chain", self._registry, plan.warnings)
@@ -278,7 +360,7 @@ class EdgeInferenceEngine:
         self,
         items: list[InferenceItem],
         existing_edges: list[Edge],
-    ) -> tuple[list[PlannedEdge], list[PlannedEdgeRemoval]]:
+    ) -> EdgePlan:
         """Version chain inference with chain repair (Tier 1, supersedes).
 
         Groups items by title, project, and doc_type. For each group with
@@ -286,6 +368,14 @@ class EdgeInferenceEngine:
         desired linear supersedes chain (sorted by normalized version),
         diffs against existing supersedes edges between group members,
         and emits adds + removals.
+
+        A member whose place its label does not settle (``_place_members``)
+        gets no new edge and is named in a ``version_order_undetermined``
+        warning, unless a member already supersedes it. The rest are chained
+        around it, unless that could fork the chain (CAS-ADR-023): when an
+        unplaced member supersedes a placed one, or a placed member other than
+        the oldest supersedes an unplaced one, the group's edges stay as they
+        are and its other new files are warned about too.
 
         Provenance gate: if any edge in a group's removal set has a
         non-version_chain rationale, the entire group's repair is downgraded
@@ -310,6 +400,8 @@ class EdgeInferenceEngine:
 
         added: list[PlannedEdge] = []
         removed: list[PlannedEdgeRemoval] = []
+        warnings: list[EdgeWarning] = []
+        unsettled_files: set[str] = set()
 
         for _key, group in groups.items():
             # Stable identity for this chain's repair unit, carried on both
@@ -323,14 +415,47 @@ class EdgeInferenceEngine:
             if len(group) < 2:
                 continue
 
-            sorted_group = sorted(
-                group,
-                key=lambda it: (
-                    normalize_version(it.parsed.version)
-                    if it.parsed.version is not None
-                    else (0, 0, 0)
-                ),
+            sorted_group, unplaced = _place_members(group, existing_edges)
+            versions = {normalize_version(it.parsed.version or "") for it in group}
+            if unplaced or len(versions) < len(group):
+                unsettled_files.update(it.ref for it in group if not it.is_existing)
+
+            # Existing edges restricted to this group's members
+            group_member_ids = {it.ref for it in group if it.is_existing}
+            group_existing_edges = [
+                e
+                for e in existing_edges
+                if e.source_id in group_member_ids and e.target_id in group_member_ids
+            ]
+            unplaced_refs = {it.ref for it in unplaced}
+            kept = [e for e in group_existing_edges if unplaced_refs & {e.source_id, e.target_id}]
+            leave_group = any(
+                e.target_id not in unplaced_refs
+                or (e.source_id not in unplaced_refs and e.source_id != sorted_group[0].ref)
+                for e in kept
             )
+            if leave_group:
+                left_out = unplaced + [it for it in sorted_group if not it.is_existing]
+            else:
+                # Nothing remains to be done for one that is already superseded.
+                linked = {e.target_id for e in kept}
+                left_out = [it for it in unplaced if it.ref not in linked]
+            warnings.extend(
+                EdgeWarning(
+                    source=it.ref,
+                    target="",
+                    edge_type=EdgeType.SUPERSEDES,
+                    reason="version_order_undetermined",
+                    detail=(
+                        f"The version labels and existing edges of '{it.parsed.title}' do not "
+                        f"settle where this document (label {it.parsed.version or '(none)'}) "
+                        "belongs in its version chain, so no supersedes edge was inferred for it."
+                    ),
+                )
+                for it in left_out
+            )
+            if leave_group:
+                continue
 
             # Desired chain: each version supersedes its immediate predecessor.
             desired_pairs: set[tuple[str, str]] = set()
@@ -341,18 +466,10 @@ class EdgeInferenceEngine:
                 desired_pairs.add((newer.ref, older.ref))
                 desired_edge_specs.append((newer, older))
 
-            # Existing edges restricted to this group's members
-            group_member_ids = {it.ref for it in group if it.is_existing}
-            group_existing_edges = [
-                e
-                for e in existing_edges
-                if e.source_id in group_member_ids and e.target_id in group_member_ids
-            ]
-
             # Diff
             group_removals: list[PlannedEdgeRemoval] = []
             for e in group_existing_edges:
-                if (e.source_id, e.target_id) not in desired_pairs:
+                if e not in kept and (e.source_id, e.target_id) not in desired_pairs:
                     group_removals.append(
                         PlannedEdgeRemoval(
                             edge_id=e.id,
@@ -409,7 +526,7 @@ class EdgeInferenceEngine:
                 added.extend(group_adds)
                 removed.extend(group_removals)
 
-        return added, removed
+        return EdgePlan(added, removed, warnings, unsettled_files)
 
     def _filename_code_match(
         self, items: list[InferenceItem], edge_type: str, tier: int
@@ -602,6 +719,8 @@ async def resolve_and_execute(
     """Phase 2: resolve file paths to document IDs and execute edges.
 
     An edge resolving to one document is refused before writing or staging.
+    A version chain in which labels tie or cannot be read is first planned
+    again without the files that failed to ingest.
 
     A Tier-1 ``supersedes`` add carries a lifecycle side effect on its
     target. Which effect applies is settled against the vault's transition
@@ -688,7 +807,14 @@ async def resolve_and_execute(
             failed is included even when the spellings coincide, so an
             unresolved bare filename can be distinguished from a document id.
     """
-    result = EdgeResult(warnings=list(edge_plan.warnings))
+    edge_plan = edge_plan.without(edge_plan.unsettled_files - path_to_id.keys())
+    # The planner knows a new file by its path, which for an upload is where it was staged.
+    result = EdgeResult(
+        warnings=[
+            w.model_copy(update={"source": path_to_id.get(w.source, w.source)})
+            for w in edge_plan.warnings
+        ]
+    )
     transition_table = lifecycle_service.transition_table
 
     def _declared(ref: str) -> str:

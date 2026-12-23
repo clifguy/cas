@@ -101,6 +101,8 @@ _INFER_EDGES = model_param(
         "``chain_repair_withheld``. Also reported rather than raised: "
         "``lifecycle_transition_failed``, with the edge standing, and "
         "``chunk_lifecycle_sync_failed``. "
+        "A file whose version label settles no order gets no edge "
+        "(``version_order_undetermined``). "
         "If a chain repair would remove an existing ``supersedes`` edge whose "
         "``rationale_kind`` is not ``version_chain``, SAGE downgrades the group's "
         "Tier-1 adds to Tier-2 and withholds all removals for that group. The "
