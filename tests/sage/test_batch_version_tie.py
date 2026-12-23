@@ -141,7 +141,16 @@ async def test_the_same_readable_label_replaces_the_existing_document(vault, tmp
 
 
 @pytest.mark.parametrize(
-    ("old", "new"), [("v1.2.3.4", "v1.2.3.5"), ("v2", "v2 final"), ("v1", "version 2")]
+    ("old", "new"),
+    [
+        ("v1.2.3.4", "v1.2.3.5"),
+        ("v2", "v2 final"),
+        ("v1", "version 2"),
+        ("v6a", "v6a.0"),
+        ("v2-final_edition", "v2-final.edition"),
+        ("v2_final", "v2.final"),
+        ("v1.2.3", "v1.2.3.0"),
+    ],
 )
 async def test_a_label_the_sort_reads_only_in_part_archives_nothing(vault, tmp_path, old, new):
     await _batch(vault, _file(tmp_path, "old.md", old))

@@ -214,11 +214,19 @@ class EdgeResult:
 
 def _same_label(one: InferenceItem, other: InferenceItem) -> bool:
     """Whether both carry one version label; v2, V2, 2, v2.0 and v2_0 are the same one."""
-    texts = {
-        re.sub(r"(\.0+)+$", "", (it.parsed.version or "").lstrip("vV").replace("_", "."))
-        for it in (one, other)
-    }
-    return len(texts) == 1 and texts != {""}
+    left, right = one.parsed.version, other.parsed.version
+    if not left or not right:
+        return False
+    if left == right:
+        return True
+    # Only plain numeric versions have equivalent filename spellings.
+    # A suffix or fourth component must match verbatim.
+    numeric = r"[vV]?\d+(?:[._]\d+){0,2}"
+    return (
+        re.fullmatch(numeric, left) is not None
+        and re.fullmatch(numeric, right) is not None
+        and normalize_version(left) == normalize_version(right)
+    )
 
 
 def _linked_order(items: list[InferenceItem], edges: list[Edge]) -> list[InferenceItem] | None:
