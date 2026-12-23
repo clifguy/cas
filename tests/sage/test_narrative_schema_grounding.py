@@ -649,6 +649,7 @@ UNRESOLVED_IDENTIFIERS: Final[dict[tuple[str, str], dict[str, str]]] = {
         "supersede_target_missing": "edge-warning reason, carried as prose not enum",
         "supersede_target_not_transitionable": "edge-warning reason, carried as prose not enum",
         "supersede_target_read_failed": "edge-warning reason, carried as prose not enum",
+        "version_order_undetermined": "edge-warning reason, carried as prose not enum",
         "staging_edges": "graph-store table holding tier-2 edges awaiting review",
     },
     ("sage_core", "create_edges"): {

@@ -1,0 +1,14 @@
+classification: minor
+category: [caller-adaptation]
+summary: >-
+  Batch version-chain inference no longer records an existing document as superseding a new file
+  because their version labels tie or cannot be read. EdgeWarning.reason gains
+  version_order_undetermined (both OpenAPI specifications), and the infer_edges description in the
+  MCP catalog states the rule. The old and new orders cannot be served side by side, so there was
+  no deprecation to offer.
+for_callers: >-
+  A batch file with the same version label as its chain's current document now supersedes that
+  document; before, the new file was archived. A file whose label settles no order (v6b beside v6a,
+  a second date in one year, a label with no leading number, or a label two new files share) is
+  ingested, stays active and is named in edge_warnings under version_order_undetermined. Supersede
+  by hand where such a file does replace another.

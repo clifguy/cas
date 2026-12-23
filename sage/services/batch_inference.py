@@ -36,7 +36,10 @@ verbatim.
 from __future__ import annotations
 
 import logging
+import re
 import uuid
+from collections.abc import Callable
+from contextlib import AsyncExitStack
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING
@@ -152,6 +155,27 @@ class EdgePlan:
     edges: list[PlannedEdge] = field(default_factory=list)
     removals: list[PlannedEdgeRemoval] = field(default_factory=list)
     warnings: list[EdgeWarning] = field(default_factory=list)
+    # The new files of every version chain in which labels tie or cannot be
+    # read. If one of them fails to ingest, its chain is planned again without
+    # it, so that it does not hold the place of a document that exists.
+    unsettled_files: set[str] = field(default_factory=set)
+    replan_chains: Callable[[set[str]], EdgePlan] | None = None
+    # Distinguish an already superseded predecessor in a historical repair
+    # from one another writer superseded while the files were ingesting.
+    planned_states: dict[str, str] = field(default_factory=dict)
+
+    def without(self, failed: set[str]) -> EdgePlan:
+        """This plan, with its version chains planned as if ``failed`` had not been sent."""
+        if not failed or self.replan_chains is None:
+            return self
+        chains = self.replan_chains(failed)
+        return EdgePlan(
+            edges=chains.edges + [e for e in self.edges if e.method != "version_chain"],
+            removals=chains.removals,
+            planned_states=self.planned_states,
+            warnings=chains.warnings
+            + [w for w in self.warnings if w.reason != "version_order_undetermined"],
+        )
 
 
 # Dispositions a planned edge can carry out of the settlement pass.
@@ -193,6 +217,78 @@ class EdgeResult:
     warnings: list[EdgeWarning] = field(default_factory=list)
 
 
+def _same_label(one: InferenceItem, other: InferenceItem) -> bool:
+    """Whether both carry one version label; v2, V2, 2, v2.0 and v2_0 are the same one."""
+    left, right = one.parsed.version, other.parsed.version
+    if not left or not right:
+        return False
+    if left == right:
+        return True
+    # Only plain numeric versions have equivalent filename spellings.
+    # A suffix or fourth component must match verbatim.
+    numeric = r"[vV]?\d+(?:[._]\d+){0,2}"
+    return (
+        re.fullmatch(numeric, left) is not None
+        and re.fullmatch(numeric, right) is not None
+        and normalize_version(left) == normalize_version(right)
+    )
+
+
+def _linked_order(items: list[InferenceItem], edges: list[Edge]) -> list[InferenceItem] | None:
+    """Existing items oldest first, or None when their supersedes edges do not form one line."""
+    if not items:
+        return []
+    by_ref = {it.ref: it for it in items}
+    pairs = [(e.source_id, e.target_id) for e in edges if {e.source_id, e.target_id} <= set(by_ref)]
+    oldest = by_ref.keys() - {source for source, _ in pairs}
+    # One item supersedes nothing and each other item supersedes exactly one,
+    # so the walk below visits an item at most once.
+    if len(oldest) != 1 or len(pairs) != len(items) - 1:
+        return None
+    newer = {target: source for source, target in pairs}
+    ref: str | None = oldest.pop()
+    ordered: list[InferenceItem] = []
+    while ref is not None:
+        ordered.append(by_ref[ref])
+        ref = newer.get(ref)
+    return ordered if len(ordered) == len(items) else None
+
+
+def _place_members(
+    group: list[InferenceItem], edges: list[Edge]
+) -> tuple[list[InferenceItem], list[InferenceItem]]:
+    """Split a chain group into members in version order and members with no certain place.
+
+    Existing members with equal versions keep the order of the supersedes edges
+    between them. One new file whose label equals the newest of them follows it.
+    Without a label a file is the original and sorts first. A label with no
+    leading number, or a tie nothing settles, leaves a member unplaced.
+    """
+    ties: dict[tuple[int, int, int], list[InferenceItem]] = {}
+    placed: list[InferenceItem] = []
+    unplaced: list[InferenceItem] = []
+    for it in group:
+        label = it.parsed.version
+        if not label:
+            ties.setdefault((-1, 0, 0), []).append(it)
+        elif re.match(r"[vV]*\d", label):
+            ties.setdefault(normalize_version(label), []).append(it)
+        else:
+            unplaced.append(it)
+    for _version, tie in sorted(ties.items(), key=lambda entry: entry[0]):
+        new = [it for it in tie if not it.is_existing]
+        ordered = _linked_order([it for it in tie if it.is_existing], edges)
+        if ordered is None:
+            unplaced.extend(tie)
+            continue
+        if len(new) == 1 and (not ordered or _same_label(new[0], ordered[-1])):
+            ordered += new
+        else:
+            unplaced.extend(new)
+        placed.extend(ordered)
+    return placed, unplaced
+
+
 def _is_workflow(doc_type: str | None) -> bool:
     return doc_type is not None and doc_type in WORKFLOW_DOC_TYPES
 
@@ -227,13 +323,12 @@ class EdgeInferenceEngine:
                 to diff existing vs desired chain and emit removals.
         """
         all_items = scan_items + existing_items
-        plan = EdgePlan()
+        existing_edges = existing_supersedes_edges or []
 
-        chain_edges, chain_removals = self._chain_repair_plan(
-            all_items, existing_supersedes_edges or []
+        plan = self._chain_repair_plan(all_items, existing_edges)
+        plan.replan_chains = lambda failed: self._chain_repair_plan(
+            [it for it in all_items if it.ref not in failed], existing_edges
         )
-        plan.edges.extend(chain_edges)
-        plan.removals.extend(chain_removals)
         # Version-chain construction above runs independently of its configured tier.
         # Check declarations under that method for diagnostics only.
         effective_rules(self._edge_inference, "version_chain", self._registry, plan.warnings)
@@ -278,7 +373,7 @@ class EdgeInferenceEngine:
         self,
         items: list[InferenceItem],
         existing_edges: list[Edge],
-    ) -> tuple[list[PlannedEdge], list[PlannedEdgeRemoval]]:
+    ) -> EdgePlan:
         """Version chain inference with chain repair (Tier 1, supersedes).
 
         Groups items by title, project, and doc_type. For each group with
@@ -286,6 +381,14 @@ class EdgeInferenceEngine:
         desired linear supersedes chain (sorted by normalized version),
         diffs against existing supersedes edges between group members,
         and emits adds + removals.
+
+        A member whose place its label does not settle (``_place_members``)
+        gets no new edge and is named in a ``version_order_undetermined``
+        warning, unless a member already supersedes it. The rest are chained
+        around it, unless that could fork the chain (CAS-ADR-023): when an
+        unplaced member supersedes a placed one, or a placed member other than
+        the oldest supersedes an unplaced one, the group's edges stay as they
+        are and its other new files are warned about too.
 
         Provenance gate: if any edge in a group's removal set has a
         non-version_chain rationale, the entire group's repair is downgraded
@@ -310,6 +413,8 @@ class EdgeInferenceEngine:
 
         added: list[PlannedEdge] = []
         removed: list[PlannedEdgeRemoval] = []
+        warnings: list[EdgeWarning] = []
+        unsettled_files: set[str] = set()
 
         for _key, group in groups.items():
             # Stable identity for this chain's repair unit, carried on both
@@ -320,17 +425,48 @@ class EdgeInferenceEngine:
             versioned = [it for it in group if it.parsed.version is not None]
             if not versioned:
                 continue  # all versionless
-            if len(group) < 2:
-                continue
 
-            sorted_group = sorted(
-                group,
-                key=lambda it: (
-                    normalize_version(it.parsed.version)
-                    if it.parsed.version is not None
-                    else (0, 0, 0)
-                ),
+            sorted_group, unplaced = _place_members(group, existing_edges)
+            versions = {normalize_version(it.parsed.version or "") for it in group}
+            if unplaced or len(versions) < len(group):
+                unsettled_files.update(it.ref for it in group if not it.is_existing)
+
+            # Existing edges restricted to this group's members
+            group_member_ids = {it.ref for it in group if it.is_existing}
+            group_existing_edges = [
+                e
+                for e in existing_edges
+                if e.source_id in group_member_ids and e.target_id in group_member_ids
+            ]
+            unplaced_refs = {it.ref for it in unplaced}
+            kept = [e for e in group_existing_edges if unplaced_refs & {e.source_id, e.target_id}]
+            leave_group = any(
+                e.target_id not in unplaced_refs
+                or (e.source_id not in unplaced_refs and e.source_id != sorted_group[0].ref)
+                for e in kept
             )
+            if leave_group:
+                left_out = unplaced + [it for it in sorted_group if not it.is_existing]
+            else:
+                # Nothing remains to be done for one that is already superseded.
+                linked = {e.target_id for e in kept}
+                left_out = [it for it in unplaced if it.ref not in linked]
+            warnings.extend(
+                EdgeWarning(
+                    source=it.ref,
+                    target="",
+                    edge_type=EdgeType.SUPERSEDES,
+                    reason="version_order_undetermined",
+                    detail=(
+                        f"The version labels and existing edges of '{it.parsed.title}' do not "
+                        f"settle where this document (label {it.parsed.version or '(none)'}) "
+                        "belongs in its version chain, so no supersedes edge was inferred for it."
+                    ),
+                )
+                for it in left_out
+            )
+            if leave_group:
+                continue
 
             # Desired chain: each version supersedes its immediate predecessor.
             desired_pairs: set[tuple[str, str]] = set()
@@ -341,18 +477,10 @@ class EdgeInferenceEngine:
                 desired_pairs.add((newer.ref, older.ref))
                 desired_edge_specs.append((newer, older))
 
-            # Existing edges restricted to this group's members
-            group_member_ids = {it.ref for it in group if it.is_existing}
-            group_existing_edges = [
-                e
-                for e in existing_edges
-                if e.source_id in group_member_ids and e.target_id in group_member_ids
-            ]
-
             # Diff
             group_removals: list[PlannedEdgeRemoval] = []
             for e in group_existing_edges:
-                if (e.source_id, e.target_id) not in desired_pairs:
+                if e not in kept and (e.source_id, e.target_id) not in desired_pairs:
                     group_removals.append(
                         PlannedEdgeRemoval(
                             edge_id=e.id,
@@ -409,7 +537,7 @@ class EdgeInferenceEngine:
                 added.extend(group_adds)
                 removed.extend(group_removals)
 
-        return added, removed
+        return EdgePlan(added, removed, warnings, unsettled_files)
 
     def _filename_code_match(
         self, items: list[InferenceItem], edge_type: str, tier: int
@@ -542,7 +670,7 @@ async def plan_batch_edges(
             candidate_docs.append(doc)
 
     existing_items: list[InferenceItem] = []
-    existing_chain_doc_ids: list[str] = []
+    planned_states: dict[str, str] = {}
     for doc in list(active_docs) + candidate_docs:
         doc_chain_key = (
             doc.title.lower() if doc.title else "",
@@ -565,27 +693,28 @@ async def plan_batch_edges(
                 )
             )
             if in_repair_scope:
-                existing_chain_doc_ids.append(doc.id)
+                planned_states[doc.id] = doc.lifecycle_status
 
     # Fetch existing supersedes edges between chain-scope members so the
     # engine can diff existing vs desired chain.
     existing_supersedes_edges: list[Edge] = []
     seen_edge_ids: set[str] = set()
-    chain_id_set = set(existing_chain_doc_ids)
-    for doc_id in existing_chain_doc_ids:
+    for doc_id in planned_states:
         edges = await vault_services.graph_store.get_edges_by_source(doc_id, "supersedes")
         for e in edges:
             if e.id in seen_edge_ids:
                 continue
-            if e.target_id in chain_id_set:
+            if e.target_id in planned_states:
                 existing_supersedes_edges.append(e)
                 seen_edge_ids.add(e.id)
 
-    return engine.build_edge_plan(
+    plan = engine.build_edge_plan(
         scan_items,
         existing_items,
         existing_supersedes_edges=existing_supersedes_edges,
     )
+    plan.planned_states = planned_states
+    return plan
 
 
 async def resolve_and_execute(
@@ -602,6 +731,8 @@ async def resolve_and_execute(
     """Phase 2: resolve file paths to document IDs and execute edges.
 
     An edge resolving to one document is refused before writing or staging.
+    A version chain in which labels tie or cannot be read is first planned
+    again without the files that failed to ingest.
 
     A Tier-1 ``supersedes`` add carries a lifecycle side effect on its
     target. Which effect applies is settled against the vault's transition
@@ -612,9 +743,10 @@ async def resolve_and_execute(
       database transaction under the same per-predecessor lock every
       other supersede surface takes (CAS-ADR-038), against a fresh
       in-lock read of the target;
-    * the target already holds a state a supersession lands in -- the edge
-      is created and nothing is written, the chain-repair case where an
-      earlier supersession already moved it;
+    * the target was already in the same supersession landing state at
+      planning time -- a historical repair links it without another
+      transition. A newly superseded target instead follows the refusal
+      path below;
     * neither -- no edge is created, ``edges_dropped`` advances, and a
       ``supersede_target_not_transitionable`` warning names the observed
       state and the permitted ones. A target that does not resolve, or
@@ -622,6 +754,10 @@ async def resolve_and_execute(
       ``supersede_target_missing`` and ``supersede_target_read_failed``;
       the three are distinct because only the first is a statement about
       a document's lifecycle state.
+
+    Conflicting version links can also prevent the planned supersession,
+    even for a historical target. The same ``supersede_target_not_transitionable``
+    warning then identifies the link mismatch.
 
     If the in-lock transition would land in the relocated state,
     ``reserved_transition`` reports the refusal, ``edges_dropped`` advances
@@ -656,10 +792,10 @@ async def resolve_and_execute(
     severed chain.
 
     The residuals, stated exactly: the chunk sync is best-effort; the
-    already-landed case links against the advisory settlement read with
-    no lock; the convergence write is a single unguarded call; and a
+    predecessor lock coordinates writers in this process only; the
+    convergence write is a single unguarded call; and a
     partially landed repair group keeps both its old and its new edges
-    until a rerun converges it.
+    and may require manual repair.
 
     Args:
         edge_plan: The pre-ingest edge plan.
@@ -688,7 +824,43 @@ async def resolve_and_execute(
             failed is included even when the spellings coincide, so an
             unresolved bare filename can be distinguished from a document id.
     """
-    result = EdgeResult(warnings=list(edge_plan.warnings))
+    edge_plan = edge_plan.without(edge_plan.unsettled_files - path_to_id.keys())
+    # Serialize overlapping version repairs from settlement through removal.
+    # Use a separate namespace from the document locks taken during writes.
+    groups = {e.repair_group for e in edge_plan.edges if e.tier == 1 and e.repair_group}
+    async with AsyncExitStack() as stack:
+        for group in sorted(groups):
+            await stack.enter_async_context(lock_manager.lock(f"version-chain:{group}"))
+        return await _execute_plan(
+            edge_plan,
+            path_to_id,
+            graph_store,
+            graph_ops_service,
+            lifecycle_service,
+            lock_manager,
+            content_store,
+            path_to_declared=path_to_declared,
+        )
+
+
+async def _execute_plan(
+    edge_plan: EdgePlan,
+    path_to_id: dict[str, str],
+    graph_store: GraphStore,
+    graph_ops_service: GraphOpsService,
+    lifecycle_service: LifecycleService,
+    lock_manager: DocumentLockManager,
+    content_store: ContentStore | None = None,
+    *,
+    path_to_declared: dict[str, str] | None = None,
+) -> EdgeResult:
+    # The planner knows a new file by its path, which for an upload is where it was staged.
+    result = EdgeResult(
+        warnings=[
+            w.model_copy(update={"source": path_to_id.get(w.source, w.source)})
+            for w in edge_plan.warnings
+        ]
+    )
     transition_table = lifecycle_service.transition_table
 
     def _declared(ref: str) -> str:
@@ -746,6 +918,18 @@ async def resolve_and_execute(
     # supersedes whose target cannot be superseded has to be known before
     # the removal pass runs, so that chain repair does not commit a removal
     # whose replacement has already been refused.
+    # A planned insertion may displace only the links it will remove.
+    by_target: dict[tuple[str, str], set[str]] = {}
+    by_source: dict[tuple[str, str], set[str]] = {}
+    for removal in edge_plan.removals:
+        if removal.repair_group:
+            by_target.setdefault((removal.repair_group, removal.target_id), set()).add(
+                removal.edge_id
+            )
+            by_source.setdefault((removal.repair_group, removal.source_id), set()).add(
+                removal.edge_id
+            )
+
     settled: list[_SettledEdge] = []
     for planned in edge_plan.edges:
         source_id = path_to_id.get(planned.source_ref, planned.source_ref)
@@ -817,9 +1001,39 @@ async def resolve_and_execute(
 
         try:
             target_doc = await graph_store.get_document(target_id)
+            # An insertion replaces both directions of a chain segment.
+            # Check every occupied endpoint before writing the first link:
+            # rejecting a later replacement at write time leaves a fork.
+            if target_doc is not None and planned.repair_group:
+                stale = False
+                if target_id in edge_plan.planned_states or planned.target_ref in path_to_id:
+                    incoming = await graph_store.get_edges_by_target(target_id, "supersedes")
+                    expected = by_target.get((planned.repair_group, target_id), set())
+                    stale = {e.id for e in incoming if e.source_id != source_id} != expected
+                if source_id in edge_plan.planned_states or planned.source_ref in path_to_id:
+                    outgoing = await graph_store.get_edges_by_source(source_id, "supersedes")
+                    expected = by_source.get((planned.repair_group, source_id), set())
+                    stale |= {e.id for e in outgoing if e.target_id != target_id} != expected
+                if stale:
+                    settled.append(
+                        _SettledEdge(
+                            planned,
+                            source_id,
+                            target_id,
+                            _REFUSED,
+                            warning=EdgeWarning(
+                                source=source_id,
+                                target=target_id,
+                                edge_type=planned.edge_type,
+                                reason="supersede_target_not_transitionable",
+                                detail="Version links conflict with the planned supersession.",
+                            ),
+                        )
+                    )
+                    continue
         except Exception as exc:
             logger.exception(
-                "Failed to read supersedes target %s; edge not created",
+                "Failed to read supersedes target %s or version links; edge not created",
                 target_id,
             )
             settled.append(
@@ -871,10 +1085,14 @@ async def resolve_and_execute(
                     planned, source_id, target_id, _PROCEED, supersede_to_state=transition[0]
                 )
             )
-        elif current_state in landing_states:
-            # Already where a supersession leaves a document. The edge is
-            # sound and there is nothing to write -- the ordinary
-            # chain-repair case, not an anomaly, so it is not warned.
+        elif (
+            current_state in landing_states
+            and planned.target_ref not in path_to_id
+            and edge_plan.planned_states.get(target_id, current_state) == current_state
+        ):
+            # Only a historical repair may omit the transition. If the
+            # predecessor changed state since planning, adding another
+            # successor here would bypass the locked recheck below.
             logger.debug(
                 "Supersedes target %s already in state '%s'; no transition needed",
                 target_id,
@@ -1121,17 +1339,44 @@ async def resolve_and_execute(
                         source_id,
                         target_id,
                     )
-                _edge, created = await graph_ops_service._create_edge(
-                    LinkRequest(
-                        source_id=source_id,
-                        target_id=target_id,
-                        edge_type=planned.edge_type,
-                        source_valid_from_version=source_anchor,
-                        target_valid_from_version=target_anchor,
-                        rationale=planned.evidence,
-                        rationale_kind=rationale_kind,
-                    )
+                request = LinkRequest(
+                    source_id=source_id,
+                    target_id=target_id,
+                    edge_type=planned.edge_type,
+                    source_valid_from_version=source_anchor,
+                    target_valid_from_version=target_anchor,
+                    rationale=planned.evidence,
+                    rationale_kind=rationale_kind,
                 )
+                if (
+                    planned.edge_type == EdgeType.SUPERSEDES
+                    and target_id in edge_plan.planned_states
+                    and planned.repair_group
+                ):
+                    # Two corrections to a historical version can race without
+                    # changing its archived state. Only replace the links this
+                    # repair actually saw, under the same predecessor lock.
+                    expected = by_target.get((planned.repair_group, target_id), set())
+                    async with lock_manager.lock(target_id):
+                        incoming = await graph_store.get_edges_by_target(target_id, "supersedes")
+                        if {e.id for e in incoming if e.source_id != source_id} != expected:
+                            result.edges_dropped += 1
+                            result.warnings.append(
+                                EdgeWarning(
+                                    source=source_id,
+                                    target=target_id,
+                                    edge_type=planned.edge_type,
+                                    reason="supersede_target_not_transitionable",
+                                    detail=f"Document {target_id} has different successor links "
+                                    "than the version plan expected.",
+                                )
+                            )
+                            if planned.repair_group in groups_with_removals:
+                                withheld_groups.add(planned.repair_group)
+                            continue
+                        _edge, created = await graph_ops_service._create_edge(request)
+                else:
+                    _edge, created = await graph_ops_service._create_edge(request)
                 key = planned.edge_type
                 if created:
                     result.edges_created[key] = result.edges_created.get(key, 0) + 1

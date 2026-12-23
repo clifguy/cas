@@ -37,6 +37,7 @@ from sage.models.schemas import (
     EdgeWarning,
     IngestPreview,
     IngestRequest,
+    jsonb_storable_value,
 )
 from sage.models.wire import to_wire
 from sage.request_identity import asserted_agent
@@ -315,16 +316,15 @@ class BatchIngestService:
         and the state it lands in (in the create-vault scaffold, from
         ``active`` or ``completed``, landing in ``archived``).
 
-        A target already holding a state a supersession lands in
-        gets the edge and no write — the chain-repair case, where an
-        earlier supersession already moved it. A target in any other
-        state is not superseded at all: the edge is not created,
-        ``edges_dropped`` advances, and a
-        ``supersede_target_not_transitionable`` warning names the
-        observed state and the permitted ones (an absent or unreadable
-        target refuses the edge the same way, under
+        A historical repair can link a target still in its planned
+        landing state without a transition. A conflicting link or
+        a state that prevents supersession drops the edge and increments
+        ``edges_dropped``. The ``supersede_target_not_transitionable``
+        warning reports the link mismatch or names the observed and
+        permitted states. An absent or unreadable target refuses the
+        edge under
         ``supersede_target_missing`` and
-        ``supersede_target_read_failed``). A supersede into
+        ``supersede_target_read_failed``. A supersede into
         ``relocated`` is refused under the predecessor lock with
         ``reserved_transition`` and counts as a dropped edge. A repair whose
         replacement add is refused withholds its removals as well,
@@ -334,6 +334,20 @@ class BatchIngestService:
         write (``edge_creation_failed``) withholds its group's
         removals the same way, so a repair never leaves the graph
         holding fewer supersedes edges than it found.
+
+        Version order comes from the version labels. One new file whose
+        label is the same as that of the chain's existing document
+        supersedes it, and existing documents with equal labels keep the
+        order their ``supersedes`` edges give them. A file gets no edge and
+        no lifecycle change when its label has no leading number, differs
+        from the one it ties with only in a part the order ignores (``v6a``
+        and ``v6b``, two dates in one year), or is shared with another new
+        file. It stays active and is named under
+        ``version_order_undetermined``, and the other files are still
+        chained unless that could fork the chain. In a chain where labels tie
+        or cannot be read, a file that fails to ingest is left out as if it
+        had not been sent, so the document it would have replaced keeps its
+        place.
 
         For a repeated file path, inference uses only the first entry and
         warns once, while ingestion processes every entry.
@@ -534,6 +548,14 @@ class BatchIngestService:
         for fd in first.values():
             pm = fd.parsed_metadata
             if pm:
+                # Version lookup binds these values as database filters before
+                # the per-file loop can report the bad entry. Leave that entry
+                # to the loop, preserving its index and the first-path rule.
+                try:
+                    jsonb_storable_value(pm.project)
+                    jsonb_storable_value(pm.doc_type)
+                except ValueError:
+                    continue
                 parsed = ParsedMetadata(
                     title=pm.title,
                     date=pm.date,

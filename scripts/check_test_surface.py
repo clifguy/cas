@@ -158,6 +158,10 @@ _CONFORMANCE_STREAMS: Final[str] = (
 )
 
 KNOWN_TEST_REMOVALS: Final[dict[str, str]] = {
+    "tests/sage/test_writer_edge_order.py::"
+    "test_purge_rolls_back_whole_when_a_reference_lands_first": (
+        "A purge now takes the reference with it, in test_purge_takes_a_reference_that_lands_first"
+    ),
     "tests/sage/test_vault_config_postgres.py::"
     "test_count_failure_preserves_competing_creators_roots": (
         "Same-id creates now wait, covered by test_count_failure_lets_a_waiting_creator_succeed"

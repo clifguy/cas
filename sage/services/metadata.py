@@ -376,6 +376,10 @@ class MetadataService:
                     colliding_value=exc.colliding_value,
                     existing_document_id=exc.existing_document_id,
                 ) from exc
+            # A purge does not take the per-document lock, so the row can go
+            # between the read above and the write.
+            if doc is None:
+                raise DocumentNotFoundError(document_id)
 
             # Sync chunk-pushdownable scalars to the content store so its
             # pre-filter pushdown (for doc_type, lifecycle_status, and

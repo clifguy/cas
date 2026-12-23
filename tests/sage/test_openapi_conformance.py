@@ -2209,6 +2209,10 @@ _PATH_PARAM_RE = re.compile(r"\{([^{}:]+)")
 # the probe value cannot drop out of the roster unnoticed.
 _UNNAMED_VALIDATORS: set[str] = set()
 
+#: Validators over free text, which refuse with the general `invalid_parameter`
+#: every operation declares as its 422, so they own no 400 code to look for.
+_GENERIC_REFUSAL_VALIDATORS = {"_jsonb_storable_text", "jsonb_storable_value"}
+
 
 def _alias_validators(annotation: object, _seen: set | None = None) -> list:
     """Every ``AfterValidator`` function reachable from ``annotation``.
@@ -2443,8 +2447,9 @@ def test_alias_param_roster_is_not_vacuous():
     partial collapse -- one alias family dropping out leaves the count high
     enough to clear a floor alone.
     """
-    assert not _UNNAMED_VALIDATORS, (
-        f"parameter validators naming no code: {sorted(_UNNAMED_VALIDATORS)}. "
+    unnamed = _UNNAMED_VALIDATORS - _GENERIC_REFUSAL_VALIDATORS
+    assert not unnamed, (
+        f"parameter validators naming no code: {sorted(unnamed)}. "
         "The probe value is accepted by one of them, so its rows are missing from the roster."
     )
     assert len(_ALIAS_PARAM_ROWS) >= MIN_ALIAS_PARAM_ROWS, (

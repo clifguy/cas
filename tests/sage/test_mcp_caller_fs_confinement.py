@@ -1598,6 +1598,7 @@ async def test_bdry_validated_list_follows_the_call(confined_vault):
 @pytest.mark.parametrize(
     "kwargs,code",
     [
+        pytest.param({"metadata": {"title": "a\x00b"}}, "invalid_parameter", id="unstorable_text"),
         pytest.param({"metadata": {"doc_type": "not_a_type"}}, "invalid_doc_type", id="doc_type"),
         pytest.param(
             {"metadata": {"doc_type": "note"}, "tier3_metadata": {"ticket_id": "T-1"}},

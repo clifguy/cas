@@ -924,6 +924,19 @@ class EdgeTypeNotWritable(Exception):
         super().__init__(f"edge type {edge_type!r} is not writable")
 
 
+class EdgeEndpointMissing(Exception):
+    """Storage-layer signal that an edge names a document that no longer exists.
+
+    Backend-neutral by design, like ``NaturalKeyConflict``. A document can be
+    removed between the read that found it and the write that links it, so the
+    write is where its absence is settled.
+    """
+
+    def __init__(self, document_id: str) -> None:
+        super().__init__(f"edge endpoint {document_id!r} does not exist")
+        self.document_id = document_id
+
+
 class StorageQueryError(Exception):
     """Storage-layer signal that the backend refused a document query.
 
@@ -1678,8 +1691,9 @@ class GraphStore(ABC):
 
         Selects on ``created_at`` (ingest time): lower bound inclusive, upper
         bound exclusive (``since <= created_at < until``). ``until=None``
-        leaves the window open at the top. Results are ordered by
-        ``created_at`` ascending.
+        leaves the window open at the top. Bounds are timezone-aware and are
+        compared as instants, whatever offset they carry. Results are ordered
+        by ``created_at`` ascending.
         """
 
     # --- Staging edges ---

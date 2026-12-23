@@ -1625,6 +1625,14 @@ class PostgresContentStore(ContentStore):
                     conn.transaction(), "database.begin", "database.commit", "database.rollback"
                 ),
             ):
+                # The documents row first, as an embedding increment takes it. The
+                # increment updates passages in passage order and this statement
+                # reaches them in storage order, so neither may start on them
+                # while the other holds some. NO KEY lets an edge naming this
+                # document through.
+                await conn.execute(
+                    "SELECT 1 FROM documents WHERE id = %s FOR NO KEY UPDATE", (document_id,)
+                )
                 await conn.execute(
                     f"UPDATE chunks SET {set_clause} WHERE document_id = %s",  # noqa: S608
                     params,

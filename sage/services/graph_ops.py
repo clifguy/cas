@@ -9,6 +9,7 @@ import uuid
 from datetime import datetime, timezone
 
 from sage.adapters.interfaces import (
+    EdgeEndpointMissing,
     EdgeTypeNotDefined,
     EdgeTypeNotWritable,
     GraphStore,
@@ -60,6 +61,7 @@ from sage.models.schemas import (
     TraverseRequest,
     TraverseResponse,
     UnlinkResponse,
+    sendable_text,
 )
 from sage.request_identity import asserted_agent, edge_attribution
 from sage.services._bulk_envelope import sage_error_to_envelope
@@ -445,7 +447,7 @@ class GraphOpsService:
                     BulkLinkItemResult(
                         source_id=item.source_id,
                         target_id=item.target_id,
-                        edge_type=item.edge_type,
+                        edge_type=sendable_text(item.edge_type),
                         status="error",
                         error=sage_error_to_envelope(exc),
                     )
@@ -483,6 +485,16 @@ class GraphOpsService:
             ) from exc
         except EdgeTypeNotWritable as exc:
             raise RetiredEdgeTypeError(exc.edge_type) from exc
+        except EdgeEndpointMissing as exc:
+            raise DocumentNotFoundError(exc.document_id) from exc
+        except NaturalKeyConflict as exc:
+            # The existing edge went before it could be returned. A purge of
+            # an endpoint takes its edges with it, so name the lost document.
+            if on_conflict == "noop":
+                for endpoint in (request.source_id, request.target_id):
+                    if endpoint and await self._store.get_document(endpoint) is None:
+                        raise DocumentNotFoundError(endpoint) from exc
+            raise
 
     async def _write_edge(self, request: LinkRequest, *, on_conflict: str) -> LinkResponse:
         name = request.edge_type

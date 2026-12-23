@@ -75,6 +75,7 @@ from tests.helpers.adapter_scratch_fixtures import (
     fail_zip_writes,
     retype_docx_main_part,
 )
+from tests.helpers.fake_ocrmypdf import fake_ocrmypdf
 
 REPO_ROOT: Final[Path] = Path(__file__).resolve().parents[2]
 ADAPTER_PACKAGE: Final[Path] = REPO_ROOT / "sage" / "source_adapters"
@@ -376,19 +377,15 @@ async def _drive_pdf_post_ocr_extraction(tmp_path, monkeypatch):
 async def _drive_pdf_ocr_tool_failure(tmp_path, monkeypatch):
     """The OCR tool itself fails, naming the output file it was handed."""
     import sys
-    import types
 
     from sage.source_adapters.pdf_adapter import PdfAdapter
 
     source = _blank_page_pdf(tmp_path / "scan.pdf")
 
-    fake = types.ModuleType("ocrmypdf")
-
     def ocr(input_file, output_file, **kwargs):
         raise RuntimeError(f"tesseract exited 1 while writing {output_file}")
 
-    fake.ocr = ocr
-    monkeypatch.setitem(sys.modules, "ocrmypdf", fake)
+    monkeypatch.setitem(sys.modules, "ocrmypdf", fake_ocrmypdf(ocr))
     return await PdfAdapter().project(source), source
 
 

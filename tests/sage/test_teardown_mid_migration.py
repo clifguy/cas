@@ -94,6 +94,9 @@ class _Provisioner:
     async def read_vault_config(self, vault_id):
         return (self.config, 1) if self.config is not None else None
 
+    async def list_vault_schemas(self):
+        return {}
+
     async def schema_exists(self, vault_id: str) -> bool:
         if self._on_exists is not None:
             await self._on_exists()
