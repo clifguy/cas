@@ -130,7 +130,8 @@ async def test_an_adapter_upgrade_continues_with_a_reason(vault, pg_pool, monkey
     assert embedding["identity"] != before[1]["identity"]
 
     # The scope it opened is the document's own now, and a further one is not.
-    assert (await _run(vault, recompute, document_id))[2] == COMPLETE
+    refusal, _, state = await _run(vault, recompute, document_id)
+    assert (refusal, state) == (None, COMPLETE)
     _upgrade(vault, monkeypatch, "100.0.0")
     refusal = await _assert_refused_untouched(vault, _because(recompute, "adapter 99"), document_id)
     _assert_unavailable(refusal, document_id, "embedding", "changed")
@@ -145,7 +146,8 @@ async def test_changed_abstract_limits_continue_with_a_reason(vault):
     assert "recompute_pipeline" in refusal.message
     refusal, _, state = await _run(vault, _because(recompute, "new limits"), document_id)
     assert (refusal, state) == (None, COMPLETE)
-    assert (await _run(vault, recompute, document_id))[2] == COMPLETE
+    refusal, _, state = await _run(vault, recompute, document_id)
+    assert (refusal, state) == (None, COMPLETE)
 
 
 async def test_reabstract_opens_only_the_abstract_allowance(vault, pg_pool, monkeypatch):
@@ -179,7 +181,8 @@ async def test_a_reason_is_given_once_for_the_document_not_for_each_operation(
     refusal = await _assert_refused_untouched(vault, _because(recompute, "outage"), document_id)
     _assert_unavailable(refusal, document_id, "embedding", "changed")
     assert await _ledgers(pg_pool, document_id) == ledgers, "refused, yet something changed"
-    assert (await _run(vault, _because(recompute, "adapter 99"), document_id))[2] == COMPLETE
+    refusal, _, state = await _run(vault, _because(recompute, "adapter 99"), document_id)
+    assert (refusal, state) == (None, COMPLETE)
 
 
 async def test_a_reason_is_not_used_up_when_a_fresh_allowance_would_not_do(vault, pg_pool):
@@ -193,7 +196,8 @@ async def test_a_reason_is_not_used_up_when_a_fresh_allowance_would_not_do(vault
     assert await _ledgers(pg_pool, document_id) == ledgers
     vault.config.abstraction.max_total_input_tokens = before
     await _spend_calls(pg_pool, document_id)
-    assert (await _run(vault, call, document_id))[2] == COMPLETE
+    refusal, _, state = await _run(vault, call, document_id)
+    assert (refusal, state) == (None, COMPLETE)
 
 
 async def test_a_document_older_than_the_allowance_accepts_a_reason(vault, pg_pool):
@@ -264,7 +268,8 @@ async def test_a_changed_config_continues_and_can_be_changed_back(vault, pg_pool
 
 async def test_the_same_config_opens_nothing(vault, pg_pool, monkeypatch):
     document_id = await vault.ingest("a.md", TEXT, SourceType.MARKDOWN)
-    assert (await _run(vault, _force(vault, config={"dialect": "gfm"}), document_id))[2] == COMPLETE
+    refusal, _, state = await _run(vault, _force(vault, config={"dialect": "gfm"}), document_id)
+    assert (refusal, state) == (None, COMPLETE)
     await _spend_calls(pg_pool, document_id)
     _, doc, _ = await _run(vault, _force(vault, config={"dialect": "gfm"}), document_id)
     assert KEPT in doc.processing_coverage.abstraction_evidence.limitations
@@ -273,6 +278,35 @@ async def test_the_same_config_opens_nothing(vault, pg_pool, monkeypatch):
         vault, _force(vault, config={"dialect": "gfm"}), document_id
     )
     _assert_unavailable(refusal, document_id, "embedding", "changed")
+
+
+@pytest.mark.parametrize("evidence", [True, False], ids=["with-evidence", "without-evidence"])
+async def test_a_config_without_effect_is_no_decision_when_a_default_changed(
+    vault, pg_pool, evidence
+):
+    """The vault's default changed, not the config the caller names."""
+    document_id = await vault.ingest("a.md", TEXT, SourceType.MARKDOWN)
+    if not evidence:
+        async with pg_pool.connection() as conn:
+            await conn.execute(
+                "UPDATE documents SET abstraction_state = NULL WHERE id = %s", (document_id,)
+            )
+    vault.config.adapter_defaults = {"markdown": {"dialect": "pandoc"}}
+    ledgers = await _ledgers(pg_pool, document_id)
+    refusal = await _assert_refused_untouched(
+        vault, _force(vault, config={"discovery_facts": {}}), document_id
+    )
+    _assert_unavailable(refusal, document_id, "embedding", "changed")
+    assert await _ledgers(pg_pool, document_id) == ledgers
+    refusal, _, state = await _run(vault, _force(vault, config={"dialect": "gfm"}), document_id)
+    assert (refusal, state) == (None, COMPLETE), "control: another effect does continue"
+
+
+async def test_a_new_config_replaces_a_stored_one_that_no_longer_validates(vault):
+    document_id = await vault.ingest("a.md", TEXT, SourceType.MARKDOWN)
+    await vault.graph_store.update_document(document_id, {"adapter_config": {"dialect": "gone"}})
+    refusal, doc, state = await _run(vault, _force(vault, config={"dialect": "gfm"}), document_id)
+    assert (refusal, state, doc.adapter_config) == (None, COMPLETE, {"dialect": "gfm"})
 
 
 async def test_a_config_with_the_same_effect_opens_nothing(vault, pg_pool):
@@ -404,6 +438,13 @@ async def test_both_stores_open_the_same_allowances(vault, graph_store, backend)
     for unusable in ("", "  ", "x" * 513):
         with pytest.raises(ValueError, match="reprocessing"):
             await store.authorize_reprocessing(document_id, attempt, unusable)
+    # A reason only the embedding ledger recorded is still there once it is reserved.
+    assert await store.authorize_reprocessing(document_id, None, "vectors", abstract=False)
+    await store.admit_embedding(
+        document_id, attempt, identity, "k", 1, max_inputs=4, max_tokens=100
+    )
+    assert await store.authorize_reprocessing(document_id, None, "vectors")
+    assert (await admitted(other))[1] is False, "the reservation dropped the reason"
     assert not await store.authorize_reprocessing("deadbeef_gone", None, "absent")
 
 

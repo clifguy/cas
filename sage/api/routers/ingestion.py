@@ -261,7 +261,7 @@ def _codes_and_tags_conflict(
                 "document's embedding or abstract allowance was opened for another "
                 "adapter version, vault default configuration or limit. The document is "
                 "unchanged; `recompute_pipeline` with a `reprocessing_decision` "
-                "continues. Another `config` is not refused: it opens a fresh "
+                "continues. A `config` with another effect is not refused: it opens a fresh "
                 "allowance. Detail carries `document_id`, `allowance` and "
                 "`reason`.\n\n"
                 "`lifecycle_state_not_applicable`: `force: true` would change "

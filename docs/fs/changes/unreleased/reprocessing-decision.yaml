@@ -5,7 +5,8 @@ summary: >-
   reprocessing_decision, a reason of up to 512 characters. It is recorded and
   opens one fresh processing allowance for the same source bytes: the abstract
   allowance, or on recompute_pipeline the embedding and abstract allowances
-  together. A forced ingest under another config is recorded as such a decision.
+  together. A forced ingest under a config with another effect is recorded as
+  such a decision.
   The bulk re-abstraction job passes its reason on. Both operations now
   publish the 422 invalid_parameter an unusable reason answers.
 for_callers: >-

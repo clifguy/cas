@@ -2446,7 +2446,7 @@ class IngestionService:
             )
             if (
                 request.config or None
-            ) != existing_doc.adapter_config and await self._configuration_differs(
+            ) != existing_doc.adapter_config and self._config_changes_effect(
                 existing_doc, projection
             ):
                 # Naming another configuration for this document is the decision
@@ -3760,16 +3760,23 @@ class IngestionService:
         ):
             raise DocumentNotFoundError(document_id)
 
-    async def _configuration_differs(self, doc: Document, projection: ProjectionResult) -> bool:
-        """Whether a projection was made under another configuration than the document's."""
-        recorded = await self._content_store.read_abstraction_evidence(doc.id)
-        made = projection.discovery_evidence
-        return (
-            recorded is None
-            or made is None
-            or json.loads(recorded.identity.configuration_json)
-            != json.loads(made.identity.configuration_json)
-        )
+    def _config_changes_effect(self, doc: Document, projection: ProjectionResult) -> bool:
+        """Whether a projection's config does anything the document's own would not.
+
+        Both are taken over the defaults now in force, so a changed default is
+        not mistaken for a changed config.
+        """
+        if projection.discovery_evidence is None:
+            return True
+        try:
+            own = self._current_configuration(doc)
+        except AdapterConfigError, TypeError, ValueError:
+            # The stored one no longer validates, and this one replaces it.
+            return True
+        made = json.loads(projection.discovery_evidence.identity.configuration_json)
+        # Names the bytes that were read, which are not configuration.
+        made["inspected_source_hash"] = own.get("inspected_source_hash")
+        return own != made
 
     async def _refuse_uncovered_reabstract(
         self, document_id: str, reprocessing_decision: str | None = None
