@@ -755,7 +755,7 @@ async def resolve_and_execute(
       the three are distinct because only the first is a statement about
       a document's lifecycle state.
 
-    Changed version links can also prevent the planned supersession,
+    Conflicting version links can also prevent the planned supersession,
     even for a historical target. The same ``supersede_target_not_transitionable``
     warning then identifies the link mismatch.
 
@@ -1004,7 +1004,7 @@ async def _execute_plan(
             # An insertion replaces both directions of a chain segment.
             # Check every occupied endpoint before writing the first link:
             # rejecting a later replacement at write time leaves a fork.
-            if planned.repair_group:
+            if target_doc is not None and planned.repair_group:
                 stale = False
                 if target_id in edge_plan.planned_states or planned.target_ref in path_to_id:
                     incoming = await graph_store.get_edges_by_target(target_id, "supersedes")
@@ -1026,7 +1026,7 @@ async def _execute_plan(
                                 target=target_id,
                                 edge_type=planned.edge_type,
                                 reason="supersede_target_not_transitionable",
-                                detail="Version links changed since planning.",
+                                detail="Version links conflict with the planned supersession.",
                             ),
                         )
                     )

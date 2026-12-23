@@ -317,7 +317,7 @@ class BatchIngestService:
         ``active`` or ``completed``, landing in ``archived``).
 
         A historical repair can link a target still in its planned
-        landing state without a transition. A changed version link or
+        landing state without a transition. A conflicting link or
         a state that prevents supersession drops the edge and increments
         ``edges_dropped``. The ``supersede_target_not_transitionable``
         warning reports the link mismatch or names the observed and

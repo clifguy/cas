@@ -1171,7 +1171,7 @@ components:
             (the supersession target does not exist);
             `reserved_transition` (supersede would land in `relocated`);
             `supersede_target_not_transitionable` (the target's lifecycle
-            state forbids supersession or the planned version links changed);
+            state forbids supersession or version links conflict with the plan);
             `chain_repair_withheld` (an edge removal was skipped because a
             related supersession was refused); `edge_removal_failed` (a
             planned edge removal raised); `edge_creation_failed` (the edge

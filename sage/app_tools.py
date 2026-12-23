@@ -88,7 +88,7 @@ _INFER_EDGES = model_param(
         "for review via ``list_staging_edges``. A Tier-1 ``supersedes`` edge "
         "transitions its target as part of edge execution, with no "
         "``update_lifecycles`` call, per the vault's lifecycle table. A target "
-        "already in its planned landing state needs no transition. Changed "
+        "in its planned landing state needs no transition. Conflicting "
         "version links or an invalid state drop the edge, increment "
         "``edges_dropped`` and add to ``summary.edge_warnings`` the reason "
         "``supersede_target_not_transitionable`` (``supersede_target_missing`` "

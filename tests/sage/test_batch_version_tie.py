@@ -537,3 +537,49 @@ async def test_new_source_gains_a_predecessor_during_ingest(vault, tmp_path):
     }
     assert summary.edges_dropped == 1
     assert [w.reason for w in summary.edge_warnings] == ["supersede_target_not_transitionable"]
+
+
+async def test_missing_target_takes_precedence_over_missing_repair_link(vault, tmp_path):
+    await _batch(vault, _file(tmp_path, "old.md", "v1"), _file(tmp_path, "head.md", "v3"))
+    docs, _ = await vault.graph_store.query_documents(limit=5)
+    old = next(doc for doc in docs if doc.version_label == "v1")
+
+    async def purge(*_):
+        await vault.graph_store.remove_document(old.id)
+
+    summary = await BatchIngestService().run(
+        [_file(tmp_path, "middle.md", "v2")], vault, on_file_start=purge
+    )
+    assert not summary.errors
+    assert await _graph(vault) == {"head.md": ("active", []), "middle.md": ("active", [])}
+    assert [w.reason for w in summary.edge_warnings if w.target == old.id] == [
+        "supersede_target_missing",
+        "chain_repair_withheld",
+    ]
+
+
+@pytest.mark.parametrize("version", ["v1", "v3"])
+async def test_cross_title_successor_is_a_conflict_without_evidence_of_change(
+    vault, tmp_path, version
+):
+    await _batch(vault, _file(tmp_path, "old.md", "v1"))
+    [old], _ = await vault.graph_store.query_documents(limit=5)
+    other = tmp_path / "other.md"
+    other.write_text("# Other report")
+    await vault.ingestion_service.ingest(
+        IngestRequest(
+            source=str(other),
+            source_type="markdown",
+            predecessor_id=old.id,
+            metadata={"title": "Other", "doc_type": "note", "version_label": "v2"},
+        )
+    )
+    summary = await _batch(vault, _file(tmp_path, "new.md", version))
+    assert await _graph(vault) == {
+        "old.md": ("archived", []),
+        "other.md": ("active", ["old.md"]),
+        "new.md": ("active", []),
+    }
+    [warning] = summary.edge_warnings
+    assert warning.reason == "supersede_target_not_transitionable"
+    assert warning.detail == "Version links conflict with the planned supersession."
