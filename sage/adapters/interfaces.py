@@ -458,9 +458,9 @@ class ContentStore(ABC):
     ) -> bool:
         """Record an explicit reprocessing decision, opening one fresh allowance of each kind.
 
-        Both kinds asked for open together or not at all. A decision an
-        allowance already recorded opens nothing more, so repeating a request
-        is safe; retries of admitted work never invoke this reset. ``attempt``
+        Both kinds asked for open together or not at all. A decision already
+        recorded for the document, on either allowance, opens nothing more, so
+        repeating a request is safe; retries of admitted work never invoke this reset. ``attempt``
         fences work already running; None is for a caller admitting new work
         under the document's claim.
 

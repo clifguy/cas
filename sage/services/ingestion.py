@@ -107,6 +107,7 @@ from sage.instrumentation.performance import (
     offload,
     span,
 )
+from sage.models.abstraction_evidence import reserve_generation
 from sage.models.coverage import (
     EMPTY_READABLE_PROJECTION,
     MEDIA_RECORDING,
@@ -2443,9 +2444,14 @@ class IngestionService:
             self._refuse_retype_out_of_scope(
                 existing_doc, field_updates.get("doc_type", existing_doc.doc_type)
             )
-            if (request.config or None) != existing_doc.adapter_config:
+            if (
+                request.config or None
+            ) != existing_doc.adapter_config and await self._configuration_differs(
+                existing_doc, projection
+            ):
                 # Naming another configuration for this document is the decision
-                # to process it again. An adapter upgrade alone is not.
+                # to process it again. An adapter upgrade alone is not, nor is
+                # another spelling of the configuration it already has.
                 await self._open_allowances(
                     existing_doc.id,
                     f"forced ingest of {existing_doc.source_content_hash} under config "
@@ -3754,6 +3760,17 @@ class IngestionService:
         ):
             raise DocumentNotFoundError(document_id)
 
+    async def _configuration_differs(self, doc: Document, projection: ProjectionResult) -> bool:
+        """Whether a projection was made under another configuration than the document's."""
+        recorded = await self._content_store.read_abstraction_evidence(doc.id)
+        made = projection.discovery_evidence
+        return (
+            recorded is None
+            or made is None
+            or json.loads(recorded.identity.configuration_json)
+            != json.loads(made.identity.configuration_json)
+        )
+
     async def _refuse_uncovered_reabstract(
         self, document_id: str, reprocessing_decision: str | None = None
     ) -> None:
@@ -3782,6 +3799,8 @@ class IngestionService:
                 logger.warning("no evidence recovered for %s", document_id, exc_info=True)
                 raise ReabstractRequiresRecomputeError(document_id, "evidence_unavailable") from exc
         if reprocessing_decision is not None:
+            if self._generation_exceeds_a_fresh_allowance(doc, package):
+                raise ProcessingAllowanceUnavailableError(document_id, "abstract", "spent")
             await self._open_allowances(document_id, reprocessing_decision, embedding=False)
         await self._refuse_uncovered_abstract(doc, package)
 
@@ -3989,6 +4008,24 @@ class IngestionService:
             raise ProcessingAllowanceUnavailableError(
                 doc.id, "abstract", "spent" if decision == "limited" else "changed"
             )
+
+    def _generation_exceeds_a_fresh_allowance(
+        self, doc: Document, package: EvidencePackage | None
+    ) -> bool:
+        """Whether opening an allowance could not admit even one generation."""
+        prepared = self._prepare_generation(
+            package, doc.doc_type, doc.processing_coverage.attempt + 1
+        )
+        if not prepared.provider_text:
+            return False
+        decision, _ = reserve_generation(
+            None,
+            prepared.request.identity,
+            prepared.input_tokens,
+            prepared.target_tokens,
+            **self._abstract_limits(),
+        )
+        return decision != "admitted"
 
     async def _abstract_decision(self, doc: Document, package: EvidencePackage | None) -> str:
         """What the abstract allowance would answer the next generation, unspent."""

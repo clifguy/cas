@@ -246,7 +246,9 @@ no further inference. Normal ingest/recompute never silently invokes that reset.
 A caller of `recompute_abstract` or `recompute_pipeline` makes the decision by passing
 `reprocessing_decision`: it opens the abstract allowance, or both, and is recorded
 with its time and the consumption it replaced before the document changes. A forced
-ingest under another `config` is recorded as such a decision. The bulk re-abstraction
+ingest under a `config` with another effect is recorded as such a decision. A decision
+counts once for the document, whichever allowance recorded it: given again, to either
+operation, it opens neither. The bulk re-abstraction
 job passes its operator's reason. None of them accepts other source bytes.
 An unchanged decision identifier is idempotent and retains consumed or uncertain
 debits. An unapproved maintenance scope change is refused before changing the
@@ -259,7 +261,8 @@ The explicit reprojection script captures the same inspected effective policy as
 ingest and binds its decision to that configuration and inspected source digest.
 Migration, evidence recovery and stored-passage reindexing open an allowance under
 the configuration ingest would record, so a later recompute finds it compatible.
-Allowances opened by migration backfills before that rule name a bare
+Allowances opened before that rule by migration backfills, or by a re-abstraction
+that recovered a Markdown or plain-text document's evidence, name a bare
 configuration, and are refused as changed until a caller gives a reason.
 Durable identity comparisons use canonical JSON, so a database key-order change
 cannot turn metadata reconciliation into an unapproved policy change.

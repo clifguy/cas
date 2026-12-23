@@ -2149,7 +2149,7 @@ class ProcessingAllowanceUnavailableError(SAGEError):
             "bytes as a new version."
             if reason == "source_changed"
             else f"To continue, call {tool} with a reprocessing_decision: a reason, "
-            "not already given for it, that opens one fresh allowance."
+            "not already given for this document, that opens one fresh allowance."
         )
         super().__init__(
             "processing_allowance_unavailable",

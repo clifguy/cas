@@ -189,6 +189,10 @@ KNOWN_TEST_REMOVALS: Final[dict[str, str]] = {
     "tests/sage/test_ingestion.py::test_a_refused_force_reingest_keeps_the_stored_adapter_config": (
         "A changed config now continues, in test_force_reingest_replaces_the_stored_adapter_config"
     ),
+    "tests/sage/test_processing_allowance.py::"
+    "test_a_forced_config_only_abstracts_are_scoped_to_is_refused": (
+        "It now continues, in test_a_changed_config_continues_and_can_be_changed_back"
+    ),
     "tests/sage/test_writer_edge_order.py::"
     "test_purge_rolls_back_whole_when_a_reference_lands_first": (
         "A purge now takes the reference with it, in test_purge_takes_a_reference_that_lands_first"

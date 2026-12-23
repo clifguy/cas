@@ -14950,7 +14950,7 @@
             },
             "reprocessing_decision": {
               "default": null,
-              "description": "Why this document is processed again once its allowance is spent or changed. Recorded; each new reason opens one fresh allowance for the same source bytes.",
+              "description": "Why this document is processed again once its allowance is spent or changed, in 512 characters or fewer. Each new reason opens one fresh allowance for the same source bytes.",
               "type": "string"
             },
             "vault_id": {
@@ -16149,7 +16149,7 @@
             },
             "reprocessing_decision": {
               "default": null,
-              "description": "Why this document is processed again once its allowance is spent or changed. Recorded; each new reason opens one fresh allowance for the same source bytes.",
+              "description": "Why this document is processed again once its allowance is spent or changed, in 512 characters or fewer. Each new reason opens one fresh allowance for the same source bytes.",
               "type": "string"
             },
             "vault_id": {

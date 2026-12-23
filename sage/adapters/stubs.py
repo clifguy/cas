@@ -436,7 +436,7 @@ class StubContentStore(ContentStore):
         embedding: bool = True,
         abstract: bool = True,
     ) -> bool:
-        from sage.models.abstraction_evidence import authorize_allowance, reprocessing_reason
+        from sage.models.abstraction_evidence import authorize_allowances, reprocessing_reason
 
         if self._processing_delegate is not None:
             return await self._processing_delegate.authorize_reprocessing(
@@ -446,25 +446,19 @@ class StubContentStore(ContentStore):
         doc = await self._processing_store.get_document(document_id)
         if doc is None or attempt not in (None, doc.processing_coverage.attempt):
             return False
-        if embedding:
-            opened = authorize_allowance(
-                self._embedding_accounting.get(document_id),
-                reason,
-                doc.processing_coverage.attempt,
-                ("tokens",),
-            )
-            if opened:
-                self._embedding_accounting[document_id] = opened
-        if abstract:
-            state = self._abstraction_state.setdefault(document_id, {})
-            opened = authorize_allowance(
-                state.get("accounting"),
-                reason,
-                doc.processing_coverage.attempt,
-                ("calls", "input_tokens", "output_tokens"),
-            )
-            if opened:
-                state["accounting"] = opened
+        state = self._abstraction_state.setdefault(document_id, {})
+        ledger, spent = authorize_allowances(
+            self._embedding_accounting.get(document_id),
+            state.get("accounting"),
+            reason,
+            doc.processing_coverage.attempt,
+            embedding=embedding,
+            abstract=abstract,
+        )
+        if ledger is not None:
+            self._embedding_accounting[document_id] = ledger
+        if spent is not None:
+            state["accounting"] = spent
         return True
 
     async def publish_embedding_increment(

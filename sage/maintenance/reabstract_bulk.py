@@ -92,9 +92,10 @@ _POLL_INTERVAL_SECONDS = 0.05
 # How long one document may take to settle before the sweep reports it and moves
 # on. Generous, because slow generation and its retries are legitimate. One
 # worker abstracts every document, so one that stalls there holds the next as
-# well, and the sweep ends after two such waits in a row. Both fit inside the
-# hosted job's own time limit: a longer wait would let the platform stop the
-# job before it reported anything.
+# well, and the sweep ends after two such waits in a row. Both waits are shorter
+# than the hosted job's own time limit, so a sweep that stalls early still
+# reports. One that stalls late in a long run can be stopped by the platform
+# first, leaving only the lines already printed for each document.
 _WAIT_TIMEOUT_SECONDS = 1200.0
 
 # Sentinel returned when a document does not settle within that time.

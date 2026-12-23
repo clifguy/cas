@@ -5604,8 +5604,8 @@ class ReprocessingRequest(BaseModel):
         default=None,
         description=(
             "Why this document is processed again once its allowance is spent or "
-            "changed. Recorded; each new reason opens one fresh allowance for the "
-            "same source bytes."
+            "changed, in 512 characters or fewer. Each new reason opens one fresh "
+            "allowance for the same source bytes."
         ),
     )
 

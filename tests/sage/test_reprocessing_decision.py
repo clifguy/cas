@@ -19,6 +19,7 @@ from sage.maintenance.reabstract_bulk import run_sweep
 from sage.mcp_server import _vaults, build_partitioned_server
 from sage.models.enums import SourceType
 from sage.models.schemas import IngestRequest
+from sage.services.selective_embedding import reindex_passages
 from tests.sage.conftest import initialize_services_for_test
 from tests.sage.test_processing_allowance import (
     COMPLETE,
@@ -161,6 +162,40 @@ async def test_reabstract_opens_only_the_abstract_allowance(vault, pg_pool, monk
     _assert_unavailable(refusal, document_id, "embedding", "changed")
 
 
+async def test_a_reason_is_given_once_for_the_document_not_for_each_operation(
+    vault, pg_pool, monkeypatch
+):
+    document_id = await vault.ingest("a.md", TEXT, SourceType.MARKDOWN)
+    await _run(vault, _because(vault.ingestion.reabstract, "outage"), document_id)
+    await _spend_calls(pg_pool, document_id)
+    await _embeddings_spent(pg_pool, document_id)
+    ledgers = await _ledgers(pg_pool, document_id)
+    recompute = vault.ingestion.recompute_pipeline
+    _, doc, _ = await _run(vault, _because(recompute, "outage"), document_id)
+    assert KEPT in doc.processing_coverage.abstraction_evidence.limitations
+    assert await _ledgers(pg_pool, document_id) == ledgers, "one of the two was opened"
+
+    _upgrade(vault, monkeypatch)
+    refusal = await _assert_refused_untouched(vault, _because(recompute, "outage"), document_id)
+    _assert_unavailable(refusal, document_id, "embedding", "changed")
+    assert await _ledgers(pg_pool, document_id) == ledgers, "refused, yet something changed"
+    assert (await _run(vault, _because(recompute, "adapter 99"), document_id))[2] == COMPLETE
+
+
+async def test_a_reason_is_not_used_up_when_a_fresh_allowance_would_not_do(vault, pg_pool):
+    document_id = await vault.ingest("a.md", TEXT, SourceType.MARKDOWN)
+    ledgers = await _ledgers(pg_pool, document_id)
+    before = vault.config.abstraction.max_total_input_tokens
+    vault.config.abstraction.max_total_input_tokens = 1
+    call = _because(vault.ingestion.reabstract, "outage")
+    refusal = await _assert_refused_untouched(vault, call, document_id)
+    _assert_unavailable(refusal, document_id, "abstract", "spent")
+    assert await _ledgers(pg_pool, document_id) == ledgers
+    vault.config.abstraction.max_total_input_tokens = before
+    await _spend_calls(pg_pool, document_id)
+    assert (await _run(vault, call, document_id))[2] == COMPLETE
+
+
 async def test_a_document_older_than_the_allowance_accepts_a_reason(vault, pg_pool):
     document_id = await vault.ingest("a.md", TEXT, SourceType.MARKDOWN)
     await _forget_allowance(pg_pool, document_id)
@@ -240,6 +275,46 @@ async def test_the_same_config_opens_nothing(vault, pg_pool, monkeypatch):
     _assert_unavailable(refusal, document_id, "embedding", "changed")
 
 
+async def test_a_config_with_the_same_effect_opens_nothing(vault, pg_pool):
+    document_id = await vault.ingest("a.md", TEXT, SourceType.MARKDOWN)
+    await _spend_calls(pg_pool, document_id)
+    _, doc, _ = await _run(vault, _force(vault, config={"dialect": None}), document_id)
+    assert KEPT in doc.processing_coverage.abstraction_evidence.limitations
+    for ledger in await _ledgers(pg_pool, document_id):
+        assert not ledger.get("authorization")
+
+
+# --- Maintenance decisions name the allowances they cover --------------------
+
+
+@pytest.mark.parametrize("work", ["reindex", "reproject"])
+async def test_a_maintenance_decision_covers_what_its_work_replaces(vault, pg_pool, work):
+    """Moving passages leaves the abstract alone; projecting again replaces its evidence."""
+    document_id = await vault.ingest("a.md", TEXT, SourceType.MARKDOWN)
+    before, _ = await _ledgers(pg_pool, document_id)
+    doc = await _document(vault, document_id)
+    if work == "reindex":
+        await reindex_passages(
+            vault.store,
+            vault.embedder,
+            doc,
+            await vault.store.get_all_chunks(document_id),
+            configuration=await vault.ingestion.passage_configuration(doc),
+            decision="operator",
+        )
+    else:
+        projection = await vault.ingestion._reproject_from_source(document_id)
+        await vault.ingestion._stage2_indexing(
+            document_id, projection, reprocessing_decision="operator"
+        )
+    abstract, embedding = await _ledgers(pg_pool, document_id)
+    assert embedding["authorization"]["decision"] == "operator"
+    if work == "reindex":
+        assert abstract == before
+    else:
+        assert abstract["authorization"]["decision"] == "operator"
+
+
 # --- The bulk job gives its operator's reason --------------------------------
 
 
@@ -314,6 +389,8 @@ async def test_both_stores_open_the_same_allowances(vault, graph_store, backend)
     assert await admitted(other) == ("scope_changed", False)
     assert await store.authorize_reprocessing(document_id, attempt, "embeddings", abstract=False)
     assert await admitted(other) == ("scope_changed", True)
+    assert await store.authorize_reprocessing(document_id, None, "embeddings")
+    assert await admitted(other) == ("scope_changed", True), "only the other one had recorded it"
     assert await store.authorize_reprocessing(document_id, None, "both")
     assert await admitted(other) == ("admitted", True)
     await store.admit_abstraction(document_id, attempt, identity, 10, 10, **limits)
@@ -348,6 +425,14 @@ async def test_an_opened_allowance_survives_a_failed_admission(vault, pg_pool, m
     refusal, _, state = await _run(vault, call, document_id)
     assert (refusal, state) == (None, COMPLETE)
     assert (await _ledgers(pg_pool, document_id))[0]["calls"] == 1
+
+
+async def test_a_ledger_holding_only_a_decision_names_no_identity(vault, pg_pool):
+    """Earlier releases read ``identity`` from every abstract ledger they find."""
+    document_id = await vault.ingest("a.md", TEXT, SourceType.MARKDOWN)
+    assert await vault.store.authorize_reprocessing(document_id, None, "operator")
+    abstract, _ = await _ledgers(pg_pool, document_id)
+    assert abstract["identity"] is None
 
 
 # --- Both surfaces ----------------------------------------------------------

@@ -902,7 +902,7 @@ class PostgresContentStore(ContentStore):
         embedding: bool = True,
         abstract: bool = True,
     ) -> bool:
-        from sage.models.abstraction_evidence import authorize_allowance, reprocessing_reason
+        from sage.models.abstraction_evidence import authorize_allowances, reprocessing_reason
 
         reason = reprocessing_reason(decision)
         async with self._pool.connection() as conn, conn.transaction():
@@ -917,19 +917,16 @@ class PostgresContentStore(ContentStore):
             if row is None:
                 return False
             accounting, state, current = row
-            if embedding and (
-                opened := authorize_allowance(accounting, reason, current, ("tokens",))
-            ):
-                accounting = opened
-            if abstract and (
-                opened := authorize_allowance(
-                    (state or {}).get("accounting"),
-                    reason,
-                    current,
-                    ("calls", "input_tokens", "output_tokens"),
-                )
-            ):
-                state = {**(state or {}), "accounting": opened}
+            accounting, spent = authorize_allowances(
+                accounting,
+                (state or {}).get("accounting"),
+                reason,
+                current,
+                embedding=embedding,
+                abstract=abstract,
+            )
+            if spent is not None:
+                state = {**(state or {}), "accounting": spent}
             # One statement, so a failure opens both allowances or neither.
             await conn.execute(
                 "UPDATE documents SET embedding_accounting = %s, abstraction_state = %s "
