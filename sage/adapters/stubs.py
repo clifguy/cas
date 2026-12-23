@@ -69,7 +69,6 @@ class StubContentStore(ContentStore):
         self._surfaces: dict[str, DocumentSurface] = {}
         self._embedding_accounting: dict[str, dict] = {}
         self._abstraction_state: dict[str, dict] = {}
-        self._embedding_authorizations: dict[str, str] = {}
 
     def bind_processing_store(self, graph_store: GraphStore) -> None:
         self._processing_store = graph_store
@@ -377,19 +376,18 @@ class StubContentStore(ContentStore):
         if doc.processing_coverage.attempt != attempt:
             return "stale"
         previous = self._embedding_accounting.get(document_id)
-        if previous and previous.get("source") != identity.source_hash:
-            self._embedding_accounting.pop(document_id)
-        ledger = self._embedding_accounting.setdefault(
-            document_id,
-            {
+        if not previous or previous.get("source") != identity.source_hash:
+            self._embedding_accounting[document_id] = {
                 "identity": canonical_configuration_hash(identity.model_dump(mode="json")),
                 "source": identity.source_hash,
                 "inputs": {},
                 "tokens": 0,
                 "max_inputs": max_inputs,
                 "max_tokens": max_tokens,
-            },
-        )
+                # Kept when the ledger held only the decision that opened it.
+                "authorization": (previous or {}).get("authorization"),
+            }
+        ledger = self._embedding_accounting[document_id]
         if (
             ledger["identity"] != canonical_configuration_hash(identity.model_dump(mode="json"))
             or ledger["max_inputs"] != max_inputs
@@ -429,26 +427,38 @@ class StubContentStore(ContentStore):
             or ledger["identity"] == canonical_configuration_hash(identity.model_dump(mode="json"))
         )
 
-    async def authorize_embedding_scope(
+    async def authorize_reprocessing(
         self,
         document_id: str,
-        attempt: int,
+        attempt: int | None,
         decision: str,
+        *,
+        embedding: bool = True,
+        abstract: bool = True,
     ) -> bool:
+        from sage.models.abstraction_evidence import authorize_allowances, reprocessing_reason
+
         if self._processing_delegate is not None:
-            return await self._processing_delegate.authorize_embedding_scope(
-                document_id,
-                attempt,
-                decision,
+            return await self._processing_delegate.authorize_reprocessing(
+                document_id, attempt, decision, embedding=embedding, abstract=abstract
             )
+        reason = reprocessing_reason(decision)
         doc = await self._processing_store.get_document(document_id)
-        if doc.processing_coverage.attempt != attempt:
+        if doc is None or attempt not in (None, doc.processing_coverage.attempt):
             return False
-        if not decision.strip() or len(decision) > 512:
-            raise ValueError("reprocessing requires a bounded operator decision")
-        if self._embedding_authorizations.get(document_id) != decision:
-            self._embedding_accounting.pop(document_id, None)
-            self._embedding_authorizations[document_id] = decision
+        state = self._abstraction_state.setdefault(document_id, {})
+        ledger, spent = authorize_allowances(
+            self._embedding_accounting.get(document_id),
+            state.get("accounting"),
+            reason,
+            doc.processing_coverage.attempt,
+            embedding=embedding,
+            abstract=abstract,
+        )
+        if ledger is not None:
+            self._embedding_accounting[document_id] = ledger
+        if spent is not None:
+            state["accounting"] = spent
         return True
 
     async def publish_embedding_increment(

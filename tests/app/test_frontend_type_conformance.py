@@ -281,6 +281,7 @@ ENROLLED_REQUESTS: Final[Enrollment] = {
         "ListFieldPatch": "ListFieldPatch",
         "ProvenanceFilter": "ProvenanceFilter",
         "ReabstractRequest": "ReabstractRequest",
+        "ReprocessingRequest": "ReprocessingRequest",
         "RelocationPointer": "RelocationPointer",
         "RetrievalFilters": "RetrievalFilters",
         "Tier3Patch": "Tier3Patch",

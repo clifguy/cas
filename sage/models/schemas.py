@@ -23,6 +23,7 @@ from pydantic import (
     PlainValidator,
     PrivateAttr,
     SerializeAsAny,
+    StringConstraints,
     TypeAdapter,
     model_validator,
 )
@@ -398,6 +399,14 @@ def jsonb_storable_value(value: Any) -> Any:
 
 
 _JsonbTextStr = Annotated[str, AfterValidator(_jsonb_storable_text)]
+
+#: A recorded reason for processing a document again, compared without the
+#: space around it.
+_ReprocessingDecisionStr = Annotated[
+    str,
+    StringConstraints(strip_whitespace=True, min_length=1, max_length=512),
+    AfterValidator(_jsonb_storable_text),
+]
 _JsonbObject = Annotated[dict, AfterValidator(jsonb_storable_value)]
 
 
@@ -5584,6 +5593,19 @@ class MigrationReport(BaseModel):
             "substrate refuses to activate the constraint while collisions "
             "remain (CAS-ADR-031 §5). The operator resolves via renumber, "
             "supersede, or archive-and-recreate, then re-runs the migration."
+        ),
+    )
+
+
+class ReprocessingRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    reprocessing_decision: _ReprocessingDecisionStr | None = Field(
+        default=None,
+        description=(
+            "Why this document is processed again once its allowance is spent or "
+            "changed, in 512 characters or fewer. Each new reason opens one fresh "
+            "allowance for the same source bytes."
         ),
     )
 

@@ -149,9 +149,7 @@ async def test_explicit_scope_expansion_is_attributable(pg_pool, postgres_graph_
         )
         == "scope_changed"
     )
-    assert await content.authorize_embedding_scope(
-        doc.id, attempt, "Owner requested expanded scope"
-    )
+    assert await content.authorize_reprocessing(doc.id, attempt, "Owner requested expanded scope")
     assert (
         await content.admit_embedding(
             doc.id,

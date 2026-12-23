@@ -76,7 +76,7 @@ on:
         type: boolean
         default: true
       reason:
-        description: Reason for the operation (recorded in the audit record / deletion receipt).
+        description: 'Reason for the operation (recorded in the audit record / deletion receipt). reabstract: also opens one fresh abstract allowance per document; a re-run with the same reason opens nothing more. At most 512 characters.'
         type: string
         required: true
 

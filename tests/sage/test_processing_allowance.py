@@ -203,7 +203,7 @@ async def test_other_retained_bytes_are_refused(vault, abstracts):
     refusal = await _assert_refused_untouched(
         vault, vault.ingestion.recompute_pipeline, document_id
     )
-    _assert_unavailable(refusal, document_id, "embedding", "changed")
+    _assert_unavailable(refusal, document_id, "embedding", "source_changed")
 
 
 @pytest.mark.parametrize("change", ["facts", "limits"])
@@ -217,14 +217,6 @@ async def test_a_change_only_abstracts_are_scoped_to_is_refused(vault, change, f
         vault.config.abstraction.max_generation_calls = 2
     operation = _force(vault) if forced else vault.ingestion.recompute_pipeline
     refusal = await _assert_refused_untouched(vault, operation, document_id)
-    _assert_unavailable(refusal, document_id, "abstract", "changed")
-
-
-async def test_a_forced_config_only_abstracts_are_scoped_to_is_refused(vault):
-    document_id = await vault.ingest("a.md", TEXT, SourceType.MARKDOWN)
-    refusal = await _assert_refused_untouched(
-        vault, _force(vault, config={"discovery_facts": {"max_rows": 5}}), document_id
-    )
     _assert_unavailable(refusal, document_id, "abstract", "changed")
 
 
@@ -403,7 +395,7 @@ async def test_with_no_abstract_to_keep_the_failure_names_the_way_out(vault, pg_
         vault, vault.ingestion.recompute_pipeline, document_id
     )
     assert (refusal, status) == (None, "failed")
-    assert "allowance" in error and "spent" in error and "reprocessing decision" in error
+    assert "allowance" in error and "spent" in error and "reprocessing_decision" in error
     assert doc.processing_coverage.projection.generation == doc.processing_coverage.attempt
 
 

@@ -2117,29 +2117,45 @@ class ProcessingAllowanceUnavailableError(SAGEError):
     Each document has one allowance for embeddings and one for generated
     abstracts, opened for its source bytes, adapter and effective
     configuration (CAS-ADR-059). ``reason`` is ``spent`` when what is left
-    cannot cover the work, or ``changed`` when the work is not what the
-    allowance was opened for. Refused before the document changes: its
-    passages, abstract and status are as they were.
+    cannot cover the work, ``changed`` when the adapter version, configuration
+    or limits are not those the allowance was opened for, or
+    ``source_changed`` when the retained bytes are not those ingested. A
+    recorded reprocessing decision continues past the first two. Refused
+    before the document changes: its passages, abstract and status are as
+    they were.
     """
+
+    _CAUSES: typing.ClassVar[dict[str, str]] = {
+        "spent": "is spent",
+        "changed": "was opened for another adapter version, configuration or limit",
+        "source_changed": "was opened for other source bytes than those now retained",
+    }
 
     def __init__(
         self,
         document_id: str,
         allowance: Literal["embedding", "abstract"],
-        reason: Literal["spent", "changed"],
+        reason: Literal["spent", "changed", "source_changed"],
     ) -> None:
-        cause = (
-            "is spent"
-            if reason == "spent"
-            else "was opened for other source bytes, another adapter version "
-            "or another configuration"
+        # A pipeline recompute opens both, so it continues from either.
+        tool = (
+            "recompute_abstract, or recompute_pipeline to rebuild the passages too,"
+            if allowance == "abstract"
+            else "recompute_pipeline"
+        )
+        remedy = (
+            "A reprocessing_decision does not cover changed bytes: restore the "
+            "ingested source with restore_vault_source_file, or ingest the new "
+            "bytes as a new version."
+            if reason == "source_changed"
+            else f"To continue, call {tool} with a reprocessing_decision: a reason, "
+            "not already given for this document, that opens one fresh allowance."
         )
         super().__init__(
             "processing_allowance_unavailable",
             (
-                f"The {allowance} allowance of document {document_id!r} {cause}. "
-                "Nothing was changed, and repeating the call is refused again: "
-                "continuing requires an operator's reprocessing decision."
+                f"The {allowance} allowance of document {document_id!r} "
+                f"{self._CAUSES[reason]}. Nothing was changed. {remedy}"
             ),
             409,
             {"document_id": document_id, "allowance": allowance, "reason": reason},

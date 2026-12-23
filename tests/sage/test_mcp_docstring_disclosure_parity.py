@@ -576,7 +576,7 @@ UNENROLLED_PAIRS: Final[dict[tuple[str, str], Pin]] = {
     # doc_only fell from 20 once a qualified error-mode header ended the prose
     # body: its synchronous refusal list had been read as claims.
     # doc_only fell again, from 14, as its prose was condensed to the budget.
-    ("sage_core", "recompute_abstract"): Pin(2, 7),
+    ("sage_core", "recompute_abstract"): Pin(2, 4),
     # Both counts fell as the prose was condensed to the budget on both
     # surfaces together; the single-flight rule now reads alike on each.
     ("sage_core", "recompute_deferred_vault_abstracts"): Pin(4, 2),

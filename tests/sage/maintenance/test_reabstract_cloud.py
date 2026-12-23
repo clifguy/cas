@@ -244,6 +244,29 @@ def test_unknown_status_token_refuses_before_any_work(monkeypatch):
     assert fakes.opened == []
 
 
+def test_an_absent_reason_is_passed_on_as_none(monkeypatch):
+    """A standing default would open an allowance once and nothing ever after."""
+    _clear_env(monkeypatch)
+    _patch_resolution(monkeypatch)
+    captured = _capture_core(monkeypatch)
+    _base_env(monkeypatch, SAGE_REABSTRACT_REASON="  ")
+
+    assert rc.main() == 0
+    assert captured["reason"] is None
+
+
+def test_a_reason_too_long_to_record_refuses_before_any_work(monkeypatch, capsys):
+    _clear_env(monkeypatch)
+    fakes = _patch_resolution(monkeypatch)
+    captured = _capture_core(monkeypatch)
+    _base_env(monkeypatch, SAGE_REABSTRACT_REASON="x" * 513)
+
+    assert rc.main() == 2
+    assert captured == {}
+    assert fakes.opened == []
+    assert "512" in capsys.readouterr().err
+
+
 def test_unknown_vault_refuses(monkeypatch):
     _clear_env(monkeypatch)
     _patch_resolution(monkeypatch, vault_config=None)

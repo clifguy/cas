@@ -6,6 +6,7 @@ import type {
   DocumentDownloadUrlResponse,
   OpenDocumentResponse,
   ReabstractStartedResponse,
+  ReprocessingRequest,
   UpdateMetadataRequest,
 } from './types';
 
@@ -64,16 +65,20 @@ export function documentContentUrl(vaultId: string, documentId: string): string 
 // Regenerate a single document's semantic abstract. Fire-and-forget: SAGE
 // enqueues the re-abstraction against its shared per-document queue and returns
 // immediately, so the caller polls getDocument until pipeline_status leaves
-// 'abstraction_in_progress'. Works regardless of the document's current terminal
-// pipeline_status (e.g. to refresh a stale-but-complete abstract after a model
-// swap). A concurrent call against the same document rejects with a 409
-// ApiError (code 'reabstract_document_already_in_flight').
+// 'abstraction_in_progress'. Works on any document whose indexing finished, a
+// complete one included (e.g. to refresh a stale abstract after a model swap). A concurrent call against the same document rejects with a 409
+// ApiError (code 'reabstract_document_already_in_flight'). A document whose
+// abstract allowance is spent rejects with 'processing_allowance_unavailable';
+// a new reprocessingDecision opens one more.
 export async function reabstractDocument(
   vaultId: string,
   documentId: string,
+  reprocessingDecision?: string,
 ): Promise<ReabstractStartedResponse> {
+  const body: ReprocessingRequest =
+    reprocessingDecision === undefined ? {} : { reprocessing_decision: reprocessingDecision };
   return apiPost<ReabstractStartedResponse>(
     `/sage_vaults/${pathSegment(vaultId)}/documents/${pathSegment(documentId)}/reabstract`,
-    {},
+    body,
   );
 }

@@ -74,6 +74,7 @@ from sage.models.schemas import (
     ParseFilenameRequest,
     ReabstractRequest,
     RecomputePipelineStartedResponse,
+    ReprocessingRequest,
     RetrievalFilters,
     Sha256Str,
     SourceFileIntegrityRequest,
@@ -649,6 +650,7 @@ _RESTORE_SHA256 = model_param(
 )
 _INTEGRITY_CHECK_HASHES = model_param(bool, SourceFileIntegrityRequest, "check_hashes")
 _INTEGRITY_DOCUMENT_IDS = model_param(list[str] | None, SourceFileIntegrityRequest, "document_ids")
+_REPROCESSING_DECISION = model_param(str | None, ReprocessingRequest, "reprocessing_decision")
 _REABSTRACT_INCLUDE_PDF = model_param(bool, ReabstractRequest, "include_pdf")
 _OPTIMIZE_CLEANUP_DAYS = model_param(int, OptimizeContentStoreRequest, "cleanup_older_than_days")
 _EXPORT_OUTPUT_PATH = model_param(str, ExportProjectionRequest, "output_path")
@@ -2548,24 +2550,20 @@ def register_sage_tools(
             DocumentIdStr,
             "Document to re-abstract.",
         ),
+        reprocessing_decision: _REPROCESSING_DECISION = None,
     ) -> dict:
         """Re-run abstraction on an existing document (fire-and-forget).
-        Reconstructs projection text from stored chunks and dispatches a new
-        semantic abstract as a background task; the abstract is written to
-        the document node by that task, not by this call.
-
-        Generation uses the SAGE stack's configured abstraction provider and
-        model (``abstraction`` in ``sage/config.yaml``; stack-wide, not
-        per-vault). If the new abstract is still off-topic, the lever is a
-        stack-config change, not a re-issue of this tool.
+        The regenerated abstract is written by a background task, not by this
+        call. If it is still off-topic, change the configured abstraction
+        model.
 
         The call flips ``pipeline_status=abstraction_in_progress`` and
         returns ``{"status": "reabstract_started", "document_id",
         "dispatched_at"}``. The task ends at ``abstraction_complete`` or
         ``failed`` (with ``pipeline_error``). The document can be read and
         patched throughout; only its abstract waits on the task. To observe
-        the outcome, wait for a terminal ``pipeline_status`` -- a
-        single bounded wait, not one status read per unit of caller work. A wait must also accept
+        the outcome, wait for a terminal ``pipeline_status``, as
+        one bounded wait. It must also accept
         ``abstraction_interrupted``: the queue stopped or an artifact rewrite
         superseded the attempt. The next server start re-runs it.
         A document left at ``abstraction_in_progress`` after a process
@@ -2573,14 +2571,14 @@ def register_sage_tools(
         documents via ``search(mode="catalog", filters={"pipeline_status":
         "abstraction_in_progress"})`` and re-issue ``recompute_abstract``.
 
-        Error modes (synchronous; a background failure appears only as ``pipeline_status=failed``):
+        Error modes (synchronous):
         - ``invalid_vault_id`` (400)
         - ``vault_not_found`` (404)
         - ``invalid_document_id`` (400)
         - ``document_not_found`` (404)
         - ``no_projection`` (404): no stored chunks to abstract from
         - ``reabstract_document_already_in_flight`` (409): ``detail.start_time`` names it
-        - ``processing_allowance_unavailable`` (409): do not repeat
+        - ``processing_allowance_unavailable`` (409)
         - ``reabstract_requires_recompute`` (409)
         - ``vault_migration_in_flight`` (409)
         """
@@ -2588,7 +2586,10 @@ def register_sage_tools(
             vault_id = _VAULT_ID_ADAPTER.validate_python(vault_id)
             document_id = _DOCUMENT_ID_ADAPTER.validate_python(document_id)
             v = get_vault(vault_id)
-            result = await v.ingestion_service.reabstract(document_id)
+            body = ReprocessingRequest(reprocessing_decision=reprocessing_decision)
+            result = await v.ingestion_service.reabstract(
+                document_id, reprocessing_decision=body.reprocessing_decision
+            )
             return serialize(result)
         except (SAGEError, ValueError) as e:
             return error_response(e)
@@ -2601,6 +2602,7 @@ def register_sage_tools(
             DocumentIdStr,
             "Document to re-run the pipeline against.",
         ),
+        reprocessing_decision: _REPROCESSING_DECISION = None,
     ) -> dict:
         """Re-run the full ingestion pipeline against an existing document.
 
@@ -2623,8 +2625,7 @@ def register_sage_tools(
         ``abstraction_in_progress`` after a process restart never reaches a
         terminal status on its own.
 
-        One recompute runs per document at a time, while calls against
-        different documents run in parallel. After a process-level kill,
+        One recompute runs per document at a time. After a process-level kill,
         enumerate the stuck documents with a catalog ``search`` filtered on
         ``pipeline_status=projection_complete``, and re-issue this call
         against each.
@@ -2645,7 +2646,10 @@ def register_sage_tools(
             vault_id = _VAULT_ID_ADAPTER.validate_python(vault_id)
             document_id = _DOCUMENT_ID_ADAPTER.validate_python(document_id)
             v = get_vault(vault_id)
-            result = await v.ingestion_service.recompute_pipeline(document_id)
+            body = ReprocessingRequest(reprocessing_decision=reprocessing_decision)
+            result = await v.ingestion_service.recompute_pipeline(
+                document_id, reprocessing_decision=body.reprocessing_decision
+            )
             return serialize(RecomputePipelineStartedResponse(**result))
         except (SAGEError, ValueError) as e:
             return error_response(e)

@@ -74,9 +74,13 @@ class RecordingIngestion:
         self._settles_to = settles_to
         self._raises_on = set(raises_on)
         self.dispatched: list[str] = []
+        self.reasons: list[str | None] = []
 
-    async def reabstract(self, document_id: str) -> dict:
+    async def reabstract(
+        self, document_id: str, *, reprocessing_decision: str | None = None
+    ) -> dict:
         self.dispatched.append(document_id)
+        self.reasons.append(reprocessing_decision)
         if document_id in self._raises_on:
             raise RuntimeError("simulated dispatch failure")
         self._graph.set_status(document_id, self._settles_to)
@@ -184,6 +188,7 @@ async def test_apply_dispatches_every_selected_document(corpus, capsys):
 
     assert rc == 0
     assert len(ingestion.dispatched) == 3
+    assert ingestion.reasons == ["recovery"] * 3
     assert "dry-run" not in capsys.readouterr().out
 
 
@@ -484,7 +489,9 @@ async def test_a_document_that_never_settles_is_reported_and_passed(corpus, monk
     graph = RecordingGraphStore(corpus)
 
     class Stranding(RecordingIngestion):
-        async def reabstract(self, document_id: str) -> dict:
+        async def reabstract(
+            self, document_id: str, *, reprocessing_decision: str | None = None
+        ) -> dict:
             if document_id != corpus[0].id:
                 return await super().reabstract(document_id)
             self.dispatched.append(document_id)
@@ -517,7 +524,9 @@ async def test_a_stalled_worker_ends_the_sweep_with_a_report(corpus, monkeypatch
     graph = RecordingGraphStore(corpus)
 
     class Stalled(RecordingIngestion):
-        async def reabstract(self, document_id: str) -> dict:
+        async def reabstract(
+            self, document_id: str, *, reprocessing_decision: str | None = None
+        ) -> dict:
             self.dispatched.append(document_id)
             graph.set_status(document_id, PipelineStatus.ABSTRACTION_IN_PROGRESS)
             return {"status": "reabstract_started", "document_id": document_id}
@@ -544,7 +553,9 @@ async def test_two_slow_documents_apart_do_not_end_the_sweep(corpus, monkeypatch
     slow = {corpus[0].id, corpus[2].id}
 
     class Slow(RecordingIngestion):
-        async def reabstract(self, document_id: str) -> dict:
+        async def reabstract(
+            self, document_id: str, *, reprocessing_decision: str | None = None
+        ) -> dict:
             result = await super().reabstract(document_id)
             if document_id in slow:
                 graph.set_status(document_id, PipelineStatus.ABSTRACTION_IN_PROGRESS)

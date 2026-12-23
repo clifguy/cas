@@ -107,11 +107,13 @@ from sage.instrumentation.performance import (
     offload,
     span,
 )
+from sage.models.abstraction_evidence import reserve_generation
 from sage.models.coverage import (
     EMPTY_READABLE_PROJECTION,
     MEDIA_RECORDING,
     CoverageDimension,
     ProcessingIdentity,
+    canonical_configuration_hash,
     has_empty_readable_projection,
 )
 from sage.models.discovery import EvidencePackage, SelectionConfig
@@ -2442,6 +2444,21 @@ class IngestionService:
             self._refuse_retype_out_of_scope(
                 existing_doc, field_updates.get("doc_type", existing_doc.doc_type)
             )
+            if (
+                request.config or None
+            ) != existing_doc.adapter_config and self._config_changes_effect(
+                existing_doc, projection
+            ):
+                # Naming another configuration for this document is the decision
+                # to process it again. An adapter upgrade alone is not, nor is
+                # another spelling of the configuration it already has.
+                await self._open_allowances(
+                    existing_doc.id,
+                    f"forced ingest of {existing_doc.source_content_hash} under config "
+                    f"{canonical_configuration_hash(request.config or {})} after attempt "
+                    # Tells a config set again later from a retry of this call.
+                    f"{existing_doc.processing_coverage.attempt}",
+                )
             await self._refuse_uncovered_indexing(existing_doc, projection)
             # Force re-ingestion: reuse existing record (BH-019, BH-067).
             # The pre-merged field_updates carry the full metadata into
@@ -3183,7 +3200,7 @@ class IngestionService:
             lambda: select_passages(chunks, projection, self._embedding, doc.source_content_hash)
         )
         if reprocessing_decision is not None:
-            if not await self._content_store.authorize_embedding_scope(
+            if not await self._content_store.authorize_reprocessing(
                 document_id, attempt, reprocessing_decision
             ):
                 raise _SupersededProcessing("stale reprocessing decision")
@@ -3651,7 +3668,9 @@ class IngestionService:
         )
         await self._abstract_package(document_id, doc_type, attempt, projection.discovery_evidence)
 
-    async def reabstract(self, document_id: str) -> dict:
+    async def reabstract(
+        self, document_id: str, *, reprocessing_decision: str | None = None
+    ) -> dict:
         """Re-run abstraction on an existing document via the abstraction queue.
 
         Validates the document and its chunks synchronously, claims the
@@ -3663,6 +3682,9 @@ class IngestionService:
 
         Args:
             document_id: ID of the document to re-abstract.
+            reprocessing_decision: Why the document is processed again. A reason
+                not already given for it opens one fresh
+                abstract allowance.
 
         Returns:
             Dict with status='reabstract_started' and document_id.
@@ -3690,7 +3712,7 @@ class IngestionService:
             raise ReabstractDocumentAlreadyInFlightError(document_id, existing.start_time)
 
         try:
-            await self._refuse_uncovered_reabstract(document_id)
+            await self._refuse_uncovered_reabstract(document_id, reprocessing_decision)
         except BaseException:
             self._release_claim(document_id)
             raise
@@ -3724,11 +3746,46 @@ class IngestionService:
             "dispatched_at": now.isoformat(),
         }
 
-    async def _refuse_uncovered_reabstract(self, document_id: str) -> None:
+    async def _open_allowances(
+        self, document_id: str, decision: str, *, embedding: bool = True
+    ) -> None:
+        """Record why a document is processed again, before anything else is written.
+
+        Recorded first so that it survives a restart: the queued work, and any
+        recovery of it, find the allowance already open. If the call fails after
+        this, the document is as it was and the same reason still continues it.
+        """
+        if not await self._content_store.authorize_reprocessing(
+            document_id, None, decision, embedding=embedding
+        ):
+            raise DocumentNotFoundError(document_id)
+
+    def _config_changes_effect(self, doc: Document, projection: ProjectionResult) -> bool:
+        """Whether a projection's config does anything the document's own would not.
+
+        Both are taken over the defaults now in force, so a changed default is
+        not mistaken for a changed config.
+        """
+        if projection.discovery_evidence is None:
+            return True
+        try:
+            own = self._current_configuration(doc)
+        except AdapterConfigError, TypeError, ValueError:
+            # The stored one no longer validates, and this one replaces it.
+            return True
+        made = json.loads(projection.discovery_evidence.identity.configuration_json)
+        # Names the bytes that were read, which are not configuration.
+        made["inspected_source_hash"] = own.get("inspected_source_hash")
+        return own != made
+
+    async def _refuse_uncovered_reabstract(
+        self, document_id: str, reprocessing_decision: str | None = None
+    ) -> None:
         """Refuse a re-abstraction that could only fail, before the document changes.
 
-        Nothing is stored: evidence read back here from the retained source is
-        read back again by the work this admits.
+        Only a reprocessing decision is stored, once no other cause refuses:
+        evidence read back here from the retained source is read back again by
+        the work this admits.
         """
         doc = await self._store.get_document(document_id)
         if doc is None:
@@ -3748,6 +3805,10 @@ class IngestionService:
                 # the same source and reports the fault in its own terms.
                 logger.warning("no evidence recovered for %s", document_id, exc_info=True)
                 raise ReabstractRequiresRecomputeError(document_id, "evidence_unavailable") from exc
+        if reprocessing_decision is not None:
+            if self._generation_exceeds_a_fresh_allowance(doc, package):
+                raise ProcessingAllowanceUnavailableError(document_id, "abstract", "spent")
+            await self._open_allowances(document_id, reprocessing_decision, embedding=False)
         await self._refuse_uncovered_abstract(doc, package)
 
     async def update_semantic_abstract(
@@ -3955,6 +4016,24 @@ class IngestionService:
                 doc.id, "abstract", "spent" if decision == "limited" else "changed"
             )
 
+    def _generation_exceeds_a_fresh_allowance(
+        self, doc: Document, package: EvidencePackage | None
+    ) -> bool:
+        """Whether opening an allowance could not admit even one generation."""
+        prepared = self._prepare_generation(
+            package, doc.doc_type, doc.processing_coverage.attempt + 1
+        )
+        if not prepared.provider_text:
+            return False
+        decision, _ = reserve_generation(
+            None,
+            prepared.request.identity,
+            prepared.input_tokens,
+            prepared.target_tokens,
+            **self._abstract_limits(),
+        )
+        return decision != "admitted"
+
     async def _abstract_decision(self, doc: Document, package: EvidencePackage | None) -> str:
         """What the abstract allowance would answer the next generation, unspent."""
         # The attempt the admitted work would run under is part of its input.
@@ -4118,7 +4197,9 @@ class IngestionService:
             document_id, PipelineStatus.ABSTRACTION_COMPLETE, expected_attempt=attempt
         )
 
-    async def recompute_pipeline(self, document_id: str) -> dict:
+    async def recompute_pipeline(
+        self, document_id: str, *, reprocessing_decision: str | None = None
+    ) -> dict:
         """Re-run Stages 1-3 against an existing document via the abstraction queue.
 
         Operator-facing repair for a document stuck non-terminal with stale or
@@ -4134,6 +4215,9 @@ class IngestionService:
 
         Args:
             document_id: ID of the document to re-run.
+            reprocessing_decision: Why the document is processed again. A reason
+                not already given for it opens one fresh
+                embedding and one fresh abstract allowance.
 
         Returns:
             Dict with status='recompute_pipeline_started', document_id,
@@ -4149,9 +4233,10 @@ class IngestionService:
                 ``document.source_path`` does not exist on disk.
             RecomputePipelineAlreadyInFlightError: Abstraction work is already
                 queued or in flight for this document_id.
-            ProcessingAllowanceUnavailableError: the retained bytes, adapter
-                version or configuration are not those the document's embedding
-                or abstract allowance was opened for.
+            ProcessingAllowanceUnavailableError: the adapter version or
+                configuration is not the one the document's embedding or
+                abstract allowance was opened for, or the retained bytes are not those ingested,
+                which no reprocessing decision covers.
         """
         doc = await self._store.get_document(document_id)
         if doc is None:
@@ -4199,7 +4284,11 @@ class IngestionService:
             if canonicalize_sha256(projection.content_hash) != (
                 doc.stored_content_hash or doc.source_content_hash
             ):
-                raise ProcessingAllowanceUnavailableError(document_id, "embedding", "changed")
+                raise ProcessingAllowanceUnavailableError(
+                    document_id, "embedding", "source_changed"
+                )
+            if reprocessing_decision is not None:
+                await self._open_allowances(document_id, reprocessing_decision)
             await self._refuse_uncovered_indexing(doc, projection)
             admitted = await self._store.update_document(
                 document_id,

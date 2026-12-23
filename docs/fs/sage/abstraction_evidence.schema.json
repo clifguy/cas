@@ -10,7 +10,7 @@
     },
     "accounting": {
       "type": "object",
-      "description": "Source/selection identity, calls, reserved complete prompt/output tokens and limits. Reservations precede inference and survive retries/recovery."
+      "description": "Source/selection identity, calls, reserved complete prompt/output tokens and limits. Reservations precede inference and survive retries/recovery. An authorization records the reprocessing decision that opened the allowance, its time and the consumption it replaced."
     },
     "candidate": {
       "type": "object",

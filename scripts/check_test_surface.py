@@ -158,17 +158,40 @@ _CONFORMANCE_STREAMS: Final[str] = (
 )
 
 KNOWN_TEST_REMOVALS: Final[dict[str, str]] = {
+    "tests/sage/test_content_store_seam.py::"
+    "test_cs5_binding_signature_matches_port[authorize_embedding_scope-PostgresContentStore]": (
+        "The port method is authorize_reprocessing now, held by the same test"
+    ),
+    "tests/sage/test_content_store_seam.py::"
+    "test_cs5_binding_signature_matches_port[authorize_embedding_scope-StubContentStore]": (
+        "The port method is authorize_reprocessing now, held by the same test"
+    ),
+    "tests/sage/test_rest_unknown_parameter.py::"
+    "test_empty_object_body_on_bodyless_operation_accepted[recompute_abstract]": (
+        "It declares a body now; test_optional_reprocessing_body_names_its_one_field covers it"
+    ),
+    "tests/sage/test_rest_unknown_parameter.py::"
+    "test_empty_object_body_on_bodyless_operation_accepted[recompute_pipeline]": (
+        "It declares a body now; test_optional_reprocessing_body_names_its_one_field covers it"
+    ),
+    "tests/sage/test_rest_unknown_parameter.py::"
+    "test_json_field_on_bodyless_operation_refused[recompute_abstract]": (
+        "It declares a body now; test_optional_reprocessing_body_names_its_one_field covers it"
+    ),
+    "tests/sage/test_rest_unknown_parameter.py::"
+    "test_json_field_on_bodyless_operation_refused[recompute_pipeline]": (
+        "It declares a body now; test_optional_reprocessing_body_names_its_one_field covers it"
+    ),
     "tests/sage/test_ingestion.py::test_reabstract_succeeds_again_after_prior_reabstract_failed": (
         "A spent allowance is now refused, in "
         "test_reabstract_is_released_after_prior_reabstract_failed"
     ),
-    "tests/sage/test_ingestion.py::"
-    "test_recompute_pipeline_stamps_the_adapter_version_that_re_projected": (
-        "An upgrade is now refused, in test_recompute_pipeline_does_not_stamp_an_adapter_it_refuses"
+    "tests/sage/test_ingestion.py::test_a_refused_force_reingest_keeps_the_stored_adapter_config": (
+        "A changed config now continues, in test_force_reingest_replaces_the_stored_adapter_config"
     ),
-    "tests/sage/test_ingestion.py::test_force_reingest_replaces_the_stored_adapter_config": (
-        "A changed config is now refused, in "
-        "test_a_refused_force_reingest_keeps_the_stored_adapter_config"
+    "tests/sage/test_processing_allowance.py::"
+    "test_a_forced_config_only_abstracts_are_scoped_to_is_refused": (
+        "It now continues, in test_a_changed_config_continues_and_can_be_changed_back"
     ),
     "tests/sage/test_writer_edge_order.py::"
     "test_purge_rolls_back_whole_when_a_reference_lands_first": (
