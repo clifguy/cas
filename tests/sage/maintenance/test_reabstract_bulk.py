@@ -14,6 +14,10 @@ exclusion. Without that opt-out the sweep silently enumerates nothing, which is
 the one failure mode that would read as success.
 """
 
+import asyncio
+import re
+from pathlib import Path
+
 import pytest
 
 from sage.maintenance import reabstract_bulk as rb
@@ -472,3 +476,43 @@ def test_all_mixed_with_other_tokens_still_expands_to_the_vocabulary():
     operator read in the input's own documentation.
     """
     assert rb.parse_status_selector("all,failed") == frozenset(s.value for s in PipelineStatus)
+
+
+async def test_a_document_that_never_settles_is_reported_and_passed(corpus, monkeypatch, capsys):
+    """One stranded document must not hold the rest of the sweep."""
+    monkeypatch.setattr(rb, "_WAIT_TIMEOUT_SECONDS", 0.05)
+    graph = RecordingGraphStore(corpus)
+
+    class Stranding(RecordingIngestion):
+        async def reabstract(self, document_id: str) -> dict:
+            if document_id != corpus[0].id:
+                return await super().reabstract(document_id)
+            self.dispatched.append(document_id)
+            graph.set_status(document_id, PipelineStatus.ABSTRACTION_IN_PROGRESS)
+            return {"status": "reabstract_started", "document_id": document_id}
+
+    ingestion = Stranding(graph)
+    async with asyncio.timeout(5):
+        report = await rb.run_sweep(
+            graph_store=graph,
+            ingestion_service=ingestion,
+            vault_id=VAULT,
+            worklist=corpus[:3],
+            poll_interval=0.001,
+        )
+    assert ingestion.dispatched == [d.id for d in corpus[:3]]
+    assert [e.outcome for e in report.entries] == [
+        ReabstractOutcome.TIMEOUT,
+        ReabstractOutcome.SUCCESS,
+        ReabstractOutcome.SUCCESS,
+    ]
+    assert (report.reabstracted_count, report.failed_count) == (2, 1)
+    assert "may still be running" in report.entries[0].error_message
+    assert corpus[0].id in capsys.readouterr().out
+
+
+def test_one_stranded_document_fits_inside_the_hosted_job():
+    """The wait has to expire, and leave time for the rest, before the platform stops the job."""
+    template = Path(__file__).parents[3] / "infra/modules/maintenance-job.bicep"
+    limit = int(re.search(r"replicaTimeout: (\d+)", template.read_text())[1])
+    assert 0 < rb._WAIT_TIMEOUT_SECONDS <= limit / 2

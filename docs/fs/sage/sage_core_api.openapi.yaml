@@ -685,8 +685,8 @@ paths:
         false when the caller supplied none, and a real run may still
         refuse. Unchecked, because each turns on state only the real
         write reaches: `tier3_unique_constraint_violation`,
-        `force_reingest_path_mismatch`, `stale_chain_head`, and, for a
-        store-resident source with no record,
+        `force_reingest_path_mismatch`, `processing_allowance_unavailable`,
+        `stale_chain_head`, and, for a store-resident source with no record,
         `force_reingest_pin_mismatch` and
         `force_reingest_retained_copy`. A clean preview is not a promise
         that the real run commits. When `source` is an absolute path the
@@ -917,6 +917,19 @@ paths:
             binding rewrites its copy at rest is kept. Reprocessing the copy under the record's provenance is a
             scope change; recompute the document's pipeline instead.
             Detail carries `document_id` and `source_content_hash`.
+
+
+            `force_reingest_source_type_mismatch`: `force: true` and the
+            document these bytes resolve to was ingested as another source
+            type. Detail carries `document_id`, `existing_source_type` and
+            `source_type`.
+
+
+            `processing_allowance_unavailable`: `force: true` and the
+            document's embedding allowance was opened for another adapter
+            version or configuration, including another `config`. The
+            document is unchanged. Detail carries `document_id`, `allowance`
+            and `reason`.
 
 
             `lifecycle_state_not_applicable`: `force: true` would change
@@ -3352,6 +3365,21 @@ paths:
             already running for this document.
 
 
+            `processing_allowance_unavailable`: the document's abstract
+            allowance is spent, or was opened for other source bytes,
+            another adapter version or another configuration. The document
+            is unchanged and repeating the call is refused again. Detail
+            carries `document_id`, `allowance` and `reason` (`spent` or
+            `changed`).
+
+
+            `reabstract_requires_recompute`: the document's indexing did not
+            finish, or it has no usable stored evidence to abstract from.
+            Call `recompute_pipeline` on it instead. Detail carries
+            `document_id` and `reason` (`indexing_unfinished` or
+            `evidence_unavailable`).
+
+
             `vault_migration_in_flight`: `migrate_vault` is running on this
             vault. Detail carries `vault_id` and the migration's ISO 8601
             `start_time`; retry once it has returned.
@@ -3379,7 +3407,9 @@ paths:
         `get_document`, as one bounded wait: `abstraction_complete` or
         `abstraction_skipped` on success, `failed` with `pipeline_error`
         populated, or `abstraction_interrupted`, which the next server start
-        re-runs. A document left in `indexing_in_progress` or
+        re-runs. A run the abstract allowance does not cover keeps the served
+        abstract and says so in `abstraction_evidence` coverage. A document
+        left in `indexing_in_progress` or
         `abstraction_in_progress` after a process restart never reaches a
         terminal status on its own.
 
@@ -3443,6 +3473,12 @@ paths:
             `recompute_pipeline_already_in_flight`: a recompute is already
             running on this document. Detail carries `document_id` and the
             in-flight call's ISO 8601 `start_time`.
+
+            `processing_allowance_unavailable`: the retained bytes, the
+            adapter version or the effective configuration are not those the
+            document's embedding allowance was opened for. The document is
+            unchanged and repeating the call is refused again. Detail
+            carries `document_id`, `allowance` and `reason`.
 
             `vault_migration_in_flight`: `migrate_vault` is running on this
             vault. Detail carries `vault_id` and the migration's ISO 8601
@@ -12416,6 +12452,44 @@ components:
           $ref: '#/components/schemas/ForceReingestRetainedCopyErrorDetail'
       additionalProperties: false
       description: The refusal envelope for this error code.
+    ForceReingestSourceTypeMismatchErrorDetail:
+      type: object
+      additionalProperties: false
+      required:
+      - document_id
+      - existing_source_type
+      - source_type
+      properties:
+        document_id:
+          type: string
+          description: Document id.
+        existing_source_type:
+          type: string
+          description: Source type the document was ingested as.
+        source_type:
+          type: string
+          description: Source type the call named.
+      description: Additional context for this refusal.
+    ForceReingestSourceTypeMismatchError:
+      type: object
+      required:
+      - code
+      - message
+      - detail
+      properties:
+        code:
+          type: string
+          const: force_reingest_source_type_mismatch
+          description: Machine-readable error code selecting this envelope.
+        message:
+          type: string
+          description: Human-readable error description.
+        read_meta:
+          $ref: '#/components/schemas/ReadMeta'
+        detail:
+          $ref: '#/components/schemas/ForceReingestSourceTypeMismatchErrorDetail'
+      additionalProperties: false
+      description: The refusal envelope for this error code.
     HeadingNotFoundErrorDetail:
       type: object
       additionalProperties: false
@@ -12515,6 +12589,89 @@ components:
           $ref: '#/components/schemas/ReadMeta'
         detail:
           $ref: '#/components/schemas/IdenticalContentSupersedeErrorDetail'
+      additionalProperties: false
+      description: The refusal envelope for this error code.
+    ProcessingAllowanceUnavailableErrorDetail:
+      type: object
+      additionalProperties: false
+      required:
+      - document_id
+      - allowance
+      - reason
+      properties:
+        document_id:
+          type: string
+          description: Document id.
+        allowance:
+          type: string
+          enum:
+          - embedding
+          - abstract
+          description: The allowance that does not cover the work.
+        reason:
+          type: string
+          enum:
+          - spent
+          - changed
+          description: >-
+            `spent` when what is left cannot cover the work; `changed` when the allowance was opened for other source bytes, another adapter version or another configuration.
+      description: Additional context for this refusal.
+    ProcessingAllowanceUnavailableError:
+      type: object
+      required:
+      - code
+      - message
+      - detail
+      properties:
+        code:
+          type: string
+          const: processing_allowance_unavailable
+          description: Machine-readable error code selecting this envelope.
+        message:
+          type: string
+          description: Human-readable error description.
+        read_meta:
+          $ref: '#/components/schemas/ReadMeta'
+        detail:
+          $ref: '#/components/schemas/ProcessingAllowanceUnavailableErrorDetail'
+      additionalProperties: false
+      description: The refusal envelope for this error code.
+    ReabstractRequiresRecomputeErrorDetail:
+      type: object
+      additionalProperties: false
+      required:
+      - document_id
+      - reason
+      properties:
+        document_id:
+          type: string
+          description: Document id.
+        reason:
+          type: string
+          enum:
+          - indexing_unfinished
+          - evidence_unavailable
+          description: >-
+            `indexing_unfinished` when the document's indexing did not finish; `evidence_unavailable` when no authored evidence is stored or recoverable.
+      description: Additional context for this refusal.
+    ReabstractRequiresRecomputeError:
+      type: object
+      required:
+      - code
+      - message
+      - detail
+      properties:
+        code:
+          type: string
+          const: reabstract_requires_recompute
+          description: Machine-readable error code selecting this envelope.
+        message:
+          type: string
+          description: Human-readable error description.
+        read_meta:
+          $ref: '#/components/schemas/ReadMeta'
+        detail:
+          $ref: '#/components/schemas/ReabstractRequiresRecomputeErrorDetail'
       additionalProperties: false
       description: The refusal envelope for this error code.
     StatementTimeoutError:
@@ -16235,6 +16392,7 @@ components:
             - force_reingest_path_mismatch
             - force_reingest_pin_mismatch
             - force_reingest_retained_copy
+            - force_reingest_source_type_mismatch
             - heading_not_found
             - http_error
             - identical_content_supersede
@@ -16277,9 +16435,11 @@ components:
             - path_traversal_denied
             - pipeline_incomplete
             - pipeline_work_in_flight
+            - processing_allowance_unavailable
             - rate_limited
             - reabstract_already_in_flight
             - reabstract_document_already_in_flight
+            - reabstract_requires_recompute
             - recompute_pipeline_already_in_flight
             - relocated_from_provenance_mismatch
             - relocated_to_provenance_mismatch
@@ -16372,6 +16532,7 @@ components:
         - force_reingest_path_mismatch
         - force_reingest_pin_mismatch
         - force_reingest_retained_copy
+        - force_reingest_source_type_mismatch
         - identical_content_supersede
         - internal_error
         - invalid_action
@@ -16388,6 +16549,7 @@ components:
         - missing_ingest_source
         - missing_relocated_to
         - missing_successor_id
+        - processing_allowance_unavailable
         - relocated_from_provenance_mismatch
         - relocated_to_provenance_mismatch
         - relocation_source_undelivered
@@ -16548,6 +16710,7 @@ components:
         - force_reingest_path_mismatch
         - force_reingest_pin_mismatch
         - force_reingest_retained_copy
+        - force_reingest_source_type_mismatch
         - identical_content_supersede
         - internal_error
         - invalid_action
@@ -16566,6 +16729,7 @@ components:
         - missing_ingest_source
         - missing_relocated_to
         - missing_successor_id
+        - processing_allowance_unavailable
         - relocated_from_provenance_mismatch
         - relocated_to_provenance_mismatch
         - relocation_source_undelivered
@@ -16704,7 +16868,9 @@ components:
         - invalid_vault_id
         - merged_from_validation
         - no_projection
+        - processing_allowance_unavailable
         - reabstract_document_already_in_flight
+        - reabstract_requires_recompute
         - retract_target_not_edge
         - self_referential_edge
         - source_file_not_found
@@ -16726,8 +16892,10 @@ components:
         - invalid_vault_id
         - merged_from_validation
         - no_projection
+        - processing_allowance_unavailable
         - reabstract_already_in_flight
         - reabstract_document_already_in_flight
+        - reabstract_requires_recompute
         - retract_target_not_edge
         - self_referential_edge
         - source_file_not_found
@@ -16750,6 +16918,7 @@ components:
         - invalid_parameter
         - invalid_vault_id
         - merged_from_validation
+        - processing_allowance_unavailable
         - recompute_pipeline_already_in_flight
         - retract_target_not_edge
         - self_referential_edge
@@ -17071,6 +17240,9 @@ components:
       - $ref: '#/components/schemas/StaleReadError'
       - $ref: '#/components/schemas/EdgeTypeInUseError'
       - $ref: '#/components/schemas/EdgeTypePolicyChangeRefusedError'
+      - $ref: '#/components/schemas/ForceReingestSourceTypeMismatchError'
+      - $ref: '#/components/schemas/ProcessingAllowanceUnavailableError'
+      - $ref: '#/components/schemas/ReabstractRequiresRecomputeError'
       - $ref: '#/components/schemas/StaleVaultConfigError'
       - $ref: '#/components/schemas/SemanticQueryTooLongError'
       - $ref: '#/components/schemas/StorageQueryFailedError'
@@ -17143,10 +17315,13 @@ components:
           force_reingest_path_mismatch: '#/components/schemas/ForceReingestPathMismatchError'
           force_reingest_pin_mismatch: '#/components/schemas/ForceReingestPinMismatchError'
           force_reingest_retained_copy: '#/components/schemas/ForceReingestRetainedCopyError'
+          force_reingest_source_type_mismatch: '#/components/schemas/ForceReingestSourceTypeMismatchError'
           heading_not_found: '#/components/schemas/HeadingNotFoundError'
           http_error: '#/components/schemas/HttpErrorError'
           identical_content_supersede: '#/components/schemas/IdenticalContentSupersedeError'
           internal_error: '#/components/schemas/InternalErrorError'
+          processing_allowance_unavailable: '#/components/schemas/ProcessingAllowanceUnavailableError'
+          reabstract_requires_recompute: '#/components/schemas/ReabstractRequiresRecomputeError'
           statement_timeout: '#/components/schemas/StatementTimeoutError'
           invalid_action: '#/components/schemas/InvalidActionError'
           invalid_batch_metadata: '#/components/schemas/InvalidBatchMetadataError'

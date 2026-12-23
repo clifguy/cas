@@ -89,6 +89,14 @@ _PAGE_SIZE = 500
 # polling overhead negligible without adding perceptible latency.
 _POLL_INTERVAL_SECONDS = 0.05
 
+# How long one document may take to settle before the sweep reports it and moves
+# on. Generous, because slow generation and its retries are legitimate, and well
+# inside the hosted job's own time limit: a longer wait would let the platform
+# stop the job first, and the rest of the worklist would go unreported.
+_WAIT_TIMEOUT_SECONDS = 1200.0
+
+# Sentinel returned when a document does not settle within that time.
+_WAIT_TIMEOUT = "timeout"
 
 # Sentinel returned when a document disappears between dispatch and settling.
 _MISSING = "missing"
@@ -179,8 +187,12 @@ async def _wait_for_terminal(
 ) -> str:
     """Poll a document's pipeline status until terminal, then return it.
 
-    Returns :data:`_MISSING` when the document disappears mid-flight.
+    Returns :data:`_MISSING` when the document disappears mid-flight, and
+    :data:`_WAIT_TIMEOUT` when it does not settle in time. The status is read
+    before the deadline is checked, so a document that settled during the last
+    interval is reported as what it became.
     """
+    deadline = asyncio.get_running_loop().time() + _WAIT_TIMEOUT_SECONDS
     while True:
         doc = await graph_store.get_document(document_id)
         if doc is None:
@@ -188,6 +200,8 @@ async def _wait_for_terminal(
         status = str(doc.pipeline_status)
         if status in TERMINAL_PIPELINE_STATUS_VALUES:
             return status
+        if asyncio.get_running_loop().time() >= deadline:
+            return _WAIT_TIMEOUT
         await asyncio.sleep(poll_interval)
 
 
@@ -249,6 +263,21 @@ async def run_sweep(
             )
             reabstracted += 1
             print(f"[{index:5d}/{total}]  ok {doc.id}  {elapsed:6.1f}s", flush=True)
+        elif status == _WAIT_TIMEOUT:
+            message = (
+                f"not settled after {_WAIT_TIMEOUT_SECONDS:.0f}s; the work may still be "
+                "running. Read the document's pipeline_status before dispatching it again"
+            )
+            entries.append(
+                ReabstractReportEntry(
+                    document_id=doc.id,
+                    outcome=ReabstractOutcome.TIMEOUT,
+                    error_message=message,
+                    elapsed_seconds=elapsed,
+                )
+            )
+            failed += 1
+            print(f"[{index:5d}/{total}]  x  {doc.id}  {message}", flush=True)
         elif status == PipelineStatus.ABSTRACTION_INTERRUPTED.value:
             # Named before the residual arm for the same reason the service
             # sweep names it: stopped or superseded work does not establish

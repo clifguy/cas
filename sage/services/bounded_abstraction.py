@@ -16,6 +16,21 @@ class AbstractionAllowanceExhausted(NonRetryableAbstractionError):
     """A deterministic allowance cannot be recovered by transient retries."""
 
 
+class AbstractAllowanceUnavailable(AbstractionAllowanceExhausted):
+    """The document's abstract allowance does not cover this generation.
+
+    ``reason`` is ``spent`` when what is left cannot cover it, or ``changed``
+    when the allowance was opened for a different processing scope.
+    """
+
+    def __init__(self, decision: str) -> None:
+        self.reason = "spent" if decision == "limited" else "changed"
+        super().__init__(
+            f"abstract allowance {self.reason} for this source; generating again "
+            "requires an explicit reprocessing decision"
+        )
+
+
 @dataclass(frozen=True)
 class AbstractionRequest:
     text: BoundedEvidenceText

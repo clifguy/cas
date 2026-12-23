@@ -45,6 +45,7 @@ from sage.adapters.interfaces import (
     ContentStore,
     ContentStoreOptimizeSnapshot,
     DocumentSurface,
+    EmbeddingScopeChangedError,
     KeywordQueryParse,
     SearchResult,
 )
@@ -716,6 +717,39 @@ class PostgresContentStore(ContentStore):
             return None
         return package if package.identity.source_hash == row[1] else None
 
+    async def abstraction_admission(
+        self,
+        document_id: str,
+        identity: ProcessingIdentity,
+        input_tokens: int,
+        output_tokens: int,
+        *,
+        max_calls: int,
+        max_input: int,
+        max_output: int,
+    ) -> str:
+        from sage.models.abstraction_evidence import reserve_generation
+
+        rows = await self._fetchall(
+            "SELECT abstraction_state->'accounting', source_content_hash "
+            "FROM documents WHERE id = %s",
+            (document_id,),
+        )
+        if not rows:
+            return "stale"
+        if rows[0][1] != identity.source_hash:
+            return "scope_changed"
+        result, _ = reserve_generation(
+            rows[0][0],
+            identity,
+            input_tokens,
+            output_tokens,
+            max_calls=max_calls,
+            max_input=max_input,
+            max_output=max_output,
+        )
+        return result
+
     async def admit_abstraction(
         self,
         document_id: str,
@@ -1058,9 +1092,7 @@ class PostgresContentStore(ContentStore):
                     and ledger["identity"]
                     != canonical_configuration_hash(identity.model_dump(mode="json"))
                 ):
-                    raise ValueError(
-                        "embedding scope changed; explicit reprocessing decision required"
-                    )
+                    raise EmbeddingScopeChangedError
             changes = {}
             for name, evidence in dimensions.items():
                 payload = evidence.model_dump()

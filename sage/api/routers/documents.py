@@ -97,6 +97,17 @@ async def open_document(
             "description": (
                 "`reabstract_document_already_in_flight`: a re-abstraction is "
                 "already running for this document.\n\n"
+                "`processing_allowance_unavailable`: the document's abstract "
+                "allowance is spent, or was opened for other source bytes, "
+                "another adapter version or another configuration. The document "
+                "is unchanged and repeating the call is refused again. Detail "
+                "carries `document_id`, `allowance` and `reason` (`spent` or "
+                "`changed`).\n\n"
+                "`reabstract_requires_recompute`: the document's indexing did "
+                "not finish, or it has no usable stored evidence to abstract "
+                "from. Call `recompute_pipeline` on it instead. Detail carries "
+                "`document_id` and `reason` (`indexing_unfinished` or "
+                "`evidence_unavailable`).\n\n"
                 "`vault_migration_in_flight`: `migrate_vault` is running on this "
                 "vault. Detail carries `vault_id` and the migration's ISO 8601 "
                 "`start_time`; retry once it has returned."
@@ -119,7 +130,9 @@ async def recompute_abstract(
     read per unit of caller work. A concurrent call against the same document
     returns 409 rather than dispatching a parallel task. Regenerates regardless
     of the document's current terminal ``pipeline_status`` as long as its
-    projection chunks are still stored.
+    projection chunks are still stored, its indexing finished, and its abstract
+    allowance covers the work; otherwise the call is refused with a 409 and the
+    document is unchanged.
     """
     result = await service.reabstract(document_id)
     return ReabstractStartedResponse(**result)
@@ -159,6 +172,11 @@ async def recompute_abstract(
                 "`recompute_pipeline_already_in_flight`: a recompute is already "
                 "running on this document. Detail carries `document_id` and the "
                 "in-flight call's ISO 8601 `start_time`.\n\n"
+                "`processing_allowance_unavailable`: the retained bytes, the "
+                "adapter version or the effective configuration are not those "
+                "the document's embedding allowance was opened for. The "
+                "document is unchanged and repeating the call is refused again. "
+                "Detail carries `document_id`, `allowance` and `reason`.\n\n"
                 "`vault_migration_in_flight`: `migrate_vault` is running on this "
                 "vault. Detail carries `vault_id` and the migration's ISO 8601 "
                 "`start_time`; retry once it has returned."

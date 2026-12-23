@@ -1,0 +1,23 @@
+classification: minor
+category: [caller-adaptation]
+summary: >-
+  Work a document's processing allowance does not cover is refused before the
+  document changes, instead of being accepted and failing in the background.
+  recompute_abstract, recompute_pipeline and a forced ingest answer 409
+  processing_allowance_unavailable; recompute_abstract answers 409
+  reabstract_requires_recompute when only a full recompute can help; and a forced
+  ingest naming another source type than the document's answers 409
+  force_reingest_source_type_mismatch. A recompute whose abstract allowance alone
+  is spent or changed rebuilds the passages and keeps the served abstract. Every
+  path that opens an allowance now records the configuration ingest records.
+for_callers: >-
+  Treat processing_allowance_unavailable as final for the call as made: the
+  document is unchanged and repeating it is refused again. Its detail names the
+  allowance (embedding or abstract) and why (spent or changed). This includes a
+  forced ingest whose config differs from the one the document was ingested
+  under. On reabstract_requires_recompute call recompute_pipeline. After a
+  recompute, abstraction_complete can mean the previous abstract was kept; the
+  document's abstraction_evidence coverage then lists
+  abstract_not_regenerated_allowance_spent or
+  abstract_not_regenerated_allowance_changed. A document whose passages
+  migrate_vault rewrote before this release may be refused as changed.

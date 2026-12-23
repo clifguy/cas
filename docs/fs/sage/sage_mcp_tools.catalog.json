@@ -505,6 +505,54 @@
                 ],
                 "type": "object"
               },
+              "ForceReingestSourceTypeMismatchError": {
+                "additionalProperties": false,
+                "description": "The refusal envelope for this error code.",
+                "properties": {
+                  "detail": {
+                    "$ref": "#/$defs/ForceReingestSourceTypeMismatchErrorDetail"
+                  },
+                  "error": {
+                    "const": "force_reingest_source_type_mismatch",
+                    "description": "Machine-readable error code selecting this envelope.",
+                    "type": "string"
+                  },
+                  "message": {
+                    "description": "Human-readable error description.",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "error",
+                  "message",
+                  "detail"
+                ],
+                "type": "object"
+              },
+              "ForceReingestSourceTypeMismatchErrorDetail": {
+                "additionalProperties": false,
+                "description": "Additional context for this refusal.",
+                "properties": {
+                  "document_id": {
+                    "description": "Document id.",
+                    "type": "string"
+                  },
+                  "existing_source_type": {
+                    "description": "Source type the document was ingested as.",
+                    "type": "string"
+                  },
+                  "source_type": {
+                    "description": "Source type the call named.",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "document_id",
+                  "existing_source_type",
+                  "source_type"
+                ],
+                "type": "object"
+              },
               "IdenticalContentSupersedeError": {
                 "additionalProperties": false,
                 "description": "The refusal envelope for this error code.",
@@ -1157,6 +1205,62 @@
                 "required": [
                   "error",
                   "message"
+                ],
+                "type": "object"
+              },
+              "ProcessingAllowanceUnavailableError": {
+                "additionalProperties": false,
+                "description": "The refusal envelope for this error code.",
+                "properties": {
+                  "detail": {
+                    "$ref": "#/$defs/ProcessingAllowanceUnavailableErrorDetail"
+                  },
+                  "error": {
+                    "const": "processing_allowance_unavailable",
+                    "description": "Machine-readable error code selecting this envelope.",
+                    "type": "string"
+                  },
+                  "message": {
+                    "description": "Human-readable error description.",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "error",
+                  "message",
+                  "detail"
+                ],
+                "type": "object"
+              },
+              "ProcessingAllowanceUnavailableErrorDetail": {
+                "additionalProperties": false,
+                "description": "Additional context for this refusal.",
+                "properties": {
+                  "allowance": {
+                    "description": "The allowance that does not cover the work.",
+                    "enum": [
+                      "embedding",
+                      "abstract"
+                    ],
+                    "type": "string"
+                  },
+                  "document_id": {
+                    "description": "Document id.",
+                    "type": "string"
+                  },
+                  "reason": {
+                    "description": "`spent` when what is left cannot cover the work; `changed` when the allowance was opened for other source bytes, another adapter version or another configuration.",
+                    "enum": [
+                      "spent",
+                      "changed"
+                    ],
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "document_id",
+                  "allowance",
+                  "reason"
                 ],
                 "type": "object"
               },
@@ -2647,6 +2751,7 @@
                 "force_reingest_path_mismatch": "#/$defs/ForceReingestPathMismatchError",
                 "force_reingest_pin_mismatch": "#/$defs/ForceReingestPinMismatchError",
                 "force_reingest_retained_copy": "#/$defs/ForceReingestRetainedCopyError",
+                "force_reingest_source_type_mismatch": "#/$defs/ForceReingestSourceTypeMismatchError",
                 "identical_content_supersede": "#/$defs/IdenticalContentSupersedeError",
                 "internal_error": "#/$defs/InternalErrorError",
                 "invalid_action": "#/$defs/InvalidActionError",
@@ -2663,6 +2768,7 @@
                 "missing_ingest_source": "#/$defs/MissingIngestSourceError",
                 "missing_relocated_to": "#/$defs/MissingRelocatedToError",
                 "missing_successor_id": "#/$defs/MissingSuccessorIdError",
+                "processing_allowance_unavailable": "#/$defs/ProcessingAllowanceUnavailableError",
                 "relocated_from_provenance_mismatch": "#/$defs/RelocatedFromProvenanceMismatchError",
                 "relocated_to_provenance_mismatch": "#/$defs/RelocatedToProvenanceMismatchError",
                 "relocation_source_undelivered": "#/$defs/RelocationSourceUndeliveredError",
@@ -2732,6 +2838,9 @@
                 "$ref": "#/$defs/ForceReingestRetainedCopyError"
               },
               {
+                "$ref": "#/$defs/ForceReingestSourceTypeMismatchError"
+              },
+              {
                 "$ref": "#/$defs/IdenticalContentSupersedeError"
               },
               {
@@ -2778,6 +2887,9 @@
               },
               {
                 "$ref": "#/$defs/MissingSuccessorIdError"
+              },
+              {
+                "$ref": "#/$defs/ProcessingAllowanceUnavailableError"
               },
               {
                 "$ref": "#/$defs/RelocatedFromProvenanceMismatchError"
@@ -7192,6 +7304,54 @@
                 ],
                 "type": "object"
               },
+              "ForceReingestSourceTypeMismatchError": {
+                "additionalProperties": false,
+                "description": "The refusal envelope for this error code.",
+                "properties": {
+                  "detail": {
+                    "$ref": "#/$defs/ForceReingestSourceTypeMismatchErrorDetail"
+                  },
+                  "error": {
+                    "const": "force_reingest_source_type_mismatch",
+                    "description": "Machine-readable error code selecting this envelope.",
+                    "type": "string"
+                  },
+                  "message": {
+                    "description": "Human-readable error description.",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "error",
+                  "message",
+                  "detail"
+                ],
+                "type": "object"
+              },
+              "ForceReingestSourceTypeMismatchErrorDetail": {
+                "additionalProperties": false,
+                "description": "Additional context for this refusal.",
+                "properties": {
+                  "document_id": {
+                    "description": "Document id.",
+                    "type": "string"
+                  },
+                  "existing_source_type": {
+                    "description": "Source type the document was ingested as.",
+                    "type": "string"
+                  },
+                  "source_type": {
+                    "description": "Source type the call named.",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "document_id",
+                  "existing_source_type",
+                  "source_type"
+                ],
+                "type": "object"
+              },
               "IdenticalContentSupersedeError": {
                 "additionalProperties": false,
                 "description": "The refusal envelope for this error code.",
@@ -7961,6 +8121,62 @@
                 "required": [
                   "error",
                   "message"
+                ],
+                "type": "object"
+              },
+              "ProcessingAllowanceUnavailableError": {
+                "additionalProperties": false,
+                "description": "The refusal envelope for this error code.",
+                "properties": {
+                  "detail": {
+                    "$ref": "#/$defs/ProcessingAllowanceUnavailableErrorDetail"
+                  },
+                  "error": {
+                    "const": "processing_allowance_unavailable",
+                    "description": "Machine-readable error code selecting this envelope.",
+                    "type": "string"
+                  },
+                  "message": {
+                    "description": "Human-readable error description.",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "error",
+                  "message",
+                  "detail"
+                ],
+                "type": "object"
+              },
+              "ProcessingAllowanceUnavailableErrorDetail": {
+                "additionalProperties": false,
+                "description": "Additional context for this refusal.",
+                "properties": {
+                  "allowance": {
+                    "description": "The allowance that does not cover the work.",
+                    "enum": [
+                      "embedding",
+                      "abstract"
+                    ],
+                    "type": "string"
+                  },
+                  "document_id": {
+                    "description": "Document id.",
+                    "type": "string"
+                  },
+                  "reason": {
+                    "description": "`spent` when what is left cannot cover the work; `changed` when the allowance was opened for other source bytes, another adapter version or another configuration.",
+                    "enum": [
+                      "spent",
+                      "changed"
+                    ],
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "document_id",
+                  "allowance",
+                  "reason"
                 ],
                 "type": "object"
               },
@@ -9506,6 +9722,7 @@
                 "force_reingest_path_mismatch": "#/$defs/ForceReingestPathMismatchError",
                 "force_reingest_pin_mismatch": "#/$defs/ForceReingestPinMismatchError",
                 "force_reingest_retained_copy": "#/$defs/ForceReingestRetainedCopyError",
+                "force_reingest_source_type_mismatch": "#/$defs/ForceReingestSourceTypeMismatchError",
                 "identical_content_supersede": "#/$defs/IdenticalContentSupersedeError",
                 "internal_error": "#/$defs/InternalErrorError",
                 "invalid_action": "#/$defs/InvalidActionError",
@@ -9524,6 +9741,7 @@
                 "missing_ingest_source": "#/$defs/MissingIngestSourceError",
                 "missing_relocated_to": "#/$defs/MissingRelocatedToError",
                 "missing_successor_id": "#/$defs/MissingSuccessorIdError",
+                "processing_allowance_unavailable": "#/$defs/ProcessingAllowanceUnavailableError",
                 "relocated_from_provenance_mismatch": "#/$defs/RelocatedFromProvenanceMismatchError",
                 "relocated_to_provenance_mismatch": "#/$defs/RelocatedToProvenanceMismatchError",
                 "relocation_source_undelivered": "#/$defs/RelocationSourceUndeliveredError",
@@ -9591,6 +9809,9 @@
                 "$ref": "#/$defs/ForceReingestRetainedCopyError"
               },
               {
+                "$ref": "#/$defs/ForceReingestSourceTypeMismatchError"
+              },
+              {
                 "$ref": "#/$defs/IdenticalContentSupersedeError"
               },
               {
@@ -9643,6 +9864,9 @@
               },
               {
                 "$ref": "#/$defs/MissingSuccessorIdError"
+              },
+              {
+                "$ref": "#/$defs/ProcessingAllowanceUnavailableError"
               },
               {
                 "$ref": "#/$defs/RelocatedFromProvenanceMismatchError"
@@ -9748,7 +9972,7 @@
           "openWorldHint": false,
           "readOnlyHint": false
         },
-        "description": "Ingest a file through projection, indexing and abstraction.\n\nStages 2-3 (indexing, abstraction) run in the background; a\nrequested supersede runs synchronously, so the version chain is\ncomplete on return. The document can at once be read, patched,\nlinked and superseded. Only passage search waits on indexing, and\nthe abstract on abstraction, so wait for a terminal\n``pipeline_status`` only when the next step needs one, else once per\nbatch, bounded: ``abstraction_complete``,\n``abstraction_skipped``, ``failed`` (sets ``pipeline_error``) or\n``abstraction_interrupted`` (re-run at the next server start).\n\nMetadata is caller-authoritative. ``dry_run=true`` previews the\ncall and the doc_type's requirements, persisting nothing.\n\nError modes:\n- ``vault_not_found`` (404)\n- 400: ``invalid_vault_id``, ``invalid_document_id``,\n  ``invalid_document_date``, ``invalid_sha256``, ``misplaced_metadata``,\n  ``misplaced_top_level_field``, ``undeclared_key``, ``invalid_doc_type``,\n  ``source_type_unresolved``, ``adapter_not_found``, ``source_unreadable``,\n  ``adapter_config_invalid``, ``source_digest_mismatch``,\n  ``vault_source_path_refused``, ``relocated_from_provenance_mismatch``,\n  ``relocation_source_undelivered``, ``ambiguous_ingest_source``,\n  ``missing_ingest_source``, ``tier3_schema_violation``,\n  ``expected_head_version_requires_predecessor``\n- 404: ``source_file_not_found``, ``document_not_found``\n- 409: ``duplicate_content``, ``force_reingest_path_mismatch``,\n  ``force_reingest_pin_mismatch``, ``force_reingest_retained_copy``,\n  ``lifecycle_state_not_applicable``, ``supersede_target_not_active``,\n  ``identical_content_supersede``, ``stale_chain_head``,\n  ``tier3_unique_constraint_inactive``, ``transfer_not_staged``,\n  ``tier3_unique_constraint_violation``, ``reserved_transition``,\n  ``supersedes_edge_exists``,\n  ``vault_migration_in_flight``\n- 410: ``transfer_token_invalid``\n- 422: ``invalid_parameter``\n- 500: ``transfer_endpoint_not_configured``\n- 502/503: ``vault_source_store_refused``/``vault_source_store_unavailable``\n",
+        "description": "Ingest a file through projection, indexing and abstraction.\n\nStages 2-3 (indexing, abstraction) run in the background; a\nrequested supersede runs synchronously, so the version chain is\ncomplete on return. The document can at once be read, patched,\nlinked and superseded; only passage search and the abstract wait.\nWait for a terminal ``pipeline_status`` if the next step needs\nit, else once per batch, bounded: ``abstraction_complete``,\n``abstraction_skipped``, ``failed`` (sets ``pipeline_error``) or\n``abstraction_interrupted`` (re-run at the next start).\n\nMetadata is caller-authoritative. ``dry_run=true`` previews the\ncall, persisting nothing.\n\nError modes:\n- ``vault_not_found`` (404)\n- 400: ``invalid_vault_id``, ``invalid_document_id``,\n  ``invalid_document_date``, ``invalid_sha256``, ``misplaced_metadata``,\n  ``misplaced_top_level_field``, ``undeclared_key``, ``invalid_doc_type``,\n  ``source_type_unresolved``, ``adapter_not_found``, ``source_unreadable``,\n  ``adapter_config_invalid``, ``source_digest_mismatch``,\n  ``vault_source_path_refused``, ``relocated_from_provenance_mismatch``,\n  ``relocation_source_undelivered``, ``ambiguous_ingest_source``,\n  ``missing_ingest_source``, ``tier3_schema_violation``,\n  ``expected_head_version_requires_predecessor``\n- 404: ``source_file_not_found``, ``document_not_found``\n- 409: ``duplicate_content``, ``force_reingest_path_mismatch``,\n  ``force_reingest_pin_mismatch``, ``force_reingest_retained_copy``,\n  ``force_reingest_source_type_mismatch``, ``processing_allowance_unavailable``,\n  ``lifecycle_state_not_applicable``, ``supersede_target_not_active``,\n  ``identical_content_supersede``, ``stale_chain_head``,\n  ``tier3_unique_constraint_inactive``, ``transfer_not_staged``,\n  ``tier3_unique_constraint_violation``, ``reserved_transition``,\n  ``supersedes_edge_exists``,\n  ``vault_migration_in_flight``\n- 410: ``transfer_token_invalid``\n- 422: ``invalid_parameter``\n- 500: ``transfer_endpoint_not_configured``\n- 502/503: ``vault_source_store_refused``/``vault_source_store_unavailable``\n",
         "inputSchema": {
           "additionalProperties": false,
           "properties": {
@@ -9789,7 +10013,7 @@
             },
             "dry_run": {
               "default": false,
-              "description": "Dry run reports what this call would do and persists nothing, returning `IngestPreview` rather than a document. Validate without reading the source into the vault: no import retention, projection, indexing, abstraction or record. `IngestPreview` carries dry_run=true, resolved doc_type, delivered content hash, duplicate verdict, would-supersede verdict and full declared requirements. Because nothing is projected, an adapter-extracted `tier3_metadata` cannot be evaluated; `tier3_validated` is false when the caller supplied none, and a real run may refuse. If upload is needed, return `UploadRecipe` after byte-independent validators; its leg names them in `dry_run_validated`. The source is located and hashed where it stands. Validators raise as a real run would, except that a duplicate comes back as would_create: false, not duplicate_content. Unchecked, because each turns on state only the real write reaches: tier3_unique_constraint_violation, force_reingest_path_mismatch, stale_chain_head, and, for a store-resident source with no record, force_reingest_pin_mismatch and force_reingest_retained_copy. A clean preview is not a promise that the real run commits. For an upload, the checks that need the bytes wait for the call repeated with the transfer token.",
+              "description": "Dry run reports what this call would do and persists nothing, returning `IngestPreview` rather than a document. Validate without reading the source into the vault: no import retention, projection, indexing, abstraction or record. `IngestPreview` carries dry_run=true, resolved doc_type, delivered content hash, duplicate verdict, would-supersede verdict and full declared requirements. Because nothing is projected, an adapter-extracted `tier3_metadata` cannot be evaluated; `tier3_validated` is false when the caller supplied none, and a real run may refuse. If upload is needed, return `UploadRecipe` after byte-independent validators; its leg names them in `dry_run_validated`. The source is located and hashed where it stands. Validators raise as a real run would, except that a duplicate comes back as would_create: false, not duplicate_content. Unchecked, because each turns on state only the real write reaches: tier3_unique_constraint_violation, force_reingest_path_mismatch, processing_allowance_unavailable, stale_chain_head, and, for a store-resident source with no record, force_reingest_pin_mismatch and force_reingest_retained_copy. A clean preview is not a promise that the real run commits. For an upload, the checks that need the bytes wait for the call repeated with the transfer token.",
               "type": "boolean"
             },
             "expected_head_version": {
@@ -13948,6 +14172,62 @@
                 ],
                 "type": "object"
               },
+              "ProcessingAllowanceUnavailableError": {
+                "additionalProperties": false,
+                "description": "The refusal envelope for this error code.",
+                "properties": {
+                  "detail": {
+                    "$ref": "#/$defs/ProcessingAllowanceUnavailableErrorDetail"
+                  },
+                  "error": {
+                    "const": "processing_allowance_unavailable",
+                    "description": "Machine-readable error code selecting this envelope.",
+                    "type": "string"
+                  },
+                  "message": {
+                    "description": "Human-readable error description.",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "error",
+                  "message",
+                  "detail"
+                ],
+                "type": "object"
+              },
+              "ProcessingAllowanceUnavailableErrorDetail": {
+                "additionalProperties": false,
+                "description": "Additional context for this refusal.",
+                "properties": {
+                  "allowance": {
+                    "description": "The allowance that does not cover the work.",
+                    "enum": [
+                      "embedding",
+                      "abstract"
+                    ],
+                    "type": "string"
+                  },
+                  "document_id": {
+                    "description": "Document id.",
+                    "type": "string"
+                  },
+                  "reason": {
+                    "description": "`spent` when what is left cannot cover the work; `changed` when the allowance was opened for other source bytes, another adapter version or another configuration.",
+                    "enum": [
+                      "spent",
+                      "changed"
+                    ],
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "document_id",
+                  "allowance",
+                  "reason"
+                ],
+                "type": "object"
+              },
               "ReabstractDocumentAlreadyInFlightError": {
                 "additionalProperties": false,
                 "description": "The refusal envelope for this error code.",
@@ -13988,6 +14268,53 @@
                 "required": [
                   "document_id",
                   "start_time"
+                ],
+                "type": "object"
+              },
+              "ReabstractRequiresRecomputeError": {
+                "additionalProperties": false,
+                "description": "The refusal envelope for this error code.",
+                "properties": {
+                  "detail": {
+                    "$ref": "#/$defs/ReabstractRequiresRecomputeErrorDetail"
+                  },
+                  "error": {
+                    "const": "reabstract_requires_recompute",
+                    "description": "Machine-readable error code selecting this envelope.",
+                    "type": "string"
+                  },
+                  "message": {
+                    "description": "Human-readable error description.",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "error",
+                  "message",
+                  "detail"
+                ],
+                "type": "object"
+              },
+              "ReabstractRequiresRecomputeErrorDetail": {
+                "additionalProperties": false,
+                "description": "Additional context for this refusal.",
+                "properties": {
+                  "document_id": {
+                    "description": "Document id.",
+                    "type": "string"
+                  },
+                  "reason": {
+                    "description": "`indexing_unfinished` when the document's indexing did not finish; `evidence_unavailable` when no authored evidence is stored or recoverable.",
+                    "enum": [
+                      "indexing_unfinished",
+                      "evidence_unavailable"
+                    ],
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "document_id",
+                  "reason"
                 ],
                 "type": "object"
               },
@@ -14510,7 +14837,9 @@
                 "invalid_vault_id": "#/$defs/InvalidVaultIdError",
                 "merged_from_validation": "#/$defs/MergedFromValidationError",
                 "no_projection": "#/$defs/NoProjectionError",
+                "processing_allowance_unavailable": "#/$defs/ProcessingAllowanceUnavailableError",
                 "reabstract_document_already_in_flight": "#/$defs/ReabstractDocumentAlreadyInFlightError",
+                "reabstract_requires_recompute": "#/$defs/ReabstractRequiresRecomputeError",
                 "retract_target_not_edge": "#/$defs/RetractTargetNotEdgeError",
                 "self_referential_edge": "#/$defs/SelfReferentialEdgeError",
                 "source_file_not_found": "#/$defs/SourceFileNotFoundError",
@@ -14555,7 +14884,13 @@
                 "$ref": "#/$defs/NoProjectionError"
               },
               {
+                "$ref": "#/$defs/ProcessingAllowanceUnavailableError"
+              },
+              {
                 "$ref": "#/$defs/ReabstractDocumentAlreadyInFlightError"
+              },
+              {
+                "$ref": "#/$defs/ReabstractRequiresRecomputeError"
               },
               {
                 "$ref": "#/$defs/RetractTargetNotEdgeError"
@@ -14601,7 +14936,7 @@
           "openWorldHint": false,
           "readOnlyHint": false
         },
-        "description": "Re-run abstraction on an existing document (fire-and-forget).\nReconstructs projection text from stored chunks and dispatches a new\nsemantic abstract as a background task; the abstract is written to\nthe document node by that task, not by this call.\n\nGeneration uses the SAGE stack's configured abstraction provider and\nmodel (``abstraction`` in ``sage/config.yaml``; stack-wide, not\nper-vault). If the new abstract is still off-topic, the lever is a\nstack-config change, not a re-issue of this tool.\n\nThe call flips ``pipeline_status=abstraction_in_progress`` and\nreturns ``{\"status\": \"reabstract_started\", \"document_id\",\n\"dispatched_at\"}``. The task ends at ``abstraction_complete`` or\n``failed`` (with ``pipeline_error``). The document can be read and\npatched throughout; only its abstract waits on the task. To observe\nthe outcome, wait for a terminal ``pipeline_status`` -- a single caller-side wait that\nreturns once the status leaves ``abstraction_in_progress``, not one\nstatus request per unit of caller work. A wait must also accept\n``abstraction_interrupted``: the queue stopped or an artifact rewrite\nsuperseded the attempt. The next server start re-runs it.\nA document left at ``abstraction_in_progress`` after a process\nrestart never reaches a terminal status on its own: enumerate such\ndocuments via ``search(mode=\"catalog\", filters={\"pipeline_status\":\n\"abstraction_in_progress\"})`` and re-issue ``recompute_abstract``.\n\nError modes (synchronous; a background failure appears only as ``pipeline_status=failed``):\n- ``invalid_vault_id`` (400)\n- ``vault_not_found`` (404)\n- ``invalid_document_id`` (400)\n- ``document_not_found`` (404)\n- ``no_projection`` (404): no stored chunks to abstract from\n- ``reabstract_document_already_in_flight`` (409): ``detail.start_time`` names it\n- ``vault_migration_in_flight`` (409)\n",
+        "description": "Re-run abstraction on an existing document (fire-and-forget).\nReconstructs projection text from stored chunks and dispatches a new\nsemantic abstract as a background task; the abstract is written to\nthe document node by that task, not by this call.\n\nGeneration uses the SAGE stack's configured abstraction provider and\nmodel (``abstraction`` in ``sage/config.yaml``; stack-wide, not\nper-vault). If the new abstract is still off-topic, the lever is a\nstack-config change, not a re-issue of this tool.\n\nThe call flips ``pipeline_status=abstraction_in_progress`` and\nreturns ``{\"status\": \"reabstract_started\", \"document_id\",\n\"dispatched_at\"}``. The task ends at ``abstraction_complete`` or\n``failed`` (with ``pipeline_error``). The document can be read and\npatched throughout; only its abstract waits on the task. To observe\nthe outcome, wait for a terminal ``pipeline_status`` -- a\nsingle bounded wait, not one status read per unit of caller work. A wait must also accept\n``abstraction_interrupted``: the queue stopped or an artifact rewrite\nsuperseded the attempt. The next server start re-runs it.\nA document left at ``abstraction_in_progress`` after a process\nrestart never reaches a terminal status on its own: enumerate such\ndocuments via ``search(mode=\"catalog\", filters={\"pipeline_status\":\n\"abstraction_in_progress\"})`` and re-issue ``recompute_abstract``.\n\nError modes (synchronous; a background failure appears only as ``pipeline_status=failed``):\n- ``invalid_vault_id`` (400)\n- ``vault_not_found`` (404)\n- ``invalid_document_id`` (400)\n- ``document_not_found`` (404)\n- ``no_projection`` (404): no stored chunks to abstract from\n- ``reabstract_document_already_in_flight`` (409): ``detail.start_time`` names it\n- ``processing_allowance_unavailable`` (409): do not repeat\n- ``reabstract_requires_recompute`` (409)\n- ``vault_migration_in_flight`` (409)\n",
         "inputSchema": {
           "additionalProperties": false,
           "properties": {
@@ -15031,6 +15366,62 @@
                 },
                 "required": [
                   "violation"
+                ],
+                "type": "object"
+              },
+              "ProcessingAllowanceUnavailableError": {
+                "additionalProperties": false,
+                "description": "The refusal envelope for this error code.",
+                "properties": {
+                  "detail": {
+                    "$ref": "#/$defs/ProcessingAllowanceUnavailableErrorDetail"
+                  },
+                  "error": {
+                    "const": "processing_allowance_unavailable",
+                    "description": "Machine-readable error code selecting this envelope.",
+                    "type": "string"
+                  },
+                  "message": {
+                    "description": "Human-readable error description.",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "error",
+                  "message",
+                  "detail"
+                ],
+                "type": "object"
+              },
+              "ProcessingAllowanceUnavailableErrorDetail": {
+                "additionalProperties": false,
+                "description": "Additional context for this refusal.",
+                "properties": {
+                  "allowance": {
+                    "description": "The allowance that does not cover the work.",
+                    "enum": [
+                      "embedding",
+                      "abstract"
+                    ],
+                    "type": "string"
+                  },
+                  "document_id": {
+                    "description": "Document id.",
+                    "type": "string"
+                  },
+                  "reason": {
+                    "description": "`spent` when what is left cannot cover the work; `changed` when the allowance was opened for other source bytes, another adapter version or another configuration.",
+                    "enum": [
+                      "spent",
+                      "changed"
+                    ],
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "document_id",
+                  "allowance",
+                  "reason"
                 ],
                 "type": "object"
               },
@@ -15639,6 +16030,7 @@
                 "invalid_parameter": "#/$defs/InvalidParameterError",
                 "invalid_vault_id": "#/$defs/InvalidVaultIdError",
                 "merged_from_validation": "#/$defs/MergedFromValidationError",
+                "processing_allowance_unavailable": "#/$defs/ProcessingAllowanceUnavailableError",
                 "recompute_pipeline_already_in_flight": "#/$defs/RecomputePipelineAlreadyInFlightError",
                 "retract_target_not_edge": "#/$defs/RetractTargetNotEdgeError",
                 "self_referential_edge": "#/$defs/SelfReferentialEdgeError",
@@ -15683,6 +16075,9 @@
               },
               {
                 "$ref": "#/$defs/MergedFromValidationError"
+              },
+              {
+                "$ref": "#/$defs/ProcessingAllowanceUnavailableError"
               },
               {
                 "$ref": "#/$defs/RecomputePipelineAlreadyInFlightError"
@@ -15734,7 +16129,7 @@
           "openWorldHint": false,
           "readOnlyHint": false
         },
-        "description": "Re-run the full ingestion pipeline against an existing document.\n\nOperator repair for a document stuck at\n``pipeline_status=projection_complete`` with no chunks, the state left\nwhen background indexing is lost. Projection re-runs from the\ndocument's ``source_path`` within this call, so a source or adapter\nfailure is refused here. Indexing and abstraction then run as a\nbackground task, and the call returns without waiting for them.\n\nThe document can be read and patched throughout; only passage search\nand its abstract wait on the background task. To observe the outcome,\nwait for a terminal ``pipeline_status`` with\n``get_document``, as one bounded wait: ``abstraction_complete`` or\n``abstraction_skipped`` on success, ``failed`` with ``pipeline_error``\npopulated, or ``abstraction_interrupted``, which the next server start\nre-runs. A document left in ``indexing_in_progress`` or\n``abstraction_in_progress`` after a process restart never reaches a\nterminal status on its own.\n\nOne recompute runs per document at a time, while calls against\ndifferent documents run in parallel. After a process-level kill,\nenumerate the stuck documents with a catalog ``search`` filtered on\n``pipeline_status=projection_complete``, and re-issue this call\nagainst each.\n\nError modes:\n- ``invalid_vault_id`` (400)\n- ``vault_not_found`` (404)\n- ``invalid_document_id`` (400)\n- ``document_not_found`` (404)\n- ``adapter_not_found``, ``adapter_config_invalid``, ``source_unreadable`` (400)\n- ``source_file_not_found`` (404): the retained source no longer resolves\n- ``recompute_pipeline_already_in_flight`` (409)\n- ``vault_migration_in_flight`` (409)\n- ``vault_source_store_refused`` (502) / ``vault_source_store_unavailable`` (503)\n",
+        "description": "Re-run the full ingestion pipeline against an existing document.\n\nOperator repair for a document stuck at\n``pipeline_status=projection_complete`` with no chunks, the state left\nwhen background indexing is lost. Projection re-runs from the\ndocument's ``source_path`` within this call, so a source or adapter\nfailure is refused here. Indexing and abstraction then run as a\nbackground task, and the call returns without waiting for them.\n\nThe document can be read and patched throughout; only passage search\nand its abstract wait on the background task. To observe the outcome,\nwait for a terminal ``pipeline_status`` with\n``get_document``, as one bounded wait: ``abstraction_complete`` or\n``abstraction_skipped`` on success, ``failed`` with ``pipeline_error``\npopulated, or ``abstraction_interrupted``, which the next server start\nre-runs. A run the abstract allowance does not cover keeps the served\nabstract and says so in ``abstraction_evidence`` coverage. A\ndocument left in ``indexing_in_progress`` or\n``abstraction_in_progress`` after a process restart never reaches a\nterminal status on its own.\n\nOne recompute runs per document at a time, while calls against\ndifferent documents run in parallel. After a process-level kill,\nenumerate the stuck documents with a catalog ``search`` filtered on\n``pipeline_status=projection_complete``, and re-issue this call\nagainst each.\n\nError modes:\n- ``invalid_vault_id`` (400)\n- ``vault_not_found`` (404)\n- ``invalid_document_id`` (400)\n- ``document_not_found`` (404)\n- ``adapter_not_found``, ``adapter_config_invalid``, ``source_unreadable`` (400)\n- ``source_file_not_found`` (404): the retained source no longer resolves\n- ``recompute_pipeline_already_in_flight`` (409)\n- ``processing_allowance_unavailable`` (409)\n- ``vault_migration_in_flight`` (409)\n- ``vault_source_store_refused`` (502) / ``vault_source_store_unavailable`` (503)\n",
         "inputSchema": {
           "additionalProperties": false,
           "properties": {
@@ -25686,6 +26081,62 @@
                 ],
                 "type": "object"
               },
+              "ProcessingAllowanceUnavailableError": {
+                "additionalProperties": false,
+                "description": "The refusal envelope for this error code.",
+                "properties": {
+                  "detail": {
+                    "$ref": "#/$defs/ProcessingAllowanceUnavailableErrorDetail"
+                  },
+                  "error": {
+                    "const": "processing_allowance_unavailable",
+                    "description": "Machine-readable error code selecting this envelope.",
+                    "type": "string"
+                  },
+                  "message": {
+                    "description": "Human-readable error description.",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "error",
+                  "message",
+                  "detail"
+                ],
+                "type": "object"
+              },
+              "ProcessingAllowanceUnavailableErrorDetail": {
+                "additionalProperties": false,
+                "description": "Additional context for this refusal.",
+                "properties": {
+                  "allowance": {
+                    "description": "The allowance that does not cover the work.",
+                    "enum": [
+                      "embedding",
+                      "abstract"
+                    ],
+                    "type": "string"
+                  },
+                  "document_id": {
+                    "description": "Document id.",
+                    "type": "string"
+                  },
+                  "reason": {
+                    "description": "`spent` when what is left cannot cover the work; `changed` when the allowance was opened for other source bytes, another adapter version or another configuration.",
+                    "enum": [
+                      "spent",
+                      "changed"
+                    ],
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "document_id",
+                  "allowance",
+                  "reason"
+                ],
+                "type": "object"
+              },
               "ReabstractAlreadyInFlightError": {
                 "additionalProperties": false,
                 "description": "The refusal envelope for this error code.",
@@ -25769,6 +26220,53 @@
                 "required": [
                   "document_id",
                   "start_time"
+                ],
+                "type": "object"
+              },
+              "ReabstractRequiresRecomputeError": {
+                "additionalProperties": false,
+                "description": "The refusal envelope for this error code.",
+                "properties": {
+                  "detail": {
+                    "$ref": "#/$defs/ReabstractRequiresRecomputeErrorDetail"
+                  },
+                  "error": {
+                    "const": "reabstract_requires_recompute",
+                    "description": "Machine-readable error code selecting this envelope.",
+                    "type": "string"
+                  },
+                  "message": {
+                    "description": "Human-readable error description.",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "error",
+                  "message",
+                  "detail"
+                ],
+                "type": "object"
+              },
+              "ReabstractRequiresRecomputeErrorDetail": {
+                "additionalProperties": false,
+                "description": "Additional context for this refusal.",
+                "properties": {
+                  "document_id": {
+                    "description": "Document id.",
+                    "type": "string"
+                  },
+                  "reason": {
+                    "description": "`indexing_unfinished` when the document's indexing did not finish; `evidence_unavailable` when no authored evidence is stored or recoverable.",
+                    "enum": [
+                      "indexing_unfinished",
+                      "evidence_unavailable"
+                    ],
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "document_id",
+                  "reason"
                 ],
                 "type": "object"
               },
@@ -26290,8 +26788,10 @@
                 "invalid_vault_id": "#/$defs/InvalidVaultIdError",
                 "merged_from_validation": "#/$defs/MergedFromValidationError",
                 "no_projection": "#/$defs/NoProjectionError",
+                "processing_allowance_unavailable": "#/$defs/ProcessingAllowanceUnavailableError",
                 "reabstract_already_in_flight": "#/$defs/ReabstractAlreadyInFlightError",
                 "reabstract_document_already_in_flight": "#/$defs/ReabstractDocumentAlreadyInFlightError",
+                "reabstract_requires_recompute": "#/$defs/ReabstractRequiresRecomputeError",
                 "retract_target_not_edge": "#/$defs/RetractTargetNotEdgeError",
                 "self_referential_edge": "#/$defs/SelfReferentialEdgeError",
                 "source_file_not_found": "#/$defs/SourceFileNotFoundError",
@@ -26333,10 +26833,16 @@
                 "$ref": "#/$defs/NoProjectionError"
               },
               {
+                "$ref": "#/$defs/ProcessingAllowanceUnavailableError"
+              },
+              {
                 "$ref": "#/$defs/ReabstractAlreadyInFlightError"
               },
               {
                 "$ref": "#/$defs/ReabstractDocumentAlreadyInFlightError"
+              },
+              {
+                "$ref": "#/$defs/ReabstractRequiresRecomputeError"
               },
               {
                 "$ref": "#/$defs/RetractTargetNotEdgeError"

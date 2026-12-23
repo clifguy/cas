@@ -50,6 +50,7 @@ from sage.adapters.interfaces import (
     ContentStore,
     EdgeEndpointMissing,
     EmbeddingProvider,
+    EmbeddingScopeChangedError,
     GraphStore,
     NonRetryableAbstractionError,
 )
@@ -62,6 +63,7 @@ from sage.api.errors import (
     ForceReingestPathMismatchError,
     ForceReingestPinMismatchError,
     ForceReingestRetainedCopyError,
+    ForceReingestSourceTypeMismatchError,
     IdenticalContentSupersedeError,
     InvalidDocTypeError,
     InvalidLifecycleTransitionError,
@@ -69,7 +71,9 @@ from sage.api.errors import (
     LifecycleStateNotApplicableError,
     NoProjectionError,
     PipelineWorkInFlightError,
+    ProcessingAllowanceUnavailableError,
     ReabstractDocumentAlreadyInFlightError,
+    ReabstractRequiresRecomputeError,
     RecomputePipelineAlreadyInFlightError,
     RelocationProvenanceMismatchError,
     RelocationSourceUndeliveredError,
@@ -110,7 +114,7 @@ from sage.models.coverage import (
     ProcessingIdentity,
     has_empty_readable_projection,
 )
-from sage.models.discovery import EvidencePackage
+from sage.models.discovery import EvidencePackage, SelectionConfig
 from sage.models.enums import (
     SUCCESSFUL_TERMINAL_PIPELINE_STATUSES,
     TERMINAL_PIPELINE_STATUS_VALUES,
@@ -144,7 +148,9 @@ from sage.services._tier3_uniqueness import (
     set_fields,
 )
 from sage.services.bounded_abstraction import (
+    AbstractAllowanceUnavailable,
     AbstractionAllowanceExhausted,
+    AbstractionRequest,
     abstraction_request,
 )
 from sage.services.caller_paths import caller_basename
@@ -193,6 +199,7 @@ from sage.storage.tier3_uniqueness import Tier3UniqueViolation
 from sage.temporal import describe_violation
 
 if TYPE_CHECKING:
+    from sage.services.abstraction_publication import PublicationBudget
     from sage.vault_source_binding import VaultSourceStore
 
 logger = logging.getLogger(__name__)
@@ -313,6 +320,52 @@ async def _run_projection(
     return result
 
 
+@dataclass(frozen=True)
+class _InspectionSettings:
+    """The effective configuration one source is projected and inspected under.
+
+    A document's allowances are opened for this configuration, so every path
+    that describes the processing of a retained source takes it from here:
+    ingest, recompute, recovery of missing evidence, and migration.
+    """
+
+    adapter: SourceAdapter
+    selection: SelectionConfig
+    fact_limits: FactLimits
+    effective: dict
+    adapter_configuration: dict
+    fact_configuration: dict
+
+    @classmethod
+    def resolve(cls, adapter: SourceAdapter, config: dict | None) -> "_InspectionSettings":
+        selection, fact_limits = discovery_configuration(config)
+        configured = deepcopy(config or {})
+        configured.pop("discovery_selection", None)
+        configured.pop("discovery_facts", None)
+        effective = adapter.effective_config(configured)
+        facts = dataclasses.asdict(fact_limits)
+        if not adapter.NATIVE_FACTS:
+            facts["narrative_input_bytes"] = selection.max_tokens
+        return cls(adapter, selection, fact_limits, effective, deepcopy(effective), facts)
+
+    def identity_arguments(self, adapter_version: str) -> dict:
+        """What ``selection_identity`` and ``select_discovery`` both take."""
+        return {
+            "adapter_version": f"{type(self.adapter).__name__}:{adapter_version}",
+            "tokenizer_identity": "utf8-byte-tokens:1",
+            "config": self.selection,
+            "adapter_configuration": self.adapter_configuration,
+            "fact_configuration": self.fact_configuration,
+        }
+
+    def configuration(self) -> dict:
+        """The configuration as an evidence package made under it records it."""
+        identity = selection_identity(
+            source_hash="sha256:" + "0" * 64, **self.identity_arguments(self.adapter.VERSION)
+        )
+        return json.loads(identity.configuration_json)
+
+
 async def _run_inspected_projection(
     adapter: SourceAdapter,
     project_path: Path,
@@ -326,26 +379,15 @@ async def _run_inspected_projection(
     embedding token windows. It neither loads nor calls an inference provider.
     The frozen package travels with this projection through inline/queued work.
     """
-    selection_config, fact_limits = discovery_configuration(config)
-    configured = deepcopy(config or {})
-    configured.pop("discovery_selection", None)
-    configured.pop("discovery_facts", None)
-    effective = adapter.effective_config(configured)
-    captured_adapter_configuration = deepcopy(effective)
-    captured_fact_configuration = dataclasses.asdict(fact_limits)
-    if not adapter.NATIVE_FACTS:
-        captured_fact_configuration["narrative_input_bytes"] = selection_config.max_tokens
+    settings = _InspectionSettings.resolve(adapter, config)
+    fact_limits = settings.fact_limits
     # Validate configuration identity before any source materializer runs.
     # Delivered provenance and inspected retained bytes are separate identities.
     try:
         selection_identity(
             source_hash=source_hash if source_hash is not None else "sha256:" + "0" * 64,
             inspected_source_hash="sha256:" + "0" * 64,
-            adapter_version=f"{type(adapter).__name__}:{adapter.VERSION}",
-            tokenizer_identity="utf8-byte-tokens:1",
-            config=selection_config,
-            adapter_configuration=captured_adapter_configuration,
-            fact_configuration=captured_fact_configuration,
+            **settings.identity_arguments(adapter.VERSION),
         )
     except (TypeError, ValueError) as exc:
         raise AdapterConfigError(
@@ -353,7 +395,9 @@ async def _run_inspected_projection(
             "<configuration omitted: exceeds representation bounds>",
             str(exc),
         ) from exc
-    projection = await _run_projection(adapter, project_path, effective, fact_limits=fact_limits)
+    projection = await _run_projection(
+        adapter, project_path, settings.effective, fact_limits=fact_limits
+    )
 
     def inspect() -> None:
         projection.discovery_evidence = select_discovery(
@@ -361,16 +405,12 @@ async def _run_inspected_projection(
                 project_path,
                 projection,
                 fact_limits,
-                narrative_input_bytes=selection_config.max_tokens,
+                narrative_input_bytes=settings.selection.max_tokens,
             ),
             source_hash=source_hash if source_hash is not None else projection.content_hash,
             inspected_source_hash=projection.content_hash,
-            adapter_version=f"{type(adapter).__name__}:{projection.adapter_version}",
             tokenizer=lambda text: len(text.encode("utf-8")),
-            tokenizer_identity="utf8-byte-tokens:1",
-            config=selection_config,
-            adapter_configuration=captured_adapter_configuration,
-            fact_configuration=captured_fact_configuration,
+            **settings.identity_arguments(projection.adapter_version),
         )
 
     await offload(_projection_executor(), "inspection", inspect)
@@ -580,6 +620,18 @@ class _AbstractionJob:
     queued_ns: int = dataclasses.field(default_factory=time.perf_counter_ns)
 
 
+@dataclass(frozen=True)
+class _PreparedGeneration:
+    """One generation's provider input and the upper bounds it reserves."""
+
+    request: AbstractionRequest
+    provider_text: str
+    publication_budget: "PublicationBudget | None"
+    calibration_refs: dict
+    input_tokens: int
+    target_tokens: int
+
+
 @dataclass
 class _InflightClaim:
     """A per-document reservation held while abstraction work is queued or in
@@ -596,6 +648,9 @@ class _InflightClaim:
     start_time: datetime
     pending: int = 1
     processing_attempt: int | None = None
+    #: The last failure to generate an abstract under this claim, so a retry
+    #: the allowance then refuses reports what went wrong, not the refusal.
+    generation_error: Exception | None = None
 
 
 #: The metadata spellings that map straight to a document field of the same
@@ -891,7 +946,30 @@ class IngestionService:
                     raise
                 except _SupersededProcessing:
                     raise
-                except NonRetryableAbstractionError as exc:
+                except AbstractAllowanceUnavailable as exc:
+                    # Reserved after a check that found room, so either this
+                    # run spent the rest or the work was admitted without one.
+                    claim = self._inflight.get(document_id)
+                    cause = claim.generation_error if claim is not None else None
+                    if cause is not None:
+                        await self._stamp_abstraction_failed(
+                            document_id,
+                            attempt - 1,
+                            cause,
+                            expected_attempt=job.processing_attempt,
+                        )
+                    elif not await self._keep_served_abstract(
+                        document_id, job.processing_attempt, exc
+                    ):
+                        await self._stamp_abstraction_failed(
+                            document_id,
+                            attempt,
+                            exc,
+                            retried=False,
+                            expected_attempt=job.processing_attempt,
+                        )
+                    return
+                except (NonRetryableAbstractionError, EmbeddingScopeChangedError) as exc:
                     # Deterministic in the input: every remaining attempt would
                     # reproduce it identically, so the budget is spent here
                     # rather than on a delay that changes nothing.
@@ -2352,6 +2430,7 @@ class IngestionService:
             self._refuse_retype_out_of_scope(
                 existing_doc, field_updates.get("doc_type", existing_doc.doc_type)
             )
+            await self._refuse_uncovered_indexing(existing_doc, projection)
             # Force re-ingestion: reuse existing record (BH-019, BH-067).
             # The pre-merged field_updates carry the full metadata into
             # this single update_document call.
@@ -2881,7 +2960,11 @@ class IngestionService:
         if attempt is None:
             attempt = await self._content_store.begin_processing_attempt(document_id)
         try:
-            await self._execute_pipeline_stages(document_id, projection, doc_type, attempt)
+            try:
+                await self._execute_pipeline_stages(document_id, projection, doc_type, attempt)
+            except AbstractAllowanceUnavailable as exc:
+                if not await self._keep_served_abstract(document_id, attempt, exc):
+                    raise
         except _SupersededProcessing:
             logger.info("processing attempt superseded for document %s", document_id)
         except Exception as exc:
@@ -3577,6 +3660,10 @@ class IngestionService:
             NoProjectionError: Document has no stored projection chunks.
             ReabstractDocumentAlreadyInFlightError: Abstraction work is already
                 queued or in flight for this document_id.
+            ReabstractRequiresRecomputeError: the document's indexing did not
+                finish, or it has no evidence to abstract from.
+            ProcessingAllowanceUnavailableError: the abstract allowance is
+                spent, or was opened for a different processing scope.
         """
         doc = await self._store.get_document(document_id)
         if doc is None:
@@ -3589,6 +3676,12 @@ class IngestionService:
         existing = self._try_claim(document_id, "reabstract")
         if existing is not None:
             raise ReabstractDocumentAlreadyInFlightError(document_id, existing.start_time)
+
+        try:
+            await self._refuse_uncovered_reabstract(document_id)
+        except BaseException:
+            self._release_claim(document_id)
+            raise
 
         # Pre-mark in-progress before enqueue. If the status write fails, drop
         # the claim so future calls can proceed (otherwise the orphan claim
@@ -3618,6 +3711,32 @@ class IngestionService:
             "document_id": document_id,
             "dispatched_at": now.isoformat(),
         }
+
+    async def _refuse_uncovered_reabstract(self, document_id: str) -> None:
+        """Refuse a re-abstraction that could only fail, before the document changes.
+
+        Nothing is stored: evidence read back here from the retained source is
+        read back again by the work this admits.
+        """
+        doc = await self._store.get_document(document_id)
+        if doc is None:
+            raise DocumentNotFoundError(document_id)
+        # Only the durable checkpoint establishes unfinished indexing. A document
+        # older than it is taken at its stored passages, as it always was.
+        if await self._store.get_processing_stage(document_id) == "indexing":
+            raise ReabstractRequiresRecomputeError(document_id, "indexing_unfinished")
+        if not self._config.abstraction.enabled:
+            return
+        package = await self._content_store.read_abstraction_evidence(document_id)
+        if package is None:
+            try:
+                package = await self._inspect_retained_source(doc)
+            except Exception as exc:
+                # Whatever kept the source from being read back, recompute reads
+                # the same source and reports the fault in its own terms.
+                logger.warning("no evidence recovered for %s", document_id, exc_info=True)
+                raise ReabstractRequiresRecomputeError(document_id, "evidence_unavailable") from exc
+        await self._refuse_uncovered_abstract(doc, package)
 
     async def update_semantic_abstract(
         self, document_id: str, abstract: str, *, expected_abstract: str | None = None
@@ -3689,12 +3808,19 @@ class IngestionService:
     async def _recover_abstraction_evidence(
         self, document_id: str, attempt: int
     ) -> EvidencePackage:
-        """Inspect retained source within shared limits, never reconstruct all passages."""
-        from sage.source_adapters.structure import SourceFact
-
+        """Rebuild and store the evidence of a document that has none."""
         doc = await self._store.get_document(document_id)
         if doc is None:
             raise DocumentNotFoundError(document_id)
+        package = await self._inspect_retained_source(doc)
+        if not await self._content_store.save_abstraction_evidence(document_id, attempt, package):
+            raise _SupersededProcessing("stale recovered evidence")
+        return package
+
+    async def _inspect_retained_source(self, doc: Document) -> EvidencePackage:
+        """Inspect retained source within shared limits, never reconstruct all passages."""
+        from sage.source_adapters.structure import SourceFact
+
         adapter = self._adapters.get(doc.source_type)
         if adapter is None or doc.source_path is None:
             raise AbstractionAllowanceExhausted("bounded source inspection unavailable")
@@ -3703,7 +3829,8 @@ class IngestionService:
         vault_source_store = resolve_stack_vault_source_store(get_stack_config())
         storage_root = Path(self._config.vault.storage_root).expanduser().resolve()
         effective = self._merge_adapter_config(doc.source_type, doc.adapter_config) or {}
-        selection, limits = discovery_configuration(effective)
+        settings = _InspectionSettings.resolve(adapter, effective)
+        selection = settings.selection
         with self._project_source(vault_source_store, storage_root, doc.source_path) as source:
 
             def inspect() -> EvidencePackage:
@@ -3713,22 +3840,13 @@ class IngestionService:
                 if observed_hash != (doc.stored_content_hash or doc.source_content_hash):
                     raise AbstractionAllowanceExhausted("retained source identity changed")
                 if adapter.NATIVE_FACTS:
-                    facts = adapter.discover_facts(source, None, limits)
+                    facts = adapter.discover_facts(source, None, settings.fact_limits)
                     package = select_discovery(
                         facts,
                         source_hash=doc.source_content_hash,
                         inspected_source_hash=observed_hash,
-                        adapter_version=f"{type(adapter).__name__}:{adapter.VERSION}",
                         tokenizer=lambda s: len(s.encode()),
-                        tokenizer_identity="utf8-byte-tokens:1",
-                        config=selection,
-                        adapter_configuration=adapter.effective_config(
-                            {
-                                k: v
-                                for k, v in effective.items()
-                                if k not in ("discovery_selection", "discovery_facts")
-                            }
-                        ),
+                        **settings.identity_arguments(adapter.VERSION),
                     )
                 elif source.suffix.lower() in (".md", ".txt"):
                     with source.open("rb") as stream:
@@ -3739,11 +3857,8 @@ class IngestionService:
                         [SourceFact("retained source", "$text", "byte:0", 0, "text", text, text)],
                         source_hash=doc.source_content_hash,
                         inspected_source_hash=observed_hash,
-                        adapter_version=f"{type(adapter).__name__}:{adapter.VERSION}",
                         tokenizer=lambda s: len(s.encode()),
-                        tokenizer_identity="utf8-byte-tokens:1",
-                        config=selection,
-                        adapter_configuration={"recovery": "retained lexical source"},
+                        **settings.identity_arguments(adapter.VERSION),
                     )
                     if limited:
                         package = dataclasses.replace(
@@ -3757,24 +3872,20 @@ class IngestionService:
                     )
                 return package
 
-            package = await offload(
-                _projection_executor(), "abstraction.inspection_recovery", inspect
-            )
-        if not await self._content_store.save_abstraction_evidence(document_id, attempt, package):
-            raise _SupersededProcessing("stale recovered evidence")
-        return package
+            return await offload(_projection_executor(), "abstraction.inspection_recovery", inspect)
 
-    async def _abstract_package(
-        self, document_id: str, doc_type: str | None, attempt: int, package
-    ) -> None:
+    def _prepare_generation(
+        self, package: EvidencePackage | None, doc_type: str | None, generation: int
+    ) -> _PreparedGeneration:
+        """The provider input a package yields and what generating from it reserves.
+
+        Shared by the check made before a call is admitted and by the generation
+        itself, so both ask the allowance for the same amount.
+        """
         if package is None:
             raise AbstractionAllowanceExhausted("bounded authored evidence unavailable")
         config = self._config.abstraction
-        request = abstraction_request(package, config, doc_type, generation=attempt)
-        if not await self._content_store.publish_processing(
-            document_id, attempt, {"abstraction_evidence": request.evidence}
-        ):
-            raise _SupersededProcessing("stale abstraction evidence")
+        request = abstraction_request(package, config, doc_type, generation=generation)
         provider_text = request.text
         publication_budget = None
         calibration_refs = {}
@@ -3787,11 +3898,6 @@ class IngestionService:
             calibration_refs = validate_promotions(config.withholding_classes)
             provider_text = request.provider_text
             publication_budget = prepare_publication(package, request, config.max_abstract_tokens)
-        if not provider_text:
-            await self._stamp_pipeline_status(
-                document_id, PipelineStatus.ABSTRACTION_SKIPPED, expected_attempt=attempt
-            )
-            return
         from sage.adapters.abstraction_prompt import _format_system_prompt, wrap_source_document
 
         # UTF-8 bytes upper-bound tokenizer work for the complete protected
@@ -3805,38 +3911,166 @@ class IngestionService:
             )
             + 1024
         )
-        if input_tokens > config.max_input_tokens:
+        return _PreparedGeneration(
+            request=request,
+            provider_text=provider_text,
+            publication_budget=publication_budget,
+            calibration_refs=calibration_refs,
+            input_tokens=input_tokens,
+            target_tokens=(
+                publication_budget.prose_tokens if publication_budget else request.target_tokens
+            ),
+        )
+
+    def _abstract_limits(self) -> dict[str, int]:
+        config = self._config.abstraction
+        return {
+            "max_calls": config.max_generation_calls,
+            "max_input": config.max_total_input_tokens,
+            "max_output": config.max_total_output_tokens,
+        }
+
+    async def _refuse_uncovered_abstract(self, doc: Document, package: EvidencePackage) -> None:
+        """Refuse a generation the document's abstract allowance does not cover.
+
+        Raises:
+            ProcessingAllowanceUnavailableError: the allowance is spent, or was
+                opened for a different processing scope.
+        """
+        # The attempt the admitted work would run under is part of its input.
+        prepared = self._prepare_generation(
+            package, doc.doc_type, doc.processing_coverage.attempt + 1
+        )
+        if not prepared.provider_text:
+            return
+        decision = await self._content_store.abstraction_admission(
+            doc.id,
+            prepared.request.identity,
+            prepared.input_tokens,
+            prepared.target_tokens,
+            **self._abstract_limits(),
+        )
+        if decision in ("limited", "scope_changed"):
+            raise ProcessingAllowanceUnavailableError(
+                doc.id, "abstract", "spent" if decision == "limited" else "changed"
+            )
+
+    async def _refuse_uncovered_indexing(self, doc: Document, projection: ProjectionResult) -> None:
+        """Refuse to index a projection the embedding allowance was not opened for.
+
+        Only the scope is compared. A spent embedding allowance does not refuse:
+        passages keep the vectors they have, and coverage records the rest.
+
+        Raises:
+            ProcessingAllowanceUnavailableError: the allowance was opened for
+                another adapter version, configuration or embedder.
+        """
+        selection = await _run_passage_work(
+            lambda: select_passages([], projection, self._embedding, doc.source_content_hash)
+        )
+        if not await self._content_store.embedding_scope_is_compatible(doc.id, selection.identity):
+            raise ProcessingAllowanceUnavailableError(doc.id, "embedding", "changed")
+
+    async def _keep_served_abstract(
+        self, document_id: str, attempt: int, refusal: AbstractAllowanceUnavailable
+    ) -> bool:
+        """Finish a pipeline run that may not generate, keeping the served abstract.
+
+        The passages are already the new ones. The abstract keeps the generation
+        that made it, and coverage records that this run did not make another.
+
+        Returns:
+            False when the document has no abstract to keep.
+        """
+        doc = await self._store.get_document(document_id)
+        if doc is None or not doc.semantic_abstract:
+            return False
+        evidence = doc.processing_coverage.abstraction_evidence
+        kept = evidence.model_copy(
+            update={
+                "scope": "limited",
+                "limitations": [
+                    f"abstract_not_regenerated_allowance_{refusal.reason}",
+                    *evidence.limitations,
+                ][:16],
+            }
+        )
+        if not await self._content_store.publish_processing(
+            document_id, attempt, {"abstraction_evidence": kept}
+        ):
+            raise _SupersededProcessing("stale kept abstract")
+        await self._stamp_pipeline_status(
+            document_id, PipelineStatus.ABSTRACTION_COMPLETE, expected_attempt=attempt
+        )
+        return True
+
+    async def _abstract_package(
+        self,
+        document_id: str,
+        doc_type: str | None,
+        attempt: int,
+        package: EvidencePackage | None,
+    ) -> None:
+        prepared = self._prepare_generation(package, doc_type, attempt)
+        if not await self._content_store.publish_processing(
+            document_id, attempt, {"abstraction_evidence": prepared.request.evidence}
+        ):
+            raise _SupersededProcessing("stale abstraction evidence")
+        if not prepared.provider_text:
+            await self._stamp_pipeline_status(
+                document_id, PipelineStatus.ABSTRACTION_SKIPPED, expected_attempt=attempt
+            )
+            return
+        if prepared.input_tokens > self._config.abstraction.max_input_tokens:
             raise AbstractionAllowanceExhausted(
                 "complete protected abstraction prompt exceeds per-call input allowance"
             )
-        target_tokens = (
-            publication_budget.prose_tokens if publication_budget else request.target_tokens
-        )
         decision = await self._content_store.admit_abstraction(
             document_id,
             attempt,
-            request.identity,
-            input_tokens,
-            target_tokens,
-            max_calls=config.max_generation_calls,
-            max_input=config.max_total_input_tokens,
-            max_output=config.max_total_output_tokens,
+            prepared.request.identity,
+            prepared.input_tokens,
+            prepared.target_tokens,
+            **self._abstract_limits(),
         )
         if decision == "stale":
             raise _SupersededProcessing("stale abstraction admission")
         if decision != "admitted":
-            raise AbstractionAllowanceExhausted("abstraction allowance " + decision)
+            raise AbstractAllowanceUnavailable(decision)
+        try:
+            await self._generate_and_publish(document_id, doc_type, attempt, package, prepared)
+        except _SupersededProcessing:
+            raise
+        except Exception as exc:
+            if (claim := self._inflight.get(document_id)) is not None:
+                claim.generation_error = exc
+            raise
+
+    async def _generate_and_publish(
+        self,
+        document_id: str,
+        doc_type: str | None,
+        attempt: int,
+        package: EvidencePackage,
+        prepared: _PreparedGeneration,
+    ) -> None:
+        """Make the admitted provider call and serve what it returns."""
         abstract = await self._generate_abstract_text(
-            provider_text,
+            prepared.provider_text,
             doc_type,
             document_id=document_id,
-            target_tokens=target_tokens,
+            target_tokens=prepared.target_tokens,
         )
-        if publication_budget is not None:
+        if prepared.publication_budget is not None:
             from sage.services.abstraction_publication import compose_publication
 
             publication = compose_publication(
-                package, request, abstract, publication_budget, attempt, calibration_refs
+                package,
+                prepared.request,
+                abstract,
+                prepared.publication_budget,
+                attempt,
+                prepared.calibration_refs,
             )
             await self._publish_abstract(
                 document_id,
@@ -3882,6 +4116,9 @@ class IngestionService:
                 ``document.source_path`` does not exist on disk.
             RecomputePipelineAlreadyInFlightError: Abstraction work is already
                 queued or in flight for this document_id.
+            ProcessingAllowanceUnavailableError: the retained bytes, adapter
+                version or configuration are not those the document's embedding
+                allowance was opened for.
         """
         doc = await self._store.get_document(document_id)
         if doc is None:
@@ -3926,6 +4163,11 @@ class IngestionService:
                     projection = await _run_inspected_projection(
                         adapter, project_path, merged_config, source_hash=doc.source_content_hash
                     )
+            if canonicalize_sha256(projection.content_hash) != (
+                doc.stored_content_hash or doc.source_content_hash
+            ):
+                raise ProcessingAllowanceUnavailableError(document_id, "embedding", "changed")
+            await self._refuse_uncovered_indexing(doc, projection)
             admitted = await self._store.update_document(
                 document_id,
                 {
@@ -4319,6 +4561,21 @@ class IngestionService:
             )
 
     async def _resolve_force_target(
+        self, request: IngestRequest, provenance_hash: str
+    ) -> Document | None:
+        """The record a force re-ingest acts on, refused when it is of another type.
+
+        A record keeps the source type it was ingested as, so bytes projected as
+        another type would leave it describing passages its adapter did not make.
+        """
+        target = await self._find_force_target(request, provenance_hash)
+        if target is not None and target.source_type != request.source_type:
+            raise ForceReingestSourceTypeMismatchError(
+                target.id, str(target.source_type), str(request.source_type)
+            )
+        return target
+
+    async def _find_force_target(
         self, request: IngestRequest, provenance_hash: str
     ) -> Document | None:
         """Return the record a force re-ingest of these bytes acts on.
@@ -4946,6 +5203,7 @@ class IngestionService:
                 self._embedding,
                 doc,
                 divided,
+                configuration=await self._passage_configuration(doc),
                 decision=(
                     f"{reprocessing_decision}:{doc.source_content_hash}:{self._embedding.max_input_tokens}"
                     if reprocessing_decision is not None
@@ -4953,6 +5211,25 @@ class IngestionService:
                 ),
             )
             return True
+
+    async def _passage_configuration(self, doc: Document) -> dict:
+        """The configuration a document's stored passages were made under.
+
+        Its stored evidence recorded that. A document without any predates the
+        record, and its next recompute runs under the configuration now in force.
+        """
+        evidence = await self._content_store.read_abstraction_evidence(doc.id)
+        if evidence is not None:
+            return json.loads(evidence.identity.configuration_json)
+        return self._current_configuration(doc)
+
+    def _current_configuration(self, doc: Document) -> dict:
+        """The configuration a recompute of this document would run under now."""
+        adapter = self._adapters.get(doc.source_type)
+        if adapter is None:
+            return {}
+        merged = self._merge_adapter_config(doc.source_type, doc.adapter_config)
+        return _InspectionSettings.resolve(adapter, merged).configuration()
 
     async def store_text_before_first_heading(
         self, *, reprocessing_decision: str | None = None
@@ -5230,6 +5507,8 @@ class IngestionService:
                 self._embedding,
                 current,
                 fresh,
+                adapter_version=projection.adapter_version,
+                configuration=self._current_configuration(doc),
                 decision=(
                     f"{reprocessing_decision}:{current.source_content_hash}:{current.adapter_version}->{adapter.VERSION}"
                     if reprocessing_decision is not None

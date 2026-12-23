@@ -371,6 +371,25 @@ class ContentStore(ABC):
         """Read bounded evidence only, without loading passages or vectors."""
         raise NotImplementedError
 
+    async def abstraction_admission(
+        self,
+        document_id: str,
+        identity: ProcessingIdentity,
+        input_tokens: int,
+        output_tokens: int,
+        *,
+        max_calls: int,
+        max_input: int,
+        max_output: int,
+    ) -> str:
+        """What ``admit_abstraction`` would answer now, without reserving anything.
+
+        Returns admitted, limited or scope_changed, or stale for a document that
+        no longer exists. The reservation stays the authority: this only lets a
+        caller be refused before the document changes.
+        """
+        raise NotImplementedError
+
     async def admit_abstraction(
         self,
         document_id: str,
@@ -955,6 +974,17 @@ class StorageQueryError(Exception):
         super().__init__(f"storage query {operation!r} failed")
         self.operation = operation
         self.driver_message = driver_message
+
+
+class EmbeddingScopeChangedError(ValueError):
+    """An embedding allowance was opened for a different processing scope.
+
+    Deterministic in what is asked for: only an explicit reprocessing decision
+    opens another allowance, so repeating the call reproduces the refusal.
+    """
+
+    def __init__(self) -> None:
+        super().__init__("embedding scope changed; explicit reprocessing decision required")
 
 
 class NonRetryableAbstractionError(Exception):

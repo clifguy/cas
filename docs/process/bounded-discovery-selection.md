@@ -252,6 +252,10 @@ input bound. Helpers and startup do not infer that authorization. Retrying the s
 transition preserves consumption. Migration tests exercise this actual entry point.
 The explicit reprojection script captures the same inspected effective policy as
 ingest and binds its decision to that configuration and inspected source digest.
+Migration, evidence recovery and stored-passage reindexing open an allowance under
+the configuration ingest would record, so a later recompute finds it compatible.
+Allowances opened by migration backfills before that rule name a bare
+configuration, and are refused as changed until an operator decides.
 Durable identity comparisons use canonical JSON, so a database key-order change
 cannot turn metadata reconciliation into an unapproved policy change.
 
@@ -372,6 +376,16 @@ the inspected retained-byte digest changes selection identity and is refused as
 not permission to expand consumed work. Hosted SDK generation retries are disabled.
 Bounded local work validates the actual first generation instead of issuing an
 additional startup probe; direct legacy adapter calls retain their probe behavior.
+
+The same rules are asked, without reserving anything, before a call is admitted.
+`recompute_abstract` refuses a spent or changed abstract allowance, and
+`recompute_pipeline` and a forced re-ingest refuse a changed embedding scope, with
+`processing_allowance_unavailable` and no change to the document. The atomic
+reservation stays the authority. A pipeline run that may rebuild passages but not
+generate keeps the served abstract, ends at `abstraction_complete`, and records
+`abstract_not_regenerated_allowance_spent` or `..._changed` in
+`abstraction_evidence`. With no abstract to keep it ends at `failed`. A provider
+failure earlier in the same run is reported in place of the refusal its retry met.
 
 The bounded package is persisted separately from passages in
 `documents.abstraction_state`. Reabstract and startup recovery read that package
