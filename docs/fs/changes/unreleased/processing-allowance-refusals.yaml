@@ -19,4 +19,6 @@ for_callers: >-
   recompute, abstraction_complete can mean the previous abstract was kept; the
   document's abstraction_evidence coverage then lists
   abstract_not_regenerated_allowance_spent. A document whose passages
-  migrate_vault rewrote before this release may be refused as changed.
+  migrate_vault rewrote before this release may be refused as changed, and so may
+  a Markdown or plain-text document older than the allowances whose abstract was
+  recomputed before it.

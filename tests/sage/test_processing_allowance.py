@@ -488,6 +488,25 @@ async def test_a_document_older_than_the_allowance_recomputes(
     assert (await _run(vault, vault.ingestion.recompute_pipeline, document_id))[2] == COMPLETE
 
 
+async def test_an_accepted_forced_reingest_replaces_the_stored_config(vault, pg_pool):
+    document_id = await vault.ingest("a.md", TEXT, SourceType.MARKDOWN)
+    await _forget_allowance(pg_pool, document_id)
+    refusal, doc, state = await _run(vault, _force(vault, config={"dialect": "gfm"}), document_id)
+    assert (refusal, state) == (None, COMPLETE)
+    assert doc.adapter_config == {"dialect": "gfm"}
+
+
+@pytest.mark.parametrize("forced", [False, True], ids=["recompute", "forced"])
+async def test_accepted_work_stamps_the_adapter_that_projected(vault, pg_pool, monkeypatch, forced):
+    document_id = await vault.ingest("a.md", TEXT, SourceType.MARKDOWN)
+    await _forget_allowance(pg_pool, document_id)
+    adapter = type(vault.ingestion.registered_adapters[SourceType.MARKDOWN])
+    monkeypatch.setattr(adapter, "VERSION", "99.0.0")
+    operation = _force(vault) if forced else vault.ingestion.recompute_pipeline
+    refusal, doc, state = await _run(vault, operation, document_id)
+    assert (refusal, state, doc.adapter_version) == (None, COMPLETE, "99.0.0")
+
+
 async def test_the_check_stores_nothing_before_the_work_is_queued(vault, pg_pool, monkeypatch):
     document_id = await vault.ingest("a.md", TEXT, SourceType.MARKDOWN)
     await _forget_allowance(pg_pool, document_id)
@@ -560,6 +579,41 @@ async def test_a_document_divided_by_the_migration_recomputes(vault, pg_pool, ev
     assert vault.store.writes == 1, "control: the migration must have divided it"
 
     refusal, _, state = await _run(vault, vault.ingestion.recompute_pipeline, document_id)
+    assert (refusal, state) == (None, COMPLETE)
+
+
+@pytest.mark.parametrize("path", ["script", "migration"])
+async def test_reindexed_passages_keep_the_configuration_they_were_made_under(vault, pg_pool, path):
+    """The default changed after ingest, and the passages are still the earlier one's."""
+    vault.config.adapter_defaults = {"markdown": {"dialect": "gfm"}}
+    body = b"# Guide\n\n" + b"A sentence of the guide. " * 60
+    document_id = await vault.ingest("a.md", body, SourceType.MARKDOWN)
+    async with pg_pool.connection() as conn:
+        await conn.execute(
+            "UPDATE documents SET embedding_accounting = NULL, processing_coverage = NULL "
+            "WHERE id = %s",
+            (document_id,),
+        )
+    vault.config.adapter_defaults = {"markdown": {"dialect": "pandoc"}}
+    vault.store.writes = 0
+    if path == "migration":
+        vault.embedder._max_input_tokens = 200
+        await vault.migrate()
+    else:
+        await reindex_with_services(
+            graph=vault.graph_store,
+            store=vault.store,
+            embedder=vault.embedder,
+            configuration_for=vault.ingestion.passage_configuration,
+            execute=True,
+            batch_size=8,
+        )
+    assert vault.store.writes == 1, "control: the passages must have been rewritten"
+    recompute = vault.ingestion.recompute_pipeline
+    refusal = await _assert_refused_untouched(vault, recompute, document_id)
+    _assert_unavailable(refusal, document_id, "embedding", "changed")
+    vault.config.adapter_defaults = {"markdown": {"dialect": "gfm"}}
+    refusal, _, state = await _run(vault, recompute, document_id)
     assert (refusal, state) == (None, COMPLETE)
 
 

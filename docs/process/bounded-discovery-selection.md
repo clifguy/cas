@@ -254,7 +254,8 @@ The explicit reprojection script captures the same inspected effective policy as
 ingest and binds its decision to that configuration and inspected source digest.
 Migration, evidence recovery and stored-passage reindexing open an allowance under
 the configuration ingest would record, so a later recompute finds it compatible.
-Allowances opened by migration backfills before that rule name a bare
+Allowances opened before that rule by migration backfills, or by a re-abstraction
+that recovered a Markdown or plain-text document's evidence, name a bare
 configuration, and are refused as changed until an operator decides.
 Durable identity comparisons use canonical JSON, so a database key-order change
 cannot turn metadata reconciliation into an unapproved policy change.

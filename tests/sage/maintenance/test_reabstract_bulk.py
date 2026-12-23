@@ -537,8 +537,39 @@ async def test_a_stalled_worker_ends_the_sweep_with_a_report(corpus, monkeypatch
     assert "1 document(s) not dispatched" in capsys.readouterr().out
 
 
-def test_a_stalled_sweep_reports_inside_the_hosted_jobs_limit():
-    """Both waits a stalled worker costs must expire before the platform stops the job."""
+async def test_two_slow_documents_apart_do_not_end_the_sweep(corpus, monkeypatch):
+    """Only consecutive waits mean a stall: a document that settles between shows progress."""
+    monkeypatch.setattr(rb, "_WAIT_TIMEOUT_SECONDS", 0.02)
+    graph = RecordingGraphStore(corpus)
+    slow = {corpus[0].id, corpus[2].id}
+
+    class Slow(RecordingIngestion):
+        async def reabstract(self, document_id: str) -> dict:
+            result = await super().reabstract(document_id)
+            if document_id in slow:
+                graph.set_status(document_id, PipelineStatus.ABSTRACTION_IN_PROGRESS)
+            return result
+
+    ingestion = Slow(graph)
+    async with asyncio.timeout(5):
+        report = await rb.run_sweep(
+            graph_store=graph,
+            ingestion_service=ingestion,
+            vault_id=VAULT,
+            worklist=corpus[:4],
+            poll_interval=0.001,
+        )
+    assert ingestion.dispatched == [d.id for d in corpus[:4]]
+    assert [e.outcome for e in report.entries] == [
+        ReabstractOutcome.TIMEOUT,
+        ReabstractOutcome.SUCCESS,
+        ReabstractOutcome.TIMEOUT,
+        ReabstractOutcome.SUCCESS,
+    ]
+
+
+def test_a_sweep_that_stalls_at_once_reports_inside_the_hosted_jobs_limit():
+    """Two waits alone fit; a stall later in a long run has no such guarantee."""
     template = Path(__file__).parents[3] / "infra/modules/maintenance-job.bicep"
     limit = int(re.search(r"replicaTimeout: (\d+)", template.read_text())[1])
     assert 0 < 2 * rb._WAIT_TIMEOUT_SECONDS < limit
