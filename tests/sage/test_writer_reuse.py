@@ -23,6 +23,7 @@ from sage.models.schemas import (
 from sage.services.filename_parser import ParsedMetadata
 from sage.services.metadata import MetadataService
 from sage.source_adapters.markdown_adapter import MarkdownAdapter
+from sage.storage.locks import DocumentLockManager
 from tests.helpers.pipeline_wait import TERMINAL_PIPELINE_STATES, await_pipeline_idle
 from tests.helpers.writer_schedules import Seam, assert_refused, outcome, queued_on
 from tests.sage.test_lifecycle_doc_type_scoping import WORK_ITEM, _scoped
@@ -90,8 +91,10 @@ async def vault(
         )
         await _processed(graph_store, ingestion, result.document.id)
         ids.append(result.document.id)
+    others = []
     try:
         yield SimpleNamespace(
+            others=others,
             root=tmp_vault_dir,
             store=graph_store,
             content=stub_content_store,
@@ -102,7 +105,23 @@ async def vault(
             new=ids[1],
         )
     finally:
-        await ingestion.stop_worker()
+        for service in (ingestion, *others):
+            await service.stop_worker()
+
+
+def _another_process(vault):
+    """A service over the same stores that shares no lock or claim with the first."""
+    first = vault.ingestion
+    _, other = _build_services(
+        first._config,
+        vault.store,
+        DocumentLockManager(),
+        vault.content,
+        first._embedding,
+        first._abstraction,
+    )
+    vault.others.append(other)
+    return other
 
 
 def _force(source="new.md", **fields):
@@ -143,6 +162,50 @@ async def test_pin_invalid_from_the_start_is_refused(vault, pin):
 
 
 # --- Purge of either endpoint ----------------------------------------------
+
+
+@pytest.mark.parametrize("with_predecessor", [False, True])
+async def test_pinned_target_purged_during_selection_is_refused(
+    vault, monkeypatch, with_predecessor
+):
+    fields = {"predecessor_id": vault.old} if with_predecessor else {}
+    request = _force(document_id=vault.new, **fields)
+    seam = Seam(monkeypatch, vault.ingestion, "_resolve_force_target", after=True)
+    async with seam.holding(vault.ingestion.ingest(request)) as writer:
+        await vault.store.remove_document(vault.new)
+    result = await outcome(writer)
+    assert await _document_count(vault) == 1, "the pinned re-ingest created another document"
+    assert_refused(result, "document_not_found", 404, document_id=vault.new)
+    assert not vault.ingestion._inflight
+
+
+async def test_unpinned_target_purged_during_selection_is_created_again(vault, monkeypatch):
+    """Nothing holds the bytes any more, as if the purge had come first."""
+    seam = Seam(monkeypatch, vault.ingestion, "_resolve_force_target", after=True)
+    async with seam.holding(vault.ingestion.ingest(_force())) as writer:
+        await vault.store.remove_document(vault.new)
+    result = await outcome(writer)
+    assert result.is_new
+    assert await _document_count(vault) == 2
+
+
+async def test_target_purged_before_its_allowance_is_checked_is_refused(vault, monkeypatch):
+    """A missing document is not reported as one whose allowance does not fit."""
+    seam = Seam(monkeypatch, vault.ingestion, "_refuse_uncovered_indexing")
+    async with seam.holding(vault.ingestion.ingest(_force())) as writer:
+        await vault.store.remove_document(vault.new)
+    result = await outcome(writer)
+    assert_refused(result, "document_not_found", 404, document_id=vault.new)
+    assert not vault.ingestion._inflight
+
+
+async def test_target_purged_before_the_reuse_write_is_refused(vault, monkeypatch):
+    seam = _reuse_write(monkeypatch, vault, vault.new)
+    async with seam.holding(vault.ingestion.ingest(_force())) as writer:
+        await vault.store.remove_document(vault.new)
+    result = await outcome(writer)
+    assert_refused(result, "document_not_found", 404, document_id=vault.new)
+    assert vault.new not in vault.ingestion._inflight
 
 
 async def test_target_purged_before_a_superseding_reuse_is_refused(vault, monkeypatch):
@@ -547,3 +610,103 @@ async def test_a_forced_dry_run_without_a_payload_reports_no_typed_validation(va
     """The flag says whether the caller's own payload was checked, nothing more."""
     preview = await vault.ingestion.ingest(_force(metadata={"doc_type": "note"}, dry_run=True))
     assert (preview.resolved_doc_type, preview.tier3_validated) == ("note", False)
+
+
+# --- Losing the document after the write -----------------------------------
+
+
+def _receipt(monkeypatch, vault):
+    """Hold the first publication of what an ingest retained."""
+    return Seam(
+        monkeypatch,
+        vault.content,
+        "publish_processing",
+        when=lambda doc_id, attempt, dimensions, **kwargs: "source_retention" in dimensions,
+    )
+
+
+def _handed_over(monkeypatch, service):
+    """Record each document whose job ``service`` queues."""
+    queued = []
+    hand_over = service._hand_over
+
+    def recording(held, job):
+        queued.append(job.document_id)
+        hand_over(held, job)
+
+    monkeypatch.setattr(service, "_hand_over", recording)
+    return queued
+
+
+@pytest.mark.parametrize("inline", [False, True])
+@pytest.mark.parametrize("fresh", [False, True])
+async def test_ingest_overtaken_after_its_write_reports_the_document(
+    vault, monkeypatch, fresh, inline
+):
+    """The newer attempt finishes the document, and both callers are told so."""
+    if fresh:
+        _seed_file(vault.root, "fresh.md", "# fresh\n\nBody.")
+        request = IngestRequest(source="fresh.md", source_type=SourceType.MARKDOWN)
+    else:
+        request = _force(metadata={"title": "Renamed"})
+    other = _another_process(vault)
+    queued = _handed_over(monkeypatch, vault.ingestion)
+    seam = _receipt(monkeypatch, vault)
+    async with seam.holding(vault.ingestion.ingest(request, wait_for_pipeline=inline)) as writer:
+        rows = await vault.store.list_all_documents()
+        doc_id = (
+            next(d.id for d in rows if d.id not in (vault.old, vault.new)) if fresh else vault.new
+        )
+        await other.recompute_pipeline(doc_id)
+        admitted = (await vault.store.get_document(doc_id)).processing_coverage.attempt
+    result = await outcome(writer)
+    assert not isinstance(result, BaseException), result
+    assert (result.document.id, result.is_new) == (doc_id, fresh)
+    assert result.document.title == ("fresh" if fresh else "Renamed")
+    assert not queued and not vault.ingestion._inflight
+    await _processed(vault.store, other, doc_id)
+    assert (await vault.store.get_document(doc_id)).processing_coverage.attempt == admitted
+
+
+@pytest.mark.parametrize("fresh", [False, True], ids=["forced", "fresh"])
+async def test_ingest_purged_after_its_write_is_refused(vault, monkeypatch, fresh):
+    """The caller is not handed a document that is gone, whether reused or new."""
+    request = _force()
+    if fresh:
+        _seed_file(vault.root, "fresh.md", "# fresh\n\nBody.")
+        request = IngestRequest(source="fresh.md", source_type=SourceType.MARKDOWN)
+    seam = _receipt(monkeypatch, vault)
+    async with seam.holding(vault.ingestion.ingest(request)) as writer:
+        rows = {document.id for document in await vault.store.list_all_documents()}
+        doc_id = (rows - {vault.old, vault.new}).pop() if fresh else vault.new
+        await vault.store.remove_document(doc_id)
+    assert_refused(await outcome(writer), "document_not_found", 404, document_id=doc_id)
+    assert await vault.store.get_document(doc_id) is None
+    assert not vault.ingestion._inflight
+
+
+async def test_a_reuse_that_kept_no_file_and_is_overtaken_queues_nothing(
+    vault, monkeypatch, tmp_path
+):
+    """Without a stored-source record nothing else says that the attempt moved."""
+    outside = tmp_path / "outside" / "delivered.md"
+    outside.parent.mkdir()
+    outside.write_text("# new.md\n\nBody of new.md.")
+    other = _another_process(vault)
+    queued = _handed_over(monkeypatch, vault.ingestion)
+    record = _receipt(monkeypatch, vault)
+    written = Seam(
+        monkeypatch,
+        vault.store,
+        "update_document",
+        when=lambda target, *args, **kwargs: kwargs.get("processing_stage") == "indexing",
+        after=True,
+    )
+    call = vault.ingestion.ingest(_force(str(outside)), wait_for_pipeline=False)
+    async with written.holding(call) as writer:
+        await other.recompute_pipeline(vault.new)
+    result = await outcome(writer)
+    assert not record.reached.is_set(), "control: the call must publish no stored-source record"
+    assert (result.document.id, result.is_new) == (vault.new, False)
+    assert not queued and not vault.ingestion._inflight
+    await _processed(vault.store, other, vault.new)

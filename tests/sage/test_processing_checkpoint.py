@@ -522,8 +522,6 @@ async def test_retry_resumes_the_unpublished_stage_without_repeating_published_i
 async def test_ingest_cannot_readmit_over_an_owner_after_atomic_admission(
     ingestion_service, pg_pool, tmp_vault_dir, monkeypatch, entry, inline, boundary
 ):
-    from sage.services.ingestion import _SupersededProcessing
-
     service = ingestion_service
     graph = service._store
     store = PostgresContentStore(pg_pool)
@@ -567,12 +565,8 @@ async def test_ingest_cannot_readmit_over_an_owner_after_atomic_admission(
     monkeypatch.setattr(graph, "update_document", update_then_race)
     try:
         request = IngestRequest(source=str(source), force=entry == "force")
-        if boundary == "admission" and entry == "initial":
-            with pytest.raises(_SupersededProcessing, match="stale source retention"):
-                await service.ingest(request, wait_for_pipeline=inline)
-        else:
-            await service.ingest(request, wait_for_pipeline=inline)
-            await drain_abstraction_queue(service)
+        await service.ingest(request, wait_for_pipeline=inline)
+        await drain_abstraction_queue(service)
         assert len(newer) == 1
         assert await graph.get_document(newer[0].id) == newer[0]
         assert await graph.get_processing_stage(newer[0].id) == "abstraction"

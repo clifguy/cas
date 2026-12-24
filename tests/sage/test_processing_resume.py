@@ -14,6 +14,7 @@ import pytest
 from sage.adapters.stubs import StubGraphStore
 from sage.models.enums import PipelineStatus, SourceType
 from sage.models.schemas import IngestRequest
+from tests.helpers.writer_schedules import Seam
 from tests.sage.test_embedding_resend import (
     TITLE_GAP,
     _gaps,
@@ -559,3 +560,28 @@ async def test_an_edit_after_a_forced_reingest_is_resumed(vault):
     )
     doc = await _idle(vault, document_id)
     assert not pending and doc.pipeline_status == COMPLETE
+
+
+@pytest.mark.parametrize("inline", [False, True], ids=["queued", "inline"])
+async def test_an_edit_before_the_stored_source_record_is_resumed(vault, monkeypatch, inline):
+    """An edit is not newer work, so the call that wrote the document finishes it."""
+    document_id = await _queue(vault)
+    await _idle(vault, document_id)
+    record = Seam(
+        monkeypatch,
+        vault.store,
+        "publish_processing",
+        when=lambda doc_id, attempt, dimensions, **kwargs: "source_retention" in dimensions,
+    )
+    request = IngestRequest(source="a.md", source_type=SourceType.MARKDOWN, force=True)
+    call = vault.ingestion.ingest(request, wait_for_pipeline=inline)
+    async with record.holding(call) as writer:
+        before = await _document(vault, document_id)
+        await _retitle(vault, document_id, "Edited")
+        edited = await _document(vault, document_id)
+        assert edited.pipeline_status == PipelineStatus.ABSTRACTION_INTERRUPTED
+        assert edited.processing_coverage.attempt > before.processing_coverage.attempt
+    assert (await writer).document.title == "Edited"
+    doc = await _idle(vault, document_id)
+    assert (doc.pipeline_status, doc.pipeline_error, doc.title) == (COMPLETE, None, "Edited")
+    assert document_id not in vault.ingestion._inflight
