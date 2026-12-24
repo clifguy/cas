@@ -18,7 +18,11 @@ from sage.storage.postgres import graph_store as graph_store_module
 from sage.storage.postgres import schema as schema_module
 from sage.storage.postgres.graph_store import PostgresGraphStore
 from sage.storage.postgres.pool import pool_from_conninfo
-from sage.storage.postgres.schema import assert_disposable_target, bootstrap_schema
+from sage.storage.postgres.schema import (
+    SchemaLockUnavailableError,
+    assert_disposable_target,
+    bootstrap_schema,
+)
 from sage.storage_binding import PostgresVaultStorageProvisioner
 from tests.helpers.writer_schedules import Seam
 from tests.sage.test_storage_binding import _RecordingBootstrapConn
@@ -309,7 +313,7 @@ def _lock_waits(monkeypatch, *, timeout_ms: int, attempts: int, pause: float = 0
         ("SCHEMA_LOCK_ATTEMPTS", attempts),
         ("SCHEMA_LOCK_PAUSE_SECONDS", pause),
     ):
-        monkeypatch.setattr(schema_module, name, value, raising=False)
+        monkeypatch.setattr(schema_module, name, value)
 
 
 DROP_COLUMN = 'ALTER TABLE "{schema}".documents DROP COLUMN relocated_from'
@@ -373,7 +377,7 @@ async def test_an_open_that_must_add_something_gives_way(pg_dsn, monkeypatch):
         executed = _record_statements(monkeypatch)
         failure = await _failure(_bootstrap(pg_dsn, schema))
 
-    assert type(failure).__name__ == "SchemaLockUnavailableError", repr(failure)
+    assert isinstance(failure, SchemaLockUnavailableError), repr(failure)
     assert (failure.schema, failure.attempts, failure.sqlstate) == (schema, 3, "55P03")
     assert sum("pg_advisory_xact_lock" in statement for statement in executed) == 3
 
@@ -425,7 +429,7 @@ async def test_initialize_gives_way_when_its_trigger_is_missing(pg_dsn, monkeypa
         finally:
             await pool.close()
 
-    assert type(failure).__name__ == "SchemaLockUnavailableError", repr(failure)
+    assert isinstance(failure, SchemaLockUnavailableError), repr(failure)
     assert (failure.schema, failure.attempts, failure.sqlstate) == (None, 3, "55P03")
 
 

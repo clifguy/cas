@@ -124,6 +124,15 @@ async def migrate_vault(
                 "`start_time`; retry once it has returned."
             ),
         },
+        503: {
+            "model": ErrorResponse,
+            "description": (
+                "`vault_schema_busy`: the vault's storage schema needs a change that "
+                "could not take its locks while the vault is in use. Nothing was changed "
+                "and the vault keeps serving from its current services; the same "
+                "request may succeed on a later attempt. Detail carries `vault_id`."
+            ),
+        },
     },
 )
 async def reload_vault(

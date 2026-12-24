@@ -2636,6 +2636,16 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
+        "503":
+          description: >-
+            `vault_schema_busy`: the vault's storage schema needs a change that
+            could not take its locks while the vault is in use. Nothing is written
+            and the vault keeps serving from its current services; the same
+            request may succeed on a later attempt. Detail carries `vault_id`.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
 
   /sage_vaults/{vault_id}/hash-check:
     post:
@@ -4077,6 +4087,16 @@ paths:
             vault; the vault keeps serving from its current services.
             Detail carries `vault_id` and the migration's ISO 8601
             `start_time`; retry once it has returned.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "503":
+          description: >-
+            `vault_schema_busy`: the vault's storage schema needs a change that
+            could not take its locks while the vault is in use. Nothing was changed
+            and the vault keeps serving from its current services; the same
+            request may succeed on a later attempt. Detail carries `vault_id`.
           content:
             application/json:
               schema:
@@ -16241,6 +16261,36 @@ components:
           $ref: '#/components/schemas/VaultNotFoundErrorDetail'
       additionalProperties: false
       description: The refusal envelope for this error code.
+    VaultSchemaBusyErrorDetail:
+      type: object
+      additionalProperties: false
+      required:
+      - vault_id
+      properties:
+        vault_id:
+          type: string
+          description: Vault id.
+      description: Additional context for this refusal.
+    VaultSchemaBusyError:
+      type: object
+      required:
+      - code
+      - message
+      - detail
+      properties:
+        code:
+          type: string
+          const: vault_schema_busy
+          description: Machine-readable error code selecting this envelope.
+        message:
+          type: string
+          description: Human-readable error description.
+        read_meta:
+          $ref: '#/components/schemas/ReadMeta'
+        detail:
+          $ref: '#/components/schemas/VaultSchemaBusyErrorDetail'
+      additionalProperties: false
+      description: The refusal envelope for this error code.
     VaultSourcePathRefusedErrorDetail:
       type: object
       additionalProperties: false
@@ -16554,6 +16604,7 @@ components:
             - vault_config_validation_error
             - vault_migration_in_flight
             - vault_not_found
+            - vault_schema_busy
             - vault_source_path_refused
             - vault_source_store_refused
             - vault_source_store_unavailable
@@ -17005,6 +17056,7 @@ components:
         - vault_config_validation_error
         - vault_migration_in_flight
         - vault_not_found
+        - vault_schema_busy
         restore_vault_source_file:
         - ambiguous_ingest_source
         - document_not_found
@@ -17148,6 +17200,7 @@ components:
         - vault_config_validation_error
         - vault_migration_in_flight
         - vault_not_found
+        - vault_schema_busy
         verify_hashes:
         - internal_error
         - invalid_parameter
@@ -17333,6 +17386,7 @@ components:
       - $ref: '#/components/schemas/VaultConfigValidationErrorError'
       - $ref: '#/components/schemas/VaultMigrationInFlightError'
       - $ref: '#/components/schemas/VaultNotFoundError'
+      - $ref: '#/components/schemas/VaultSchemaBusyError'
       - $ref: '#/components/schemas/VaultSourcePathRefusedError'
       - $ref: '#/components/schemas/VaultSourceStoreRefusedError'
       - $ref: '#/components/schemas/VaultSourceStoreUnavailableError'
@@ -17477,6 +17531,7 @@ components:
           vault_config_validation_error: '#/components/schemas/VaultConfigValidationErrorError'
           vault_migration_in_flight: '#/components/schemas/VaultMigrationInFlightError'
           vault_not_found: '#/components/schemas/VaultNotFoundError'
+          vault_schema_busy: '#/components/schemas/VaultSchemaBusyError'
           vault_source_path_refused: '#/components/schemas/VaultSourcePathRefusedError'
           vault_source_store_refused: '#/components/schemas/VaultSourceStoreRefusedError'
           vault_source_store_unavailable: '#/components/schemas/VaultSourceStoreUnavailableError'

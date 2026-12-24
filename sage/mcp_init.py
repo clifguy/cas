@@ -1024,15 +1024,21 @@ async def initialize_services(
         need_content = content_store is None
         if need_graph or need_content:
             provisioner = resolve_stack_storage_provisioner(get_stack_config())
-            storage_handle = await provisioner.open_vault_storage(
-                config.vault.id,
-                brain_root,
-                need_graph=need_graph,
-                need_content=need_content,
-                storage_timer=storage_timer,
-                content_timer=content_timer,
-                migrate=migrate,
-            )
+            from sage.api.errors import VaultSchemaBusyError
+            from sage.storage.postgres.schema import SchemaLockUnavailableError
+
+            try:
+                storage_handle = await provisioner.open_vault_storage(
+                    config.vault.id,
+                    brain_root,
+                    need_graph=need_graph,
+                    need_content=need_content,
+                    storage_timer=storage_timer,
+                    content_timer=content_timer,
+                    migrate=migrate,
+                )
+            except SchemaLockUnavailableError as exc:
+                raise VaultSchemaBusyError(config.vault.id, exc.attempts) from exc
             if need_graph:
                 graph_store = storage_handle.graph_store
                 graph_store_owned_here = graph_store

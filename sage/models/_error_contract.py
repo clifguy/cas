@@ -1309,6 +1309,7 @@ SCHEMAS = json.loads(
         "vault_config_validation_error": "#/components/schemas/VaultConfigValidationErrorError",
         "vault_migration_in_flight": "#/components/schemas/VaultMigrationInFlightError",
         "vault_not_found": "#/components/schemas/VaultNotFoundError",
+        "vault_schema_busy": "#/components/schemas/VaultSchemaBusyError",
         "vault_source_path_refused": "#/components/schemas/VaultSourcePathRefusedError",
         "vault_source_store_refused": "#/components/schemas/VaultSourceStoreRefusedError",
         "vault_source_store_unavailable": "#/components/schemas/VaultSourceStoreUnavailableError",
@@ -1722,6 +1723,9 @@ SCHEMAS = json.loads(
       },
       {
         "$ref": "#/components/schemas/VaultNotFoundError"
+      },
+      {
+        "$ref": "#/components/schemas/VaultSchemaBusyError"
       },
       {
         "$ref": "#/components/schemas/VaultSourcePathRefusedError"
@@ -2225,7 +2229,8 @@ SCHEMAS = json.loads(
         "unknown_parameter",
         "vault_config_validation_error",
         "vault_migration_in_flight",
-        "vault_not_found"
+        "vault_not_found",
+        "vault_schema_busy"
       ],
       "restore_vault_source_file": [
         "ambiguous_ingest_source",
@@ -2375,7 +2380,8 @@ SCHEMAS = json.loads(
         "unknown_parameter",
         "vault_config_validation_error",
         "vault_migration_in_flight",
-        "vault_not_found"
+        "vault_not_found",
+        "vault_schema_busy"
       ],
       "verify_hashes": [
         "internal_error",
@@ -2606,6 +2612,7 @@ SCHEMAS = json.loads(
             "vault_config_validation_error",
             "vault_migration_in_flight",
             "vault_not_found",
+            "vault_schema_busy",
             "vault_source_path_refused",
             "vault_source_store_refused",
             "vault_source_store_unavailable",
@@ -7807,6 +7814,47 @@ SCHEMAS = json.loads(
     "required": [
       "vault_id",
       "available_vaults"
+    ],
+    "type": "object"
+  },
+  "VaultSchemaBusyError": {
+    "additionalProperties": false,
+    "description": "The refusal envelope for this error code.",
+    "properties": {
+      "code": {
+        "const": "vault_schema_busy",
+        "description": "Machine-readable error code selecting this envelope.",
+        "type": "string"
+      },
+      "detail": {
+        "$ref": "#/components/schemas/VaultSchemaBusyErrorDetail"
+      },
+      "message": {
+        "description": "Human-readable error description.",
+        "type": "string"
+      },
+      "read_meta": {
+        "$ref": "#/components/schemas/ReadMeta"
+      }
+    },
+    "required": [
+      "code",
+      "message",
+      "detail"
+    ],
+    "type": "object"
+  },
+  "VaultSchemaBusyErrorDetail": {
+    "additionalProperties": false,
+    "description": "Additional context for this refusal.",
+    "properties": {
+      "vault_id": {
+        "description": "Vault id.",
+        "type": "string"
+      }
+    },
+    "required": [
+      "vault_id"
     ],
     "type": "object"
   },

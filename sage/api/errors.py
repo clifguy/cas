@@ -1227,6 +1227,28 @@ class StatementTimeoutError(SAGEError):
         )
 
 
+class VaultSchemaBusyError(SAGEError):
+    """503: a vault could not be opened because its schema could not take its locks.
+
+    Opening a vault adds whatever its storage schema lacks. Every try gave way
+    to the work inside the vault and was rolled back, so this is a retryable
+    answer. The message is also what the start-up log prints for a vault it
+    leaves out, so it makes no claim about whether the vault is being served.
+    """
+
+    def __init__(self, vault_id: str, attempts: int) -> None:
+        super().__init__(
+            "vault_schema_busy",
+            (
+                f"Vault {vault_id!r}: its storage schema needs a change that could not take "
+                f"its locks in {attempts} tries because the vault is in use. "
+                "Nothing was changed; the call may be retried."
+            ),
+            503,
+            {"vault_id": vault_id},
+        )
+
+
 def statement_timeout_error(exc: BaseException) -> StatementTimeoutError | None:
     """The public error for ``exc`` when it, or an exception it chains from,
     is a database statement the statement timeout cancelled; otherwise

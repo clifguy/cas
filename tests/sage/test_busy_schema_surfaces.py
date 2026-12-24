@@ -3,14 +3,13 @@
 from pathlib import Path
 
 import jsonschema
-import psycopg
 import pytest
 import yaml
 from httpx import ASGITransport, AsyncClient
 
 from sage.mcp_server import _vaults
 from sage.models.error_contract import tool_error_schema
-from sage.storage.postgres import schema as schema_module
+from sage.storage.postgres.schema import SchemaLockUnavailableError
 from sage.storage_binding import PostgresVaultStorageProvisioner
 from tests.sage.test_vault_config_postgres import VAULT, create, row, serving
 from tests.sage.test_vault_config_postgres import config as config_fixture
@@ -23,21 +22,13 @@ CODE = "vault_schema_busy"
 SPECIFICATIONS = Path(__file__).parents[2] / "docs" / "fs"
 
 
-def _storage_failure() -> Exception:
-    """What the storage layer raises when the schema could not take its locks."""
-    error = getattr(schema_module, "SchemaLockUnavailableError", None)
-    if error is None:
-        return psycopg.errors.LockNotAvailable("canceling statement due to lock timeout")
-    return error(VAULT, 10, "55P03")
-
-
 def _busy_storage(monkeypatch) -> list[str]:
     """Every later storage open fails on its locks; returns the vaults asked for."""
     opened: list[str] = []
 
     async def open_vault_storage(self, vault_id, *args, **kwargs):
         opened.append(vault_id)
-        raise _storage_failure()
+        raise SchemaLockUnavailableError(vault_id, 10, "55P03")
 
     monkeypatch.setattr(PostgresVaultStorageProvisioner, "open_vault_storage", open_vault_storage)
     return opened

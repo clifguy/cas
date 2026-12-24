@@ -5837,6 +5837,36 @@ components:
           $ref: '#/components/schemas/VaultNotFoundErrorDetail'
       additionalProperties: false
       description: The refusal envelope for this error code.
+    VaultSchemaBusyErrorDetail:
+      type: object
+      additionalProperties: false
+      required:
+      - vault_id
+      properties:
+        vault_id:
+          type: string
+          description: Vault id.
+      description: Additional context for this refusal.
+    VaultSchemaBusyError:
+      type: object
+      required:
+      - code
+      - message
+      - detail
+      properties:
+        code:
+          type: string
+          const: vault_schema_busy
+          description: Machine-readable error code selecting this envelope.
+        message:
+          type: string
+          description: Human-readable error description.
+        read_meta:
+          $ref: '#/components/schemas/ReadMeta'
+        detail:
+          $ref: '#/components/schemas/VaultSchemaBusyErrorDetail'
+      additionalProperties: false
+      description: The refusal envelope for this error code.
     VaultSourcePathRefusedErrorDetail:
       type: object
       additionalProperties: false
@@ -6150,6 +6180,7 @@ components:
             - vault_config_validation_error
             - vault_migration_in_flight
             - vault_not_found
+            - vault_schema_busy
             - vault_source_path_refused
             - vault_source_store_refused
             - vault_source_store_unavailable
@@ -6601,6 +6632,7 @@ components:
         - vault_config_validation_error
         - vault_migration_in_flight
         - vault_not_found
+        - vault_schema_busy
         restore_vault_source_file:
         - ambiguous_ingest_source
         - document_not_found
@@ -6744,6 +6776,7 @@ components:
         - vault_config_validation_error
         - vault_migration_in_flight
         - vault_not_found
+        - vault_schema_busy
         verify_hashes:
         - internal_error
         - invalid_parameter
@@ -6929,6 +6962,7 @@ components:
       - $ref: '#/components/schemas/VaultConfigValidationErrorError'
       - $ref: '#/components/schemas/VaultMigrationInFlightError'
       - $ref: '#/components/schemas/VaultNotFoundError'
+      - $ref: '#/components/schemas/VaultSchemaBusyError'
       - $ref: '#/components/schemas/VaultSourcePathRefusedError'
       - $ref: '#/components/schemas/VaultSourceStoreRefusedError'
       - $ref: '#/components/schemas/VaultSourceStoreUnavailableError'
@@ -7073,6 +7107,7 @@ components:
           vault_config_validation_error: '#/components/schemas/VaultConfigValidationErrorError'
           vault_migration_in_flight: '#/components/schemas/VaultMigrationInFlightError'
           vault_not_found: '#/components/schemas/VaultNotFoundError'
+          vault_schema_busy: '#/components/schemas/VaultSchemaBusyError'
           vault_source_path_refused: '#/components/schemas/VaultSourcePathRefusedError'
           vault_source_store_refused: '#/components/schemas/VaultSourceStoreRefusedError'
           vault_source_store_unavailable: '#/components/schemas/VaultSourceStoreUnavailableError'

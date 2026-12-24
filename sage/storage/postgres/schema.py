@@ -19,13 +19,18 @@ catalog once and leaves out each statement whose table, column, index or trigger
 is already there, because Postgres takes that statement's table lock before it
 finds there is nothing to do. A trigger is therefore matched by name, and a
 changed trigger takes a new one.
+
+An open that does have something to add gives way to the work inside the vault:
+it waits a short time for each lock, rolls back when one does not come, and
+starts over a fixed number of times (:func:`retry_schema_locks`).
 """
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import re
-from collections.abc import Iterable
+from collections.abc import Awaitable, Callable, Iterable
 
 from sage.models.edge_registry import EdgeTypeRegistry
 from sage.storage.tier3_uniqueness import MAX_STORED_INDEX_NAME_BYTES
@@ -51,6 +56,18 @@ DEFAULT_EXTENSIONS: tuple[str, ...] = ("vector", "pgstattuple")
 # older library is tested, and a rollback can put an earlier SAGE release, which
 # searches through the HNSW iterative scan added in 0.8.0, on the same database.
 VECTOR_LIBRARY_FLOOR: tuple[int, ...] = (0, 8, 0)
+
+# How an open that must change a vault in use takes its locks. While the open waits
+# for a table, every later read and write of that table queues behind it, so each
+# wait is short and the whole transaction is rolled back between tries. The wait
+# is below Postgres's default deadlock check (one second), so the open gives way
+# before that check ends either side.
+SCHEMA_LOCK_TIMEOUT_MS = 500
+SCHEMA_LOCK_ATTEMPTS = 10
+SCHEMA_LOCK_PAUSE_SECONDS = 0.25
+
+# SQLSTATEs for lock_not_available and deadlock_detected.
+_SCHEMA_LOCK_FAILURES = frozenset({"55P03", "40P01"})
 
 # Disposable test schemas carry this prefix; the harness guard refuses to
 # provision or drop anything that does not.
@@ -902,6 +919,56 @@ async def present_objects(conn, schema: str) -> set[SchemaObject]:
     return {(kind, table, name) for kind, table, name in await cursor.fetchall()}
 
 
+class SchemaLockUnavailableError(RuntimeError):
+    """A vault's schema needed a change that could not take its locks.
+
+    ``schema`` is None where the caller does not know the name. Every try was
+    rolled back, so the schema is as it was.
+    """
+
+    def __init__(self, schema: str | None, attempts: int, sqlstate: str) -> None:
+        self.schema = schema
+        self.attempts = attempts
+        self.sqlstate = sqlstate
+        subject = f"Schema {schema!r}" if schema else "The vault's schema"
+        super().__init__(
+            f"{subject} needs a change that could not take its locks "
+            f"in {attempts} tries (SQLSTATE {sqlstate})."
+        )
+
+
+def is_schema_lock_failure(exc: BaseException) -> bool:
+    """Whether ``exc`` is a lock wait that ran out or a deadlock Postgres ended."""
+    return getattr(exc, "sqlstate", None) in _SCHEMA_LOCK_FAILURES
+
+
+def schema_lock_timeout() -> str:
+    """The statement bounding each lock wait for the rest of the transaction."""
+    return f"SET LOCAL lock_timeout = {SCHEMA_LOCK_TIMEOUT_MS}"
+
+
+async def retry_schema_locks(
+    attempt: Callable[[], Awaitable[None]], *, schema: str | None = None
+) -> None:
+    """Run ``attempt``, one whole transaction, again while its locks are taken.
+
+    Only a lock failure is tried again, after a pause and at most
+    :data:`SCHEMA_LOCK_ATTEMPTS` times in all; the last one is raised as
+    :class:`SchemaLockUnavailableError`. Any other error passes through at once.
+    """
+    tries = 1
+    while True:
+        try:
+            return await attempt()
+        except Exception as exc:
+            if not is_schema_lock_failure(exc):
+                raise
+            if tries >= SCHEMA_LOCK_ATTEMPTS:
+                raise SchemaLockUnavailableError(schema, tries, exc.sqlstate) from exc
+        await asyncio.sleep(SCHEMA_LOCK_PAUSE_SECONDS)
+        tries += 1
+
+
 async def bootstrap_schema(
     conn,
     *,
@@ -922,6 +989,11 @@ async def bootstrap_schema(
     leaves the same logical schema. Pass a non-public ``schema`` (see
     :func:`schema_statements`).
 
+    When something is missing, each lock is waited for no longer than
+    :data:`SCHEMA_LOCK_TIMEOUT_MS` and the transaction is tried again as
+    :func:`retry_schema_locks` describes, reading the catalog afresh each time;
+    :class:`SchemaLockUnavailableError` means the tries ran out.
+
     ``create_extensions`` is threaded to :func:`schema_statements`: pass False
     when the extensions are an out-of-band precondition the connecting role may
     not create itself (see :func:`schema_statements`).
@@ -934,12 +1006,22 @@ async def bootstrap_schema(
     """
     statements = schema_statements(schema, extensions, create_extensions=create_extensions)
     await _assert_vector_library_floor(conn)
+    await retry_schema_locks(lambda: _bootstrap_once(conn, schema, statements), schema=schema)
+
+
+async def _bootstrap_once(conn, schema: str, statements: list[str]) -> None:
+    """One try at :func:`bootstrap_schema`'s transaction."""
     async with conn.transaction():
         await conn.execute(
             "SELECT pg_advisory_xact_lock(hashtext(%s))",
             (f"sage.schema_bootstrap:{schema}",),
         )
         present = await present_objects(conn, schema)
+        guarded = {_guarded_object(stmt) for stmt in statements} - {None}
+        if not guarded <= present:
+            # After the advisory lock, whose wait this would bound too: a second
+            # open of a new vault has to wait out the first one's whole bootstrap.
+            await conn.execute(schema_lock_timeout())
         for stmt in statements:
             if _guarded_object(stmt) not in present:
                 await conn.execute(stmt)

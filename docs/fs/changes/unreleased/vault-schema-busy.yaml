@@ -1,0 +1,11 @@
+classification: minor
+category: [caller-adaptation]
+summary: >-
+  Opening a vault whose storage schema is complete no longer takes table locks that block searches
+  and writes. An open that must add something to the schema waits a bounded time for its locks and
+  retries. reload_vault and update_vault_config gain 503 vault_schema_busy in both API
+  specifications and the MCP tool catalog.
+for_callers: >-
+  reload_vault and update_vault_config can answer 503 vault_schema_busy, naming the vault in
+  detail.vault_id, when the vault's storage schema needs a change and the vault is busy. Nothing
+  was changed, the vault keeps serving, and the call may be repeated.

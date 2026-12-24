@@ -27622,6 +27622,44 @@
                   "available_vaults"
                 ],
                 "type": "object"
+              },
+              "VaultSchemaBusyError": {
+                "additionalProperties": false,
+                "description": "The refusal envelope for this error code.",
+                "properties": {
+                  "detail": {
+                    "$ref": "#/$defs/VaultSchemaBusyErrorDetail"
+                  },
+                  "error": {
+                    "const": "vault_schema_busy",
+                    "description": "Machine-readable error code selecting this envelope.",
+                    "type": "string"
+                  },
+                  "message": {
+                    "description": "Human-readable error description.",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "error",
+                  "message",
+                  "detail"
+                ],
+                "type": "object"
+              },
+              "VaultSchemaBusyErrorDetail": {
+                "additionalProperties": false,
+                "description": "Additional context for this refusal.",
+                "properties": {
+                  "vault_id": {
+                    "description": "Vault id.",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "vault_id"
+                ],
+                "type": "object"
               }
             },
             "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -27634,7 +27672,8 @@
                 "unknown_parameter": "#/$defs/UnknownParameterError",
                 "vault_config_validation_error": "#/$defs/VaultConfigValidationErrorError",
                 "vault_migration_in_flight": "#/$defs/VaultMigrationInFlightError",
-                "vault_not_found": "#/$defs/VaultNotFoundError"
+                "vault_not_found": "#/$defs/VaultNotFoundError",
+                "vault_schema_busy": "#/$defs/VaultSchemaBusyError"
               },
               "propertyName": "error"
             },
@@ -27662,6 +27701,9 @@
               },
               {
                 "$ref": "#/$defs/VaultNotFoundError"
+              },
+              {
+                "$ref": "#/$defs/VaultSchemaBusyError"
               }
             ]
           }
@@ -29390,6 +29432,44 @@
                   "available_vaults"
                 ],
                 "type": "object"
+              },
+              "VaultSchemaBusyError": {
+                "additionalProperties": false,
+                "description": "The refusal envelope for this error code.",
+                "properties": {
+                  "detail": {
+                    "$ref": "#/$defs/VaultSchemaBusyErrorDetail"
+                  },
+                  "error": {
+                    "const": "vault_schema_busy",
+                    "description": "Machine-readable error code selecting this envelope.",
+                    "type": "string"
+                  },
+                  "message": {
+                    "description": "Human-readable error description.",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "error",
+                  "message",
+                  "detail"
+                ],
+                "type": "object"
+              },
+              "VaultSchemaBusyErrorDetail": {
+                "additionalProperties": false,
+                "description": "Additional context for this refusal.",
+                "properties": {
+                  "vault_id": {
+                    "description": "Vault id.",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "vault_id"
+                ],
+                "type": "object"
               }
             },
             "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -29407,7 +29487,8 @@
                 "unknown_parameter": "#/$defs/UnknownParameterError",
                 "vault_config_validation_error": "#/$defs/VaultConfigValidationErrorError",
                 "vault_migration_in_flight": "#/$defs/VaultMigrationInFlightError",
-                "vault_not_found": "#/$defs/VaultNotFoundError"
+                "vault_not_found": "#/$defs/VaultNotFoundError",
+                "vault_schema_busy": "#/$defs/VaultSchemaBusyError"
               },
               "propertyName": "error"
             },
@@ -29450,6 +29531,9 @@
               },
               {
                 "$ref": "#/$defs/VaultNotFoundError"
+              },
+              {
+                "$ref": "#/$defs/VaultSchemaBusyError"
               }
             ]
           }

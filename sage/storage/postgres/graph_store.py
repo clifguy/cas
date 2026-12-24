@@ -72,7 +72,11 @@ from sage.models.schemas import (
     RelocationPointer,
     StagingEdge,
 )
-from sage.storage.postgres.schema import DOCUMENT_COLUMNS
+from sage.storage.postgres.schema import (
+    DOCUMENT_COLUMNS,
+    retry_schema_locks,
+    schema_lock_timeout,
+)
 from sage.storage.tier3_uniqueness import (
     TIER3_UNIQUE_INDEX_PREFIX,
     Tier3UniqueIndexBlockedError,
@@ -617,24 +621,31 @@ class PostgresGraphStore(GraphStore):
 
         The function is replaced at every open. The trigger is added only when
         no trigger of its name is there: replacing one locks ``edges`` against
-        every write, so opening a complete vault leaves it alone.
+        every write, so opening a complete vault leaves it alone. Adding it
+        gives way to the vault's writers as
+        :func:`~sage.storage.postgres.schema.retry_schema_locks` describes.
         """
         with self._query_timer.measure("initialize"):
             self._check_open()
+            await retry_schema_locks(self._initialize_once)
+
+    async def _initialize_once(self) -> None:
+        """One try at :meth:`initialize`'s transaction."""
+        async with observed_context(
+            self._pool.connection(), "graph.pool", "graph.return", "graph.return_failed"
+        ) as conn:
             async with observed_context(
-                self._pool.connection(), "graph.pool", "graph.return", "graph.return_failed"
-            ) as conn:
-                async with observed_context(
-                    conn.transaction(), "graph.begin", "graph.commit", "graph.rollback"
-                ):
-                    await conn.execute(
-                        "SELECT pg_advisory_xact_lock("
-                        "hashtext('sage.schema_bootstrap:' || current_schema()))"
-                    )
-                    await conn.execute(_CHAIN_HEAD_FN_DDL)
-                    cursor = await conn.execute(_CHAIN_HEAD_TRIGGER_PRESENT)
-                    if not await cursor.fetchall():
-                        await conn.execute(_CHAIN_HEAD_TRIGGER_DDL)
+                conn.transaction(), "graph.begin", "graph.commit", "graph.rollback"
+            ):
+                await conn.execute(
+                    "SELECT pg_advisory_xact_lock("
+                    "hashtext('sage.schema_bootstrap:' || current_schema()))"
+                )
+                await conn.execute(_CHAIN_HEAD_FN_DDL)
+                cursor = await conn.execute(_CHAIN_HEAD_TRIGGER_PRESENT)
+                if not await cursor.fetchall():
+                    await conn.execute(schema_lock_timeout())
+                    await conn.execute(_CHAIN_HEAD_TRIGGER_DDL)
 
     async def close(self) -> None:
         """Mark the store closed (idempotent). Does not close an injected pool."""
