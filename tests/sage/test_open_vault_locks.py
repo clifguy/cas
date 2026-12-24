@@ -21,6 +21,7 @@ from sage.storage.postgres.pool import pool_from_conninfo
 from sage.storage.postgres.schema import assert_disposable_target, bootstrap_schema
 from sage.storage_binding import PostgresVaultStorageProvisioner
 from tests.helpers.writer_schedules import Seam
+from tests.sage.test_storage_binding import _RecordingBootstrapConn
 from tests.sage.test_supersede_atomicity import _make_doc
 
 # Long enough for an open that waits for nothing, short enough to end one that
@@ -119,10 +120,8 @@ _GUARDED = re.compile(
 )
 
 
-async def test_a_complete_reopen_runs_no_guarded_statement(
-    graph_store, pg_dsn, pg_schema, monkeypatch
-):
-    """No statement that locks a table is sent when every object is already there."""
+def _record_statements(monkeypatch) -> list[str]:
+    """Every statement any connection executes from here on, in order."""
     executed: list[str] = []
     original = AsyncConnection.execute
 
@@ -131,6 +130,14 @@ async def test_a_complete_reopen_runs_no_guarded_statement(
         return await original(self, query, *args, **kwargs)
 
     monkeypatch.setattr(AsyncConnection, "execute", recording)
+    return executed
+
+
+async def test_a_complete_reopen_runs_no_guarded_statement(
+    graph_store, pg_dsn, pg_schema, monkeypatch
+):
+    """No statement that locks a table is sent when every object is already there."""
+    executed = _record_statements(monkeypatch)
 
     await _bootstrap(pg_dsn, pg_schema)
     boundary = len(executed)
@@ -294,3 +301,182 @@ async def test_a_provisioner_open_finishes_under_a_held_write(
                 provisioner.reconcile_unique_indexes(vault_id, generation, []), BOUND
             )
         assert result.applied
+
+
+def _lock_waits(monkeypatch, *, timeout_ms: int, attempts: int, pause: float = 0.01) -> None:
+    for name, value in (
+        ("SCHEMA_LOCK_TIMEOUT_MS", timeout_ms),
+        ("SCHEMA_LOCK_ATTEMPTS", attempts),
+        ("SCHEMA_LOCK_PAUSE_SECONDS", pause),
+    ):
+        monkeypatch.setattr(schema_module, name, value, raising=False)
+
+
+DROP_COLUMN = 'ALTER TABLE "{schema}".documents DROP COLUMN relocated_from'
+
+
+@asynccontextmanager
+async def _needing(dsn: str, drop: str):
+    """A vault schema that an open must add something to."""
+    async with _private_schema(dsn) as schema:
+        async with await AsyncConnection.connect(dsn, autocommit=True) as conn:
+            await conn.execute(drop.format(schema=schema))
+        yield schema
+
+
+@asynccontextmanager
+async def _held(dsn: str, schema: str, table: str, mode: str):
+    """Another transaction holding ``mode`` on one table; yields its connection."""
+    async with await AsyncConnection.connect(dsn) as holder:
+        await holder.execute(f'LOCK TABLE "{schema}"."{table}" IN {mode} MODE')
+        try:
+            yield holder
+        finally:
+            await holder.rollback()
+
+
+async def _lock_request_pending(conn, schema: str, table: str) -> None:
+    """Return once some session is waiting for a lock on the table."""
+    async with asyncio.timeout(BOUND):
+        while True:
+            cursor = await conn.execute(
+                "SELECT 1 FROM pg_locks WHERE NOT granted AND relation = to_regclass(%s)",
+                (f'"{schema}"."{table}"',),
+            )
+            if await cursor.fetchone():
+                return
+            await asyncio.sleep(0.005)
+
+
+async def _ended(task: asyncio.Task) -> None:
+    task.cancel()
+    await asyncio.gather(task, return_exceptions=True)
+
+
+async def _failure(opening) -> BaseException | None:
+    """The error an open ends in, or None; an open that never ends fails the bound."""
+    try:
+        await asyncio.wait_for(opening, BOUND)
+    except TimeoutError:
+        pytest.fail("the open waited for its lock past the bound")
+    except Exception as exc:
+        return exc
+    return None
+
+
+async def test_an_open_that_must_add_something_gives_way(pg_dsn, monkeypatch):
+    _lock_waits(monkeypatch, timeout_ms=50, attempts=3)
+    async with (
+        _needing(pg_dsn, DROP_COLUMN) as schema,
+        _held(pg_dsn, schema, "documents", "ACCESS SHARE"),
+    ):
+        executed = _record_statements(monkeypatch)
+        failure = await _failure(_bootstrap(pg_dsn, schema))
+
+    assert type(failure).__name__ == "SchemaLockUnavailableError", repr(failure)
+    assert (failure.schema, failure.attempts, failure.sqlstate) == (schema, 3, "55P03")
+    assert sum("pg_advisory_xact_lock" in statement for statement in executed) == 3
+
+
+async def test_readers_are_not_queued_behind_a_waiting_open(pg_dsn, monkeypatch):
+    """A read that arrives behind the open's lock request waits out one try at most."""
+    _lock_waits(monkeypatch, timeout_ms=200, attempts=1000, pause=0.05)
+    async with (
+        _needing(pg_dsn, DROP_COLUMN) as schema,
+        _held(pg_dsn, schema, "documents", "ACCESS SHARE"),
+        await AsyncConnection.connect(pg_dsn, autocommit=True) as reader,
+    ):
+        opening = asyncio.create_task(_bootstrap(pg_dsn, schema))
+        try:
+            await _lock_request_pending(reader, schema, "documents")
+            read = f'SELECT count(*) FROM "{schema}".documents'  # noqa: S608
+            await asyncio.wait_for(reader.execute(read), 1.0)
+            assert not opening.done()
+        finally:
+            await _ended(opening)
+
+
+async def test_the_open_succeeds_once_the_vault_is_free(pg_dsn, monkeypatch):
+    _lock_waits(monkeypatch, timeout_ms=100, attempts=1000)
+    async with (
+        _needing(pg_dsn, DROP_COLUMN) as schema,
+        await AsyncConnection.connect(pg_dsn, autocommit=True) as conn,
+    ):
+        async with _held(pg_dsn, schema, "documents", "ACCESS SHARE"):
+            opening = asyncio.create_task(_bootstrap(pg_dsn, schema))
+            await _lock_request_pending(conn, schema, "documents")
+            # Long enough for the first try to have run out.
+            await asyncio.sleep(0.5)
+        await asyncio.wait_for(opening, BOUND)
+        assert await _has_column(conn, schema, "documents", "relocated_from")
+
+
+async def test_initialize_gives_way_when_its_trigger_is_missing(pg_dsn, monkeypatch):
+    _lock_waits(monkeypatch, timeout_ms=50, attempts=3)
+    drop = 'DROP TRIGGER trg_tier3_chain_head_on_supersedes ON "{schema}".edges'
+    async with (
+        _needing(pg_dsn, drop) as schema,
+        _held(pg_dsn, schema, "edges", "ROW EXCLUSIVE"),
+    ):
+        pool = pool_from_conninfo(pg_dsn, search_path=f"{schema},public")
+        await pool.open()
+        try:
+            failure = await _failure(PostgresGraphStore(pool).initialize())
+        finally:
+            await pool.close()
+
+    assert type(failure).__name__ == "SchemaLockUnavailableError", repr(failure)
+    assert (failure.schema, failure.attempts, failure.sqlstate) == (None, 3, "55P03")
+
+
+@pytest.mark.parametrize(
+    ("error", "tries"),
+    [
+        pytest.param(psycopg.errors.DeadlockDetected, 2, id="40P01"),
+        pytest.param(psycopg.errors.LockNotAvailable, 2, id="55P03"),
+        pytest.param(psycopg.errors.UniqueViolation, 1, id="23505"),
+    ],
+)
+async def test_a_lock_failure_is_retried_and_nothing_else_is(monkeypatch, error, tries):
+    _lock_waits(monkeypatch, timeout_ms=50, attempts=5, pause=0)
+
+    class FailsOnce(_RecordingBootstrapConn):
+        failed = False
+
+        async def execute(self, statement, params=()):
+            await super().execute(statement, params)
+            if statement.startswith("CREATE SCHEMA") and not self.failed:
+                self.failed = True
+                raise error("refused")
+            return self
+
+    conn = FailsOnce()
+    try:
+        await bootstrap_schema(conn, schema="sage_test_retry")
+        ended_in = None
+    except psycopg.Error as exc:
+        ended_in = type(exc)
+
+    assert sum("pg_advisory_xact_lock" in statement for statement in conn.statements) == tries
+    assert ended_in is (error if tries == 1 else None)
+
+
+async def test_a_complete_reopen_sets_no_lock_wait(graph_store, pg_dsn, pg_schema, monkeypatch):
+    executed = _record_statements(monkeypatch)
+    await _bootstrap(pg_dsn, pg_schema)
+    await graph_store.initialize()
+
+    assert sum("pg_advisory_xact_lock" in statement for statement in executed) == 2
+    assert [statement for statement in executed if "lock_timeout" in statement] == []
+
+
+async def test_two_opens_of_a_new_vault_both_succeed_under_a_short_lock_wait(pg_dsn, monkeypatch):
+    """The second open waits for the first one's bootstrap, however long that takes."""
+    _lock_waits(monkeypatch, timeout_ms=1, attempts=1)
+    schema = assert_disposable_target("sage_test_open_" + uuid.uuid4().hex[:8])
+    async with await AsyncConnection.connect(pg_dsn, autocommit=True) as conn:
+        try:
+            await asyncio.gather(_open(pg_dsn, schema), _open(pg_dsn, schema))
+            assert await _has_trigger(conn, schema, "edges", "trg_tier3_chain_head_on_supersedes")
+        finally:
+            await conn.execute(f'DROP SCHEMA IF EXISTS "{schema}" CASCADE')

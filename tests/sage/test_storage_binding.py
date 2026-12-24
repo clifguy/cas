@@ -405,6 +405,21 @@ async def test_bootstrap_takes_the_schema_advisory_lock_first():
     assert not any("pg_advisory_unlock" in statement for statement in conn.statements)
 
 
+async def test_the_lock_wait_is_set_after_the_advisory_lock():
+    """The wait bounds the open's own table locks, not its turn behind another open."""
+    from sage.storage.postgres.schema import bootstrap_schema
+
+    conn = _RecordingBootstrapConn()
+    await bootstrap_schema(conn, schema="sage_test_lock")
+
+    def first(text: str) -> int:
+        return next((i for i, s in enumerate(conn.statements) if text in s), -1)
+
+    wait = first("SET LOCAL lock_timeout")
+    assert wait != -1
+    assert first("pg_advisory_xact_lock") < first("pg_class") < wait < first("CREATE")
+
+
 async def test_graph_store_initialize_takes_the_schema_advisory_lock_first():
     from sage.storage.postgres.graph_store import PostgresGraphStore
 
