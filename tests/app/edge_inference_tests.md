@@ -70,7 +70,9 @@ st_mtime provides a reasonable ordering proxy.
 
 **Decision:** Version is nullable. When no v-prefix segment is found scanning from
 the right, the version field is null. Documents with null version participate in
-code matching but not version chaining.
+code matching. In version chaining such a document is the original of its chain
+when it was stored before every version the vault already held; otherwise it gets
+no edge and is named in a warning.
 
 **Precondition:** Vault config as above.
 
@@ -447,16 +449,19 @@ document.
 
 **Rationale:** A single version has no predecessor to supersede.
 
-### TEST-APP-EI-018: Null version excluded from version chaining
+### TEST-APP-EI-018: Null version is the original of its chain
 
 **Artifact:** Project tracker (edge inference design decisions)
 **Category:** version_chain
 
-**Decision:** Documents with null version (parser found no v-prefix segment) do
-not participate in version chaining. They may share the same title as versioned
-documents but are treated as unversioned.
+**Decision:** A document with null version (parser found no v-prefix segment) is
+the original of the chain that shares its title, project and type, and sorts
+before every version, when it was stored before every version the vault already
+held. Stored later, it stays active and unlinked, and each batch that plans its
+group names it under `version_order_undetermined`.
 
-**Precondition:** Three files with same title.
+**Precondition:** Three files with same title, sent in one batch to a vault that
+holds no version under that title.
 
 **Input:**
 - `2026-03-15_EXAMPLE_TD_Neural-Analysis.docx` (no version)
@@ -465,12 +470,13 @@ documents but are treated as unversioned.
 
 **Expected:**
 - `Neural-Analysis_v2` supersedes `Neural-Analysis_v1`
-- Unversioned document produces no supersedes edge
-- Chain length is 1 (v2->v1), not 2
+- `Neural-Analysis_v1` supersedes the unversioned document
+- The chain has two edges (v2->v1->original)
 
-**Rationale:** Unversioned documents are ambiguous -- they might be the latest
-version or a completely different artifact. Excluding them from chaining avoids
-incorrect supersedes relationships.
+**Rationale:** An unversioned document that was there before the versions is the
+draft they grew from. One that arrives beside an existing chain is ambiguous --
+it might be the latest version or a different artifact -- so it is reported
+rather than archived.
 
 ---
 

@@ -6,7 +6,7 @@ import json
 import pytest
 
 from sage.mcp_server import _vaults
-from sage.models.schemas import BulkLifecycleRequest
+from sage.models.schemas import BulkLifecycleRequest, BulkMetadataRequest, LinkRequest
 from sage.services.batch_ingest import BatchIngestService, FileDescriptor, ParsedMetadataInput
 from tests.sage.test_batch_ingest_endpoint import (
     _client,
@@ -285,6 +285,174 @@ async def test_a_failed_first_entry_keeps_its_path_out_of_inference(vault, tmp_p
     assert [w.reason for w in summary.edge_warnings] == ["duplicate_batch_entry"]
     assert summary.edges_dropped == 0
     assert await _graph(vault) == {"v2.md": ("active", []), "v3.md": ("active", [])}
+
+
+async def _named(vault, summary):
+    """The file names the undetermined-order warnings report, in order."""
+    names = {d.id: name for name, d in (await _documents(vault)).items()}
+    assert {w.reason for w in summary.edge_warnings} <= {"version_order_undetermined"}
+    return sorted(names[w.source] for w in summary.edge_warnings)
+
+
+def _versions(tmp_path, *labels):
+    return [_file(tmp_path, f"Report_{label}.md", label) for label in labels]
+
+
+async def test_unversioned_file_beside_a_chain_does_not_fork_it(vault, tmp_path):
+    await _batch(vault, *_versions(tmp_path, "v1", "v2", "v3"))
+    summary = await _batch(vault, _file(tmp_path, "Report.md"))
+    assert await _graph(vault) == {**CHAIN, "Report.md": ("active", [])}
+    assert "version_order_undetermined" in [w.reason for w in summary.edge_warnings]
+
+
+async def test_an_unversioned_file_left_beside_a_chain_stays_there(vault, tmp_path):
+    late = _file(tmp_path, "Report.md")
+    await _batch(vault, *_versions(tmp_path, "v1", "v2", "v3"))
+    await _batch(vault, late)
+    grown = {
+        **CHAIN,
+        "Report_v3.md": ("archived", ["Report_v2.md"]),
+        "Report_v4.md": ("active", ["Report_v3.md"]),
+        "Report.md": ("active", []),
+    }
+    summary = await _batch(vault, *_versions(tmp_path, "v4"))
+    assert await _graph(vault) == grown
+    assert await _named(vault, summary) == ["Report.md"]
+    summary = await _batch(vault, late)
+    assert [e.code for e in summary.errors] == ["duplicate_content"]
+    assert await _graph(vault) == grown
+    assert await _named(vault, summary) == ["Report.md"]
+
+
+@pytest.mark.parametrize("arrival", ["same-batch", "alone-first", "before-an-unlinked-version"])
+async def test_an_unversioned_file_is_the_original_when_it_came_first(vault, tmp_path, arrival):
+    original = _file(tmp_path, "Report.md")
+    one, two = _versions(tmp_path, "v1", "v2")
+    if arrival == "same-batch":
+        summary = await _batch(vault, original, one, two)
+    elif arrival == "alone-first":
+        await _batch(vault, original)
+        summary = await _batch(vault, one, two)
+    else:
+        await _batch(vault, original)
+        await BatchIngestService().run([one], vault, infer_edges=False)
+        summary = await _batch(vault, two)
+    assert await _graph(vault) == {
+        "Report.md": ("archived", []),
+        "Report_v1.md": ("archived", ["Report.md"]),
+        "Report_v2.md": ("active", ["Report_v1.md"]),
+    }
+    assert not summary.edge_warnings
+
+
+async def test_a_chain_whose_original_was_listed_after_its_first_version_still_grows(
+    vault, tmp_path
+):
+    one, two = _versions(tmp_path, "v1", "v2")
+    await _batch(vault, one, _file(tmp_path, "Report.md"))
+    summary = await _batch(vault, two)
+    assert await _graph(vault) == {
+        "Report.md": ("archived", []),
+        "Report_v1.md": ("archived", ["Report.md"]),
+        "Report_v2.md": ("active", ["Report_v1.md"]),
+    }
+    assert not summary.edge_warnings
+
+
+async def test_a_chain_already_forked_by_an_unversioned_file_takes_no_new_version(vault, tmp_path):
+    await _batch(vault, *_versions(tmp_path, "v1", "v2", "v3"))
+    await BatchIngestService().run([_file(tmp_path, "Report.md")], vault, infer_edges=False)
+    documents = await _documents(vault)
+    await vault.graph_ops_service._create_edge_strict(
+        LinkRequest(
+            source_id=documents["Report_v3.md"].id,
+            target_id=documents["Report.md"].id,
+            edge_type="supersedes",
+            rationale="[version_chain] inferred",
+            rationale_kind="version_chain",
+        )
+    )
+    if (await _documents(vault))["Report.md"].lifecycle_status == "active":
+        await _move(vault, "Report.md", "archive")
+    forked = await _graph(vault)
+    assert forked["Report.md"] == ("archived", [])
+    assert sorted(forked["Report_v3.md"][1]) == ["Report.md", "Report_v2.md"]
+    summary = await _batch(vault, *_versions(tmp_path, "v4"))
+    assert await _graph(vault) == {**forked, "Report_v4.md": ("active", [])}
+    assert await _named(vault, summary) == ["Report.md", "Report_v4.md"]
+
+
+async def test_an_older_version_under_a_late_listed_original_is_left_alone_and_named(
+    vault, tmp_path
+):
+    one, two = _versions(tmp_path, "v1", "v2")
+    await _batch(vault, two, _file(tmp_path, "Report.md"))
+    summary = await _batch(vault, one)
+    assert await _graph(vault) == {
+        "Report.md": ("archived", []),
+        "Report_v2.md": ("active", ["Report.md"]),
+        "Report_v1.md": ("active", []),
+    }
+    assert await _named(vault, summary) == ["Report.md", "Report_v1.md"]
+
+
+@pytest.mark.parametrize(
+    ("chain", "label", "arriving", "expected", "removed", "named"),
+    [
+        (
+            ("v1", "v2", "v3"),
+            "v4",
+            "v5",
+            {
+                "Report_v1.md": ("archived", []),
+                "Report_v2.md": ("archived", ["Report_v1.md"]),
+                "Report_v3.md": ("archived", ["Report_v2.md"]),
+                "Report.md": ("archived", ["Report_v3.md"]),
+                "Report_v5.md": ("active", ["Report.md"]),
+            },
+            0,
+            [],
+        ),
+        (
+            ("v1", "v3"),
+            "v2",
+            "v4",
+            {
+                "Report_v1.md": ("archived", []),
+                "Report.md": ("archived", ["Report_v1.md"]),
+                "Report_v3.md": ("archived", ["Report.md"]),
+                "Report_v4.md": ("active", ["Report_v3.md"]),
+            },
+            1,
+            [],
+        ),
+        (
+            ("v1", "v2", "v3"),
+            "v2",
+            "v4",
+            {**CHAIN, "Report.md": ("active", []), "Report_v4.md": ("active", [])},
+            0,
+            ["Report.md", "Report_v2.md", "Report_v4.md"],
+        ),
+    ],
+    ids=["above-the-head", "between-two-versions", "a-label-the-chain-holds"],
+)
+async def test_a_late_file_given_a_version_label_is_placed_by_it(
+    vault, tmp_path, chain, label, arriving, expected, removed, named
+):
+    await _batch(vault, *_versions(tmp_path, *chain))
+    await BatchIngestService().run([_file(tmp_path, "Report.md")], vault, infer_edges=False)
+    late = (await _documents(vault))["Report.md"]
+    answer = await vault.metadata_service.bulk_update_metadata(
+        BulkMetadataRequest(items=[{"document_id": late.id, "version_label": label}])
+    )
+    assert answer.results[0].status == "success", answer
+    late = (await _documents(vault))["Report.md"]
+    assert (late.version_label, late.lifecycle_status) == (label, "active")
+    summary = await _batch(vault, *_versions(tmp_path, arriving))
+    assert await _graph(vault) == expected
+    assert summary.edges_removed == removed
+    assert await _named(vault, summary) == named
 
 
 # --- Batches that overlap -----------------------------------------------------
