@@ -4,6 +4,9 @@ Verifies the HTTP layer: routing, status codes, error response format,
 and end-to-end request/response contract.
 """
 
+import errno
+import stat
+import tempfile
 from pathlib import Path
 
 import pytest
@@ -886,7 +889,20 @@ async def test_read_projection_404(client):
 # ---------------------------------------------------------------------------
 
 
-async def test_open_document_200(client, monkeypatch, tmp_vault_dir):
+@pytest.fixture
+def opened_copies(tmp_path, monkeypatch):
+    """The directory copies made for the desktop application land in.
+
+    The system temporary directory is pointed here for the test, so a copy is
+    never left in the real one and there is one place to look for leftovers.
+    """
+    directory = tmp_path / "opened"
+    directory.mkdir()
+    monkeypatch.setattr(tempfile, "tempdir", str(directory))
+    return directory
+
+
+async def test_open_document_200(client, monkeypatch, tmp_vault_dir, opened_copies):
     """POST /documents/{id}/open invokes the OS opener and returns 200."""
     calls = []
 
@@ -913,16 +929,17 @@ async def test_open_document_200(client, monkeypatch, tmp_vault_dir):
     assert resp2.status_code == 200
     body = resp2.json()
     assert body["opened"] is True
-    assert body["path"].endswith("test/sample.md")
+    assert Path(body["path"]).name == "sample.md"
 
-    # Subprocess got invoked with the macOS `open` command and the resolved path.
+    # Subprocess got invoked with the macOS `open` command and a file of the
+    # retained source's name.
     assert len(calls) == 1
     invoked = calls[0]
     assert invoked[0] == "open"
-    assert invoked[1].endswith("test/sample.md")
+    assert Path(invoked[1]).name == "sample.md"
 
 
-async def test_open_document_uses_xdg_open_on_linux(client, monkeypatch):
+async def test_open_document_uses_xdg_open_on_linux(client, monkeypatch, opened_copies):
     """On Linux, the endpoint invokes xdg-open."""
     calls = []
 
@@ -1014,7 +1031,9 @@ async def test_open_document_refuses_extension_outside_adapter_allowlist(
     assert calls == []
 
 
-async def test_open_document_extension_match_ignores_case(client, monkeypatch, tmp_vault_dir):
+async def test_open_document_extension_match_ignores_case(
+    client, monkeypatch, tmp_vault_dir, opened_copies
+):
     """An allowlisted extension in another case opens. Control for the refusal."""
     calls = _recording_popen(monkeypatch)
     doc_id = await _ingest_markdown_named(client, tmp_vault_dir, "NOTES.MD")
@@ -1084,7 +1103,7 @@ async def test_open_document_refuses_a_media_extension_even_when_registered(
 
 
 async def test_open_document_allows_the_same_extension_under_a_non_media_type(
-    client, monkeypatch, tmp_vault_dir, png_registered_as
+    client, monkeypatch, tmp_vault_dir, png_registered_as, opened_copies
 ):
     """Control: the refusal above is about media, not about ``.png`` itself."""
     from sage.models.enums import SourceType
@@ -1115,6 +1134,191 @@ async def test_open_document_missing_file_404(client, tmp_vault_dir):
     )
     assert resp2.status_code == 404
     assert resp2.json()["code"] == "content_file_missing"
+
+
+async def _ingest_sample(client) -> dict:
+    resp = await client.post(
+        "/sage_vaults/test_vault/documents",
+        json={"source": "test/sample.md", "source_type": "markdown"},
+    )
+    assert resp.status_code == 201, resp.text
+    return resp.json()["document"]
+
+
+async def test_saving_in_the_opened_application_leaves_the_retained_file(
+    client, monkeypatch, tmp_vault_dir, opened_copies
+):
+    """An application that overwrites the file it was given changes no source."""
+
+    def editor(args, *a, **kw):
+        target = Path(args[1])
+        target.chmod(0o644)
+        target.write_text("saved by the application")
+
+    monkeypatch.setattr("subprocess.Popen", editor)
+    monkeypatch.setattr("sys.platform", "darwin")
+    document = await _ingest_sample(client)
+    retained = tmp_vault_dir / "sources" / document["source_path"]
+    before = retained.read_bytes()
+
+    opened = await client.post(f"/sage_vaults/test_vault/documents/{document['id']}/open")
+
+    assert opened.status_code == 200
+    assert Path(opened.json()["path"]).name == retained.name
+    assert retained.read_bytes() == before
+
+
+async def test_open_hands_the_application_a_read_only_copy(
+    client, monkeypatch, tmp_vault_dir, opened_copies
+):
+    """The opener gets a mode-0444 copy, outside the vault, under the same name."""
+    calls = _recording_popen(monkeypatch)
+    document = await _ingest_sample(client)
+    sources = tmp_vault_dir / "sources"
+    retained = sources / document["source_path"]
+
+    resp = await client.post(f"/sage_vaults/test_vault/documents/{document['id']}/open")
+
+    assert resp.status_code == 200
+    copy = Path(calls[0][1])
+    assert not copy.resolve().is_relative_to(sources.resolve())
+    assert copy.is_relative_to(opened_copies)
+    assert copy.name == retained.name
+    assert copy.read_bytes() == retained.read_bytes()
+    assert stat.S_IMODE(copy.stat().st_mode) == 0o444
+
+
+async def test_open_reports_the_path_it_dispatched(
+    client, monkeypatch, tmp_vault_dir, opened_copies
+):
+    """The response names the file the opener was given, not the retained one."""
+    calls = _recording_popen(monkeypatch)
+    document = await _ingest_sample(client)
+    retained = tmp_vault_dir / "sources" / document["source_path"]
+
+    resp = await client.post(f"/sage_vaults/test_vault/documents/{document['id']}/open")
+
+    path = resp.json()["path"]
+    assert path == calls[0][1]
+    assert Path(path).resolve() != retained.resolve()
+
+
+@pytest.mark.parametrize(
+    ("refusal", "status", "code"),
+    [
+        pytest.param("cloud", 501, "local_open_only", id="cloud-profile"),
+        pytest.param("unknown", 404, "document_not_found", id="unknown-id"),
+        pytest.param("missing", 404, "content_file_missing", id="missing-file"),
+        pytest.param("extension", 400, "open_extension_not_allowed", id="extension"),
+    ],
+)
+async def test_open_refusals_leave_no_copy(
+    client, monkeypatch, tmp_vault_dir, opened_copies, refusal, status, code
+):
+    """A refused open creates neither a file nor a directory."""
+    calls = _recording_popen(monkeypatch)
+    if refusal == "extension":
+        doc_id = await _ingest_markdown_named(client, tmp_vault_dir, "tool.sh")
+    else:
+        document = await _ingest_sample(client)
+        doc_id = document["id"]
+    if refusal == "cloud":
+        monkeypatch.setattr(
+            "sage.mcp_init.get_stack_config", lambda: SageCoreConfig(profile="cloud")
+        )
+    elif refusal == "unknown":
+        doc_id = "deadbeef_nonexistent"
+    elif refusal == "missing":
+        (tmp_vault_dir / "sources" / document["source_path"]).unlink()
+
+    resp = await client.post(f"/sage_vaults/test_vault/documents/{doc_id}/open")
+
+    assert resp.status_code == status
+    assert resp.json()["code"] == code
+    assert calls == []
+    assert list(opened_copies.iterdir()) == []
+
+
+async def _open_reporting_server_errors(app, document_id: str):
+    """Open a document through a transport that returns a 500 instead of raising it."""
+    transport = ASGITransport(app=app, raise_app_exceptions=False)
+    async with AsyncClient(transport=transport, base_url="http://test") as raw:
+        return await raw.post(f"/sage_vaults/test_vault/documents/{document_id}/open")
+
+
+async def test_open_removes_its_directory_when_the_copy_fails(
+    app, client, monkeypatch, opened_copies
+):
+    """A copy that cannot be made leaves nothing behind and starts no application."""
+    calls = _recording_popen(monkeypatch)
+    document = await _ingest_sample(client)
+
+    def full_disk(*args, **kwargs):
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+    monkeypatch.setattr("shutil.copyfile", full_disk)
+
+    resp = await _open_reporting_server_errors(app, document["id"])
+
+    assert resp.status_code == 500
+    assert calls == []
+    assert list(opened_copies.iterdir()) == []
+
+
+async def test_open_reports_a_source_that_vanished_as_missing(
+    app, client, monkeypatch, opened_copies
+):
+    """A retained file that goes away before the copy is a missing file."""
+    calls = _recording_popen(monkeypatch)
+    document = await _ingest_sample(client)
+
+    def vanished(*args, **kwargs):
+        raise FileNotFoundError(errno.ENOENT, "No such file or directory")
+
+    monkeypatch.setattr("shutil.copyfile", vanished)
+
+    resp = await _open_reporting_server_errors(app, document["id"])
+
+    assert resp.status_code == 404
+    assert resp.json()["code"] == "content_file_missing"
+    assert calls == []
+    assert list(opened_copies.iterdir()) == []
+
+
+async def test_open_does_not_blame_the_vault_for_a_missing_temporary_directory(
+    app, client, monkeypatch, opened_copies
+):
+    """A missing temporary directory is the server's fault, not a missing source."""
+    calls = _recording_popen(monkeypatch)
+    document = await _ingest_sample(client)
+
+    def no_temporary_directory(*args, **kwargs):
+        raise FileNotFoundError(errno.ENOENT, "No such file or directory")
+
+    monkeypatch.setattr("tempfile.mkdtemp", no_temporary_directory)
+
+    resp = await _open_reporting_server_errors(app, document["id"])
+
+    assert resp.status_code == 500
+    assert calls == []
+
+
+async def test_open_on_windows_hands_startfile_the_copy(
+    client, monkeypatch, tmp_vault_dir, opened_copies
+):
+    """The Windows launch branch is given the copy as well."""
+    calls = []
+    document = await _ingest_sample(client)
+    sources = tmp_vault_dir / "sources"
+    monkeypatch.setattr("os.startfile", calls.append, raising=False)
+    monkeypatch.setattr("sys.platform", "win32")
+
+    resp = await client.post(f"/sage_vaults/test_vault/documents/{document['id']}/open")
+
+    assert resp.status_code == 200
+    assert len(calls) == 1
+    assert not Path(calls[0]).resolve().is_relative_to(sources.resolve())
+    assert Path(calls[0]).name == "sample.md"
 
 
 async def test_open_document_gated_under_cloud_profile(client, monkeypatch):
