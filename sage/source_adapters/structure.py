@@ -338,7 +338,8 @@ def _native(path: Path, limits: FactLimits, limitations: list[str]) -> Iterator[
         return
     if suffix in {".csv", ".tsv"}:
         with path.open(encoding="utf-8-sig", newline="") as source:
-            reader = csv.reader(source, delimiter="\t" if suffix == ".tsv" else ",", strict=True)
+            lines = (line.replace("\x00", "") for line in source)
+            reader = csv.reader(lines, delimiter="\t" if suffix == ".tsv" else ",", strict=True)
             order = 0
             for row_index in range(limits.max_rows):
                 line = reader.line_num + 1

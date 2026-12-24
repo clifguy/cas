@@ -393,6 +393,9 @@ class DocxAdapter(SourceAdapter):
 
         is_template = source_path.suffix.lower() == ".dotx"
         doc = self._open_document(source_path, is_template)
+        # A document part whose root is another element has no ``body`` to ask for.
+        if getattr(doc.element, "body", None) is None:
+            raise SourceReadError(f"Document has no body: {source_path}")
         style_id_to_name = self._build_style_id_to_name(doc)
 
         # Initialize numbering engine

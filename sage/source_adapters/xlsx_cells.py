@@ -52,6 +52,12 @@ def cells(path: Path, metadata: dict | None = None) -> Iterator[WorkbookCell]:
         workbook = load_workbook(path, read_only=True, data_only=False, keep_links=False)
     except (BadZipFile, InvalidFileException, KeyError, ValueError) as exc:
         raise SourceReadError(f"Cannot open workbook {path}: {exc}") from exc
+    except OSError as exc:
+        # openpyxl raises a bare OSError for a package with no workbook in it;
+        # an error from the disk carries its number.
+        if exc.errno is not None:
+            raise
+        raise SourceReadError(f"Cannot open workbook {path}: {exc}") from exc
     if metadata is not None:
         metadata.update(
             sheet_names=workbook.sheetnames,

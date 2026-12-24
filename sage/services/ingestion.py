@@ -13,6 +13,7 @@ import asyncio
 import contextlib
 import contextvars
 import dataclasses
+import errno
 import functools
 import hashlib
 import hmac
@@ -791,6 +792,30 @@ _PATH_BOUND_READ_FAULTS: tuple[type[OSError], ...] = (
     IsADirectoryError,
     NotADirectoryError,
 )
+
+
+#: The file errors that say the named source is missing, is a directory, or may
+#: not be read.
+_UNREADABLE_SOURCE_ERRNOS: frozenset[int] = frozenset(
+    {errno.ENOENT, errno.ENOTDIR, errno.EISDIR, errno.EACCES, errno.EPERM}
+)
+
+
+def _hash_delivered_source(source_path: Path, reported_source: str) -> str:
+    """Hash a caller's file, refusing one that is not a readable file.
+
+    A path that is missing, is a directory or may not be read is the caller's to
+    correct, and is refused under the spelling the caller used. Any other file
+    error is this server's and passes unchanged.
+    """
+    from sage.vault_source_binding import hash_file
+
+    try:
+        return hash_file(source_path)
+    except OSError as exc:
+        if exc.errno in _UNREADABLE_SOURCE_ERRNOS:
+            raise SourceFileNotFoundError(reported_source) from exc
+        raise
 
 
 def _carries_hash(doc: Document, content_hash: str) -> bool:
@@ -2437,7 +2462,6 @@ class IngestionService:
         source_input = Path(request.source)
 
         from sage.mcp_init import get_stack_config, resolve_stack_vault_source_store
-        from sage.vault_source_binding import hash_file
 
         vault_source_store = resolve_stack_vault_source_store(get_stack_config())
 
@@ -2491,7 +2515,7 @@ class IngestionService:
                 if not source_input.exists():
                     raise SourceFileNotFoundError(reported_source)
                 source_path = source_input.resolve()
-                delivered_hash = hash_file(source_path)
+                delivered_hash = _hash_delivered_source(source_path, reported_source)
             else:
                 # Relative source: a vault-relative path into the store. When the
                 # bytes are present on the local tree, retain in place / upload as
@@ -2504,7 +2528,7 @@ class IngestionService:
                 )
                 if local_source is not None:
                     source_path = local_source
-                    delivered_hash = hash_file(source_path)
+                    delivered_hash = _hash_delivered_source(source_path, reported_source)
                 elif vault_source_store.source_exists(
                     self._config.vault.id, storage_root, request.source
                 ):
@@ -3231,7 +3255,6 @@ class IngestionService:
         verdict come back null rather than guessed.
         """
         from sage.mcp_init import get_stack_config, resolve_stack_vault_source_store
-        from sage.vault_source_binding import hash_file
 
         storage_root = Path(self._config.vault.storage_root).expanduser().resolve()
         source_input = Path(request.source)
@@ -3247,14 +3270,14 @@ class IngestionService:
             if not source_input.exists():
                 raise SourceFileNotFoundError(reported_source)
             source_path = source_input.resolve()
-            delivered_hash = hash_file(source_path)
+            delivered_hash = _hash_delivered_source(source_path, reported_source)
         else:
             local_candidate = self._contained_local_source(
                 vault_source_store, storage_root, request.source, reported_source
             )
             if local_candidate is not None:
                 source_path = local_candidate
-                delivered_hash = hash_file(source_path)
+                delivered_hash = _hash_delivered_source(source_path, reported_source)
             elif vault_source_store.source_exists(
                 self._config.vault.id, storage_root, request.source
             ):
