@@ -118,6 +118,17 @@ async def test_ad_326_pages_that_recognition_read_are_not_named(tmp_path):
     assert result.projection_complete is not False
 
 
+async def test_ad_326_the_source_says_which_pages_hold_something(tmp_path, monkeypatch):
+    """AD-326: Recognition can turn a blank page into an image of one, which is not named."""
+
+    def recognized(path, page_limit):
+        return pdf_adapter._Extraction(["words", "", ""], [], None, 3, [2, 3], set())
+
+    monkeypatch.setattr(pdf_adapter, "_ocr_and_extract", recognized)
+    path = pdf(tmp_path / "a.pdf", "scan", "blank", "scan")
+    assert await _limitations(path) == ["pages_without_text: 3"]
+
+
 async def test_ad_326_pages_past_the_limit_are_reported(tmp_path):
     """AD-326: Pages past max_pages are reported, and not read for anything else."""
     path = pdf(tmp_path / "a.pdf", "one", "scan")
