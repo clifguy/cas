@@ -25,8 +25,11 @@ covers, or for a footnotes or endnotes part that does not parse. A PowerPoint de
 shares `equations_not_extracted`, `diagrams_not_extracted`,
 `embedded_objects_not_extracted` and `comments_not_extracted`, and adds
 `chart_data_not_extracted`, for a chart whose title alone is read, and `max_slides`,
-for slides past the configured limit. What an adapter leaves out by rule, listed in
-its module, is not reported.
+for slides past the configured limit. A PDF has `form_values_not_extracted`,
+`annotations_not_extracted`, `max_pages`, for pages past the configured limit, and an
+entry that names by number the pages that hold content and gave no text, as in
+`pages_without_text: 2, 5-7`; a list that would not fit ends with how many more there
+are. What an adapter leaves out by rule, listed in its module, is not reported.
 
 `begin_processing_attempt` increments a durable document fence without changing served
 artifacts or their dimension generations. `publish_processing` checks that fence under

@@ -6,16 +6,20 @@ summary: >-
   it. A Word heading's number is the one Word shows, whether its list is set on the paragraph or on
   its style, and a numbered heading paragraph without text is no longer a heading.
   The PowerPoint adapter reads a shape stored in a compatibility wrapper, once, and chart titles.
-  Both adapters name in processing_coverage the content they do not read. A document that held such
-  content used to be reported complete, except a deck cut at its slide limit, which was already
-  reported as limited and now names the limit, max_slides.
+  The Word, PowerPoint and PDF adapters name in processing_coverage the content they do not read. For
+  a PDF that is each page that holds content and gave no text, and form values and annotations. A
+  document that held such content used to be reported complete, except a deck cut at its slide limit
+  and a PDF cut at its page limit, which were already reported as limited and now name the limit,
+  max_slides or max_pages.
   No field, parameter, status or error code is added. The two readings of a document cannot be served
   side by side, so there was no deprecation to offer.
 for_callers: >-
-  The projection coverage of a Word or PowerPoint document can now be limited: its limitations name
-  content that was not read, such as equations_not_extracted, headers_and_footers_not_extracted or
-  chart_data_not_extracted. A document of these formats ingested earlier keeps its text, passages,
-  coverage and abstract until it is processed again. Until then recompute_pipeline without a reason is
+  The projection coverage of a Word, PowerPoint or PDF document can now be limited: its limitations
+  name content that was not read, such as equations_not_extracted, headers_and_footers_not_extracted,
+  chart_data_not_extracted or form_values_not_extracted. In pages_without_text the page numbers follow
+  the name, as in "pages_without_text: 2, 5-7", so match its start. A document of these formats
+  ingested earlier keeps its text, passages, coverage and abstract until it is processed again. Until
+  then recompute_pipeline without a reason is
   refused as processing_allowance_unavailable, allowance embedding, reason changed, and so is a forced
   ingest, unless it names a config with another effect, which counts as a decision to process again.
   Call recompute_pipeline with a reprocessing_decision to give the document its new text, passages and

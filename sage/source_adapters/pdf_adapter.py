@@ -11,6 +11,11 @@ same code path as a native-text PDF. The OCR dependency lives in the
 optional `[ocr]` extra (`pip install -e ".[ocr]"`) and requires the
 `tesseract` and `ghostscript` system binaries.
 
+A page that holds content no text was read from is named in the projection's
+limitations, as are form values and annotations, which are not read. Left out
+without a report: a blank page, rules and backgrounds, a picture on a page that
+has text, links, and signature fields.
+
 Computes SHA-256 of raw PDF bytes for content_hash (the source PDF is
 the document's identity, not the OCR derivative).
 """
@@ -25,12 +30,15 @@ import sys
 import tempfile
 import threading
 from collections.abc import Iterator
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from functools import partial
 from pathlib import Path
 
 import pdfplumber
 import pypdf
+from pdfminer.pdftypes import int_value, stream_value
+from pypdf.generic import ArrayObject
 
 from sage.adapters.interfaces import HEADING_PATH_SEPARATOR
 from sage.source_adapters._ocr import get_ocr_executor, ocr_tempdir_off_tmp
@@ -114,6 +122,21 @@ def _suppressed_pdf_noise() -> Iterator[None]:
         sys.stderr = saved_stderr
         pdfminer_logger.setLevel(original_pdfminer_level)
         pypdf_logger.setLevel(original_pypdf_level)
+
+
+@dataclass
+class _Extraction:
+    """What reading a PDF's first pages gives."""
+
+    page_texts: list[str]
+    # Outline entries as (level, title, page index).
+    outline: list[tuple[int, str, int]]
+    info_title: str | None
+    page_count: int
+    # Pages, from 1, that hold content no text was read from.
+    unread_pages: list[int]
+    # Other kinds of content that no text was read from.
+    unread_kinds: set[str]
 
 
 def _flatten_outline(
@@ -214,6 +237,71 @@ def _build_outline_headings(
     return headings
 
 
+def _holds_unread_content(page: pdfplumber.page.Page) -> bool:
+    """Whether a page that gave no text holds something that may be text.
+
+    An image may be a scan, and curves may be lettering drawn as outlines. Lines
+    and rectangles are rules, borders and backgrounds. A content stream that
+    decodes to nothing is damaged: a blank page has none, or an empty one.
+    """
+    if page.images or page.curves or any(not c["text"].isspace() for c in page.chars):
+        return True
+    return any(
+        stream.get_data() == b"" and int_value(stream.attrs.get("Length", 0)) > 0
+        for stream in map(stream_value, page.page_obj.contents)
+    )
+
+
+def _has_form_values(reader: pypdf.PdfReader) -> bool:
+    """Whether a form field holds a value. A page's text does not include them."""
+    try:
+        fields = reader.get_fields() or {}
+        values = [f.value for f in fields.values() if f.get("/FT") != "/Sig"]
+    except Exception:
+        return True
+    return any(v not in (None, []) and str(v).strip() not in ("", "/Off") for v in values)
+
+
+# Annotations that carry no text of their own.
+_TEXTLESS_ANNOTATIONS = {"/Link", "/Widget", "/Popup"}
+
+
+def _has_annotation_text(reader: pypdf.PdfReader, pages: int) -> bool:
+    """Whether a note or typed annotation on the first ``pages`` pages holds text."""
+    for number in range(pages):
+        try:
+            annotations = list(reader.pages[number].get("/Annots", ArrayObject()).get_object())
+        except Exception:  # noqa: S112 -- a damaged list hides no other page's
+            continue
+        for annotation in annotations:
+            try:
+                fields = annotation.get_object()
+                if fields.get("/Subtype") not in _TEXTLESS_ANNOTATIONS:
+                    if str(fields.get("/Contents") or "").strip():
+                        return True
+            except Exception:  # noqa: S112 -- a damaged annotation hides no other
+                continue
+    return False
+
+
+def _page_ranges(pages: list[int], limit: int = 460) -> str:
+    """Page numbers as compact ranges, cut off, and saying so, past ``limit``."""
+    ranges: list[tuple[int, int]] = []
+    for page in pages:
+        if ranges and ranges[-1][1] == page - 1:
+            ranges[-1] = (ranges[-1][0], page)
+        else:
+            ranges.append((page, page))
+    text = ""
+    for position, (first, last) in enumerate(ranges):
+        item = str(first) if first == last else f"{first}-{last}"
+        if len(text) + len(item) + 2 > limit:
+            left = sum(b - a + 1 for a, b in ranges[position:])
+            return f"{text} and {left} more"
+        text = f"{text}, {item}" if text else item
+    return text
+
+
 def _resolve_title(
     info_title: str | None,
     outline_entries: list[tuple[int, str, int]],
@@ -254,14 +342,10 @@ def _extract_info_title(reader: pypdf.PdfReader) -> str | None:
         return None
 
 
-def _extract_from_path(
-    path: Path, max_pages: int
-) -> tuple[list[str], list[tuple[int, str, int]], str | None, int, int]:
+def _extract_from_path(path: Path, max_pages: int) -> _Extraction:
     """Run the pypdf + pdfplumber extraction pipeline against a PDF on disk.
 
-    Returns (page_texts, outline_entries, info_title, actual_page_count,
-    pages_extracted). Shared by the native-text path and the post-OCR
-    re-extraction path.
+    Shared by the native-text path and the post-OCR re-extraction path.
     """
     with _suppress_pdf_noise():
         try:
@@ -290,30 +374,40 @@ def _extract_from_path(
 
         pages_extracted = min(actual_page_count, max_pages)
 
-        page_texts: list[str] = []
+        read = _Extraction([], outline_entries, info_title, actual_page_count, [], set())
+        if _has_form_values(reader):
+            read.unread_kinds.add("form_values_not_extracted")
+        if _has_annotation_text(reader, pages_extracted):
+            read.unread_kinds.add("annotations_not_extracted")
+
         if pages_extracted > 0:
             try:
                 with pdfplumber.open(str(path)) as pdf:
                     for i in range(pages_extracted):
+                        text = ""
                         try:
                             page = pdf.pages[i]
                             try:
-                                pt = page.extract_text() or ""
+                                # PostgreSQL text and JSONB cannot represent U+0000.
+                                # Normalize before deriving headings or discovery
+                                # evidence, on both the native and post-OCR paths.
+                                text = _decode_safe_cid(page.extract_text() or "")
+                                text = text.replace("\x00", "")
+                                unread = not text.strip() and _holds_unread_content(page)
                             finally:
                                 # The page caches its whole layout, which would
                                 # otherwise stay in memory until the file closes.
                                 page.close()
                         except Exception:
-                            pt = ""
-                        # PostgreSQL text and JSONB cannot represent U+0000. Normalize
-                        # before deriving headings or discovery evidence, on both
-                        # the native and post-OCR extraction paths.
-                        page_texts.append(_decode_safe_cid(pt).replace("\x00", ""))
+                            unread = not text.strip()
+                        read.page_texts.append(text)
+                        if unread:
+                            read.unread_pages.append(i + 1)
             except Exception as e:
                 error = ValueError if isinstance(e, OSError) else SourceReadError
                 raise error(f"Failed to extract text from PDF {path}: {e}") from e
 
-    return page_texts, outline_entries, info_title, actual_page_count, pages_extracted
+    return read
 
 
 def _ocr_to_tempfile(source_path: Path, page_limit: int) -> Path:
@@ -385,9 +479,7 @@ def _ocr_to_tempfile(source_path: Path, page_limit: int) -> Path:
     return Path(out.name)
 
 
-def _ocr_and_extract(
-    source_path: Path, page_limit: int
-) -> tuple[list[str], list[tuple[int, str, int]], str | None, int, int]:
+def _ocr_and_extract(source_path: Path, page_limit: int) -> _Extraction:
     """OCR ``source_path`` and re-extract from the OCR output, in one call.
 
     Runs the whole blocking scanned-branch sequence -- OCR to a tempfile, then
@@ -439,7 +531,8 @@ class PdfAdapter(SourceAdapter):
     # fall to the entry before them.
     # 0.8.0: strip NUL from extracted text, outline and info titles before
     # deriving persisted projections and discovery evidence.
-    VERSION = "0.8.0"
+    # 0.9.0: pages, form values and annotations that gave no text are reported.
+    VERSION = "0.9.0"
     EXTENSIONS = [".pdf"]
 
     def check_config(self, config: dict | None) -> None:
@@ -460,94 +553,52 @@ class PdfAdapter(SourceAdapter):
         content_hash = hashlib.sha256(raw_bytes).hexdigest()
         source_mtime = datetime.fromtimestamp(source_path.stat().st_mtime, tz=timezone.utc)
 
-        (
-            page_texts,
-            outline_entries,
-            info_title,
-            actual_page_count,
-            pages_extracted,
-        ) = _extract_from_path(source_path, max_pages)
+        read = _extract_from_path(source_path, max_pages)
+        page_count, pages_extracted = read.page_count, len(read.page_texts)
+        unread_pages = read.unread_pages
+        # What the file holds beside its pages' text, read before OCR rewrites it.
+        limitations = sorted(read.unread_kinds)
 
-        truncated = pages_extracted < actual_page_count
-        total_chars = sum(len(p.strip()) for p in page_texts)
-        is_scanned = pages_extracted > 0 and total_chars == 0
+        def text_of(extraction: _Extraction) -> str:
+            return "\n\n".join(p.strip() for p in extraction.page_texts if p.strip())
 
         adapter_tags: list[str] = []
-        full_text: str
-        headings: list[HeadingNode]
-        preamble = ""
-
-        if is_scanned:
+        full_text = text_of(read)
+        if pages_extracted > 0 and not full_text:
             # OCR is blocking; dispatch it (and the post-OCR re-extraction) to
             # the dedicated OCR thread so a large scan never stalls the event
             # loop -- and with it the container liveness probe -- mid-ingest.
-            loop = asyncio.get_running_loop()
-            (
-                page_texts,
-                outline_entries,
-                info_title,
-                _ocr_page_count,
-                _ocr_pages_extracted,
-            ) = await loop.run_in_executor(
+            read = await asyncio.get_running_loop().run_in_executor(
                 get_ocr_executor(), _ocr_and_extract, source_path, pages_extracted
             )
+            full_text = text_of(read)
+            adapter_tags.append("pdf:ocr_applied" if full_text else "pdf:ocr_no_text")
+            # OCR can turn a blank page into an image of one, so the source says
+            # which pages held content.
+            recovered = {n for n, p in enumerate(read.page_texts, start=1) if p.strip()}
+            unread_pages = [n for n in unread_pages if n not in recovered]
 
-            total_chars = sum(len(p.strip()) for p in page_texts)
-            if total_chars > 0:
-                adapter_tags.append("pdf:ocr_applied")
-                full_text = "\n\n".join(p.strip() for p in page_texts if p.strip())
-                if outline_entries:
-                    headings = _build_outline_headings(outline_entries, page_texts, pages_extracted)
-                    preamble = _outline_preamble(outline_entries, page_texts, pages_extracted)
-                    adapter_tags.append("pdf:has_outline")
-                else:
-                    title_for_heading = _resolve_title(
-                        info_title, outline_entries, page_texts, source_path
-                    )
-                    headings = [
-                        HeadingNode(
-                            level=1,
-                            text=title_for_heading,
-                            path=title_for_heading,
-                            content=full_text,
-                        )
-                    ]
-            else:
-                adapter_tags.append("pdf:ocr_no_text")
-                full_text = ""
-                headings = []
-        elif pages_extracted == 0:
-            full_text = ""
-            headings = []
-        else:
-            full_text = "\n\n".join(p.strip() for p in page_texts if p.strip())
-            if outline_entries:
-                headings = _build_outline_headings(outline_entries, page_texts, pages_extracted)
-                preamble = _outline_preamble(outline_entries, page_texts, pages_extracted)
-                adapter_tags.append("pdf:has_outline")
-            else:
-                title_for_heading = _resolve_title(
-                    info_title, outline_entries, page_texts, source_path
-                )
-                headings = [
-                    HeadingNode(
-                        level=1,
-                        text=title_for_heading,
-                        path=title_for_heading,
-                        content=full_text,
-                    )
-                ]
+        title = _resolve_title(read.info_title, read.outline, read.page_texts, source_path)
+        headings: list[HeadingNode] = []
+        preamble = ""
+        if full_text and read.outline:
+            headings = _build_outline_headings(read.outline, read.page_texts, pages_extracted)
+            preamble = _outline_preamble(read.outline, read.page_texts, pages_extracted)
+            adapter_tags.append("pdf:has_outline")
+        elif full_text:
+            headings = [HeadingNode(level=1, text=title, path=title, content=full_text)]
 
-        if truncated:
+        if pages_extracted < page_count:
             adapter_tags.append("pdf:truncated")
-
-        title = _resolve_title(info_title, outline_entries, page_texts, source_path)
+            limitations.append("max_pages")
+        if unread_pages:
+            limitations.append(f"pages_without_text: {_page_ranges(unread_pages)}")
 
         metadata: dict = {
             "source_modified_at": source_mtime.isoformat(),
-            "page_count": actual_page_count,
+            "page_count": page_count,
             "pages_extracted": pages_extracted,
-            "has_outline": bool(outline_entries),
+            "has_outline": bool(read.outline),
         }
         if adapter_tags:
             metadata["adapter_tags"] = adapter_tags
@@ -561,4 +612,6 @@ class PdfAdapter(SourceAdapter):
             title=title,
             metadata=metadata,
             preamble=preamble,
+            projection_complete=not limitations,
+            projection_limitations=tuple(limitations),
         )
