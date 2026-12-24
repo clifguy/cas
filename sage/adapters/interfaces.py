@@ -369,6 +369,7 @@ class ContentStore(ABC):
         indexing_complete: bool = True,
         text_repair: bool = False,
         expected_abstract: str | None = None,
+        expected_version_token: str | None = None,
     ) -> bool:
         """Atomically publish evidence and artifacts, refusing stale attempts.
 
@@ -379,6 +380,8 @@ class ContentStore(ABC):
         Any replacement without quality invalidates prior quality.
         Text repair requires an expected prior abstract, changes no processing
         evidence or generation, and refuses a stale text/attempt snapshot.
+        With expected_version_token, a document whose version is no longer that
+        one is refused as a stale attempt is.
         """
         raise NotImplementedError
 

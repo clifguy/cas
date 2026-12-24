@@ -1030,6 +1030,7 @@ class PostgresContentStore(ContentStore):
         indexing_complete: bool = True,
         text_repair: bool = False,
         expected_abstract: str | None = None,
+        expected_version_token: str | None = None,
     ) -> bool:
         """Commit artifact replacements and their evidence together under a database fence.
 
@@ -1097,8 +1098,9 @@ class PostgresContentStore(ContentStore):
                 "semantic_abstract "
                 "FROM documents "
                 "WHERE id = %s AND "
-                "COALESCE((processing_coverage->>'attempt')::bigint, 0) = %s FOR UPDATE",
-                (document_id, attempt),
+                "COALESCE((processing_coverage->>'attempt')::bigint, 0) = %s AND "
+                "version_token = COALESCE(%s::bigint, version_token) FOR UPDATE",
+                (document_id, attempt, expected_version_token),
             )
             row = await cur.fetchone()
             if row is None or (text_repair and row[3] != expected_abstract):

@@ -163,6 +163,7 @@ class StubContentStore(ContentStore):
         indexing_complete: bool = True,
         text_repair: bool = False,
         expected_abstract: str | None = None,
+        expected_version_token: str | None = None,
     ) -> bool:
         if text_repair and (
             dimensions
@@ -185,6 +186,7 @@ class StubContentStore(ContentStore):
                 indexing_complete=indexing_complete,
                 text_repair=text_repair,
                 expected_abstract=expected_abstract,
+                expected_version_token=expected_version_token,
             )
             if published:
                 if chunks is not None:
@@ -193,8 +195,10 @@ class StubContentStore(ContentStore):
                     self._surfaces[document_id] = surface
             return published
         doc = await self._processing_store.get_document(document_id)
-        if doc.processing_coverage.attempt != attempt or (
-            text_repair and doc.semantic_abstract != expected_abstract
+        if (
+            doc.processing_coverage.attempt != attempt
+            or (text_repair and doc.semantic_abstract != expected_abstract)
+            or (expected_version_token is not None and doc.version_token != expected_version_token)
         ):
             return False
         if abstraction_quality is not None:

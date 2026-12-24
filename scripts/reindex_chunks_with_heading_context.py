@@ -18,10 +18,13 @@ Usage::
     .venv/bin/python -m scripts.reindex_chunks_with_heading_context VAULT_ID --execute \
         --reprocessing-decision "Owner requested expanded selection"
 
-Only an explicit execute invocation writes. Publications use the current durable
-attempt fence, so a concurrent newer generation rejects stale work. A document
-whose abstract is pending or running is named and skipped, because rewriting its
-passages would discard that work; run the script again once it has settled.
+Only an explicit execute invocation writes. Each document is read again when the
+script reaches it, and is taken over and written only as it was read. One that is
+edited, archived or processed by other work after that read is named and skipped,
+and nothing of the other change is undone. So is one whose abstract is pending or
+running, or whose passages have an accepted rebuild that has not finished. A skip is
+not a failure: run the script again once the other work has settled, and use
+recompute_pipeline to finish a rebuild that failed.
 """
 
 from __future__ import annotations
@@ -32,10 +35,10 @@ import sys
 from collections.abc import Awaitable, Callable
 from datetime import datetime, timedelta, timezone
 
-from sage.adapters.interfaces import AbstractionUnderwayError
+from sage.adapters.interfaces import AbstractionUnderwayError, ProcessingOvertakenError
 from sage.mcp_init import bind_process_stack_config, initialize_services
 from sage.models.schemas import Document
-from sage.services.selective_embedding import reindex_passages
+from sage.services.selective_embedding import StaleAttemptError, reindex_passages
 from sage.vault_management import load_vault_config_by_id
 
 
@@ -99,10 +102,21 @@ async def reindex_with_services(
     print("\nApplying...")
     started = datetime.now(timezone.utc)
     n_done = 0
-    n_spared = 0
-    for i, (doc, _expected_chunks) in enumerate(plan, 1):
+    n_skipped = 0
+    for i, (planned, _expected_chunks) in enumerate(plan, 1):
+        # The row before the passages: if a rebuild publishes between the two reads,
+        # the row is the older one and the write is refused.
+        doc = await graph.get_document(planned.id)
+        if doc is None:
+            n_skipped += 1
+            print(
+                f"[{i:4d}/{len(plan)}]  {planned.id}  {_truncate(planned.title, 40):40s}  "
+                f"skipped: the document no longer exists"
+            )
+            continue
         chunks = await store.get_all_chunks(doc.id)
         if not chunks:
+            n_skipped += 1
             # Could happen if chunks were removed between plan and apply.
             print(f"[{i:4d}/{len(plan)}]  {doc.id}  {_truncate(doc.title, 40):40s}  (no chunks)")
             continue
@@ -116,9 +130,10 @@ async def reindex_with_services(
                 configuration=await configuration_for(doc),
                 decision=reprocessing_decision,
                 spare_abstraction=True,
+                unchanged_since_read=True,
             )
-        except AbstractionUnderwayError as exc:
-            n_spared += 1
+        except (AbstractionUnderwayError, ProcessingOvertakenError, StaleAttemptError) as exc:
+            n_skipped += 1
             print(f"[{i:4d}/{len(plan)}]  {doc.id}  {_truncate(doc.title, 40):40s}  skipped: {exc}")
             continue
 
@@ -131,9 +146,14 @@ async def reindex_with_services(
 
     elapsed = datetime.now(timezone.utc) - started
     print(
-        f"\nDone. {n_done} document(s) re-indexed, {n_spared} skipped with an abstract "
-        f"pending or running, in {elapsed.total_seconds():.1f}s."
+        f"\nDone. {n_done} document(s) re-indexed, {n_skipped} skipped, "
+        f"in {elapsed.total_seconds():.1f}s."
     )
+    if n_skipped:
+        print(
+            "Run this again once the other work on the skipped documents has settled. "
+            "recompute_pipeline finishes a rebuild that failed."
+        )
 
     # Reclaim the dead-tuple bloat the bulk re-index above generated: each
     # index_chunks call is a delete-then-insert, and optimize's VACUUM
