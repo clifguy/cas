@@ -28,7 +28,8 @@ order exactly where position is unknowable instead of scrambling.
 Scope excludes rendering slides to images and offers no visual-fidelity
 guarantee. This adapter recovers text and structure; a deck whose meaning
 lives entirely in an unlabeled diagram projects thin, which is the
-expected outcome rather than a defect.
+expected outcome rather than a defect. Content that is not read is named in
+the projection's limitations, except pictures, which are not reported.
 
 Computes SHA-256 of raw source bytes for content_hash.
 """
@@ -44,8 +45,10 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from lxml import etree
 from pptx import Presentation
 from pptx.enum.shapes import MSO_SHAPE_TYPE
+from pptx.oxml import parse_xml
 
 from sage.adapters.interfaces import HEADING_PATH_SEPARATOR
 from sage.source_adapters.base import (
@@ -94,6 +97,83 @@ _DEFAULT_MAX_SLIDES = 500
 _MAX_INFERRED_TITLE_CHARS = 120
 
 _ADAPTER_TAG_PREFIXES = ["pptx:"]
+
+
+_MC = "{http://schemas.openxmlformats.org/markup-compatibility/2006}"
+_R_ID = "{http://schemas.openxmlformats.org/officeDocument/2006/relationships}id"
+
+# Content of a graphic frame that no text is read from, by a part of its type.
+_UNREAD_GRAPHICS = (
+    ("/chart", "chart_data_not_extracted"),
+    ("/diagram", "diagrams_not_extracted"),
+    ("/ole", "embedded_objects_not_extracted"),
+)
+
+
+def _local(element) -> str:
+    return etree.QName(element.tag).localname if isinstance(element.tag, str) else ""
+
+
+def _unwrap_alternates(tree) -> None:
+    """Replace each compatibility wrapper around a shape by the branch that is read.
+
+    PowerPoint wraps a shape that needs a newer reader, an equation's text box
+    for one, together with an older copy. The library passes over the wrapper
+    and so over the shape. The first branch is the shape as authored; the older
+    copy is usually a picture. Exactly one of them is kept, in memory only.
+    """
+    for wrapper in list(tree.iter(f"{_MC}AlternateContent")):
+        parent = wrapper.getparent()
+        if _local(parent) not in ("spTree", "grpSp"):
+            continue
+        branches = wrapper.findall(f"{_MC}Choice") or wrapper.findall(f"{_MC}Fallback")
+        for shape in list(branches[0]) if branches else ():
+            wrapper.addprevious(shape)
+        parent.remove(wrapper)
+
+
+def _chart_title(root) -> str:
+    """The title drawn on a chart, in the older or the newer chart format."""
+    for title in root.iterfind("{*}chart/{*}title"):
+        text = title.find("{*}tx")
+        if text is None:
+            continue
+        lines = [
+            "".join(t.text or "" for t in paragraph.iter("{*}t")) for paragraph in text.iter("{*}p")
+        ]
+        # A title taken from a cell is stored as the value last read from it.
+        lines = lines or [v.text or "" for v in text.iter("{*}v")]
+        return " ".join(line.strip() for line in lines if line.strip())
+    return ""
+
+
+def _render_graphic(shape) -> list[str]:
+    """What a graphic frame other than a table says: a chart's title."""
+    for chart in shape._element.iter("{*}chart"):
+        relation = chart.get(_R_ID)
+        if relation is None:
+            continue
+        try:
+            part = shape.part.related_part(relation)
+            root = getattr(part, "_element", None)
+            title = _chart_title(root if root is not None else parse_xml(part.blob))
+        except KeyError, ValueError, etree.XMLSyntaxError:
+            title = ""
+        return [title] if title else []
+    return []
+
+
+def _unread(tree) -> set[str]:
+    """The kinds of content under a slide's or its notes' shape tree left unread."""
+    kinds: set[str] = set()
+    for element in tree.iter():
+        tag = _local(element)
+        if tag == "oMath":
+            kinds.add("equations_not_extracted")
+        elif tag == "graphicData":
+            uri = element.get("uri", "")
+            kinds.update(kind for part, kind in _UNREAD_GRAPHICS if part in uri)
+    return kinds
 
 
 def _shape_position(shape) -> tuple[int, int] | None:
@@ -176,8 +256,9 @@ def _render_shape(shape) -> list[str]:
         if text:
             return [text]
 
+    lines = _render_graphic(shape)
     alt = _alt_text(shape)
-    return [alt] if alt else []
+    return [*lines, alt] if alt and alt not in lines else lines
 
 
 def _title_shape(slide) -> Shape | None:
@@ -308,7 +389,9 @@ def _open_presentation(source_path: Path) -> Presentation:
 class PptxAdapter(SourceAdapter):
     # 0.2.0: slides with no title placeholder infer their heading from the
     # topmost body line, so decks laid out without placeholders stay citable.
-    VERSION = "0.2.0"
+    # 0.3.0: a shape stored in a compatibility wrapper is read once, chart titles
+    # are read, and content that is not read is reported.
+    VERSION = "0.3.0"
     EXTENSIONS = [".pptx", ".potx"]
 
     def check_config(self, config: dict | None) -> None:
@@ -352,8 +435,18 @@ class PptxAdapter(SourceAdapter):
         notes_count = 0
         has_text_free_slide = False
         first_slide_title = ""
+        limitations: set[str] = set()
 
         for index, slide in enumerate(slides_to_project, start=1):
+            trees = [slide.shapes._spTree]
+            if slide.has_notes_slide:
+                trees.append(slide.notes_slide.shapes._spTree)
+            for tree in trees:
+                _unwrap_alternates(tree)
+                limitations |= _unread(tree)
+            if any(r.reltype.endswith("/comments") for r in slide.part.rels.values()):
+                limitations.add("comments_not_extracted")
+
             title = _slide_title(slide)
             if index == 1:
                 # The document title stays on the placeholder-or-filename chain;
@@ -414,6 +507,7 @@ class PptxAdapter(SourceAdapter):
             adapter_tags.append("pptx:no_text")
         if len(slides_to_project) < slide_count:
             adapter_tags.append("pptx:truncated")
+            limitations.add("max_slides")
 
         source_mtime = datetime.fromtimestamp(source_path.stat().st_mtime, tz=timezone.utc)
 
@@ -435,4 +529,6 @@ class PptxAdapter(SourceAdapter):
                 # nothing is exactly the run that must clear a stale tag.
                 "adapter_tag_prefixes": list(_ADAPTER_TAG_PREFIXES),
             },
+            projection_complete=not limitations,
+            projection_limitations=tuple(sorted(limitations)),
         )

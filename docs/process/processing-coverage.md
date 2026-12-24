@@ -21,8 +21,12 @@ it holds: `equations_not_extracted`, `charts_not_extracted`, `diagrams_not_extra
 `embedded_objects_not_extracted`, `imported_documents_not_extracted`,
 `form_values_not_extracted`, `headers_and_footers_not_extracted`,
 `comments_not_extracted`, and `other_text_not_extracted` for text no other name
-covers, or for a footnotes or endnotes part that does not parse. What an adapter
-leaves out by rule, listed in its module, is not reported.
+covers, or for a footnotes or endnotes part that does not parse. A PowerPoint deck
+shares `equations_not_extracted`, `diagrams_not_extracted`,
+`embedded_objects_not_extracted` and `comments_not_extracted`, and adds
+`chart_data_not_extracted`, for a chart whose title alone is read, and `max_slides`,
+for slides past the configured limit. What an adapter leaves out by rule, listed in
+its module, is not reported.
 
 `begin_processing_attempt` increments a durable document fence without changing served
 artifacts or their dimension generations. `publish_processing` checks that fence under
