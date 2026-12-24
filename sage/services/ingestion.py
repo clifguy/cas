@@ -807,15 +807,16 @@ class IngestionService:
         self._graph_ops_service = graph_ops_service
 
         # Unified per-document in-flight claim for the abstraction queue. One
-        # claim governs ingest-time abstraction, reabstract, recompute_pipeline,
-        # and startup recovery, so the same document is never abstracted twice
-        # concurrently. Checked and set synchronously at enqueue; released by
-        # the worker when the last queued/in-flight job for the document
-        # terminates.
+        # claim governs ingest, reabstract, recompute_pipeline and startup
+        # recovery, so the same document is never abstracted twice concurrently.
+        # An ingest takes its share at its first write to the document, the two
+        # recompute calls before theirs. ``_claim_until_queued`` releases a
+        # share that queued nothing; the worker releases a job's share when the
+        # job ends.
         self._inflight: dict[str, _InflightClaim] = {}
 
-        # See ``exclude_pipeline_work``. An ingest counts from entry: it writes
-        # before it claims, and the inline path never claims at all.
+        # See ``exclude_pipeline_work``. An ingest counts from entry: it projects
+        # before it stores anything, and claims only at its store write.
         self._migration_started_at: datetime | None = None
         self._ingests_running = 0
 
@@ -912,6 +913,9 @@ class IngestionService:
 
     def is_processing(self, document_id: str) -> bool:
         """Whether this service still has work queued or running for a document.
+
+        An ingest counts from the write that stores the document, whether or not
+        its caller waits for the processing.
 
         A document an edit just interrupted reads as settled until its job
         resumes it; this tells the two apart.
@@ -1512,9 +1516,11 @@ class IngestionService:
         The claim snapshot over-approximates "queued or in flight".
         ``reabstract`` and ``recompute_pipeline`` claim a document before they
         enqueue and await in between -- ``recompute_pipeline`` for the whole
-        of Stage 1 -- so a stop landing in that window names a document whose
-        owner is still live and about to advance it. The cost is a transient
-        wrong status, not a lost outcome: the owner's own write follows.
+        of Stage 1. An ingest holds its claim from its store write until its
+        job is queued, or for its whole run when the caller waits. A stop
+        landing in such a window names a document whose owner is still live and
+        about to advance it. The cost is a transient wrong status, not a lost
+        outcome: the owner's own write follows.
         Narrowing it would mean tracking queued and running job ids apart from
         the claim registry, which buys precision in a window nothing waits on.
 
@@ -1991,7 +1997,8 @@ class IngestionService:
             # Every write this ingest makes is attributed to the agent the
             # request names, where it names one (CAS-ADR-056).
             with asserted_agent(request.agent):
-                return await self._ingest(request, wait_for_pipeline, caller_source)
+                async with self._claim_until_queued() as held:
+                    return await self._ingest(request, wait_for_pipeline, caller_source, held)
         finally:
             self._ingests_running -= 1
 
@@ -2260,8 +2267,13 @@ class IngestionService:
         request: IngestRequest,
         wait_for_pipeline: bool,
         caller_source: str | None,
+        held: _HeldClaim,
     ) -> IngestResult | IngestPreview:
-        """The body of ``ingest``, run once the call is admitted."""
+        """The body of ``ingest``, run once the call is admitted.
+
+        ``held`` takes its share of the document's claim at the write that
+        stores the document. ``ingest`` releases what is not handed to a job.
+        """
         request, adapter, predecessor, _ran = await self._validate_without_bytes(request)
         # Admit the exact frozen configuration before source retention or graph
         # mutation. Later stages consume this same snapshot, not mutable defaults.
@@ -2788,6 +2800,9 @@ class IngestionService:
                 existing_doc.model_copy(update={"adapter_version": projection.adapter_version}),
                 merged_config,
             )
+            # Joins work already queued or running for the document; the serial
+            # worker keeps two jobs from overlapping.
+            self._take_claim(held, existing_doc.id, "ingest", allow_join=True)
             try:
                 doc = await self._store.update_document(
                     existing_doc.id, updates, processing_stage="indexing"
@@ -2799,6 +2814,8 @@ class IngestionService:
                     colliding_value=exc.colliding_value,
                     existing_document_id=exc.existing_document_id,
                 ) from exc
+            if doc is not None:
+                self._record_admission(held, doc.processing_coverage.attempt)
             if doc is None and predecessor is not None and self._lifecycle_service is not None:
                 raise DocumentNotFoundError(existing_doc.id)
             is_new = False
@@ -2886,6 +2903,7 @@ class IngestionService:
                     "processing_coverage": doc.processing_coverage.model_copy(update={"attempt": 1})
                 }
             )
+            self._take_claim(held, doc.id, "ingest", allow_join=True)
             if predecessor is not None and self._lifecycle_service is not None:
                 # CAS-ADR-038 Primitive C: serialize same-predecessor
                 # supersedes under a per-predecessor lock so the fresh
@@ -2938,6 +2956,7 @@ class IngestionService:
                             colliding_value=exc.colliding_value,
                             existing_document_id=exc.existing_document_id,
                         ) from exc
+                    self._record_admission(held, doc.processing_coverage.attempt)
                     # Sync the predecessor's new lifecycle_status to its
                     # chunks. insert_with_supersede_atomic commits the flip
                     # directly in SQL (BH-136 atomicity), bypassing
@@ -2960,6 +2979,7 @@ class IngestionService:
                         colliding_value=exc.colliding_value,
                         existing_document_id=exc.existing_document_id,
                     ) from exc
+                self._record_admission(held, doc.processing_coverage.attempt)
             is_new = True
 
         admitted_attempt = doc.processing_coverage.attempt
@@ -3009,18 +3029,14 @@ class IngestionService:
             )
             doc = await self._store.get_document(doc.id) or doc
         else:
-            # The freshly-inserted document id effectively never collides, but
-            # allow_join keeps the rare force-reingest race from raising; the
-            # serial worker prevents overlap.
-            self._try_claim(doc.id, "ingest", allow_join=True)
-            self._inflight[doc.id].processing_attempt = admitted_attempt
-            self._enqueue_abstraction_job(
+            self._hand_over(
+                held,
                 _AbstractionJob(
                     document_id=doc.id,
                     projection=projection,
                     doc_type=doc.doc_type,
                     processing_attempt=admitted_attempt,
-                )
+                ),
             )
 
         return IngestResult(document=doc, is_new=is_new, warnings=attribution_warnings)
