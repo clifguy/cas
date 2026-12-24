@@ -760,6 +760,32 @@ class TestTwoPhaseOrchestration:
         assert result.edges_created == {"supersedes": 1}
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("failed_end", ["source", "target"])
+    async def test_a_failed_file_is_named_as_the_caller_declared_it(self, failed_end):
+        """A bare staged name counts as a file, and the warning gives the declared spelling."""
+        refs = {"source": "aaaaaaaa_doc_a", "target": "bbbbbbbb_doc_b", failed_end: "staged.md"}
+        plan = EdgePlan(
+            edges=[
+                PlannedEdge(
+                    refs["source"], refs["target"], EdgeType.SUPERSEDES, 1, "version_chain", "test"
+                )
+            ]
+        )
+        result = await resolve_and_execute(
+            plan,
+            {},
+            _SupersedeStore({"bbbbbbbb_doc_b": "active"}),
+            _SupersedeOps(),
+            _lifecycle_for(BASE_TABLE),
+            DocumentLockManager(),
+            path_to_declared={"staged.md": "folder/declared.md"},
+        )
+        [warning] = result.warnings
+        assert (warning.reason, result.edges_dropped) == ("ingestion_failed", 1)
+        assert getattr(warning, failed_end) == "folder/declared.md"
+        assert "staged.md" not in warning.detail
+
+    @pytest.mark.asyncio
     async def test_ei_031_supersedes_transitions_target_to_archived(self):
         """Supersedes edge transitions target document to 'archived'."""
         DOC_V2 = "aaaaaaa2_doc_v2"

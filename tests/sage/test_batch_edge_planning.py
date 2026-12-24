@@ -1,5 +1,6 @@
 """Batch version links follow the documents that were stored, not what the call described."""
 
+import asyncio
 import json
 
 import pytest
@@ -284,3 +285,48 @@ async def test_a_failed_first_entry_keeps_its_path_out_of_inference(vault, tmp_p
     assert [w.reason for w in summary.edge_warnings] == ["duplicate_batch_entry"]
     assert summary.edges_dropped == 0
     assert await _graph(vault) == {"v2.md": ("active", []), "v3.md": ("active", [])}
+
+
+# --- Batches that overlap -----------------------------------------------------
+
+
+async def _overlap(monkeypatch, vault, first, second):
+    """Run two batches that both plan after both have stored, and before either writes a link."""
+    plan = BatchIngestService._build_edge_plan
+    stored, planned = asyncio.Barrier(2), asyncio.Barrier(2)
+
+    async def together(self, *args, **kwargs):
+        await stored.wait()
+        result = await plan(self, *args, **kwargs)
+        await planned.wait()
+        return result
+
+    monkeypatch.setattr(BatchIngestService, "_build_edge_plan", together)
+    async with asyncio.timeout(30):
+        return await asyncio.gather(_batch(vault, *first), _batch(vault, *second))
+
+
+@pytest.mark.parametrize(
+    "labels", [("v1",), ("v1", "v2"), ("v1", "v2", "v3"), ("v2", "v1")], ids="-".join
+)
+async def test_overlapping_batches_leave_one_chain(vault, tmp_path, monkeypatch, labels):
+    """Each batch sees its own files as new and the other's as existing, so they disagree."""
+    summaries = await _overlap(
+        monkeypatch,
+        vault,
+        *([_file(tmp_path, f"{batch}_{label}.md", label) for label in labels] for batch in "ab"),
+    )
+    graph = await _graph(vault)
+    [head] = [name for name, (state, _) in graph.items() if state == "active"]
+    chain = [head]
+    while older := graph[chain[-1]][1]:
+        [name] = older
+        assert name not in chain, graph
+        chain.append(name)
+    assert sorted(chain) == sorted(graph), graph
+    refused = [w for s in summaries for w in s.edge_warnings]
+    assert {w.reason for w in refused} == {"supersede_target_not_transitionable"}
+    assert sum(s.edges_dropped for s in summaries) == len(refused)
+    if len(labels) == 1:
+        [warning] = refused
+        assert warning.detail == "Version links conflict with the planned supersession."
