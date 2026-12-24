@@ -158,6 +158,10 @@ _CONFORMANCE_STREAMS: Final[str] = (
 )
 
 KNOWN_TEST_REMOVALS: Final[dict[str, str]] = {
+    "tests/sage/test_writer_reuse.py::test_cancelled_reuse_leaves_a_recoverable_document": (
+        "The document now finishes without a second call; "
+        "test_a_cancelled_reuse_finishes_its_document holds it"
+    ),
     "tests/sage/test_batch_version_tie.py::"
     "test_a_failed_file_in_a_plain_chain_is_handled_as_before": (
         "The outcome changed; test_a_failed_file_in_a_plain_chain_takes_no_part_in_it holds it"
