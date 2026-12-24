@@ -16,12 +16,15 @@ fixtures rather than the full production initialization path. Verifies:
 import hashlib
 import re
 
-from sage.adapters.interfaces import Chunk
-from sage.adapters.stubs import SeededEmbeddingProvider
+import pytest
+
+from sage.adapters.interfaces import Chunk, DocumentSurface
+from sage.adapters.stubs import SeededEmbeddingProvider, StubContentStore
 from sage.models.enums import PipelineStatus, SourceType
 from sage.models.schemas import Document
 from sage.source_adapters.docx_adapter import DocxAdapter
 from scripts.reindex_chunks_with_heading_context import reindex_with_services
+from tests.helpers.writer_schedules import Seam
 
 _DOC_ID_RE = re.compile(r"^[0-9a-f]{8}_[a-z0-9_]+$")
 
@@ -355,3 +358,76 @@ async def test_reindex_reembeds_whatever_the_source_type(graph_store, stub_conte
     assert rc == 0
     assert len(embedder.calls) == 1, embedder.calls
     assert (await graph_store.get_document(doc.id)).adapter_version == "0.1.0"
+
+
+async def test_a_document_whose_passages_were_removed_after_the_plan_is_skipped(
+    graph_store, stub_content_store, monkeypatch, capfd
+):
+    doc = _make_doc(doc_id=_id("emptied"))
+    await graph_store.insert_document(doc)
+    await stub_content_store.index_chunks(
+        doc.id, [Chunk(document_id=doc.id, heading_path="Authored", content="Body.")]
+    )
+    reads = []
+    seam = Seam(
+        monkeypatch,
+        stub_content_store,
+        "get_all_chunks",
+        # The first read is the plan's.
+        when=lambda document_id: reads.append(document_id) or len(reads) == 2,
+    )
+    command = reindex_with_services(
+        configuration_for=_no_configuration,
+        graph=graph_store,
+        store=stub_content_store,
+        embedder=_RecordingEmbedder(),
+        execute=True,
+        batch_size=64,
+    )
+    async with seam.holding(command) as held:
+        await stub_content_store.remove_document(doc.id)
+    assert await held == 0
+    out = capfd.readouterr().out
+    assert "(no chunks)" in out and "0 document(s) re-indexed" in out and "1 skipped" in out
+
+
+class _Record:
+    """One document held in memory, for the store that keeps no evidence itself."""
+
+    def __init__(self, doc):
+        self.doc = doc
+
+    async def get_document(self, _document_id):
+        return self.doc
+
+    async def update_document(self, _document_id, updates, **_kwargs):
+        self.doc = self.doc.model_copy(update=updates)
+        return self.doc
+
+
+@pytest.mark.parametrize("backend", ["postgres", "stub"])
+async def test_a_publish_under_an_older_record_version_writes_nothing(graph_store, backend):
+    doc = _make_doc(doc_id=_id("versioned"))
+    await graph_store.insert_document(doc)
+    doc = await graph_store.get_document(doc.id)
+    store, records = StubContentStore(), graph_store
+    if backend == "stub":
+        records = _Record(doc)
+    store.bind_processing_store(records)
+    attempt = await store.begin_processing_attempt(doc.id)
+    if backend == "stub":
+        await records.update_document(doc.id, {"version_token": "99"})
+    else:
+        await graph_store.update_document(doc.id, {"title": "Edited"})
+    current = await records.get_document(doc.id)
+    assert current.version_token != doc.version_token
+
+    async def publish(token):
+        surface = DocumentSurface(document_id=doc.id, matchable="Edited", orienting="")
+        return await store.publish_processing(
+            doc.id, attempt, {}, surface=surface, expected_version_token=token
+        )
+
+    assert await publish(doc.version_token) is False
+    assert await records.get_document(doc.id) == current
+    assert await publish(current.version_token) is True

@@ -24,14 +24,21 @@ from sage.api.errors import (
 from sage.api.routers.documents import router
 from sage.config import VaultConfig
 from sage.models.enums import SourceType
-from sage.models.schemas import IngestRequest, MediaProperties, UpdateMetadataRequest
+from sage.models.schemas import (
+    IngestRequest,
+    MediaProperties,
+    SetLifecycleRequest,
+    UpdateMetadataRequest,
+)
 from sage.services import ingestion as ingestion_module
 from sage.services.ingestion import IngestionService
+from sage.services.lifecycle import LifecycleService
 from sage.services.metadata import MetadataService
 from sage.source_adapters.markdown_adapter import MarkdownAdapter
 from sage.storage.locks import DocumentLockManager
 from sage.storage.postgres.graph_store import PostgresGraphStore
 from scripts import reproject_active_documents
+from scripts.reindex_chunks_with_heading_context import reindex_with_services
 from tests.helpers.pipeline_wait import TERMINAL_PIPELINE_STATES, await_pipeline_idle
 from tests.helpers.writer_schedules import LIMIT, Seam, outcome
 
@@ -572,6 +579,168 @@ async def test_a_reprojection_does_not_read_a_source_the_document_has_left(vault
     assert await held == (0, 0, 1)
     await _assert_newer_work_served(vault)
     assert (await _row(vault)).source_path == moved
+
+
+# --- The passage reindex command ----------------------------------------------
+
+ADVICE = "Run this again once"
+
+
+async def _reindex(vault, *, reason=None, reading=None):
+    """The command, run in the older server's process.
+
+    ``reading`` runs once a document's row and passages have been read.
+    """
+    service = vault.older
+
+    async def configuration_for(doc):
+        if reading is not None:
+            await reading(doc)
+        return await service.passage_configuration(doc)
+
+    return await reindex_with_services(
+        graph=service._store,
+        store=service._content_store,
+        embedder=service._embedding,
+        configuration_for=configuration_for,
+        execute=True,
+        batch_size=8,
+        reprocessing_decision=reason,
+    )
+
+
+async def _rebuild_elsewhere(vault):
+    _upgrade(vault, vault.newer)
+    await vault.newer.recompute_pipeline(vault.id, reprocessing_decision=REASON)
+
+
+async def _archive(vault):
+    service = vault.newer
+    lifecycle = LifecycleService(
+        service._store, service._locks, service._config, service._content_store
+    )
+    await lifecycle._set_lifecycle(vault.id, SetLifecycleRequest(action="archive"))
+
+
+async def _passage_states(vault):
+    chunks = await vault.newer._content_store.get_all_chunks(vault.id)
+    return {c.lifecycle_status for c in chunks}
+
+
+def _assert_skipped(vault, capfd, *words):
+    out = capfd.readouterr().out
+    [line] = [line for line in out.splitlines() if "skipped: " in line]
+    assert vault.id in line and all(word in line for word in words), line
+    assert "1 skipped" in out and ADVICE in out and "recompute_pipeline" in out
+
+
+@pytest.mark.parametrize("reason", [OTHER_REASON, None], ids=["with_reason", "without_reason"])
+async def test_a_reindex_keeps_passages_replaced_after_it_read(vault, capfd, reason):
+    async def replaced(_doc):
+        await _rebuild_elsewhere(vault)
+        await _assert_newer_work_served(vault)
+
+    assert await _reindex(vault, reason=reason, reading=replaced) == 0
+    _assert_skipped(vault, capfd)
+    await _assert_newer_work_served(vault)
+
+
+@pytest.mark.parametrize("point", ["after_the_read", "after_the_takeover"])
+async def test_a_reindex_does_not_undo_an_archive(vault, monkeypatch, capfd, point):
+    attempt = (await _row(vault)).processing_coverage.attempt
+    if point == "after_the_read":
+        await _reindex(vault, reason=REASON, reading=lambda _doc: _archive(vault))
+    else:
+        seam = Seam(monkeypatch, vault.older._content_store, "publish_processing")
+        async with seam.holding(_reindex(vault, reason=REASON)):
+            await _archive(vault)
+        # Taken over before the archive, which the publish then found.
+        attempt += 1
+    row = await _row(vault)
+    assert (row.lifecycle_status, await _passage_states(vault)) == ("archived", {"archived"})
+    assert row.processing_coverage.attempt == attempt
+    _assert_skipped(vault, capfd)
+
+
+async def test_a_reindex_does_not_displace_a_rebuild_that_has_not_published(
+    vault, monkeypatch, capfd
+):
+    running = Seam(monkeypatch, vault.newer, "_stage2_indexing")
+    await _rebuild_elsewhere(vault)
+    await _reached(running)
+    before = await _row(vault)
+    await _reindex(vault, reason=OTHER_REASON)
+    after = await _row(vault)
+    running.release.set()
+    assert after == before
+    _assert_skipped(vault, capfd, "a rebuild", "is outstanding")
+    await _assert_newer_work_served(vault)
+
+
+async def test_a_rebuild_admitted_before_the_reindex_read_is_not_undone(vault, monkeypatch, capfd):
+    """The command reads the row, then passages the rebuild has replaced since."""
+    running = Seam(monkeypatch, vault.newer, "_stage2_indexing")
+    await _rebuild_elsewhere(vault)
+    await _reached(running)
+    reads = []
+    seam = Seam(
+        monkeypatch,
+        vault.older._content_store,
+        "get_all_chunks",
+        # The first read is the plan's.
+        when=lambda document_id: reads.append(document_id) or len(reads) == 2,
+        after=True,
+    )
+    async with seam.holding(_reindex(vault, reason=OTHER_REASON)):
+        running.release.set()
+        await _assert_newer_work_served(vault)
+    _assert_skipped(vault, capfd)
+    await _assert_newer_work_served(vault)
+
+
+async def test_a_failed_rebuild_is_left_for_recompute(vault, capfd):
+    await vault.store.update_document(
+        vault.id,
+        {"pipeline_status": "failed", "pipeline_error": "the disk was full"},
+        processing_stage="indexing",
+        advance_processing_attempt=False,
+    )
+    before = await _row(vault)
+    await _reindex(vault, reason=REASON)
+    assert await _row(vault) == before
+    _assert_skipped(vault, capfd, "a rebuild", "is outstanding")
+
+
+async def test_a_document_changed_after_planning_is_reindexed_as_it_is_now(
+    vault, monkeypatch, capfd
+):
+    seam = Seam(monkeypatch, vault.older._store, "list_all_documents", after=True)
+    async with seam.holding(_reindex(vault)) as held:
+        await _rebuild_elsewhere(vault)
+        await _assert_newer_work_served(vault)
+    assert await held == 0
+    out = capfd.readouterr().out
+    assert "0 skipped" in out and ADVICE not in out
+    await _assert_newer_work_served(vault)
+
+
+async def test_skipped_documents_are_named_and_the_rest_are_done(vault, capfd):
+    service = vault.older
+    (vault.scratch.parent / "sources" / "other.md").write_text("# Other\n\nCelestine text.\n")
+    other = await service.ingest(IngestRequest(source="other.md", source_type=SourceType.MARKDOWN))
+    await await_pipeline_idle(vault.store, other.document.id, service=service)
+
+    async def replaced(doc):
+        if doc.id == vault.id:
+            await _rebuild_elsewhere(vault)
+            await _assert_newer_work_served(vault)
+
+    attempt = other.document.processing_coverage.attempt
+    assert await _reindex(vault, reason=OTHER_REASON, reading=replaced) == 0
+    _assert_skipped(vault, capfd)
+    done = await vault.store.get_document(other.document.id)
+    assert done.processing_coverage.projection.generation > attempt
+    await _assert_newer_work_served(vault)
 
 
 # --- Published text -----------------------------------------------------------
