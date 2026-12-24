@@ -1769,9 +1769,9 @@ because downstream code uses `title` as the root `heading_path`.
 **Decision:** When the PDF has an outline, each outline entry becomes a
 `HeadingNode` whose `level` matches the outline depth (root = 1),
 `text` is the outline label, `path` is `" > ".join(ancestors + [text])`,
-and `content` is the text extracted from the page range from this
-entry's destination page up to (but not including) the next sibling or
-parent's next-sibling destination page.
+and `content` is the text from the place this entry's destination names,
+or the top of its page where it names none, up to the place of the next
+entry in the text. AD-330 and AD-331 cover places within a page.
 
 **Precondition:** Programmatic PDF with an outline:
 - Level 1: "Intro" (page 1)
@@ -4806,3 +4806,29 @@ the reports: a document in which nothing was left unread stays complete.
 **Precondition:** A PDF of 1,002 pages read up to page 1,001, in which every second page holds curves and the first a filled field and a note; and a PDF with one blank page.
 
 **Expected:** Both end `abstraction_complete`. The first names all four limitations, the pages last. The second is complete with none. A PDF stored at the adapter's earlier version is recomputed only with a reason.
+
+### TEST-SAGE-AD-330: Outline entries on one page have their own text
+
+**Artifact:** `_distance_from_top`, `_entry_lines`, `_outline_sections`
+**Category:** headings, geometry
+**Precondition:** A page of four headings and an entry for each, whose destinations lie at the top of the heading, on its baseline, against the line above it, or give a height alone; and the same page cropped, with its origin moved, turned by 90, 180 and 270 degrees, and both turned and moved.
+
+**Expected:** Each entry's content is its own heading and the lines under it.
+
+**Rationale:** The adapter kept only an entry's page, so of the entries that start on one page the last had the whole page and the others had nothing.
+
+### TEST-SAGE-AD-331: Each line belongs to one outline entry
+
+**Artifact:** `_outline_sections`
+**Category:** headings, boundary
+**Precondition:** Entries out of order; one that names no place, with and without an entry before it on the page; one with null places; two at one place; all at the page's corner; text above the first entry; an entry that ends partway down the next page; and a page of two columns.
+
+**Expected:** The headings' contents and the preamble hold every character of the text once. An entry that names no place starts at the top of its page, or has no text when an entry before it is on that page. Of two at one place the last has the text. Columns are divided straight across, as the page's lines are.
+
+### TEST-SAGE-AD-332: Outline places need no more than the text
+
+**Artifact:** `_entry_lines`, `PdfAdapter.project`
+**Category:** headings, failure path
+**Precondition:** A page whose text can be read and whose line positions cannot, or do not match the text, holding a NUL and an undecoded character; a page with a line that is only a NUL; a scan of two pages with an entry for each; and a typed and a blank page with an entry for each, whose line positions cannot be read.
+
+**Expected:** The page keeps its text, without the NUL and with the character decoded, and its first entry has it. It is not reported as unread. The line of a NUL moves no place. The scan's entries have the text recognition gave for their pages. The blank page is not reported either, and its entry has no text.
