@@ -449,6 +449,40 @@ async def test_cancelling_again_and_again_does_not_stop_the_tidy_up(vault, monke
     await _processed(vault.store, vault.ingestion, vault.new)
 
 
+async def test_the_tidy_up_outlasts_a_cancellation_that_is_delivered_again(vault, monkeypatch):  # noqa: F811
+    """The claim's own guard, without the service methods' single delivery in front of it."""
+    ingestion, begun, release, finished = vault.ingestion, asyncio.Event(), asyncio.Event(), []
+
+    async def tidy_up(held):
+        begun.set()
+        await release.wait()
+        finished.append(held.document_id)
+
+    monkeypatch.setattr(ingestion, "_queue_cancelled_start", tidy_up)
+
+    async def call():
+        async with ingestion._claim_until_queued() as held:
+            ingestion._take_claim(held, vault.new, "ingest")
+            held.admitting = True
+            await asyncio.Event().wait()
+
+    writer = asyncio.create_task(call())
+    await asyncio.sleep(0)
+    writer.cancel()
+    try:
+        async with asyncio.timeout(LIMIT):
+            await begun.wait()
+        for _ in range(20):
+            writer.cancel()
+            await asyncio.sleep(0)
+        assert not writer.done(), "the call ended before its tidy-up"
+        assert vault.new in ingestion._inflight
+    finally:
+        release.set()
+    assert isinstance(await outcome(writer), asyncio.CancelledError)
+    assert (finished, ingestion._inflight) == ([vault.new], {})
+
+
 async def test_a_call_cancelled_at_its_write_leaves_an_unfinished_document_alone(
     vault,  # noqa: F811
     monkeypatch,
