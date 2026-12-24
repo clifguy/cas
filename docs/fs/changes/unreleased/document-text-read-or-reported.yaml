@@ -1,0 +1,18 @@
+classification: minor
+category: [caller-adaptation]
+summary: >-
+  The Word adapter reads text in content controls, custom XML, tables inside table cells, text boxes,
+  footnotes and endnotes. A note is marked, as [Note: its text], after the paragraph that first cites
+  it. The adapter names in processing_coverage the content it does not read, where such a document
+  used to be reported complete. No field, parameter, status or error code is added. The two readings
+  of a document cannot be served side by side, so there was no deprecation to offer.
+for_callers: >-
+  The projection coverage of a Word document can now be limited: its limitations name content that was
+  not read, such as equations_not_extracted or headers_and_footers_not_extracted. A Word document
+  ingested earlier keeps its text, passages, coverage and abstract until it is processed again. Until
+  then recompute_pipeline without a reason is refused as processing_allowance_unavailable, allowance
+  embedding, reason changed, and so is a forced ingest, unless it names a config with another effect,
+  which counts as a decision to process again. Call recompute_pipeline with a reprocessing_decision to
+  give the document its new text, passages and abstract; each document costs new embeddings and one
+  abstract. Let documents finish processing before moving to this release: one whose passages were not
+  yet stored ends failed, and needs the same call.
