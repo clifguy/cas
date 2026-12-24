@@ -21,7 +21,7 @@ import re
 import shutil
 import tempfile
 import time
-from collections.abc import Callable, Coroutine, Iterator, Sequence
+from collections.abc import AsyncIterator, Callable, Coroutine, Iterator, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
 from dataclasses import dataclass
@@ -671,6 +671,10 @@ class _InflightClaim:
     concurrently. ``pending`` counts outstanding jobs so the claim is released
     only when the last one terminates; ``start_time`` feeds the 409 raised
     when an external reabstract/recompute collides with an in-flight job.
+
+    ``processing_attempt`` is the highest attempt admitted under the claim, so
+    an older job that starts after a newer call does not hide the newer one
+    from ``stop_worker``.
     """
 
     kind: str
@@ -680,6 +684,25 @@ class _InflightClaim:
     #: The last failure to generate an abstract under this claim, so a retry
     #: the allowance then refuses reports what went wrong, not the refusal.
     generation_error: Exception | None = None
+
+    def admit(self, attempt: int | None) -> None:
+        """Keep the highest attempt given, whichever job or call gives it first."""
+        if attempt is not None and (
+            self.processing_attempt is None or attempt > self.processing_attempt
+        ):
+            self.processing_attempt = attempt
+
+
+@dataclass
+class _HeldClaim:
+    """One call's share of a document's claim, until its job is queued."""
+
+    #: The document held. None before the call claims, and after its job has
+    #: taken the share.
+    document_id: str | None = None
+    #: The attempt this call's own admission write produced. Set only from a
+    #: write that landed.
+    attempt: int | None = None
 
 
 #: The metadata spellings that map straight to a document field of the same
@@ -904,6 +927,55 @@ class IngestionService:
         claim.pending -= 1
         if claim.pending <= 0:
             del self._inflight[document_id]
+
+    @contextlib.asynccontextmanager
+    async def _claim_until_queued(self) -> AsyncIterator[_HeldClaim]:
+        """Own a call's share of a claim until its job is queued.
+
+        The call takes the share inside the block with ``_take_claim`` and gives
+        it to its job with ``_hand_over``. Every other way out of the block, a
+        cancellation included, releases it.
+        """
+        held = _HeldClaim()
+        try:
+            yield held
+        finally:
+            if held.document_id is not None:
+                self._release_claim(held.document_id)
+                held.document_id = None
+
+    def _take_claim(
+        self, held: _HeldClaim, document_id: str, kind: str, *, allow_join: bool = False
+    ) -> _InflightClaim | None:
+        """Take a share for ``held``; returns what ``_try_claim`` returns.
+
+        Asking again for the document already held changes nothing.
+        """
+        if held.document_id == document_id:
+            return None
+        if held.document_id is not None:
+            raise RuntimeError(f"a call holding {held.document_id} cannot claim {document_id}")
+        existing = self._try_claim(document_id, kind, allow_join=allow_join)
+        if existing is None:
+            held.document_id = document_id
+        return existing
+
+    def _record_admission(self, held: _HeldClaim, attempt: int | None) -> None:
+        """Record the attempt of an admission write that landed, on the call and its claim."""
+        claim = self._inflight.get(held.document_id) if held.document_id is not None else None
+        if claim is None:
+            raise RuntimeError("an admission was recorded without a share of a claim")
+        held.attempt = attempt
+        claim.admit(attempt)
+
+    def _hand_over(self, held: _HeldClaim, job: _AbstractionJob) -> None:
+        """Queue ``job`` and give it the call's share. Refused without a share."""
+        claim = self._inflight.get(job.document_id)
+        if held.document_id != job.document_id or claim is None:
+            raise RuntimeError(f"no share of a claim on {job.document_id} to hand over")
+        claim.admit(job.processing_attempt)
+        self._enqueue_abstraction_job(job)
+        held.document_id = None
 
     def _enqueue_abstraction_job(self, job: _AbstractionJob) -> None:
         """Put a job on the queue and ensure the single worker is draining.
@@ -1196,7 +1268,7 @@ class IngestionService:
             job.processing_attempt = await self._content_store.begin_processing_attempt(document_id)
         claim = self._inflight.get(document_id)
         if claim is not None:
-            claim.processing_attempt = job.processing_attempt
+            claim.admit(job.processing_attempt)
         if (
             job.projection is not None
             and await self._store.get_processing_stage(document_id) != "abstraction"
@@ -3993,30 +4065,25 @@ class IngestionService:
         if not await self._content_store.has_chunks(document_id):
             raise NoProjectionError(document_id)
 
-        self.refuse_during_migration()
-        existing = self._try_claim(document_id, "reabstract")
-        if existing is not None:
-            raise ReabstractDocumentAlreadyInFlightError(document_id, existing.start_time)
+        async with self._claim_until_queued() as held:
+            self.refuse_during_migration()
+            existing = self._take_claim(held, document_id, "reabstract")
+            if existing is not None:
+                raise ReabstractDocumentAlreadyInFlightError(document_id, existing.start_time)
 
-        # Pre-mark in-progress before enqueue. If the check refuses or the status
-        # write fails, drop the claim so future calls can proceed (otherwise the
-        # orphan claim would permanently 409 every subsequent reabstract).
-        try:
+            # Marked in progress before its job is queued.
             attempt = await self._admit_reabstract(document_id, reprocessing_decision)
-            self._inflight[document_id].processing_attempt = attempt
-        except BaseException:
-            self._release_claim(document_id)
-            raise
-
-        self._enqueue_abstraction_job(
-            _AbstractionJob(
-                document_id=document_id,
-                projection=None,
-                doc_type=doc.doc_type,
-                processing_attempt=attempt,
-                links_mentions=False,
+            self._record_admission(held, attempt)
+            self._hand_over(
+                held,
+                _AbstractionJob(
+                    document_id=document_id,
+                    projection=None,
+                    doc_type=doc.doc_type,
+                    processing_attempt=attempt,
+                    links_mentions=False,
+                ),
             )
-        )
 
         now = datetime.now(timezone.utc)
         logger.info("reabstract enqueued for %s at %s", document_id, now.isoformat())
@@ -4562,19 +4629,18 @@ class IngestionService:
 
         vault_source_store = resolve_stack_vault_source_store(get_stack_config())
 
-        self.refuse_during_migration()
-        existing = self._try_claim(document_id, "recompute")
-        if existing is not None:
-            raise RecomputePipelineAlreadyInFlightError(document_id, existing.start_time)
+        async with self._claim_until_queued() as held:
+            self.refuse_during_migration()
+            existing = self._take_claim(held, document_id, "recompute")
+            if existing is not None:
+                raise RecomputePipelineAlreadyInFlightError(document_id, existing.start_time)
 
-        # Stage 1 (projection) runs synchronously so adapter / source errors
-        # surface in the caller's response envelope rather than as a FAILED
-        # stamp on the document. Drop the claim on synchronous failure so the
-        # operator can retry without restarting the service. The source is read
-        # through the active vault-source binding so re-projection works under a
-        # non-filesystem store after a restart (CAS-ADR-043).
-        start_time = datetime.now(timezone.utc)
-        try:
+            # Stage 1 (projection) runs synchronously so adapter / source errors
+            # surface in the caller's response envelope rather than as a FAILED
+            # stamp on the document. The source is read through the active
+            # vault-source binding so re-projection works under a non-filesystem
+            # store after a restart (CAS-ADR-043).
+            start_time = datetime.now(timezone.utc)
             merged_config = self._merge_adapter_config(doc.source_type, doc.adapter_config)
             with self._project_source(
                 vault_source_store, storage_root, doc.source_path
@@ -4613,21 +4679,17 @@ class IngestionService:
             )
             if admitted is None:
                 raise DocumentNotFoundError(document_id)
-            self._inflight[document_id].processing_attempt = admitted.processing_coverage.attempt
-        except Exception:
-            self._release_claim(document_id)
-            raise
-
-        # Keep the served generation during replacement work.
-
-        self._enqueue_abstraction_job(
-            _AbstractionJob(
-                document_id=document_id,
-                projection=projection,
-                doc_type=doc.doc_type,
-                processing_attempt=admitted.processing_coverage.attempt,
+            self._record_admission(held, admitted.processing_coverage.attempt)
+            # Keep the served generation during replacement work.
+            self._hand_over(
+                held,
+                _AbstractionJob(
+                    document_id=document_id,
+                    projection=projection,
+                    doc_type=doc.doc_type,
+                    processing_attempt=admitted.processing_coverage.attempt,
+                ),
             )
-        )
 
         logger.info("recompute_pipeline enqueued for %s at %s", document_id, start_time.isoformat())
         return {
