@@ -1087,8 +1087,8 @@ paths:
         filesystem in the cloud profile, so content is delivered by upload
         rather than by path -- stages each file under the SAGE process with
         its original filename preserved, then runs the same three-phase batch
-        pipeline -- plan the edges, ingest each file, then resolve the planned
-        edges -- that the co-located profile drives in-process. Both profiles
+        pipeline -- ingest each file, plan the edges from the stored documents,
+        then write them -- that the co-located profile drives in-process. Both profiles
         therefore produce equivalent ingest summaries.
 
 

@@ -220,20 +220,21 @@ paths:
         Three-phase pipeline:
 
 
-        - Phase 1: when `infer_edges` is true, use the supplied parsed_metadata
-          and existing vault graph for the order-sensitive `version_chain`
-          and `filename_code_match` batch comparisons.
-
-        - Phase 2: per-file sequential ingestion with metadata application
+        - Phase 1: per-file sequential ingestion with metadata application
           and per-file error isolation (one failure does not abort the
           batch).
 
-        - Phase 3: post-ingest edge resolution -- Tier 1 via link(),
-          Tier 2 via staging_edges insertion. Planned edges can be dropped
-          rather than created: edges referencing failed-ingest files, and
-          Tier-1 supersessions refused because the target cannot be read,
-          does not exist, or is in a lifecycle state that does not permit
-          the transition. Drops are counted in the summary's
+        - Phase 2: when `infer_edges` is true, plan the order-sensitive
+          `version_chain` edges from the stored documents and the existing
+          vault graph, and the `filename_code_match` edges from the supplied
+          parsed_metadata. A file that failed takes no part.
+
+        - Phase 3: edge resolution -- Tier 1 via link(), Tier 2 via
+          staging_edges insertion. Planned edges can be dropped rather than
+          created: Tier-1 supersessions refused because the target cannot be
+          read, does not exist, or is in a lifecycle state that does not
+          permit the transition, or because the version links changed since
+          the edges were planned. Drops are counted in the summary's
           `edges_dropped` and reported per edge in `edge_warnings`
           (EdgeWarning entries).
 

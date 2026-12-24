@@ -153,7 +153,7 @@ class InferenceItem:
 
 @dataclass
 class PlannedEdge:
-    source_ref: str  # InferenceItem.ref
+    source_ref: str  # file_path or document_id
     target_ref: str
     edge_type: str
     tier: int
@@ -1030,6 +1030,11 @@ async def _execute_plan(
                     outgoing = await graph_store.get_edges_by_source(source_id, "supersedes")
                     expected = by_source.get((planned.repair_group, source_id), set())
                     stale |= {e.id for e in outgoing if e.target_id != target_id} != expected
+                    # The batch planned its own document as unlinked; the target may
+                    # have come to supersede it since.
+                    if planned.source_ref in path_to_id:
+                        incoming = await graph_store.get_edges_by_target(source_id, "supersedes")
+                        stale |= any(e.source_id == target_id for e in incoming)
                 if stale:
                     settled.append(
                         _SettledEdge(
