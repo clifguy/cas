@@ -211,11 +211,9 @@ async def test_an_inline_ingest_stays_claimed_while_it_resumes_after_an_edit(
     assert not service._inflight
 
 
-async def test_recompute_is_refused_between_a_queued_ingests_write_and_its_job(
-    vault,  # noqa: F811
-    monkeypatch,
-):
-    seam = Seam(
+def _stored_source_record(monkeypatch, vault):  # noqa: F811
+    """The first write after the one that stored the document."""
+    return Seam(
         monkeypatch,
         vault.content,
         "publish_processing",
@@ -223,6 +221,30 @@ async def test_recompute_is_refused_between_a_queued_ingests_write_and_its_job(
             "source_retention" in dimensions
         ),
     )
+
+
+@pytest.mark.parametrize("kind", ["new", "superseding", "forced"])
+async def test_an_ingests_claim_carries_the_attempt_its_write_stored(
+    vault,  # noqa: F811
+    monkeypatch,
+    kind,
+):
+    ingestion = vault.ingestion
+    superseding = kind == "superseding"
+    request = _new(vault, predecessor_id=vault.old) if superseding else _request(vault, kind)
+    seam = _stored_source_record(monkeypatch, vault)
+    async with seam.holding(ingestion.ingest(request, wait_for_pipeline=False)) as writer:
+        [(document_id, claim)] = ingestion._inflight.items()
+        assert claim.processing_attempt == (await _state(vault, document_id))[1]
+    await writer
+    await _processed(vault.store, ingestion, document_id)
+
+
+async def test_recompute_is_refused_between_a_queued_ingests_write_and_its_job(
+    vault,  # noqa: F811
+    monkeypatch,
+):
+    seam = _stored_source_record(monkeypatch, vault)
     async with seam.holding(vault.ingestion.ingest(_new(vault), wait_for_pipeline=False)) as writer:
         documents, _ = await vault.store.query_documents(limit=10)
         [document_id] = [d.id for d in documents if d.source_path == "fresh.md"]
@@ -246,7 +268,8 @@ async def test_reabstract_answers_no_projection_before_passages_are_stored(
     try:
         async with asyncio.timeout(LIMIT):
             await seam.reached.wait()
-        [document_id] = vault.ingestion._inflight
+        documents, _ = await vault.store.query_documents(limit=10)
+        [document_id] = [d.id for d in documents if d.source_path == "fresh.md"]
         refusal = await outcome(vault.ingestion.reabstract(document_id))
         assert isinstance(refusal, NoProjectionError), refusal
     finally:
@@ -281,7 +304,7 @@ async def test_a_refused_superseding_ingest_leaves_no_claim(vault, monkeypatch):
     assert not vault.ingestion._inflight
 
 
-async def test_a_job_does_not_report_the_failure_of_an_inline_ingest_beside_it(
+async def test_a_job_an_inline_ingest_overtook_does_not_report_that_ingests_failure(
     vault,  # noqa: F811
     monkeypatch,
 ):

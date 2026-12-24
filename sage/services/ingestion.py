@@ -808,11 +808,12 @@ class IngestionService:
 
         # Unified per-document in-flight claim for the abstraction queue. One
         # claim governs ingest, reabstract, recompute_pipeline and startup
-        # recovery, so the same document is never abstracted twice concurrently.
-        # An ingest takes its share at its first write to the document, the two
-        # recompute calls before theirs. ``_claim_until_queued`` releases a
-        # share that queued nothing; the worker releases a job's share when the
-        # job ends.
+        # recovery. The two recompute calls are refused while anything holds it;
+        # an ingest joins it, and the attempt its write raises decides whose
+        # result is kept. An ingest takes its share at the write that stores the
+        # document, the two recompute calls before theirs. ``_claim_until_queued``
+        # releases a share that queued nothing; the worker releases a job's share
+        # when the job ends.
         self._inflight: dict[str, _InflightClaim] = {}
 
         # See ``exclude_pipeline_work``. An ingest counts from entry: it projects
@@ -2800,8 +2801,8 @@ class IngestionService:
                 existing_doc.model_copy(update={"adapter_version": projection.adapter_version}),
                 merged_config,
             )
-            # Joins work already queued or running for the document; the serial
-            # worker keeps two jobs from overlapping.
+            # Joins work already queued or running for the document. This write
+            # raises the attempt, so what that work still holds is refused.
             self._take_claim(held, existing_doc.id, "ingest", allow_join=True)
             try:
                 doc = await self._store.update_document(
