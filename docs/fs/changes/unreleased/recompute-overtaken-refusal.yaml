@@ -8,6 +8,7 @@ summary: >-
   recompute also refreshes media_properties from the adapter that read the source. The old answer
   was the fault, so there was no deprecation to offer.
 for_callers: >-
-  On this refusal nothing was changed, and start_time is the refused call's own start. Call again
-  if the recompute is still wanted; the answer is for the document as it then is. If the repeat is
-  refused as processing_allowance_unavailable, give a reason not given before.
+  On this refusal the document was not changed, though a reprocessing_decision given with the call
+  stays recorded, and start_time is the refused call's own start. Call again if the recompute is
+  still wanted; the answer is for the document as it then is. If the repeat is refused as
+  processing_allowance_unavailable, give a reason not given before.

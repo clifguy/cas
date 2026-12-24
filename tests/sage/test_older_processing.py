@@ -302,6 +302,10 @@ async def test_recompute_under_a_new_adapter_version_refreshes_media_properties(
     _upgrade(vault, vault.older, media=media)
     await vault.older.recompute_pipeline(vault.id, reprocessing_decision=REASON)
     assert (await _settled(vault, vault.older)).media_properties == media
+    # An adapter that reads none clears what the last projection stored.
+    _upgrade(vault, vault.older)
+    await vault.older.recompute_pipeline(vault.id, reprocessing_decision=OTHER_REASON)
+    assert (await _settled(vault, vault.older)).media_properties is None
 
 
 # --- Repeating a call that another recompute overtook -------------------------
