@@ -4733,6 +4733,6 @@ the reports: a document in which nothing was left unread stays complete.
 
 **Artifact:** `sage/source_adapters/docx_adapter.py` (_NumberingEngine, DocxAdapter.project)
 **Category:** numbering, containers
-**Precondition:** Two headings of one list with a numbered paragraph of the same list in a table cell and another in a content control between them.
+**Precondition:** Two headings of one list with a numbered paragraph of the same list in a table cell and another in a content control between them. Separately, three headings, with such a paragraph in a text box after the first and one in a note after the second.
 
-**Expected:** The headings are numbered 1 and 4. The two paragraphs show no number of their own.
+**Expected:** The headings are numbered 1 and 4, and 1, 3 and 5. The paragraphs between show no number of their own.

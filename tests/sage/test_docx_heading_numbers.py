@@ -4,11 +4,21 @@ from dataclasses import dataclass, field
 
 import docx
 import pytest
+from docx.opc.constants import RELATIONSHIP_TYPE as RT
 from docx.oxml import parse_xml
 from docx.oxml.ns import nsdecls
 
 from sage.source_adapters.docx_adapter import DocxAdapter
-from tests.sage.test_docx_authored_text import _control, _para, _row, _table
+from tests.sage.test_docx_authored_text import (
+    _box,
+    _control,
+    _para,
+    _relate,
+    _row,
+    _run,
+    _table,
+    _text,
+)
 
 W = nsdecls("w")
 ONE, TWO = "Heading 1", "Heading 2"
@@ -215,3 +225,25 @@ async def test_ad_321_numbered_paragraphs_in_cells_and_controls_count(tmp_path):
     result = await DocxAdapter().project(tmp_path / "a.docx")
     assert [heading.text for heading in result.headings] == ["1 A", "4 B"]
     assert result.text == "1 A\n| x |\nx\n4 B"
+
+
+async def test_ad_321_numbered_paragraphs_in_text_boxes_and_notes_count(tmp_path):
+    """AD-321: A numbered paragraph a paragraph anchors is counted where it is read."""
+    numbered = _para("x").replace(
+        "<w:p>", '<w:p><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="50"/></w:numPr></w:pPr>'
+    )
+    document = docx.Document()
+    _define(document, {50: ""}, _LINKED)
+    note = f'<w:footnotes {W}><w:footnote w:id="2">{numbered}</w:footnote></w:footnotes>'
+    _relate(document, RT.FOOTNOTES, "footnote", note.encode())
+    _set_list(document.add_paragraph("A", style=ONE)._p, 50, 0)
+    for anchored in (
+        _run(f"<w:pict>{_box(numbered)}</w:pict>"),
+        _run('<w:footnoteReference w:id="2"/>'),
+    ):
+        paragraph = parse_xml(f"<w:p {W}>{_text('Body')}{anchored}</w:p>")
+        document.element.body.sectPr.addprevious(paragraph)
+        _set_list(document.add_paragraph("B", style=ONE)._p, 50, 0)
+    document.save(tmp_path / "a.docx")
+    result = await DocxAdapter().project(tmp_path / "a.docx")
+    assert [heading.text for heading in result.headings] == ["1 A", "3 B", "5 B"]
