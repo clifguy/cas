@@ -290,7 +290,6 @@ async def test_a_provisioner_open_finishes_under_a_held_write(
         handle = await provisioner.open_vault_storage(
             vault_id, tmp_vault_dir / "brain", need_graph=True, need_content=True, migrate=True
         )
-        await handle.graph_store.close()
         await handle.close()
 
     async with _private_schema(pg_dsn) as vault_id:
