@@ -30,7 +30,7 @@ import sys
 import tempfile
 import threading
 from collections.abc import Iterator
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from functools import partial
 from pathlib import Path
@@ -124,37 +124,51 @@ def _suppressed_pdf_noise() -> Iterator[None]:
         pypdf_logger.setLevel(original_pypdf_level)
 
 
+@dataclass(frozen=True)
+class _OutlineEntry:
+    """One titled bookmark: where its destination points, as far as it says.
+
+    ``edges`` holds the destination's coordinates in the page's own space, by
+    side, for those it gives.
+    """
+
+    level: int
+    title: str
+    page: int
+    edges: dict[str, float]
+
+
 @dataclass
 class _Extraction:
     """What reading a PDF's first pages gives."""
 
     page_texts: list[str]
-    # Outline entries as (level, title, page index).
-    outline: list[tuple[int, str, int]]
+    outline: list[_OutlineEntry]
     info_title: str | None
     page_count: int
     # Pages, from 1, that hold content no text was read from.
     unread_pages: list[int]
     # Other kinds of content that no text was read from.
     unread_kinds: set[str]
+    # The line of its page each outline entry starts at, by index in ``outline``;
+    # absent for an entry whose destination names no place in the text.
+    lines: dict[int, int] = field(default_factory=dict)
 
 
-def _flatten_outline(
-    outline: list, reader: pypdf.PdfReader, max_depth: int
-) -> list[tuple[int, str, int]]:
-    """Flatten pypdf's nested outline into ordered (level, text, page_index) tuples.
+def _flatten_outline(outline: list, reader: pypdf.PdfReader, max_depth: int) -> list[_OutlineEntry]:
+    """Flatten pypdf's nested outline into its titled entries, in outline order.
 
     pypdf exposes the outline as a nested list: a Destination object is an
     entry, and a list immediately following an entry contains its children.
     Entries deeper than max_depth are dropped (their underlying page text
-    remains accessible via the nearest ancestor's page range, by
-    construction). So are entries with no title: a path built from one would be
+    remains accessible via the entry before them, by construction). So are
+    entries with no title: a path built from one would be
     the empty path, which addresses text under no heading, or would carry an
-    empty segment. Their pages fall to the entry before them, or to the pages
+    empty segment. Their text falls to the entry before them, or to the text
     before the first entry, and their children attach to the nearest titled entry
     above them at a lower level.
     """
-    entries: list[tuple[int, str, int]] = []
+    entries: list[_OutlineEntry] = []
 
     def _walk(items: list, level: int) -> None:
         for item in items:
@@ -172,69 +186,108 @@ def _flatten_outline(
                 page_idx = None
             if page_idx is None:
                 continue
-            entries.append((level, title, int(page_idx)))
+            edges = {}
+            for side in ("left", "top", "right", "bottom"):
+                try:
+                    edges[side] = float(getattr(item, side))
+                except AttributeError, TypeError, ValueError:
+                    continue
+            entries.append(_OutlineEntry(level, title, int(page_idx), edges))
 
     _walk(outline, 1)
     return entries
 
 
-def _outline_preamble(
-    entries: list[tuple[int, str, int]],
-    page_texts: list[str],
-    pages_extracted: int,
-) -> str:
-    """The text of the pages before any outline entry begins.
+def _distance_from_top(page: pdfplumber.page.Page, edges: dict[str, float]) -> float | None:
+    """How far down the page, as shown, a destination lies; None if it does not say.
 
-    No entry's page range reaches a page before the earliest start page, so
-    these pages belong to no heading. Empty when an entry starts on the first
-    page, or when no entry starts within the extracted pages.
+    A destination is given in the page's own space, which a rotated page is
+    turned from: the side that ends up on top is another one.
     """
-    starts = [sp for (_lvl, _text, sp) in entries if sp < pages_extracted]
-    if not starts:
-        return ""
-    return "\n\n".join(
-        page_texts[p].strip()
-        for p in range(0, min(starts))
-        if p < len(page_texts) and page_texts[p].strip()
-    )
+    x0, y0, x1, y1 = page.page_obj.mediabox
+    side, origin, sign = {
+        0: ("top", y1, -1),
+        90: ("left", x0, 1),
+        180: ("bottom" if "bottom" in edges else "top", y0, 1),
+        270: ("right" if "right" in edges else "left", x1, -1),
+    }[page.rotation]
+    if side not in edges:
+        return None
+    return page.mediabox[1] + sign * (edges[side] - origin)
 
 
-def _build_outline_headings(
-    entries: list[tuple[int, str, int]],
-    page_texts: list[str],
-    pages_extracted: int,
-) -> list[HeadingNode]:
-    """Construct HeadingNodes from outline entries with page-range content.
+def _entry_lines(
+    page: pdfplumber.page.Page, text: str, entries: list[tuple[int, _OutlineEntry]]
+) -> dict[int, int]:
+    """The line of ``text`` each of a page's outline entries starts at, by its index.
 
-    Each entry's content spans from its start_page to the start_page of
-    the next entry in document order (or pages_extracted, whichever
-    comes first). Entries whose start_page is beyond pages_extracted are
-    dropped.
+    A destination usually lies at the top of its heading and sometimes on the
+    heading's baseline, so a line belongs to the entry unless all but a sliver of
+    it is above the destination. One below every line names no place: no heading
+    is there, and some producers write the page's corner for every entry.
     """
-    in_range = [(lvl, text, sp) for (lvl, text, sp) in entries if sp < pages_extracted]
+    found = page.extract_text_lines(strip=False, return_chars=False)
+    written = [index for index, line in enumerate(text.split("\n")) if line.strip()]
+    starts: dict[int, int] = {}
+    if len(found) != len(written):
+        return starts
+    for index, entry in entries:
+        distance = _distance_from_top(page, entry.edges)
+        if distance is None:
+            continue
+        for number, line in zip(written, found, strict=True):
+            if line["bottom"] - distance > 0.1 * (line["bottom"] - line["top"]):
+                starts[index] = number
+                break
+    return starts
+
+
+def _outline_sections(read: _Extraction) -> tuple[str, list[HeadingNode]]:
+    """The text before the first outline entry, and a heading for each entry.
+
+    The entries' starts divide the text, in the order they stand in it, so each
+    part of it belongs to one entry whatever the order of the outline. Of
+    several entries that start at one place the last has the text. An entry whose
+    destination names a page but no place on it starts at the top of the page,
+    unless an entry before it is on that page: then it has no text of its own,
+    and leaves that entry its text. Entries past the extracted pages are dropped.
+    """
+    pages = [text.split("\n") for text in read.page_texts]
+    entries = [(i, e) for i, e in enumerate(read.outline) if 0 <= e.page < len(pages)]
+    starts: list[tuple[int, int, int]] = []
+    pages_begun: set[int] = set()
+    for index, entry in entries:
+        if index in read.lines:
+            starts.append((entry.page, read.lines[index], index))
+        elif entry.page not in pages_begun:
+            starts.append((entry.page, 0, index))
+        pages_begun.add(entry.page)
+    starts.sort()
+
+    def text(begin: tuple[int, int], end: tuple[int, int]) -> str:
+        parts = []
+        for number in range(begin[0], min(end[0] + 1, len(pages))):
+            lines = pages[number]
+            last = end[1] if number == end[0] else len(lines)
+            first = begin[1] if number == begin[0] else 0
+            parts.append("\n".join(lines[first:last]).strip())
+        return "\n\n".join(part for part in parts if part)
+
+    finish = (len(pages), 0)
+    ends = [*(start[:2] for start in starts[1:]), finish]
+    content = {
+        index: text((page, line), end)
+        for (page, line, index), end in zip(starts, ends, strict=True)
+    }
     headings: list[HeadingNode] = []
-    ancestor_stack: list[tuple[int, str]] = []
-
-    for i, (level, text, start_page) in enumerate(in_range):
-        while ancestor_stack and ancestor_stack[-1][0] >= level:
-            ancestor_stack.pop()
-        path_parts = [a[1] for a in ancestor_stack] + [text]
-        path = HEADING_PATH_SEPARATOR.join(path_parts)
-
-        if i + 1 < len(in_range):
-            end_page = min(in_range[i + 1][2], pages_extracted)
-        else:
-            end_page = pages_extracted
-
-        content = "\n\n".join(
-            page_texts[p].strip()
-            for p in range(start_page, end_page)
-            if 0 <= p < len(page_texts) and page_texts[p].strip()
-        )
-        headings.append(HeadingNode(level=level, text=text, path=path, content=content))
-        ancestor_stack.append((level, text))
-
-    return headings
+    ancestors: list[_OutlineEntry] = []
+    for index, entry in entries:
+        while ancestors and ancestors[-1].level >= entry.level:
+            ancestors.pop()
+        ancestors.append(entry)
+        path = HEADING_PATH_SEPARATOR.join(a.title for a in ancestors)
+        headings.append(HeadingNode(entry.level, entry.title, path, content.get(index, "")))
+    return text((0, 0), starts[0][:2]) if starts else "", headings
 
 
 def _holds_unread_content(page: pdfplumber.page.Page) -> bool:
@@ -304,7 +357,7 @@ def _page_ranges(pages: list[int], limit: int = 460) -> str:
 
 def _resolve_title(
     info_title: str | None,
-    outline_entries: list[tuple[int, str, int]],
+    outline_entries: list[_OutlineEntry],
     page_texts: list[str],
     source_path: Path,
 ) -> str:
@@ -316,7 +369,7 @@ def _resolve_title(
     if info_title:
         return info_title
     if outline_entries:
-        return outline_entries[0][1]
+        return outline_entries[0].title
     for page_text in page_texts:
         if not page_text:
             continue
@@ -374,6 +427,9 @@ def _extract_from_path(path: Path, max_pages: int) -> _Extraction:
 
         pages_extracted = min(actual_page_count, max_pages)
 
+        on_page: dict[int, list[tuple[int, _OutlineEntry]]] = {}
+        for index, entry in enumerate(outline_entries):
+            on_page.setdefault(entry.page, []).append((index, entry))
         read = _Extraction([], outline_entries, info_title, actual_page_count, [], set())
         if _has_form_values(reader):
             read.unread_kinds.add("form_values_not_extracted")
@@ -385,21 +441,25 @@ def _extract_from_path(path: Path, max_pages: int) -> _Extraction:
                 with pdfplumber.open(str(path)) as pdf:
                     for i in range(pages_extracted):
                         text = ""
+                        unread = True
                         try:
                             page = pdf.pages[i]
                             try:
                                 # PostgreSQL text and JSONB cannot represent U+0000.
                                 # Normalize before deriving headings or discovery
                                 # evidence, on both the native and post-OCR paths.
-                                text = _decode_safe_cid(page.extract_text() or "")
-                                text = text.replace("\x00", "")
+                                drawn = page.extract_text() or ""
+                                text = _decode_safe_cid(drawn).replace("\x00", "")
                                 unread = not text.strip() and _holds_unread_content(page)
+                                # Last, so that a failure here costs no text.
+                                if i in on_page:
+                                    read.lines |= _entry_lines(page, drawn, on_page[i])
                             finally:
                                 # The page caches its whole layout, which would
                                 # otherwise stay in memory until the file closes.
                                 page.close()
-                        except Exception:
-                            unread = not text.strip()
+                        except Exception:  # noqa: S110 -- what was read and decided stands
+                            pass
                         read.page_texts.append(text)
                         if unread:
                             read.unread_pages.append(i + 1)
@@ -531,7 +591,8 @@ class PdfAdapter(SourceAdapter):
     # fall to the entry before them.
     # 0.8.0: strip NUL from extracted text, outline and info titles before
     # deriving persisted projections and discovery evidence.
-    # 0.9.0: pages, form values and annotations that gave no text are reported.
+    # 0.9.0: pages, form values and annotations that gave no text are reported; an
+    # outline entry's text runs from its own position to the next one's.
     VERSION = "0.9.0"
     EXTENSIONS = [".pdf"]
 
@@ -582,8 +643,7 @@ class PdfAdapter(SourceAdapter):
         headings: list[HeadingNode] = []
         preamble = ""
         if full_text and read.outline:
-            headings = _build_outline_headings(read.outline, read.page_texts, pages_extracted)
-            preamble = _outline_preamble(read.outline, read.page_texts, pages_extracted)
+            preamble, headings = _outline_sections(read)
             adapter_tags.append("pdf:has_outline")
         elif full_text:
             headings = [HeadingNode(level=1, text=title, path=title, content=full_text)]
