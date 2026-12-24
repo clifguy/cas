@@ -2806,16 +2806,16 @@ named heading are part of the preamble.
 **Category:** heading addressing
 **Expected:** A heading paragraph holding only spaces is untitled, at any level.
 
-### TEST-SAGE-AD-156: A numbered DOCX heading without text is titled by its number
+### TEST-SAGE-AD-156: A numbered DOCX heading without text is not a heading
 
 **Artifact:** `DocxAdapter.project`
 **Category:** scope boundary
-**Decision:** A list number is text the reader sees, so a numbered heading
-paragraph with no text of its own is titled by its number and remains a heading.
+**Decision:** A number alone names nothing. A numbered heading paragraph with no
+text of its own is no heading, as an unnumbered one is not, wherever its list is
+set. Word shows its number, so it still advances its list (AD-320).
 
-**Expected:** Whether the paragraph's own text is empty or only whitespace, the
-heading's text and path are its number alone, with no trailing whitespace, and it
-holds the body after it.
+**Expected:** Whether the paragraph's own text is empty or only whitespace, it
+starts no section, and the body after it belongs to the heading before it.
 
 ### TEST-SAGE-AD-157: A DOCX heading under an untitled one nests under the nearest named ancestor
 
@@ -4718,3 +4718,21 @@ the reports: a document in which nothing was left unread stays complete.
 **Precondition:** A Word document stored by adapter 0.7.0 without the text of its content control.
 
 **Expected:** A recompute without a reason, and a forced ingest, are refused `processing_allowance_unavailable` with reason `changed`, and the document keeps its text and version. A recompute with a `reprocessing_decision`, or a forced ingest naming a configuration with another effect, gives it the new text, the current version and an abstract.
+
+### TEST-SAGE-AD-320: A Word heading has the number Word shows for it
+
+**Artifact:** `sage/source_adapters/docx_adapter.py` (_NumberingEngine)
+**Category:** numbering
+**Precondition:** Documents whose headings name a list on the paragraph, on the style, on the style it is based on, or on both; whose level is stated by the paragraph, by a style, or by the definition's tie to a style, with styles based on one tied to another level; one of whose headings is empty; whose list instances share one definition, override its start, or name a list style; and whose levels restart after no other level, show every level in decimal, show two digits, or are bullets.
+
+**Expected:** Each heading's number is the one its list gives in document order. Instances of one definition share its count, and a start override applies at the instance's first use. A list id of 0 on the paragraph removes the number, and that paragraph does not count. A bullet shows nothing. A level the paragraph does not state comes from the nearest style that settles it. An empty heading is not listed and still counts.
+
+**Rationale:** Most templates number headings through their style, so a reader sees "1 Scope" where the projection used to say "Scope". AD-048 to AD-052 hold for lists set on the paragraph and are unchanged.
+
+### TEST-SAGE-AD-321: A numbered paragraph advances its list wherever it stands
+
+**Artifact:** `sage/source_adapters/docx_adapter.py` (_NumberingEngine, DocxAdapter.project)
+**Category:** numbering, containers
+**Precondition:** Two headings of one list with a numbered paragraph of the same list in a table cell and another in a content control between them.
+
+**Expected:** The headings are numbered 1 and 4. The two paragraphs show no number of their own.

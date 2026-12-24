@@ -158,6 +158,18 @@ _CONFORMANCE_STREAMS: Final[str] = (
 )
 
 KNOWN_TEST_REMOVALS: Final[dict[str, str]] = {
+    "tests/sage/test_adapters.py::TestDocxUntitledHeadings::"
+    "test_ad_156_a_numbered_heading_without_text_keeps_its_number[empty]": (
+        "The outcome changed; test_ad_156_a_numbered_heading_without_text_is_not_a_heading holds it"
+    ),
+    "tests/sage/test_adapters.py::TestDocxUntitledHeadings::"
+    "test_ad_156_a_numbered_heading_without_text_keeps_its_number[spaces]": (
+        "The outcome changed; test_ad_156_a_numbered_heading_without_text_is_not_a_heading holds it"
+    ),
+    "tests/sage/test_adapters.py::TestDocxUntitledHeadings::"
+    "test_ad_156_a_numbered_heading_without_text_keeps_its_number[tab]": (
+        "The outcome changed; test_ad_156_a_numbered_heading_without_text_is_not_a_heading holds it"
+    ),
     "tests/sage/test_openapi_conformance.py::test_live_openapi_matches_yaml_error_envelope"
     "[POST /sage_vaults/{vault_id}/metadata -> 409]": (
         "The operation never returned that status and no longer declares it; "
