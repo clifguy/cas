@@ -13,6 +13,7 @@ import asyncio
 import contextlib
 import contextvars
 import dataclasses
+import functools
 import hashlib
 import hmac
 import json
@@ -741,6 +742,38 @@ async def _finish_despite_cancellation(work: Coroutine[None, None, None]) -> Non
             await asyncio.wait({task})
     if not task.cancelled() and (error := task.exception()) is not None:
         logger.error("work that outlived its cancelled caller failed", exc_info=error)
+
+
+def _cancelled_once[**P, R](
+    operation: Callable[P, Coroutine[None, None, R]],
+) -> Callable[P, Coroutine[None, None, R]]:
+    """Pass a caller's cancellation on to ``operation`` once, and wait for it to end.
+
+    A request's cancel scope delivers its cancellation again on every pass of the
+    event loop. The database driver answers the first by waiting to learn whether
+    its statement took effect; a second makes it drop the connection, and a commit
+    under way then lands after the operation has looked. There is no time limit:
+    the caller waits as long as the operation takes to stop.
+    """
+
+    @functools.wraps(operation)
+    async def run(*args: P.args, **kwargs: P.kwargs) -> R:
+        task = asyncio.create_task(operation(*args, **kwargs))
+        cancelled = None
+        while not task.done():
+            try:
+                await asyncio.wait({task})
+            except asyncio.CancelledError as exc:
+                if cancelled is None:
+                    cancelled = exc
+                    task.cancel()
+        if cancelled is None:
+            return task.result()
+        if not task.cancelled() and (error := task.exception()) is not None:
+            logger.error("an operation failed after its caller was cancelled", exc_info=error)
+        raise cancelled
+
+    return run
 
 
 #: The metadata spellings that map straight to a document field of the same
@@ -1845,6 +1878,7 @@ class IngestionService:
         discovery_configuration(merged)
         return merged
 
+    @_cancelled_once
     @observe_operation("ingest")
     async def ingest(
         self,
@@ -4136,6 +4170,7 @@ class IngestionService:
         )
         await self._abstract_package(document_id, doc_type, attempt, projection.discovery_evidence)
 
+    @_cancelled_once
     async def reabstract(
         self, document_id: str, *, reprocessing_decision: str | None = None
     ) -> dict:
@@ -4686,6 +4721,7 @@ class IngestionService:
             document_id, PipelineStatus.ABSTRACTION_COMPLETE, expected_attempt=attempt
         )
 
+    @_cancelled_once
     async def recompute_pipeline(
         self, document_id: str, *, reprocessing_decision: str | None = None
     ) -> dict:
