@@ -205,13 +205,16 @@ async def _has_table(conn, schema: str, table: str) -> bool:
         ),
     ],
 )
-async def test_reopen_restores_what_was_dropped(pg_dsn, pg_schema, drop, present):
+async def test_reopen_restores_what_was_dropped(graph_store, pg_dsn, drop, present):
     """An object dropped by hand is put back by the next open.
 
-    The session's own schema holds every object throughout, so an open that
-    looked outside the vault's schema would take the dropped one for present.
+    The session's own schema (``graph_store``) holds every object throughout, so
+    an open that looked outside the vault's schema would take the dropped one for
+    present. The vault is opened once complete before the drop, so an open that
+    remembered what an earlier one saw would do the same.
     """
     async with _private_schema(pg_dsn) as schema:
+        await _open(pg_dsn, schema)
         async with await AsyncConnection.connect(pg_dsn, autocommit=True) as conn:
             for probe, *names in present:
                 assert await probe(conn, schema, *names)
