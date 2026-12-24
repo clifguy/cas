@@ -4736,3 +4736,37 @@ the reports: a document in which nothing was left unread stays complete.
 **Precondition:** Two headings of one list with a numbered paragraph of the same list in a table cell and another in a content control between them. Separately, three headings, with such a paragraph in a text box after the first and one in a note after the second.
 
 **Expected:** The headings are numbered 1 and 4, and 1, 3 and 5. The paragraphs between show no number of their own.
+
+### TEST-SAGE-AD-322: A PowerPoint shape stored in two copies is read once, in place
+
+**Artifact:** `PptxAdapter.project`
+**Category:** projection, compatibility wrappers
+**Precondition:** A shape moved into `mc:AlternateContent`, an equation added to the newer copy and other words in the older one: a text box between two others, the slide's title, a member of a group, and the speaker notes. A fifth wrapper holds the older copy alone.
+
+**Expected:** The newer copy's words are read where the shape stands, as title, body or notes, and the older copy's do not appear. Each deck reports the equation. The fifth reads the older copy and is complete.
+
+**Rationale:** PowerPoint wraps a whole text box when it holds an equation. The library skips the wrapper, so the ordinary words were lost with the equation. The wrappers are built by hand in the shape PowerPoint uses.
+
+### TEST-SAGE-AD-323: A chart gives its title and alt text
+
+**Artifact:** `PptxAdapter.project`
+**Category:** projection, charts
+**Precondition:** Charts with a title, with alt text, with both, with both the same, and with neither; one whose title refers to a cell; one in the newer chart format; and three whose part is missing, external or damaged.
+
+**Expected:** The title and the alt text are read, the title first, and the same words once. The cell's title reads as its stored value. A part that cannot be read gives no title and does not fail the deck. Every chart is reported as `chart_data_not_extracted`.
+
+### TEST-SAGE-AD-324: PowerPoint content that is not read is named
+
+**Artifact:** `PptxAdapter.project`
+**Category:** coverage
+**Precondition:** One deck each with a diagram, an embedded object, a comment, a chart and an equation; a two-slide deck with `max_slides` of 1; and a control deck of a text box, a table and notes.
+
+**Expected:** Each deck is incomplete with exactly the limitation of its kind; the second with `max_slides`. The control is complete.
+
+### TEST-SAGE-AD-325: PowerPoint limitations reach the deck's coverage without failing it
+
+**Artifact:** `IngestionService.ingest`
+**Category:** coverage, integration
+**Precondition:** A deck holding every kind of AD-324 and a second slide past `max_slides`, and a deck read in full.
+
+**Expected:** Both end `abstraction_complete`. The first is limited, with an unknown remainder and every kind among its limitations. The second is complete with none. A deck stored at the adapter's earlier version is recomputed only with a reason.

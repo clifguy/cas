@@ -12,7 +12,9 @@ from sage.models.enums import SourceType
 from sage.models.schemas import IngestRequest
 from sage.services.ingestion import IngestionService
 from sage.source_adapters.docx_adapter import DocxAdapter
+from sage.source_adapters.pptx_adapter import PptxAdapter
 from tests.helpers.pipeline_wait import TERMINAL_PIPELINE_STATES, await_pipeline_idle
+from tests.sage import test_pptx_authored_text as decks
 from tests.sage.test_docx_authored_text import (
     UNREAD,
     _control,
@@ -32,7 +34,7 @@ async def vault(graph_store, lock_manager, pg_pool, minimal_config, lifecycle_se
         embedding_provider=StubEmbeddingProvider(),
         abstraction_provider=StubAbstractionProvider(),
         config=minimal_config,
-        source_adapters={SourceType.DOCX: DocxAdapter()},
+        source_adapters={SourceType.DOCX: DocxAdapter(), SourceType.PPTX: PptxAdapter()},
         lifecycle_service=lifecycle_service,
     )
     sources = Path(minimal_config.vault.storage_root)
@@ -149,3 +151,43 @@ async def test_ad_319_an_earlier_document_gains_its_text(vault, how):
     assert document.pipeline_status == "abstraction_complete"
     assert document.semantic_abstract
     assert await vault.words(stored.id) == "Body\nMARK"
+
+
+async def test_ad_325_a_deck_with_every_unread_kind_is_ingested(vault):
+    """AD-325: Every limitation of a deck reaches its coverage, and none fails it."""
+    presentation, slide = decks.deck()
+    for add, _ in decks.UNREAD.values():
+        add(slide)
+    presentation.slides.add_slide(presentation.slide_layouts[5])
+    presentation.save(vault.sources / "a.pptx")
+    document = await vault.ingest("a.pptx", SourceType.PPTX, config={"max_slides": 1})
+    kinds = {limitation for _, limitation in decks.UNREAD.values()}
+    _assert_projection(document, sorted({*kinds, "max_slides"}))
+
+
+async def test_ad_325_a_deck_read_in_full_stays_complete(vault):
+    """AD-325: A deck in which nothing was left unread is complete."""
+    presentation, slide = decks.deck()
+    decks.text_box(slide.shapes, "Larkspur")
+    presentation.save(vault.sources / "a.pptx")
+    document = await vault.ingest("a.pptx", SourceType.PPTX)
+    _assert_projection(document, [])
+
+
+async def _assert_a_reason_is_needed(vault, source_type, adapter, version):
+    """The document the adapter stored at ``version`` is processed again only for a reason."""
+    vault.service._adapters = {source_type: type("Earlier", (adapter,), {"VERSION": version})()}
+    stored = await vault.ingest(f"a.{source_type.value}", source_type)
+    vault.service._adapters = {source_type: adapter()}
+    with pytest.raises(ProcessingAllowanceUnavailableError) as refusal:
+        await vault.service.recompute_pipeline(stored.id)
+    detail = refusal.value.detail
+    assert (detail["allowance"], detail["reason"]) == ("embedding", "changed")
+
+
+async def test_ad_325_an_earlier_deck_needs_a_reason(vault):
+    """AD-325: A deck stored by the adapter before this one is not processed again unasked."""
+    presentation, slide = decks.deck()
+    decks.text_box(slide.shapes, "Larkspur")
+    presentation.save(vault.sources / "a.pptx")
+    await _assert_a_reason_is_needed(vault, SourceType.PPTX, PptxAdapter, "0.2.0")
