@@ -4,6 +4,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from pypdf.generic import TextStringObject
 
 from sage.adapters.content_store_postgres import PostgresContentStore
 from sage.adapters.stubs import StubAbstractionProvider, StubEmbeddingProvider
@@ -12,8 +13,10 @@ from sage.models.enums import SourceType
 from sage.models.schemas import IngestRequest
 from sage.services.ingestion import IngestionService
 from sage.source_adapters.docx_adapter import DocxAdapter
+from sage.source_adapters.pdf_adapter import PdfAdapter
 from sage.source_adapters.pptx_adapter import PptxAdapter
 from tests.helpers.pipeline_wait import TERMINAL_PIPELINE_STATES, await_pipeline_idle
+from tests.sage import test_pdf_authored_text as pdfs
 from tests.sage import test_pptx_authored_text as decks
 from tests.sage.test_docx_authored_text import (
     UNREAD,
@@ -34,7 +37,11 @@ async def vault(graph_store, lock_manager, pg_pool, minimal_config, lifecycle_se
         embedding_provider=StubEmbeddingProvider(),
         abstraction_provider=StubAbstractionProvider(),
         config=minimal_config,
-        source_adapters={SourceType.DOCX: DocxAdapter(), SourceType.PPTX: PptxAdapter()},
+        source_adapters={
+            SourceType.DOCX: DocxAdapter(),
+            SourceType.PPTX: PptxAdapter(),
+            SourceType.PDF: PdfAdapter(),
+        },
         lifecycle_service=lifecycle_service,
     )
     sources = Path(minimal_config.vault.storage_root)
@@ -191,3 +198,34 @@ async def test_ad_325_an_earlier_deck_needs_a_reason(vault):
     decks.text_box(slide.shapes, "Larkspur")
     presentation.save(vault.sources / "a.pptx")
     await _assert_a_reason_is_needed(vault, SourceType.PPTX, PptxAdapter, "0.2.0")
+
+
+async def test_ad_329_a_pdf_with_every_unread_kind_and_many_pages_is_ingested(vault):
+    """AD-329: Hundreds of separate pages without text do not fail the document."""
+
+    def change(writer):
+        pdfs.form("/Tx", TextStringObject("Smith"))(writer)
+        field = writer.pages[0]["/Annots"][0]
+        pdfs.annotation("/Text", "note")(writer)
+        writer.pages[0]["/Annots"].append(field)
+
+    pages = ["typed", *["curves", "typed"] * 500, "past the limit"]
+    pdfs.pdf(vault.sources / "a.pdf", *pages, change=change)
+    document = await vault.ingest("a.pdf", SourceType.PDF, config={"max_pages": 1001})
+    named = document.processing_coverage.projection.limitations[-1]
+    assert named.startswith("pages_without_text: 2, 4, 6,")
+    kinds = ["annotations_not_extracted", "form_values_not_extracted", "max_pages"]
+    _assert_projection(document, [*kinds, named])
+
+
+async def test_ad_329_a_pdf_read_in_full_stays_complete(vault):
+    """AD-329: A PDF with a blank page, in which nothing was left unread, is complete."""
+    pdfs.pdf(vault.sources / "a.pdf", "typed", "blank")
+    document = await vault.ingest("a.pdf", SourceType.PDF)
+    _assert_projection(document, [])
+
+
+async def test_ad_329_an_earlier_pdf_needs_a_reason(vault):
+    """AD-329: A PDF stored by the adapter before this one is not processed again unasked."""
+    pdfs.pdf(vault.sources / "a.pdf", "typed")
+    await _assert_a_reason_is_needed(vault, SourceType.PDF, PdfAdapter, "0.8.0")

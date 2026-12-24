@@ -4770,3 +4770,39 @@ the reports: a document in which nothing was left unread stays complete.
 **Precondition:** A deck holding every kind of AD-324 and a second slide past `max_slides`, and a deck read in full.
 
 **Expected:** Both end `abstraction_complete`. The first is limited, with an unknown remainder and every kind among its limitations. The second is complete with none. A deck stored at the adapter's earlier version is recomputed only with a reason.
+
+### TEST-SAGE-AD-326: A PDF page that gave no text is named
+
+**Artifact:** `PdfAdapter.project`, `_holds_unread_content`
+**Category:** coverage, pages
+**Precondition:** PDFs of typed pages mixed with a scan, with curves, with a blank page and with a page of rules and a background; a page whose reading raises; one whose content stream does not decode; a scan whose recognition runs out of time; a scan with a blank page that is recognized; and a file longer than `max_pages`.
+
+**Expected:** `pages_without_text` names the scanned, curved, failed and damaged pages by number, with neighbours as a range. Blank and ruled pages are not named, and neither are pages that recognition read. A file past the limit reports `max_pages`.
+
+**Rationale:** Recognition runs only when no page has text, so a scanned page among typed ones was lost without a word, and a page that failed to read became an empty one.
+
+### TEST-SAGE-AD-327: Form values and annotations of a PDF are reported
+
+**Artifact:** `_has_form_values`, `_has_annotation_text`
+**Category:** coverage, forms
+**Precondition:** One field each: text, choice and tick box, filled and not, and a signature. One annotation each: a note, typed text, a highlight without text, a link, a note on a page past `max_pages`, and a note after a damaged annotation.
+
+**Expected:** `form_values_not_extracted` for the filled fields and `annotations_not_extracted` for the notes on pages that are read and the typed text. The rest report neither.
+
+### TEST-SAGE-AD-328: The list of unread pages fits its entry
+
+**Artifact:** `_page_ranges`
+**Category:** boundary
+**Precondition:** 50 to 5,000 separate pages, starting from page numbers of one to five digits.
+
+**Expected:** The whole entry is at most 512 characters, and the pages shown and the number said to be left out add up to the pages given.
+
+**Rationale:** The coverage record refuses a longer entry, and the refusal would fail the document.
+
+### TEST-SAGE-AD-329: PDF limitations reach the document's coverage without failing it
+
+**Artifact:** `IngestionService.ingest`
+**Category:** coverage, integration
+**Precondition:** A PDF of 1,002 pages read up to page 1,001, in which every second page holds curves and the first a filled field and a note; and a PDF with one blank page.
+
+**Expected:** Both end `abstraction_complete`. The first names all four limitations, the pages last. The second is complete with none. A PDF stored at the adapter's earlier version is recomputed only with a reason.

@@ -3349,7 +3349,9 @@ class TestPdfAdapter:
 
         def _stub_extract(p, max_pages):
             calls["n"] += 1
-            return original_extract(p, max_pages) if calls["n"] == 1 else ([""], [], None, 1, 1)
+            if calls["n"] == 1:
+                return original_extract(p, max_pages)
+            return pdf_adapter_mod._Extraction([""], [], None, 1, [], set())
 
         monkeypatch.setattr(pdf_adapter_mod, "_extract_from_path", _stub_extract)
 
@@ -3456,7 +3458,7 @@ class TestPdfAdapter:
             call_count["n"] += 1
             if call_count["n"] == 1:
                 return original_extract(path, max_pages)
-            return ([""], [], None, 1, 1)
+            return pdf_adapter_mod._Extraction([""], [], None, 1, [], set())
 
         monkeypatch.setattr(pdf_adapter_mod, "_extract_from_path", _stub_extract)
 
