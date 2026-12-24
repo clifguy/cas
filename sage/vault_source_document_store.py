@@ -26,10 +26,14 @@ from __future__ import annotations
 
 import contextlib
 import hashlib
+import math
 import time
 from collections.abc import Callable, Iterator
+from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
 from pathlib import Path
 from typing import NoReturn
+from urllib.parse import quote
 
 import httpx
 
@@ -43,6 +47,9 @@ _GRAPH_BASE = "https://graph.microsoft.com/v1.0"
 # is Graph's explicit throttle; 503 is a transient backend signal. A single
 # retry is the thin mechanic; a full backoff curve is deferred (CAS-ADR-043).
 _RETRY_STATUSES = frozenset({429, 503})
+# The longest single wait, in seconds, a throttled reply may ask for inside a
+# call. A longer one is left to the caller, who is told to try again.
+_MAX_INLINE_RETRY_DELAY = 10.0
 
 # A refusal carrying one of these statuses is worth retrying later: the store
 # did not decline the request on its merits, it declined to serve it now. 504
@@ -119,6 +126,26 @@ class SourceStoreRefusalError(Exception):
         self.retryable = retryable
 
 
+@contextlib.contextmanager
+def _source_request(operation: str, target: str) -> Iterator[None]:
+    """Refuse a request the connection failed, as one worth sending again.
+
+    Covers a connection that could not be made, one that timed out and a reply
+    cut short of its declared length. For a write the store may have finished
+    before the reply was lost, so the message does not say what it holds.
+    """
+    try:
+        yield
+    except httpx.RequestError as exc:
+        raise SourceStoreRefusalError(
+            f"the connection to the document store failed during {operation} for "
+            f"{target!r}: {type(exc).__name__}",
+            operation=operation,
+            target=target,
+            retryable=True,
+        ) from exc
+
+
 def _file_range(source_file: Path, start: int, length: int) -> Iterator[bytes]:
     """Yield ``length`` bytes of ``source_file`` from ``start`` in bounded chunks.
 
@@ -183,8 +210,12 @@ class SharePointGraphClient:
         return f"{_GRAPH_BASE}/sites/{self._site_id}/drives/{self._drive_id}/root"
 
     def _rel(self, *parts: str) -> str:
-        """Join the configured root with ``parts`` into a drive-relative path."""
-        return "/".join(p for p in (self._root_path, *parts) if p)
+        """Join the configured root with ``parts`` into an escaped drive-relative path.
+
+        Escaped here so a name reaches the store as it is recorded: ``#`` would
+        otherwise end the request path, and a ``%`` would be read as an escape.
+        """
+        return "/".join(quote(p) for p in (self._root_path, *parts) if p)
 
     def _children_url(self, *parts: str) -> str:
         rel = self._rel(*parts)
@@ -203,10 +234,35 @@ class SharePointGraphClient:
         addresses a sibling of the vault tree, such as ``_teardown_archives``.
         The same site-scoped grant applies.
         """
-        rel = "/".join(p for p in parts if p)
+        rel = "/".join(quote(p) for p in parts if p)
         return f"{self._drive_root()}:/{rel}:/content"
 
     # -- transport ---------------------------------------------------------
+
+    def _retry_after(self, resp: httpx.Response) -> bool:
+        """Wait as a throttled reply asks, and return whether to send the request again.
+
+        ``Retry-After`` is a number of seconds or an HTTP date; an unreadable
+        one means no wait, as an absent one does. A wait above the limit is not
+        slept through: the caller raises the refusal the reply already carries.
+        """
+        if resp.status_code not in _RETRY_STATUSES:
+            return False
+        value = resp.headers.get("Retry-After", "")
+        try:
+            delay = float(value)
+        except ValueError:
+            try:
+                deadline = parsedate_to_datetime(value)
+                if deadline.tzinfo is None:
+                    deadline = deadline.replace(tzinfo=timezone.utc)
+                delay = (deadline - datetime.now(timezone.utc)).total_seconds()
+            except TypeError, ValueError, OverflowError:
+                delay = 0.0
+        if delay > _MAX_INLINE_RETRY_DELAY:
+            return False
+        self._sleep(max(0.0, delay) if math.isfinite(delay) else 0.0)
+        return True
 
     def _request(self, method: str, url: str, **kwargs: object) -> httpx.Response:
         """Issue a Graph request with a fresh bearer token and one throttle retry."""
@@ -214,9 +270,7 @@ class SharePointGraphClient:
         for attempt in range(2):
             headers = {"Authorization": f"Bearer {self._token_provider()}", **extra_headers}  # type: ignore[dict-item]
             resp = self._http.request(method, url, headers=headers, **kwargs)  # type: ignore[arg-type]
-            if resp.status_code in _RETRY_STATUSES and attempt == 0:
-                retry_after = resp.headers.get("Retry-After")
-                self._sleep(float(retry_after) if retry_after else 0.0)
+            if attempt == 0 and self._retry_after(resp):
                 continue
             return resp
         # ``range(2)`` is non-empty, so the loop always returns on the second
@@ -224,7 +278,13 @@ class SharePointGraphClient:
         raise RuntimeError("vault-source Graph retry loop produced no response")
 
     def _fail(
-        self, resp: httpx.Response, op: str, target: str, *, in_session: bool = False
+        self,
+        resp: httpx.Response,
+        op: str,
+        target: str,
+        *,
+        in_session: bool = False,
+        reading: bool = False,
     ) -> NoReturn:
         """Refuse an operation the store answered with an error status.
 
@@ -233,9 +293,17 @@ class SharePointGraphClient:
         site. ``in_session`` marks a fragment ``PUT``, where the statuses that
         mean "this session is gone" are worth another attempt from a fresh
         session; against an item path the same statuses are not.
+
+        ``reading`` marks a request for a retained source or its metadata. No
+        read is declined on its merits by a 408 or any 5xx, so each is worth
+        sending again. An upload is different: a 507 there is the store's
+        quota, which waiting does not raise.
         """
-        retryable = resp.status_code in _TRANSIENT_STATUSES or (
-            in_session and resp.status_code in _SESSION_GONE_STATUSES
+        status = resp.status_code
+        retryable = (
+            status in _TRANSIENT_STATUSES
+            or (in_session and status in _SESSION_GONE_STATUSES)
+            or (reading and (status == 408 or status >= 500))
         )
         raise SourceStoreRefusalError(
             f"Microsoft Graph {op} for {target!r} on site "
@@ -261,6 +329,26 @@ class SharePointGraphClient:
             target=target,
             status=None,
             retryable=False,
+        )
+
+    def _require_content(self, resp: httpx.Response, op: str, target: str) -> None:
+        """Refuse a content reply that is not the whole file.
+
+        Only a 200 is the file. A partial reply holds part of it and a redirect
+        with nowhere to go holds none, so neither may be taken for its bytes.
+        """
+        if resp.status_code == 200:
+            return
+        if resp.status_code >= 400:
+            resp.read()
+            self._fail(resp, op, target, reading=True)
+        raise SourceStoreRefusalError(
+            f"Microsoft Graph {op} for {target!r} answered {resp.status_code} "
+            f"in place of the whole file",
+            operation=op,
+            target=target,
+            status=resp.status_code,
+            retryable=True,
         )
 
     # -- operations --------------------------------------------------------
@@ -366,18 +454,32 @@ class SharePointGraphClient:
         A metadata read, not a content download, so ``source_exists`` and
         ``source_size`` resolve without pulling the bytes.
         """
-        resp = self._request("GET", self._item_url(vault_id, *source_path.split("/")))
+        target = f"{vault_id}/{source_path}"
+        with _source_request("stat source", target):
+            resp = self._request("GET", self._item_url(vault_id, *source_path.split("/")))
         if resp.status_code == 404:
             return None
         if resp.status_code >= 400:
-            self._fail(resp, "stat source", f"{vault_id}/{source_path}")
-        return resp.json()
+            self._fail(resp, "stat source", target, reading=True)
+        try:
+            item = resp.json()
+        except ValueError:
+            item = None
+        if not isinstance(item, dict):
+            raise SourceStoreRefusalError(
+                "the document store returned item metadata that is not an object",
+                operation="stat source",
+                target=target,
+                retryable=True,
+            )
+        return item
 
     def read_source_bytes(self, vault_id: str, source_path: str) -> bytes:
         """Return a retained source's bytes (a content download)."""
-        resp = self._request("GET", self._content_url(vault_id, *source_path.split("/")))
-        if resp.status_code >= 400:
-            self._fail(resp, "read source", f"{vault_id}/{source_path}")
+        target = f"{vault_id}/{source_path}"
+        with _source_request("read source", target):
+            resp = self._request("GET", self._content_url(vault_id, *source_path.split("/")))
+        self._require_content(resp, "read source", target)
         return resp.content
 
     def upload_source(self, vault_id: str, source_path: str, source_file: Path) -> None:
@@ -396,9 +498,17 @@ class SharePointGraphClient:
         """
         size = source_file.stat().st_size
         target = f"{vault_id}/{source_path}"
-        if size > _UPLOAD_SESSION_THRESHOLD_BYTES:
-            self._upload_through_session(vault_id, source_path, source_file, size)
-            return
+        with _source_request("write source", target):
+            if size > _UPLOAD_SESSION_THRESHOLD_BYTES:
+                self._upload_through_session(vault_id, source_path, source_file, size)
+            else:
+                self._upload_in_one_request(vault_id, source_path, source_file, size)
+
+    def _upload_in_one_request(
+        self, vault_id: str, source_path: str, source_file: Path, size: int
+    ) -> None:
+        """Replace a retained source with one ``PUT``, retried once when throttled."""
+        target = f"{vault_id}/{source_path}"
         # The retry is local rather than through ``_request`` because the body
         # is a generator: a retry must open the file again, not replay a stream
         # the first attempt already consumed. ``Content-Length`` is set
@@ -414,9 +524,7 @@ class SharePointGraphClient:
             resp = self._http.request(
                 "PUT", url, headers=headers, content=_file_range(source_file, 0, size)
             )
-            if resp.status_code in _RETRY_STATUSES and attempt == 0:
-                retry_after = resp.headers.get("Retry-After")
-                self._sleep(float(retry_after) if retry_after else 0.0)
+            if attempt == 0 and self._retry_after(resp):
                 continue
             if resp.status_code >= 400:
                 self._fail(resp, "write source", target)
@@ -495,9 +603,7 @@ class SharePointGraphClient:
                 headers=headers,
                 content=_file_range(source_file, start, end - start),
             )
-            if resp.status_code in _RETRY_STATUSES and attempt == 0:
-                retry_after = resp.headers.get("Retry-After")
-                self._sleep(float(retry_after) if retry_after else 0.0)
+            if attempt == 0 and self._retry_after(resp):
                 continue
             return resp
         # ``range(2)`` is non-empty, so the loop always returns on the second
@@ -525,14 +631,13 @@ class SharePointGraphClient:
         target = f"{vault_id}/{source_path}"
         for attempt in range(2):
             headers = {"Authorization": f"Bearer {self._token_provider()}"}
-            with self._http.stream("GET", url, headers=headers) as resp:
-                if resp.status_code in _RETRY_STATUSES and attempt == 0:
-                    retry_after = resp.headers.get("Retry-After")
-                    self._sleep(float(retry_after) if retry_after else 0.0)
+            with (
+                _source_request("hash source", target),
+                self._http.stream("GET", url, headers=headers) as resp,
+            ):
+                if attempt == 0 and self._retry_after(resp):
                     continue
-                if resp.status_code >= 400:
-                    resp.read()
-                    self._fail(resp, "hash source", target)
+                self._require_content(resp, "hash source", target)
                 digest = hashlib.sha256()
                 for chunk in resp.iter_bytes(_HASH_CHUNK_BYTES):
                     digest.update(chunk)
@@ -555,14 +660,13 @@ class SharePointGraphClient:
         target = f"{vault_id}/{source_path}"
         for attempt in range(2):
             headers = {"Authorization": f"Bearer {self._token_provider()}"}
-            with self._http.stream("GET", url, headers=headers) as resp:
-                if resp.status_code in _RETRY_STATUSES and attempt == 0:
-                    retry_after = resp.headers.get("Retry-After")
-                    self._sleep(float(retry_after) if retry_after else 0.0)
+            with (
+                _source_request("stream source", target),
+                self._http.stream("GET", url, headers=headers) as resp,
+            ):
+                if attempt == 0 and self._retry_after(resp):
                     continue
-                if resp.status_code >= 400:
-                    resp.read()
-                    self._fail(resp, "stream source", target)
+                self._require_content(resp, "stream source", target)
                 yield from resp.iter_bytes(_SOURCE_CHUNK_BYTES)
                 return
 
@@ -602,13 +706,22 @@ def build_sharepoint_graph_client(
     the first Graph request -- so the client builds offline; only an actual
     operation against an unreachable tenant fails.
     """
+    from azure.core.exceptions import AzureError
     from azure.identity import DefaultAzureCredential
 
     credential = DefaultAzureCredential()
     scope = config.graph_scope
 
     def token_provider() -> str:
-        return credential.get_token(scope).token
+        try:
+            return credential.get_token(scope).token
+        except AzureError as exc:
+            raise SourceStoreRefusalError(
+                f"no credential for the document store: {type(exc).__name__}",
+                operation="authenticate",
+                target=scope,
+                retryable=True,
+            ) from exc
 
     # follow_redirects is required, not cosmetic: Graph answers a content GET on a
     # '.../:/content' endpoint with a 302 to a short-lived download URL, so a client

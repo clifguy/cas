@@ -164,9 +164,9 @@ def _assert_plain_vault_relative(source_path: str) -> None:
 
     Shared rather than left to each binding because only one of them has a local
     tree to resolve against: the document-store binding addresses sources by
-    vault id and would otherwise hand the segments to a URL builder that joins
-    them verbatim, giving the port's containment promise no implementation at
-    all on that side.
+    vault id and would otherwise hand the segments to a URL builder that leaves
+    ``/`` and ``..`` as they are, giving the port's containment promise no
+    implementation at all on that side.
     """
     candidate = PurePosixPath(source_path)
     if candidate.is_absolute() or Path(source_path).is_absolute():
@@ -1024,9 +1024,9 @@ class DocumentStoreVaultSourceStore(VaultSourceStore):
         #
         # The shape check is not redundant with the filesystem binding's: there
         # is no local tree here for a resolver to catch an escape against, and
-        # the client's URL builder joins path segments verbatim -- so without it
-        # the port's containment promise would have no implementation at all on
-        # this side.
+        # the client's URL builder leaves ``/`` and ``..`` as they are -- so
+        # without it the port's containment promise would have no implementation
+        # at all on this side.
         _assert_plain_vault_relative(source_path)
         client = self._get_client()
         client.upload_source(vault_id, source_path, source_file)  # type: ignore[attr-defined]
@@ -1055,9 +1055,9 @@ class DocumentStoreVaultSourceStore(VaultSourceStore):
     def source_is_out_of_root(self, vault_id: str, storage_root: Path, source_path: str) -> bool:
         # The shape of the path is the whole containment question on this side.
         # There is no local tree for a resolver to walk, and the client's URL
-        # builder joins segments verbatim, so the shape check is what this
-        # binding's ``write_source`` refuses on -- and running it here is what
-        # keeps the answer and the refusal one fact rather than two.
+        # builder leaves ``/`` and ``..`` as they are, so the shape check is what
+        # this binding's ``write_source`` refuses on -- and running it here is
+        # what keeps the answer and the refusal one fact rather than two.
         #
         # Scoped to the key, as ``source_is_symlink`` is scoped to the leaf: the
         # store has a shortcut concept, and a folder shortcut standing in for a
@@ -1077,7 +1077,17 @@ class DocumentStoreVaultSourceStore(VaultSourceStore):
             raise FileNotFoundError(
                 f"no retained source {source_path!r} for vault {vault_id!r} in the document store."
             )
-        return int(item["size"])
+        size = item.get("size")
+        if type(size) is not int:
+            from sage.vault_source_document_store import SourceStoreRefusalError
+
+            raise SourceStoreRefusalError(
+                "the document store returned no usable size for the item",
+                operation="stat source",
+                target=f"{vault_id}/{source_path}",
+                retryable=True,
+            )
+        return size
 
     def read_source(self, vault_id: str, storage_root: Path, source_path: str) -> bytes:
         return self._get_client().read_source_bytes(vault_id, source_path)  # type: ignore[attr-defined]
