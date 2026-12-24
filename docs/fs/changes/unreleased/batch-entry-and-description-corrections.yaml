@@ -16,3 +16,8 @@ for_callers: >-
   re-issuing a recompute. The removed 409 of update_metadata ships under the never-served exemption:
   a stale expected_version is still reported on its item in a 200 response, so no caller loses an
   answer.
+exemption:
+  kind: never-served
+  reason: >-
+    update_metadata never returned 409. A stale expected_version is reported on its item in a 200
+    response.

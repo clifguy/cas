@@ -158,6 +158,11 @@ _CONFORMANCE_STREAMS: Final[str] = (
 )
 
 KNOWN_TEST_REMOVALS: Final[dict[str, str]] = {
+    "tests/sage/test_openapi_conformance.py::test_live_openapi_matches_yaml_error_envelope"
+    "[POST /sage_vaults/{vault_id}/metadata -> 409]": (
+        "The operation never returned that status and no longer declares it; "
+        "test_update_metadata_declares_no_conflict_status holds it"
+    ),
     "tests/sage/test_writer_reuse.py::test_cancelled_reuse_leaves_a_recoverable_document": (
         "The document now finishes without a second call; "
         "test_a_cancelled_reuse_finishes_its_document holds it"
