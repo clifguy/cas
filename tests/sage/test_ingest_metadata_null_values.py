@@ -271,6 +271,55 @@ async def test_unknown_metadata_key_is_ignored(vault_services):
 
 
 # ---------------------------------------------------------------------------
+# A list where the field holds one value
+# ---------------------------------------------------------------------------
+
+
+def _files(root: Path) -> list[Path]:
+    return sorted(p for p in root.rglob("*") if p.is_file())
+
+
+@pytest.mark.parametrize("dry_run", [False, True])
+async def test_a_list_under_a_single_valued_key_is_refused_via_mcp(
+    vault_services, tmp_vault_dir, dry_run
+):
+    before = _files(tmp_vault_dir)
+    result = await _call_ingest(
+        {
+            "source": "test/first.md",
+            "source_type": "markdown",
+            "metadata": {"title": ["a", "b"]},
+            "dry_run": dry_run,
+        }
+    )
+    assert result["error"] == "invalid_parameter", result
+    assert result["detail"]["parameter"] == "metadata.title"
+    assert await vault_services.graph_store.get_total_document_count() == 0
+    assert _files(tmp_vault_dir) == before
+
+
+@pytest.mark.parametrize("dry_run", [False, True])
+async def test_a_list_under_a_single_valued_key_is_refused_via_rest(http_app, dry_run):
+    app, vault_id, test_dir = http_app
+    (test_dir / "one.md").write_text("# One\n\nBody.")
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        refused = await client.post(
+            f"/sage_vaults/{vault_id}/documents",
+            json={
+                "source": "test/one.md",
+                "source_type": "markdown",
+                "metadata": {"title": ["a", "b"]},
+                "dry_run": dry_run,
+            },
+        )
+    assert refused.status_code == 422, refused.text
+    assert refused.json()["code"] == "invalid_parameter"
+    assert refused.json()["detail"]["parameter"] == "metadata.title"
+    store = app.state.vault_registry[vault_id].graph_store
+    assert await store.get_total_document_count() == 0
+
+
+# ---------------------------------------------------------------------------
 # Published contract
 # ---------------------------------------------------------------------------
 
