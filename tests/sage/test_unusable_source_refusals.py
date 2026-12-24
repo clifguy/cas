@@ -14,6 +14,7 @@ from httpx import ASGITransport, AsyncClient
 import sage.mcp_server as mcp_server
 from sage.mcp_server import _vaults
 from sage.models.schemas import canonicalize_sha256
+from sage.services import transfer
 from tests.sage.test_batch_ingest_endpoint import batch_app  # noqa: F401
 
 
@@ -208,3 +209,81 @@ async def test_a_refused_source_creates_no_document(vault_id, client, tmp_path, 
         (tmp_path / name).write_bytes(b"when: 2026-02-31\n")
     await client.post(f"/sage_vaults/{vault_id}/documents", json={"source": str(tmp_path / name)})
     assert await _vaults[vault_id].graph_store.list_all_documents() == []
+
+
+@pytest.mark.parametrize("bad", ["bogus", 5])
+async def test_an_unknown_format_fails_only_its_own_entry(vault_id, tmp_path, bad):
+    (tmp_path / "a.md").write_text("# a")
+    (tmp_path / "b.md").write_text("# b")
+    summary = await _tool(
+        "bulk_ingest_document",
+        vault_id=vault_id,
+        files=[
+            {"file_path": str(tmp_path / "a.md")},
+            {"file_path": str(tmp_path / "b.md"), "source_type": bad},
+        ],
+    )
+    assert [(e["file_index"], e["code"]) for e in summary["errors"]] == [(1, "invalid_parameter")]
+    assert summary["errors"][0]["detail"]["parameter"] == "source_type"
+    assert summary["documents_created"]["new"] == 1
+
+
+async def test_an_upload_dry_run_answers_for_every_other_entry(vault_id, monkeypatch):
+    monkeypatch.setattr("sage.mcp_init.caller_local_filesystem_reachable", lambda: False)
+    monkeypatch.setattr(
+        transfer, "_transfer_coordinates", lambda: ("https://sage.test", 900, 1_000_000)
+    )
+    answer = await _tool(
+        "bulk_ingest_document",
+        vault_id=vault_id,
+        dry_run=True,
+        files=[
+            {"file_path": "/caller/a.md"},
+            {"file_path": "/caller/b.md", "source_type": "bogus"},
+        ],
+    )
+    first, second = answer["uploads"]
+    assert first["dry_run_validated"] and not first.get("dry_run_error")
+    assert second["dry_run_error"]["code"] == "invalid_parameter"
+
+
+SPECIFICATION = Path(__file__).parents[2] / "docs" / "fs" / "sage" / "sage_core_api.openapi.yaml"
+
+
+def _operations(name):
+    """The operation as the YAML and the served document each give it."""
+    import yaml
+
+    from sage.app import create_app
+
+    for document in (yaml.safe_load(SPECIFICATION.read_text()), create_app().openapi()):
+        [operation] = [
+            operation
+            for path in document["paths"].values()
+            for operation in path.values()
+            if isinstance(operation, dict) and operation.get("operationId") == name
+        ]
+        yield operation
+
+
+def test_update_metadata_declares_no_conflict_status():
+    for operation in _operations("update_metadata"):
+        assert "409" not in operation["responses"]
+
+
+def test_ingest_422_makes_no_claim_about_unreadable_sources():
+    for operation in _operations("ingest_document"):
+        assert "could not produce" not in operation["responses"]["422"]["description"]
+        assert "source_unreadable" in operation["responses"]["400"]["description"]
+
+
+@pytest.mark.parametrize("name", ["recompute_abstract", "recompute_pipeline"])
+async def test_recompute_descriptions_say_startup_resumes(name):
+    [tool] = [t for t in await mcp_server.mcp.list_tools() if t.name == name]
+    texts = [tool.description] + [operation["description"] for operation in _operations(name)]
+    for text in texts:
+        text = " ".join(text.split())
+        assert "Server start-up resumes a document" in text
+        assert not [
+            stale for stale in ("never reaches", "re-issue", "After a crash") if stale in text
+        ]
