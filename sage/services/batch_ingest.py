@@ -1,9 +1,9 @@
 """Batch ingestion orchestrator: the three-phase bulk-ingest pipeline.
 
 Owns the three-phase pipeline:
-  Phase 1: Pre-ingest edge plan construction
-  Phase 2: Per-file sequential ingestion
-  Phase 3: Post-ingest edge resolution and execution
+  Phase 1: Per-file sequential ingestion
+  Phase 2: Edge plan construction, from the documents the vault now holds
+  Phase 3: Edge execution
 
 This is substrate-level orchestration over the SAGE service bundle: it
 composes ``IngestionService.ingest`` with the batch edge-inference
@@ -37,7 +37,6 @@ from sage.models.schemas import (
     EdgeWarning,
     IngestPreview,
     IngestRequest,
-    jsonb_storable_value,
 )
 from sage.models.wire import to_wire
 from sage.request_identity import asserted_agent
@@ -52,7 +51,7 @@ from sage.services.filename_parser import ParsedMetadata
 
 if TYPE_CHECKING:
     from sage.mcp_init import SAGEServices
-    from sage.models.schemas import UploadRecipe
+    from sage.models.schemas import Document, UploadRecipe
 
 logger = logging.getLogger(__name__)
 
@@ -246,10 +245,10 @@ class BatchIngestService:
 
         ``dry_run``:
         Evaluates every file and reports one preview or one error entry
-        per file without persisting anything. Only Phase 2 runs: the
-        pre-ingest edge plan and the post-ingest edge execution are both
-        skipped whatever ``infer_edges`` says, because an edge plan
-        resolves against document ids a preview never mints. Every
+        per file without persisting anything. Only Phase 1 runs: the
+        edge plan and the edge execution are both skipped whatever
+        ``infer_edges`` says, because an edge plan is built from stored
+        documents and a preview stores none. Every
         creation count stays at zero and ``previews`` carries the
         result. The batch limitation the sibling bulk tools document
         applies here too: each file is evaluated against committed state
@@ -295,7 +294,7 @@ class BatchIngestService:
         The batch is NOT atomic. Per-file exceptions are caught into
         ``IngestSummary.errors`` (with ``error_count`` advancing in
         lockstep); the batch continues with the remaining files and
-        Phase 3 edge execution still runs across whatever did insert.
+        edge inference still runs across whatever did insert.
         Earlier or later items are not rolled back. Mirrors the
         bulk-tool atomicity contract used by ``sage_bulk_*``
         operations. Each entry names the staged ``filename``, the
@@ -335,6 +334,15 @@ class BatchIngestService:
         removals the same way, so a repair never leaves the graph
         holding fewer supersedes edges than it found.
 
+        Version links are planned after the files are stored, from the
+        title, project, type and version each document was stored with,
+        whether the caller described the file or the filename supplied
+        them. A file refused as ``duplicate_content`` stands for the
+        document that already holds its content, so sending files again
+        makes any version link missing among them. A file that fails for
+        any other reason takes no part in inference, and the other versions
+        are linked to each other.
+
         Version order comes from the version labels. One new file whose
         label is the same as that of the chain's existing document
         supersedes it, and existing documents with equal labels keep the
@@ -344,10 +352,7 @@ class BatchIngestService:
         and ``v6b``, two dates in one year), or is shared with another new
         file. It stays active and is named under
         ``version_order_undetermined``, and the other files are still
-        chained unless that could fork the chain. In a chain where labels tie
-        or cannot be read, a file that fails to ingest is left out as if it
-        had not been sent, so the document it would have replaced keeps its
-        place.
+        chained unless that could fork the chain.
 
         For a repeated file path, inference uses only the first entry and
         warns once, while ingestion processes every entry.
@@ -419,32 +424,21 @@ class BatchIngestService:
         summary = IngestSummary(dry_run=dry_run)
         total = len(files)
 
-        # Phase 1: Pre-ingest edge plan. Skipped outright on a dry run:
-        # the plan is resolved in Phase 3 against the ids Phase 2 minted,
-        # and a preview mints none, so building one would cost reads to
-        # produce a plan that could only be discarded.
-        edge_plan = None
-        if infer_edges and not dry_run:
-            edge_plan = await self._build_edge_plan(files, vault_services)
-
-        # Phase 2: Per-file ingestion. Identifier_mention inference
-        # now runs inside IngestionService.ingest itself (after Stage 2,
+        # Phase 1: Per-file ingestion. Identifier_mention inference
+        # runs inside IngestionService.ingest itself (after Stage 2,
         # before Stage 3), so all ingest pathways honor the rule. This
-        # service retains pre-ingest plan construction (Phase 1) and Tier-2
-        # staging-edge orchestration (Phase 3) only.
-        path_to_id: dict[str, str] = {}
-        path_to_declared: dict[str, str] = {}
+        # service retains batch-level planning and execution only.
+        #
+        # What the plan is built from: the document each path's first entry
+        # was stored as, or the one that already held its content, and every
+        # document the batch stored.
+        stored: dict[str, Document] = {}
+        resolved: dict[str, str] = {}
+        stored_ids: set[str] = set()
         seen_paths: set[str] = set()
         for i, fd in enumerate(files):
             first_entry = fd.file_path not in seen_paths
-            if first_entry:
-                seen_paths.add(fd.file_path)
-                if fd.declared_source:
-                    path_to_declared[fd.file_path] = fd.declared_source
-            elif fd.file_path not in path_to_id:
-                # Keep the failed first entry identifiable as a file even
-                # when its vault-relative path has no directory separator.
-                path_to_declared.setdefault(fd.file_path, fd.file_path)
+            seen_paths.add(fd.file_path)
             filename = Path(fd.file_path).name
 
             if on_file_start is not None:
@@ -470,8 +464,9 @@ class BatchIngestService:
                         await on_file_done(i, total, filename, None)
                     continue
 
+                stored_ids.add(ingest_result.document.id)
                 if first_entry:
-                    path_to_id[fd.file_path] = ingest_result.document.id
+                    stored[fd.file_path] = ingest_result.document
 
                 if ingest_result.is_new:
                     summary.docs_new += 1
@@ -493,14 +488,24 @@ class BatchIngestService:
                 summary.error_count += 1
                 entry = _error_entry(i, filename, fd, exc)
                 summary.errors.append(entry)
+                if first_entry and entry.code == "duplicate_content":
+                    existing_id = (entry.detail or {}).get("existing_document_id")
+                    if existing_id:
+                        resolved[fd.file_path] = existing_id
                 if on_file_error is not None:
                     await on_file_error(i, total, filename, entry.message)
 
-        # Phase 3: Post-ingest edge creation
-        if edge_plan is not None:
+        # Phases 2 and 3: plan from what the vault now holds, then write.
+        # Skipped outright on a dry run, which stores nothing to plan from.
+        if infer_edges and not dry_run:
+            edge_plan = await self._build_edge_plan(
+                files, vault_services, stored=stored, resolved=resolved, stored_ids=stored_ids
+            )
             edge_result = await resolve_and_execute(
                 edge_plan,
-                path_to_id,
+                # Every reference is a document id already. The map still tells
+                # the executor which documents this batch stored.
+                {document.id: document.id for document in stored.values()},
                 vault_services.graph_store,
                 vault_services.graph_ops_service,
                 # The vault's own lifecycle service and lock manager, not
@@ -515,10 +520,6 @@ class BatchIngestService:
                 # For the chunk-store lifecycle sync that follows a
                 # supersede's document write.
                 content_store=vault_services.content_store,
-                # So a warning about a file that never resolved names it the
-                # way the error entry beside it does, rather than by the
-                # staged path the pipeline opened.
-                path_to_declared=path_to_declared,
             )
             summary.edges_created = edge_result.edges_created
             summary.edges_staged = edge_result.edges_staged
@@ -532,12 +533,21 @@ class BatchIngestService:
         self,
         files: list[FileDescriptor],
         vault_services: SAGEServices,
+        *,
+        stored: Mapping[str, Document],
+        resolved: Mapping[str, str],
+        stored_ids: set[str],
     ) -> EdgePlan:
-        """Phase 1: build edge plan from file descriptors.
+        """Phase 2: build the edge plan from the documents the files became.
 
-        The caller's job is the ``FileDescriptor`` -> ``InferenceItem``
-        adapter; the vault-querying and rule application live in the
-        SAGE substrate (``sage.services.batch_inference``).
+        ``stored`` maps a file path to the document its first entry was stored
+        as, ``resolved`` to the id of the document that already held its
+        content. ``stored_ids`` names every document the batch stored, the
+        later entries of a repeated path included. A first entry in neither
+        map failed and takes no part.
+
+        This method turns those into ``InferenceItem``s; the vault-querying
+        and rule application live in ``sage.services.batch_inference``.
         """
         scan_items: list[InferenceItem] = []
         counts: dict[str, int] = {}
@@ -545,18 +555,13 @@ class BatchIngestService:
         for fd in files:
             counts[fd.file_path] = counts.get(fd.file_path, 0) + 1
             first.setdefault(fd.file_path, fd)
-        for fd in first.values():
+        for path, fd in first.items():
+            document = stored.get(path)
+            if document is None:
+                continue
             pm = fd.parsed_metadata
             if pm:
-                # Version lookup binds these values as database filters before
-                # the per-file loop can report the bad entry. Leave that entry
-                # to the loop, preserving its index and the first-path rule.
-                try:
-                    jsonb_storable_value(pm.project)
-                    jsonb_storable_value(pm.doc_type)
-                except ValueError:
-                    continue
-                parsed = ParsedMetadata(
+                described = ParsedMetadata(
                     title=pm.title,
                     date=pm.date,
                     project=pm.project,
@@ -565,16 +570,27 @@ class BatchIngestService:
                     doc_type=pm.doc_type,
                 )
             else:
-                parsed = ParsedMetadata(title=Path(fd.file_path).stem)
+                described = ParsedMetadata(title=Path(fd.file_path).stem)
             scan_items.append(
-                InferenceItem(
-                    ref=fd.file_path,
-                    is_existing=False,
-                    parsed=parsed,
-                )
+                InferenceItem.from_document(document, is_existing=False, described=described)
             )
 
-        plan = await plan_batch_edges(scan_items=scan_items, vault_services=vault_services)
+        sent_items: list[InferenceItem] = []
+        for document_id in dict.fromkeys(resolved.values()):
+            if document_id in stored_ids:
+                continue
+            existing = await vault_services.graph_store.get_document(document_id)
+            if existing is not None:
+                sent_items.append(
+                    InferenceItem.from_document(existing, is_existing=True, sent=True)
+                )
+
+        plan = await plan_batch_edges(
+            scan_items=scan_items,
+            vault_services=vault_services,
+            sent_items=sent_items,
+            stored_ids=stored_ids,
+        )
         for path, count in counts.items():
             if count > 1:
                 plan.warnings.append(

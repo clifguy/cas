@@ -885,7 +885,7 @@ async def test_u4_batch_run_binds_agent_across_all_phases(
 
     seen: list[dict | None] = []
 
-    async def plan(self, files, vault_services):
+    async def plan(self, files, vault_services, **stored):
         return object()
 
     async def execute(*args, **kwargs):

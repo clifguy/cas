@@ -21,9 +21,10 @@ Public entry points:
   vault-side queries (active docs, chain-repair candidates, existing
   supersedes edges) needed to anchor inference, and returns the planner's
   ``EdgePlan``. This is what ``BatchIngestService._build_edge_plan``
-  invokes during Phase 1.
-* ``resolve_and_execute`` -- Phase 2 executor. Resolves file paths to
-  document IDs and writes Tier 1 edges via ``GraphOpsService._create_edge``
+  invokes once the batch's files are stored, so every endpoint it plans is
+  a document id.
+* ``resolve_and_execute`` -- Phase 2 executor. Settles the planned edges
+  and writes Tier 1 edges via ``GraphOpsService._create_edge``
   (or, for a supersession carrying a lifecycle transition,
   ``GraphStore.supersede_atomic`` under the per-predecessor lock) and
   Tier 2 edges via ``GraphStore.insert_staging_edge``.
@@ -38,7 +39,7 @@ from __future__ import annotations
 import logging
 import re
 import uuid
-from collections.abc import Callable
+from collections.abc import Collection
 from contextlib import AsyncExitStack
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -54,7 +55,7 @@ from sage.api.errors import (
 from sage.config import assigned_method, document_scope, render_state_set
 from sage.models.edge_registry import EdgeTypeRegistry
 from sage.models.enums import EdgeType, RationaleKind
-from sage.models.schemas import Edge, EdgeWarning, LinkRequest, StagingEdge
+from sage.models.schemas import Document, Edge, EdgeWarning, LinkRequest, StagingEdge
 from sage.services.edge_inference_rules import (
     conflicting_inference_types,
     effective_rules,
@@ -111,14 +112,48 @@ _METHOD_TO_RATIONALE_KIND: dict[str, RationaleKind] = {
 class InferenceItem:
     """Unified view of a file (new or existing) for inference."""
 
-    ref: str  # file_path for new files, document_id for existing
+    ref: str  # document_id; a direct caller of the planner may name a new file by path
     is_existing: bool
     parsed: ParsedMetadata
+    # An existing document that a file of this batch resolved to.
+    sent: bool = False
+    # What the caller's descriptor said about a new file. The filename-code
+    # rule reads this, so a stored tag is never taken for a filename code.
+    described: ParsedMetadata | None = None
+
+    @classmethod
+    def from_document(
+        cls,
+        doc: Document,
+        *,
+        is_existing: bool,
+        sent: bool = False,
+        described: ParsedMetadata | None = None,
+    ) -> InferenceItem:
+        """The item for a stored document, read from what it was stored with."""
+        return cls(
+            ref=doc.id,
+            is_existing=is_existing,
+            parsed=ParsedMetadata(
+                title=doc.title,
+                project=doc.project,
+                codes=doc.tags,
+                version=doc.version_label,
+                doc_type=doc.doc_type,
+            ),
+            sent=sent,
+            described=described,
+        )
+
+    @property
+    def chain_key(self) -> tuple[str, str | None, str | None]:
+        """The version chain this item belongs to."""
+        return (self.parsed.title or "").lower(), self.parsed.project, self.parsed.doc_type
 
 
 @dataclass
 class PlannedEdge:
-    source_ref: str  # file_path or document_id
+    source_ref: str  # InferenceItem.ref
     target_ref: str
     edge_type: str
     tier: int
@@ -155,27 +190,9 @@ class EdgePlan:
     edges: list[PlannedEdge] = field(default_factory=list)
     removals: list[PlannedEdgeRemoval] = field(default_factory=list)
     warnings: list[EdgeWarning] = field(default_factory=list)
-    # The new files of every version chain in which labels tie or cannot be
-    # read. If one of them fails to ingest, its chain is planned again without
-    # it, so that it does not hold the place of a document that exists.
-    unsettled_files: set[str] = field(default_factory=set)
-    replan_chains: Callable[[set[str]], EdgePlan] | None = None
     # Distinguish an already superseded predecessor in a historical repair
-    # from one another writer superseded while the files were ingesting.
+    # from one another writer superseded after the plan was built.
     planned_states: dict[str, str] = field(default_factory=dict)
-
-    def without(self, failed: set[str]) -> EdgePlan:
-        """This plan, with its version chains planned as if ``failed`` had not been sent."""
-        if not failed or self.replan_chains is None:
-            return self
-        chains = self.replan_chains(failed)
-        return EdgePlan(
-            edges=chains.edges + [e for e in self.edges if e.method != "version_chain"],
-            removals=chains.removals,
-            planned_states=self.planned_states,
-            warnings=chains.warnings
-            + [w for w in self.warnings if w.reason != "version_order_undetermined"],
-        )
 
 
 # Dispositions a planned edge can carry out of the settlement pass.
@@ -310,25 +327,22 @@ class EdgeInferenceEngine:
         existing_items: list[InferenceItem],
         existing_supersedes_edges: list[Edge] | None = None,
     ) -> EdgePlan:
-        """Phase 1: build edge plan from full manifest + existing vault state.
+        """Phase 1: build edge plan from the batch's items + existing vault state.
 
         Args:
-            scan_items: New files from the scan (ref = file_path).
+            scan_items: The batch's new documents.
             existing_items: Existing vault documents that may participate in
                 a chain. Includes both active heads and archived predecessors
                 reachable via supersedes edges from any active head whose
-                chain identity matches a new arrival.
+                chain identity matches a document the batch sent.
             existing_supersedes_edges: Existing supersedes edges between
-                members of any chain identity that has a new arrival. Used
-                to diff existing vs desired chain and emit removals.
+                members of any chain identity the batch sent a document of.
+                Used to diff existing vs desired chain and emit removals.
         """
         all_items = scan_items + existing_items
         existing_edges = existing_supersedes_edges or []
 
         plan = self._chain_repair_plan(all_items, existing_edges)
-        plan.replan_chains = lambda failed: self._chain_repair_plan(
-            [it for it in all_items if it.ref not in failed], existing_edges
-        )
         # Version-chain construction above runs independently of its configured tier.
         # Check declarations under that method for diagnostics only.
         effective_rules(self._edge_inference, "version_chain", self._registry, plan.warnings)
@@ -377,10 +391,10 @@ class EdgeInferenceEngine:
         """Version chain inference with chain repair (Tier 1, supersedes).
 
         Groups items by title, project, and doc_type. For each group with
-        at least one new arrival and one versioned item, computes the
-        desired linear supersedes chain (sorted by normalized version),
-        diffs against existing supersedes edges between group members,
-        and emits adds + removals.
+        at least one document the batch sent, new or already stored, and one
+        versioned item, computes the desired linear supersedes chain (sorted
+        by normalized version), diffs against existing supersedes edges
+        between group members, and emits adds + removals.
 
         A member whose place its label does not settle (``_place_members``)
         gets no new edge and is named in a ``version_order_undetermined``
@@ -403,8 +417,7 @@ class EdgeInferenceEngine:
         # Group by (title, project, doc_type) -- chain identity
         groups: dict[tuple[str, str | None, str | None], list[InferenceItem]] = {}
         for item in items:
-            key = (item.parsed.title.lower(), item.parsed.project, item.parsed.doc_type)
-            groups.setdefault(key, []).append(item)
+            groups.setdefault(item.chain_key, []).append(item)
 
         # Index existing edges by (source_id, target_id) for fast diff
         existing_by_pair: dict[tuple[str, str], Edge] = {
@@ -414,22 +427,18 @@ class EdgeInferenceEngine:
         added: list[PlannedEdge] = []
         removed: list[PlannedEdgeRemoval] = []
         warnings: list[EdgeWarning] = []
-        unsettled_files: set[str] = set()
 
         for _key, group in groups.items():
             # Stable identity for this chain's repair unit, carried on both
             # the removals and the adds that replace them.
             group_key = "|".join("" if part is None else str(part) for part in _key)
-            if not any(not it.is_existing for it in group):
-                continue  # nothing new -- skip
+            if not any(it.sent or not it.is_existing for it in group):
+                continue  # the batch sent none of it -- skip
             versioned = [it for it in group if it.parsed.version is not None]
             if not versioned:
                 continue  # all versionless
 
             sorted_group, unplaced = _place_members(group, existing_edges)
-            versions = {normalize_version(it.parsed.version or "") for it in group}
-            if unplaced or len(versions) < len(group):
-                unsettled_files.update(it.ref for it in group if not it.is_existing)
 
             # Existing edges restricted to this group's members
             group_member_ids = {it.ref for it in group if it.is_existing}
@@ -537,7 +546,7 @@ class EdgeInferenceEngine:
                 added.extend(group_adds)
                 removed.extend(group_removals)
 
-        return EdgePlan(added, removed, warnings, unsettled_files)
+        return EdgePlan(added, removed, warnings)
 
     def _filename_code_match(
         self, items: list[InferenceItem], edge_type: str, tier: int
@@ -550,21 +559,23 @@ class EdgeInferenceEngine:
         """
         edges: list[PlannedEdge] = []
 
-        workflow_items = [it for it in items if _is_workflow(it.parsed.doc_type)]
-        content_items = [it for it in items if _is_content(it.parsed.doc_type)]
+        # A new file matches on what the caller described it with.
+        read = [(it, it.described or it.parsed) for it in items]
+        workflow_items = [(it, said) for it, said in read if _is_workflow(said.doc_type)]
+        content_items = [(it, said) for it, said in read if _is_content(said.doc_type)]
 
         # Build code -> content items index
-        code_to_content: dict[str, list[InferenceItem]] = {}
-        for item in content_items:
-            for code in item.parsed.codes:
-                code_to_content.setdefault(code.upper(), []).append(item)
+        code_to_content: dict[str, list[tuple[InferenceItem, ParsedMetadata]]] = {}
+        for item, said in content_items:
+            for code in said.codes:
+                code_to_content.setdefault(code.upper(), []).append((item, said))
 
         # For each workflow item, find content items sharing a code.
         # Only plan edges where at least one side is new.
         seen: set[tuple[str, str]] = set()
-        for wf_item in workflow_items:
-            for code in wf_item.parsed.codes:
-                for ct_item in code_to_content.get(code.upper(), []):
+        for wf_item, workflow in workflow_items:
+            for code in workflow.codes:
+                for ct_item, content in code_to_content.get(code.upper(), []):
                     if wf_item.is_existing and ct_item.is_existing:
                         continue
                     pair = (wf_item.ref, ct_item.ref)
@@ -580,8 +591,8 @@ class EdgeInferenceEngine:
                             method="filename_code_match",
                             evidence=(
                                 f"{FILENAME_CODE_MATCH_RATIONALE_PREFIX} "
-                                f"Workflow '{wf_item.parsed.title}' shares "
-                                f"code {code} with '{ct_item.parsed.title}'"
+                                f"Workflow '{workflow.title}' shares "
+                                f"code {code} with '{content.title}'"
                             ),
                         )
                     )
@@ -593,18 +604,28 @@ async def plan_batch_edges(
     *,
     scan_items: list[InferenceItem],
     vault_services: SAGEServices,
+    sent_items: list[InferenceItem] | None = None,
+    stored_ids: Collection[str] = (),
 ) -> EdgePlan:
     """Phase 1 batch-context entry point.
 
-    Given pre-built ``InferenceItem``s for the scan batch and the vault's
-    ``SAGEServices`` container, performs the vault-side queries needed to
-    anchor inference and returns an ``EdgePlan``:
+    Given pre-built ``InferenceItem``s for the batch's new documents and the
+    vault's ``SAGEServices`` container, performs the vault-side queries needed
+    to anchor inference and returns an ``EdgePlan``:
 
       - Pass A: active documents (always included regardless of chain
         identity). Bounded by active doc count.
       - Pass B: chain-repair candidates -- one targeted query per unique
-        (project, doc_type) pair drawn from the scan batch's versioned
-        items. Bounded by the cardinality of that pair.
+        (project, doc_type) pair drawn from the chains the batch sent a
+        document of, where such a chain holds a version. Bounded by the
+        cardinality of that pair.
+
+    ``sent_items`` are the existing documents the batch's refused files
+    resolved to. They bring their chains into scope and mark the matching
+    existing items; the items themselves still come from the two passes only,
+    so no document is planned twice. ``stored_ids`` are the documents this
+    batch stored, which the passes leave out because ``scan_items`` already
+    holds the ones inference may use.
 
     Existing supersedes edges between any chain-scope member are then
     fetched so the engine can diff existing vs desired chain.
@@ -619,13 +640,8 @@ async def plan_batch_edges(
         vault_services.graph_ops_service._edge_type_registry,
     )
 
-    # Chain identities present in this batch (only versioned items
-    # participate in chain repair).
-    scan_chain_keys: set[tuple[str, str | None, str | None]] = {
-        (it.parsed.title.lower(), it.parsed.project, it.parsed.doc_type)
-        for it in scan_items
-        if it.parsed.version is not None
-    }
+    sent_items = sent_items or []
+    sent_ids = {it.ref for it in sent_items}
 
     # Existing-doc fetch: two SQL-pushed passes feed the
     # union of "always include" + "chain-repair candidates" instead
@@ -642,12 +658,29 @@ async def plan_batch_edges(
         offset=0,
         default_exclude_failed=False,
     )
+    active_items = [
+        InferenceItem.from_document(doc, is_existing=True, sent=doc.id in sent_ids)
+        for doc in active_docs
+        if doc.id not in stored_ids
+    ]
+
+    # Chain identities the batch sent a document of. A chain in which nothing
+    # carries a version has no order to repair.
+    versioned_keys = {
+        it.chain_key
+        for it in [*scan_items, *sent_items, *active_items]
+        if it.parsed.version is not None
+    }
+    scan_chain_keys = {it.chain_key for it in [*scan_items, *sent_items]} & versioned_keys
 
     chain_dim_pairs: set[tuple[str | None, str | None]] = {
         (key[1], key[2]) for key in scan_chain_keys
     }
-    candidate_docs: list = []
-    seen_ids: set[str] = {d.id for d in active_docs}
+    existing_items = list(active_items)
+    planned_states: dict[str, str] = {
+        it.ref: "active" for it in active_items if it.chain_key in scan_chain_keys
+    }
+    seen_ids: set[str] = {d.id for d in active_docs} | set(stored_ids)
     for project, doc_type in chain_dim_pairs:
         filters: dict[str, object] = {}
         if project is not None:
@@ -667,31 +700,10 @@ async def plan_batch_edges(
             if doc.id in seen_ids:
                 continue
             seen_ids.add(doc.id)
-            candidate_docs.append(doc)
-
-    existing_items: list[InferenceItem] = []
-    planned_states: dict[str, str] = {}
-    for doc in list(active_docs) + candidate_docs:
-        doc_chain_key = (
-            doc.title.lower() if doc.title else "",
-            doc.project,
-            doc.doc_type,
-        )
-        in_repair_scope = doc_chain_key in scan_chain_keys
-        if doc.lifecycle_status == "active" or in_repair_scope:
-            existing_items.append(
-                InferenceItem(
-                    ref=doc.id,
-                    is_existing=True,
-                    parsed=ParsedMetadata(
-                        title=doc.title,
-                        project=doc.project,
-                        codes=doc.tags,
-                        version=doc.version_label,
-                        doc_type=doc.doc_type,
-                    ),
-                )
-            )
+            item = InferenceItem.from_document(doc, is_existing=True, sent=doc.id in sent_ids)
+            in_repair_scope = item.chain_key in scan_chain_keys
+            if doc.lifecycle_status == "active" or in_repair_scope:
+                existing_items.append(item)
             if in_repair_scope:
                 planned_states[doc.id] = doc.lifecycle_status
 
@@ -728,11 +740,14 @@ async def resolve_and_execute(
     *,
     path_to_declared: dict[str, str] | None = None,
 ) -> EdgeResult:
-    """Phase 2: resolve file paths to document IDs and execute edges.
+    """Phase 2: settle the planned edges against the vault and write them.
+
+    A batch ingest plans from stored documents, so each reference it passes is
+    already a document id. A direct caller may still name a file by its path;
+    ``path_to_id`` resolves those, and an edge whose file is not in it is
+    dropped under ``ingestion_failed``.
 
     An edge resolving to one document is refused before writing or staging.
-    A version chain in which labels tie or cannot be read is first planned
-    again without the files that failed to ingest.
 
     A Tier-1 ``supersedes`` add carries a lifecycle side effect on its
     target. Which effect applies is settled against the vault's transition
@@ -798,9 +813,11 @@ async def resolve_and_execute(
     and may require manual repair.
 
     Args:
-        edge_plan: The pre-ingest edge plan.
-        path_to_id: Mapping from file_path to SAGE document_id for
-            successfully ingested files.
+        edge_plan: The edge plan.
+        path_to_id: Mapping from the plan's reference for each document this
+            batch stored to its document id. A batch ingest maps each id to
+            itself, which is how a target the batch stored is told from one
+            the vault held before.
         graph_store: For staging edge insertion and the atomic supersede
             commit.
         graph_ops_service: For Tier 1 link() and unlink() calls.
@@ -824,7 +841,6 @@ async def resolve_and_execute(
             failed is included even when the spellings coincide, so an
             unresolved bare filename can be distinguished from a document id.
     """
-    edge_plan = edge_plan.without(edge_plan.unsettled_files - path_to_id.keys())
     # Serialize overlapping version repairs from settlement through removal.
     # Use a separate namespace from the document locks taken during writes.
     groups = {e.repair_group for e in edge_plan.edges if e.tier == 1 and e.repair_group}

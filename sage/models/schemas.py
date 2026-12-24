@@ -6528,11 +6528,7 @@ class EdgeWarning(BaseModel):
 
     source: str = Field(
         description=(
-            "Source document id of the affected edge, or, when reason is "
-            "`ingestion_failed`, the file as the caller named it -- the path "
-            "or filename the caller supplied, never a server-side resolved or "
-            "staging location, the same spelling the `errors` entry for that "
-            "file carries in `source_path`."
+            "Source document id of the affected edge."
             " When reason is `version_order_undetermined`, the document no edge "
             "was inferred for."
             " Empty when a rule is skipped before it identifies a pair."
@@ -6540,13 +6536,7 @@ class EdgeWarning(BaseModel):
     )
     target: str = Field(
         description=(
-            "Target document id of the affected edge, or, when reason is "
-            "`ingestion_failed`, the file as the caller named it -- the path "
-            "or filename the caller supplied, never a server-side resolved or "
-            "staging location, the same spelling the `errors` entry for that "
-            "file carries in `source_path`. Both endpoints are reported as "
-            "file references under that reason, including one that did "
-            "resolve."
+            "Target document id of the affected edge."
             " Empty when a rule is skipped before it identifies a pair."
         ),
     )
@@ -6556,7 +6546,8 @@ class EdgeWarning(BaseModel):
     reason: str = Field(
         description=(
             "Machine-readable warning reason. One of `ingestion_failed` "
-            "(the source or target file failed to ingest); "
+            "(the source or target file failed to ingest; a batch ingest no longer "
+            "reports it, because edges are planned after the files are stored); "
             "`supersede_target_read_failed` (the supersession target could "
             "not be read before the edge write); `supersede_target_missing` "
             "(the supersession target does not exist); "
@@ -6690,8 +6681,7 @@ class SummaryEvent(BaseModel):
     )
     edges_dropped: int = Field(
         description=(
-            "Planned edges dropped rather than created or staged. Causes: a "
-            "referenced file failed to ingest (`ingestion_failed`); "
+            "Planned edges dropped rather than created or staged. Causes: "
             "both endpoints resolved to one document (`self_referential_edge`); a Tier-1 "
             "supersession was refused (`supersede_target_read_failed`, "
             "`supersede_target_missing`, `reserved_transition`, or "

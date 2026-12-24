@@ -348,7 +348,7 @@ async def test_a_failed_file_does_not_share_a_label(vault, tmp_path):
 
 
 async def test_a_refused_copy_leaves_the_other_rules_and_warnings_alone(vault, tmp_path):
-    """The vault declares no checklist type, so that file fails and its edge is dropped."""
+    """The vault declares no checklist type, so that file fails and no edge names it."""
     rule = {"tier": 2, "inference_rules": [{"method": "filename_code_match"}]}
     vault.config.edge_inference["tier_assignments"].append({"edge_type": "references", **rule})
     await _batch(vault, _file(tmp_path, "v1.md", "v1"))
@@ -358,18 +358,18 @@ async def test_a_refused_copy_leaves_the_other_rules_and_warnings_alone(vault, t
     summary = await _batch(vault, copy, copy, note, checklist)
     assert summary.error_count == 3
     assert [(w.reason, w.edge_type) for w in summary.edge_warnings] == [
-        ("duplicate_batch_entry", ""),
-        ("ingestion_failed", "references"),
+        ("duplicate_batch_entry", "")
     ]
 
 
-async def test_a_failed_file_in_a_plain_chain_is_handled_as_before(vault, tmp_path):
+async def test_a_failed_file_in_a_plain_chain_takes_no_part_in_it(vault, tmp_path):
     await _batch(vault, _file(tmp_path, "v1.md", "v1"))
     bad = _file(tmp_path, "v2.md", "v2")
     bad.sha256 = "sha256:" + "0" * 64
     summary = await _batch(vault, bad, _file(tmp_path, "v3.md", "v3"))
-    assert await _graph(vault) == {"v1.md": ("active", []), "v3.md": ("active", [])}
-    assert [w.reason for w in summary.edge_warnings] == ["ingestion_failed"] * 2
+    assert [e.source_path for e in summary.errors] == [bad.file_path]
+    assert await _graph(vault) == {"v1.md": ("archived", []), "v3.md": ("active", ["v1.md"])}
+    assert not summary.edge_warnings
 
 
 @pytest.mark.parametrize("name", ["v2.md", "v2_fixed.md"])
@@ -438,23 +438,69 @@ async def test_unreadable_label_warns_even_without_a_neighbour(vault, tmp_path):
     assert await _warned(vault, summary) == ["draft.md"]
 
 
-@pytest.mark.parametrize("waiting,first", [("v2", "v3"), ("v3", "v2"), ("v2", "v2")])
-async def test_an_overlapping_batch_cannot_fork_the_planned_head(vault, tmp_path, waiting, first):
+def _after_the_plan(monkeypatch, second_writer):
+    """Run ``second_writer`` once, between the next batch's plan and its writes."""
+    build = BatchIngestService._build_edge_plan
+    pending = [second_writer]
+
+    async def build_then_yield(self, *args, **kwargs):
+        # Claimed first: a second writer that is itself a batch builds a plan too.
+        writer = pending.pop() if pending else None
+        plan = await build(self, *args, **kwargs)
+        if writer is not None:
+            await writer()
+        return plan
+
+    monkeypatch.setattr(BatchIngestService, "_build_edge_plan", build_then_yield)
+
+
+@pytest.mark.parametrize(
+    ("waiting", "first", "expected", "refused", "tied"),
+    [
+        (
+            "v3",
+            "v2",
+            {"first.md": ("archived", ["original.md"]), "waiting.md": ("active", ["first.md"])},
+            ["supersede_target_not_transitionable"],
+            [],
+        ),
+        (
+            "v2",
+            "v3",
+            {"waiting.md": ("active", ["original.md"]), "first.md": ("active", [])},
+            [],
+            ["original.md", "waiting.md"],
+        ),
+        (
+            "v2",
+            "v2",
+            {"waiting.md": ("active", ["original.md"]), "first.md": ("active", [])},
+            [],
+            ["first.md", "original.md", "waiting.md"],
+        ),
+    ],
+    ids=["v3-v2", "v2-v3", "v2-v2"],
+)
+async def test_an_overlapping_batch_cannot_fork_the_planned_head(
+    vault, tmp_path, monkeypatch, waiting, first, expected, refused, tied
+):
+    """The second batch sees the first one's file, stored and not yet linked.
+
+    Where that file carries the label of the existing head, the second batch
+    cannot order the two, links nothing and warns, and the first plan lands.
+    """
     await _batch(vault, _file(tmp_path, "original.md", "v2"))
+    inner = []
 
-    async def advance_head(*_):
-        await _batch(vault, _file(tmp_path, "first.md", first))
+    async def advance_head():
+        inner.append(await _batch(vault, _file(tmp_path, "first.md", first)))
 
-    summary = await BatchIngestService().run(
-        [_file(tmp_path, "waiting.md", waiting)], vault, on_file_start=advance_head
-    )
-    assert await _graph(vault) == {
-        "original.md": ("archived", []),
-        "first.md": ("active", ["original.md"]),
-        "waiting.md": ("active", []),
-    }
-    assert summary.edges_dropped == 1
-    assert [w.reason for w in summary.edge_warnings] == ["supersede_target_not_transitionable"]
+    _after_the_plan(monkeypatch, advance_head)
+    summary = await _batch(vault, _file(tmp_path, "waiting.md", waiting))
+    assert await _graph(vault) == {"original.md": ("archived", []), **expected}
+    assert summary.edges_dropped == len(refused)
+    assert [w.reason for w in summary.edge_warnings] == refused
+    assert await _warned(vault, inner[0]) == tied
 
 
 @pytest.mark.parametrize("order", [("fixed", "next"), ("next", "fixed")])
@@ -471,85 +517,130 @@ async def test_serial_correction_and_later_version_form_one_chain(vault, tmp_pat
     }
 
 
-async def test_overlapping_historical_corrections_keep_the_newer_repair(vault, tmp_path):
-    await _batch(vault, _file(tmp_path, "old.md", "v2"), _file(tmp_path, "head.md", "v3"))
+async def test_overlapping_historical_corrections_keep_the_newer_repair(
+    vault, tmp_path, monkeypatch
+):
+    await _batch(vault, _file(tmp_path, "old.md", "v1"), _file(tmp_path, "head.md", "v4"))
 
-    async def correct(*_):
-        result = await _batch(vault, _file(tmp_path, "first.md", "v2"))
+    async def correct():
+        result = await _batch(vault, _file(tmp_path, "waiting.md", "v3"))
         assert not result.edge_warnings
 
-    summary = await BatchIngestService().run(
-        [_file(tmp_path, "waiting.md", "v2")], vault, on_file_start=correct
-    )
+    _after_the_plan(monkeypatch, correct)
+    summary = await _batch(vault, _file(tmp_path, "first.md", "v2"))
     assert await _graph(vault) == {
         "old.md": ("archived", []),
         "first.md": ("archived", ["old.md"]),
-        "head.md": ("active", ["first.md"]),
-        "waiting.md": ("active", []),
+        "waiting.md": ("archived", ["first.md"]),
+        "head.md": ("active", ["waiting.md"]),
     }
     assert summary.edges_dropped == 2
     assert any(w.reason == "chain_repair_withheld" for w in summary.edge_warnings)
 
 
-@pytest.mark.parametrize(
-    "initial,waiting,first", [("135", "24", "4"), ("123", "12", "2"), ("3", "2", "1")]
-)
-async def test_stale_chain_is_withheld_before_any_replacement(
-    vault, tmp_path, initial, waiting, first
+async def test_a_correction_that_ties_with_a_waiting_one_is_left_beside_it(
+    vault, tmp_path, monkeypatch
 ):
-    def files(prefix, labels):
-        return [_file(tmp_path, f"{prefix}{v}.md", f"v{v}") for v in labels]
+    """The second batch cannot order two stored files under one label, so the plan stands."""
+    await _batch(vault, _file(tmp_path, "old.md", "v2"), _file(tmp_path, "head.md", "v3"))
+    inner = []
 
-    await _batch(vault, *files("old", initial))
+    async def correct():
+        inner.append(await _batch(vault, _file(tmp_path, "first.md", "v2")))
+
+    _after_the_plan(monkeypatch, correct)
+    summary = await _batch(vault, _file(tmp_path, "waiting.md", "v2"))
+    assert await _graph(vault) == {
+        "old.md": ("archived", []),
+        "waiting.md": ("archived", ["old.md"]),
+        "head.md": ("active", ["waiting.md"]),
+        "first.md": ("active", []),
+    }
+    assert {"first.md", "waiting.md"} <= set(await _warned(vault, inner[0]))
+    assert (summary.edge_warnings, summary.edges_removed) == ([], 1)
+
+
+def _files(tmp_path, prefix, labels):
+    return [_file(tmp_path, f"{prefix}{v}.md", f"v{v}") for v in labels]
+
+
+@pytest.mark.parametrize("initial,waiting,first", [("135", "24", "4"), ("3", "2", "1")])
+async def test_stale_chain_is_withheld_before_any_replacement(
+    vault, tmp_path, monkeypatch, initial, waiting, first
+):
+    """The second batch links the first one's files, and the stale plan changes nothing."""
+    await _batch(vault, *_files(tmp_path, "old", initial))
     committed = {}
 
-    async def advance(*_):
-        if not committed:
-            result = await _batch(vault, *files("first", first))
-            assert not result.edge_warnings
-            committed.update(await _graph(vault))
+    async def advance():
+        await _batch(vault, *_files(tmp_path, "first", first))
+        committed.update(await _graph(vault))
 
-    pending = files("waiting", waiting)
-    summary = await BatchIngestService().run(pending, vault, on_file_start=advance)
-    expected = committed | {f"waiting{v}.md": ("active", []) for v in waiting}
-    assert await _graph(vault) == expected
+    _after_the_plan(monkeypatch, advance)
+    pending = _files(tmp_path, "waiting", waiting)
+    summary = await _batch(vault, *pending)
+    assert len(committed) == len(initial + waiting + first)
+    assert await _graph(vault) == committed
     assert not summary.edges_created
     assert summary.edges_removed == 0
     assert any(w.reason == "supersede_target_not_transitionable" for w in summary.edge_warnings)
     await _batch(vault, *pending)
-    assert await _graph(vault) == expected
+    assert await _graph(vault) == committed
 
 
-async def test_new_source_gains_a_predecessor_during_ingest(vault, tmp_path):
-    async def insert_middle(_index, _total, filename, _doc_id):
-        if filename == "head.md":
-            await _batch(vault, _file(tmp_path, "middle.md", "v2"))
+async def test_a_plan_still_lands_when_the_second_batch_could_not_place_its_file(
+    vault, tmp_path, monkeypatch
+):
+    await _batch(vault, *_files(tmp_path, "old", "123"))
+    inner = []
 
-    summary = await BatchIngestService().run(
-        [_file(tmp_path, "head.md", "v3"), _file(tmp_path, "old.md", "v1")],
-        vault,
-        on_file_done=insert_middle,
-    )
+    async def advance():
+        inner.append(await _batch(vault, *_files(tmp_path, "first", "2")))
+
+    _after_the_plan(monkeypatch, advance)
+    summary = await _batch(vault, *_files(tmp_path, "waiting", "12"))
     assert await _graph(vault) == {
+        "old1.md": ("archived", []),
+        "waiting1.md": ("archived", ["old1.md"]),
+        "old2.md": ("archived", ["waiting1.md"]),
+        "waiting2.md": ("archived", ["old2.md"]),
+        "old3.md": ("active", ["waiting2.md"]),
+        "first2.md": ("active", []),
+    }
+    assert (summary.edges_created, summary.edges_removed) == ({"supersedes": 4}, 2)
+    assert (summary.edge_warnings, summary.edges_dropped) == ([], 0)
+    assert len(await _warned(vault, inner[0])) == 3
+
+
+async def test_new_source_gains_a_predecessor_during_ingest(vault, tmp_path, monkeypatch):
+    async def insert_middle():
+        await _batch(vault, _file(tmp_path, "middle.md", "v2"))
+
+    _after_the_plan(monkeypatch, insert_middle)
+    summary = await _batch(vault, _file(tmp_path, "head.md", "v3"), _file(tmp_path, "old.md", "v1"))
+    assert await _graph(vault) == {
+        "old.md": ("archived", []),
+        "middle.md": ("archived", ["old.md"]),
         "head.md": ("active", ["middle.md"]),
-        "middle.md": ("archived", []),
-        "old.md": ("active", []),
     }
     assert summary.edges_dropped == 1
-    assert [w.reason for w in summary.edge_warnings] == ["supersede_target_not_transitionable"]
+    [warning] = summary.edge_warnings
+    assert warning.reason == "supersede_target_not_transitionable"
+    assert warning.detail == "Version links conflict with the planned supersession."
 
 
-async def test_missing_target_takes_precedence_over_missing_repair_link(vault, tmp_path):
+async def test_missing_target_takes_precedence_over_missing_repair_link(
+    vault, tmp_path, monkeypatch
+):
     await _batch(vault, _file(tmp_path, "old.md", "v1"), _file(tmp_path, "head.md", "v3"))
     docs, _ = await vault.graph_store.query_documents(limit=5)
     old = next(doc for doc in docs if doc.version_label == "v1")
 
-    async def purge(*_):
+    async def purge():
         await vault.graph_store.remove_document(old.id)
 
-    summary = await BatchIngestService().run(
-        [_file(tmp_path, "middle.md", "v2")], vault, on_file_start=purge
-    )
+    _after_the_plan(monkeypatch, purge)
+    summary = await _batch(vault, _file(tmp_path, "middle.md", "v2"))
     assert not summary.errors
     assert await _graph(vault) == {"head.md": ("active", []), "middle.md": ("active", [])}
     assert [w.reason for w in summary.edge_warnings if w.target == old.id] == [
