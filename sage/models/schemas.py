@@ -6626,7 +6626,7 @@ class BatchIngestFileError(BaseModel):
             "depend on none of a predecessor, a force re-ingest, a chain-head "
             "token or a relocation pointer: `adapter_config_invalid`, "
             "`adapter_not_found`, `duplicate_content`, `invalid_doc_type`, "
-            "`invalid_document_date`, "
+            "`invalid_document_date`, `invalid_parameter`, "
             "`reserved_transition`, `source_digest_mismatch`, `source_file_not_found`, "
             "`source_type_unresolved`, `source_unreadable`, `tier3_schema_violation`, "
             "`tier3_unique_constraint_inactive`, `tier3_unique_constraint_violation`, "

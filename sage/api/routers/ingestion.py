@@ -340,8 +340,6 @@ def _codes_and_tags_conflict(
         },
         422: invalid_parameter_422(
             extra=(
-                "Ingestion failure. The source adapter could not produce a "
-                "valid projection (unsupported format, corrupt content).\n\n"
                 "`invalid_parameter`: `metadata` supplies both `codes` and "
                 "`tags`, which set the same field. `detail.parameter` locates "
                 "it at `metadata.tags` and `detail.constraint` states the "

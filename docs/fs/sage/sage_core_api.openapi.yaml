@@ -561,16 +561,6 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
-        "409":
-          description: >-
-            `stale_read`: a per-item `expected_version` does not match
-            the target document's current version (CAS-ADR-038
-            Primitive B). Detail carries `document_id`,
-            `expected_version`, and `current_version`.
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/ErrorResponse"
         "422":
           description: >-
             `invalid_parameter`: a value in the request failed validation -- a
@@ -1029,9 +1019,6 @@ paths:
                 $ref: "#/components/schemas/ErrorResponse"
         "422":
           description: >-
-            Ingestion failure. The source adapter could not produce a
-            valid projection (unsupported format, corrupt content).
-
             `invalid_parameter`: `metadata` supplies both `codes` and `tags`,
             which set the same field. `detail.parameter` locates it at
             `metadata.tags` and `detail.constraint` states the rule. No
@@ -3330,7 +3317,8 @@ paths:
         terminal `pipeline_status`, as one bounded wait. It must also accept `abstraction_interrupted`: the
         queue stopped or an artifact rewrite superseded the attempt. After an
         edit it resumes at once, else at the next start. Refused while the
-        document is being ingested or recomputed. Use this to refresh a stale-but-complete
+        document is being ingested or recomputed. Server start-up resumes a
+        document that a restart left unfinished. Use this to refresh a stale-but-complete
         abstract after an abstraction-provider or model swap.
       tags: [Document Metadata]
       parameters:
@@ -3436,16 +3424,11 @@ paths:
         populated, or `abstraction_interrupted`, which resumes
         after an edit, else at the next start.
         A run with a spent abstract allowance keeps the served
-        abstract and says so in `abstraction_evidence` coverage. A document
-        left in `indexing_in_progress` or
-        `abstraction_in_progress` after a process restart never reaches a
-        terminal status on its own.
+        abstract and says so in `abstraction_evidence` coverage. Server start-up
+        resumes a document that a restart left unfinished.
 
 
-        Refused while the document is being ingested or recomputed. After a crash,
-        find the stuck documents with a catalog `search` filtered on
-        `pipeline_status=projection_complete`, and re-issue this call
-        against each.
+        Refused while the document is being ingested or recomputed.
       tags: [Document Metadata]
       parameters:
         - $ref: "#/components/parameters/VaultId"
@@ -11242,7 +11225,7 @@ components:
             so the codes that can appear are the single-document codes that
             depend on none of a predecessor, a force re-ingest, a chain-head
             token or a relocation pointer: `adapter_config_invalid`,
-            `adapter_not_found`, `duplicate_content`, `invalid_doc_type`, `invalid_document_date`,
+            `adapter_not_found`, `duplicate_content`, `invalid_doc_type`, `invalid_document_date`, `invalid_parameter`,
             `reserved_transition`, `source_digest_mismatch`, `source_file_not_found`,
             `source_type_unresolved`, `source_unreadable`, `tier3_schema_violation`, `tier3_unique_constraint_inactive`, `tier3_unique_constraint_violation`,
             `vault_migration_in_flight`, `vault_source_path_refused`,

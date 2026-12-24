@@ -490,11 +490,11 @@ def register_app_tools(
         (``status: upload_required``): deliver each file to its URL, then
         repeat the call with ``transfer_token`` in place of ``file_path``.
 
-        Per-file precondition surface: every per-file ingest runs the full
-        ``ingest_document`` precondition pipeline, so a ``summary.errors[]``
+        Per-file precondition surface: each file runs the
+        ``ingest_document`` preconditions, so a ``summary.errors[]``
         entry can carry ``adapter_config_invalid``, ``adapter_not_found``,
         ``duplicate_content``, ``invalid_doc_type``,
-        ``invalid_document_date``, ``reserved_transition``,
+        ``invalid_document_date``, ``invalid_parameter``, ``reserved_transition``,
         ``source_digest_mismatch``, ``source_file_not_found``,
         ``source_type_unresolved``, ``source_unreadable``,
         ``tier3_schema_violation``, ``tier3_unique_constraint_inactive``,

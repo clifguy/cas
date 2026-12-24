@@ -2566,10 +2566,7 @@ def register_sage_tools(
         or an artifact rewrite superseded the attempt. After an edit it resumes
         at once, else at the next start.
         Refused while the document is being ingested or recomputed.
-        A document left at ``abstraction_in_progress`` after a restart never
-        reaches a terminal status: find it via ``search(mode="catalog",
-        filters={"pipeline_status": "abstraction_in_progress"})`` and re-issue
-        ``recompute_abstract``.
+        Server start-up resumes a document that a restart left unfinished.
 
         Error modes:
         - ``invalid_vault_id`` (400)
@@ -2621,15 +2618,10 @@ def register_sage_tools(
         populated, or ``abstraction_interrupted``, which resumes after an
         edit, else at the next start. A run with a spent abstract
         allowance keeps the served abstract and says so in
-        ``abstraction_evidence`` coverage. A document left in
-        ``indexing_in_progress`` or
-        ``abstraction_in_progress`` after a process restart never reaches a
-        terminal status on its own.
+        ``abstraction_evidence`` coverage. Server start-up resumes a document
+        that a restart left unfinished.
 
-        Refused while the document is being ingested or recomputed. After a crash,
-        find the stuck documents with a catalog ``search`` filtered on
-        ``pipeline_status=projection_complete``, and re-issue this call
-        against each.
+        Refused while the document is being ingested or recomputed.
 
         Error modes:
         - ``invalid_vault_id`` (400)

@@ -30,8 +30,7 @@ from typing import TYPE_CHECKING, Any
 
 from pydantic import ValidationError
 
-from sage.api.errors import SAGEError, translate_validation_error
-from sage.models.enums import SourceType
+from sage.api.errors import SAGEError, validation_error_envelope
 from sage.models.schemas import (
     BatchIngestFileError,
     EdgeWarning,
@@ -616,16 +615,16 @@ def file_ingest_request(fd: FileDescriptor, *, needs_review: bool, dry_run: bool
     """The single-document request one batch entry ingests as.
 
     Raises:
-        SAGEError: the entry's fields do not form a valid request, translated
-            from the model's validation failure as the single-document
-            surface translates it at its boundary.
+        SAGEError: the entry's fields do not form a valid request. Every
+            validation failure is translated as the single-document surface
+            translates it at its boundary, ``invalid_parameter`` where no more
+            specific code applies.
     """
     metadata_dict = _metadata_dict_from_parsed(fd.parsed_metadata)
-    source_type = SourceType(fd.source_type) if fd.source_type is not None else None
     try:
         request = IngestRequest(
             source=fd.file_path,
-            source_type=source_type,
+            source_type=fd.source_type,
             metadata=metadata_dict,
             # CAS-ADR-021: SAGE's default is to commit caller-supplied
             # metadata as authoritative. The CAS bulk-ingest workflow surfaces
@@ -639,13 +638,10 @@ def file_ingest_request(fd: FileDescriptor, *, needs_review: bool, dry_run: bool
     except ValidationError as exc:
         # The single-document surface validates this request at its boundary
         # and returns the typed refusal; here the request is built per entry,
-        # so the same translation is applied where it is built. Without it the
-        # entry carries no code and a message rendering the whole request,
-        # staged location included.
-        translated = translate_validation_error(exc)
-        if translated is None:
-            raise
-        raise translated from exc
+        # so the same translation is applied where it is built, to every failure.
+        # Without it the entry carries no code and a message rendering the whole
+        # request, staged location included.
+        raise validation_error_envelope(exc) from exc
     return request
 
 
