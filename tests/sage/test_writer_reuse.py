@@ -335,3 +335,18 @@ async def test_cancelled_reuse_leaves_a_recoverable_document(vault, monkeypatch)
     assert vault.new not in vault.ingestion._inflight
     await vault.ingestion.recompute_pipeline(vault.new)
     await _processed(vault.store, vault.ingestion, vault.new)
+
+
+@pytest.mark.parametrize("operation", ["reabstract", "recompute_pipeline"])
+async def test_cancellation_before_the_job_is_queued_releases_the_claim(
+    vault, monkeypatch, operation
+):
+    seam = Seam(monkeypatch, vault.store, "update_document")
+    writer = asyncio.create_task(getattr(vault.ingestion, operation)(vault.new))
+    async with asyncio.timeout(10):
+        await seam.reached.wait()
+    writer.cancel()
+    assert isinstance(await outcome(writer), asyncio.CancelledError)
+    assert vault.new not in vault.ingestion._inflight, "a claim outlived its cancelled caller"
+    await vault.ingestion.recompute_pipeline(vault.new)
+    await _processed(vault.store, vault.ingestion, vault.new)
