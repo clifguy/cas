@@ -1,18 +1,21 @@
 """Document content delivery and local-open operations.
 
 Owns the work behind two endpoints:
-- POST /documents/{document_id}/open -- open the source file via the host OS opener.
+- POST /documents/{document_id}/open -- open a copy of the source file via the host OS opener.
 - GET /documents/{document_id} -- return document metadata, optionally with
   base64-inlined content (BH-116-BH-119) or written to a caller-supplied path
   (BH-125-BH-128).
 """
 
+import asyncio
 import base64
 import hashlib
 import mimetypes
 import os
+import shutil
 import subprocess
 import sys
+import tempfile
 from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
@@ -66,6 +69,27 @@ class SourceContentDelivery:
     media_type: str
     size: int
     chunks: Iterator[bytes]
+
+
+def _copy_for_opening(file_path: Path) -> Path | None:
+    """Copy a retained source file into a new private directory, read-only.
+
+    Returns the copy's path, or ``None`` when the source itself is gone. Any
+    failure removes the directory first, so nothing is left behind.
+    """
+    directory = Path(tempfile.mkdtemp(prefix="sage-open-"))
+    copy = directory / file_path.name
+    try:
+        try:
+            shutil.copyfile(file_path, copy)
+        except FileNotFoundError:
+            shutil.rmtree(directory, ignore_errors=True)
+            return None
+        copy.chmod(0o444)
+    except BaseException:
+        shutil.rmtree(directory, ignore_errors=True)
+        raise
+    return copy
 
 
 def _max_inline_content_bytes() -> int:
@@ -181,7 +205,12 @@ class DocumentsService:
         self._config = config
 
     async def open_document_locally(self, document_id: str) -> OpenDocumentResponse:
-        """Open the document's source file using the local OS file association.
+        """Open a read-only copy of the source file using the local OS file association.
+
+        The application is given a temporary copy, never the retained file's
+        own path, so nothing it saves can change what the vault holds. The copy
+        cannot be removed here, because the application is still reading it; it
+        is left to the operating system's temporary-file cleanup.
 
         A local-profile convenience: invokes the host OS opener
         (open/xdg-open/startfile) fire-and-forget. It is meaningful only when the
@@ -210,17 +239,21 @@ class DocumentsService:
         if file_path.suffix.lower() not in openable_source_extensions():
             raise OpenExtensionNotAllowedError(file_path.suffix)
 
+        copy = await asyncio.to_thread(_copy_for_opening, file_path)
+        if copy is None:
+            raise ContentFileMissingError(doc.id, doc.source_path)
+
         platform = sys.platform
         if platform == "darwin":
-            subprocess.Popen(["open", str(file_path)])  # noqa: S603,S607 -- hardcoded macOS opener; file_path is registry-validated
+            subprocess.Popen(["open", str(copy)])  # noqa: S603,S607 -- hardcoded macOS opener; the copy's file name is registry-validated
         elif platform.startswith("linux"):
-            subprocess.Popen(["xdg-open", str(file_path)])  # noqa: S603,S607 -- hardcoded XDG opener; file_path is registry-validated
+            subprocess.Popen(["xdg-open", str(copy)])  # noqa: S603,S607 -- hardcoded XDG opener; the copy's file name is registry-validated
         elif platform == "win32":
-            os.startfile(str(file_path))  # type: ignore[attr-defined] # noqa: S606 -- Windows shell-execute equivalent of the POSIX openers above
+            os.startfile(str(copy))  # type: ignore[attr-defined] # noqa: S606 -- Windows shell-execute equivalent of the POSIX openers above
         else:
-            subprocess.Popen(["xdg-open", str(file_path)])  # noqa: S603,S607 -- hardcoded XDG opener fallback; file_path is registry-validated
+            subprocess.Popen(["xdg-open", str(copy)])  # noqa: S603,S607 -- hardcoded XDG opener fallback; the copy's file name is registry-validated
 
-        return OpenDocumentResponse(opened=True, path=str(file_path))
+        return OpenDocumentResponse(opened=True, path=str(copy))
 
     async def get_document_with_content(
         self,

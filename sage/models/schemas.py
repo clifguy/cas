@@ -3149,12 +3149,17 @@ class IngestPreview(BaseModel):
 
 
 class OpenDocumentResponse(BaseModel):
-    """Returned after dispatching a document's source file to the OS opener."""
+    """Returned after dispatching a read-only copy of a source file to the OS opener."""
 
     opened: Literal[True] = Field(
         description="Discriminator confirming the OS opener was dispatched; always true."
     )
-    path: str = Field(description="Absolute filesystem path that was dispatched to the OS opener.")
+    path: str = Field(
+        description=(
+            "Absolute filesystem path of the temporary read-only copy that was dispatched to "
+            "the OS opener; never the retained source file."
+        )
+    )
 
 
 class DocumentDownloadUrlResponse(BaseModel):

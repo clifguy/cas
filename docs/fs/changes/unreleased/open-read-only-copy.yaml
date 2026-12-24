@@ -1,0 +1,11 @@
+classification: minor
+category: [caller-adaptation]
+summary: >-
+  Opening a document on a local server dispatches a read-only temporary copy of the source to the
+  desktop application instead of the retained file, and OpenDocumentResponse.path now names that
+  copy (description text only in the Core API specification). The old and new behaviour cannot be
+  served side by side, so there was no deprecation to offer.
+for_callers: >-
+  path in the open response is now a temporary read-only copy, not the retained file. Edits made
+  in the desktop application are not ingested; ingest the edited file to record them. The copy is
+  left to the operating system's temporary-file cleanup.

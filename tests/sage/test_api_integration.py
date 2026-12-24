@@ -1303,6 +1303,22 @@ async def test_open_does_not_blame_the_vault_for_a_missing_temporary_directory(
     assert calls == []
 
 
+@pytest.mark.parametrize("platform", ["linux", "freebsd14"])
+async def test_open_hands_xdg_open_the_copy(
+    client, monkeypatch, tmp_vault_dir, opened_copies, platform
+):
+    """Linux, and any platform with no opener of its own, launch the copy too."""
+    calls = _recording_popen(monkeypatch)
+    document = await _ingest_sample(client)
+    monkeypatch.setattr("sys.platform", platform)
+
+    resp = await client.post(f"/sage_vaults/test_vault/documents/{document['id']}/open")
+
+    assert resp.status_code == 200
+    assert calls[0][0] == "xdg-open"
+    assert Path(calls[0][1]).is_relative_to(opened_copies)
+
+
 async def test_open_on_windows_hands_startfile_the_copy(
     client, monkeypatch, tmp_vault_dir, opened_copies
 ):

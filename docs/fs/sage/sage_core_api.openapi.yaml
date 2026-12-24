@@ -3242,7 +3242,7 @@ paths:
   /sage_vaults/{vault_id}/documents/{document_id}/open:
     post:
       operationId: open_document
-      summary: Open a document's source file using the local OS file association.
+      summary: Open a read-only copy of a document's source file using the local OS file association.
       description: >-
         Local-profile convenience endpoint. Invokes the host OS opener
         (open on macOS, xdg-open on Linux, os.startfile on Windows)
@@ -3253,7 +3253,12 @@ paths:
         `GET /documents/{document_id}/download-url` instead. Only a source
         file whose extension a non-media source adapter reads is handed to
         the opener; an image, audio or video format never is, and any other
-        returns 400 `open_extension_not_allowed`.
+        returns 400 `open_extension_not_allowed`. The opener is given a
+        temporary read-only copy that carries the source's file name, never
+        the retained file, and `path` in the response names that copy.
+        Changes saved to the copy are not brought back into the vault. SAGE
+        does not remove the copy; it is left to the operating system's
+        temporary-file cleanup.
       tags: [Document Metadata]
       parameters:
         - $ref: "#/components/parameters/VaultId"
@@ -9808,7 +9813,7 @@ components:
     OpenDocumentResponse:
       type: object
       required: [opened, path]
-      description: Response body for the open-document endpoint; confirms the OS opener was dispatched and reports the resolved file path.
+      description: Response body for the open-document endpoint; confirms the OS opener was dispatched and reports the path of the temporary read-only copy it was given.
       properties:
         opened:
           type: boolean
@@ -9816,7 +9821,9 @@ components:
           description: Discriminator confirming the OS opener was dispatched; always true.
         path:
           type: string
-          description: Absolute filesystem path that was dispatched to the OS opener.
+          description: >-
+            Absolute filesystem path of the temporary read-only copy that was
+            dispatched to the OS opener; never the retained source file.
 
     DocumentDownloadUrlResponse:
       type: object
