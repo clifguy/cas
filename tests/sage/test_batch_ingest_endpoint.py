@@ -784,28 +784,20 @@ async def test_b14_degenerate_upload_names_stage_under_a_synthetic_basename(monk
 # ---------------------------------------------------------------------------
 
 
-async def test_b16_edge_warning_names_the_upload_by_the_callers_own_filename(batch_app):
-    """An edge dropped because one of its files failed to ingest names that
-    file as the caller uploaded it -- the same spelling the error entry beside
-    it carries, in the same summary.
+async def test_b16_a_failed_upload_is_named_by_the_callers_own_filename(batch_app):
+    """A file that failed to ingest is named as the caller uploaded it, once,
+    in its error entry, and no edge warning mentions it.
 
     Two versions of one chain arrive as uploads; the newer one's source_type
-    has no adapter, so its ingest raises and the ``supersedes`` edge the
-    version_chain rule planned for the pair cannot resolve. The warning that
-    records the drop reports both endpoints as file references, and neither
-    may be the staging location the bytes were written to.
+    has no adapter, so its ingest raises. Links are planned from what was
+    stored, so nothing was planned for that file.
 
     Anti-coincidental-pass: the parts are staged under a real
-    ``tempfile.mkdtemp`` root, so before the fix every one of these values is
-    an absolute ``/var/folders/.../sage-batch-ingest-<rand>/<i>/`` path and the
-    equality cannot pass by accident. The comparison is a whole-dict equality
-    over all five fields, so a fix that spelled ``source`` and ``target`` but
-    left ``detail`` interpolated from the raw ref still fails. ``target`` is
-    load-bearing beyond ``source``: v1 ingests successfully and its ref *does*
-    resolve, so a fix that only rewrote the unresolved side reports the staged
-    path here. The final assertion is a whole-summary sweep rather than a field
-    list, so a field added later that reintroduces the leak fails without
-    anyone remembering to extend this test.
+    ``tempfile.mkdtemp`` root, so a value that leaked the staging location
+    would be an absolute ``sage-batch-ingest-<rand>/<i>/`` path. The final
+    assertion is a whole-summary sweep rather than a field list, so a field
+    added later that reintroduces the leak fails without anyone remembering to
+    extend this test.
     """
     app, vault_id, _config = batch_app
     metadata = {
@@ -832,17 +824,8 @@ async def test_b16_edge_warning_names_the_upload_by_the_callers_own_filename(bat
     assert resp.status_code == 200, resp.text
     summary = next(e for e in _parse_sse_events(resp.text) if e["event_type"] == "summary")
 
-    assert summary["edge_warnings"] == [
-        {
-            "source": "report_v2.md",
-            "target": "report_v1.md",
-            "edge_type": "supersedes",
-            "reason": "ingestion_failed",
-            "detail": "Source file failed ingestion: report_v2.md",
-        }
-    ], summary["edge_warnings"]
-
-    # The other half of the same summary spells the same file the same way.
+    assert not summary.get("edge_warnings"), summary["edge_warnings"]
+    assert summary["edges_dropped"] == 0
     assert [e["source_path"] for e in summary["errors"]] == ["report_v2.md"], summary["errors"]
 
     assert "sage-batch-ingest-" not in json.dumps(summary), summary

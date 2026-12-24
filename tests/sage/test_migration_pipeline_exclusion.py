@@ -3,9 +3,9 @@
 The migration's backfills rewrite stored passages without per-document
 concurrency control, so they are safe only while no pipeline work runs on the
 vault. ``migrate_vault`` refuses while any is queued, claimed or running --
-including an inline ingest, which holds no claim -- and while it runs, ingest,
-reabstract and recompute_pipeline are refused. Each test below names the rival
-predicate it is there to reject.
+including an ingest that has stored nothing yet and so holds no claim -- and
+while it runs, ingest, reabstract and recompute_pipeline are refused. Each test
+below names the rival predicate it is there to reject.
 """
 
 import asyncio
@@ -149,13 +149,22 @@ async def _assert_no_backfill_ran(graph_store, stale_id: str) -> None:
 
 
 async def test_refused_while_a_job_is_queued(
-    graph_store, ingestion_service, maintenance, minimal_config, tmp_vault_dir
+    graph_store, ingestion_service, maintenance, minimal_config, tmp_vault_dir, monkeypatch
 ):
     """Rival: refusing only while the worker is mid-job. Here the job is queued
     and the worker has not yet been scheduled, so nothing is running."""
     stale = await _seed_stale_error(graph_store, ingestion_service, tmp_vault_dir)
     queued = await _seed_indexed_doc(ingestion_service, tmp_vault_dir, "samples/queued.md")
 
+    # A worker that has been started and has not yet taken the job.
+    await ingestion_service.stop_worker()
+    drain, scheduled = ingestion_service._abstraction_worker, asyncio.Event()
+
+    async def unscheduled():
+        await scheduled.wait()
+        await drain()
+
+    monkeypatch.setattr(ingestion_service, "_abstraction_worker", unscheduled)
     await ingestion_service.reabstract(queued)
     assert ingestion_service._abstraction_queue.qsize() == 1, "control: the job is still queued"
     with pytest.raises(PipelineWorkInFlightError) as excinfo:
@@ -163,6 +172,7 @@ async def test_refused_while_a_job_is_queued(
 
     _assert_pipeline_work_refusal(excinfo, minimal_config)
     await _assert_no_backfill_ran(graph_store, stale)
+    scheduled.set()
     await _await_terminal(graph_store, ingestion_service, queued)
 
 
@@ -192,7 +202,8 @@ async def test_refused_while_a_claimed_job_runs(
 async def test_refused_while_an_inline_ingest_indexes(
     graph_store, ingestion_service, maintenance, minimal_config, tmp_vault_dir
 ):
-    """Rival: the claim registry alone. An inline ingest holds no claim."""
+    """Rival: counting queued jobs alone. An inline ingest queues none, and holds
+    its document's claim for the whole of its run."""
     stale = await _seed_stale_error(graph_store, ingestion_service, tmp_vault_dir)
     embedder = _GatedEmbedder()
     ingestion_service._embedding = embedder
@@ -201,7 +212,7 @@ async def test_refused_while_an_inline_ingest_indexes(
 
     task = asyncio.create_task(ingestion_service.ingest(request, wait_for_pipeline=True))
     await asyncio.wait_for(embedder.entered.wait(), timeout=2.0)
-    assert not ingestion_service._inflight, "control: the inline path holds no claim"
+    assert len(ingestion_service._inflight) == 1, "the inline ingest holds its claim"
 
     with pytest.raises(PipelineWorkInFlightError) as excinfo:
         await maintenance.migrate_vault()
@@ -215,8 +226,8 @@ async def test_refused_while_an_inline_ingest_indexes(
 async def test_refused_while_an_ingest_projects_before_any_claim(
     graph_store, ingestion_service, maintenance, minimal_config, tmp_vault_dir
 ):
-    """Rival: counting only the inline Stages 2-3. A queued ingest writes its
-    document before it claims, while it is still projecting."""
+    """Rival: the claim registry alone. An ingest holds no claim while it is still
+    projecting, because it has stored nothing."""
     stale = await _seed_stale_error(graph_store, ingestion_service, tmp_vault_dir)
     adapter = _GatedAdapter()
     ingestion_service._adapters[SourceType.MARKDOWN] = adapter

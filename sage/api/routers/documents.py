@@ -96,8 +96,10 @@ async def open_document(
         409: {
             "model": ErrorResponse,
             "description": (
-                "`reabstract_document_already_in_flight`: a re-abstraction is "
-                "already running for this document.\n\n"
+                "`reabstract_document_already_in_flight`: the document is already "
+                "being processed, by an ingest, a recompute or another "
+                "re-abstraction. Detail carries `document_id` and that work's "
+                "ISO 8601 `start_time`.\n\n"
                 "`processing_allowance_unavailable`: the document's abstract "
                 "allowance is spent, or was opened for another adapter version, "
                 "configuration or limit. The document is unchanged. A "
@@ -130,9 +132,9 @@ async def recompute_abstract(
     single-flight claim. Returns as soon as the background job is enqueued; the
     caller waits on ``GET /documents/{document_id}`` for the transition out of
     ``abstraction_in_progress``, as a single bounded wait rather than one status
-    read per unit of caller work. A concurrent call against the same document
-    returns 409 rather than dispatching a parallel task. Regenerates regardless
-    of the document's current terminal ``pipeline_status`` as long as its
+    read per unit of caller work. A call made while the document is being
+    processed, by an ingest or by another such call, returns 409. Regenerates
+    regardless of the document's current terminal ``pipeline_status`` as long as its
     projection chunks are still stored, its indexing finished, and its abstract
     allowance covers the work or a new reprocessing decision opens another;
     otherwise the call is refused with a 409 and the document is unchanged.
@@ -172,9 +174,15 @@ async def recompute_abstract(
         409: {
             "model": ErrorResponse,
             "description": (
-                "`recompute_pipeline_already_in_flight`: a recompute is already "
-                "running on this document. Detail carries `document_id` and the "
-                "in-flight call's ISO 8601 `start_time`.\n\n"
+                "`recompute_pipeline_already_in_flight`: the document is already "
+                "being processed, by an ingest, another recompute or a "
+                "re-abstraction. Detail carries `document_id` and that work's "
+                "ISO 8601 `start_time`. The same code answers a call that other "
+                "work overtook: processing of the document, or a title or tag "
+                "edit, accepted after this call read it. Nothing was changed, and "
+                "`start_time` is then this call's own start. Call again if the "
+                "recompute is still wanted; the answer is for the document as it "
+                "then is.\n\n"
                 "`processing_allowance_unavailable`: the adapter version or the "
                 "effective configuration is not the one the document's embedding or "
                 "abstract allowance was opened for; a `reprocessing_decision` not "
@@ -220,8 +228,8 @@ async def recompute_pipeline(
     here, and indexing and abstraction finish in a background job. The caller
     waits on ``GET /documents/{document_id}`` for a terminal
     ``pipeline_status``, as a single bounded wait rather than one status read
-    per unit of caller work. A concurrent call against the same document
-    returns 409 rather than dispatching a parallel task.
+    per unit of caller work. A call made while the document is being processed,
+    by an ingest or by another such call, returns 409.
     """
     result = await service.recompute_pipeline(
         document_id, reprocessing_decision=body.reprocessing_decision

@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from contextvars import ContextVar, copy_context
 from pathlib import Path
 
 import pytest
@@ -308,6 +309,10 @@ async def test_t2_stale_expected_head_version_returns_structured_409(vault_servi
 # ---------------------------------------------------------------------------
 
 
+# Which contender a store call belongs to, in whatever task the call runs.
+_SIDE: ContextVar[str | None] = ContextVar("side", default=None)
+
+
 async def _run_supersede_pair(
     head: dict,
     sources: dict[str, str],
@@ -322,6 +327,8 @@ async def _run_supersede_pair(
                     assert first_at_insert.is_set(), (
                         "second contender started before the first reached insertion"
                     )
+                context = copy_context()
+                context.run(_SIDE.set, side)
                 task = group.create_task(
                     ingest_document(
                         "test_vault",
@@ -329,7 +336,8 @@ async def _run_supersede_pair(
                         "markdown",
                         predecessor_id=head["id"],
                         expected_head_version=head["version_token"],
-                    )
+                    ),
+                    context=context,
                 )
                 contenders[task] = side
                 if side == "a" and first_at_insert is not None:
@@ -384,10 +392,10 @@ async def _race_two_supersedes(
     commits = []
 
     async def read(doc_id: str) -> Document | None:
-        task = asyncio.current_task()
+        side = _SIDE.get()
         document = await original_read(doc_id)
-        if doc_id == head["id"] and task in contenders and task not in initial_reads:
-            initial_reads[task] = (document.lifecycle_status, document.version_token)
+        if doc_id == head["id"] and side is not None and side not in initial_reads:
+            initial_reads[side] = (document.lifecycle_status, document.version_token)
             await both_read.wait()
             assert len(initial_reads) == 2, "initial read released before both contenders arrived"
         return document
@@ -401,7 +409,7 @@ async def _race_two_supersedes(
         processing_stage: str | None = None,
     ) -> tuple[Document, Document]:
         # This observation is before the real transaction, not after its result.
-        assert set(initial_reads) == set(contenders)
+        assert set(initial_reads) == set(contenders.values())
         result = await original_insert(
             new_doc, predecessor_id, predecessor_updates, edge, processing_stage=processing_stage
         )
@@ -490,7 +498,7 @@ async def test_parallel_late_predecessor_read_rejects_not_active(
     original_insert = store.insert_with_supersede_atomic
 
     async def read(doc_id: str) -> Document | None:
-        is_late = doc_id == head["id"] and contenders.get(asyncio.current_task()) == "b"
+        is_late = doc_id == head["id"] and _SIDE.get() == "b"
         if is_late and not late_reads:
             ordering.append("late_waiting")
             late_waiting.set()

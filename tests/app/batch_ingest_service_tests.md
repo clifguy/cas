@@ -101,16 +101,17 @@ that the caller did not provide.
 
 ---
 
-## 3. Phase 1: Edge Plan Construction
+## 3. Phase 2: Edge Plan Construction
 
 ### TEST-BIS-005: Edge plan built from scan items and existing vault docs
 
-**Artifact:** Shared Phase 1 logic from both callers
+**Artifact:** Shared planning logic from both callers
 **Category:** batch_ingest_service
 
-**Decision:** When infer_edges=True, the service builds InferenceItems from the
-file descriptors' parsed_metadata, fetches existing vault documents via
-graph_store.list_all_documents(), and calls EdgeInferenceEngine.build_edge_plan().
+**Decision:** When infer_edges=True, the service stores the files first, then
+builds InferenceItems from the documents they were stored as, reads the vault's
+existing documents, and calls EdgeInferenceEngine.build_edge_plan(). The
+batch's own documents are not read a second time as existing ones.
 
 **Precondition:** Vault with one existing document. Two new files forming a
 version chain with it.
@@ -122,8 +123,9 @@ version chain with it.
   existing_items (1)
 - Resulting edge plan contains supersedes edges
 
-**Rationale:** The edge plan requires visibility into both new files and existing
-vault state. This is the duplicated logic being consolidated.
+**Rationale:** The edge plan requires visibility into both new documents and
+existing vault state. Planning from stored documents gives the same links
+whether the caller described the file or the filename supplied its metadata.
 
 ### TEST-BIS-006: Edge plan skipped when infer_edges=False
 
@@ -167,7 +169,7 @@ currently do this identically.
 
 ---
 
-## 4. Phase 2: Per-File Ingestion
+## 4. Phase 1: Per-File Ingestion
 
 ### TEST-BIS-008: Per-file ingestion calls SAGE ingestion service sequentially
 
@@ -263,8 +265,9 @@ implement this identically.
 **Artifact:** Both callers call resolve_and_execute after ingestion loop
 **Category:** batch_ingest_service
 
-**Decision:** After all files are processed, if an edge plan exists, the service
-calls resolve_and_execute() with the edge plan, path_to_id mapping, graph_store,
+**Decision:** After all files are processed, the service builds the edge plan
+and calls resolve_and_execute() with it, the ids of the documents this batch
+stored (path_to_id, each id mapped to itself), graph_store,
 graph_ops_service, and the vault's lifecycle transition table. The table is the
 one the lifecycle service already built, not a second table built from the same
 config, so the supersede transition cannot diverge between the batch path and
@@ -279,27 +282,30 @@ the explicit lifecycle path.
 - IngestSummary.edges_created reflects Tier 1 edges
 - IngestSummary.edges_staged reflects Tier 2 edges
 
-**Rationale:** Edge execution depends on path_to_id populated during Phase 2.
-Must run after all files are ingested.
+**Rationale:** Both the plan and its execution depend on documents that exist.
+They must run after all files are ingested.
 
 ### TEST-BIS-013: Edges dropped when referenced file failed ingestion
 
-**Artifact:** resolve_and_execute drops edges for unresolved refs
+**Artifact:** the batch's edge plan holds no file that failed
 **Category:** batch_ingest_service
 
-**Decision:** If a file in the edge plan failed ingestion (not in path_to_id),
-resolve_and_execute drops edges referencing that file.
+**Decision:** A file that fails ingestion takes no part in inference. No edge is
+planned for it, so none is dropped, and the other versions link to each other.
+resolve_and_execute still drops an edge whose file is unresolved, for a plan a
+direct caller builds.
 
-**Precondition:** Edge plan references file A (succeeds) and file B (fails).
+**Precondition:** Three files forming a version chain.
 
-**Input:** Two files forming a version chain, file B raises during ingestion.
+**Input:** Files v1, v2 and v3; v2 raises during ingestion.
 
 **Expected:**
-- IngestSummary.edges_dropped >= 1
-- No edge created between A and B
+- IngestSummary.errors names v2
+- IngestSummary.edges_dropped == 0 and no edge warning
+- v3 supersedes v1
 
-**Rationale:** Edges require valid document IDs on both ends. Failed ingestions
-leave dangling refs that must be detected and dropped.
+**Rationale:** Every edge a batch plans has a document id on both ends, because
+it is planned from stored documents.
 
 ---
 

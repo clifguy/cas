@@ -232,6 +232,20 @@ async def test_the_text_before_the_first_heading_becomes_the_first_passage(vault
     assert vault.abstraction.calls == 0
 
 
+async def test_a_document_awaiting_its_rebuild_is_brought_current(vault):
+    led = await _led(vault)
+    await vault.graph_store.update_document(
+        led,
+        {"pipeline_status": "failed"},
+        processing_stage="indexing",
+        advance_processing_attempt=False,
+    )
+    vault.ship_adapters()
+    await vault.migrate()
+    first = (await vault.store.get_all_chunks(led))[0]
+    assert (first.heading_path, first.content) == ("", LEAD)
+
+
 async def test_a_second_run_reads_no_source_and_rewrites_nothing(vault):
     await _led(vault)
     await vault.ingest("plain.md", b"# Plain\n\nPlain body.\n", SourceType.MARKDOWN)

@@ -469,7 +469,8 @@ IngestRequest.metadata for single-call ingestion with metadata.
   - `metadata_pending` (integer)
   - `edges_created` (object by edge type, Tier 1 edges)
   - `edges_staged` (object by edge type, Tier 2 edges)
-  - `edges_dropped` (integer, edges involving failed ingestions)
+  - `edges_dropped` (integer, planned edges that were not written, such as one
+    whose target could no longer be superseded)
   - `abstracts_generated` (integer)
   - `abstracts_deferred` (integer)
   - `error_count` (integer)

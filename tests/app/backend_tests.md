@@ -490,7 +490,7 @@ POST /app/scan
 
 **Rationale:** The scan endpoint encapsulates the full scan workflow (walk,
 match, hash, check, parse) in a single server-side operation. Parsed metadata
-enables the edge inference engine to build an edge plan before ingestion begins.
+feeds the ingest of each file and the filename-code rule of edge inference.
 
 ### TEST-APP-BE-019: POST /app/scan respects optional depth limit
 
@@ -767,9 +767,9 @@ disable the button when nothing is selected). Returning 400 catches this early.
 **Category:** app_backend
 
 **Decision:** The ingest endpoint accepts the full scan result array (including
-parsed_metadata per file) rather than just file paths. This enables the two-phase
-edge inference: pre-ingest analysis uses parsed_metadata to build an edge plan
-before any SAGE ingest calls are made.
+parsed_metadata per file) rather than just file paths. The files are stored
+first, each with its parsed_metadata; the edge plan is then built from the
+stored documents. The filename-code rule still reads parsed_metadata itself.
 
 **Precondition:** Scan completed with parsed metadata.
 
@@ -812,9 +812,10 @@ re-parsing filenames. The scan result is the single source of parsed metadata.
 **Artifact:** Project tracker (edge inference design decisions)
 **Category:** app_backend
 
-**Decision:** Batch ingestion executes two-phase edge inference: (1) pre-ingest
-analysis builds an edge plan from parsed metadata + existing vault documents;
-(2) post-ingest creation resolves file paths to document IDs and executes edges.
+**Decision:** Batch ingestion runs edge inference in two phases once every file
+is stored: (1) analysis builds an edge plan from the batch's stored documents +
+existing vault documents; (2) creation executes the planned edges, whose ends
+are all document IDs.
 SSE events report edge creation progress after file ingestion completes.
 
 **Precondition:** Batch with version chain and code match opportunities.
@@ -822,17 +823,17 @@ SSE events report edge creation progress after file ingestion completes.
 **Input:** Batch with v6, v7 of Claim-Set and a PV06 Checklist.
 
 **Expected:**
-- Pre-ingest: edge plan computed (supersedes + covers edges planned)
 - File ingestion: 3 SAGE ingest calls with per-file SSE progress
-- Post-ingest: edge plan executed
+- Edge plan computed from the stored documents (supersedes + covers edges planned)
+- Edge plan executed
   - supersedes edges created via SAGE link()
   - covers edges inserted into staging table
 - SSE events emitted for edge creation phase
 - Summary event includes `edges_created` and `edges_staged` counts
 
-**Rationale:** Two-phase inference ensures the edge plan is computed from the
-full manifest context (all files visible) while edge execution uses real
-document IDs from SAGE.
+**Rationale:** Planning after the last file ensures the edge plan is computed
+from the full batch context (all documents visible) and from what each document
+was stored with, using real document IDs from SAGE.
 
 ### TEST-APP-BE-033: Summary event includes edge counts by type
 

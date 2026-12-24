@@ -1,0 +1,19 @@
+classification: minor
+category: [caller-adaptation]
+summary: >-
+  While an ingest is processing a document, recompute_abstract answers 409
+  reabstract_document_already_in_flight where it answered
+  reabstract_requires_recompute, and recompute_pipeline answers 409
+  recompute_pipeline_already_in_flight where it was accepted and displaced the
+  ingest. That holds for an ingest that processes before it returns, for its
+  whole run, and for a queued one from the moment it stores the document. A
+  processing call or ingest that is cancelled, or whose client disconnects,
+  after it recorded its start now finishes its document in the background. One
+  cancelled earlier leaves the document unchanged and no longer blocks later
+  calls or a vault migration.
+for_callers: >-
+  Treat both codes as a reason to wait: wait for the document's terminal
+  pipeline_status, then repeat the call only if it is still wanted.
+  recompute_abstract still answers no_projection for a document whose passages
+  are not yet stored. The old and the new answer cannot both be served, so there
+  was no deprecation period.

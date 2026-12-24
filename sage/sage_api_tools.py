@@ -2565,17 +2565,18 @@ def register_sage_tools(
         wait. It must also accept ``abstraction_interrupted``: the queue stopped
         or an artifact rewrite superseded the attempt. After an edit it resumes
         at once, else at the next start.
-        A document left at ``abstraction_in_progress`` after a process
-        restart never reaches a terminal status on its own: enumerate such
-        documents via ``search(mode="catalog", filters={"pipeline_status":
-        "abstraction_in_progress"})`` and re-issue ``recompute_abstract``.
+        Refused while the document is being ingested or recomputed.
+        A document left at ``abstraction_in_progress`` after a restart never
+        reaches a terminal status: find it via ``search(mode="catalog",
+        filters={"pipeline_status": "abstraction_in_progress"})`` and re-issue
+        ``recompute_abstract``.
 
-        Error modes (synchronous):
+        Error modes:
         - ``invalid_vault_id`` (400)
         - ``vault_not_found`` (404)
         - ``invalid_document_id`` (400)
         - ``document_not_found`` (404)
-        - ``no_projection`` (404): no stored chunks to abstract from
+        - ``no_projection`` (404): no stored chunks
         - ``reabstract_document_already_in_flight`` (409): ``detail.start_time`` names it
         - ``processing_allowance_unavailable`` (409)
         - ``reabstract_requires_recompute`` (409)
@@ -2625,8 +2626,8 @@ def register_sage_tools(
         ``abstraction_in_progress`` after a process restart never reaches a
         terminal status on its own.
 
-        One recompute runs per document at a time. After a process-level kill,
-        enumerate the stuck documents with a catalog ``search`` filtered on
+        Refused while the document is being ingested or recomputed. After a crash,
+        find the stuck documents with a catalog ``search`` filtered on
         ``pipeline_status=projection_complete``, and re-issue this call
         against each.
 
@@ -2637,7 +2638,8 @@ def register_sage_tools(
         - ``document_not_found`` (404)
         - ``adapter_not_found``, ``adapter_config_invalid``, ``source_unreadable`` (400)
         - ``source_file_not_found`` (404): the retained source no longer resolves
-        - ``recompute_pipeline_already_in_flight`` (409)
+        - ``recompute_pipeline_already_in_flight`` (409): also when other work was
+          accepted after this call read the document; nothing changed, call again
         - ``processing_allowance_unavailable`` (409)
         - ``vault_migration_in_flight`` (409)
         - ``vault_source_store_refused`` (502) / ``vault_source_store_unavailable`` (503)

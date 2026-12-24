@@ -1,0 +1,14 @@
+classification: minor
+category: [caller-adaptation]
+summary: >-
+  recompute_pipeline answers recompute_pipeline_already_in_flight (409) when other work on the
+  document was accepted after the call read it: processing by this or another server, or a title or
+  tag edit. Such a call was accepted before and could replace the newer work. A document purged
+  while its source is read is document_not_found with or without a reprocessing_decision. A
+  recompute also refreshes media_properties from the adapter that read the source. The old answer
+  was the fault, so there was no deprecation to offer.
+for_callers: >-
+  On this refusal the document was not changed, though a reprocessing_decision given with the call
+  stays recorded, and start_time is the refused call's own start. Call again if the recompute is
+  still wanted; the answer is for the document as it then is. If the repeat is refused as
+  processing_allowance_unavailable, give a reason not given before.

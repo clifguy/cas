@@ -250,6 +250,15 @@ async def get_vault_config(
             ),
         },
         422: invalid_parameter_422(),
+        503: {
+            "model": ErrorResponse,
+            "description": (
+                "`vault_schema_busy`: the vault's storage schema needs a change that "
+                "could not take its locks while the vault is in use. Nothing is written "
+                "and the vault keeps serving from its current services; the same "
+                "request may succeed on a later attempt. Detail carries `vault_id`."
+            ),
+        },
     },
 )
 async def update_vault_config(

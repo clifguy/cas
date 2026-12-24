@@ -70,7 +70,9 @@ st_mtime provides a reasonable ordering proxy.
 
 **Decision:** Version is nullable. When no v-prefix segment is found scanning from
 the right, the version field is null. Documents with null version participate in
-code matching but not version chaining.
+code matching. In version chaining such a document is the original of its chain
+when it was stored before every version the vault already held; otherwise it gets
+no edge and is named in a warning.
 
 **Precondition:** Vault config as above.
 
@@ -447,16 +449,19 @@ document.
 
 **Rationale:** A single version has no predecessor to supersede.
 
-### TEST-APP-EI-018: Null version excluded from version chaining
+### TEST-APP-EI-018: Null version is the original of its chain
 
 **Artifact:** Project tracker (edge inference design decisions)
 **Category:** version_chain
 
-**Decision:** Documents with null version (parser found no v-prefix segment) do
-not participate in version chaining. They may share the same title as versioned
-documents but are treated as unversioned.
+**Decision:** A document with null version (parser found no v-prefix segment) is
+the original of the chain that shares its title, project and type, and sorts
+before every version, when it was stored before every version the vault already
+held. Stored later, it stays active and unlinked, and each batch that plans its
+group names it under `version_order_undetermined`.
 
-**Precondition:** Three files with same title.
+**Precondition:** Three files with same title, sent in one batch to a vault that
+holds no version under that title.
 
 **Input:**
 - `2026-03-15_EXAMPLE_TD_Neural-Analysis.docx` (no version)
@@ -465,12 +470,13 @@ documents but are treated as unversioned.
 
 **Expected:**
 - `Neural-Analysis_v2` supersedes `Neural-Analysis_v1`
-- Unversioned document produces no supersedes edge
-- Chain length is 1 (v2->v1), not 2
+- `Neural-Analysis_v1` supersedes the unversioned document
+- The chain has two edges (v2->v1->original)
 
-**Rationale:** Unversioned documents are ambiguous -- they might be the latest
-version or a completely different artifact. Excluding them from chaining avoids
-incorrect supersedes relationships.
+**Rationale:** An unversioned document that was there before the versions is the
+draft they grew from. One that arrives beside an existing chain is ambiguous --
+it might be the latest version or a different artifact -- so it is reported
+rather than archived.
 
 ---
 
@@ -621,16 +627,17 @@ draft and the integration catalog. Each code match produces an independent edge.
 **Artifact:** Project tracker (edge inference design decisions)
 **Category:** orchestration
 
-**Decision:** Phase 1 (pre-ingest) operates on parsed filename metadata from the
-scan result plus existing vault documents. It produces an edge plan: a list of
-planned edges with source/target identified by file_path (for new files) or
-document_id (for existing vault documents), edge_type, inference_method, and
-evidence (shared code, version comparison).
+**Decision:** The plan is built after the files are ingested, from the stored
+documents plus the vault's existing documents. It is a list of planned edges
+with source and target each identified by document_id, edge_type,
+inference_method, and evidence (shared code, version comparison). The
+filename-code rule reads a new file's parsed metadata rather than its stored
+tags.
 
-**Precondition:** Scan result with parsed metadata for 3 files. Vault has 1
-existing document.
+**Precondition:** 3 files ingested with parsed metadata. Vault has 1 other
+document.
 
-**Input:** Scan result containing:
+**Input:** The documents stored for:
 - `EXAMPLE_PV06_Claim-Set_v6.docx` (new, design_spec)
 - `EXAMPLE_PV06_Claim-Set_v7.docx` (new, design_spec)
 - `EXAMPLE_PV06_Checklist_v3.docx` (new, checklist)
@@ -643,36 +650,30 @@ Existing vault: Claim-Set_v5 (document_id: "existing-v5")
 4. covers: Checklist -> v6 (filename_code_match, Tier 2)
 5. covers: Checklist -> existing-v5 (filename_code_match, Tier 2)
 
-**Rationale:** Pre-ingest analysis captures the full set of inferred relationships
-before any documents are created. The edge plan is a data structure, not a set of
-executed operations.
+**Rationale:** Analysis captures the full set of inferred relationships before
+any edge is written. The edge plan is a data structure, not a set of executed
+operations.
 
 ### TEST-APP-EI-026: Post-ingest creation resolves file paths to document IDs
 
 **Artifact:** Project tracker (edge inference design decisions)
 **Category:** orchestration
 
-**Decision:** Phase 2 (post-ingest) resolves file paths in the edge plan to the
-document IDs returned by SAGE's ingest endpoint. Tier 1 edges are created via
-SAGE link(). Tier 2 edges are inserted into the staging table.
+**Decision:** The plan already names every document by the ID SAGE returned at
+ingest, so nothing is left to resolve from a file path. Tier 1 edges are created
+via SAGE link(). Tier 2 edges are inserted into the staging table.
 
-**Precondition:** Edge plan from pre-ingest analysis. All files successfully
-ingested with returned document IDs.
+**Precondition:** Edge plan built from stored documents.
 
-**Input:** Edge plan with file_path references. Ingest results mapping file_path
-to document_id.
+**Input:** Edge plan with document_id references.
 
 **Expected:**
-- Every file_path reference in the edge plan replaced with the corresponding
-  document_id
+- Every reference in the edge plan is a document_id
 - Tier 1 edges: SAGE link() called for each
 - Tier 2 edges: inserted into staging_edges table with inference_evidence
-- Edges referencing existing vault documents already have document_ids (no
-  resolution needed)
 
 **Rationale:** SAGE document IDs are assigned during ingestion and are not
-predictable beforehand. Post-ingest resolution bridges the gap between the
-filename-based edge plan and SAGE's ID-based graph.
+predictable beforehand, so the plan is built once they exist.
 
 ### TEST-APP-EI-027: Tier 1 edges created via link(), Tier 2 via staging
 
@@ -703,18 +704,19 @@ Covers from code matching is probabilistic (codes may be coincidental).
 **Artifact:** Project tracker (per-file error isolation)
 **Category:** orchestration
 
-**Decision:** If a file fails ingestion, edges involving that file are dropped
-from the edge plan during post-ingest resolution. Other edges proceed normally.
-The summary event reports both edge creation counts and dropped edge counts.
+**Decision:** If a file fails ingestion, it is in no edge plan, so no edge is
+dropped for it. Other edges proceed normally. The executor still drops, with a
+warning, an edge whose file it cannot resolve, for a plan a direct caller builds
+with file paths.
 
-**Precondition:** Edge plan references 3 files. File 2 fails ingestion.
+**Precondition:** Batch of 3 files. File 2 fails ingestion.
 
-**Input:** Edge plan from pre-ingest. File 2 ingest returns error.
+**Input:** File 2 ingest returns error.
 
 **Expected:**
-- Edges involving file 2 are silently dropped (no error, just omitted)
+- No planned edge involves file 2
 - Edges between file 1, file 3, and existing vault documents proceed normally
-- Summary includes: `edges_dropped` count for edges involving failed files
+- Summary includes file 2 in `errors`, and `edges_dropped` does not count it
 
 **Rationale:** Per-file error isolation extends to edge creation. A failed file
 should not prevent edge creation between successfully ingested files.

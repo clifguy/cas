@@ -21,7 +21,7 @@ from __future__ import annotations
 
 import importlib
 import importlib.util
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from uuid import uuid4
 
@@ -421,6 +421,47 @@ class TestVersionChain:
         assert any(e.source_ref == "f2" and e.target_ref == "f1" for e in supersedes)
         assert any(e.source_ref == "f1" and e.target_ref == "f0" for e in supersedes)
 
+    def test_ei_018c_an_unversioned_item_with_no_stored_time_is_the_original(self):
+        """An item built without a stored time is ordered as if it came first."""
+        engine = EdgeInferenceEngine({}, EdgeTypeRegistry.default())
+        original, one, two = (
+            InferenceItem(ref, existing, ParsedMetadata("Report", version=version, doc_type="note"))
+            for ref, existing, version in (
+                ("f0", False, None),
+                ("aaaaaaaa_one", True, "v1"),
+                ("f2", False, "v2"),
+            )
+        )
+        plan = engine.build_edge_plan([original, two], [one])
+        assert {(e.source_ref, e.target_ref) for e in plan.edges} == {
+            ("aaaaaaaa_one", "f0"),
+            ("f2", "aaaaaaaa_one"),
+        }
+        assert not plan.warnings
+
+    @pytest.mark.parametrize(("seconds", "linked"), [(-1, True), (0, False), (1, False)])
+    def test_ei_018d_only_an_earlier_stored_time_makes_the_original(self, seconds, linked):
+        """An unversioned item stored at the same time as a version is left unlinked."""
+        engine = EdgeInferenceEngine({}, EdgeTypeRegistry.default())
+        stored = datetime(2026, 1, 1, tzinfo=timezone.utc)
+        original, one = (
+            InferenceItem(
+                ref,
+                True,
+                ParsedMetadata("Report", version=version, doc_type="note"),
+                sent=True,
+                created_at=at,
+            )
+            for ref, version, at in (
+                ("aaaaaaaa_report", None, stored + timedelta(seconds=seconds)),
+                ("bbbbbbbb_one", "v1", stored),
+            )
+        )
+        plan = engine.build_edge_plan([], [original, one])
+        edges = [(e.source_ref, e.target_ref) for e in plan.edges]
+        assert edges == ([(one.ref, original.ref)] if linked else [])
+        assert [w.source for w in plan.warnings] == ([] if linked else [original.ref])
+
     def test_ei_018b_all_versionless_no_chain(self):
         """All-versionless group produces no edges."""
         engine = EdgeInferenceEngine({}, EdgeTypeRegistry.default())
@@ -758,6 +799,32 @@ class TestTwoPhaseOrchestration:
 
         assert result.edges_dropped == 1
         assert result.edges_created == {"supersedes": 1}
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("failed_end", ["source", "target"])
+    async def test_a_failed_file_is_named_as_the_caller_declared_it(self, failed_end):
+        """A bare staged name counts as a file, and the warning gives the declared spelling."""
+        refs = {"source": "aaaaaaaa_doc_a", "target": "bbbbbbbb_doc_b", failed_end: "staged.md"}
+        plan = EdgePlan(
+            edges=[
+                PlannedEdge(
+                    refs["source"], refs["target"], EdgeType.SUPERSEDES, 1, "version_chain", "test"
+                )
+            ]
+        )
+        result = await resolve_and_execute(
+            plan,
+            {},
+            _SupersedeStore({"bbbbbbbb_doc_b": "active"}),
+            _SupersedeOps(),
+            _lifecycle_for(BASE_TABLE),
+            DocumentLockManager(),
+            path_to_declared={"staged.md": "folder/declared.md"},
+        )
+        [warning] = result.warnings
+        assert (warning.reason, result.edges_dropped) == ("ingestion_failed", 1)
+        assert getattr(warning, failed_end) == "folder/declared.md"
+        assert "staged.md" not in warning.detail
 
     @pytest.mark.asyncio
     async def test_ei_031_supersedes_transitions_target_to_archived(self):

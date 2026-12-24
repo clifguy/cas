@@ -138,6 +138,19 @@ def _make_ingest_result(doc_id: str, is_new: bool = True, **doc_kwargs) -> Inges
     return IngestResult(document=_make_document(doc_id, **doc_kwargs), is_new=is_new)
 
 
+def _stored_as(doc_id: str, request) -> IngestResult:
+    """What ingesting ``request`` stores: a document carrying its metadata."""
+    said = request.metadata or {}
+    return _make_ingest_result(
+        doc_id,
+        title=said.get("title", request.source),
+        project=said.get("project"),
+        doc_type=said.get("doc_type"),
+        version_label=said.get("version_label"),
+        tags=said["codes"].split(",") if said.get("codes") else said.get("tags", []),
+    )
+
+
 def _make_services(
     *,
     abstraction_enabled: bool = False,
@@ -200,14 +213,13 @@ def _make_services(
     services.graph_store.get_edges_by_source = AsyncMock(return_value=[])
     services.graph_store.get_edges_by_target = AsyncMock(return_value=[])
 
-    # Ingestion service -- default: succeed and return new doc
+    # Ingestion service -- default: succeed and return the stored doc
     call_count = 0
 
     async def _ingest(request, **kwargs):
         nonlocal call_count
         call_count += 1
-        doc_id = f"aaaaaaaa_doc_{call_count}"
-        return _make_ingest_result(doc_id, title=request.source)
+        return _stored_as(f"aaaaaaaa_doc_{call_count}", request)
 
     services.ingestion_service.ingest = AsyncMock(side_effect=_ingest)
 
@@ -1079,12 +1091,40 @@ class TestEdgeExecution:
         assert result.edges_created.get("supersedes", 0) >= 1
 
     @pytest.mark.asyncio
-    async def test_bis_013_edges_dropped_for_failed_files(self):
-        """Edges dropped when referenced file failed ingestion, and the
-        warning that records the drop reaches both delivery legs as the same
+    async def test_bis_013_a_failed_file_takes_no_part_in_inference(self):
+        """A failed file drops no edge, and the other versions link around it."""
+        services = _make_services()
+        succeed = services.ingestion_service.ingest.side_effect
+
+        async def partial_ingest(request, **kwargs):
+            if request.source == "/tmp/v2.md":
+                raise RuntimeError("File 2 failed")
+            return await succeed(request, **kwargs)
+
+        services.ingestion_service.ingest = AsyncMock(side_effect=partial_ingest)
+        services.content_store.update_chunk_metadata = AsyncMock()
+
+        result = await BatchIngestService().run(
+            files=[
+                _fd(f"/tmp/v{n}.md", title="Doc", version=f"v{n}", doc_type="design_spec")
+                for n in (1, 2, 3)
+            ],
+            vault_services=services,
+            infer_edges=True,
+        )
+
+        assert [e.source_path for e in result.errors] == ["/tmp/v2.md"]
+        assert (result.edges_dropped, result.edge_warnings) == (0, [])
+        [commit] = services.graph_store.supersede_atomic.await_args_list
+        target_id, _updates, edge = commit.args
+        assert (edge.source_id, target_id) == ("aaaaaaaa_doc_2", "aaaaaaaa_doc_1")
+
+    @pytest.mark.asyncio
+    async def test_bis_013_both_delivery_legs_carry_the_same_edge_warning(self):
+        """The warning a batch reports reaches both delivery legs as the same
         payload.
 
-        The cross-leg half is the companion of BIS-025: ``edge_warnings``
+        The companion of BIS-025: ``edge_warnings``
         carries the same typed entries ``errors`` does, so the dict the
         non-streaming caller receives and the streaming caller's validated
         summary event must serialize identically. Anti-coincidental-pass: the
@@ -1094,44 +1134,30 @@ class TestEdgeExecution:
         are compared against that literal rather than only against each
         other, which they would satisfy by agreeing on a wrong shape, and
         every value is spelled out rather than read back off the result,
-        which would make three of the five fields match by construction.
+        which would make the fields match by construction.
         """
         services = _make_services()
-        call_idx = 0
 
-        async def partial_ingest(request, **kwargs):
-            nonlocal call_idx
-            call_idx += 1
-            if call_idx == 1:
-                return _make_ingest_result("doc-v1")
-            raise RuntimeError("File 2 failed")
-
-        services.ingestion_service.ingest = AsyncMock(side_effect=partial_ingest)
-        svc = BatchIngestService()
-
-        result = await svc.run(
+        result = await BatchIngestService().run(
             files=[
-                _fd("/tmp/v1.md", title="Doc", version="v1", doc_type="design_spec"),
-                _fd("/tmp/v2.md", title="Doc", version="v2", doc_type="design_spec"),
+                _fd(f"/tmp/{name}.md", title="Doc", version="v2", doc_type="design_spec")
+                for name in ("a", "b")
             ],
             vault_services=services,
             infer_edges=True,
         )
 
-        assert result.error_count == 1
-        # The supersedes edge referencing v2 should be dropped
-        assert result.edges_dropped >= 1
-        assert len(result.edge_warnings) >= 1
-        assert result.edge_warnings[0].reason == "ingestion_failed"
-
         expected = [
             {
-                "source": "/tmp/v2.md",
-                "target": "/tmp/v1.md",
+                "source": f"aaaaaaaa_doc_{n}",
+                "target": "",
                 "edge_type": "supersedes",
-                "reason": "ingestion_failed",
-                "detail": "Source file failed ingestion: /tmp/v2.md",
+                "reason": "version_order_undetermined",
+                "detail": "The version labels and existing edges of 'Doc' do not settle where "
+                "this document (label v2) belongs in its version chain, so no supersedes edge "
+                "was inferred for it.",
             }
+            for n in (1, 2)
         ]
         assert result.to_dict()["edge_warnings"] == expected
         event = _summary_event_from(result)
@@ -1141,9 +1167,10 @@ class TestEdgeExecution:
     @pytest.mark.asyncio
     async def test_bis_026_edge_warning_names_the_declared_source_when_one_is_carried(self):
         """A descriptor that names its own file separately from where its bytes
-        were staged has that name, not the staging path, in the edge warning
-        the drop produces -- the same guarantee BIS-023 pins for the error
-        entry, on the collection beside it.
+        were staged has that name, not the staging path, in the one edge
+        warning that still spells a file: the one a repeated entry produces.
+        The same guarantee BIS-023 pins for the error entry, on the collection
+        beside it.
 
         The shape belongs to every delivery that stages bytes server-side, not
         to the upload endpoint alone: an MCP ``bulk_ingest_document`` that
@@ -1157,23 +1184,11 @@ class TestEdgeExecution:
         in the same basename -- as they do on the upload leg, where the staged
         name derives from the caller's -- an implementation that simply returned
         ``Path(ref).name`` satisfies every assertion here while being wrong for
-        any caller whose declared name is a path. BIS-013 above remains the
-        companion control from the other direction: its descriptors carry no
-        ``declared_source`` and it asserts the raw paths, so an unconditional
-        substitution turns that test red. The ``/staged/`` sweep at the end
-        catches a leak in any field rather than only the three asserted above.
+        any caller whose declared name is a path. The ``/staged/`` sweep at the
+        end catches a leak in any field rather than only the one asserted above.
         """
         services = _make_services()
-        call_idx = 0
-
-        async def partial_ingest(request, **kwargs):
-            nonlocal call_idx
-            call_idx += 1
-            if call_idx == 1:
-                return _make_ingest_result("doc-v1")
-            raise RuntimeError("File 2 failed")
-
-        services.ingestion_service.ingest = AsyncMock(side_effect=partial_ingest)
+        services.ingestion_service.ingest = AsyncMock(side_effect=RuntimeError("refused"))
         svc = BatchIngestService()
 
         def _staged(index: int, name: str, version: str) -> FileDescriptor:
@@ -1190,22 +1205,22 @@ class TestEdgeExecution:
             )
 
         result = await svc.run(
-            files=[_staged(0, "report_v1.md", "v1"), _staged(1, "report_v2.md", "v2")],
+            files=[_staged(0, "report_v1.md", "v1")] * 2,
             vault_services=services,
             infer_edges=True,
         )
 
-        assert result.error_count == 1
         assert [w.model_dump() for w in result.edge_warnings] == [
             {
-                "source": "report_v2.md",
-                "target": "report_v1.md",
-                "edge_type": "supersedes",
-                "reason": "ingestion_failed",
-                "detail": "Source file failed ingestion: report_v2.md",
+                "source": "",
+                "target": "",
+                "edge_type": "",
+                "reason": "duplicate_batch_entry",
+                "detail": "report_v1.md is listed 2 times in this batch; "
+                "edge inference read its first entry only.",
             }
         ], result.edge_warnings
-        assert [e.source_path for e in result.errors] == ["report_v2.md"], result.errors
+        assert [e.source_path for e in result.errors] == ["report_v1.md"] * 2, result.errors
         assert "/staged/" not in json.dumps(result.to_dict()), result.to_dict()
 
 
@@ -1374,7 +1389,7 @@ class TestCallerIntegration:
             call_idx += 1
             if call_idx == 3:
                 raise RuntimeError("corrupt file")
-            return _make_ingest_result(f"aaaaaaaa_doc_{call_idx}")
+            return _stored_as(f"aaaaaaaa_doc_{call_idx}", request)
 
         services.ingestion_service.ingest = AsyncMock(side_effect=mixed_ingest)
         svc = BatchIngestService()
@@ -1764,11 +1779,8 @@ class TestChainRepair:
         )
 
         assert result.docs_new == result.error_count == 1
-        assert result.edges_dropped == 1
-        assert [warning.reason for warning in result.edge_warnings] == [
-            "duplicate_batch_entry",
-            "ingestion_failed",
-        ]
+        assert result.edges_dropped == 0
+        assert [warning.reason for warning in result.edge_warnings] == ["duplicate_batch_entry"]
         assert not state.edges
         assert [doc.lifecycle_status for doc in state.docs.values()] == ["active", "active"]
 

@@ -103,7 +103,7 @@ function DocumentDetailContent() {
     } catch (err) {
       setReabstractPhase('idle');
       if (err instanceof ApiError && err.code === 'reabstract_document_already_in_flight') {
-        setReabstractMsg({ kind: 'err', message: 'A regeneration is already running for this document.' });
+        setReabstractMsg({ kind: 'err', message: 'This document is already being processed. Try again when it has finished.' });
       } else {
         const msg = err instanceof Error ? err.message : 'Failed to regenerate abstract';
         setReabstractMsg({ kind: 'err', message: msg });

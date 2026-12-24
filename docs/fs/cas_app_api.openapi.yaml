@@ -220,20 +220,21 @@ paths:
         Three-phase pipeline:
 
 
-        - Phase 1: when `infer_edges` is true, use the supplied parsed_metadata
-          and existing vault graph for the order-sensitive `version_chain`
-          and `filename_code_match` batch comparisons.
-
-        - Phase 2: per-file sequential ingestion with metadata application
+        - Phase 1: per-file sequential ingestion with metadata application
           and per-file error isolation (one failure does not abort the
           batch).
 
-        - Phase 3: post-ingest edge resolution -- Tier 1 via link(),
-          Tier 2 via staging_edges insertion. Planned edges can be dropped
-          rather than created: edges referencing failed-ingest files, and
-          Tier-1 supersessions refused because the target cannot be read,
-          does not exist, or is in a lifecycle state that does not permit
-          the transition. Drops are counted in the summary's
+        - Phase 2: when `infer_edges` is true, plan the order-sensitive
+          `version_chain` edges from the stored documents, leaving out any
+          file that failed, and the existing vault graph, and the
+          `filename_code_match` edges from the supplied parsed_metadata.
+
+        - Phase 3: edge resolution -- Tier 1 via link(), Tier 2 via
+          staging_edges insertion. Planned edges can be dropped rather than
+          created: Tier-1 supersessions refused because the target cannot be
+          read, does not exist, or is in a lifecycle state that does not
+          permit the transition, or because the version links changed since
+          the edges were planned. Drops are counted in the summary's
           `edges_dropped` and reported per edge in `edge_warnings`
           (EdgeWarning entries).
 
@@ -872,8 +873,7 @@ components:
         edges_dropped:
           type: integer
           description: >-
-            Planned edges dropped rather than created or staged. Causes: a
-            referenced file failed to ingest (`ingestion_failed`);
+            Planned edges dropped rather than created or staged. Causes:
             both endpoints resolved to one document (`self_referential_edge`); a Tier-1
             supersession was refused (`supersede_target_read_failed`,
             `supersede_target_missing`, `reserved_transition`, or
@@ -1139,24 +1139,14 @@ components:
         source:
           type: string
           description: >-
-            Source document id of the affected edge, or, when reason is
-            `ingestion_failed`, the file as the caller named it -- the path
-            or filename the caller supplied, never a server-side resolved or
-            staging location, the same spelling the `errors` entry for that
-            file carries in `source_path`.
+            Source document id of the affected edge.
             When reason is `version_order_undetermined`, the document no edge
             was inferred for.
             Empty when a rule is skipped before it identifies a pair.
         target:
           type: string
           description: >-
-            Target document id of the affected edge, or, when reason is
-            `ingestion_failed`, the file as the caller named it -- the path
-            or filename the caller supplied, never a server-side resolved or
-            staging location, the same spelling the `errors` entry for that
-            file carries in `source_path`. Both endpoints are reported as
-            file references under that reason, including one that did
-            resolve.
+            Target document id of the affected edge.
             Empty when a rule is skipped before it identifies a pair.
         edge_type:
           type: string
@@ -1165,7 +1155,8 @@ components:
           type: string
           description: >-
             Machine-readable warning reason. One of `ingestion_failed`
-            (the source or target file failed to ingest);
+            (the source or target file failed to ingest; a batch ingest no longer
+            reports it, because edges are planned after the files are stored);
             `supersede_target_read_failed` (the supersession target could
             not be read before the edge write); `supersede_target_missing`
             (the supersession target does not exist);
@@ -1186,8 +1177,9 @@ components:
             empty and `detail` names the file as the caller did);
             `version_order_undetermined` (the version labels and existing edges do
             not settle where the document named by `source` belongs in its
-            version chain, so no supersedes edge was inferred for it; `target`
-            is empty). The
+            version chain, or it has no version label and was stored after its
+            chain already held a version, so no supersedes edge was inferred for
+            it; `target` is empty). The
             vocabulary is extensible; consumers should tolerate unknown
             reasons.
         detail:
@@ -5837,6 +5829,36 @@ components:
           $ref: '#/components/schemas/VaultNotFoundErrorDetail'
       additionalProperties: false
       description: The refusal envelope for this error code.
+    VaultSchemaBusyErrorDetail:
+      type: object
+      additionalProperties: false
+      required:
+      - vault_id
+      properties:
+        vault_id:
+          type: string
+          description: Vault id.
+      description: Additional context for this refusal.
+    VaultSchemaBusyError:
+      type: object
+      required:
+      - code
+      - message
+      - detail
+      properties:
+        code:
+          type: string
+          const: vault_schema_busy
+          description: Machine-readable error code selecting this envelope.
+        message:
+          type: string
+          description: Human-readable error description.
+        read_meta:
+          $ref: '#/components/schemas/ReadMeta'
+        detail:
+          $ref: '#/components/schemas/VaultSchemaBusyErrorDetail'
+      additionalProperties: false
+      description: The refusal envelope for this error code.
     VaultSourcePathRefusedErrorDetail:
       type: object
       additionalProperties: false
@@ -6150,6 +6172,7 @@ components:
             - vault_config_validation_error
             - vault_migration_in_flight
             - vault_not_found
+            - vault_schema_busy
             - vault_source_path_refused
             - vault_source_store_refused
             - vault_source_store_unavailable
@@ -6601,6 +6624,7 @@ components:
         - vault_config_validation_error
         - vault_migration_in_flight
         - vault_not_found
+        - vault_schema_busy
         restore_vault_source_file:
         - ambiguous_ingest_source
         - document_not_found
@@ -6744,6 +6768,7 @@ components:
         - vault_config_validation_error
         - vault_migration_in_flight
         - vault_not_found
+        - vault_schema_busy
         verify_hashes:
         - internal_error
         - invalid_parameter
@@ -6929,6 +6954,7 @@ components:
       - $ref: '#/components/schemas/VaultConfigValidationErrorError'
       - $ref: '#/components/schemas/VaultMigrationInFlightError'
       - $ref: '#/components/schemas/VaultNotFoundError'
+      - $ref: '#/components/schemas/VaultSchemaBusyError'
       - $ref: '#/components/schemas/VaultSourcePathRefusedError'
       - $ref: '#/components/schemas/VaultSourceStoreRefusedError'
       - $ref: '#/components/schemas/VaultSourceStoreUnavailableError'
@@ -7073,6 +7099,7 @@ components:
           vault_config_validation_error: '#/components/schemas/VaultConfigValidationErrorError'
           vault_migration_in_flight: '#/components/schemas/VaultMigrationInFlightError'
           vault_not_found: '#/components/schemas/VaultNotFoundError'
+          vault_schema_busy: '#/components/schemas/VaultSchemaBusyError'
           vault_source_path_refused: '#/components/schemas/VaultSourcePathRefusedError'
           vault_source_store_refused: '#/components/schemas/VaultSourceStoreRefusedError'
           vault_source_store_unavailable: '#/components/schemas/VaultSourceStoreUnavailableError'

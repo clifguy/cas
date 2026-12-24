@@ -158,6 +158,29 @@ _CONFORMANCE_STREAMS: Final[str] = (
 )
 
 KNOWN_TEST_REMOVALS: Final[dict[str, str]] = {
+    "tests/sage/test_writer_reuse.py::test_cancelled_reuse_leaves_a_recoverable_document": (
+        "The document now finishes without a second call; "
+        "test_a_cancelled_reuse_finishes_its_document holds it"
+    ),
+    "tests/sage/test_batch_version_tie.py::"
+    "test_a_failed_file_in_a_plain_chain_is_handled_as_before": (
+        "The outcome changed; test_a_failed_file_in_a_plain_chain_takes_no_part_in_it holds it"
+    ),
+    "tests/sage/test_batch_version_tie.py::"
+    "test_stale_chain_is_withheld_before_any_replacement[123-12-2]": (
+        "That plan now lands; "
+        "test_a_plan_still_lands_when_the_second_batch_could_not_place_its_file holds it"
+    ),
+    "tests/app/test_batch_ingest_service.py::TestEdgeExecution::"
+    "test_bis_013_edges_dropped_for_failed_files": (
+        "Split into test_bis_013_a_failed_file_takes_no_part_in_inference and "
+        "test_bis_013_both_delivery_legs_carry_the_same_edge_warning"
+    ),
+    "tests/sage/test_batch_ingest_endpoint.py::"
+    "test_b16_edge_warning_names_the_upload_by_the_callers_own_filename": (
+        "No warning names the upload now; "
+        "test_b16_a_failed_upload_is_named_by_the_callers_own_filename keeps the rest"
+    ),
     "tests/sage/test_content_store_seam.py::"
     "test_cs5_binding_signature_matches_port[authorize_embedding_scope-PostgresContentStore]": (
         "The port method is authorize_reprocessing now, held by the same test"

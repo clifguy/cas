@@ -1087,8 +1087,8 @@ paths:
         filesystem in the cloud profile, so content is delivered by upload
         rather than by path -- stages each file under the SAGE process with
         its original filename preserved, then runs the same three-phase batch
-        pipeline -- plan the edges, ingest each file, then resolve the planned
-        edges -- that the co-located profile drives in-process. Both profiles
+        pipeline -- ingest each file, plan the edges from the stored documents,
+        then write them -- that the co-located profile drives in-process. Both profiles
         therefore produce equivalent ingest summaries.
 
 
@@ -2636,6 +2636,16 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
+        "503":
+          description: >-
+            `vault_schema_busy`: the vault's storage schema needs a change that
+            could not take its locks while the vault is in use. Nothing is written
+            and the vault keeps serving from its current services; the same
+            request may succeed on a later attempt. Detail carries `vault_id`.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
 
   /sage_vaults/{vault_id}/hash-check:
     post:
@@ -3242,7 +3252,7 @@ paths:
   /sage_vaults/{vault_id}/documents/{document_id}/open:
     post:
       operationId: open_document
-      summary: Open a document's source file using the local OS file association.
+      summary: Open a read-only copy of a document's source file using the local OS file association.
       description: >-
         Local-profile convenience endpoint. Invokes the host OS opener
         (open on macOS, xdg-open on Linux, os.startfile on Windows)
@@ -3253,7 +3263,12 @@ paths:
         `GET /documents/{document_id}/download-url` instead. Only a source
         file whose extension a non-media source adapter reads is handed to
         the opener; an image, audio or video format never is, and any other
-        returns 400 `open_extension_not_allowed`.
+        returns 400 `open_extension_not_allowed`. The opener is given a
+        temporary read-only copy that carries the source's file name, never
+        the retained file, and `path` in the response names that copy.
+        Changes saved to the copy are not brought back into the vault. SAGE
+        does not remove the copy; it is left to the operating system's
+        temporary-file cleanup.
       tags: [Document Metadata]
       parameters:
         - $ref: "#/components/parameters/VaultId"
@@ -3314,7 +3329,8 @@ paths:
         abstract waits on the task. To observe the outcome, wait for a
         terminal `pipeline_status`, as one bounded wait. It must also accept `abstraction_interrupted`: the
         queue stopped or an artifact rewrite superseded the attempt. After an
-        edit it resumes at once, else at the next start. Use this to refresh a stale-but-complete
+        edit it resumes at once, else at the next start. Refused while the
+        document is being ingested or recomputed. Use this to refresh a stale-but-complete
         abstract after an abstraction-provider or model swap.
       tags: [Document Metadata]
       parameters:
@@ -3359,8 +3375,10 @@ paths:
                 $ref: "#/components/schemas/ErrorResponse"
         "409":
           description: >-
-            `reabstract_document_already_in_flight`: a re-abstraction is
-            already running for this document.
+            `reabstract_document_already_in_flight`: the document is already
+            being processed, by an ingest, a recompute or another
+            re-abstraction. Detail carries `document_id` and that work's
+            ISO 8601 `start_time`.
 
 
             `processing_allowance_unavailable`: the document's abstract
@@ -3424,8 +3442,8 @@ paths:
         terminal status on its own.
 
 
-        One recompute runs per document at a time. After a process-level kill,
-        enumerate the stuck documents with a catalog `search` filtered on
+        Refused while the document is being ingested or recomputed. After a crash,
+        find the stuck documents with a catalog `search` filtered on
         `pipeline_status=projection_complete`, and re-issue this call
         against each.
       tags: [Document Metadata]
@@ -3485,9 +3503,15 @@ paths:
                 $ref: "#/components/schemas/ErrorResponse"
         "409":
           description: >-
-            `recompute_pipeline_already_in_flight`: a recompute is already
-            running on this document. Detail carries `document_id` and the
-            in-flight call's ISO 8601 `start_time`.
+            `recompute_pipeline_already_in_flight`: the document is already
+            being processed, by an ingest, another recompute or a
+            re-abstraction. Detail carries `document_id` and that work's
+            ISO 8601 `start_time`. The same code answers a call that other
+            work overtook: processing of the document, or a title or tag
+            edit, accepted after this call read it. Nothing was changed, and
+            `start_time` is then this call's own start. Call again if the
+            recompute is still wanted; the answer is for the document as it
+            then is.
 
             `processing_allowance_unavailable`: the adapter version or the
             effective configuration is not the one the document's embedding or
@@ -4072,6 +4096,16 @@ paths:
             vault; the vault keeps serving from its current services.
             Detail carries `vault_id` and the migration's ISO 8601
             `start_time`; retry once it has returned.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "503":
+          description: >-
+            `vault_schema_busy`: the vault's storage schema needs a change that
+            could not take its locks while the vault is in use. Nothing was changed
+            and the vault keeps serving from its current services; the same
+            request may succeed on a later attempt. Detail carries `vault_id`.
           content:
             application/json:
               schema:
@@ -9808,7 +9842,7 @@ components:
     OpenDocumentResponse:
       type: object
       required: [opened, path]
-      description: Response body for the open-document endpoint; confirms the OS opener was dispatched and reports the resolved file path.
+      description: Response body for the open-document endpoint; confirms the OS opener was dispatched and reports the path of the temporary read-only copy it was given.
       properties:
         opened:
           type: boolean
@@ -9816,7 +9850,9 @@ components:
           description: Discriminator confirming the OS opener was dispatched; always true.
         path:
           type: string
-          description: Absolute filesystem path that was dispatched to the OS opener.
+          description: >-
+            Absolute filesystem path of the temporary read-only copy that was
+            dispatched to the OS opener; never the retained source file.
 
     DocumentDownloadUrlResponse:
       type: object
@@ -11117,24 +11153,14 @@ components:
         source:
           type: string
           description: >-
-            Source document id of the affected edge, or, when reason is
-            `ingestion_failed`, the file as the caller named it -- the path
-            or filename the caller supplied, never a server-side resolved or
-            staging location, the same spelling the `errors` entry for that
-            file carries in `source_path`.
+            Source document id of the affected edge.
             When reason is `version_order_undetermined`, the document no edge
             was inferred for.
             Empty when a rule is skipped before it identifies a pair.
         target:
           type: string
           description: >-
-            Target document id of the affected edge, or, when reason is
-            `ingestion_failed`, the file as the caller named it -- the path
-            or filename the caller supplied, never a server-side resolved or
-            staging location, the same spelling the `errors` entry for that
-            file carries in `source_path`. Both endpoints are reported as
-            file references under that reason, including one that did
-            resolve.
+            Target document id of the affected edge.
             Empty when a rule is skipped before it identifies a pair.
         edge_type:
           type: string
@@ -11143,7 +11169,8 @@ components:
           type: string
           description: >-
             Machine-readable warning reason. One of `ingestion_failed`
-            (the source or target file failed to ingest);
+            (the source or target file failed to ingest; a batch ingest no longer
+            reports it, because edges are planned after the files are stored);
             `supersede_target_read_failed` (the supersession target could
             not be read before the edge write); `supersede_target_missing`
             (the supersession target does not exist);
@@ -11164,8 +11191,9 @@ components:
             empty and `detail` names the file as the caller did);
             `version_order_undetermined` (the version labels and existing edges do
             not settle where the document named by `source` belongs in its
-            version chain, so no supersedes edge was inferred for it; `target`
-            is empty). The
+            version chain, or it has no version label and was stored after its
+            chain already held a version, so no supersedes edge was inferred for
+            it; `target` is empty). The
             vocabulary is extensible; consumers should tolerate unknown
             reasons.
         detail:
@@ -11279,8 +11307,7 @@ components:
         edges_dropped:
           type: integer
           description: >-
-            Planned edges dropped rather than created or staged. Causes: a
-            referenced file failed to ingest (`ingestion_failed`);
+            Planned edges dropped rather than created or staged. Causes:
             both endpoints resolved to one document (`self_referential_edge`); a Tier-1
             supersession was refused (`supersede_target_read_failed`,
             `supersede_target_missing`, `reserved_transition`, or
@@ -16234,6 +16261,36 @@ components:
           $ref: '#/components/schemas/VaultNotFoundErrorDetail'
       additionalProperties: false
       description: The refusal envelope for this error code.
+    VaultSchemaBusyErrorDetail:
+      type: object
+      additionalProperties: false
+      required:
+      - vault_id
+      properties:
+        vault_id:
+          type: string
+          description: Vault id.
+      description: Additional context for this refusal.
+    VaultSchemaBusyError:
+      type: object
+      required:
+      - code
+      - message
+      - detail
+      properties:
+        code:
+          type: string
+          const: vault_schema_busy
+          description: Machine-readable error code selecting this envelope.
+        message:
+          type: string
+          description: Human-readable error description.
+        read_meta:
+          $ref: '#/components/schemas/ReadMeta'
+        detail:
+          $ref: '#/components/schemas/VaultSchemaBusyErrorDetail'
+      additionalProperties: false
+      description: The refusal envelope for this error code.
     VaultSourcePathRefusedErrorDetail:
       type: object
       additionalProperties: false
@@ -16547,6 +16604,7 @@ components:
             - vault_config_validation_error
             - vault_migration_in_flight
             - vault_not_found
+            - vault_schema_busy
             - vault_source_path_refused
             - vault_source_store_refused
             - vault_source_store_unavailable
@@ -16998,6 +17056,7 @@ components:
         - vault_config_validation_error
         - vault_migration_in_flight
         - vault_not_found
+        - vault_schema_busy
         restore_vault_source_file:
         - ambiguous_ingest_source
         - document_not_found
@@ -17141,6 +17200,7 @@ components:
         - vault_config_validation_error
         - vault_migration_in_flight
         - vault_not_found
+        - vault_schema_busy
         verify_hashes:
         - internal_error
         - invalid_parameter
@@ -17326,6 +17386,7 @@ components:
       - $ref: '#/components/schemas/VaultConfigValidationErrorError'
       - $ref: '#/components/schemas/VaultMigrationInFlightError'
       - $ref: '#/components/schemas/VaultNotFoundError'
+      - $ref: '#/components/schemas/VaultSchemaBusyError'
       - $ref: '#/components/schemas/VaultSourcePathRefusedError'
       - $ref: '#/components/schemas/VaultSourceStoreRefusedError'
       - $ref: '#/components/schemas/VaultSourceStoreUnavailableError'
@@ -17470,6 +17531,7 @@ components:
           vault_config_validation_error: '#/components/schemas/VaultConfigValidationErrorError'
           vault_migration_in_flight: '#/components/schemas/VaultMigrationInFlightError'
           vault_not_found: '#/components/schemas/VaultNotFoundError'
+          vault_schema_busy: '#/components/schemas/VaultSchemaBusyError'
           vault_source_path_refused: '#/components/schemas/VaultSourcePathRefusedError'
           vault_source_store_refused: '#/components/schemas/VaultSourceStoreRefusedError'
           vault_source_store_unavailable: '#/components/schemas/VaultSourceStoreUnavailableError'

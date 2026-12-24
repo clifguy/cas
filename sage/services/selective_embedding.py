@@ -10,6 +10,7 @@ from sage.adapters.interfaces import (
     ContentStore,
     EmbeddingProvider,
     EmbeddingScopeChangedError,
+    ProcessingOvertakenError,
 )
 from sage.models.coverage import CoverageDimension, ProcessingIdentity
 from sage.models.discovery import AuthoredExcerpt, EvidencePackage, SelectionConfig
@@ -325,6 +326,7 @@ async def reindex_passages(
     decision: str | None = None,
     adapter_version: str | None = None,
     spare_abstraction: bool = False,
+    unchanged_since_read: bool = False,
 ) -> bool:
     """The migration/script seam uses the same source ledger and incremental writer.
 
@@ -339,6 +341,11 @@ async def reindex_passages(
 
     With ``spare_abstraction``, a document whose abstract is pending or running
     raises ``AbstractionUnderwayError`` and is not written.
+
+    With ``unchanged_since_read``, ``doc`` is a fresh read made before ``chunks``
+    was, and a document that has changed since, or whose rebuild is outstanding,
+    raises ``ProcessingOvertakenError``. A change that lands once the document is
+    taken over raises ``StaleAttemptError``. Neither writes a passage.
     """
     chunks = [replace(chunk, embedding=None) for chunk in chunks]
     projection = ProjectionResult(
@@ -352,6 +359,13 @@ async def reindex_passages(
         chunks, projection, provider, doc.source_content_hash, configuration=configuration
     )
     prior, _, _ = await store.read_processing_artifacts(doc.id)
+    read = doc.processing_coverage
+    if unchanged_since_read and (prior.attempt, prior.projection.generation) != (
+        read.attempt,
+        read.projection.generation,
+    ):
+        # Before the scope check, which newer passages would fail for another reason.
+        raise ProcessingOvertakenError("changed")
     if TITLE_NOT_EMBEDDED in prior.passage_embeddings.limitations:
         # Only the passages are written here, so the title's gap stands.
         selection = replace(selection, document_limitations=(TITLE_NOT_EMBEDDED,))
@@ -370,10 +384,14 @@ async def reindex_passages(
             == [(c.heading_path, c.content, c.keyword_indexed, c.keyword_content) for c in previous]
         ):
             return False
-    attempt = await store.begin_processing_attempt(doc.id, spare_abstraction=spare_abstraction)
+    attempt = await store.begin_processing_attempt(
+        doc.id,
+        spare_abstraction=spare_abstraction,
+        unchanged_since=doc if unchanged_since_read else None,
+    )
     if decision is not None:
         if not await store.authorize_reprocessing(doc.id, attempt, decision, abstract=False):
-            raise RuntimeError("stale reprocessing decision")
+            raise StaleAttemptError("stale reprocessing decision")
     available = CoverageDimension(
         scope="limited",
         identity=selection.identity,
@@ -407,7 +425,8 @@ async def reindex_passages(
         },
         chunks=chunks,
         indexing_complete=False,
+        expected_version_token=doc.version_token if unchanged_since_read else None,
     ):
-        raise RuntimeError("stale passage reprocessing publication")
+        raise StaleAttemptError("stale passage reprocessing publication")
     await embed_selected(store, provider, doc.id, attempt, selection, chunks)
     return True

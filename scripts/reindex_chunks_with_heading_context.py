@@ -18,10 +18,18 @@ Usage::
     .venv/bin/python -m scripts.reindex_chunks_with_heading_context VAULT_ID --execute \
         --reprocessing-decision "Owner requested expanded selection"
 
-Only an explicit execute invocation writes. Publications use the current durable
-attempt fence, so a concurrent newer generation rejects stale work. A document
-whose abstract is pending or running is named and skipped, because rewriting its
-passages would discard that work; run the script again once it has settled.
+Only an explicit execute invocation writes. Each document is read again when the
+script reaches it, and is taken over and written only as it was read. One that is
+edited, archived or processed by other work after that read is named and skipped,
+and nothing of the other change is undone. So is one whose abstract is pending or
+running, or whose passages have an accepted rebuild that has not finished. A skip is
+not a failure: run the script again once the other work has settled, and use
+recompute_pipeline to finish a rebuild that failed.
+
+Each document ends as re-indexed, unchanged, skipped or failed, and the summary
+counts all four. An error on one document is reported with its id and does not stop
+the others. The exit status is 1 if any document failed, 0 if none did, and 2 if the
+vault has no configuration.
 """
 
 from __future__ import annotations
@@ -32,10 +40,14 @@ import sys
 from collections.abc import Awaitable, Callable
 from datetime import datetime, timedelta, timezone
 
-from sage.adapters.interfaces import AbstractionUnderwayError
+from sage.adapters.interfaces import (
+    AbstractionUnderwayError,
+    EmbeddingScopeChangedError,
+    ProcessingOvertakenError,
+)
 from sage.mcp_init import bind_process_stack_config, initialize_services
 from sage.models.schemas import Document
-from sage.services.selective_embedding import reindex_passages
+from sage.services.selective_embedding import StaleAttemptError, reindex_passages
 from sage.vault_management import load_vault_config_by_id
 
 
@@ -60,7 +72,11 @@ async def reindex_with_services(
 
     Factored out from ``reindex_vault`` so tests can supply stub services
     (graph store, content store, embedding provider) without exercising
-    the full production initialization path. Returns 0 on success.
+    the full production initialization path.
+
+    Every planned document ends as re-indexed, unchanged, skipped or failed. An
+    error on one is reported and the rest are still done. Returns 1 if any
+    document failed and 0 otherwise.
     """
     store.bind_processing_store(graph)
     documents = await graph.list_all_documents()
@@ -98,16 +114,24 @@ async def reindex_with_services(
 
     print("\nApplying...")
     started = datetime.now(timezone.utc)
-    n_done = 0
-    n_spared = 0
-    for i, (doc, _expected_chunks) in enumerate(plan, 1):
-        chunks = await store.get_all_chunks(doc.id)
-        if not chunks:
-            # Could happen if chunks were removed between plan and apply.
-            print(f"[{i:4d}/{len(plan)}]  {doc.id}  {_truncate(doc.title, 40):40s}  (no chunks)")
-            continue
-
+    n_done = n_unchanged = n_skipped = 0
+    failures: list[tuple[str, str]] = []  # (document id, error)
+    for i, (planned, _expected_chunks) in enumerate(plan, 1):
+        label = f"[{i:4d}/{len(plan)}]  {planned.id}  {_truncate(planned.title, 40):40s}  "
         try:
+            # The row before the passages: if a rebuild publishes between the two
+            # reads, the row is the older one and the write is refused.
+            doc = await graph.get_document(planned.id)
+            if doc is None:
+                n_skipped += 1
+                print(f"{label}skipped: the document no longer exists")
+                continue
+            chunks = await store.get_all_chunks(doc.id)
+            if not chunks:
+                # Could happen if chunks were removed between plan and apply.
+                n_skipped += 1
+                print(f"{label}(no chunks)")
+                continue
             changed = await reindex_passages(
                 store,
                 embedder,
@@ -116,24 +140,44 @@ async def reindex_with_services(
                 configuration=await configuration_for(doc),
                 decision=reprocessing_decision,
                 spare_abstraction=True,
+                unchanged_since_read=True,
             )
-        except AbstractionUnderwayError as exc:
-            n_spared += 1
-            print(f"[{i:4d}/{len(plan)}]  {doc.id}  {_truncate(doc.title, 40):40s}  skipped: {exc}")
+        # Skips first: each is a RuntimeError, which the handler below also catches.
+        except (AbstractionUnderwayError, ProcessingOvertakenError, StaleAttemptError) as exc:
+            n_skipped += 1
+            print(f"{label}skipped: {exc}")
+            continue
+        except Exception as exc:
+            error = repr(exc)
+            if isinstance(exc, EmbeddingScopeChangedError):
+                error += "; pass --reprocessing-decision with a reason"
+            failures.append((planned.id, error))
+            print(f"{label}FAILED: {error}")
             continue
 
-        n_done += int(changed)
-        print(
-            f"[{i:4d}/{len(plan)}]  {doc.id}  "
-            f"{_truncate(doc.title, 40):40s}  "
-            f"chunks={len(chunks):5d}  {'updated' if changed else 'unchanged'}"
-        )
+        if changed:
+            n_done += 1
+        else:
+            n_unchanged += 1
+        print(f"{label}chunks={len(chunks):5d}  {'updated' if changed else 'unchanged'}")
 
     elapsed = datetime.now(timezone.utc) - started
     print(
-        f"\nDone. {n_done} document(s) re-indexed, {n_spared} skipped with an abstract "
-        f"pending or running, in {elapsed.total_seconds():.1f}s."
+        f"\nDone. {n_done} document(s) re-indexed, {n_unchanged} unchanged, "
+        f"{n_skipped} skipped, {len(failures)} failed, in {elapsed.total_seconds():.1f}s."
     )
+    for document_id, error in failures:
+        print(f"  failed: {document_id}  {error}")
+    if n_skipped:
+        print(
+            "Run this again once the other work on the skipped documents has settled. "
+            "recompute_pipeline finishes a rebuild that failed."
+        )
+    if failures:
+        print(
+            "Run this again to retry the failed documents. One that keeps failing can be "
+            "rebuilt with recompute_pipeline."
+        )
 
     # Reclaim the dead-tuple bloat the bulk re-index above generated: each
     # index_chunks call is a delete-then-insert, and optimize's VACUUM
@@ -147,7 +191,7 @@ async def reindex_with_services(
     except Exception as exc:
         print(f"Reclaim step failed (non-fatal): {exc!r}", file=sys.stderr)
 
-    return 0
+    return 1 if failures else 0
 
 
 async def reindex_vault(

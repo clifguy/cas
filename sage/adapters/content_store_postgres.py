@@ -47,6 +47,7 @@ from sage.adapters.interfaces import (
     DocumentSurface,
     EmbeddingScopeChangedError,
     KeywordQueryParse,
+    ProcessingOvertakenError,
     SearchResult,
 )
 from sage.instrumentation.performance import observed_context, span
@@ -66,6 +67,7 @@ from sage.models.enums import (
     TERMINAL_PIPELINE_STATUSES,
     PipelineStatus,
 )
+from sage.models.schemas import Document
 from sage.storage.postgres.schema import (
     CHUNKS_TSV_CURRENT_MARKERS,
     CHUNKS_TSV_GENERATION_EXPRESSION_PROBE,
@@ -82,6 +84,7 @@ from sage.utils.text_normalization import fold_for_query
 if TYPE_CHECKING:  # pragma: no cover - typing only
     from psycopg import AsyncConnection
     from psycopg_pool import AsyncConnectionPool
+
 
 # The tables that constitute the content store (CAS-ADR-049): a passage surface
 # and a document-level surface. Its size, bloat, and reclamation describe the
@@ -673,28 +676,56 @@ class PostgresContentStore(ContentStore):
             return bool(cur.rowcount)
 
     async def begin_processing_attempt(
-        self, document_id: str, *, spare_abstraction: bool = False
+        self,
+        document_id: str,
+        *,
+        spare_abstraction: bool = False,
+        expected_attempt: int | None = None,
+        unchanged_since: Document | None = None,
     ) -> int:
         """Allocate a monotonic fence without changing any served artifact evidence."""
+        if expected_attempt is not None and unchanged_since is not None:
+            raise ValueError("name the attempt or the row that was read, not both")
+        named, params = "", []
+        if unchanged_since is not None:
+            expected_attempt = unchanged_since.processing_coverage.attempt
+            named = (
+                " AND (processing_coverage->'projection'->>'generation')::bigint "
+                "IS NOT DISTINCT FROM %s::bigint AND version_token = %s::bigint "
+                "AND processing_resume_stage IS DISTINCT FROM 'indexing'"
+            )
+            params = [
+                unchanged_since.processing_coverage.projection.generation,
+                unchanged_since.version_token,
+            ]
+        if expected_attempt is not None:
+            named += " AND COALESCE((processing_coverage->>'attempt')::bigint, 0) = %s"
+            params.append(expected_attempt)
         spared = [str(s) for s in ABSTRACTION_UNDERWAY_STATUSES] if spare_abstraction else []
         async with self._pool.connection() as conn:
             cur = await conn.execute(
-                "UPDATE documents SET processing_coverage = "
+                "UPDATE documents SET processing_coverage = "  # noqa: S608 -- the fragments are fixed; values are %s params
                 "jsonb_set(COALESCE(processing_coverage, '{}'::jsonb), '{attempt}', "
                 "to_jsonb(COALESCE((processing_coverage->>'attempt')::bigint, 0) + 1)) "
-                "WHERE id = %s AND NOT (pipeline_status = ANY(%s::text[])) "
+                f"WHERE id = %s AND NOT (pipeline_status = ANY(%s::text[])){named} "
                 "RETURNING (processing_coverage->>'attempt')::bigint",
-                (document_id, spared),
+                (document_id, spared, *params),
             )
             row = await cur.fetchone()
             if row is None:
-                if spared:
-                    cur = await conn.execute(
-                        "SELECT 1 FROM documents WHERE id = %s", (document_id,)
-                    )
-                    if await cur.fetchone() is not None:
-                        raise AbstractionUnderwayError
-                raise ValueError("processing document does not exist")
+                # The write has already refused; this only says why.
+                cur = await conn.execute(
+                    "SELECT pipeline_status, processing_resume_stage FROM documents WHERE id = %s",
+                    (document_id,),
+                )
+                current = await cur.fetchone()
+                if current is None:
+                    raise ValueError("processing document does not exist")
+                if expected_attempt is None or current[0] in spared:
+                    raise AbstractionUnderwayError
+                raise ProcessingOvertakenError(
+                    "rebuild_outstanding" if current[1] == "indexing" else "changed"
+                )
             return row[0]
 
     async def save_abstraction_evidence(
@@ -999,6 +1030,7 @@ class PostgresContentStore(ContentStore):
         indexing_complete: bool = True,
         text_repair: bool = False,
         expected_abstract: str | None = None,
+        expected_version_token: str | None = None,
     ) -> bool:
         """Commit artifact replacements and their evidence together under a database fence.
 
@@ -1066,8 +1098,9 @@ class PostgresContentStore(ContentStore):
                 "semantic_abstract "
                 "FROM documents "
                 "WHERE id = %s AND "
-                "COALESCE((processing_coverage->>'attempt')::bigint, 0) = %s FOR UPDATE",
-                (document_id, attempt),
+                "COALESCE((processing_coverage->>'attempt')::bigint, 0) = %s AND "
+                "version_token = COALESCE(%s::bigint, version_token) FOR UPDATE",
+                (document_id, attempt, expected_version_token),
             )
             row = await cur.fetchone()
             if row is None or (text_repair and row[3] != expected_abstract):

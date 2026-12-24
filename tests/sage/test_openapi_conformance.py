@@ -2127,6 +2127,17 @@ def test_path_shape_detectors_have_teeth():
 # ---------------------------------------------------------------------------
 
 
+def _store_refusal_statuses(responses: dict) -> set[str]:
+    """The 502 and 503 an operation declares for the vault-source store.
+
+    A 503 whose text is about the vault's own schema being busy, and not about
+    the store, is a different refusal and has no 502 beside it.
+    """
+    unavailable = (responses.get("503") or {}).get("description") or ""
+    other = "vault_schema_busy" in unavailable and "vault_source_store" not in unavailable
+    return set(responses) & ({"502"} if other else {"502", "503"})
+
+
 def test_store_refusal_operations_each_declare_both_not_one(live_openapi: dict):
     """No operation declares one of the pair without the other.
 
@@ -2139,12 +2150,12 @@ def test_store_refusal_operations_each_declare_both_not_one(live_openapi: dict):
     so an operation added with a lone status is caught without an edit here.
     """
     lopsided = [
-        (operation.get("operationId"), sorted(set(responses) & {"502", "503"}))
+        (operation.get("operationId"), sorted(_store_refusal_statuses(responses)))
         for methods in (live_openapi.get("paths") or {}).values()
         for operation in methods.values()
         if isinstance(operation, dict)
         for responses in [operation.get("responses") or {}]
-        if len(set(responses) & {"502", "503"}) == 1
+        if len(_store_refusal_statuses(responses)) == 1
     ]
 
     assert not lopsided, (

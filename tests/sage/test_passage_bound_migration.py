@@ -348,6 +348,22 @@ async def test_every_terminal_status_is_divided(
     assert len(await store.get_all_chunks(OVERSIZE)) > len(legacy_vault)
 
 
+async def test_a_document_awaiting_its_rebuild_is_divided(
+    graph_store, store, ingestion, embedder, minimal_config, tmp_vault_dir, legacy_vault
+):
+    """The migration excludes pipeline work, so an outstanding rebuild does not own it."""
+    await graph_store.update_document(
+        OVERSIZE,
+        {"pipeline_status": "failed"},
+        processing_stage="indexing",
+        advance_processing_attempt=False,
+    )
+    await _maintenance(graph_store, store, ingestion, minimal_config, tmp_vault_dir).migrate_vault()
+    after = await store.get_all_chunks(OVERSIZE)
+    assert len(after) > len(legacy_vault)
+    assert all(embedder.count_tokens(f"{c.heading_path}\n\n{c.content}") <= BOUND for c in after)
+
+
 async def test_a_lifecycle_stamp_during_the_division_is_not_reverted(
     graph_store,
     store,

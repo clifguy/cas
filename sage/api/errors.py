@@ -1227,6 +1227,28 @@ class StatementTimeoutError(SAGEError):
         )
 
 
+class VaultSchemaBusyError(SAGEError):
+    """503: a vault could not be opened because its schema could not take its locks.
+
+    Opening a vault adds whatever its storage schema lacks. Every try gave way
+    to the work inside the vault and was rolled back, so this is a retryable
+    answer. The message is also what the start-up log prints for a vault it
+    leaves out, so it makes no claim about whether the vault is being served.
+    """
+
+    def __init__(self, vault_id: str, attempts: int) -> None:
+        super().__init__(
+            "vault_schema_busy",
+            (
+                f"Vault {vault_id!r}: its storage schema needs a change that could not take "
+                f"its locks in {attempts} tries because the vault is in use. "
+                "Nothing was changed; the call may be retried."
+            ),
+            503,
+            {"vault_id": vault_id},
+        )
+
+
 def statement_timeout_error(exc: BaseException) -> StatementTimeoutError | None:
     """The public error for ``exc`` when it, or an exception it chains from,
     is a database statement the statement timeout cancelled; otherwise
@@ -2068,21 +2090,19 @@ class ReabstractAlreadyInFlightError(SAGEError):
 
 
 class ReabstractDocumentAlreadyInFlightError(SAGEError):
-    """409: a per-document reabstract is already running for this document_id.
+    """409: the document already has processing queued or running in this server.
 
-    Single-flight per document: a second concurrent caller against the same
-    document receives this structured error with the start_time of the
-    running operation rather than dispatching a parallel background task.
-    Concurrent reabstract calls against different document_ids in the
-    same vault continue to run in parallel.
+    That work may be an ingest, a recompute or a re-abstraction; ``start_time``
+    is when it claimed the document. Calls against different documents of the
+    same vault do not exclude each other.
     """
 
     def __init__(self, document_id: str, start_time: datetime) -> None:
         super().__init__(
             "reabstract_document_already_in_flight",
             (
-                f"A reabstract is already running on document "
-                f"{document_id!r}; started at {start_time.isoformat()}."
+                f"Document {document_id!r} is already being processed by an ingest, "
+                f"a recompute or a re-abstraction; started at {start_time.isoformat()}."
             ),
             409,
             {"document_id": document_id, "start_time": start_time.isoformat()},
@@ -2090,21 +2110,26 @@ class ReabstractDocumentAlreadyInFlightError(SAGEError):
 
 
 class RecomputePipelineAlreadyInFlightError(SAGEError):
-    """409: a per-document recompute_pipeline is already running for this document_id.
+    """409: other processing has the document, so this recompute was not accepted.
 
-    Single-flight per document: a second concurrent caller against the same
-    document receives this structured error with the start_time of the
-    running operation rather than dispatching a parallel background task.
-    Concurrent calls against different document_ids in the same vault
-    continue to run in parallel.
+    Either the document already has processing queued or running in this server,
+    which may be an ingest, a recompute or a re-abstraction, and ``start_time``
+    is when that work claimed it. Or, when ``overtaken``, other work on the
+    document was accepted after this call read it, and ``start_time`` is this
+    call's own start. Calls against different documents of the same vault do not
+    exclude each other.
     """
 
-    def __init__(self, document_id: str, start_time: datetime) -> None:
+    def __init__(self, document_id: str, start_time: datetime, *, overtaken: bool = False) -> None:
         super().__init__(
             "recompute_pipeline_already_in_flight",
             (
-                f"A recompute_pipeline is already running on document "
-                f"{document_id!r}; started at {start_time.isoformat()}."
+                f"Other processing of document {document_id!r} was accepted after this "
+                f"recompute_pipeline read it. Nothing was changed. Call recompute_pipeline "
+                f"again if the recompute is still wanted."
+                if overtaken
+                else f"Document {document_id!r} is already being processed by an ingest, "
+                f"a recompute or a re-abstraction; started at {start_time.isoformat()}."
             ),
             409,
             {"document_id": document_id, "start_time": start_time.isoformat()},
