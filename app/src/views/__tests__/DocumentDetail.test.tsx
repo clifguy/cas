@@ -433,7 +433,7 @@ describe('DocumentDetail: Regenerate abstract', () => {
     );
   });
 
-  it('surfaces a non-fatal message when a regeneration is already in flight', async () => {
+  it('surfaces a non-fatal message when a document is already being processed', async () => {
     mockGetDocument.mockResolvedValue(mockDoc);
     mockTraverse.mockResolvedValue(emptyTraverse);
     mockReabstractDocument.mockRejectedValue(
@@ -453,7 +453,9 @@ describe('DocumentDetail: Regenerate abstract', () => {
     await user.click(screen.getByRole('button', { name: /regenerate abstract/i }));
 
     await waitFor(() =>
-      expect(screen.getByText(/already running for this document/i)).toBeInTheDocument(),
+      expect(
+        screen.getByText('This document is already being processed. Try again when it has finished.'),
+      ).toBeInTheDocument(),
     );
     // No crash: the document heading is still present.
     expect(screen.getByRole('heading', { name: mockDoc.title })).toBeInTheDocument();
