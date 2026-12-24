@@ -473,6 +473,17 @@ async def test_a_document_changed_since_it_was_read_is_not_taken_over(takeover, 
     assert await takeover.read() == before
 
 
+async def test_a_moved_attempt_with_a_rebuild_outstanding_is_named_for_the_rebuild(takeover):
+    listed = (await takeover.read())[0].processing_coverage.attempt
+    await takeover.change["attempt"]()
+    await takeover.change["rebuild_outstanding"]()
+    before = await takeover.read()
+    with pytest.raises(ProcessingOvertakenError) as refusal:
+        await takeover.begin(takeover.id, expected_attempt=listed)
+    assert refusal.value.reason == "rebuild_outstanding"
+    assert await takeover.read() == before
+
+
 async def test_an_unchanged_document_is_taken_over(takeover):
     row, _ = await takeover.read()
     attempt = await takeover.begin(takeover.id, unchanged_since=row)

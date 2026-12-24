@@ -141,7 +141,10 @@ class StubContentStore(ContentStore):
                 raise ProcessingOvertakenError("changed")
             expected_attempt = read.attempt
         if expected_attempt is not None and doc.processing_coverage.attempt != expected_attempt:
-            raise ProcessingOvertakenError("changed")
+            stage = await self._processing_store.get_processing_stage(document_id)
+            raise ProcessingOvertakenError(
+                "rebuild_outstanding" if stage == "indexing" else "changed"
+            )
         attempt = doc.processing_coverage.attempt + 1
         coverage = doc.processing_coverage.model_copy(update={"attempt": attempt})
         await self._processing_store.update_document(
