@@ -4,10 +4,23 @@ import asyncio
 
 import pytest
 
+from sage.api.errors import (
+    DocumentNotFoundError,
+    NoProjectionError,
+    ReabstractDocumentAlreadyInFlightError,
+    RecomputePipelineAlreadyInFlightError,
+)
+from sage.models.enums import SourceType
+from sage.models.schemas import IngestRequest
 from sage.services.ingestion import _AbstractionJob
+from tests.helpers.pipeline_wait import await_pipeline_idle
 from tests.helpers.writer_schedules import LIMIT, Seam, outcome
 from tests.sage.test_abstraction_queue import _GatedAbstractionProvider
-from tests.sage.test_writer_reuse import _force, _processed, vault  # noqa: F401
+from tests.sage.test_embedding_resend import _idle, _queue, _retitle
+from tests.sage.test_embedding_resend import vault as stored_vault  # noqa: F401
+from tests.sage.test_processing_resume import _when_generating
+from tests.sage.test_supersede_precondition_table_driven import _seed_file
+from tests.sage.test_writer_reuse import _force, _processed, _reuse_write, vault  # noqa: F401
 
 
 async def _cancel_at(seam, call):
@@ -93,3 +106,203 @@ async def test_a_hand_over_without_a_share_is_refused(vault, monkeypatch):  # no
     with pytest.raises(RuntimeError):
         ingestion._record_admission(held, 7)
     assert (queued, held.attempt, ingestion._inflight) == ([], None, {})
+
+
+# --- An ingest holds the claim from its store write -------------------------
+
+
+def _new(vault, **fields):  # noqa: F811
+    _seed_file(vault.root, "fresh.md", "# Fresh\n\nA body not seen before.")
+    return IngestRequest(source="fresh.md", source_type=SourceType.MARKDOWN, **fields)
+
+
+def _request(vault, kind):  # noqa: F811
+    return _new(vault) if kind == "new" else _force(metadata={"title": "Renamed"})
+
+
+async def _state(vault, document_id):  # noqa: F811
+    stored = await vault.store.get_document(document_id)
+    return stored.pipeline_status, stored.processing_coverage.attempt
+
+
+@pytest.mark.parametrize("inline", [True, False], ids=["inline", "queued"])
+@pytest.mark.parametrize("kind", ["new", "forced"])
+async def test_processing_calls_are_refused_while_an_ingest_embeds(
+    vault,  # noqa: F811
+    monkeypatch,
+    kind,
+    inline,
+):
+    ingestion = vault.ingestion
+    if kind == "forced":
+        # Stored vectors would be kept, and the embedder never called.
+        await vault.content.remove_document(vault.new)
+    seam = Seam(monkeypatch, ingestion._embedding, "embed")
+    writer = asyncio.create_task(ingestion.ingest(_request(vault, kind), wait_for_pipeline=inline))
+    try:
+        async with asyncio.timeout(LIMIT):
+            await seam.reached.wait()
+        documents, _ = await vault.store.query_documents(limit=10)
+        [document_id] = [
+            d.id for d in documents if d.source_path == ("fresh.md" if kind == "new" else "new.md")
+        ]
+        before = await _state(vault, document_id)
+        recompute = await outcome(ingestion.recompute_pipeline(document_id))
+        reabstract = await outcome(ingestion.reabstract(document_id))
+        assert isinstance(recompute, RecomputePipelineAlreadyInFlightError), recompute
+        assert isinstance(reabstract, ReabstractDocumentAlreadyInFlightError), reabstract
+        assert await _state(vault, document_id) == before
+    finally:
+        seam.release.set()
+        await outcome(writer)
+    assert (await writer).document.id == document_id
+    await _processed(vault.store, ingestion, document_id)
+    assert not ingestion._inflight
+
+
+@pytest.mark.parametrize("inline", [True, False], ids=["inline", "queued"])
+async def test_a_forced_reingest_is_claimed_at_its_write(vault, monkeypatch, inline):  # noqa: F811
+    seam = _reuse_write(monkeypatch, vault, vault.new)
+    async with seam.holding(vault.ingestion.ingest(_force(), wait_for_pipeline=inline)) as writer:
+        assert vault.ingestion.is_processing(vault.new)
+    await writer
+    await _processed(vault.store, vault.ingestion, vault.new)
+
+
+@pytest.mark.parametrize("inline", [True, False], ids=["inline", "queued"])
+async def test_a_new_document_is_claimed_at_its_insert(vault, monkeypatch, inline):  # noqa: F811
+    seam = Seam(monkeypatch, vault.store, "insert_document")
+    async with seam.holding(
+        vault.ingestion.ingest(_new(vault), wait_for_pipeline=inline)
+    ) as writer:
+        claimed = list(vault.ingestion._inflight)
+    assert claimed == [(await writer).document.id]
+    await _processed(vault.store, vault.ingestion, claimed[0])
+
+
+async def test_an_inline_ingest_stays_claimed_while_it_resumes_after_an_edit(
+    stored_vault,  # noqa: F811
+):
+    service, held, release = stored_vault.ingestion, asyncio.Event(), asyncio.Event()
+
+    async def generating(call):
+        if call == 1:
+            [document] = (await stored_vault.graph_store.query_documents(limit=10))[0]
+            await _retitle(stored_vault, document.id, "Edited")
+            return
+        held.set()
+        await release.wait()
+
+    stored_vault.ship_adapters()
+    _when_generating(stored_vault, generating)
+    writer = asyncio.create_task(_queue(stored_vault, inline=True))
+    try:
+        async with asyncio.timeout(LIMIT):
+            await held.wait()
+        [document] = (await stored_vault.graph_store.query_documents(limit=10))[0]
+        assert service.is_processing(document.id)
+        refusal = await outcome(service.recompute_pipeline(document.id))
+        assert isinstance(refusal, RecomputePipelineAlreadyInFlightError), refusal
+    finally:
+        release.set()
+        await outcome(writer)
+        await service.stop_worker()
+    assert (await _idle(stored_vault, await writer)).pipeline_status == "abstraction_complete"
+    assert not service._inflight
+
+
+async def test_recompute_is_refused_between_a_queued_ingests_write_and_its_job(
+    vault,  # noqa: F811
+    monkeypatch,
+):
+    seam = Seam(
+        monkeypatch,
+        vault.content,
+        "publish_processing",
+        when=lambda _document_id, _attempt, dimensions, *args, **kwargs: (
+            "source_retention" in dimensions
+        ),
+    )
+    async with seam.holding(vault.ingestion.ingest(_new(vault), wait_for_pipeline=False)) as writer:
+        documents, _ = await vault.store.query_documents(limit=10)
+        [document_id] = [d.id for d in documents if d.source_path == "fresh.md"]
+        refusal = await outcome(vault.ingestion.recompute_pipeline(document_id))
+        assert isinstance(refusal, RecomputePipelineAlreadyInFlightError), refusal
+        assert (await _state(vault, document_id))[1] == 1
+        absent = await outcome(vault.ingestion.reabstract(document_id))
+        assert isinstance(absent, NoProjectionError), absent
+    await writer
+    await _processed(vault.store, vault.ingestion, document_id)
+
+
+@pytest.mark.parametrize("inline", [True, False], ids=["inline", "queued"])
+async def test_reabstract_answers_no_projection_before_passages_are_stored(
+    vault,  # noqa: F811
+    monkeypatch,
+    inline,
+):
+    seam = Seam(monkeypatch, vault.content, "save_abstraction_evidence")
+    writer = asyncio.create_task(vault.ingestion.ingest(_new(vault), wait_for_pipeline=inline))
+    try:
+        async with asyncio.timeout(LIMIT):
+            await seam.reached.wait()
+        [document_id] = vault.ingestion._inflight
+        refusal = await outcome(vault.ingestion.reabstract(document_id))
+        assert isinstance(refusal, NoProjectionError), refusal
+    finally:
+        seam.release.set()
+        await outcome(writer)
+    await _processed(vault.store, vault.ingestion, document_id)
+
+
+@pytest.mark.parametrize("inline", [True, False], ids=["inline", "queued"])
+@pytest.mark.parametrize("kind", ["new", "forced"])
+async def test_a_cancelled_ingest_leaves_no_claim(vault, monkeypatch, kind, inline):  # noqa: F811
+    request = _request(vault, kind)
+    seam = Seam(
+        monkeypatch,
+        vault.store,
+        "insert_document" if kind == "new" else "update_document",
+        when=lambda *args, **kwargs: kwargs.get("processing_stage") == "indexing",
+        after=True,
+    )
+    await _cancel_at(seam, vault.ingestion.ingest(request, wait_for_pipeline=inline))
+    assert not vault.ingestion._inflight, "a claim outlived its cancelled caller"
+    with vault.ingestion.exclude_pipeline_work():
+        pass
+
+
+async def test_a_refused_superseding_ingest_leaves_no_claim(vault, monkeypatch):  # noqa: F811
+    seam = Seam(monkeypatch, vault.store, "insert_with_supersede_atomic")
+    request = _new(vault, predecessor_id=vault.old)
+    async with seam.holding(vault.ingestion.ingest(request)) as writer:
+        await vault.store.remove_document(vault.old)
+    assert isinstance(await outcome(writer), DocumentNotFoundError)
+    assert not vault.ingestion._inflight
+
+
+async def test_a_job_does_not_report_the_failure_of_an_inline_ingest_beside_it(
+    vault,  # noqa: F811
+    monkeypatch,
+):
+    """Both share one claim; the ingest the caller waits for fails to generate."""
+    ingestion = vault.ingestion
+    held = Seam(monkeypatch, ingestion, "_generate_and_publish")
+    await ingestion.reabstract(vault.new)
+    async with asyncio.timeout(LIMIT):
+        await held.reached.wait()
+
+    async def unavailable(*_args, **_kwargs):
+        raise RuntimeError("the inline run's provider failed")
+
+    generate = ingestion._abstraction.generate_abstract
+    monkeypatch.setattr(ingestion._abstraction, "generate_abstract", unavailable)
+    inline = await outcome(ingestion.ingest(_force(), wait_for_pipeline=True))
+    after = await _state(vault, vault.new)
+    error = (await vault.store.get_document(vault.new)).pipeline_error
+    monkeypatch.setattr(ingestion._abstraction, "generate_abstract", generate)
+    held.release.set()
+    await await_pipeline_idle(vault.store, vault.new, service=ingestion)
+    stored = await vault.store.get_document(vault.new)
+    assert (await _state(vault, vault.new), stored.pipeline_error) == (after, error), inline
+    assert not ingestion._inflight
