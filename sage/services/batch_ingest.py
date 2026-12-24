@@ -350,7 +350,8 @@ class BatchIngestService:
         no lifecycle change when its label has no leading number, differs
         from the one it ties with only in a part the order ignores (``v6a``
         and ``v6b``, two dates in one year), or is shared with another new
-        file. It stays active and is named under
+        file; nor does a file with no version label that was stored after its
+        chain already held a version. It stays active and is named under
         ``version_order_undetermined``, and the other files are still
         chained unless that could fork the chain.
 

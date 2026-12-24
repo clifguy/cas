@@ -3,9 +3,10 @@ category: [caller-adaptation]
 summary: >-
   A batch ingest plans its version links after it has stored the files, from the title, project,
   type and version each document was stored with, and a file refused as duplicate_content counts as
-  the document that already holds its content. EdgeWarning and SummaryEvent.edges_dropped, in both
-  OpenAPI specifications, no longer describe a failed file as one end of an edge, and the two batch
-  operations state the new order of the phases. The old and new
+  the document that already holds its content. A file with no version label counts as the original
+  of its chain only when it was stored before every version the vault already held. EdgeWarning and
+  SummaryEvent.edges_dropped, in both OpenAPI specifications, no longer describe a failed file as
+  one end of an edge, and the two batch operations state the new order of the phases. The old and new
   links cannot be served side by side, so there was no deprecation to offer.
 for_callers: >-
   Files sent to a batch ingest without parsed_metadata now form version chains when the vault's
@@ -13,4 +14,8 @@ for_callers: >-
   files again adds any version link missing among them, a deleted link included; each is still
   reported as duplicate_content in errors. A file that fails takes no part in inference and the
   other versions are linked to each other. A batch no longer reports ingestion_failed in
-  edge_warnings or counts such a file in edges_dropped; read errors for failed files.
+  edge_warnings or counts such a file in edges_dropped; read errors for failed files. A file with
+  no version, sent to a vault that already holds versions under its title, is no longer archived; it
+  stays active and is named in edge_warnings under version_order_undetermined by each batch that
+  reads its group. Give such a document a version label the chain does not hold, with
+  update_metadata, and the next batch that reads its group places it.

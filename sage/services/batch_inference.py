@@ -120,6 +120,8 @@ class InferenceItem:
     # What the caller's descriptor said about a new file. The filename-code
     # rule reads this, so a stored tag is never taken for a filename code.
     described: ParsedMetadata | None = None
+    # When the document was stored; None for an item not built from one.
+    created_at: datetime | None = None
 
     @classmethod
     def from_document(
@@ -143,6 +145,7 @@ class InferenceItem:
             ),
             sent=sent,
             described=described,
+            created_at=doc.created_at,
         )
 
     @property
@@ -271,6 +274,11 @@ def _linked_order(items: list[InferenceItem], edges: list[Edge]) -> list[Inferen
     return ordered if len(ordered) == len(items) else None
 
 
+def _stored_before(item: InferenceItem, other: InferenceItem) -> bool:
+    """Whether ``item`` was stored earlier than ``other``, or either time is unknown."""
+    return item.created_at is None or other.created_at is None or item.created_at < other.created_at
+
+
 def _place_members(
     group: list[InferenceItem], edges: list[Edge]
 ) -> tuple[list[InferenceItem], list[InferenceItem]]:
@@ -278,16 +286,22 @@ def _place_members(
 
     Existing members with equal versions keep the order of the supersedes edges
     between them. One new file whose label equals the newest of them follows it.
-    Without a label a file is the original and sorts first. A label with no
-    leading number, or a tie nothing settles, leaves a member unplaced.
+    A member without a label is the original and sorts first when it was stored
+    before every labelled member the vault already held; one stored at the same
+    time or later is unplaced. An unknown time counts as earlier. A label with
+    no leading number, or a tie nothing settles, leaves a member unplaced.
     """
+    held = [it for it in group if it.is_existing and it.parsed.version]
     ties: dict[tuple[int, int, int], list[InferenceItem]] = {}
     placed: list[InferenceItem] = []
     unplaced: list[InferenceItem] = []
     for it in group:
         label = it.parsed.version
         if not label:
-            ties.setdefault((-1, 0, 0), []).append(it)
+            if all(_stored_before(it, version) for version in held):
+                ties.setdefault((-1, 0, 0), []).append(it)
+            else:
+                unplaced.append(it)
         elif re.match(r"[vV]*\d", label):
             ties.setdefault(normalize_version(label), []).append(it)
         else:
@@ -410,7 +424,9 @@ class EdgeInferenceEngine:
         before any hand-curated edge is replaced.
 
         A versionless file in a group with versioned files is treated as
-        the original (sorts before all versions). Items with different
+        the original (sorts before all versions) when it was stored before
+        every version the vault already held; otherwise it has no certain
+        place, and stays active and unlinked. Items with different
         doc_types do not chain even if they share a title; items with null
         doc_type group only with other null-doc_type items.
         """

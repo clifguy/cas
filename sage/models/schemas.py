@@ -6568,8 +6568,9 @@ class EdgeWarning(BaseModel):
             "empty and `detail` names the file as the caller did); "
             "`version_order_undetermined` (the version labels and existing edges do "
             "not settle where the document named by `source` belongs in its "
-            "version chain, so no supersedes edge was inferred for it; `target` "
-            "is empty). The "
+            "version chain, or it has no version label and was stored after its "
+            "chain already held a version, so no supersedes edge was inferred for "
+            "it; `target` is empty). The "
             "vocabulary is extensible; consumers should tolerate unknown "
             "reasons."
         ),
