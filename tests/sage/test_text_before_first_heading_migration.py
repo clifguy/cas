@@ -1259,6 +1259,109 @@ async def test_a_transient_store_outage_is_not_recorded(vault, monkeypatch):
     assert (await vault.store.get_all_chunks(led))[0].content == LEAD
 
 
+async def _source_behind_a_document_store(vault, monkeypatch, fault):
+    """Keep the led document's source in a document store that ``fault`` answers first.
+
+    ``fault`` takes the request and returns a response, or ``None`` to let the
+    store answer it.
+    """
+    import httpx
+
+    from sage.config import StackDocumentStoreConfig
+    from sage.services.vault_source_errors import wrap_vault_source_store
+    from sage.vault_source_binding import DocumentStoreVaultSourceStore
+    from sage.vault_source_document_store import SharePointGraphClient
+
+    led = await _led(vault)
+    doc = await vault.graph_store.get_document(led)
+    local = vault.root / "sources" / doc.source_path
+    body = local.read_bytes()
+    local.unlink()
+
+    def answer(request):
+        response = fault(request)
+        if response is not None:
+            return response
+        if str(request.url).endswith(":/content"):
+            return httpx.Response(200, content=body)
+        return httpx.Response(200, json={"size": len(body)})
+
+    client = SharePointGraphClient(
+        site_id="s",
+        drive_id="d",
+        root_path="vaults",
+        token_provider=lambda: "t",
+        http_client=httpx.Client(transport=httpx.MockTransport(answer)),
+    )
+    monkeypatch.setattr(
+        "sage.mcp_init.resolve_stack_vault_source_store",
+        lambda *a, **k: wrap_vault_source_store(
+            DocumentStoreVaultSourceStore(StackDocumentStoreConfig(), client=client)
+        ),
+    )
+    vault.ship_adapters()
+    return led
+
+
+async def test_a_dropped_connection_to_the_document_store_is_not_recorded(vault, monkeypatch):
+    """A migration that could not reach the document store repairs the document
+    on the next run, once the store answers."""
+    import httpx
+
+    down = [True]
+
+    def dropped(request):
+        if down[0]:
+            raise httpx.ConnectError("dropped", request=request)
+
+    led = await _source_behind_a_document_store(vault, monkeypatch, dropped)
+
+    first = await vault.migrate()
+
+    assert "source not projected" in _not_repaired(first).get(led, "")
+    assert led not in await vault.graph_store.reprojection_skips()
+
+    down[0] = False
+    await vault.migrate()
+    assert (await vault.store.get_all_chunks(led))[0].content == LEAD
+
+
+@pytest.mark.parametrize(
+    ("status", "content", "recorded"),
+    [
+        pytest.param(500, False, False, id="metadata-500"),
+        pytest.param(500, True, False, id="download-500"),
+        pytest.param(403, True, True, id="download-403"),
+    ],
+)
+async def test_a_store_fault_on_a_read_is_not_recorded(
+    vault, monkeypatch, status, content, recorded
+):
+    """A fault of the store's own leaves the document for the next run; a refusal
+    of the request itself is recorded, and the next run leaves it alone."""
+    import httpx
+
+    down = [True]
+
+    def faulty(request):
+        if down[0] and str(request.url).endswith(":/content") == content:
+            return httpx.Response(status)
+
+    led = await _source_behind_a_document_store(vault, monkeypatch, faulty)
+    before = (await vault.store.get_all_chunks(led))[0].content
+    assert before != LEAD
+
+    first = await vault.migrate()
+
+    assert "source not projected" in _not_repaired(first).get(led, "")
+    assert (led in await vault.graph_store.reprojection_skips()) is recorded
+
+    down[0] = False
+    await vault.migrate()
+    after = (await vault.store.get_all_chunks(led))[0].content
+    assert after == (before if recorded else LEAD)
+
+
 async def test_a_reprojection_skip_is_recorded_listed_cleared_and_removed(vault):
     """The graph store's record of an unrepaired document, end to end."""
     led = await _led(vault)
