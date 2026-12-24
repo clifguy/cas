@@ -225,9 +225,9 @@ paths:
           batch).
 
         - Phase 2: when `infer_edges` is true, plan the order-sensitive
-          `version_chain` edges from the stored documents and the existing
-          vault graph, and the `filename_code_match` edges from the supplied
-          parsed_metadata. A file that failed takes no part.
+          `version_chain` edges from the stored documents, leaving out any
+          file that failed, and the existing vault graph, and the
+          `filename_code_match` edges from the supplied parsed_metadata.
 
         - Phase 3: edge resolution -- Tier 1 via link(), Tier 2 via
           staging_edges insertion. Planned edges can be dropped rather than
