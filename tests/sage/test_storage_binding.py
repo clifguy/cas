@@ -393,9 +393,15 @@ async def test_bootstrap_takes_the_schema_advisory_lock_first():
     conn = conn_class.connections[0]
     assert conn.statements[conn.transaction_start] == ("SELECT pg_advisory_xact_lock(hashtext(%s))")
     assert conn.params[conn.transaction_start] == ("sage.schema_bootstrap:sage_test_lock",)
-    assert conn.statements[conn.transaction_start + 1] == (
-        'CREATE SCHEMA IF NOT EXISTS "sage_test_lock"'
-    )
+    # What the schema holds is read before the first statement that could change it.
+    changes = [
+        index
+        for index, statement in enumerate(conn.statements)
+        if statement.lstrip().startswith(("CREATE", "ALTER"))
+    ]
+    reads = [index for index, statement in enumerate(conn.statements) if "pg_class" in statement]
+    assert conn.transaction_start < reads[0] < changes[0]
+    assert conn.statements[changes[0]] == 'CREATE SCHEMA IF NOT EXISTS "sage_test_lock"'
     assert not any("pg_advisory_unlock" in statement for statement in conn.statements)
 
 

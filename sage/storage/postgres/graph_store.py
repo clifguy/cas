@@ -239,12 +239,26 @@ END;
 $$;
 """
 
+# Matched by name when a vault opens: a trigger that is present is left as it is.
+# A changed definition must take a new name; the trigger under the old name stays
+# on existing vaults until a migration drops it, because an open destroys nothing.
 _CHAIN_HEAD_TRIGGER_DDL = """
 CREATE OR REPLACE TRIGGER trg_tier3_chain_head_on_supersedes
 AFTER INSERT ON edges
 FOR EACH ROW
 WHEN (NEW.edge_type = 'supersedes' AND NEW.target_id IS NOT NULL)
 EXECUTE FUNCTION trg_fn_chain_head_on_supersedes();
+"""
+
+# Reads the catalog only, so asking takes no lock on ``edges``.
+_CHAIN_HEAD_TRIGGER_PRESENT = """
+SELECT 1
+  FROM pg_trigger g
+  JOIN pg_class c ON c.oid = g.tgrelid
+  JOIN pg_namespace n ON n.oid = c.relnamespace
+ WHERE n.nspname = current_schema()
+   AND c.relname = 'edges'
+   AND g.tgname = 'trg_tier3_chain_head_on_supersedes'
 """
 
 
@@ -599,8 +613,11 @@ class PostgresGraphStore(GraphStore):
         schema module against the connection's search_path; this method
         idempotently installs the trigger that schema deliberately omits.
         ``migrate`` is accepted for port symmetry; the Postgres schema is
-        provisioned externally and every statement here is replace-or-create, so
-        the flag does not change behavior.
+        provisioned externally and the flag does not change behavior.
+
+        The function is replaced at every open. The trigger is added only when
+        no trigger of its name is there: replacing one locks ``edges`` against
+        every write, so opening a complete vault leaves it alone.
         """
         with self._query_timer.measure("initialize"):
             self._check_open()
@@ -615,7 +632,9 @@ class PostgresGraphStore(GraphStore):
                         "hashtext('sage.schema_bootstrap:' || current_schema()))"
                     )
                     await conn.execute(_CHAIN_HEAD_FN_DDL)
-                    await conn.execute(_CHAIN_HEAD_TRIGGER_DDL)
+                    cursor = await conn.execute(_CHAIN_HEAD_TRIGGER_PRESENT)
+                    if not await cursor.fetchall():
+                        await conn.execute(_CHAIN_HEAD_TRIGGER_DDL)
 
     async def close(self) -> None:
         """Mark the store closed (idempotent). Does not close an injected pool."""

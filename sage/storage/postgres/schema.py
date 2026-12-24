@@ -13,6 +13,12 @@ importable without one. Two behavioral concerns are deliberately out of scope
 here and belong to the graph-store implementation: the chain-head maintenance
 trigger and the per-vault tier3 uniqueness indexes. The ``is_chain_head`` column
 ships; the trigger that maintains it does not.
+
+An open looks before it changes anything: :func:`bootstrap_schema` reads the
+catalog once and leaves out each statement whose table, column, index or trigger
+is already there, because Postgres takes that statement's table lock before it
+finds there is nothing to do. A trigger is therefore matched by name, and a
+changed trigger takes a new one.
 """
 
 from __future__ import annotations
@@ -221,6 +227,11 @@ STAGING_EDGES_TYPE_INDEX = (
     "CREATE INDEX IF NOT EXISTS idx_staging_edges_type ON staging_edges(edge_type);"
 )
 
+# A trigger is matched by name when a vault opens, so a vault that has one keeps
+# it as it is. A changed definition must take a new name; the trigger under the
+# old name stays on existing vaults until a migration drops it, because an open
+# destroys nothing. A function is replaced at every open, so a change to a
+# function body reaches every vault under the same name.
 EDGE_TYPE_FUNCTIONS_AND_TRIGGERS = (
     """\
 CREATE OR REPLACE FUNCTION trg_fn_edge_type_definition_guard() RETURNS trigger
@@ -824,6 +835,73 @@ def schema_statements(
     return statements
 
 
+# The statements that lock a table, each with the kind of object it creates. The
+# groups name the object the way ``present_objects`` reports it.
+_GUARDED_DDL: tuple[tuple[str, re.Pattern[str]], ...] = (
+    (
+        "table",
+        re.compile(r'CREATE TABLE IF NOT EXISTS (?:"[^"]+"\.)?(?P<table>\w+)'),
+    ),
+    (
+        "column",
+        re.compile(r"ALTER TABLE (?P<table>\w+) ADD COLUMN IF NOT EXISTS (?P<name>\w+)"),
+    ),
+    (
+        "index",
+        re.compile(r"CREATE (?:UNIQUE )?INDEX IF NOT EXISTS (?P<name>\w+)\s+ON (?P<table>\w+)"),
+    ),
+    (
+        "trigger",
+        re.compile(r"CREATE OR REPLACE TRIGGER (?P<name>\w+)\s.*?\sON (?P<table>\w+)", re.DOTALL),
+    ),
+)
+
+SchemaObject = tuple[str, str, str]
+
+
+def _guarded_object(statement: str) -> SchemaObject | None:
+    """The object a statement would create, or None for one that always runs."""
+    for kind, pattern in _GUARDED_DDL:
+        match = pattern.match(statement.lstrip())
+        if match is not None:
+            return kind, match["table"], match.groupdict().get("name") or ""
+    return None
+
+
+async def present_objects(conn, schema: str) -> set[SchemaObject]:
+    """What a schema already holds, as ``(kind, table, name)``.
+
+    ``kind`` is ``table``, ``column``, ``index`` or ``trigger``; ``name`` is
+    empty for a table. The query reads the catalog and names no vault table, so
+    it locks none. A schema that does not exist yields the empty set.
+    """
+    cursor = await conn.execute(
+        """
+        WITH vault_table AS (
+            SELECT c.oid, c.relname::text AS name
+              FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+             WHERE n.nspname = %s AND c.relkind = 'r'
+        )
+        SELECT 'table', name, '' FROM vault_table
+        UNION ALL
+        SELECT 'column', t.name, a.attname::text
+          FROM vault_table t JOIN pg_attribute a ON a.attrelid = t.oid
+         WHERE a.attnum > 0 AND NOT a.attisdropped
+        UNION ALL
+        SELECT 'index', t.name, c.relname::text
+          FROM vault_table t
+          JOIN pg_index i ON i.indrelid = t.oid
+          JOIN pg_class c ON c.oid = i.indexrelid
+        UNION ALL
+        SELECT 'trigger', t.name, g.tgname::text
+          FROM vault_table t JOIN pg_trigger g ON g.tgrelid = t.oid
+         WHERE NOT g.tgisinternal
+        """,
+        (schema,),
+    )
+    return {(kind, table, name) for kind, table, name in await cursor.fetchall()}
+
+
 async def bootstrap_schema(
     conn,
     *,
@@ -834,11 +912,15 @@ async def bootstrap_schema(
     """Idempotently create the SAGE schema on a Postgres connection.
 
     ``conn`` is an open async psycopg connection. The whole statement list runs
-    in one transaction so a partial failure leaves nothing behind. Stable DDL
-    uses ``IF NOT EXISTS`` where applicable. Opening the schema replaces functions
-    and triggers, and seeding preserves existing definition rows. Repeating
-    bootstrap leaves the same logical schema. Pass a non-public ``schema``
-    (see :func:`schema_statements`).
+    in one transaction so a partial failure leaves nothing behind. A statement
+    whose table, column, index or trigger is already present is left out, so
+    opening a complete schema takes no lock that a search, a read or a write
+    waits for; one that is missing, dropped by hand included, is added. The
+    set is read at every open and never kept. Functions are replaced at every
+    open; a trigger that is present is not, so a changed trigger takes a new
+    name. Seeding preserves existing definition rows. Repeating bootstrap
+    leaves the same logical schema. Pass a non-public ``schema`` (see
+    :func:`schema_statements`).
 
     ``create_extensions`` is threaded to :func:`schema_statements`: pass False
     when the extensions are an out-of-band precondition the connecting role may
@@ -857,8 +939,10 @@ async def bootstrap_schema(
             "SELECT pg_advisory_xact_lock(hashtext(%s))",
             (f"sage.schema_bootstrap:{schema}",),
         )
+        present = await present_objects(conn, schema)
         for stmt in statements:
-            await conn.execute(stmt)
+            if _guarded_object(stmt) not in present:
+                await conn.execute(stmt)
         await seed_edge_type_definitions(conn)
         for name, origin in await (
             await conn.execute("SELECT name, origin FROM edge_type_definitions ORDER BY name")
