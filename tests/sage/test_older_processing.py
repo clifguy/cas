@@ -14,7 +14,8 @@ import yaml
 
 import sage.mcp_server as mcp_server
 from sage.adapters.content_store_postgres import PostgresContentStore
-from sage.adapters.stubs import SeededEmbeddingProvider
+from sage.adapters.interfaces import AbstractionUnderwayError, ProcessingOvertakenError
+from sage.adapters.stubs import SeededEmbeddingProvider, StubContentStore
 from sage.api.errors import (
     DocumentNotFoundError,
     ProcessingAllowanceUnavailableError,
@@ -30,6 +31,7 @@ from sage.services.metadata import MetadataService
 from sage.source_adapters.markdown_adapter import MarkdownAdapter
 from sage.storage.locks import DocumentLockManager
 from sage.storage.postgres.graph_store import PostgresGraphStore
+from scripts import reproject_active_documents
 from tests.helpers.pipeline_wait import TERMINAL_PIPELINE_STATES, await_pipeline_idle
 from tests.helpers.writer_schedules import LIMIT, Seam, outcome
 
@@ -341,6 +343,235 @@ async def test_a_call_another_recompute_overtook_is_repeated(
     await vault.older.recompute_pipeline(vault.id, reprocessing_decision=reason)
     row = await _settled(vault, vault.older)
     assert (row.pipeline_status, row.adapter_version) == ("abstraction_skipped", NEWER)
+
+
+# --- Taking a document over -------------------------------------------------
+
+
+class _Record:
+    """One document held in memory, for the store that keeps no attempts itself."""
+
+    def __init__(self, doc):
+        self.doc, self.stage = doc, None
+
+    async def get_document(self, _document_id):
+        return self.doc
+
+    async def get_processing_stage(self, _document_id):
+        return self.stage
+
+    async def update_document(self, _document_id, updates, **_kwargs):
+        self.doc = self.doc.model_copy(update=updates)
+        return self.doc
+
+
+@pytest.fixture(params=["postgres", "stub"])
+async def takeover(request, vault):
+    """A store to take the document over with, and the ways the document can change."""
+    if request.param == "postgres":
+        store = vault.newer._content_store
+
+        async def sql(statement, *args):
+            async with vault.pool.connection() as conn:
+                await conn.execute(statement, (*args, vault.id))
+
+        async def generation():
+            await sql(
+                "UPDATE documents SET processing_coverage = "
+                "jsonb_set(processing_coverage, '{projection,generation}', '99') WHERE id = %s"
+            )
+
+        async def version():
+            await vault.store.update_document(vault.id, {"title": "Edited"})
+
+        async def rebuild():
+            # The stage alone, so that nothing else can explain the refusal.
+            await vault.store.update_document(
+                vault.id,
+                {"pipeline_error": None},
+                processing_stage="indexing",
+                advance_processing_attempt=False,
+                advance_version=False,
+            )
+
+        async def status(value):
+            await sql("UPDATE documents SET pipeline_status = %s WHERE id = %s", value)
+
+        async def read():
+            return await _row(vault), await vault.store.get_processing_stage(vault.id)
+
+    else:
+        record = _Record(await _row(vault))
+        store = StubContentStore()
+        store.bind_processing_store(record)
+
+        async def generation():
+            coverage = record.doc.processing_coverage
+            moved = coverage.projection.model_copy(update={"generation": 99})
+            await record.update_document(
+                vault.id,
+                {"processing_coverage": coverage.model_copy(update={"projection": moved})},
+            )
+
+        async def version():
+            await record.update_document(vault.id, {"version_token": "99"})
+
+        async def rebuild():
+            record.stage = "indexing"
+
+        async def status(value):
+            await record.update_document(vault.id, {"pipeline_status": value})
+
+        async def read():
+            return record.doc, record.stage
+
+    async def attempt():
+        await store.begin_processing_attempt(vault.id)
+
+    return SimpleNamespace(
+        begin=store.begin_processing_attempt,
+        id=vault.id,
+        read=read,
+        status=status,
+        change={
+            "attempt": attempt,
+            "generation": generation,
+            "version": version,
+            "rebuild_outstanding": rebuild,
+        },
+    )
+
+
+async def test_an_expected_attempt_that_moved_changes_nothing(takeover):
+    listed = (await takeover.read())[0].processing_coverage.attempt
+    await takeover.change["attempt"]()
+    before = await takeover.read()
+    with pytest.raises(ProcessingOvertakenError) as refusal:
+        await takeover.begin(takeover.id, expected_attempt=listed)
+    assert refusal.value.reason == "changed"
+    assert await takeover.read() == before
+    assert await takeover.begin(takeover.id, expected_attempt=listed + 1) == listed + 2
+
+
+@pytest.mark.parametrize("changed", ["attempt", "generation", "version", "rebuild_outstanding"])
+async def test_a_document_changed_since_it_was_read_is_not_taken_over(takeover, changed):
+    row, _ = await takeover.read()
+    await takeover.change[changed]()
+    before = await takeover.read()
+    assert before[0].processing_coverage.projection.generation is not None
+    with pytest.raises(ProcessingOvertakenError) as refusal:
+        await takeover.begin(takeover.id, unchanged_since=row)
+    expected = "rebuild_outstanding" if changed == "rebuild_outstanding" else "changed"
+    assert refusal.value.reason == expected
+    assert await takeover.read() == before
+
+
+async def test_an_unchanged_document_is_taken_over(takeover):
+    row, _ = await takeover.read()
+    attempt = await takeover.begin(takeover.id, unchanged_since=row)
+    assert attempt == row.processing_coverage.attempt + 1
+    with pytest.raises(ValueError):
+        await takeover.begin(takeover.id, unchanged_since=row, expected_attempt=attempt)
+
+
+async def test_an_abstract_underway_is_still_named_as_such(takeover):
+    row, _ = await takeover.read()
+    await takeover.change["attempt"]()
+    await takeover.status("abstraction_in_progress")
+    before = await takeover.read()
+    for named in (
+        {"unchanged_since": row},
+        {"expected_attempt": row.processing_coverage.attempt},
+    ):
+        with pytest.raises(AbstractionUnderwayError):
+            await takeover.begin(takeover.id, spare_abstraction=True, **named)
+        with pytest.raises(ProcessingOvertakenError):
+            await takeover.begin(takeover.id, **named)
+    assert await takeover.read() == before
+
+
+async def test_a_takeover_that_names_nothing_is_as_before(takeover):
+    attempt = (await takeover.read())[0].processing_coverage.attempt
+    await takeover.change["rebuild_outstanding"]()
+    assert await takeover.begin(takeover.id) == attempt + 1
+    assert await takeover.begin(takeover.id, spare_abstraction=True) == attempt + 2
+    await takeover.status("abstraction_in_progress")
+    with pytest.raises(AbstractionUnderwayError):
+        await takeover.begin(takeover.id, spare_abstraction=True)
+
+
+# --- The reprojection command -------------------------------------------------
+
+
+def _reproject(vault):
+    """The command, run in the older server's process."""
+    service = vault.older
+    services = SimpleNamespace(
+        config=service._config,
+        graph_store=service._store,
+        ingestion_service=service,
+        content_store=service._content_store,
+    )
+    return reproject_active_documents.reproject_vault_with_services(
+        service._config.vault.id,
+        services,
+        execute=True,
+        allow_hash_drift=False,
+        source_types=frozenset({"markdown"}),
+    )
+
+
+async def test_a_reprojection_overtaken_after_it_read_the_source_changes_nothing(
+    vault, monkeypatch, capfd
+):
+    seam = Seam(monkeypatch, reproject_active_documents, "_run_inspected_projection", after=True)
+    async with seam.holding(_reproject(vault)) as held:
+        _upgrade(vault, vault.newer)
+        await vault.newer.recompute_pipeline(vault.id, reprocessing_decision=REASON)
+        await _assert_newer_work_served(vault)
+        before = await _row(vault)
+    assert await held == (0, 0, 1)
+    assert await _row(vault) == before
+    await _assert_newer_work_served(vault)
+    assert "ProcessingOvertakenError" in capfd.readouterr().err
+
+
+async def test_a_reprojection_leaves_work_admitted_after_its_listing_to_finish(vault, monkeypatch):
+    seam = Seam(monkeypatch, vault.older._store, "list_all_documents", after=True)
+    async with seam.holding(_reproject(vault)) as held:
+        _upgrade(vault, vault.newer)
+        running = Seam(monkeypatch, vault.newer, "_stage2_indexing")
+        await vault.newer.recompute_pipeline(vault.id, reprocessing_decision=REASON)
+        await _reached(running)
+        before = await _row(vault)
+    result, after = await held, await _row(vault)
+    running.release.set()
+    assert (result, after) == ((0, 0, 1), before)
+    await _assert_newer_work_served(vault)
+
+
+async def test_a_reprojection_does_not_read_a_source_the_document_has_left(vault, monkeypatch):
+    seam = Seam(monkeypatch, vault.older._store, "list_all_documents", after=True)
+    async with seam.holding(_reproject(vault)) as held:
+        left = (await _row(vault)).source_path
+        (vault.scratch.parent / "sources" / "moved.md").write_text(TEXT)
+        await vault.newer.ingest(
+            IngestRequest(
+                source="moved.md",
+                source_type=SourceType.MARKDOWN,
+                force=True,
+                document_id=vault.id,
+            )
+        )
+        await _settled(vault, vault.newer)
+        moved = (await _row(vault)).source_path
+        assert moved != left
+        _upgrade(vault, vault.newer)
+        await vault.newer.recompute_pipeline(vault.id, reprocessing_decision=REASON)
+        await _assert_newer_work_served(vault)
+    assert await held == (0, 0, 1)
+    await _assert_newer_work_served(vault)
+    assert (await _row(vault)).source_path == moved
 
 
 # --- Published text -----------------------------------------------------------
