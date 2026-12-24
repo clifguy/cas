@@ -114,13 +114,24 @@ async def blocked_on(store: Any, backend_pid: int | None, writer: asyncio.Task) 
         pytest.fail("the second writer never waited on the first")
 
 
+def _waits_for(task: asyncio.Task, writer: asyncio.Task) -> bool:
+    """Whether ``task`` is ``writer`` or work that ``writer`` is awaiting."""
+    return task is writer or any(
+        _waits_for(parent, writer) for parent in task._asyncio_awaited_by or ()
+    )
+
+
 async def queued_on(lock: asyncio.Lock, writer: asyncio.Task) -> None:
     """Return once ``writer`` is waiting for ``lock``, which another task holds."""
     async with _ending_on_failure(writer):
         assert lock.locked(), "the first writer does not hold the lock"
         async with asyncio.timeout(LIMIT):
             while not writer.done():
-                if writer._fut_waiter is not None and writer._fut_waiter in (lock._waiters or ()):
+                waiting = lock._waiters or ()
+                if any(
+                    task._fut_waiter in waiting and _waits_for(task, writer)
+                    for task in asyncio.all_tasks()
+                ):
                     return
                 await asyncio.sleep(0)
         await writer

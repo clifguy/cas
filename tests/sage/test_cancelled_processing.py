@@ -1,7 +1,9 @@
 """What a cancelled call leaves behind: its claim, and the document it had begun."""
 
 import asyncio
+import contextlib
 
+import anyio
 import pytest
 
 from sage.api.errors import (
@@ -12,7 +14,7 @@ from sage.api.errors import (
 )
 from sage.models.enums import SourceType
 from sage.models.schemas import IngestRequest, UpdateMetadataRequest
-from sage.services.ingestion import _AbstractionJob
+from sage.services.ingestion import _AbstractionJob, _cancelled_once
 from tests.helpers.pipeline_wait import TERMINAL_PIPELINE_STATES, await_pipeline_idle
 from tests.helpers.writer_schedules import LIMIT, Seam, outcome
 from tests.sage.test_abstraction_queue import _GatedAbstractionProvider
@@ -717,7 +719,7 @@ async def test_a_forced_reingest_cancelled_before_its_supersession_still_finishe
     await _processed(vault.store, vault.ingestion, vault.new)
 
 
-async def test_an_edit_during_a_cancelled_recompute_of_an_unfinished_document_leaves_it_settled(
+async def test_an_edit_survives_a_cancelled_recompute_of_an_unfinished_document(
     vault,  # noqa: F811
     monkeypatch,
 ):
@@ -753,3 +755,190 @@ async def test_a_tidied_up_document_whose_source_is_gone_ends_as_failed(vault, m
     await await_pipeline_idle(vault.store, vault.new, service=vault.ingestion)
     stored = await vault.store.get_document(vault.new)
     assert stored.pipeline_status == "failed" and stored.pipeline_error
+
+
+@pytest.mark.parametrize("operation", ["forced", "reabstract"])
+async def test_a_call_cancelled_at_its_write_leaves_an_unfinished_document(
+    vault,  # noqa: F811
+    monkeypatch,
+    queued,
+    operation,
+):
+    before = await _interrupt(vault)
+    seam = _start(monkeypatch, vault.store, after=False)
+    ingestion = vault.ingestion
+    call = ingestion.ingest(_force()) if operation == "forced" else ingestion.reabstract(vault.new)
+    await _cancel_at(seam, call)
+    assert (await _state(vault, vault.new), queued, ingestion._inflight) == (before, [], {})
+
+
+async def test_an_ingest_cancelled_after_an_edit_interrupted_it_still_finishes(shipped):
+    entered, release = asyncio.Event(), asyncio.Event()
+
+    async def embedding():
+        if not entered.is_set():
+            entered.set()
+            await release.wait()
+
+    shipped.embedder.during_embed = embedding
+    writer = asyncio.create_task(_queue(shipped, inline=True))
+    async with asyncio.timeout(LIMIT):
+        await entered.wait()
+    [document] = (await shipped.graph_store.query_documents(limit=10))[0]
+    await _retitle(shipped, document.id, "Edited")
+    edited = await shipped.graph_store.get_document(document.id)
+    assert edited.pipeline_status == "abstraction_interrupted"
+    writer.cancel()
+    assert isinstance(await outcome(writer), asyncio.CancelledError)
+    release.set()
+    await _processed(shipped.graph_store, shipped.ingestion, document.id)
+
+
+# --- A cancellation delivered again and again, as a request's scope does -----
+
+
+@contextlib.asynccontextmanager
+async def _slow_commit(pool, status):
+    """Make the commit that stores ``status`` take a while; yields a wait for it."""
+    async with pool.connection() as conn:
+        await conn.execute(
+            f"""
+            CREATE FUNCTION slow_commit() RETURNS trigger LANGUAGE plpgsql AS $$
+            BEGIN
+              IF NEW.pipeline_status = '{status}' AND
+                 (TG_OP = 'INSERT' OR OLD.pipeline_status IS DISTINCT FROM NEW.pipeline_status)
+              THEN PERFORM pg_sleep(0.5); END IF;
+              RETURN NULL;
+            END $$;
+            CREATE CONSTRAINT TRIGGER slow_commit AFTER INSERT OR UPDATE ON documents
+            DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION slow_commit()
+            """
+        )
+
+    async def committing(expected=True):
+        async with asyncio.timeout(LIMIT), pool.connection() as observer:
+            while True:
+                row = await observer.execute(
+                    "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() "
+                    "AND query ILIKE 'commit%' AND wait_event = 'PgSleep'"
+                )
+                if bool((await row.fetchone())[0]) is expected:
+                    return
+                # The view does not change within a transaction.
+                await observer.rollback()
+                await asyncio.sleep(0.01)
+
+    try:
+        yield committing
+    finally:
+        await committing(False)
+        async with pool.connection() as conn:
+            await conn.execute("DROP TRIGGER slow_commit ON documents; DROP FUNCTION slow_commit()")
+
+
+async def _cancel_in_a_scope(call, reached):
+    scope = anyio.CancelScope()
+
+    async def request():
+        with scope:
+            await call
+
+    writer = asyncio.create_task(request())
+    reaching = asyncio.ensure_future(reached())
+    await asyncio.wait({writer, reaching}, return_when=asyncio.FIRST_COMPLETED)
+    if writer.done():
+        reaching.cancel()
+        await writer
+        pytest.fail("the call ended before it was cancelled")
+    await reaching
+    scope.cancel()
+    async with asyncio.timeout(LIMIT):
+        await writer
+    assert scope.cancelled_caught
+
+
+@pytest.mark.parametrize(
+    ("operation", "status"),
+    [
+        ("recompute_pipeline", "projection_complete"),
+        ("reabstract", "abstraction_in_progress"),
+        ("ingest", "projection_complete"),
+    ],
+)
+async def test_a_start_still_committing_when_its_call_is_cancelled_is_not_stranded(
+    vault,  # noqa: F811
+    operation,
+    status,
+):
+    ingestion = vault.ingestion
+    call = (
+        ingestion.ingest(_new(vault), wait_for_pipeline=False)
+        if operation == "ingest"
+        else getattr(ingestion, operation)(vault.new)
+    )
+    async with _slow_commit(vault.store._pool, status) as committing:
+        await _cancel_in_a_scope(call, committing)
+        await committing(False)
+    documents, _ = await vault.store.query_documents(limit=10)
+    for document in documents:
+        await _processed(vault.store, ingestion, document.id)
+    assert not ingestion._inflight
+
+
+@pytest.mark.parametrize(
+    "status", ["indexing_in_progress", "indexing_complete", "abstraction_in_progress"]
+)
+async def test_a_stage_still_committing_when_its_ingest_is_cancelled_is_not_stranded(
+    shipped, status
+):
+    async with _slow_commit(shipped.store._pool, status) as committing:
+        await _cancel_in_a_scope(_queue(shipped, inline=True), committing)
+        await committing(False)
+    [document] = (await shipped.graph_store.query_documents(limit=10))[0]
+    await _processed(shipped.graph_store, shipped.ingestion, document.id)
+
+
+async def test_a_repeated_cancellation_reaches_an_operation_once():
+    started, seen = asyncio.Event(), []
+
+    async def operation():
+        try:
+            started.set()
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            seen.append("cancelled")
+            for _ in range(5):
+                await asyncio.sleep(0)
+            seen.append("ended")
+            raise
+
+    await _cancel_in_a_scope(_cancelled_once(operation)(), started.wait)
+    assert seen == ["cancelled", "ended"]
+
+
+async def test_an_operation_left_alone_returns_or_raises_as_itself():
+    @_cancelled_once
+    async def divide(a, *, by):
+        return a / by
+
+    assert await divide(6, by=3) == 2
+    with pytest.raises(ZeroDivisionError):
+        await divide(6, by=0)
+
+
+async def test_an_operation_that_fails_while_stopping_is_logged_and_stays_cancelled(caplog):
+    started = asyncio.Event()
+
+    @_cancelled_once
+    async def operation():
+        try:
+            started.set()
+            await asyncio.Event().wait()
+        finally:
+            raise ValueError("while stopping")
+
+    writer = asyncio.create_task(operation())
+    await started.wait()
+    writer.cancel()
+    assert isinstance(await outcome(writer), asyncio.CancelledError)
+    assert "while stopping" in caplog.text

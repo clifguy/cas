@@ -4,6 +4,7 @@ import asyncio
 import json
 import logging
 from contextlib import asynccontextmanager
+from contextvars import ContextVar
 
 import pytest
 
@@ -17,10 +18,13 @@ from sage.services.ingestion import IngestionService
 from tests.helpers.pipeline_wait import drain_abstraction_queue
 from tests.sage.test_postgres_graph_store import _doc, _edge
 
+_OWNER: ContextVar[bool] = ContextVar("owner", default=False)
+
 
 def _after_commit(monkeypatch, callback):
     observed = graph_module.observed_context
-    owner = asyncio.current_task()
+    # The work the test starts from here on carries the mark, in whatever task it runs.
+    _OWNER.set(True)
     fired = False
 
     @asynccontextmanager
@@ -28,7 +32,7 @@ def _after_commit(monkeypatch, callback):
         nonlocal fired
         async with observed(manager, enter, exit, failure) as value:
             yield value
-        if exit == "graph.commit" and asyncio.current_task() is owner and not fired:
+        if exit == "graph.commit" and _OWNER.get() and not fired:
             fired = True
             await callback()
 
