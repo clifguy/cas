@@ -66,7 +66,8 @@ export function documentContentUrl(vaultId: string, documentId: string): string 
 // enqueues the re-abstraction against its shared per-document queue and returns
 // immediately, so the caller polls getDocument until pipeline_status leaves
 // 'abstraction_in_progress'. Works on any document whose indexing finished, a
-// complete one included (e.g. to refresh a stale abstract after a model swap). A concurrent call against the same document rejects with a 409
+// complete one included (e.g. to refresh a stale abstract after a model swap). A call made
+// while the document is being processed, by an ingest or another call, rejects with a 409
 // ApiError (code 'reabstract_document_already_in_flight'). A document whose
 // abstract allowance is spent rejects with 'processing_allowance_unavailable';
 // a new reprocessingDecision opens one more.

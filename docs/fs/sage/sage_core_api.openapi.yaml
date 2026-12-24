@@ -3329,7 +3329,8 @@ paths:
         abstract waits on the task. To observe the outcome, wait for a
         terminal `pipeline_status`, as one bounded wait. It must also accept `abstraction_interrupted`: the
         queue stopped or an artifact rewrite superseded the attempt. After an
-        edit it resumes at once, else at the next start. Use this to refresh a stale-but-complete
+        edit it resumes at once, else at the next start. Refused while the
+        document is being ingested or recomputed. Use this to refresh a stale-but-complete
         abstract after an abstraction-provider or model swap.
       tags: [Document Metadata]
       parameters:
@@ -3374,8 +3375,10 @@ paths:
                 $ref: "#/components/schemas/ErrorResponse"
         "409":
           description: >-
-            `reabstract_document_already_in_flight`: a re-abstraction is
-            already running for this document.
+            `reabstract_document_already_in_flight`: the document is already
+            being processed, by an ingest, a recompute or another
+            re-abstraction. Detail carries `document_id` and that work's
+            ISO 8601 `start_time`.
 
 
             `processing_allowance_unavailable`: the document's abstract
@@ -3439,8 +3442,8 @@ paths:
         terminal status on its own.
 
 
-        One recompute runs per document at a time. After a process-level kill,
-        enumerate the stuck documents with a catalog `search` filtered on
+        Refused while the document is being ingested or recomputed. After a crash,
+        find the stuck documents with a catalog `search` filtered on
         `pipeline_status=projection_complete`, and re-issue this call
         against each.
       tags: [Document Metadata]
@@ -3500,9 +3503,10 @@ paths:
                 $ref: "#/components/schemas/ErrorResponse"
         "409":
           description: >-
-            `recompute_pipeline_already_in_flight`: a recompute is already
-            running on this document. Detail carries `document_id` and the
-            in-flight call's ISO 8601 `start_time`.
+            `recompute_pipeline_already_in_flight`: the document is already
+            being processed, by an ingest, another recompute or a
+            re-abstraction. Detail carries `document_id` and that work's
+            ISO 8601 `start_time`.
 
             `processing_allowance_unavailable`: the adapter version or the
             effective configuration is not the one the document's embedding or

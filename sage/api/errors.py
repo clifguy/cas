@@ -2090,21 +2090,19 @@ class ReabstractAlreadyInFlightError(SAGEError):
 
 
 class ReabstractDocumentAlreadyInFlightError(SAGEError):
-    """409: a per-document reabstract is already running for this document_id.
+    """409: the document already has processing queued or running in this server.
 
-    Single-flight per document: a second concurrent caller against the same
-    document receives this structured error with the start_time of the
-    running operation rather than dispatching a parallel background task.
-    Concurrent reabstract calls against different document_ids in the
-    same vault continue to run in parallel.
+    That work may be an ingest, a recompute or a re-abstraction; ``start_time``
+    is when it claimed the document. Calls against different documents of the
+    same vault do not exclude each other.
     """
 
     def __init__(self, document_id: str, start_time: datetime) -> None:
         super().__init__(
             "reabstract_document_already_in_flight",
             (
-                f"A reabstract is already running on document "
-                f"{document_id!r}; started at {start_time.isoformat()}."
+                f"Document {document_id!r} is already being processed by an ingest, "
+                f"a recompute or a re-abstraction; started at {start_time.isoformat()}."
             ),
             409,
             {"document_id": document_id, "start_time": start_time.isoformat()},
@@ -2112,21 +2110,19 @@ class ReabstractDocumentAlreadyInFlightError(SAGEError):
 
 
 class RecomputePipelineAlreadyInFlightError(SAGEError):
-    """409: a per-document recompute_pipeline is already running for this document_id.
+    """409: the document already has processing queued or running in this server.
 
-    Single-flight per document: a second concurrent caller against the same
-    document receives this structured error with the start_time of the
-    running operation rather than dispatching a parallel background task.
-    Concurrent calls against different document_ids in the same vault
-    continue to run in parallel.
+    That work may be an ingest, a recompute or a re-abstraction; ``start_time``
+    is when it claimed the document. Calls against different documents of the
+    same vault do not exclude each other.
     """
 
     def __init__(self, document_id: str, start_time: datetime) -> None:
         super().__init__(
             "recompute_pipeline_already_in_flight",
             (
-                f"A recompute_pipeline is already running on document "
-                f"{document_id!r}; started at {start_time.isoformat()}."
+                f"Document {document_id!r} is already being processed by an ingest, "
+                f"a recompute or a re-abstraction; started at {start_time.isoformat()}."
             ),
             409,
             {"document_id": document_id, "start_time": start_time.isoformat()},
