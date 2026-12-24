@@ -376,7 +376,7 @@ def _header_box(newer: str, older: str) -> str:
         pytest.param(("body", _TAB, "Secret"), True, id="tab-own"),
         pytest.param(("Secret", _TAB, "body"), True, id="own-tab"),
         pytest.param(("body", _header_box(_para("Secret"), _para("body"))), True, id="box-own"),
-        pytest.param(("body", _run("<w:br/>"), "Secret"), True, id="own-words-after-a-line-break"),
+        pytest.param(("The body", _run("<w:br/>"), "text"), False, id="break-known"),
         pytest.param(("The", _TAB, "text"), False, id="tab-known"),
         pytest.param(("The", _ALIGNMENT_TAB, "text"), False, id="ptab-known"),
         pytest.param(("body", _TAB, "Page ", "@PAGE"), False, id="tab-page"),
