@@ -4,8 +4,10 @@ summary: >-
   The Word adapter reads text in content controls, custom XML, tables inside table cells, text boxes,
   footnotes and endnotes. A note is marked, as [Note: its text], after the paragraph that first cites
   it. The adapter names in processing_coverage the content it does not read, where such a document
-  used to be reported complete. No field, parameter, status or error code is added. The two readings
-  of a document cannot be served side by side, so there was no deprecation to offer.
+  used to be reported complete. A Word heading's number is the one Word shows, whether its list is set
+  on the paragraph or on its style, and a numbered heading paragraph without text is no longer a
+  heading. No field, parameter, status or error code is added. The two readings of a document cannot
+  be served side by side, so there was no deprecation to offer.
 for_callers: >-
   The projection coverage of a Word document can now be limited: its limitations name content that was
   not read, such as equations_not_extracted or headers_and_footers_not_extracted. A Word document
@@ -16,3 +18,6 @@ for_callers: >-
   give the document its new text, passages and abstract; each document costs new embeddings and one
   abstract. Let documents finish processing before moving to this release: one whose passages were not
   yet stored ends failed, and needs the same call.
+  The path of a Word heading can gain or change its number when the document is processed again, and a
+  section that was named by a number alone is gone, its text now in the section before it. Read the
+  headings again before using a saved heading path.
