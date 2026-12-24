@@ -2110,18 +2110,25 @@ class ReabstractDocumentAlreadyInFlightError(SAGEError):
 
 
 class RecomputePipelineAlreadyInFlightError(SAGEError):
-    """409: the document already has processing queued or running in this server.
+    """409: other processing has the document, so this recompute was not accepted.
 
-    That work may be an ingest, a recompute or a re-abstraction; ``start_time``
-    is when it claimed the document. Calls against different documents of the
-    same vault do not exclude each other.
+    Either the document already has processing queued or running in this server,
+    which may be an ingest, a recompute or a re-abstraction, and ``start_time``
+    is when that work claimed it. Or, when ``overtaken``, other work on the
+    document was accepted after this call read it, and ``start_time`` is this
+    call's own start. Calls against different documents of the same vault do not
+    exclude each other.
     """
 
-    def __init__(self, document_id: str, start_time: datetime) -> None:
+    def __init__(self, document_id: str, start_time: datetime, *, overtaken: bool = False) -> None:
         super().__init__(
             "recompute_pipeline_already_in_flight",
             (
-                f"Document {document_id!r} is already being processed by an ingest, "
+                f"Other processing of document {document_id!r} was accepted after this "
+                f"recompute_pipeline read it. Nothing was changed. Call recompute_pipeline "
+                f"again if the recompute is still wanted."
+                if overtaken
+                else f"Document {document_id!r} is already being processed by an ingest, "
                 f"a recompute or a re-abstraction; started at {start_time.isoformat()}."
             ),
             409,

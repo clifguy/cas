@@ -4757,7 +4757,9 @@ class IngestionService:
             SourceFileNotFoundError: Source file resolved from
                 ``document.source_path`` does not exist on disk.
             RecomputePipelineAlreadyInFlightError: Abstraction work is already
-                queued or in flight for this document_id.
+                queued or in flight for this document_id, or other work on the
+                document, a title or tag edit included, was accepted after this
+                call read it. Nothing was changed.
             ProcessingAllowanceUnavailableError: the adapter version or
                 configuration is not the one the document's embedding or
                 abstract allowance was opened for, or the retained bytes are not those ingested,
@@ -4813,7 +4815,18 @@ class IngestionService:
                 )
             if reprocessing_decision is not None:
                 await self._open_allowances(document_id, reprocessing_decision)
-            await self._refuse_uncovered_indexing(doc, projection)
+            try:
+                await self._refuse_uncovered_indexing(doc, projection)
+            except ProcessingAllowanceUnavailableError as refusal:
+                # A row that is gone reads as an allowance for another scope.
+                try:
+                    current = await self._store.get_document(document_id)
+                except Exception:
+                    raise refusal from None
+                if current is None:
+                    raise DocumentNotFoundError(document_id) from None
+                raise
+            # Against the row this call read: work accepted since keeps the document.
             held.before, held.admitting = doc.processing_coverage.attempt, True
             admitted = await self._store.update_document(
                 document_id,
@@ -4823,13 +4836,18 @@ class IngestionService:
                     "adapter_version": projection.adapter_version,
                     "projected_at": start_time.isoformat(),
                     "updated_at": start_time.isoformat(),
+                    # Written even when null, so none outlives its projection.
+                    "media_properties": projection.media_properties,
                 },
                 advance_version=False,
                 processing_stage="indexing",
+                expected_processing_attempt=held.before,
             )
             if admitted is None:
                 held.admitting = False
-                raise DocumentNotFoundError(document_id)
+                if await self._store.get_document(document_id) is None:
+                    raise DocumentNotFoundError(document_id)
+                raise RecomputePipelineAlreadyInFlightError(document_id, start_time, overtaken=True)
             self._record_admission(held, admitted.processing_coverage.attempt)
             # Keep the served generation during replacement work.
             self._hand_over(

@@ -3506,7 +3506,12 @@ paths:
             `recompute_pipeline_already_in_flight`: the document is already
             being processed, by an ingest, another recompute or a
             re-abstraction. Detail carries `document_id` and that work's
-            ISO 8601 `start_time`.
+            ISO 8601 `start_time`. The same code answers a call that other
+            work overtook: processing of the document, or a title or tag
+            edit, accepted after this call read it. Nothing was changed, and
+            `start_time` is then this call's own start. Call again if the
+            recompute is still wanted; the answer is for the document as it
+            then is.
 
             `processing_allowance_unavailable`: the adapter version or the
             effective configuration is not the one the document's embedding or

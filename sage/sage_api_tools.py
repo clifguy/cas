@@ -2638,7 +2638,8 @@ def register_sage_tools(
         - ``document_not_found`` (404)
         - ``adapter_not_found``, ``adapter_config_invalid``, ``source_unreadable`` (400)
         - ``source_file_not_found`` (404): the retained source no longer resolves
-        - ``recompute_pipeline_already_in_flight`` (409)
+        - ``recompute_pipeline_already_in_flight`` (409): also when other work was
+          accepted after this call read the document; nothing changed, call again
         - ``processing_allowance_unavailable`` (409)
         - ``vault_migration_in_flight`` (409)
         - ``vault_source_store_refused`` (502) / ``vault_source_store_unavailable`` (503)
