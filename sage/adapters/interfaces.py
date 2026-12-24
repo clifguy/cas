@@ -14,7 +14,7 @@ from collections.abc import AsyncIterator, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import datetime, timedelta
-from typing import NamedTuple, TypedDict
+from typing import Literal, NamedTuple, TypedDict
 
 from sage.models.coverage import (
     AbstractionQuality,
@@ -331,13 +331,27 @@ class ContentStore(ABC):
         raise NotImplementedError
 
     async def begin_processing_attempt(
-        self, document_id: str, *, spare_abstraction: bool = False
+        self,
+        document_id: str,
+        *,
+        spare_abstraction: bool = False,
+        expected_attempt: int | None = None,
+        unchanged_since: Document | None = None,
     ) -> int:
         """Allocate a durable monotonically increasing publication fence.
 
         With ``spare_abstraction``, a document whose abstract is pending or running
-        raises :class:`AbstractionUnderwayError` and is left as it is. The status is
-        judged in the write that allocates the fence.
+        raises :class:`AbstractionUnderwayError` and is left as it is.
+
+        A caller that read the document earlier can name what it read, and is
+        refused with :class:`ProcessingOvertakenError` when that no longer holds.
+        ``expected_attempt`` is the attempt it read. ``unchanged_since`` is the whole
+        row: its attempt, passage generation and version must be the stored ones, and
+        no accepted processing may still have to finish indexing. Giving both is a
+        ``ValueError``. The abstract's status is reported first.
+
+        Everything is judged in the write that allocates the fence, and a refusal
+        changes nothing.
         """
         raise NotImplementedError
 
@@ -1017,6 +1031,23 @@ class AbstractionUnderwayError(RuntimeError):
 
     def __init__(self) -> None:
         super().__init__("the document's abstract is pending or running")
+
+
+class ProcessingOvertakenError(RuntimeError):
+    """The document is no longer as the caller read it, so it was not taken over.
+
+    ``reason`` is ``"rebuild_outstanding"`` when accepted processing has not
+    finished indexing, and ``"changed"`` when the document changed or was taken by
+    other work after it was read.
+    """
+
+    def __init__(self, reason: Literal["changed", "rebuild_outstanding"]) -> None:
+        self.reason = reason
+        super().__init__(
+            "a rebuild of the document's passages is outstanding"
+            if reason == "rebuild_outstanding"
+            else "the document changed or was taken by other work after it was read"
+        )
 
 
 class NonRetryableAbstractionError(Exception):

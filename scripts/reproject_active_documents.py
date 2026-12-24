@@ -29,7 +29,8 @@ Per-document flow:
 5. Take the document over and snapshot its ``pipeline_status``. A document
    whose abstract is pending or running (``indexing_complete``,
    ``abstraction_in_progress``) is left alone and counted as failed, because
-   replacing its passages would discard that work.
+   replacing its passages would discard that work. So is one that other
+   processing took after the script listed it.
 6. Call ``IngestionService._stage2_indexing`` to re-chunk (now with the
    heading fix), re-embed, and atomically replace stored chunks. The
    synthetic header chunk is rebuilt as part of Stage 2.
@@ -84,7 +85,9 @@ Postgres serializes concurrent writes to the same rows. There is no
 DocumentLockManager coordination between this script and the MCP server,
 so avoid running
 this script in parallel with an MCP-initiated re-ingest of the same
-document.
+document. A document that other processing takes after this script lists
+it is left alone and counted as failed; processing already under way when
+the script lists a document is still taken over.
 """
 
 from __future__ import annotations
@@ -281,8 +284,15 @@ async def reproject_vault_with_services(
                 )
                 continue
 
-            # Raises, and is reported below, if an abstract is pending or running.
-            attempt = await content_store.begin_processing_attempt(doc.id, spare_abstraction=True)
+            # Raises, and is reported below, if an abstract is pending or running, or if
+            # other processing was accepted since the listing. The attempt comes from the
+            # listing because the source path does: a later one could belong to work on
+            # another file.
+            attempt = await content_store.begin_processing_attempt(
+                doc.id,
+                spare_abstraction=True,
+                expected_attempt=doc.processing_coverage.attempt,
+            )
             # Snapshot pipeline_status so we can restore terminal states
             # after Stage 2 (which would otherwise mark INDEXING_COMPLETE).
             # Read once the document is ours: it may have settled since listing.

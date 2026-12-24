@@ -25,6 +25,7 @@ from sage.adapters.interfaces import (
     FacetFieldCounts,
     GraphStore,
     KeywordQueryParse,
+    ProcessingOvertakenError,
     SearchResult,
     Tier3FacetSpec,
 )
@@ -110,15 +111,37 @@ class StubContentStore(ContentStore):
         return True
 
     async def begin_processing_attempt(
-        self, document_id: str, *, spare_abstraction: bool = False
+        self,
+        document_id: str,
+        *,
+        spare_abstraction: bool = False,
+        expected_attempt: int | None = None,
+        unchanged_since: Document | None = None,
     ) -> int:
         if self._processing_delegate is not None:
             return await self._processing_delegate.begin_processing_attempt(
-                document_id, spare_abstraction=spare_abstraction
+                document_id,
+                spare_abstraction=spare_abstraction,
+                expected_attempt=expected_attempt,
+                unchanged_since=unchanged_since,
             )
+        if expected_attempt is not None and unchanged_since is not None:
+            raise ValueError("name the attempt or the row that was read, not both")
         doc = await self._processing_store.get_document(document_id)
         if spare_abstraction and doc.pipeline_status in ABSTRACTION_UNDERWAY_STATUSES:
             raise AbstractionUnderwayError
+        if unchanged_since is not None:
+            if await self._processing_store.get_processing_stage(document_id) == "indexing":
+                raise ProcessingOvertakenError("rebuild_outstanding")
+            read, stored = unchanged_since.processing_coverage, doc.processing_coverage
+            if (
+                read.projection.generation != stored.projection.generation
+                or unchanged_since.version_token != doc.version_token
+            ):
+                raise ProcessingOvertakenError("changed")
+            expected_attempt = read.attempt
+        if expected_attempt is not None and doc.processing_coverage.attempt != expected_attempt:
+            raise ProcessingOvertakenError("changed")
         attempt = doc.processing_coverage.attempt + 1
         coverage = doc.processing_coverage.model_copy(update={"attempt": attempt})
         await self._processing_store.update_document(
