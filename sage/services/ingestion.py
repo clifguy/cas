@@ -1971,8 +1971,10 @@ class IngestionService:
         from not projecting and are reported rather than hidden: the
         adapter's own ``tier3_metadata`` extraction cannot be consulted,
         so ``tier3_validated`` is false when the caller supplied no
-        payload and a real run may still raise
-        ``Tier3SchemaViolationError``; and a source resident in the
+        payload, a real run that creates a document may still raise
+        ``Tier3SchemaViolationError`` for those fields, and a forced dry
+        run that changes a document's type may raise it where the real
+        run, with those fields, would not; and a source resident in the
         store with no prior document record has no digest to inherit,
         so its hash and duplicate verdict come back null and a force
         pin on it goes unchecked. Every
@@ -2108,8 +2110,8 @@ class IngestionService:
                 value already in use on a doc_type with a ``unique``
                 constraint (CAS-ADR-031). ``force=True`` does
                 not override.
-            InvalidDocTypeError: ``request.metadata["doc_type"]`` names a
-                value the vault's ``document_types`` vocabulary does not
+            InvalidDocTypeError: ``request.metadata["doc_type"]`` is empty or
+                names a value the vault's ``document_types`` vocabulary does not
                 declare. Scoped to the caller-named value; the fallback,
                 a predecessor's inherited value, and a filename-inferred
                 value are each admitted.
@@ -2117,7 +2119,10 @@ class IngestionService:
                 validation against the resolved doc_type's
                 ``metadata_schema``, or the doc_type has no
                 ``metadata_schema`` declared and a non-empty payload was
-                supplied.
+                supplied; or a forced re-ingest changes the doc_type and the
+                stored typed metadata does not fit the new one. A real run
+                judges it with the fields the adapter reads from the
+                filename, a dry run without them.
             VaultMigrationInFlightError: ``migrate_vault`` is running on the
                 vault. Raised before anything else, dry runs included.
             ValueError: the request carries a ``transfer_token`` or no
@@ -2826,9 +2831,19 @@ class IngestionService:
         # The force re-ingest's tier3 validation, deferred from above until
         # the reused record is known. Nothing has been written to the store
         # yet: only reads sit between here and the non-force check.
-        if final_tier3 is not None and request.force:
+        reused_tier3: dict | None = None
+        if existing_doc is not None:
+            reused_tier3 = await self._resolve_reused_tier3(
+                request,
+                existing_doc,
+                self._resolve_ingest_doc_type(
+                    request=request, parsed=parsed, predecessor=predecessor, reused=existing_doc
+                ),
+                adapter_tier3,
+            )
+        elif final_tier3 is not None and request.force:
             resolved_dt = self._resolve_ingest_doc_type(
-                request=request, parsed=parsed, predecessor=predecessor, reused=existing_doc
+                request=request, parsed=parsed, predecessor=predecessor
             )
             self._validate_tier3_payload(resolved_dt, final_tier3)
             await require_active_unique_keys(
@@ -2909,13 +2924,9 @@ class IngestionService:
                 # state -- exactly the drift the integrity audit exists to report.
                 updates["stored_content_hash"] = stored_hash
             updates.update(field_updates)
-            # Tier3 metadata override (caller authority on force-reingest,
-            # CAS-ADR-021). Pre-validated above against the resolved
-            # doc_type's schema; storage replacement is top-level.
-            # Resolved tier3 may come from caller or from the adapter's
-            # filename extraction; caller wins per the precedence above.
-            if final_tier3 is not None:
-                updates["tier3_metadata"] = final_tier3
+            # Validated above. Absent, the stored typed metadata stands.
+            if reused_tier3 is not None:
+                updates["tier3_metadata"] = reused_tier3
             # System-populated from the bytes just projected (CAS-ADR-061), and
             # written even when null, so a re-ingest never keeps a record that
             # describes the previous source.
@@ -3227,6 +3238,42 @@ class IngestionService:
                 predecessor.id, successor_id, existing.id, predecessor.lifecycle_status
             )
 
+    async def _resolve_reused_tier3(
+        self,
+        request: IngestRequest,
+        current: Document,
+        doc_type: str,
+        adapter_tier3: dict | None,
+    ) -> dict | None:
+        """The typed metadata a forced re-ingest writes on ``current``; None leaves it.
+
+        A caller's payload replaces the stored one. Otherwise the stored payload
+        stands. The adapter's fields fill only what it lacks, and are left out
+        when the result does not fit the type. A stored payload is checked only
+        when the document changes type.
+        """
+        if request.tier3_metadata is not None:
+            self._validate_tier3_payload(doc_type, request.tier3_metadata)
+            await require_active_unique_keys(
+                self._store, self._config, doc_type, set_fields(request.tier3_metadata)
+            )
+            return request.tier3_metadata
+        stored = current.tier3_metadata or {}
+        filled = {**(adapter_tier3 or {}), **stored}
+        payload: dict | None = None
+        if filled != stored:
+            with contextlib.suppress(Tier3SchemaViolationError):
+                self._validate_tier3_payload(doc_type, filled)
+                payload = filled
+        if stored and doc_type != current.doc_type:
+            if payload is None:
+                self._validate_tier3_payload(doc_type, stored)
+            governed = payload or stored
+        else:
+            governed = {k: v for k, v in (payload or {}).items() if k not in stored}
+        await require_active_unique_keys(self._store, self._config, doc_type, set_fields(governed))
+        return payload
+
     async def _preview_ingest(
         self,
         request: IngestRequest,
@@ -3365,7 +3412,12 @@ class IngestionService:
         resolved_doc_type = self._resolve_ingest_doc_type(
             request=request, parsed=parsed, predecessor=predecessor, reused=reused
         )
-        if request.tier3_metadata is not None and request.force:
+        if reused is not None:
+            # The fields a filename would add are unknown here: only the
+            # adapter reads them. So a type change that they would complete is
+            # refused here and accepted by the run.
+            await self._resolve_reused_tier3(request, reused, resolved_doc_type, None)
+        elif request.tier3_metadata is not None and request.force:
             self._validate_tier3_payload(resolved_doc_type, request.tier3_metadata)
             await require_active_unique_keys(
                 self._store, self._config, resolved_doc_type, set_fields(request.tier3_metadata)
@@ -5193,7 +5245,7 @@ class IngestionService:
         to config load rather than to this path.
         """
         caller_doc_type = (request.metadata or {}).get("doc_type")
-        if not isinstance(caller_doc_type, str) or not caller_doc_type:
+        if caller_doc_type is None:
             return
         valid = self._config.valid_doc_type_values()
         if caller_doc_type not in valid:
@@ -5630,7 +5682,8 @@ class IngestionService:
           1. filename parse
           2. caller-supplied metadata (overwrites filename parse)
           3. chain inheritance (gap-fill only, never overwrites)
-          4. adapter-tag merge (composes with current tags, prefix-strip)
+          4. adapter-tag merge (composes with current tags, prefix-strip);
+             empty caller tags count as current tags, so only the adapter's remain
           5. derived defaults (metadata_confirmed, doc_type, document_date)
 
         Inheritance and defaults consult ``baseline`` for force-reingest's
@@ -5658,7 +5711,7 @@ class IngestionService:
                 field_updates.setdefault(k, v)
 
         if adapter_tags or adapter_tag_prefixes:
-            current_tags = list(field_updates.get("tags") or baseline.get("tags") or [])
+            current_tags = list(field_updates.get("tags", baseline.get("tags")) or [])
             field_updates["tags"] = self._compute_adapter_tag_merge(
                 current_tags, adapter_tags, adapter_tag_prefixes
             )

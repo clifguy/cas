@@ -153,8 +153,8 @@ def _codes_and_tags_conflict(
             "`expected_head_version` was supplied without "
             "`predecessor_id`. The token is bound to the chain head "
             "identified by the predecessor (CAS-ADR-038 Primitive C).\n\n"
-            "`invalid_doc_type`: `metadata.doc_type` names a value the "
-            "vault does not declare. Detail carries `doc_type` and "
+            "`invalid_doc_type`: `metadata.doc_type` is empty or names a value "
+            "the vault does not declare. Detail carries `doc_type` and "
             "`valid_types`, the whole vocabulary. Scoped to the "
             "caller-named value: omitting the field, inheriting a "
             "predecessor's value, and a filename-inferred value are all "
@@ -164,7 +164,12 @@ def _codes_and_tags_conflict(
             "payload failed validation. Detail carries `doc_type`, "
             "`path`, `message`, `instance`, and `requirements` -- the "
             "doc_type's declared and required field names, unique keys "
-            "and permitted source types.\n\n"
+            "and permitted source types. A `force: true` re-ingest that "
+            "changes the document's doc_type and supplies no "
+            "`tier3_metadata` is refused the same way when the stored typed "
+            "metadata, with any field the filename supplies, does not fit "
+            "the new type. A dry run judges the stored metadata alone, so it "
+            "can refuse a change the real run accepts.\n\n"
             "`relocated_from_provenance_mismatch`: `relocated_from` names "
             "a source content hash this vault will not record for the "
             "source. The pointer names the bytes that travelled between "
@@ -341,9 +346,10 @@ def _codes_and_tags_conflict(
         422: invalid_parameter_422(
             extra=(
                 "`invalid_parameter`: `metadata` supplies both `codes` and "
-                "`tags`, which set the same field. `detail.parameter` locates "
-                "it at `metadata.tags` and `detail.constraint` states the "
-                "rule. No document is created."
+                "`tags`, which set the same field, or a list under any other "
+                "key. `detail.parameter` locates it, at `metadata.tags` or at "
+                "that key, and `detail.constraint` states the rule. No document "
+                "is created."
             ),
         ),
         500: {

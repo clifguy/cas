@@ -1,0 +1,30 @@
+classification: minor
+category: [caller-adaptation]
+summary: >-
+  On every ingest, forced or not, real or dry run, an empty doc_type is refused as invalid_doc_type,
+  where it used to become another type silently, and a list under any metadata key except tags and
+  codes is refused as invalid_parameter at that key. On a forced re-ingest such a list used to be
+  stored as text, on a new document it failed untyped, and under a key SAGE does not know it was
+  ignored.
+  On a forced re-ingest only, a change of doc_type that a document's stored typed metadata does not
+  fit is refused as tier3_schema_violation, also when the new type is read from the filename. A field
+  read from the filename can complete the stored metadata in the real run. A dry run judges the
+  stored metadata alone, so it can refuse a change the real run accepts. Typed fields read from the
+  filename fill only what the document lacks, so a renamed file no longer changes a field already
+  stored, and ones that do not fit the type are left out silently where the call used to be refused.
+  An empty tags or codes, as a list or as empty text, clears the caller's values for every file
+  format.
+  The refusals ship without a prior deprecation under the data-integrity exemption.
+for_callers: >-
+  On every ingest, give one string for any metadata key except tags and codes, and omit doc_type or
+  name a type the vault declares. With a forced re-ingest, send tier3_metadata when the call changes
+  the doc_type, whether you name the new type or the filename does, or when a typed field already
+  stored is to change: a renamed file no longer changes it. A dry run can refuse a type change that a
+  field in the filename would complete in the real run. Send tags or codes only when the stored tags
+  are to be replaced; an empty one clears them. These refusals ship without a deprecation period
+  under the data-integrity exemption.
+exemption:
+  kind: data-integrity
+  reason: >-
+    The accepted forms stored a malformed record, stored typed metadata its type does not allow, or
+    silently dropped curated fields.

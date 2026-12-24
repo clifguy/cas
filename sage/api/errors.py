@@ -3317,6 +3317,9 @@ CODES_AND_TAGS_CONSTRAINT: Final[str] = (
     "codes and tags both set the document's tags; supply one, not both"
 )
 
+#: Why a single-valued ``metadata`` key may not take a list.
+METADATA_LIST_CONSTRAINT: Final[str] = "only tags and codes take a list; give this field one string"
+
 
 def codes_and_tags_conflict_error(
     candidates: Iterable[tuple[int, object]],
@@ -3443,6 +3446,15 @@ def translate_validation_error(
                 parameter=str(ctx.get("parameter", "metadata.tags")),
                 value=ctx.get("value"),
                 constraint=CODES_AND_TAGS_CONSTRAINT,
+            )
+
+        # 0c) Custom ``metadata_field_not_a_list`` from the same model, rebuilt
+        # here for the same reason.
+        if err_type == "metadata_field_not_a_list":
+            return InvalidParameterError(
+                parameter=str(ctx.get("parameter", "metadata")),
+                value=ctx.get("value"),
+                constraint=METADATA_LIST_CONSTRAINT,
             )
 
         if err_type == "legacy_form":

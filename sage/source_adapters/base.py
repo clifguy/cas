@@ -213,7 +213,9 @@ class ProjectionResult:
       The ingestion service merges this below caller-supplied
       ``tier3_metadata`` (caller wins) per CAS-ADR-021. Validated
       against the resolved doc_type's ``metadata_schema`` before the
-      document is persisted.
+      document is persisted. On a forced re-ingest they fill only the
+      fields the document lacks, and are left out when the result would
+      not fit the type.
 
     ``preamble`` is the authored text that precedes the first heading and so
     belongs to no ``HeadingNode``. It is empty when the document opens at a
