@@ -4627,3 +4627,94 @@ Every file is read through a counting reader.
 - A debug log names the file.
 
 **Rationale:** The library is a dependency, not the identity check. The container sniff decides admission, and a library failure only costs the figures.
+
+## 16. Word, PowerPoint and PDF: Text Read or Reported
+
+An adapter projects a document's authored text or reports that it did not. A
+projection that met content it does not read sets `projection_complete` to
+False and names each kind in `projection_limitations`; ingestion records the
+projection as limited, with an unknown remainder. What an adapter leaves out by
+rule is listed in its module and is not reported. The controls matter as much as
+the reports: a document in which nothing was left unread stays complete.
+
+### TEST-SAGE-AD-311: Word text is read whatever wraps it
+
+**Artifact:** `DocxAdapter.project`
+**Category:** projection, containers
+**Precondition:** One marked paragraph between "Before" and "After", held in turn by: a block content control; one inside another; block custom XML; a control around a table, a row, a cell, and a cell's content; and a table inside a cell. A ninth document puts a control showing its placeholder around the middle cell of three.
+
+**Expected:** The marked text stands on its own line, or in its own cell with the row's other cells in place, between "Before" and "After". The placeholder cell reads as an empty cell. No limitation is reported.
+
+**Rationale:** Forms, cover pages and generated bibliographies hold their text in content controls. A dropped cell also shifts the rest of its row.
+
+### TEST-SAGE-AD-312: Prompts and the generated contents stay out; other control content does not
+
+**Artifact:** `DocxAdapter.project`
+**Category:** projection, containers
+**Precondition:** A block control holding "Contents" and "Intro 1", once showing its placeholder and once whose gallery is "Table of Contents". Separately, a control holding a Heading 1 and a paragraph.
+
+**Expected:** The first two documents project the body alone and are complete. The third has the heading, and the control's paragraph and the one after it are its content.
+
+**Rationale:** Entering controls must not bring in the prompt, or the contents list Word generates with its title.
+
+### TEST-SAGE-AD-313: A text box is read once, after its paragraph
+
+**Artifact:** `DocxAdapter.project`
+**Category:** projection, text boxes
+**Precondition:** A paragraph anchoring a text box stored as `mc:Choice` and `mc:Fallback` with different words, and one anchoring a text box in the older format alone.
+
+**Expected:** The newer copy's words follow the paragraph and the older copy's do not appear; the older format alone is read. Both documents are complete.
+
+### TEST-SAGE-AD-314: A note follows the first paragraph that cites it
+
+**Artifact:** `DocxAdapter.project`
+**Category:** projection, notes
+**Precondition:** A footnote cited by two paragraphs, an endnote cited in a table cell, and separator notes in both parts. Separately, a note of two paragraphs, a note holding a table, a note with an empty paragraph, and a note holding only an equation.
+
+**Expected:** Each note is marked `[Note: <text>]`. The footnote is the line after the first citing paragraph and appears once; the endnote is part of its cell. A note of several paragraphs is one line, and an empty one adds none. Those documents are complete; the equation is reported.
+
+**Rationale:** Unmarked, a note would read as the author's running text, or as a paragraph of its own.
+
+### TEST-SAGE-AD-315: Word content that is not read is named
+
+**Artifact:** `DocxAdapter.project`
+**Category:** coverage
+**Precondition:** One document each with an equation in a paragraph and in a cell, a chart, a diagram, an embedded object, an imported document, a drop-down form field, ruby text, older WordArt, and a comment. A control document holds deleted and moved text, a prompt, a picture and an empty WordArt definition.
+
+**Expected:** Each document is incomplete with exactly the limitation of its kind. The control is complete.
+
+### TEST-SAGE-AD-316: A header is reported only for words of its own
+
+**Artifact:** `DocxAdapter.project`
+**Category:** coverage
+**Precondition:** Headers holding own words, own words beside a page number, part of a word of the body, "Page N of M", a page number between dashes, a computed field, words the body has, and nothing. Then headers of several parts, divided by a tab, an alignment tab or a text box's paragraphs: some whose parts all stand in the body, one with a page number as a part, and some with one part of their own.
+
+**Expected:** The first three are reported as `headers_and_footers_not_extracted`; the other single ones are not. A header of several parts is reported only when one part does not stand in the text as the same phrase. A text box is compared from one stored copy, and deleted or moved text is passed over. No header text is projected.
+
+**Rationale:** If page numbers were reported, almost every document would be limited and the word would stop meaning anything.
+
+### TEST-SAGE-AD-317: A damaged notes part is reported
+
+**Artifact:** `DocxAdapter.project`
+**Category:** error handling
+**Precondition:** A document related to a footnotes part that is not well-formed XML.
+
+**Expected:** The body is projected and `other_text_not_extracted` is reported.
+
+### TEST-SAGE-AD-318: Word limitations reach the document's coverage without failing it
+
+**Artifact:** `IngestionService.ingest`
+**Category:** coverage, integration
+**Precondition:** A document read in full, and one holding every kind of AD-315 with a header of its own words.
+
+**Expected:** Both end `abstraction_complete`. The first is complete with no limitations. The second is limited with an unknown remainder, and its limitations are `adapter_projection_limited` and every kind.
+
+**Rationale:** The coverage record refuses too many limitations or an overlong one, and a refusal there fails the whole document. An adapter-level test cannot see that.
+
+### TEST-SAGE-AD-319: An earlier document gains its text when asked with a reason
+
+**Artifact:** `IngestionService.recompute_pipeline`, `IngestionService.ingest`
+**Category:** versioning, integration
+**Precondition:** A Word document stored by adapter 0.7.0 without the text of its content control.
+
+**Expected:** A recompute without a reason, and a forced ingest, are refused `processing_allowance_unavailable` with reason `changed`, and the document keeps its text and version. A recompute with a `reprocessing_decision`, or a forced ingest naming a configuration with another effect, gives it the new text, the current version and an abstract.

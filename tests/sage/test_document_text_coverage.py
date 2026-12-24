@@ -1,0 +1,151 @@
+"""What an ingested document's coverage says of text its adapter did not read."""
+
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from sage.adapters.content_store_postgres import PostgresContentStore
+from sage.adapters.stubs import StubAbstractionProvider, StubEmbeddingProvider
+from sage.api.errors import ProcessingAllowanceUnavailableError
+from sage.models.enums import SourceType
+from sage.models.schemas import IngestRequest
+from sage.services.ingestion import IngestionService
+from sage.source_adapters.docx_adapter import DocxAdapter
+from tests.helpers.pipeline_wait import TERMINAL_PIPELINE_STATES, await_pipeline_idle
+from tests.sage.test_docx_authored_text import (
+    UNREAD,
+    _control,
+    _header,
+    _para,
+    word_document,
+)
+
+
+@pytest.fixture
+async def vault(graph_store, lock_manager, pg_pool, minimal_config, lifecycle_service):
+    store = PostgresContentStore(pg_pool)
+    service = IngestionService(
+        graph_store=graph_store,
+        lock_manager=lock_manager,
+        content_store=store,
+        embedding_provider=StubEmbeddingProvider(),
+        abstraction_provider=StubAbstractionProvider(),
+        config=minimal_config,
+        source_adapters={SourceType.DOCX: DocxAdapter()},
+        lifecycle_service=lifecycle_service,
+    )
+    sources = Path(minimal_config.vault.storage_root)
+
+    async def settled(document_id):
+        await await_pipeline_idle(
+            graph_store, document_id, service=service, accept=TERMINAL_PIPELINE_STATES
+        )
+        return await graph_store.get_document(document_id)
+
+    async def ingest(name, source_type, **request):
+        result = await service.ingest(
+            IngestRequest(source=name, source_type=source_type, **request)
+        )
+        return await settled(result.document.id)
+
+    async def words(document_id):
+        return "\n".join(chunk.content for chunk in await store.get_all_chunks(document_id))
+
+    yield SimpleNamespace(
+        service=service, sources=sources, ingest=ingest, settled=settled, words=words
+    )
+    await service.stop_worker(restamp=False)
+
+
+def _assert_projection(document, limitations):
+    """The document finished, and its projection coverage names ``limitations``."""
+    assert (document.pipeline_status, document.pipeline_error) == ("abstraction_complete", None)
+    projection = document.processing_coverage.projection
+    named = ["adapter_projection_limited", *limitations] if limitations else []
+    assert list(projection.limitations) == named
+    assert projection.scope == ("limited" if limitations else "complete")
+    assert projection.unknown_remainder is bool(limitations)
+
+
+async def test_ad_318_a_word_document_read_in_full_stays_complete(vault):
+    """AD-318: A document in which nothing was left unread is complete."""
+    word_document(vault.sources / "a.docx", _control(_para()))
+    document = await vault.ingest("a.docx", SourceType.DOCX)
+    _assert_projection(document, [])
+    assert "MARK" in await vault.words(document.id)
+
+
+async def test_ad_318_a_word_document_with_every_unread_kind_is_ingested(vault):
+    """AD-318: Every limitation together fits the coverage record, and none fails the document."""
+
+    def setup(document):
+        _header("Secret")(document)
+        document.add_comment(document.add_paragraph("Noted").runs, text="Why?")
+
+    blocks = [block for block, _ in UNREAD.values()]
+    word_document(vault.sources / "a.docx", _para("Body"), *blocks, setup=setup)
+    document = await vault.ingest("a.docx", SourceType.DOCX)
+    kinds = {limitation for _, limitation in UNREAD.values()}
+    kinds |= {"comments_not_extracted", "headers_and_footers_not_extracted"}
+    _assert_projection(document, sorted(kinds))
+
+
+class _EarlierWord(DocxAdapter):
+    """The adapter as it was before content controls were read."""
+
+    VERSION = "0.7.0"
+
+    async def project(self, source_path, config=None):
+        projection = await super().project(source_path, config)
+        projection.text = projection.text.replace("MARK", "").strip()
+        projection.projection_complete, projection.projection_limitations = None, ()
+        return projection
+
+
+async def _stored_earlier(vault):
+    word_document(vault.sources / "a.docx", _para("Body"), _control(_para()))
+    vault.service._adapters = {SourceType.DOCX: _EarlierWord()}
+    document = await vault.ingest("a.docx", SourceType.DOCX)
+    assert await vault.words(document.id) == "Body"
+    vault.service._adapters = {SourceType.DOCX: DocxAdapter()}
+    return document
+
+
+def _again(document, **request):
+    return {"force": True, "document_id": document.id, **request}
+
+
+async def test_ad_319_an_earlier_document_keeps_its_text_until_a_reason_is_given(vault):
+    """AD-319: Without a reason, a recompute and a forced ingest leave the document as it was."""
+    stored = await _stored_earlier(vault)
+    for refused in (
+        lambda: vault.service.recompute_pipeline(stored.id),
+        lambda: vault.ingest("a.docx", SourceType.DOCX, **_again(stored)),
+    ):
+        with pytest.raises(ProcessingAllowanceUnavailableError) as refusal:
+            await refused()
+        detail = refusal.value.detail
+        assert (detail["allowance"], detail["reason"]) == ("embedding", "changed")
+        document = await vault.settled(stored.id)
+        assert (document.adapter_version, document.pipeline_status) == (
+            "0.7.0",
+            "abstraction_complete",
+        )
+        assert await vault.words(stored.id) == "Body"
+
+
+@pytest.mark.parametrize("how", ["reason", "config"])
+async def test_ad_319_an_earlier_document_gains_its_text(vault, how):
+    """AD-319: A recompute with a reason, or a forced ingest with another config, reads it again."""
+    stored = await _stored_earlier(vault)
+    if how == "reason":
+        await vault.service.recompute_pipeline(stored.id, reprocessing_decision="Read again")
+        document = await vault.settled(stored.id)
+    else:
+        config = {"heading_style_map": {"Chapter": 1}}
+        document = await vault.ingest("a.docx", SourceType.DOCX, **_again(stored, config=config))
+    assert document.adapter_version == DocxAdapter.VERSION
+    assert document.pipeline_status == "abstraction_complete"
+    assert document.semantic_abstract
+    assert await vault.words(stored.id) == "Body\nMARK"

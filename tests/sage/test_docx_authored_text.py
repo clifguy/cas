@@ -1,0 +1,420 @@
+"""A Word document's authored text is read, or its absence is reported."""
+
+import docx
+import pytest
+from docx.opc.constants import RELATIONSHIP_TYPE as RT
+from docx.opc.packuri import PackURI
+from docx.opc.part import Part
+from docx.oxml import parse_xml
+from docx.oxml.ns import nsdecls
+
+from sage.source_adapters.docx_adapter import DocxAdapter
+
+W = nsdecls("w")
+_NAMESPACES = (
+    f"{W} "
+    'xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006" '
+    'xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math" '
+    'xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" '
+    'xmlns:dgm="http://schemas.openxmlformats.org/drawingml/2006/diagram" '
+    'xmlns:v="urn:schemas-microsoft-com:vml" '
+    'xmlns:o="urn:schemas-microsoft-com:office:office"'
+)
+_PLACEHOLDER = "<w:showingPlcHdr/>"
+_EQUATION = "<m:oMath><m:r><m:t>E=mc</m:t></m:r></m:oMath>"
+
+
+def _run(content: str) -> str:
+    return f"<w:r>{content}</w:r>"
+
+
+def _text(words: str) -> str:
+    return _run(f'<w:t xml:space="preserve">{words}</w:t>')
+
+
+def _para(words: str = "MARK") -> str:
+    return f"<w:p>{_text(words)}</w:p>"
+
+
+def _control(content: str, properties: str = "") -> str:
+    return f"<w:sdt><w:sdtPr>{properties}</w:sdtPr><w:sdtContent>{content}</w:sdtContent></w:sdt>"
+
+
+def _cell(content: str) -> str:
+    return f"<w:tc>{content}</w:tc>"
+
+
+def _row(content: str) -> str:
+    return f"<w:tr>{content}</w:tr>"
+
+
+def _table(content: str) -> str:
+    return f"<w:tbl><w:tblPr/><w:tblGrid><w:gridCol/></w:tblGrid>{content}</w:tbl>"
+
+
+def word_document(path, *blocks: str, setup=None):
+    """Save a document whose body is ``blocks``, given as WordprocessingML."""
+    document = docx.Document()
+    end = document.element.body.sectPr
+    for block in blocks:
+        for element in parse_xml(f"<w:body {_NAMESPACES}>{block}</w:body>"):
+            end.addprevious(element)
+    if setup is not None:
+        setup(document)
+    document.save(path)
+    return path
+
+
+async def _project(tmp_path, *blocks: str, setup=None):
+    return await DocxAdapter().project(word_document(tmp_path / "a.docx", *blocks, setup=setup))
+
+
+@pytest.mark.parametrize(
+    ("block", "line"),
+    [
+        pytest.param(_control(_para()), "MARK", id="block"),
+        pytest.param(_control(_control(_para())), "MARK", id="nested"),
+        pytest.param(
+            f'<w:customXml w:element="x">{_para()}</w:customXml>', "MARK", id="custom-xml"
+        ),
+        pytest.param(_control(_table(_row(_cell(_para())))), "| MARK |", id="table"),
+        pytest.param(_table(_control(_row(_cell(_para())))), "| MARK |", id="row"),
+        pytest.param(
+            _table(_row(_cell(_para("A")) + _control(_cell(_para())) + _cell(_para("B")))),
+            "| A | MARK | B |",
+            id="cell",
+        ),
+        pytest.param(
+            _table(
+                _row(
+                    _cell(_para("A"))
+                    + _control(_cell(_para("prompt")), _PLACEHOLDER)
+                    + _cell(_para("B"))
+                )
+            ),
+            "| A |  | B |",
+            id="prompt-around-a-cell",
+        ),
+        pytest.param(_table(_row(_cell(_control(_para())))), "| MARK |", id="in-a-cell"),
+        pytest.param(
+            _table(
+                _row(
+                    _cell(
+                        _para("A")
+                        + _table(_row(_cell(_para())) + _row(_cell(_para("Z"))))
+                        + "<w:p/>"
+                    )
+                    + _cell(_para("B"))
+                )
+            ),
+            "| A MARK Z | B |",
+            id="table-in-a-cell",
+        ),
+    ],
+)
+async def test_ad_311_text_is_read_whatever_wraps_it(tmp_path, block, line):
+    """AD-311: Text in content controls, custom XML and nested tables is read in place."""
+    result = await _project(tmp_path, _para("Before"), block, _para("After"))
+    assert result.text == f"Before\n{line}\nAfter"
+    assert result.projection_complete is not False
+    assert result.projection_limitations == ()
+
+
+@pytest.mark.parametrize(
+    "properties",
+    [
+        pytest.param(_PLACEHOLDER, id="prompt"),
+        pytest.param(
+            '<w:docPartObj><w:docPartGallery w:val="Table of Contents"/></w:docPartObj>',
+            id="contents",
+        ),
+    ],
+)
+async def test_ad_312_prompts_and_the_generated_contents_stay_out(tmp_path, properties):
+    """AD-312: A prompt and the generated contents list, title included, are left out."""
+    left_out = _control(_para("Contents") + _para("Intro 1"), properties)
+    result = await _project(tmp_path, left_out, _para("Body"))
+    assert result.text == "Body"
+    assert result.projection_complete is not False
+
+
+async def test_ad_312_a_heading_in_a_content_control_is_a_heading(tmp_path):
+    """AD-312: The content of a control is read as it would be outside it."""
+    heading = f'<w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr>{_text("Cover")}</w:p>'
+    result = await _project(tmp_path, _control(heading + _para("Inside")), _para("After"))
+    assert [(h.text, h.content) for h in result.headings] == [("Cover", "Inside\nAfter")]
+
+
+def _box(content: str) -> str:
+    return f"<w:txbxContent>{content}</w:txbxContent>"
+
+
+async def test_ad_313_a_text_box_is_read_once(tmp_path):
+    """AD-313: A text box stored in two copies follows its paragraph, once."""
+    stored_twice = _run(
+        '<mc:AlternateContent><mc:Choice Requires="wps">'
+        f"<w:drawing>{_box(_para('newer'))}</w:drawing></mc:Choice>"
+        f"<mc:Fallback><w:pict>{_box(_para('older'))}</w:pict></mc:Fallback></mc:AlternateContent>"
+    )
+    result = await _project(tmp_path, f"<w:p>{_text('Before')}{stored_twice}</w:p>", _para("After"))
+    assert result.text == "Before\nnewer\nAfter"
+    assert result.projection_complete is True
+
+
+async def test_ad_313_a_text_box_in_the_older_format_is_read(tmp_path):
+    """AD-313: The older copy is read where there is no newer one."""
+    older = _run(f"<w:pict>{_box(_para())}</w:pict>")
+    result = await _project(tmp_path, f"<w:p>{older}</w:p>")
+    assert result.text == "MARK"
+    assert result.projection_complete is True
+
+
+def _notes(document) -> None:
+    for kind, tag in ((RT.FOOTNOTES, "footnote"), (RT.ENDNOTES, "endnote")):
+        separator = _run("<w:separator/>")
+        content = (
+            f'<w:{tag}s {W}><w:{tag} w:type="separator" w:id="-1"><w:p>{separator}</w:p></w:{tag}>'
+            f'<w:{tag} w:id="2"><w:p>{_run(f"<w:{tag}Ref/>")}{_text(f" The {tag}.")}</w:p>'
+            f"</w:{tag}></w:{tag}s>"
+        )
+        _relate(document, kind, tag, content.encode())
+
+
+def _relate(document, kind: str, tag: str, content: bytes) -> None:
+    media_type = f"application/vnd.openxmlformats-officedocument.wordprocessingml.{tag}s+xml"
+    part = Part(PackURI(f"/word/{tag}s.xml"), media_type, content, document.part.package)
+    document.part.relate_to(part, kind)
+
+
+async def test_ad_314_a_note_follows_the_paragraph_that_cites_it(tmp_path):
+    """AD-314: A note is read once, after the first paragraph that cites it."""
+    footnote = _run('<w:footnoteReference w:id="2"/>')
+    endnote = _run('<w:endnoteReference w:id="2"/>')
+    result = await _project(
+        tmp_path,
+        f"<w:p>{_text('Claim.')}{footnote}</w:p>",
+        f"<w:p>{_text('Next')}{footnote}</w:p>",
+        _table(_row(_cell(f"<w:p>{_text('Cell')}{endnote}</w:p>"))),
+        setup=_notes,
+    )
+    assert result.text == ("Claim.\n[Note: The footnote.]\nNext\n| Cell [Note: The endnote.] |")
+    assert result.projection_complete is True
+
+
+@pytest.mark.parametrize(
+    ("note", "text"),
+    [
+        pytest.param(_para("One.") + _para("Two."), "Claim.\n[Note: One. Two.]", id="paragraphs"),
+        pytest.param(
+            _table(_row(_cell(_para("A"))) + _row(_cell(_para("B")))),
+            "Claim.\n[Note: | A | | B |]",
+            id="table",
+        ),
+        pytest.param("<w:p/>", "Claim.", id="empty"),
+    ],
+)
+async def test_ad_314_a_note_is_one_marked_line(tmp_path, note, text):
+    """AD-314: However many paragraphs a note has, it is one line, and none when empty."""
+    content = f'<w:footnotes {W}><w:footnote w:id="2">{note}</w:footnote></w:footnotes>'
+    result = await _project(
+        tmp_path,
+        f"<w:p>{_text('Claim.')}{_run('<w:footnoteReference w:id="2"/>')}</w:p>",
+        setup=lambda document: _relate(document, RT.FOOTNOTES, "footnote", content.encode()),
+    )
+    assert result.text == text
+    assert result.projection_complete is not False
+
+
+async def test_ad_314_an_equation_that_is_all_a_note_holds_is_reported(tmp_path):
+    """AD-314: A note that gives no text is still looked at for what was not read."""
+    content = (
+        f'<w:footnotes {_NAMESPACES}><w:footnote w:id="2"><w:p>{_EQUATION}</w:p></w:footnote>'
+        "</w:footnotes>"
+    )
+    result = await _project(
+        tmp_path,
+        f"<w:p>{_text('Claim.')}{_run('<w:footnoteReference w:id="2"/>')}</w:p>",
+        setup=lambda document: _relate(document, RT.FOOTNOTES, "footnote", content.encode()),
+    )
+    assert result.text == "Claim."
+    assert result.projection_limitations == ("equations_not_extracted",)
+
+
+# One of each kind of content that is not read, with the limitation it is reported as.
+UNREAD = {
+    "equation": (f"<w:p>{_text('where ')}{_EQUATION}</w:p>", "equations_not_extracted"),
+    "equation-in-a-cell": (
+        _table(_row(_cell(f"<w:p>{_EQUATION}</w:p>"))),
+        "equations_not_extracted",
+    ),
+    "chart": (f"<w:p>{_run('<w:drawing><c:chart/></w:drawing>')}</w:p>", "charts_not_extracted"),
+    "diagram": (
+        f"<w:p>{_run('<w:drawing><dgm:relIds/></w:drawing>')}</w:p>",
+        "diagrams_not_extracted",
+    ),
+    "embedded": (
+        f"<w:p>{_run('<w:object><o:OLEObject/></w:object>')}</w:p>",
+        "embedded_objects_not_extracted",
+    ),
+    "imported": ("<w:altChunk/>", "imported_documents_not_extracted"),
+    "drop-down": (
+        "<w:p>"
+        + _run(
+            '<w:fldChar w:fldCharType="begin"><w:ffData><w:ddList>'
+            '<w:listEntry w:val="Yes"/></w:ddList></w:ffData></w:fldChar>'
+        )
+        + "</w:p>",
+        "form_values_not_extracted",
+    ),
+    "ruby": (
+        "<w:p>"
+        + _run(f"<w:ruby><w:rt>{_text('a')}</w:rt><w:rubyBase>{_text('b')}</w:rubyBase></w:ruby>")
+        + "</w:p>",
+        "other_text_not_extracted",
+    ),
+    "older-word-art": (
+        f"<w:p>{_run('<w:pict><v:shape><v:textpath string="Sale"/></v:shape></w:pict>')}</w:p>",
+        "other_text_not_extracted",
+    ),
+}
+
+
+@pytest.mark.parametrize("kind", UNREAD)
+async def test_ad_315_content_that_is_not_read_is_reported(tmp_path, kind):
+    """AD-315: Each kind of unread content is named, alone."""
+    block, limitation = UNREAD[kind]
+    result = await _project(tmp_path, block)
+    assert result.projection_complete is False
+    assert result.projection_limitations == (limitation,)
+
+
+async def test_ad_315_comments_are_reported(tmp_path):
+    """AD-315: A document with comments names them."""
+
+    def comment(document):
+        paragraph = document.add_paragraph("Reviewed words")
+        document.add_comment(paragraph.runs, text="Why?", author="R", initials="R")
+
+    result = await _project(tmp_path, setup=comment)
+    assert result.projection_limitations == ("comments_not_extracted",)
+
+
+async def test_ad_315_what_a_rule_leaves_out_is_not_reported(tmp_path):
+    """AD-315: Deleted and moved text, prompts and pictures leave the document complete."""
+    result = await _project(
+        tmp_path,
+        f'<w:p>{_text("Kept")}<w:del w:id="1" w:author="A">{_text("deleted")}</w:del>'
+        f'<w:moveFrom w:id="2" w:author="A">{_text("moved")}</w:moveFrom></w:p>',
+        f"<w:p>{_control(_text('prompt'), _PLACEHOLDER)}</w:p>",
+        f"<w:p>{_run('<w:drawing/>')}</w:p>",
+        f"<w:p>{_run('<w:pict><v:shapetype><v:textpath on="t"/></v:shapetype></w:pict>')}</w:p>",
+    )
+    assert result.text == "Kept"
+    assert result.projection_complete is not False
+
+
+def _header(*pieces: str):
+    """A header of plain runs, computed fields ("@NAME") and WordprocessingML ("<...")."""
+
+    def setup(document) -> None:
+        header = document.sections[0].header
+        header.is_linked_to_previous = False
+        paragraph = header.paragraphs[0]._p
+        for piece in pieces:
+            if piece.startswith("@"):
+                content = (
+                    _run('<w:fldChar w:fldCharType="begin"/>')
+                    + _run(f"<w:instrText> {piece[1:]} </w:instrText>")
+                    + _run('<w:fldChar w:fldCharType="separate"/>')
+                    + _text("3")
+                    + _run('<w:fldChar w:fldCharType="end"/>')
+                )
+            else:
+                content = piece if piece.startswith("<") else _text(piece)
+            for run in parse_xml(f"<w:p {_NAMESPACES}>{content}</w:p>"):
+                paragraph.append(run)
+
+    return setup
+
+
+@pytest.mark.parametrize(
+    ("pieces", "reported"),
+    [
+        pytest.param(("Secret",), True, id="own-words"),
+        pytest.param(("Secret ", "@PAGE"), True, id="own-words-and-a-page-number"),
+        pytest.param(("bod",), True, id="part-of-a-word-of-the-body"),
+        pytest.param(("Page ", "@PAGE", " of ", "@NUMPAGES"), False, id="page-number"),
+        pytest.param(("- ", "@PAGE", " -"), False, id="page-number-between-dashes"),
+        pytest.param(("@STYLEREF Title",), False, id="computed"),
+        pytest.param(("body",), False, id="words-of-the-body"),
+        pytest.param((), False, id="empty"),
+    ],
+)
+async def test_ad_316_a_header_is_reported_for_words_of_its_own(tmp_path, pieces, reported):
+    """AD-316: A header is reported only when it holds words the text does not."""
+    result = await _project(tmp_path, _para("The body text"), setup=_header(*pieces))
+    assert result.text == "The body text"
+    expected = ("headers_and_footers_not_extracted",) if reported else ()
+    assert result.projection_limitations == expected
+
+
+_TAB = "<w:r><w:tab/></w:r>"
+_ALIGNMENT_TAB = '<w:r><w:ptab w:relativeTo="margin" w:alignment="right" w:leader="none"/></w:r>'
+
+
+def _header_box(newer: str, older: str) -> str:
+    return _run(
+        f'<mc:AlternateContent><mc:Choice Requires="wps"><w:drawing>{_box(newer)}</w:drawing>'
+        f"</mc:Choice><mc:Fallback><w:pict>{_box(older)}</w:pict></mc:Fallback>"
+        "</mc:AlternateContent>"
+    )
+
+
+@pytest.mark.parametrize(
+    ("pieces", "reported"),
+    [
+        pytest.param(("body", _TAB, "Secret"), True, id="tab-own"),
+        pytest.param(("Secret", _TAB, "body"), True, id="own-tab"),
+        pytest.param(("body", _header_box(_para("Secret"), _para("body"))), True, id="box-own"),
+        pytest.param(("body", _run("<w:br/>"), "Secret"), True, id="own-words-after-a-line-break"),
+        pytest.param(("The", _TAB, "text"), False, id="tab-known"),
+        pytest.param(("The", _ALIGNMENT_TAB, "text"), False, id="ptab-known"),
+        pytest.param(("body", _TAB, "Page ", "@PAGE"), False, id="tab-page"),
+        pytest.param(
+            ("body", _header_box(_para("The") + _para("text"), _para("older"))),
+            False,
+            id="box-known",
+        ),
+        pytest.param(
+            ("body", f'<w:moveFrom w:id="1" w:author="A">{_text("Secret")}</w:moveFrom>'),
+            False,
+            id="moved",
+        ),
+        pytest.param(
+            ("body", f'<w:del w:id="1" w:author="A">{_text("Secret")}</w:del>'),
+            False,
+            id="deleted",
+        ),
+        pytest.param(
+            ("body ", f'<w:fldSimple w:instr=" STYLEREF Title ">{_text("Secret")}</w:fldSimple>'),
+            False,
+            id="computed-in-one-element",
+        ),
+    ],
+)
+async def test_ad_316_a_header_is_compared_part_by_part(tmp_path, pieces, reported):
+    """AD-316: Each piece between tabs, and each paragraph of a text box, stands by itself."""
+    result = await _project(tmp_path, _para("The body text"), setup=_header(*pieces))
+    expected = ("headers_and_footers_not_extracted",) if reported else ()
+    assert result.projection_limitations == expected
+
+
+async def test_ad_317_a_damaged_notes_part_is_reported(tmp_path):
+    """AD-317: A notes part that does not parse is reported and the body stands."""
+    result = await _project(
+        tmp_path,
+        _para("Body"),
+        setup=lambda document: _relate(document, RT.FOOTNOTES, "footnote", b"<w:footnotes"),
+    )
+    assert result.text == "Body"
+    assert result.projection_limitations == ("other_text_not_extracted",)
