@@ -11,7 +11,11 @@ import yaml
 
 import sage.mcp_init as mcp_init
 import sage.vault_source_binding as binding
-from sage.api.errors import PipelineWorkInFlightError, VaultMigrationInFlightError
+from sage.api.errors import (
+    DocumentNotFoundError,
+    PipelineWorkInFlightError,
+    VaultMigrationInFlightError,
+)
 from sage.app import create_app
 from sage.config import RetrievalHealthConfig, StackTransferConfig
 from sage.models.enums import SourceType
@@ -112,13 +116,17 @@ async def test_an_audit_judges_the_record_as_it_stands(
     stored, library, maintenance, ingestion_service
 ):
     """A file replaced with its record while the audit reads it is not a finding."""
+    library.open.clear()
     audit = asyncio.create_task(maintenance.verify_vault_source_files(check_hashes=True))
-    await library.reached("GET")
-    (path,) = library.items
-    library.items[path] = b"stamped"
-    await ingestion_service._store.update_document(
-        stored, {"stored_content_hash": digest(b"stamped")}, advance_version=False
-    )
+    try:
+        await library.reached("GET")
+        (path,) = library.items
+        library.items[path] = b"stamped"
+        await ingestion_service._store.update_document(
+            stored, {"stored_content_hash": digest(b"stamped")}, advance_version=False
+        )
+    finally:
+        library.open.set()
     report = await asyncio.wait_for(audit, LIMIT)
     assert report.entries == []
 
@@ -128,6 +136,37 @@ def damaged(stored, library):
     (path,) = library.items
     library.items[path] = b"damaged"
     return path
+
+
+async def test_an_audit_does_not_report_a_document_that_is_gone(
+    stored, damaged, library, maintenance, ingestion_service
+):
+    library.open.clear()
+    audit = asyncio.create_task(maintenance.verify_vault_source_files(check_hashes=True))
+    try:
+        await library.reached("GET")
+        await ingestion_service._store.remove_document(stored)
+    finally:
+        library.open.set()
+    report = await asyncio.wait_for(audit, LIMIT)
+    assert report.entries == []
+
+
+async def test_a_restore_of_a_document_that_went_while_it_waited_writes_nothing(
+    stored, damaged, library, maintenance, ingestion_service, tmp_path
+):
+    """The document is resolved first; another restore then has the turn."""
+    async with maintenance._restore_lock:
+        restore = asyncio.create_task(
+            outcome(maintenance.restore_vault_source_file(str(tmp_path / "held.md")))
+        )
+        async with asyncio.timeout(LIMIT):
+            while not maintenance._restore_lock._waiters:
+                await asyncio.sleep(0.005)
+        await ingestion_service._store.remove_document(stored)
+    result = await asyncio.wait_for(restore, LIMIT)
+    assert isinstance(result, DocumentNotFoundError)
+    assert (library.seen["PUT"], library.items[damaged]) == (0, b"damaged")
 
 
 async def test_a_restore_leaves_the_loop_free(stored, damaged, library, maintenance, tmp_path):
