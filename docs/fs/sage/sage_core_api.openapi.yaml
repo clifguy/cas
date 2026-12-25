@@ -820,7 +820,11 @@ paths:
             resident source no document here records, since there is no
             digest to hold the declaration to. Checked before the source is
             retained, so a refused call leaves no copy behind, and a
-            redeemed `transfer_token` stays redeemable.
+            redeemed `transfer_token` stays redeemable. Also returned when
+            the source file changed while it was being ingested:
+            `declared_sha256` is then the digest it had at first, and nothing
+            was ingested. Repeat the call once the file is no longer being
+            written.
 
             `invalid_vault_id`: `vault_id` is not a well-formed vault id.
 
@@ -11309,10 +11313,11 @@ components:
             `vault_migration_in_flight`, `vault_source_path_refused`,
             `vault_source_store_refused` and `vault_source_store_unavailable`.
             `source_digest_mismatch` reports a declared digest that does not match
-            the delivered bytes, before retention, including on dry runs.
-            Of these, `vault_migration_in_flight` and
-            `vault_source_store_unavailable` are the ones a later attempt at
-            the same file may succeed past.
+            the delivered bytes, before retention, including on dry runs, or a
+            file that changed while it was being ingested.
+            A later attempt at the same file may succeed past
+            `vault_migration_in_flight`, `vault_source_store_unavailable`
+            and a file that changed.
         detail:
           type: [object, "null"]
           additionalProperties: true

@@ -2729,6 +2729,7 @@ class SourceDigestMismatchError(SAGEError):
         transfer_id: str | None = None,
         source: str | None = None,
         declared_sha256: str | None = None,
+        changed: bool = False,
     ) -> None:
         detail: dict[str, str | None]
         if transfer_id is not None:
@@ -2738,6 +2739,17 @@ class SourceDigestMismatchError(SAGEError):
                 f"Deliver that file with the same token."
             )
             detail = {"transfer_id": transfer_id, "delivered_sha256": delivered_sha256}
+        elif changed:
+            message = (
+                f"{source} changed while it was being ingested: it had content hash "
+                f"{declared_sha256}, then {delivered_sha256}. Nothing was ingested; "
+                f"repeat the call once the file is no longer being written."
+            )
+            detail = {
+                "source": source,
+                "declared_sha256": declared_sha256,
+                "delivered_sha256": delivered_sha256,
+            }
         elif delivered_sha256 is None:
             message = (
                 f"{source} is resident in the vault's store with no recorded digest, so "

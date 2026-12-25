@@ -819,10 +819,11 @@ components:
             `vault_migration_in_flight`, `vault_source_path_refused`,
             `vault_source_store_refused` and `vault_source_store_unavailable`.
             `source_digest_mismatch` reports a declared digest that does not match
-            the delivered bytes, before retention, including on dry runs.
-            Of these, `vault_migration_in_flight` and
-            `vault_source_store_unavailable` are the ones a later attempt at
-            the same file may succeed past.
+            the delivered bytes, before retention, including on dry runs, or a
+            file that changed while it was being ingested.
+            A later attempt at the same file may succeed past
+            `vault_migration_in_flight`, `vault_source_store_unavailable`
+            and a file that changed.
         detail:
           type: [object, "null"]
           additionalProperties: true

@@ -485,11 +485,15 @@ def _refuse_retention_as(source: str) -> Iterator[None]:
     own spelling -- and they keep separate codes, having separate remedies:
     rewrite the path, or resolve something at the store.
     """
-    from sage.vault_source_binding import VaultRootEscapeError
+    from sage.vault_source_binding import SourceChangedError, VaultRootEscapeError
 
     try:
         with report_refusal_as(source):
             yield
+    except SourceChangedError as exc:
+        raise SourceDigestMismatchError(
+            exc.found, source=source, declared_sha256=exc.hashed, changed=True
+        ) from exc
     except VaultRootEscapeError as exc:
         raise VaultSourcePathRefusedError(source, str(exc)) from exc
 
@@ -2668,6 +2672,14 @@ class IngestionService:
                 )
                 retained = True
 
+        # Whether the file projected below is the very file hashed above, and not
+        # a copy of it: a file of the vault's own tree, however the caller named it.
+        in_place = (
+            not resident
+            and vault_source_store.has_local_tree
+            and (storage_root / vault_relative).resolve() == source_path.resolve()
+        )
+
         # Stage 1: Projection (synchronous). Merge vault-level adapter config
         # with the per-request config; per-request keys override vault keys
         # on collision. The vault's adapter_defaults entry is the authority
@@ -2684,6 +2696,15 @@ class IngestionService:
                     adapter, project_path, merged_config, source_hash=delivered_hash
                 )
                 retained_source_size = project_path.stat().st_size
+        projected_hash = canonicalize_sha256(projection.content_hash)
+        if in_place and projected_hash != delivered_hash:
+            # No copy was made of it, so only the projection's own read can tell.
+            raise SourceDigestMismatchError(
+                projected_hash,
+                source=reported_source,
+                declared_sha256=delivered_hash,
+                changed=True,
+            )
 
         # Resolve tier3_metadata with caller-precedence over adapter
         # extraction (CAS-ADR-021). The markdown adapter may surface

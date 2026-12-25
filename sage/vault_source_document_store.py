@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import contextlib
 import hashlib
+import logging
 import math
 import time
 from collections.abc import Callable, Iterator
@@ -38,6 +39,8 @@ from urllib.parse import quote
 import httpx
 
 from sage.config import StackDocumentStoreConfig
+
+logger = logging.getLogger(__name__)
 
 # Microsoft Graph v1.0 service root. Not an environment URL: it is the fixed,
 # worldwide Graph endpoint, identical across tenants.
@@ -63,6 +66,10 @@ _TRANSIENT_STATUSES = frozenset({429, 503, 504})
 # ``PUT``: the same codes against an item path say the item is missing or
 # conflicted, which retrying does not fix.
 _SESSION_GONE_STATUSES = frozenset({404, 409, 410})
+
+# The statuses that can answer a create-only upload because of its condition:
+# the name is taken (409, 412), or the condition itself was not understood (400).
+_CONDITION_STATUSES = frozenset({400, 409, 412})
 
 # Read size for streamed source hashing, so a large source is never loaded whole
 # into memory to compute its digest. Matches the filesystem binding's chunk size.
@@ -482,8 +489,16 @@ class SharePointGraphClient:
         self._require_content(resp, "read source", target)
         return resp.content
 
-    def upload_source(self, vault_id: str, source_path: str, source_file: Path) -> None:
+    def upload_source(
+        self, vault_id: str, source_path: str, source_file: Path, *, new: bool = False
+    ) -> bool:
         """Create or replace a retained source's bytes, streamed from ``source_file``.
+
+        With ``new`` the store is asked to create the item and never to replace
+        one, and the answer is False when something already has the name. The
+        item's own metadata settles that, not the status the store refused with.
+        A store that does not take the condition is sent the file without it,
+        once the name has been seen to be free.
 
         The file is never held whole. At or below the session threshold it is
         one ``PUT`` to the content endpoint with the file as a fixed-length
@@ -497,17 +512,36 @@ class SharePointGraphClient:
         temp-and-rename emulation is needed (SAGE is the sole writer).
         """
         size = source_file.stat().st_size
-        target = f"{vault_id}/{source_path}"
-        with _source_request("write source", target):
-            if size > _UPLOAD_SESSION_THRESHOLD_BYTES:
-                self._upload_through_session(vault_id, source_path, source_file, size)
-            else:
-                self._upload_in_one_request(vault_id, source_path, source_file, size)
+        send = (
+            self._upload_through_session
+            if size > _UPLOAD_SESSION_THRESHOLD_BYTES
+            else self._upload_in_one_request
+        )
+        with _source_request("write source", f"{vault_id}/{source_path}"):
+            if not new:
+                send(vault_id, source_path, source_file, size, "replace")
+                return True
+            try:
+                send(vault_id, source_path, source_file, size, "fail")
+            except SourceStoreRefusalError as refusal:
+                if refusal.status not in _CONDITION_STATUSES:
+                    raise
+                if self.source_item(vault_id, source_path) is not None:
+                    return False
+                if refusal.status != 400:
+                    raise
+                logger.warning(
+                    "the document store did not take a create-only upload; sending %s "
+                    "without the condition",
+                    source_path,
+                )
+                send(vault_id, source_path, source_file, size, "replace")
+        return True
 
     def _upload_in_one_request(
-        self, vault_id: str, source_path: str, source_file: Path, size: int
+        self, vault_id: str, source_path: str, source_file: Path, size: int, conflict: str
     ) -> None:
-        """Replace a retained source with one ``PUT``, retried once when throttled."""
+        """Write a retained source with one ``PUT``, retried once when throttled."""
         target = f"{vault_id}/{source_path}"
         # The retry is local rather than through ``_request`` because the body
         # is a generator: a retry must open the file again, not replay a stream
@@ -515,6 +549,8 @@ class SharePointGraphClient:
         # explicitly so the streamed body goes up fixed-length rather than
         # chunked, which the simple upload does not accept.
         url = self._content_url(vault_id, *source_path.split("/"))
+        if conflict != "replace":
+            url = f"{url}?@microsoft.graph.conflictBehavior={conflict}"
         for attempt in range(2):
             headers = {
                 "Authorization": f"Bearer {self._token_provider()}",
@@ -531,14 +567,14 @@ class SharePointGraphClient:
             return
 
     def _upload_through_session(
-        self, vault_id: str, source_path: str, source_file: Path, size: int
+        self, vault_id: str, source_path: str, source_file: Path, size: int, conflict: str
     ) -> None:
-        """Replace a retained source through an upload session, fragment by fragment."""
+        """Write a retained source through an upload session, fragment by fragment."""
         target = f"{vault_id}/{source_path}"
         resp = self._request(
             "POST",
             f"{self._item_url(vault_id, *source_path.split('/'))}:/createUploadSession",
-            json={"item": {"@microsoft.graph.conflictBehavior": "replace"}},
+            json={"item": {"@microsoft.graph.conflictBehavior": conflict}},
         )
         if resp.status_code >= 400:
             self._fail(resp, "write source", target)

@@ -199,7 +199,11 @@ def _codes_and_tags_conflict(
             "resident source no document here records, since there is no "
             "digest to hold the declaration to. Checked before the source is "
             "retained, so a refused call leaves no copy behind, and a "
-            "redeemed `transfer_token` stays redeemable.",
+            "redeemed `transfer_token` stays redeemable. Also returned when "
+            "the source file changed while it was being ingested: "
+            "`declared_sha256` is then the digest it had at first, and nothing "
+            "was ingested. Repeat the call once the file is no longer being "
+            "written.",
         ),
         404: {
             "model": ErrorResponse,
