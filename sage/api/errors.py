@@ -2180,7 +2180,8 @@ class ProcessingAllowanceUnavailableError(SAGEError):
             "processing_allowance_unavailable",
             (
                 f"The {allowance} allowance of document {document_id!r} "
-                f"{self._CAUSES[reason]}. Nothing was changed. {remedy}"
+                f"{self._CAUSES[reason]}. The document's content and "
+                f"metadata were not changed. {remedy}"
             ),
             409,
             {"document_id": document_id, "allowance": allowance, "reason": reason},

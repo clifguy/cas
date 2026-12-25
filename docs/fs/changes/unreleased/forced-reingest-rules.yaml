@@ -20,6 +20,11 @@ summary: >-
   after it was stored gets the same answer. An ingest whose document other work takes over after it
   was written returns that document. Each of these used to end in an internal error, a refusal naming
   a processing allowance, or a second document.
+  A forced re-ingest is judged against the document as it is when the call writes it, for its
+  doc_type, lifecycle state, typed metadata, tags and processing allowance. An edit that lands first
+  is kept or decides the refusal, where it used to be overwritten, and other work accepted meanwhile
+  makes the call check again, where the document used to end failed. A call that loses the document
+  to other work before each of three writes is refused as vault_source_store_unavailable.
   The refusals ship without a prior deprecation under the data-integrity exemption.
 for_callers: >-
   On every ingest, give one string for any metadata key except tags and codes, and omit doc_type or
@@ -30,8 +35,12 @@ for_callers: >-
   are to be replaced; an empty one clears them. On a forced re-ingest document_not_found can mean
   that the document went missing after the call selected it, and none was created in its place. A new
   document removed just after it was stored gets the same answer. The pipeline_status of a returned
-  document can show work that another call queued. These refusals ship without a deprecation period
-  under the data-integrity exemption.
+  document can show work that another call queued. On a forced re-ingest
+  lifecycle_state_not_applicable and processing_allowance_unavailable are judged when the call
+  writes, so a call that was valid when it was sent can still get them. There
+  vault_source_store_unavailable can also mean that other work kept changing the document: the call
+  did not change the document's content or metadata, and the same call may be sent again. These
+  refusals ship without a deprecation period under the data-integrity exemption.
 exemption:
   kind: data-integrity
   reason: >-

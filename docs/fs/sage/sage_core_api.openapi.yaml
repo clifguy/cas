@@ -925,8 +925,9 @@ paths:
 
             `processing_allowance_unavailable`: `force: true` and the
             document's embedding or abstract allowance was opened for another
-            adapter version, vault default configuration or limit. The document is
-            unchanged; `recompute_pipeline` with a `reprocessing_decision`
+            adapter version, vault default configuration or limit, judged as the
+            document is when the call writes it. The document's content and
+            metadata are unchanged; `recompute_pipeline` with a `reprocessing_decision`
             continues. A `config` with another effect is not refused: it opens a fresh
             allowance. Detail carries `document_id`, `allowance` and
             `reason`.
@@ -935,7 +936,8 @@ paths:
             `lifecycle_state_not_applicable`: `force: true` would change
             the existing document's `doc_type` while it holds a lifecycle
             state whose `doc_types` excludes the new doc_type; transition
-            it to a state the new doc_type holds first.
+            it to a state the new doc_type holds first. Both are read as the call
+            writes the document.
 
 
             `supersede_target_not_active`: `predecessor_id` was set but
@@ -1067,7 +1069,10 @@ paths:
             `vault_source_store_unavailable`: the vault-source store declined to
             serve the operation just now -- throttling, a transient backend
             signal, an upload session it expired. The same request may succeed
-            on a later attempt.
+            on a later attempt. A `force: true` re-ingest also answers this when
+            other work on the document was accepted before each of its writes:
+            the document's content and metadata were not changed, and the same
+            call may be retried.
           content:
             application/json:
               schema:

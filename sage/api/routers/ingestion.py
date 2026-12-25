@@ -267,7 +267,8 @@ def _codes_and_tags_conflict(
                 "`source_type`.\n\n"
                 "`processing_allowance_unavailable`: `force: true` and the "
                 "document's embedding or abstract allowance was opened for another "
-                "adapter version, vault default configuration or limit. The document is "
+                "adapter version, vault default configuration or limit, judged as the document "
+                "is when the call writes it. The document's content and metadata are "
                 "unchanged; `recompute_pipeline` with a `reprocessing_decision` "
                 "continues. A `config` with another effect is not refused: it opens a fresh "
                 "allowance. Detail carries `document_id`, `allowance` and "
@@ -275,7 +276,8 @@ def _codes_and_tags_conflict(
                 "`lifecycle_state_not_applicable`: `force: true` would change "
                 "the existing document's `doc_type` while it holds a lifecycle "
                 "state whose `doc_types` excludes the new doc_type; transition "
-                "it to a state the new doc_type holds first.\n\n"
+                "it to a state the new doc_type holds first. Both are read as the call "
+                "writes the document.\n\n"
                 "`supersede_target_not_active`: `predecessor_id` was set but "
                 "the vault's lifecycle transition table does not permit "
                 "`supersede` from the predecessor's current state. Detail "
@@ -378,7 +380,9 @@ def _codes_and_tags_conflict(
                 "`vault_source_store_unavailable`: the vault-source store declined to "
                 "serve the operation just now -- throttling, a transient backend "
                 "signal, an upload session it expired. The same request may succeed "
-                "on a later attempt."
+                "on a later attempt. A `force: true` re-ingest also answers this when other "
+                "work on the document was accepted before each of its writes: the document's "
+                "content and metadata were not changed, and the same call may be retried."
             ),
         },
     },
