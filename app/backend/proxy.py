@@ -20,23 +20,33 @@ from starlette.background import BackgroundTask
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from app.backend.auth.dependencies import require_session
+from app.backend.auth.sage_client import EVENT_STREAM_READ_SECONDS
 from app.backend.auth.session_store import Session
 from app.backend.transport import SageTransport
 from sage.api.errors import SAGEError
 
 router = APIRouter(tags=["proxy"])
 
-# The proxied routes whose response is relayed as a stream, each a method and a
-# full-path match: SAGE's raw source-byte delivery, whose payload can exceed any
+# The proxied routes whose response is relayed as a stream, each a method, a
+# full-path match and how long the response may be silent (None for the client's
+# own limit): SAGE's raw source-byte delivery, whose payload can exceed any
 # sensible in-memory buffer, and the two operations that answer with an event
-# stream, whose progress events must reach the SPA as they are emitted. Any
-# other route, or another method on one of these paths, keeps the buffered
-# forward, so a route that merely resembles one of these must opt in
-# deliberately.
-_STREAMED_ROUTES: tuple[tuple[str, re.Pattern[str]], ...] = (
-    ("GET", re.compile(r"^/sage_vaults/[^/]+/documents/[^/]+/content$")),
-    ("POST", re.compile(r"^/sage_vaults/[^/]+/documents:batch$")),
-    ("POST", re.compile(r"^/sage_vaults/[^/]+/maintenance/reabstract-deferred$")),
+# stream, whose progress events must reach the SPA as they are emitted and whose
+# next event waits on one document's processing. Any other route, or another
+# method on one of these paths, keeps the buffered forward, so a route that
+# merely resembles one of these must opt in deliberately.
+_STREAMED_ROUTES: tuple[tuple[str, re.Pattern[str], float | None], ...] = (
+    ("GET", re.compile(r"^/sage_vaults/[^/]+/documents/[^/]+/content$"), None),
+    (
+        "POST",
+        re.compile(r"^/sage_vaults/[^/]+/documents:batch$"),
+        EVENT_STREAM_READ_SECONDS,
+    ),
+    (
+        "POST",
+        re.compile(r"^/sage_vaults/[^/]+/maintenance/reabstract-deferred$"),
+        EVENT_STREAM_READ_SECONDS,
+    ),
 )
 
 # Request headers forwarded upstream; every other header stays here. The
@@ -149,13 +159,11 @@ async def _forward_to_sage(
         if key.lower() in _FORWARDED_REQUEST_HEADERS
     }
     body = await request.body()
-    if any(
-        request.method == method and pattern.fullmatch(upstream_path)
-        for method, pattern in _STREAMED_ROUTES
-    ):
-        return await _stream_from_sage(
-            upstream_path, request, transport, session, forwarded_headers, body
-        )
+    for method, pattern, read_timeout in _STREAMED_ROUTES:
+        if request.method == method and pattern.fullmatch(upstream_path):
+            return await _stream_from_sage(
+                upstream_path, request, transport, session, forwarded_headers, body, read_timeout
+            )
     try:
         sage_response = await transport.request(
             request.method,
@@ -204,6 +212,7 @@ async def _stream_from_sage(
     session: Session,
     forwarded_headers: dict[str, str],
     body: bytes,
+    read_timeout: float | None,
 ) -> StreamingResponse:
     """Relay one SAGE response chunk-by-chunk as it arrives, never buffering it.
 
@@ -224,6 +233,7 @@ async def _stream_from_sage(
             params=request.query_params.multi_items(),
             headers=forwarded_headers,
             content=body or None,
+            read_timeout=read_timeout,
         )
     except httpx.TimeoutException as exc:
         raise SAGEError(

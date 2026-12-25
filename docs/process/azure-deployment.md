@@ -736,6 +736,32 @@ touching the network; the script header documents every parameter and seam. A
 non-zero exit means at least one layer failed — read the matrix, fix the layer,
 redeploy, and re-run.
 
+## Long batches and the gateway
+
+A batch upload and a run that regenerates deferred abstracts each answer with one
+event stream that stays open until the run ends. On a hosted deployment that
+stream passes through API Management, where a client has been seen to lose its
+connection after about four minutes. Azure documents a four-minute limit on an idle
+connection and [no support for long-running connections in the Consumption tier](https://learn.microsoft.com/azure/api-management/how-to-server-sent-events),
+which is the default of `apimSku`. The gateway policy leaves response buffering at
+its default, so small events can also arrive late or together.
+
+SAGE treats a dropped connection as a client that has left, and so does the browser
+backend, which stays connected through a silence longer than the gateway allows:
+
+- **Batch upload.** The file in progress is finished. The files after it are not
+  started. Links between the files already stored are made if the request asked for
+  them. Send the same files again: a file already stored is recognized by its content
+  and reported as `duplicate_content`, not stored twice.
+- **Deferred abstracts.** The document in progress is finished and no other is
+  started. Start the run again: it takes up the documents still waiting.
+
+If the gateway does not pass the loss on, SAGE cannot see it and finishes the whole
+run. Sending the files again is right in that case too.
+
+There is no operation that reports a run's outcome afterwards. Read the documents
+themselves, or keep each hosted batch short enough to finish inside the limit.
+
 ## Deletion protection
 
 The durable state the profile cannot reconstruct is the Postgres server's. The
