@@ -259,10 +259,39 @@ async def test_an_ingest_that_starts_after_the_config_commit_defers_the_reload(
     assert not isinstance(result, BaseException), result
     assert response.status == "updated"
     assert config_writes == ["test_vault"]
-    assert any("reload_vault" in warning for warning in response.warnings)
+    assert response.warnings == [
+        "stored; call reload_vault when the running ingest or recompute call returns"
+    ]
     assert vaults["test_vault"] is old
     await service.reload_vault("test_vault")
     assert vaults["test_vault"].config.vault.name == "Renamed"
+
+
+async def test_a_call_that_starts_as_the_services_are_replaced_uses_the_new_ones(
+    registry,  # noqa: F811
+    monkeypatch,
+):
+    """Nothing runs between the last check and the replacement."""
+    service, vaults = registry
+    old = vaults["test_vault"]
+    initialize, arrived, held = mcp_init.initialize_services, [], contextlib.ExitStack()
+
+    def arrive():
+        arrived.append(vaults["test_vault"])
+        held.enter_context(arrived[0].ingestion_service.hold_services())
+
+    async def building(*args, **kwargs):
+        built = await initialize(*args, **kwargs)
+        asyncio.get_running_loop().call_soon(arrive)
+        return built
+
+    monkeypatch.setattr(mcp_init, "initialize_services", building)
+    with held:
+        await service.reload_vault("test_vault")
+        while not arrived:
+            await asyncio.sleep(0)
+        assert arrived == [vaults["test_vault"]]
+        assert arrived[0] is not old
 
 
 async def test_queued_work_still_settles_as_interrupted(registry, source, monkeypatch):  # noqa: F811
