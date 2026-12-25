@@ -508,12 +508,11 @@ async def test_overlapping_batches_leave_one_chain(vault, tmp_path, monkeypatch,
 
 
 @pytest.fixture
-async def other_process(vault):
+async def other_process(vault, pg_dsn):
     """The same vault as a second server holds it: its own pool, store, locks and services."""
     async with vault.graph_store._pool.connection() as conn:
         [path] = await (await conn.execute("SHOW search_path")).fetchone()
-        dsn = conn.info.dsn
-    pool = pool_from_conninfo(dsn, search_path=path)
+    pool = pool_from_conninfo(pg_dsn, search_path=path)
     await pool.open()
     store = PostgresGraphStore(pool)
     await store.initialize()
