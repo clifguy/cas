@@ -17,8 +17,10 @@ from sage.mcp_server import _vaults
 from sage.models.schemas import IngestRequest, canonicalize_sha256
 from sage.services import transfer
 from sage.source_adapters.audio_video_adapter import AudioAdapter
-from sage.source_adapters.base import SourceReadError
+from sage.source_adapters.base import SourceReadError, check_zip_package
+from sage.source_adapters.docx_adapter import DocxAdapter
 from sage.source_adapters.image_adapter import ImageAdapter
+from sage.source_adapters.pptx_adapter import PptxAdapter
 from sage.source_adapters.structure import FactLimits, check_projection_work, source_facts
 from tests.sage.test_batch_ingest_endpoint import batch_app  # noqa: F401
 
@@ -219,27 +221,118 @@ async def test_a_path_that_names_no_file_is_a_missing_file(
     assert (response.status_code, response.json()["code"]) == (404, "source_file_not_found")
 
 
-@pytest.mark.parametrize("name", ["a.docx", "a.pptx", "a.xlsx"])
-@pytest.mark.parametrize("fault", [True, False], ids=["disk", "file"])
+_PACKAGES = ["a.docx", "a.dotx", "a.pptx", "a.potx", "a.xlsx"]
+
+
+@pytest.mark.parametrize("name", _PACKAGES)
+@pytest.mark.parametrize("nth", range(1, 10))
 async def test_a_disk_fault_reading_a_package_directory_is_not_an_unreadable_file(
-    vault_id, client, tmp_path, monkeypatch, name, fault
+    vault_id, client, tmp_path, monkeypatch, name, nth
 ):
-    """The standard library answers a failed read here as "not a zip file"."""
+    """From whichever read on the disk fails, no answer blames the file.
+
+    The standard library answers a failed read here as "not a zip file".
+    """
+    _structured(tmp_path / name)
+    opened = []
 
     class Broken(io.FileIO):
         def read(self, size=-1):
             raise OSError(errno.EIO, "Input/output error")
 
-    if fault:
-        _structured(tmp_path / name)
-        monkeypatch.setattr(zipfile, "io", _Io(Broken))
-    else:
-        (tmp_path / name).write_bytes(b"not a package" * 10)
+    def opening(file, mode="r", *args, **kwargs):
+        if mode != "rb":
+            return io.open(file, mode, *args, **kwargs)
+        opened.append(file)
+        return Broken(file) if len(opened) >= nth else io.open(file, mode, *args, **kwargs)
+
+    monkeypatch.setattr(zipfile, "io", _Io(opening))
     response = await client.post(
         f"/sage_vaults/{vault_id}/documents", json={"source": str(tmp_path / name)}
     )
-    assert response.status_code == (500 if fault else 400)
-    assert ("source_unreadable" in response.text) is not fault
+    assert "source_unreadable" not in response.text
+    assert response.status_code == (500 if len(opened) >= nth else 201)
+    assert opened or not name.endswith("xlsx")
+
+
+@pytest.mark.parametrize("name", _PACKAGES)
+async def test_a_file_that_is_no_package_is_unreadable(vault_id, client, tmp_path, name):
+    (tmp_path / name).write_bytes(b"PK\x03\x04 not a package" * 10)
+    response = await client.post(
+        f"/sage_vaults/{vault_id}/documents", json={"source": str(tmp_path / name)}
+    )
+    assert (response.status_code, response.json()["code"]) == (400, "source_unreadable")
+
+
+@pytest.mark.parametrize("name", ["a.docx", "a.pptx"])
+async def test_a_package_of_another_kind_is_refused_by_its_path(vault_id, client, tmp_path, name):
+    """The library's message names what it was given to open."""
+    _structured(tmp_path / name)
+    with zipfile.ZipFile(tmp_path / name) as package:
+        parts = {part: package.read(part) for part in package.namelist()}
+    types = "[Content_Types].xml"
+    parts[types] = parts[types].replace(b".main+xml", b".other+xml")
+    with zipfile.ZipFile(tmp_path / name, "w") as package:
+        for part, content in parts.items():
+            package.writestr(part, content)
+    response = await client.post(
+        f"/sage_vaults/{vault_id}/documents", json={"source": str(tmp_path / name)}
+    )
+    assert (response.status_code, response.json()["code"]) == (400, "source_unreadable")
+    assert "object at 0x" not in response.text
+    assert response.text.count(name) >= 2
+
+
+@pytest.mark.parametrize("fault", [True, False], ids=["disk", "library"])
+def test_a_package_read_blames_the_disk_only_for_an_error_with_a_number(
+    tmp_path, monkeypatch, fault
+):
+    """The standard library raises an ``OSError`` of its own for a short read."""
+    _structured(tmp_path / "a.xlsx")
+
+    class Broken(io.FileIO):
+        def read(self, size=-1):
+            raise (
+                OSError(errno.EIO, "Input/output error") if fault else OSError("Unknown I/O error")
+            )
+
+    monkeypatch.setattr(zipfile, "io", _Io(lambda file, *args, **kwargs: Broken(file)))
+    if fault:
+        with pytest.raises(ValueError, match="Input/output error"):
+            check_zip_package(tmp_path / "a.xlsx")
+    else:
+        check_zip_package(tmp_path / "a.xlsx")
+    with pytest.raises(ValueError) as failed:
+        check_projection_work(tmp_path / "a.xlsx", FactLimits())
+    assert isinstance(failed.value, SourceReadError) is not fault
+
+
+@pytest.mark.parametrize(
+    ("name", "read"),
+    [
+        ("a.docx", "a.docx"),
+        ("a.pptx", "a.pptx"),
+        ("a.dotx", "shadow.docx"),
+        ("a.potx", "shadow.pptx"),
+    ],
+)
+async def test_a_disk_fault_reading_a_whole_package_is_not_an_unreadable_file(
+    tmp_path, monkeypatch, name, read
+):
+    """The source, or the copy of a template made to open it."""
+    _structured(tmp_path / name)
+    real = Path.read_bytes
+
+    def broken(path):
+        if path.name == read:
+            raise OSError(errno.EIO, "Input/output error")
+        return real(path)
+
+    monkeypatch.setattr(Path, "read_bytes", broken)
+    adapter = DocxAdapter() if name.startswith("a.do") else PptxAdapter()
+    with pytest.raises((OSError, ValueError), match="Input/output error") as failed:
+        await adapter.project(tmp_path / name)
+    assert not isinstance(failed.value, SourceReadError)
 
 
 @pytest.mark.parametrize("number", [errno.EACCES, errno.EPERM, errno.ENOENT, errno.EISDIR])
@@ -322,7 +415,7 @@ class _Io:
     """The ``io`` module with another ``open``."""
 
     def __init__(self, opened):
-        self.open = lambda file, mode="r", *args, **kwargs: opened(file, "r")
+        self.open = opened
 
     def __getattr__(self, name):
         return getattr(io, name)
@@ -339,12 +432,21 @@ def _structured(path: Path) -> None:
 
     if path.suffix == ".xlsx":
         openpyxl.Workbook().save(path)
-    elif path.suffix == ".docx":
+    elif path.suffix in {".docx", ".dotx"}:
         docx.Document().save(path)
-    elif path.suffix == ".pptx":
+    elif path.suffix in {".pptx", ".potx"}:
         pptx.Presentation().save(path)
     else:
         path.write_text('{"a": 1}' if path.suffix == ".json" else "a,b\n1,2\n")
+    if path.suffix in {".dotx", ".potx"}:
+        kind = "document" if path.suffix == ".dotx" else "presentation"
+        with zipfile.ZipFile(path) as package:
+            parts = {name: package.read(name) for name in package.namelist()}
+        types = "[Content_Types].xml"
+        parts[types] = parts[types].replace(f"{kind}.main+xml".encode(), b"template.main+xml")
+        with zipfile.ZipFile(path, "w") as package:
+            for name, content in parts.items():
+                package.writestr(name, content)
 
 
 @pytest.mark.parametrize(

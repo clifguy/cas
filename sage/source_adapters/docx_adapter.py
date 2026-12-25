@@ -24,7 +24,9 @@ projection's limitations.
 
 A symbol is stored as a font and a character code. It is read as the character
 that font shows for the code, for Symbol, for the common marks of Wingdings, and
-for a font whose codes are Unicode; any other symbol is reported.
+for other fonts where the code is a Unicode one. A code that could be a letter's
+is read as the letter only in a font known to show it. Any other symbol is
+reported.
 
 Computes SHA-256 of raw file bytes for content_hash.
 """
@@ -50,6 +52,7 @@ from sage.adapters.interfaces import HEADING_PATH_SEPARATOR
 from sage.source_adapters.base import (
     AdapterConfigError,
     HeadingNode,
+    PackageBytes,
     ProjectionResult,
     SourceAdapter,
     SourceReadError,
@@ -972,7 +975,7 @@ class DocxAdapter(SourceAdapter):
         content_hash = hashlib.sha256(raw_bytes).hexdigest()
 
         is_template = source_path.suffix.lower() == ".dotx"
-        doc = self._open_document(source_path, is_template)
+        doc = self._open_document(source_path, raw_bytes, is_template)
         # A document part whose root is another element has no ``body`` to ask for.
         if getattr(doc.element, "body", None) is None:
             raise SourceReadError(f"Document has no body: {source_path}")
@@ -1189,7 +1192,7 @@ class DocxAdapter(SourceAdapter):
 
         return "\n".join(lines)
 
-    def _open_document(self, source_path: Path, is_template: bool) -> Document:
+    def _open_document(self, source_path: Path, raw_bytes: bytes, is_template: bool) -> Document:
         """Load a .docx or .dotx into a python-docx Document.
 
         python-docx rejects .dotx at load time because the main part's OPC
@@ -1198,10 +1201,11 @@ class DocxAdapter(SourceAdapter):
         the [Content_Types].xml entry. The body XML and all other parts are
         unchanged, so the rest of the adapter is unaffected.
         """
-        check_zip_package(source_path)
+        package = PackageBytes(raw_bytes, source_path)
+        check_zip_package(package)
         if not is_template:
             try:
-                return Document(str(source_path))
+                return Document(package)
             except Exception as exc:
                 # An OSError is this process failing to reach the file, not the file.
                 error = ValueError if isinstance(exc, OSError) else SourceReadError
@@ -1211,7 +1215,7 @@ class DocxAdapter(SourceAdapter):
         try:
             shadow = tmp_dir / "shadow.docx"
             try:
-                with zipfile.ZipFile(source_path, "r") as z_in:
+                with zipfile.ZipFile(package, "r") as z_in:
                     with zipfile.ZipFile(shadow, "w", zipfile.ZIP_DEFLATED) as z_out:
                         for item in z_in.namelist():
                             data = z_in.read(item)
@@ -1229,7 +1233,7 @@ class DocxAdapter(SourceAdapter):
                 error = ValueError if isinstance(exc, OSError) else SourceReadError
                 raise error(f"Failed to read document package {source_path}: {detail}") from exc
             try:
-                return Document(str(shadow))
+                return Document(PackageBytes(shadow.read_bytes(), shadow))
             except Exception as exc:
                 # The library names whichever file it was given, which on this
                 # branch is always the shadow. The branch is entered on the

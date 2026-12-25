@@ -5,7 +5,9 @@ projection (text with heading hierarchy) suitable for indexing.
 """
 
 import errno
+import io
 import re
+import zipfile
 from abc import ABC, abstractmethod
 from copy import deepcopy
 from dataclasses import dataclass, field
@@ -143,14 +145,18 @@ def is_disk_fault(exc: BaseException) -> bool:
     An error from the system carries its number; a library's own ``OSError``
     about malformed content does not. Some numbers are the source's all the
     same: those in :data:`UNREADABLE_SOURCE_ERRNOS`, and ``EINVAL``, which
-    answers a seek to a position the file itself gave. The package check reports
-    a system error as the cause of a plain ``ValueError``.
+    answers a seek to a position the file itself gave.
+
+    The error may stand behind another. The package check reports it as the cause
+    of a plain ``ValueError``. The standard library answers a failed read of a
+    package's directory with ``BadZipFile``, and leaves it only as the context.
     """
+    behind = exc.__context__ if isinstance(exc, zipfile.BadZipFile) else exc.__cause__
     return any(
         isinstance(error, OSError)
         and error.errno not in (None, errno.EINVAL)
         and error.errno not in UNREADABLE_SOURCE_ERRNOS
-        for error in (exc, exc.__cause__)
+        for error in (exc, behind)
     )
 
 
@@ -373,7 +379,22 @@ _MAX_MEMBER_RATIO = 100
 _RATIO_CHECKED_FROM_BYTES = 1024 * 1024
 
 
-def check_zip_package(path: Path) -> None:
+class PackageBytes(io.BytesIO):
+    """A package read whole, for a library to open without going back to the disk.
+
+    A library that opens a file itself reports a failed read as a bad package.
+    ``str`` gives the file's path, which the libraries put in their messages.
+    """
+
+    def __init__(self, raw: bytes, path: Path) -> None:
+        super().__init__(raw)
+        self._path = path
+
+    def __str__(self) -> str:
+        return str(self._path)
+
+
+def check_zip_package(path: "Path | PackageBytes") -> None:
     """Refuse a zip package whose declared sizes exceed the decompression limits.
 
     Reads only the archive's central directory, so the check costs nothing in
@@ -382,17 +403,14 @@ def check_zip_package(path: Path) -> None:
     readable zip archive passes, so the adapter's own open reports it as it
     always has; a failure to read the file is a plain ``ValueError``.
     """
-    import zipfile
-
     try:
         with zipfile.ZipFile(path) as archive:
             members = archive.infolist()
     except zipfile.BadZipFile as exc:
-        # The standard library answers a failed read of the directory with this
-        # too, and leaves the failure only as the context.
-        fault = exc.__context__
-        if fault is not None and is_disk_fault(fault):
-            raise ValueError(f"Failed to read package {path}: {fault}") from fault
+        if is_disk_fault(exc):
+            raise ValueError(
+                f"Failed to read package {path}: {exc.__context__}"
+            ) from exc.__context__
         return
     except OSError as exc:
         # This process failing to reach the file, not the file: a plain

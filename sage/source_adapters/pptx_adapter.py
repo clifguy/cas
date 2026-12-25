@@ -53,6 +53,7 @@ from pptx.oxml import parse_xml
 from sage.adapters.interfaces import HEADING_PATH_SEPARATOR
 from sage.source_adapters.base import (
     HeadingNode,
+    PackageBytes,
     ProjectionResult,
     SourceAdapter,
     SourceReadError,
@@ -321,7 +322,7 @@ def _slide_notes(slide) -> str:
     return frame.text.strip()
 
 
-def _open_presentation(source_path: Path) -> Presentation:
+def _open_presentation(source_path: Path, raw_bytes: bytes) -> Presentation:
     """Load a .pptx or .potx into a python-pptx Presentation.
 
     python-pptx rejects a template at load time because the main part's OPC
@@ -330,10 +331,11 @@ def _open_presentation(source_path: Path) -> Presentation:
     file with that one entry rewritten; every other part is untouched, so
     the rest of the adapter is unaffected.
     """
-    check_zip_package(source_path)
+    package = PackageBytes(raw_bytes, source_path)
+    check_zip_package(package)
     try:
-        with zipfile.ZipFile(source_path) as package:
-            content_types = package.read("[Content_Types].xml")
+        with zipfile.ZipFile(package) as archive:
+            content_types = archive.read("[Content_Types].xml")
     except (zipfile.BadZipFile, KeyError, OSError) as exc:
         # An OSError is this process failing to read the file, not the package.
         error = ValueError if isinstance(exc, OSError) else SourceReadError
@@ -341,7 +343,7 @@ def _open_presentation(source_path: Path) -> Presentation:
 
     if _POTX_MAIN_TYPE.encode("utf-8") not in content_types:
         try:
-            return Presentation(str(source_path))
+            return Presentation(package)
         except Exception as exc:
             error = ValueError if isinstance(exc, OSError) else SourceReadError
             raise error(f"Failed to open presentation {source_path}: {exc}") from exc
@@ -350,7 +352,7 @@ def _open_presentation(source_path: Path) -> Presentation:
     try:
         shadow = tmp_dir / "shadow.pptx"
         try:
-            with zipfile.ZipFile(source_path) as z_in:
+            with zipfile.ZipFile(package) as z_in:
                 with zipfile.ZipFile(shadow, "w", zipfile.ZIP_DEFLATED) as z_out:
                     for item in z_in.namelist():
                         data = z_in.read(item)
@@ -367,7 +369,7 @@ def _open_presentation(source_path: Path) -> Presentation:
             error = ValueError if isinstance(exc, OSError) else SourceReadError
             raise error(f"Failed to read presentation package {source_path}: {detail}") from exc
         try:
-            return Presentation(str(shadow))
+            return Presentation(PackageBytes(shadow.read_bytes(), shadow))
         except Exception as exc:
             # Names the caller's own file in the library's text as well as in the
             # prefix. The library names whichever file it was given, which on this
@@ -424,7 +426,7 @@ class PptxAdapter(SourceAdapter):
                 f"Presentation is not a readable OPC package (bad or truncated file): {source_path}"
             )
 
-        presentation = _open_presentation(source_path)
+        presentation = _open_presentation(source_path, raw_bytes)
 
         slides = list(presentation.slides)
         slide_count = len(slides)

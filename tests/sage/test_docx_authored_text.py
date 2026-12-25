@@ -9,7 +9,6 @@ from docx.opc.packuri import PackURI
 from docx.opc.part import Part
 from docx.oxml import parse_xml
 from docx.oxml.ns import nsdecls
-from pypdf._codecs.symbol import _symbol_encoding
 
 from sage.source_adapters import docx_adapter
 from sage.source_adapters.docx_adapter import DocxAdapter
@@ -494,6 +493,7 @@ async def test_ad_317_a_damaged_notes_part_is_reported(tmp_path):
         ("Wingdings", "F0E0", "\u2192"),
         ("Times New Roman", "2014", "\u2014"),
         ("Arial", "00B5", "\u00b5"),
+        ("Lucida Sans Unicode", "2212", "\u2212"),
     ],
 )
 async def test_ad_333_a_symbol_is_read_as_the_character_it_shows(tmp_path, font, char, shown):
@@ -516,6 +516,7 @@ async def test_ad_333_a_symbol_is_read_as_the_character_it_shows(tmp_path, font,
         ("Webdings", "F061"),
         ("ZapfDingbats", "0034"),
         ("SymbolMT", "006D"),
+        ("SymbolMT", "00B3"),
         ("Euclid Symbol", "006D"),
         ("Monotype Sorts", "006E"),
         ("", "0041"),
@@ -544,6 +545,8 @@ def test_ad_333_the_symbol_font_agrees_with_adobes_encoding():
     the second set of marks, which Unicode has since named, and its older
     choices for Delta, Omega and the angle brackets.
     """
+    from pypdf._codecs.symbol import _symbol_encoding
+
     named = {0x44: "\u0394", 0x57: "\u03a9", 0xE1: "\u27e8", 0xF1: "\u27e9"}
     named |= {0xBD: "\u23d0", 0xBE: "\u23af", 0xF4: "\u23ae"}
     named |= dict(zip((0xD2, 0xD3, 0xD4, 0xE2, 0xE3, 0xE4), "\u00ae\u00a9\u2122" * 2, strict=True))
