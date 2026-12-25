@@ -37,7 +37,12 @@ from tinytag import TinyTag
 
 from sage.models.schemas import MediaCaptureLocation, MediaProperties, MediaTrack
 from sage.source_adapters import _media_containers as containers
-from sage.source_adapters.base import ProjectionResult, SourceAdapter, SourceReadError
+from sage.source_adapters.base import (
+    ProjectionResult,
+    SourceAdapter,
+    SourceReadError,
+    is_disk_fault,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -427,6 +432,8 @@ class _RecordingAdapter(SourceAdapter):
                 None, self._describe, source_path, expected
             )
         except OSError as exc:
+            if is_disk_fault(exc):
+                raise
             raise SourceReadError(f"Failed to read recording {source_path}: {exc}") from exc
         return ProjectionResult(
             text="",

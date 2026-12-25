@@ -25,6 +25,7 @@ from typing import TYPE_CHECKING, Any, Awaitable, Callable, NoReturn
 from psycopg.errors import UniqueViolation
 
 from sage.api.errors import (
+    PipelineWorkInFlightError,
     Tier3UniqueActivationBlockedError,
     VaultAlreadyExistsError,
     VaultConfigValidationError,
@@ -244,11 +245,12 @@ class VaultRegistryService:
                 if await self._provisioner().read_vault_config(vault_id) is None:
                     await self._evict(vault_id)
                     logger.warning("Evicted vault %s: no stored configuration", vault_id)
-            except VaultMigrationInFlightError:
+            except (VaultMigrationInFlightError, PipelineWorkInFlightError) as exc:
                 logger.warning(
-                    "Vault %s has no stored configuration but "
-                    "migrate_vault is running on it; eviction deferred to a later listing",
+                    "Vault %s has no stored configuration but a call is running on it (%s); "
+                    "eviction deferred to a later listing",
                     vault_id,
+                    exc.code,
                 )
             except Exception:
                 logger.exception("Registry reconcile for vault %s failed; left in place", vault_id)
@@ -288,15 +290,16 @@ class VaultRegistryService:
         first so a concurrent lister that also hit the error path gets ``None``
         and does not double-close.
 
-        A vault on which ``migrate_vault`` is running is left in place: the
-        call raises ``VaultMigrationInFlightError`` before the pop, with no
-        await between the check and the pop, so the migration keeps the
-        storage it writes through and a later listing completes the eviction.
+        A vault on which ``migrate_vault``, an ingest or a recompute call is
+        running is left in place: the call raises ``VaultMigrationInFlightError``
+        or ``PipelineWorkInFlightError`` before the pop, with no await between
+        the check and the pop, so the running call keeps the storage it writes
+        through and a later listing or reload completes the eviction.
         """
         services = self._registry.get(vault_id)
         if services is None:
             return
-        services.ingestion_service.refuse_during_migration()
+        services.ingestion_service.refuse_replacement()
         self._registry.pop(vault_id, None)
         from sage.mcp_init import close_vault_services
 

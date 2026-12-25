@@ -740,11 +740,21 @@ redeploy, and re-run.
 
 A batch upload and a run that regenerates deferred abstracts each answer with one
 event stream that stays open until the run ends. On a hosted deployment that
-stream passes through API Management, where a client has been seen to lose its
-connection after about four minutes. Azure documents a four-minute limit on an idle
+stream passes through API Management. Azure documents a four-minute limit on an idle
 connection and [no support for long-running connections in the Consumption tier](https://learn.microsoft.com/azure/api-management/how-to-server-sent-events),
-which is the default of `apimSku`. The gateway policy leaves response buffering at
-its default, so small events can also arrive late or together.
+which is the default of `apimSku`. SAGE writes a line to the stream every 15 seconds
+while it works, so the stream is not idle. In a check of a hosted deployment on
+2026-12-25, one upload that ran for seven minutes was delivered whole. No longer run
+has been tried, and Azure promises none, so treat a longer one as a run that may lose
+its client.
+
+A call that answers only once, when its work is done, writes nothing meanwhile. Such
+a call is idle to the gateway, and a client has been seen to lose one after about four
+minutes.
+
+An event can arrive up to 15 seconds late at a client that accepts a compressed
+response: the end of an event is then held until SAGE writes again. Without
+compression the same events arrived at once, under the same gateway policy.
 
 SAGE treats a dropped connection as a client that has left, and so does the browser
 backend, which stays connected through a silence longer than the gateway allows:
@@ -760,7 +770,7 @@ If the gateway does not pass the loss on, SAGE cannot see it and finishes the wh
 run. Sending the files again is right in that case too.
 
 There is no operation that reports a run's outcome afterwards. Read the documents
-themselves, or keep each hosted batch short enough to finish inside the limit.
+themselves, or keep each hosted batch to a length that is known to be delivered.
 
 ## Deletion protection
 

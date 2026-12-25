@@ -17,10 +17,14 @@ templates by defined style and by auto-numbering.
 Text is read from paragraphs, tables, text boxes, footnotes and endnotes,
 whatever wraps them. Left out by rule, and not reported: tracked deletions and
 the origin of a move; placeholder prompts; generated tables of contents and
-lists of captions; pictures; symbol characters; the numbers and bullets of
-lists; and, in headers and footers, watermarks, page numbers, computed fields
-and phrases the document's text already has. Other content that is not read is
-named in the projection's limitations.
+lists of captions; pictures; the numbers and bullets of lists; and, in
+headers and footers, watermarks, page numbers, computed fields and phrases the
+document's text already has. Other content that is not read is named in the
+projection's limitations.
+
+A symbol is stored as a font and a character code. It is read as the character
+that font shows for the code, for Symbol, for the common marks of Wingdings, and
+for a font whose codes are Unicode; any other symbol is reported.
 
 Computes SHA-256 of raw file bytes for content_hash.
 """
@@ -28,7 +32,9 @@ Computes SHA-256 of raw file bytes for content_hash.
 import hashlib
 import re
 import shutil
+import sys
 import tempfile
+import unicodedata
 import zipfile
 from collections.abc import Iterator
 from datetime import datetime, timezone
@@ -385,6 +391,84 @@ _TRANSPARENT_BLOCK_WRAPPERS = frozenset({"sdt", "sdtContent", "customXml", "ins"
 # them: a line break or carriage return as a newline, a tab as a tab. A page or
 # column break has no text equivalent.
 _RUN_CHARACTER_ELEMENTS = {"tab": "\t", "ptab": "\t", "cr": "\n", "noBreakHyphen": "-"}
+# The characters the Symbol font shows for the codes from 0x20 and from 0xA0, as
+# Adobe's Symbol encoding gives them. "\0" marks a code with no character.
+_SYMBOL_FONT = {
+    first + offset: character
+    for first, characters in (
+        (0x20, " !\u2200#\u2203%&\u220b()\u2217+,\u2212./0123456789:;<=>?"),
+        (
+            0x40,
+            "\u2245\u0391\u0392\u03a7\u0394\u0395\u03a6\u0393\u0397\u0399\u03d1\u039a\u039b\u039c\u039d\u039f"
+            "\u03a0\u0398\u03a1\u03a3\u03a4\u03a5\u03c2\u03a9\u039e\u03a8\u0396[\u2234]\u22a5_",
+        ),
+        (
+            0x60,
+            "\0\u03b1\u03b2\u03c7\u03b4\u03b5\u03c6\u03b3\u03b7\u03b9\u03d5\u03ba\u03bb\u03bc\u03bd\u03bf"
+            "\u03c0\u03b8\u03c1\u03c3\u03c4\u03c5\u03d6\u03c9\u03be\u03c8\u03b6{|}\u223c",
+        ),
+        (
+            0xA0,
+            "\u20ac\u03d2\u2032\u2264\u2044\u221e\u0192\u2663\u2666\u2665\u2660\u2194\u2190\u2191\u2192\u2193"
+            "\u00b0\u00b1\u2033\u2265\u00d7\u221d\u2202\u2022\u00f7\u2260\u2261\u2248\u2026\u23d0\u23af\u21b5",
+        ),
+        (
+            0xC0,
+            "\u2135\u2111\u211c\u2118\u2297\u2295\u2205\u2229\u222a\u2283\u2287\u2284\u2282\u2286\u2208\u2209"
+            "\u2220\u2207\u00ae\u00a9\u2122\u220f\u221a\u22c5\u00ac\u2227\u2228\u21d4\u21d0\u21d1\u21d2\u21d3",
+        ),
+        (
+            0xE0,
+            "\u25ca\u27e8\u00ae\u00a9\u2122\u2211\u239b\u239c\u239d\u23a1\u23a2\u23a3\u23a7\u23a8\u23a9\u23aa"
+            "\0\u27e9\u222b\u2320\u23ae\u2321\u239e\u239f\u23a0\u23a4\u23a5\u23a6\u23ab\u23ac\u23ad",
+        ),
+    )
+    for offset, character in enumerate(characters)
+    if character != "\0"
+}
+# The marks of Wingdings that forms, lists and flow descriptions use.
+_WINGDINGS_FONT = {
+    0x20: " ",
+    0x6C: "\u25cf",
+    0x6E: "\u25a0",
+    0x6F: "\u25a1",
+    0xA7: "\u25aa",
+    0xA8: "\u25fb",
+    0xDF: "\u2190",
+    0xE0: "\u2192",
+    0xE1: "\u2191",
+    0xE2: "\u2193",
+    0xFB: "\u2717",
+    0xFC: "\u2713",
+    0xFD: "\u2612",
+    0xFE: "\u2611",
+}
+_PICTURE_FONT_CHARACTERS = {"symbol": _SYMBOL_FONT, "wingdings": _WINGDINGS_FONT}
+# Other fonts that show pictures for the codes of letters.
+_PICTURE_FONTS = re.compile(r"wingdings|webdings|(itc )?zapf ?dingbats|mt extra|marlett", re.I)
+
+
+def _symbol_character(symbol) -> str | None:
+    """The character a ``w:sym`` element shows, or ``None`` if it is not known.
+
+    Word stores the code of a picture font either as it is or moved to the
+    private use area, at 0xF000.
+    """
+    font = symbol.get(qn("w:font"), "").strip().lower()
+    code = symbol.get(qn("w:char"), "")
+    if not re.fullmatch(r"[0-9A-Fa-f]{1,6}", code):
+        return None
+    value = int(code, 16)
+    if font in _PICTURE_FONT_CHARACTERS:
+        shown = value - 0xF000 if 0xF000 <= value <= 0xF0FF else value
+        return _PICTURE_FONT_CHARACTERS[font].get(shown)
+    if value > sys.maxunicode or _PICTURE_FONTS.match(font):
+        return None
+    character = chr(value)
+    # Controls, surrogates, private use and unassigned codes name no character.
+    return None if unicodedata.category(character).startswith("C") else character
+
+
 _FALSE_ON_OFF_VALUES = frozenset({"0", "false", "off"})
 # Word names its table-of-contents paragraph styles "toc 1" to "toc 9", and
 # the style of a list of captions (figures, tables) "table of figures". Each
@@ -432,12 +516,12 @@ def _extract_paragraph_text(p_elem, found: _Found) -> str:
     the prompt is not text the document holds.
 
     Within a run, w:t text counts, and so do the elements that stand for
-    characters: tabs, line breaks and carriage returns, and non-breaking
-    hyphens. Everything else is skipped. That excludes w:instrText, so a
-    field's instruction is excluded while its cached display value (in w:t
-    runs between the separate and end markers) is included; it also excludes
-    drawings, whose text boxes are not paragraph text. ``found`` receives those
-    text boxes, and the notes the paragraph cites.
+    characters: tabs, line breaks and carriage returns, non-breaking hyphens,
+    and symbols whose character is known. Everything else is skipped. That
+    excludes w:instrText, so a field's instruction is excluded while its cached
+    display value (in w:t runs between the separate and end markers) is
+    included; it also excludes drawings, whose text boxes are not paragraph
+    text. ``found`` receives those text boxes, and the notes the paragraph cites.
     """
     parts: list[str] = []
     _collect_run_text(p_elem, parts, found)
@@ -452,7 +536,7 @@ def _collect_run_text(container, parts: list[str], found: _Found) -> None:
     """Append the text of runs in ``container``, entering run wrappers.
 
     A run contributes its w:t text and the characters its tab, break,
-    carriage-return and non-breaking-hyphen elements stand for. A content
+    carriage-return, non-breaking-hyphen and symbol elements stand for. A content
     control showing its placeholder is passed over. ``found`` also receives what
     the runs anchor outside the line: the text boxes and notes, in order.
     """
@@ -470,6 +554,10 @@ def _collect_run_text(container, parts: list[str], found: _Found) -> None:
                         parts.append("\n")
                 elif rc_tag in _RUN_CHARACTER_ELEMENTS:
                     parts.append(_RUN_CHARACTER_ELEMENTS[rc_tag])
+                elif rc_tag == "sym":
+                    if (character := _symbol_character(run_child)) is not None:
+                        parts.append(character)
+                        found.read.add(run_child)
                 elif rc_tag in ("footnoteReference", "endnoteReference"):
                     found.anchored.append(run_child)
                 elif rc_tag in ("AlternateContent", "drawing", "pict"):
@@ -507,7 +595,7 @@ class _Found:
     """What reading a document's text met, beside the text itself."""
 
     def __init__(self) -> None:
-        # The w:t elements read. Holding the elements keeps them comparable.
+        # The w:t and w:sym elements read. Holding the elements keeps them comparable.
         self.read: set = set()
         # Text boxes and note references of the paragraph being read.
         self.anchored: list = []
@@ -559,6 +647,7 @@ _UNREAD_ELEMENTS = {
 # Text that no rule leaves out and no reading reached, or a notes part that
 # cannot be parsed.
 _OTHER_TEXT = "other_text_not_extracted"
+_SYMBOLS = "symbols_not_extracted"
 
 # Elements that hold no text of the document as it reads now: what was deleted
 # or moved away, and properties.
@@ -597,6 +686,9 @@ def _unread(container, found: _Found, is_contents_entry) -> set[str]:
             elif tag == "t":
                 if child not in found.read and (child.text or "").strip():
                     kinds.add(_OTHER_TEXT)
+            elif tag == "sym":
+                if child not in found.read:
+                    kinds.add(_SYMBOLS)
             else:
                 stack.append(child)
     return kinds
@@ -672,6 +764,8 @@ def _own_parts(p_elem) -> Iterator[str]:
                 fields[-1] += element.text or ""
         elif tag == "t":
             parts[-1] += element.text or ""
+        elif tag == "sym":
+            parts[-1] += _symbol_character(element) or ""
         elif tag == "br":
             parts[-1] += " "
         elif _RUN_CHARACTER_ELEMENTS.get(tag) == "\t":
@@ -797,6 +891,8 @@ class _DocumentReader:
             kinds.update(
                 _UNREAD_ELEMENTS[tag] for e in elements if (tag := _local(e)) in _UNREAD_ELEMENTS
             )
+            if any(_local(e) == "sym" and _symbol_character(e) is None for e in elements):
+                kinds.add(_SYMBOLS)
             paragraphs = (element for element in elements if _local(element) == "p")
             for part in (part for paragraph in paragraphs for part in _own_parts(paragraph)):
                 if not re.search(rf"(?<!\w){re.escape(part)}(?!\w)", shown):
@@ -830,7 +926,8 @@ class DocxAdapter(SourceAdapter):
     # read is reported. A heading's number is the one Word shows, whether its
     # list is set on the paragraph or its style, and a numbered heading paragraph
     # with no text is not a heading.
-    VERSION = "0.8.0"
+    # 0.9.0: a symbol is read as the character its font shows, or reported.
+    VERSION = "0.9.0"
     EXTENSIONS = [".docx", ".dotx"]
 
     def check_config(self, config: dict | None) -> None:

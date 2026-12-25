@@ -30,10 +30,10 @@ from app.backend.auth.session_store import Session, SessionStore
 #: connection or an exhausted pool is a fast-fail condition, not a slow answer.
 _DEFAULT_TIMEOUT = httpx.Timeout(connect=5.0, read=30.0, write=30.0, pool=5.0)
 
-#: How long an event stream from SAGE may be silent. A gateway in front of SAGE
-#: drops a connection after about four minutes, and may hold small events back
-#: until then, so this sits above that limit: the gateway, not this client, is
-#: what cuts a long silence short.
+#: How long an event stream from SAGE may be silent. SAGE sends a line every
+#: 15 seconds while it works, so a longer silence means trouble on the way. A
+#: gateway in front of SAGE may drop a connection idle for four minutes. This sits
+#: above that limit: the gateway, not this client, is what cuts a silence short.
 EVENT_STREAM_READ_SECONDS = 300.0
 
 

@@ -43,6 +43,7 @@ from sage.source_adapters.base import (
     ProjectionResult,
     SourceAdapter,
     SourceReadError,
+    is_disk_fault,
     positive_int,
     redact_temp_base,
     respell_created_path,
@@ -449,6 +450,8 @@ def _extract(
         )
         return MediaProperties(media_type=media_type), [], ("max_pixels",)
     except (UnidentifiedImageError, OSError, ValueError) as exc:
+        if is_disk_fault(exc):
+            raise
         raise SourceReadError(f"Failed to read image {source_path}: {exc}") from exc
     with image:
         width, height = image.size
@@ -462,6 +465,8 @@ def _extract(
             # Later frames are otherwise neither decoded nor validated.
             frames = 1 if image.format == "MPO" else getattr(image, "n_frames", 1)
         except _DECODE_ERRORS as exc:
+            if is_disk_fault(exc):
+                raise
             raise SourceReadError(f"Failed to decode image {source_path}: {exc}") from exc
         properties = _properties(image, source_path)
         if not _tesseract_available():
@@ -505,6 +510,8 @@ class ImageAdapter(SourceAdapter):
         try:
             raw = source_path.read_bytes()
         except OSError as exc:
+            if is_disk_fault(exc):
+                raise
             raise SourceReadError(f"Failed to read image {source_path}: {exc}") from exc
         loop = asyncio.get_running_loop()
         properties, blocks, limitations = await loop.run_in_executor(

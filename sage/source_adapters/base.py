@@ -4,6 +4,7 @@ A source adapter reads a native file format and produces a structured
 projection (text with heading hierarchy) suitable for indexing.
 """
 
+import errno
 import re
 from abc import ABC, abstractmethod
 from copy import deepcopy
@@ -119,6 +120,22 @@ class SourceReadError(ValueError):
     not import its error hierarchy, so the translation to a public error happens at
     the service. A ``ValueError`` subclass, so nothing catching that type changes.
     """
+
+
+def is_disk_fault(exc: BaseException) -> bool:
+    """Whether a failed read is the system's error rather than the source's.
+
+    An error from the system carries its number; a library's own ``OSError``
+    about malformed content does not. Two numbers are not the system's fault:
+    ``EINVAL`` answers a seek to a position the file itself gave, and a file
+    that may not be read is refused as unreadable. The package check reports a
+    system error as the cause of a plain ``ValueError``.
+    """
+    return any(
+        isinstance(error, OSError)
+        and error.errno not in (None, errno.EINVAL, errno.EACCES, errno.EPERM)
+        for error in (exc, exc.__cause__)
+    )
 
 
 class AdapterConfigError(ValueError):

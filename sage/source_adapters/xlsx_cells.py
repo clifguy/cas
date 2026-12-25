@@ -15,7 +15,7 @@ from openpyxl.utils import get_column_letter
 from openpyxl.utils.exceptions import InvalidFileException
 from openpyxl.worksheet._reader import WorkSheetParser
 
-from sage.source_adapters.base import SourceReadError
+from sage.source_adapters.base import SourceReadError, is_disk_fault
 
 _NS = "{http://schemas.openxmlformats.org/spreadsheetml/2006/main}"
 
@@ -55,7 +55,7 @@ def cells(path: Path, metadata: dict | None = None) -> Iterator[WorkbookCell]:
     except OSError as exc:
         # openpyxl raises a bare OSError for a package with no workbook in it;
         # an error from the disk carries its number.
-        if exc.errno is not None:
+        if is_disk_fault(exc):
             raise
         raise SourceReadError(f"Cannot open workbook {path}: {exc}") from exc
     if metadata is not None:

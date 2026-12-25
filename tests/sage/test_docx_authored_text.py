@@ -32,6 +32,10 @@ def _text(words: str) -> str:
     return _run(f'<w:t xml:space="preserve">{words}</w:t>')
 
 
+def _symbol(font: str, char: str) -> str:
+    return _run(f'<w:sym w:font="{font}" w:char="{char}"/>')
+
+
 def _para(words: str = "MARK") -> str:
     return f"<w:p>{_text(words)}</w:p>"
 
@@ -289,6 +293,10 @@ UNREAD = {
         + "</w:p>",
         "other_text_not_extracted",
     ),
+    "symbol": (
+        f"<w:p>{_text('see ')}{_symbol('Webdings', 'F04A')}</w:p>",
+        "symbols_not_extracted",
+    ),
     "older-word-art": (
         f"<w:p>{_run('<w:pict><v:shape><v:textpath string="Sale"/></v:shape></w:pict>')}</w:p>",
         "other_text_not_extracted",
@@ -465,3 +473,87 @@ async def test_ad_317_a_damaged_notes_part_is_reported(tmp_path):
     )
     assert result.text == "Body"
     assert result.projection_limitations == ("other_text_not_extracted",)
+
+
+@pytest.mark.parametrize(
+    ("font", "char", "shown"),
+    [
+        ("Symbol", "F06D", "\u03bc"),
+        ("Symbol", "006D", "\u03bc"),
+        ("symbol", "f0b3", "\u2265"),
+        ("Symbol", "F0B0", "\u00b0"),
+        ("Symbol", "F020", " "),
+        ("Symbol", "F07E", "\u223c"),
+        ("Symbol", "F0A0", "\u20ac"),
+        ("Symbol", "F0FE", "\u23ad"),
+        ("Wingdings", "F0FE", "\u2611"),
+        ("Wingdings", "F0E0", "\u2192"),
+        ("Times New Roman", "2014", "\u2014"),
+        ("Arial", "00B5", "\u00b5"),
+    ],
+)
+async def test_ad_333_a_symbol_is_read_as_the_character_it_shows(tmp_path, font, char, shown):
+    """AD-333: A symbol stands in the text where the document shows it."""
+    block = f"<w:p>{_text('dose 5 ')}{_symbol(font, char)}{_text('g daily')}</w:p>"
+    result = await _project(tmp_path, block, _table(_row(_cell(block))))
+    line = f"dose 5 {shown}g daily"
+    assert result.text.splitlines()[0] == line
+    assert f"| {line} |" in result.text
+    assert result.projection_limitations == ()
+    assert result.projection_complete is not False
+
+
+@pytest.mark.parametrize(
+    ("font", "char"),
+    [
+        ("Symbol", "F0F0"),
+        ("Wingdings", "F021"),
+        ("Wingdings 2", "0050"),
+        ("Webdings", "F061"),
+        ("ZapfDingbats", "0034"),
+        ("MT Extra", "006C"),
+        ("House Icons", "F041"),
+        ("Arial", "0007"),
+        ("Arial", "D800"),
+        ("Arial", "FFFE"),
+        ("Arial", "110000"),
+        ("Arial", "-41"),
+        ("Arial", "zz"),
+        ("Arial", ""),
+    ],
+)
+async def test_ad_334_a_symbol_with_no_known_character_is_reported(tmp_path, font, char):
+    """AD-334: Rivals: dropping it in silence; reading the code as a letter."""
+    result = await _project(tmp_path, f"<w:p>{_text('a')}{_symbol(font, char)}{_text('b')}</w:p>")
+    assert result.text == "ab"
+    assert result.projection_limitations == ("symbols_not_extracted",)
+
+
+async def test_ad_334_a_deleted_symbol_is_not_reported(tmp_path):
+    """AD-334: What a tracked deletion removed is left out by rule."""
+    gone = _symbol("Webdings", "F04A")
+    result = await _project(
+        tmp_path, f'<w:p>{_text("Kept")}<w:del w:id="1" w:author="A">{gone}</w:del></w:p>'
+    )
+    assert (result.text, result.projection_limitations) == ("Kept", ())
+
+
+@pytest.mark.parametrize(
+    ("body", "char", "limitations"),
+    [
+        ("5 \u03bcg", "F06D", ()),
+        ("5 g", "F06D", ("headers_and_footers_not_extracted",)),
+        ("5 g", "F0F0", ("symbols_not_extracted",)),
+    ],
+    ids=["repeated", "own", "unknown"],
+)
+async def test_ad_335_a_header_is_compared_with_its_symbols(tmp_path, body, char, limitations):
+    """AD-335: Rival: reading "5 g" in the header, which the body then seems to repeat."""
+
+    def header(document):
+        paragraph = document.sections[0].header.paragraphs[0]._p
+        for xml in (_text("5 "), _symbol("Symbol", char), _text("g")):
+            paragraph.append(parse_xml(xml.replace("<w:r>", f"<w:r {W}>", 1)))
+
+    result = await _project(tmp_path, _para(body), setup=header)
+    assert result.projection_limitations == limitations

@@ -4831,3 +4831,29 @@ the reports: a document in which nothing was left unread stays complete.
 **Precondition:** A page whose text can be read and whose line positions cannot, or do not match the text, holding a NUL and an undecoded character; a page with a line that is only a NUL; a scan of two pages with an entry for each; a scanned page with two entries at places on it; and a typed and a blank page with an entry for each, whose line positions cannot be read.
 
 **Expected:** The page keeps its text, without the NUL and with the character decoded, and its first entry has it. It is not reported as unread. The line of a NUL moves no place. The scans' entries have the text recognition gave for their pages and places. The blank page is not reported either, and its entry has no text.
+
+### TEST-SAGE-AD-333: A symbol is read as the character it shows
+
+**Artifact:** `_symbol_character`, `DocxAdapter.project`
+**Category:** text extraction
+**Precondition:** A paragraph and a table cell with a symbol between two runs: from Symbol, with its code as it is and moved to the private use area; from Wingdings; and from fonts whose codes are Unicode.
+
+**Expected:** The character the font shows stands in the text at that place. The projection is complete, with no limitation.
+
+**Rationale:** The symbol was dropped and the document reported complete, so a dose in micrograms read as one in grams.
+
+### TEST-SAGE-AD-334: A symbol with no known character is reported
+
+**Artifact:** `_symbol_character`, `_unread`
+**Category:** coverage
+**Precondition:** A symbol from a picture font that is not mapped, whose code is that of a letter or in the private use area; a code its font does not use; a control, a surrogate, an unassigned code, one past the last character, one that is not hexadecimal, and none; and a symbol in a tracked deletion.
+
+**Expected:** The text around the symbol is kept and `symbols_not_extracted` is reported, alone. The deleted symbol is not reported.
+
+### TEST-SAGE-AD-335: A header is compared with its symbols
+
+**Artifact:** `_own_parts`, `_DocumentReader.limitations`
+**Category:** coverage
+**Precondition:** A header that holds a symbol, over a body that repeats the header's words with the symbol, or without it; and a header whose symbol has no known character.
+
+**Expected:** The first is not reported. The second is reported as `headers_and_footers_not_extracted`, the third as `symbols_not_extracted`.

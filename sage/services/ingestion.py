@@ -772,11 +772,37 @@ _PATH_BOUND_READ_FAULTS: tuple[type[OSError], ...] = (
 )
 
 
-#: The file errors that say the named source is missing, is a directory, or may
-#: not be read.
+#: The file errors that say the named source is missing, is a directory, may not
+#: be read, or has a path no file can have.
 _UNREADABLE_SOURCE_ERRNOS: frozenset[int] = frozenset(
-    {errno.ENOENT, errno.ENOTDIR, errno.EISDIR, errno.EACCES, errno.EPERM}
+    {
+        errno.ENOENT,
+        errno.ENOTDIR,
+        errno.EISDIR,
+        errno.EACCES,
+        errno.EPERM,
+        errno.ELOOP,
+        errno.ENAMETOOLONG,
+    }
 )
+
+
+def _is_present(path: Path) -> bool:
+    """Whether ``path`` names something, raising where the disk cannot say.
+
+    ``Path.exists`` answers ``False`` to every error, which would report a fault
+    of this server's disk as a missing file.
+    """
+    try:
+        path.stat()
+    except OSError as exc:
+        if exc.errno in _UNREADABLE_SOURCE_ERRNOS:
+            return False
+        raise
+    except ValueError:
+        # A path holding a null character.
+        return False
+    return True
 
 
 def _hash_delivered_source(source_path: Path, reported_source: str) -> str:
@@ -2552,7 +2578,7 @@ class IngestionService:
                 # External file import: copy the caller's file into the vault,
                 # retaining it on the active profile's store (BH-053 through
                 # BH-057) so the copy is binding-agnostic.
-                if not source_input.exists():
+                if not _is_present(source_input):
                     raise SourceFileNotFoundError(reported_source)
                 source_path = source_input.resolve()
                 delivered_hash = await run_source_work(
@@ -3540,7 +3566,7 @@ class IngestionService:
         source_path: Path | None = None
         delivered_hash: str | None = None
         if source_input.is_absolute():
-            if not source_input.exists():
+            if not _is_present(source_input):
                 raise SourceFileNotFoundError(reported_source)
             source_path = source_input.resolve()
             delivered_hash = await run_source_work(
@@ -5399,7 +5425,7 @@ class IngestionService:
         resolved = resolve_and_assert_within_root(
             storage_root / source, storage_root, display=reported_source
         )
-        return resolved if resolved.exists() else None
+        return resolved if _is_present(resolved) else None
 
     @contextlib.asynccontextmanager
     async def _project_source(
@@ -5417,7 +5443,7 @@ class IngestionService:
         """
         vault_id = self._config.vault.id
         local = storage_root / source_path
-        if store.has_local_tree and local.exists():
+        if store.has_local_tree and _is_present(local):
             yield local
             return
         staging = Path(tempfile.mkdtemp(prefix="sage-project-"))

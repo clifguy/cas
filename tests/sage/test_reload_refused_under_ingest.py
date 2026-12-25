@@ -20,7 +20,11 @@ import pytest
 import yaml
 
 import sage.mcp_init as mcp_init
-from sage.api.errors import PipelineWorkInFlightError, RecomputePipelineAlreadyInFlightError
+from sage.api.errors import (
+    PipelineWorkInFlightError,
+    RecomputePipelineAlreadyInFlightError,
+    VaultNotFoundError,
+)
 from sage.models.enums import SourceType
 from sage.models.error_contract import tool_error_schema
 from sage.models.schemas import IngestRequest, UpdateVaultConfigRequest
@@ -102,6 +106,53 @@ async def test_refused_under_an_ingest_then_admitted(
 
     await _replace(how, service, old)
     assert vaults["test_vault"] is not old
+
+
+@pytest.mark.parametrize("how", ["reload", "update", "list"])
+async def test_a_vault_with_no_stored_configuration_outlives_its_ingest(
+    registry,  # noqa: F811
+    source,
+    monkeypatch,
+    caplog,
+    how,
+):
+    """Rival: dropping the vault, and the storage the ingest writes through, at once."""
+    service, vaults = registry
+    old = vaults["test_vault"]
+    provisioner = service._provisioner()
+
+    async def absent(*args, **kwargs):
+        return None
+
+    async def gone(vault_id):
+        return False
+
+    async def act():
+        return await (service.list_vaults() if how == "list" else _replace(how, service, old))
+
+    seam = Seam(monkeypatch, old.graph_store, "insert_document")
+    async with seam.holding(old.ingestion_service.ingest(IngestRequest(**REQUEST))) as writer:
+        monkeypatch.setattr(old, "from_declaration", True)
+        monkeypatch.setattr(provisioner, "read_vault_config", absent)
+        monkeypatch.setattr(service, "_provisioner", lambda: provisioner)
+        with monkeypatch.context() as torn_down:
+            torn_down.setattr(old.graph_store, "storage_present", gone)
+            refused = await outcome(act())
+        if how == "list":
+            assert refused == []
+            assert "eviction deferred" in caplog.text
+            assert "Registry reconcile" not in caplog.text
+        else:
+            assert isinstance(refused, PipelineWorkInFlightError), refused
+        assert vaults["test_vault"] is old
+    result = await outcome(writer)
+    assert not isinstance(result, BaseException), result
+    await drain_abstraction_queue(old.ingestion_service)
+
+    monkeypatch.setattr(old.graph_store, "storage_present", gone)
+    ended = await outcome(act())
+    assert ended == [] if how == "list" else isinstance(ended, VaultNotFoundError)
+    assert "test_vault" not in vaults
 
 
 @pytest.mark.parametrize("operation", ["recompute_pipeline", "reabstract"])
