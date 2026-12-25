@@ -235,23 +235,21 @@ async def test_restore_waits_for_a_migration(vault, tmp_path, monkeypatch):  # n
     assert await vault.store.get_heading_paths(document_id) == ["", "Guide"]
 
 
-async def test_a_migration_started_while_the_target_is_resolved_refuses_the_restore(
+async def test_a_migration_is_refused_while_a_restore_resolves_its_target(
     vault,  # noqa: F811
     tmp_path,
     monkeypatch,
 ):
-    """Rival: checking before the last await that precedes the write."""
+    """The restore keeps the vault from its start, so the later of the two is refused."""
     source, retained, _ = await _ingest(vault, tmp_path)
     retained.write_bytes(DRIFTED)
     maintenance = _maintenance(vault)
     seam = Seam(monkeypatch, maintenance, "_resolve_restore_target", after=True)
     async with seam.holding(maintenance.restore_vault_source_file(str(source))) as restore:
-        migration = contextlib.ExitStack()
-        migration.enter_context(vault.ingestion.exclude_pipeline_work())
-    with migration:
-        refused = await outcome(restore)
-    assert isinstance(refused, SAGEError) and refused.code == "vault_migration_in_flight"
-    assert retained.read_bytes() == DRIFTED
+        refused = await outcome(maintenance.migrate_vault())
+    assert isinstance(refused, SAGEError) and refused.code == "pipeline_work_in_flight"
+    assert (await restore).status == "restored"
+    assert retained.read_bytes() == ORIGINAL
 
 
 @pytest.mark.parametrize("operation", ["restore", "first_ingest"])

@@ -158,6 +158,11 @@ _CONFORMANCE_STREAMS: Final[str] = (
 )
 
 KNOWN_TEST_REMOVALS: Final[dict[str, str]] = {
+    "tests/sage/test_maintenance_beside_running_work.py::"
+    "test_a_migration_started_while_the_target_is_resolved_refuses_the_restore": (
+        "The migration is the one refused now; "
+        "test_a_migration_is_refused_while_a_restore_resolves_its_target holds it"
+    ),
     "tests/sage/maintenance/test_internal.py::"
     "test_content_failure_after_graph_success_is_traceable": (
         "The content goes first now; test_content_failure_leaves_the_document_to_find holds it"

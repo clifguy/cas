@@ -1,6 +1,7 @@
 """A document library that takes its time, and a measure of what waits for it."""
 
 import asyncio
+import threading
 import time
 from collections import Counter
 
@@ -15,22 +16,33 @@ from sage.vault_source_document_store import SharePointGraphClient
 
 DELAY = 0.3
 LIMIT = 30
+#: The longest a held call waits. Should it hold the event loop, nothing can release it.
+HOLD = 5
 
 
 class SlowLibrary:
-    """A one-directory document library that takes ``delay`` over every request."""
+    """A one-directory document library that takes ``delay`` over every request.
+
+    While ``open`` is cleared, a request that has begun waits. ``stamp`` is added to
+    what is stored, as a library that rewrites files does.
+    """
 
     def __init__(self):
         self.items, self.delay = {}, 0.0
         self.begun, self.seen = Counter(), Counter()
+        self.stamp = b""
+        self.open = threading.Event()
+        self.open.set()
 
     def __call__(self, request):
         self.begun[request.method] += 1
         time.sleep(self.delay)
+        if not self.open.wait(HOLD):
+            self.open.set()
         self.seen[request.method] += 1
         path, _, verb = request.url.path.split("root:/", 1)[1].partition(":/")
         if request.method == "PUT":
-            self.items[path] = request.read()
+            self.items[path] = request.read() + self.stamp
             return httpx.Response(201, json={})
         if path not in self.items:
             return httpx.Response(404)
