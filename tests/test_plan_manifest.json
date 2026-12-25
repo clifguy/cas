@@ -1,7 +1,7 @@
 {
   "title": "CAS Test Plan Manifest",
   "description": "Inventory of test specification files, their coverage targets, and implementation status. Follows the pattern of docs/fs/manifest.json.",
-  "manifest_version": "0.9.26",
+  "manifest_version": "0.9.27",
   "manifest_date": "2026-12-24",
   "tiers": {
     "1": "Contract tests: schema validation and API contract shape verification, mechanically derived from the formal substrate.",
@@ -106,7 +106,7 @@
       "covers": [
         "CAS Application Spec (CAS SAGE vault)"
       ],
-      "test_count": 62,
+      "test_count": 64,
       "decision_date": "2026-04-08",
       "notes": "UI behavior specifications for Dashboard, Ingest, Metadata Review, Edge Review, Search, Document Detail, Graph Explorer, navigation/vault selection, the authentication gate and the built client. Counts are enforced by tests/test_plan_manifest.py."
     },
@@ -402,6 +402,11 @@
       "version": "0.9.26",
       "date": "2026-12-24",
       "summary": "tests/sage/adapter_tests.md gains Section 16, text read or reported: TEST-SAGE-AD-311 to AD-332 (Word containers, text boxes, notes and heading numbers; PowerPoint wrapped shapes and chart titles; PDF pages, forms, annotations and outline places; the limitations of all three and their coverage through ingestion), and TEST-SAGE-AD-085 states where an outline entry's text ends. Adapter test count: 293 -> 315."
+    },
+    {
+      "version": "0.9.27",
+      "date": "2026-12-24",
+      "summary": "tests/app/frontend_tests.md gains TEST-APP-UI-018a (only a received summary completes an ingest run) and TEST-APP-UI-018b (a deferred-abstract run that ends without a result), and TEST-APP-UI-018 states what a cancelled run shows. Frontend test count: 62 -> 64."
     }
   ]
 }

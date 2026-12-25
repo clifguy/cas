@@ -593,3 +593,39 @@ describe('OptimizeOperation — error handling', () => {
     expect(screen.getByTestId('optimize-button')).toBeInTheDocument();
   });
 });
+
+describe('MaintenancePanel — a run that ended without a result', () => {
+  const STILL_FINISHING =
+    'The document in progress may still be finishing, so the count can include it.';
+
+  async function run(ending: () => Promise<void>) {
+    getDeferredCountMock.mockResolvedValueOnce(5).mockResolvedValue(3);
+    startReabstractMock.mockImplementation(ending);
+    render(<MaintenancePanel />);
+    await waitFor(() => expect(screen.getByTestId('reabstract-count')).toHaveTextContent('5'));
+    await userEvent.click(screen.getByTestId('reabstract-button'));
+    await userEvent.click(screen.getByTestId('reabstract-confirm-apply'));
+  }
+
+  it('B11: a refused run reads the deferred count again', async () => {
+    await run(() => Promise.reject(new ApiError('internal_error', 'Something broke')));
+    await waitFor(() => expect(screen.getByTestId('reabstract-count')).toHaveTextContent('3'));
+    expect(screen.getByTestId('reabstract-error')).toHaveTextContent('Something broke');
+    expect(screen.queryByText(/may still be finishing/)).not.toBeInTheDocument();
+  });
+
+  it('B11a: a run whose connection breaks reads it again and says what it can include', async () => {
+    await run(() => Promise.reject(new TypeError('network error')));
+    await waitFor(() => expect(screen.getByTestId('reabstract-count')).toHaveTextContent('3'));
+    expect(screen.getByTestId('reabstract-error')).toHaveTextContent('network error');
+    expect(screen.getByTestId('reabstract-error')).toHaveTextContent(STILL_FINISHING);
+  });
+
+  it('B12: a stream that ends without a summary says so', async () => {
+    await run(() => Promise.resolve());
+    expect(await screen.findByTestId('reabstract-error')).toHaveTextContent('before the result arrived');
+    expect(screen.getByTestId('reabstract-error')).toHaveTextContent(STILL_FINISHING);
+    await waitFor(() => expect(screen.getByTestId('reabstract-count')).toHaveTextContent('3'));
+    expect(screen.getByTestId('reabstract-button')).not.toBeDisabled();
+  });
+});
