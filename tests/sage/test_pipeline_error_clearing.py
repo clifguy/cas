@@ -584,12 +584,10 @@ async def test_reprojection_leaves_a_non_terminal_status_alone(
     stub_content_store,
     minimal_config,
 ):
-    """A document short of a terminal status keeps Stage 2's own stamp.
+    """A document that is still being processed is not taken over.
 
-    The restore is gated on terminal-set membership, and the set is now read
-    from the enum module rather than restated locally. A restore that fired
-    unconditionally would leave the two tests above green while reinstating a
-    non-terminal status over the one Stage 2 just wrote.
+    The command reports it and moves on. It writes nothing, so the status is the
+    one the document had, not the one a rebuild of its passages leaves.
     """
     document_id = await _ingest_fixture(ingestion_service, tmp_vault_dir, "restore_skipped")
     await graph_store.update_document(
@@ -599,4 +597,4 @@ async def test_reprojection_leaves_a_non_terminal_status_alone(
     await _reproject(minimal_config, graph_store, ingestion_service, stub_content_store)
 
     reprojected = await graph_store.get_document(document_id)
-    assert reprojected.pipeline_status == PipelineStatus.INDEXING_COMPLETE
+    assert reprojected.pipeline_status == PipelineStatus.PROJECTION_COMPLETE

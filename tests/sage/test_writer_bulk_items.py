@@ -146,8 +146,9 @@ async def test_a_link_waits_out_a_purge_and_names_the_lost_document(
     seam = Seam(
         monkeypatch,
         graph_ops_service._store,
-        "_exec_insert_edge",
-        when=lambda conn, edge: edge.target_id == lost,
+        # Before the first row lock either way: a supersession locks its chain earlier.
+        "_keep_chain_acyclic" if edge_type == "supersedes" else "_exec_insert_edge",
+        when=lambda conn, edge, *replacing: edge.target_id == lost,
     )
     request = BulkLinkRequest(items=[_link(other, lost, edge_type), _link(other, later, edge_type)])
     async with seam.holding(graph_ops_service.create_edges(request)) as writer:

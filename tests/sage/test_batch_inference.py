@@ -86,7 +86,7 @@ class _SupersedeOps:
         self.linked = []
         self.unlinked = []
 
-    async def _create_edge(self, request):
+    async def _create_edge(self, request, *, replacing=()):
         self.linked.append(request)
         from unittest.mock import MagicMock
 
@@ -124,6 +124,10 @@ class _SupersedeStore:
         self._docs = dict(docs)
         self._edge_keys = set(edge_keys or ())
 
+    async def get_edge(self, edge_id):
+        """Any edge a plan removes is still stored."""
+        return edge_id
+
     def state_of(self, doc_id: str) -> str | None:
         return self._docs.get(doc_id)
 
@@ -149,7 +153,7 @@ class _SupersedeStore:
             self._docs[doc_id] = updates["lifecycle_status"]
         return None
 
-    async def supersede_atomic(self, predecessor_id, predecessor_updates, edge):
+    async def supersede_atomic(self, predecessor_id, predecessor_updates, edge, *, replacing=()):
         key = (edge.source_id, edge.target_id, edge.edge_type)
         if key in self._edge_keys:
             raise NaturalKeyConflict(edge.source_id, edge.target_id, edge.edge_type)
@@ -1273,7 +1277,9 @@ class TestTwoPhaseOrchestration:
         )
 
         class _WriteFailingStore(_SupersedeStore):
-            async def supersede_atomic(self, predecessor_id, predecessor_updates, edge):
+            async def supersede_atomic(
+                self, predecessor_id, predecessor_updates, edge, *, replacing=()
+            ):
                 raise RuntimeError("settlement write failed")
 
         class _RecordingContentStore(StubContentStore):
@@ -1532,7 +1538,9 @@ class TestTwoPhaseOrchestration:
         )
 
         class _WriteFailingStore(_SupersedeStore):
-            async def supersede_atomic(self, predecessor_id, predecessor_updates, edge):
+            async def supersede_atomic(
+                self, predecessor_id, predecessor_updates, edge, *, replacing=()
+            ):
                 raise RuntimeError("settlement write failed")
 
         mock_ops = _SupersedeOps()

@@ -276,9 +276,98 @@ async def test_halt_on_member_failure_preserves_prior_and_untouched(
     )
 
     assert rc == 4
-    assert await postgres_graph_store.get_document(v3.id) is None  # first purged
+    assert await postgres_graph_store.get_document(v1.id) is None  # first purged
     assert await postgres_graph_store.get_document(v2.id) is not None  # failing member survives
-    assert await postgres_graph_store.get_document(v1.id) is not None  # later untouched
+    assert await postgres_graph_store.get_document(v3.id) is not None  # the head, untouched
     records = audit_records()
-    assert {r["document_id"] for r in records} == {v3.id, v2.id}
+    assert {r["document_id"] for r in records} == {v1.id, v2.id}
     assert len({r["chain_id"] for r in records}) == 1
+
+
+@pytest.mark.parametrize(("failing", "rerun"), [("middle", 0), ("head", 2)])
+async def test_a_chain_halted_by_a_failed_second_removal_says_what_is_left(
+    postgres_graph_store,
+    stub_content,
+    stub_audit_sink,
+    make_doc,
+    make_edge,
+    monkeypatch,
+    capsys,
+    failing,
+    rerun,
+):
+    """The failing member's row is gone; only the members after it are still there."""
+    v1, v2, v3 = await _linear_chain(postgres_graph_store, make_doc, make_edge)
+    member = v2 if failing == "middle" else v3
+    remove, removals = stub_content.remove_document, []
+
+    async def lost_the_second_time(document_id):
+        removals.append(document_id)
+        if removals.count(member.id) == 2 and document_id == member.id:
+            raise OSError("connection lost")
+        await remove(document_id)
+
+    async def run(length: int) -> int:
+        return await purge_chain(
+            graph_store=postgres_graph_store,
+            content_store=stub_content,
+            audit_sink=stub_audit_sink,
+            head_id=v3.id,
+            reason="r",
+            apply=True,
+            input_fn=_responder(v3.id, str(length)),
+        )
+
+    with monkeypatch.context() as patch:
+        patch.setattr(stub_content, "remove_document", lost_the_second_time)
+        assert await run(3) == 4
+    message = capsys.readouterr().err
+    assert member.id in message and "may remain" in message
+    assert "this one, the head" not in message
+    assert ("no member is left" in message) == (failing == "head")
+    assert ("same command again" in message) == (failing == "middle")
+    assert await postgres_graph_store.get_document(member.id) is None
+    assert (await postgres_graph_store.get_document(v3.id) is None) == (failing == "head")
+    assert await run(1) == rerun
+    assert await postgres_graph_store.get_document(v3.id) is None
+
+
+@pytest.mark.parametrize("shape", ["linear", "branched", "two_heads"])
+async def test_an_interrupted_chain_purge_is_finished_by_the_same_command(
+    postgres_graph_store, stub_content, stub_audit_sink, make_doc, make_edge, shape
+):
+    """Whichever member's removal fails, the same head id finds what is left."""
+    head, edges = {
+        "linear": ("v3", [("v3", "v2"), ("v2", "v1")]),
+        "branched": ("v3", [("v3", "v2a"), ("v3", "v2b"), ("v2a", "v1")]),
+        "two_heads": ("v3", [("v3", "v1"), ("w3", "w2"), ("w2", "v1")]),
+    }[shape]
+    names = sorted({name for edge in edges for name in edge})
+    docs = {name: make_doc(name) for name in names}
+    for failing in names:
+        for doc in docs.values():
+            await postgres_graph_store.insert_document(doc)
+        for newer, older in edges:
+            await postgres_graph_store.insert_edge(
+                make_edge(docs[newer].id, docs[older].id, EdgeType.SUPERSEDES)
+            )
+
+        async def left() -> int:
+            stored = [await postgres_graph_store.get_document(d.id) for d in docs.values()]
+            return sum(d is not None for d in stored)
+
+        async def run(store) -> int:
+            return await purge_chain(
+                graph_store=store,
+                content_store=stub_content,
+                audit_sink=stub_audit_sink,
+                head_id=docs[head].id,
+                reason="r",
+                apply=True,
+                allow_branched=True,
+                input_fn=_responder(docs[head].id, str(await left())),
+            )
+
+        assert await run(_FailOne(postgres_graph_store, docs[failing].id)) == 4
+        assert await run(postgres_graph_store) == 0, failing
+        assert await left() == 0, failing

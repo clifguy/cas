@@ -247,7 +247,8 @@ records a new source decision. The document's title and tags are embedded first,
 while indexing is still marked unfinished, so an interruption there resumes indexing.
 One thirty-second of each budget is withheld from passages for later title edits. A
 title without a vector, because the budget is spent, the call failed or the text is
-too long, is reported as `document_title_not_embedded` on `passage_embeddings`.
+too long, is reported as `document_title_not_embedded` on `passage_embeddings`. So is
+one edited after indexing, from the edit until its new text is embedded.
 Changing scope for the same source requires an
 explicit operator decision, supported by the stored-passage reindex script's
 `--reprocessing-decision` argument; the ledger retains its reason, prior consumption
@@ -294,8 +295,10 @@ for authored-qualified results. Legacy document vectors are retained with unknow
 authored provenance and excluded from independent semantic admission until explicit
 reprocessing establishes it. Reabstracting updates derived orientation without
 spending another document-vector inference allowance. Metadata changes to authored
-title/tag inputs retain the old vector but quarantine its independent admission;
-orientation-only changes preserve established authored provenance.
+title/tag inputs retain the old vector but quarantine its independent admission, and
+the same write reports `document_title_not_embedded`. The edit calls no model:
+`recompute_pipeline` embeds the new text and clears the report. Orientation-only
+changes preserve established authored provenance.
 Unchanged recomputation reuses the established document vector without another
 provider call. Replacement retains old vectors for orientation but requires matching
 authored input and source generation to preserve their admission provenance.

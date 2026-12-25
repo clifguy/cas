@@ -34,6 +34,7 @@ from sage.models.schemas import (
     AGENT_ARGUMENT_DESCRIPTION,
     AgentNameStr,
     BatchIngestFileError,
+    BatchPipelineFailure,
     DocTypeRequirements,
     DocumentDateStr,
     DocumentsCreated,
@@ -49,6 +50,7 @@ from sage.models.schemas import (
 
 __all__ = [
     "BatchIngestFileError",
+    "BatchPipelineFailure",
     "DocTypeRequirements",
     "DocumentsCreated",
     "EdgeWarning",

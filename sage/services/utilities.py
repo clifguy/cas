@@ -70,6 +70,7 @@ from sage.services.caller_paths import (
 from sage.services.deprecations import with_coverage_warnings
 from sage.services.passage_split import group_sections, join_passages
 from sage.services.read_diagnostics import build_not_found_detail
+from sage.services.source_io import run_source_work
 
 if TYPE_CHECKING:
     from sage.vault_source_binding import VaultSourceStore
@@ -583,20 +584,23 @@ class UtilitiesService:
         vault_id = self._config.vault.id
         storage_root = Path(self._config.vault.storage_root).expanduser().resolve()
 
-        # Containment is asked before presence, so a path that names somewhere
-        # outside the vault is refused without the store being consulted.
-        if store.source_is_out_of_root(vault_id, storage_root, assertions_path):
-            raise AssertionsFileInvalidError(
-                assertions_path, "the path leaves the vault's storage root"
-            )
-        # A missing key read directly is a store refusal on some bindings; the
-        # existence check keeps an absent file the 404 it is.
-        if not store.source_exists(vault_id, storage_root, assertions_path):
-            raise AssertionsFileNotFoundError(assertions_path)
+        def read() -> bytes:
+            # Containment is asked before presence, so a path that names somewhere
+            # outside the vault is refused without the store being consulted.
+            if store.source_is_out_of_root(vault_id, storage_root, assertions_path):
+                raise AssertionsFileInvalidError(
+                    assertions_path, "the path leaves the vault's storage root"
+                )
+            # A missing key read directly is a store refusal on some bindings; the
+            # existence check keeps an absent file the 404 it is.
+            if not store.source_exists(vault_id, storage_root, assertions_path):
+                raise AssertionsFileNotFoundError(assertions_path)
+            return store.read_source(vault_id, storage_root, assertions_path)
 
         # Load and parse assertions
+        data = await run_source_work(read)
         try:
-            raw = yaml.safe_load(store.read_source(vault_id, storage_root, assertions_path))
+            raw = yaml.safe_load(data)
         except yaml.YAMLError as exc:
             raise AssertionsFileInvalidError(assertions_path, str(exc))
 

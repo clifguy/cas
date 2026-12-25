@@ -22,6 +22,7 @@ from sage.models.enums import PipelineStatus, SourceType
 from sage.services.ingestion import IngestionService
 from scripts.reindex_chunks_with_heading_context import reindex_with_services
 from scripts.reproject_active_documents import reproject_vault_with_services
+from tests.helpers.writer_schedules import Seam
 from tests.sage.test_embedding_resend import _idle, _queue
 from tests.sage.test_embedding_resend import shipped as _shipped
 from tests.sage.test_embedding_resend import vault as _shared_vault
@@ -151,13 +152,10 @@ async def test_reprojection_restores_the_status_the_document_reached(vault, monk
     """The abstract finished after the documents were listed."""
     document_id = await vault.ingest("a.md", OTHER, SourceType.MARKDOWN)
     await _set_status(vault, document_id, "abstraction_in_progress")
-    _before_takeover(
-        vault,
-        monkeypatch,
-        document_id,
-        lambda: _set_status(vault, document_id, "abstraction_complete"),
-    )
-    assert await _reproject(vault) == (1, 0, 0)
+    seam = Seam(monkeypatch, vault.graph_store, "list_all_documents", after=True)
+    async with seam.holding(_reproject(vault)) as held:
+        await _set_status(vault, document_id, "abstraction_complete")
+    assert await held == (1, 0, 0)
     assert (await _document(vault, document_id)).pipeline_status == COMPLETE
 
 

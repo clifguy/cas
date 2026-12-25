@@ -407,11 +407,17 @@ async def _race_two_supersedes(
         edge: Edge,
         *,
         processing_stage: str | None = None,
+        **options: bool,
     ) -> tuple[Document, Document]:
         # This observation is before the real transaction, not after its result.
         assert set(initial_reads) == set(contenders.values())
         result = await original_insert(
-            new_doc, predecessor_id, predecessor_updates, edge, processing_stage=processing_stage
+            new_doc,
+            predecessor_id,
+            predecessor_updates,
+            edge,
+            processing_stage=processing_stage,
+            **options,
         )
         commits.append(result[0].id)
         return result
@@ -516,12 +522,18 @@ async def test_parallel_late_predecessor_read_rejects_not_active(
         edge: Edge,
         *,
         processing_stage: str | None = None,
+        **options: bool,
     ) -> tuple[Document, Document]:
         first_at_insert.set()
         await late_waiting.wait()
         assert late_waiting.is_set(), "commit started before the late contender arrived"
         result = await original_insert(
-            new_doc, predecessor_id, predecessor_updates, edge, processing_stage=processing_stage
+            new_doc,
+            predecessor_id,
+            predecessor_updates,
+            edge,
+            processing_stage=processing_stage,
+            **options,
         )
         commits.append(result[0].id)
         ordering.append("committed")
@@ -844,7 +856,9 @@ async def test_t10_http_post_stale_expected_head_version_returns_409_envelope(ht
 
 
 @pytest.mark.parametrize("surface", ["mcp", "rest"])
-@pytest.mark.parametrize("code", ["stale_chain_head", "supersedes_edge_exists"])
+@pytest.mark.parametrize(
+    "code", ["stale_chain_head", "supersedes_edge_exists", "supersession_cycle"]
+)
 async def test_forced_refusals_on_both_surfaces(http_app, surface, code):
     from tests.sage.test_retracts import _seed_supersedes_chain
 
@@ -861,8 +875,10 @@ async def test_forced_refusals_on_both_surfaces(http_app, surface, code):
     }
     if code == "stale_chain_head":
         body["expected_head_version"] = "999"
-    else:
+    elif code == "supersedes_edge_exists":
         await _seed_supersedes_chain(store, [old["id"], new["id"]])
+    else:
+        await _seed_supersedes_chain(store, [new["id"], old["id"]])
     before = (await store.get_document(new["id"])).model_dump()
     if surface == "mcp":
         response = await _mcp.mcp.call_tool("ingest_document", {"vault_id": vault_id, **body})

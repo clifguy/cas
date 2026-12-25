@@ -14,6 +14,22 @@ export class ApiError extends Error {
 }
 
 /**
+ * Whether a failed streamed request was refused before its run began.
+ *
+ * This module raises an `ApiError` only when the answer is not a stream, so one
+ * normally means that nothing was started. Three answers do not show that: a
+ * success without a body, the web backend losing SAGE while it waited for the
+ * answer to begin, and a 5xx without a SAGE code, such as a gateway gives when it
+ * cuts a run whose stream it was holding back. Those, and any other error (no
+ * connection, or a broken one), leave open whether the run had begun.
+ */
+export function refusedBeforeStream(err: unknown): boolean {
+  if (!(err instanceof ApiError)) return false;
+  const unclear = ['NO_BODY', 'sage_upstream_timeout', 'sage_upstream_unavailable'];
+  return !unclear.includes(err.code) && !err.code.startsWith('HTTP_5');
+}
+
+/**
  * Encode one identifier for use as a single URL path segment, so a `/`, `?`
  * or `#` inside it cannot split the path or start a query or fragment. An
  * identifier that is wholly `.` or `..` still reads as a directory step under

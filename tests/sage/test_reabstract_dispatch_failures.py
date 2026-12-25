@@ -136,7 +136,10 @@ async def test_dispatch_failure_classification_and_continuation(
         accepted.id,
     ]
     # A rejected dispatch must never enter the polling path.
-    graph.get_document.assert_awaited_once_with(accepted.id)
+    # The bulk job also reads each document once before it dispatches it.
+    before = [rejected.id, accepted.id] if surface == "bulk" else []
+    read = [call.args[0] for call in graph.get_document.await_args_list]
+    assert read == [*before, accepted.id]
     if surface != "bulk":
         graph.list_all_documents.assert_awaited_once()
 

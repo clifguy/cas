@@ -378,7 +378,9 @@ paths:
         `missing_successor_id`, `missing_relocated_to`,
         `unexpected_successor_id`, `unexpected_relocated_to`,
         `relocated_to_provenance_mismatch`, `reserved_transition`,
-        `supersedes_edge_exists`, `self_referential_edge`. A
+        `supersedes_edge_exists`, `supersession_cycle` (the predecessor
+        already supersedes the successor, directly or through other
+        versions), `self_referential_edge`. A
         non-terminal `pipeline_status` is not a refusal, on `complete`
         or on any other action: the transition applies and the item's
         `warnings` carries the pipeline-still-in-progress advisory.
@@ -469,6 +471,12 @@ paths:
         `legacy_form`.
 
 
+        A changed title or tags match by keyword at once, but not by
+        meaning until `recompute_pipeline` runs; until then
+        `passage_embeddings` coverage lists
+        `document_title_not_embedded`.
+
+
         Per CAS-ADR-021, every successful per-item patch sets
         `metadata_confirmed=true` on the target document. The
         `doc_type` value must be one this vault declares. Send the
@@ -557,16 +565,6 @@ paths:
           description: >-
             `vault_not_found`: no vault registered with that id;
             `detail.available_vaults` lists the registered vaults.
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/ErrorResponse"
-        "409":
-          description: >-
-            `stale_read`: a per-item `expected_version` does not match
-            the target document's current version (CAS-ADR-038
-            Primitive B). Detail carries `document_id`,
-            `expected_version`, and `current_version`.
           content:
             application/json:
               schema:
@@ -774,8 +772,8 @@ paths:
             The token is bound to the chain head identified by the
             predecessor (CAS-ADR-038 Primitive C).
 
-            `invalid_doc_type`: `metadata.doc_type` names a value the
-            vault does not declare. Detail carries `doc_type` and
+            `invalid_doc_type`: `metadata.doc_type` is empty or names a
+            value the vault does not declare. Detail carries `doc_type` and
             `valid_types`, the whole vocabulary. Scoped to the
             caller-named value: omitting the field, inheriting a
             predecessor's value, and a filename-inferred value are all
@@ -786,7 +784,12 @@ paths:
             payload failed validation. Detail carries `doc_type`, `path`,
             `message`, `instance`, and `requirements` -- the doc_type's
             declared and required field names, unique keys and permitted
-            source types.
+            source types. A `force: true` re-ingest that changes the
+            document's doc_type and supplies no `tier3_metadata` is refused
+            the same way when the stored typed metadata, with any field the
+            filename supplies, does not fit the new type. A dry run judges the
+            stored metadata alone, so it can refuse a change the real run
+            accepts.
 
             `relocated_from_provenance_mismatch`: `relocated_from` names
             a source content hash this vault will not record for the
@@ -817,7 +820,11 @@ paths:
             resident source no document here records, since there is no
             digest to hold the declaration to. Checked before the source is
             retained, so a refused call leaves no copy behind, and a
-            redeemed `transfer_token` stays redeemable.
+            redeemed `transfer_token` stays redeemable. Also returned when
+            the source file changed while it was being ingested:
+            `declared_sha256` is then the digest it had at first, and nothing
+            was ingested. Repeat the call once the file is no longer being
+            written.
 
             `invalid_vault_id`: `vault_id` is not a well-formed vault id.
 
@@ -853,7 +860,10 @@ paths:
 
 
             `document_not_found`: `predecessor_id` names no document in the
-            vault.
+            vault, and nothing is created. It can also mean that the document
+            went missing while the call ran: the one a `force: true` re-ingest
+            had selected to reuse, and none is created in its place, or a new
+            one removed just after it was stored.
 
 
             `vault_not_found`: no vault registered with that id;
@@ -927,17 +937,20 @@ paths:
 
             `processing_allowance_unavailable`: `force: true` and the
             document's embedding or abstract allowance was opened for another
-            adapter version, vault default configuration or limit. The document is
-            unchanged; `recompute_pipeline` with a `reprocessing_decision`
-            continues. A `config` with another effect is not refused: it opens a fresh
-            allowance. Detail carries `document_id`, `allowance` and
+            adapter version, vault default configuration or limit, judged as the
+            document is when the call writes it. The document's content and
+            metadata are unchanged; `recompute_pipeline` with a `reprocessing_decision`
+            continues. A `config` with another effect opens one fresh
+            allowance for the call; it is refused only if other work then takes
+            the document under another configuration. Detail carries `document_id`, `allowance` and
             `reason`.
 
 
             `lifecycle_state_not_applicable`: `force: true` would change
             the existing document's `doc_type` while it holds a lifecycle
             state whose `doc_types` excludes the new doc_type; transition
-            it to a state the new doc_type holds first.
+            it to a state the new doc_type holds first. Both are read as the call
+            writes the document.
 
 
             `supersede_target_not_active`: `predecessor_id` was set but
@@ -982,6 +995,13 @@ paths:
             after the update, the message names the reused document and
             `recompute_pipeline` to finish its pipeline. `existing_edge_id`
             identifies the edge at lookup and is null if absent.
+
+
+            `supersession_cycle`: forced re-ingest names a predecessor that
+            already supersedes the reused document, directly or through other
+            versions. When the refusal follows the update of the reused
+            document, the message names that document and
+            `recompute_pipeline`.
 
 
             `stale_chain_head`: `expected_head_version` was supplied
@@ -1029,13 +1049,10 @@ paths:
                 $ref: "#/components/schemas/ErrorResponse"
         "422":
           description: >-
-            Ingestion failure. The source adapter could not produce a
-            valid projection (unsupported format, corrupt content).
-
             `invalid_parameter`: `metadata` supplies both `codes` and `tags`,
-            which set the same field. `detail.parameter` locates it at
-            `metadata.tags` and `detail.constraint` states the rule. No
-            document is created.
+            which set the same field, or a list under any other key.
+            `detail.parameter` locates it, at `metadata.tags` or at that key,
+            and `detail.constraint` states the rule. No document is created.
 
             `invalid_parameter`: a value in the request failed validation -- a
             wrong type, a bound, a malformed value -- and no more specific
@@ -1072,7 +1089,10 @@ paths:
             `vault_source_store_unavailable`: the vault-source store declined to
             serve the operation just now -- throttling, a transient backend
             signal, an upload session it expired. The same request may succeed
-            on a later attempt.
+            on a later attempt. A `force: true` re-ingest also answers this when
+            other work on the document was accepted before each of its writes:
+            the document's content and metadata were not changed, and the same
+            call may be retried.
           content:
             application/json:
               schema:
@@ -1175,6 +1195,19 @@ paths:
           description: >-
             Server-Sent Event stream of per-file progress events and a final
             summary event.
+
+
+            While a file takes long, the stream carries a comment line
+            (`: keepalive`) about every 15 seconds, which a reader of an event
+            stream ignores.
+
+
+            If the client goes away before the `summary`, the batch ends early:
+            the file in progress finishes, no other file is started, and the
+            files stored so far are linked as `infer_edges` asks. Sending the
+            same files again ingests the rest and adds any missing version link;
+            a file already stored is then reported in `errors` as
+            `duplicate_content`.
           content:
             text/event-stream:
               schema:
@@ -1500,7 +1533,9 @@ paths:
         `tbd_policy_edge`, `undeclared_edge_type`, `retired_edge_type`,
         `merged_from_validation`,
         `synced_from_inapplicable_edge_type`,
-        `synced_from_version_not_in_source_chain`.
+        `synced_from_version_not_in_source_chain`, `supersession_cycle` (the
+        target of a `supersedes` edge already supersedes the source, directly
+        or through other versions).
 
 
         Empty `items` is valid: the response carries an empty `results`
@@ -2620,6 +2655,14 @@ paths:
             vault, so nothing is written; a dry run is still answered.
             Detail carries `vault_id` and the migration's ISO 8601
             `start_time`; retry once it has returned.
+
+            `pipeline_work_in_flight`: an ingest, a bulk ingest, a restore, or a
+            `recompute_pipeline` or `recompute_abstract` call is running on
+            this vault, so nothing is written; a dry run is still answered.
+            Queued work does not refuse. Detail carries `vault_id`; retry once
+            the running call has returned. An ingest, restore or recompute call
+            that starts after the configuration is stored does not refuse: the
+            response is `updated`, with a warning to call `reload_vault`.
           content:
             application/json:
               schema:
@@ -3330,7 +3373,8 @@ paths:
         terminal `pipeline_status`, as one bounded wait. It must also accept `abstraction_interrupted`: the
         queue stopped or an artifact rewrite superseded the attempt. After an
         edit it resumes at once, else at the next start. Refused while the
-        document is being ingested or recomputed. Use this to refresh a stale-but-complete
+        document is being ingested or recomputed. Server start-up resumes a
+        document that a restart left unfinished. Use this to refresh a stale-but-complete
         abstract after an abstraction-provider or model swap.
       tags: [Document Metadata]
       parameters:
@@ -3436,16 +3480,11 @@ paths:
         populated, or `abstraction_interrupted`, which resumes
         after an edit, else at the next start.
         A run with a spent abstract allowance keeps the served
-        abstract and says so in `abstraction_evidence` coverage. A document
-        left in `indexing_in_progress` or
-        `abstraction_in_progress` after a process restart never reaches a
-        terminal status on its own.
+        abstract and says so in `abstraction_evidence` coverage. Server start-up
+        resumes a document that a restart left unfinished.
 
 
-        Refused while the document is being ingested or recomputed. After a crash,
-        find the stuck documents with a catalog `search` filtered on
-        `pipeline_status=projection_complete`, and re-issue this call
-        against each.
+        Refused while the document is being ingested or recomputed.
       tags: [Document Metadata]
       parameters:
         - $ref: "#/components/parameters/VaultId"
@@ -4096,6 +4135,12 @@ paths:
             vault; the vault keeps serving from its current services.
             Detail carries `vault_id` and the migration's ISO 8601
             `start_time`; retry once it has returned.
+
+            `pipeline_work_in_flight`: an ingest, a bulk ingest, a restore, or a
+            `recompute_pipeline` or `recompute_abstract` call is running on
+            this vault, so nothing is replaced and the vault keeps serving
+            from its current services. Queued work does not refuse. Detail
+            carries `vault_id`; retry once the running call has returned.
           content:
             application/json:
               schema:
@@ -4369,6 +4414,11 @@ paths:
           description: >-
             `transfer_not_staged`: `transfer_token` names a transfer whose
             bytes have not been delivered to the upload endpoint yet.
+
+
+            `vault_migration_in_flight`: `migrate_vault` is running on this
+            vault. Detail carries `vault_id` and the migration's ISO 8601
+            `start_time`; retry once it has returned.
           content:
             application/json:
               schema:
@@ -4459,7 +4509,7 @@ paths:
         one-time: minutes at tens of thousands of passages.
 
 
-        Refused while ingest, reabstract or recompute is queued or
+        Refused while pipeline work or a restore is queued or
         running, and refuses them meanwhile (this process only). A run
         outlives its caller: poll get_vault_stats for
         migration_started_at; a re-call starts a new run.
@@ -4493,9 +4543,9 @@ paths:
                 $ref: "#/components/schemas/ErrorResponse"
         "409":
           description: >-
-            `pipeline_work_in_flight`: an ingest, reabstract or recompute is
-            queued or running on the vault. Detail carries `vault_id`; retry
-            once it has drained.
+            `pipeline_work_in_flight`: an ingest, reabstract, recompute or
+            restore is queued or running on the vault. Detail carries `vault_id`;
+            retry once it has drained.
 
 
             `vault_migration_in_flight`: another `migrate_vault` is running
@@ -4572,6 +4622,12 @@ paths:
           description: >-
             Server-Sent Event stream of per-document progress events
             and a final summary event.
+
+
+            While a document takes long, the stream carries a comment line
+            (`: keepalive`) about every 15 seconds, which a reader of an event
+            stream ignores. If the client goes away before the `summary`, the
+            document in progress still finishes and no other is started.
           content:
             text/event-stream:
               schema:
@@ -6782,12 +6838,12 @@ components:
             null doc_type, project or authority_scope on a supersession
             still inherits the predecessor's value. A field name
             outside the recognized set is ignored rather than stored.
-            Values are strings except
-            tags, which may be supplied as a list of strings or as a
-            comma-separated string (parity with update_metadata's
-            list-typed tags field). `codes` sets the same field as `tags`, so
-            metadata supplying both is refused at `metadata.tags` rather
-            than resolved by which key is walked last.
+            An empty doc_type is refused (`invalid_doc_type`). Values are
+            strings except tags and codes, each a list of strings or a
+            comma-separated string; a list under any other key is refused at
+            that key (`invalid_parameter`). On a forced re-ingest an empty one
+            clears the caller's tags. `codes` sets the same field as `tags`,
+            so metadata supplying both is refused at `metadata.tags`.
         predecessor_id:
           type: [string, "null"]
           pattern: "^[0-9a-f]{8}_[a-z0-9_]+$"
@@ -6824,15 +6880,17 @@ components:
           type: [object, "null"]
           additionalProperties: true
           description: >-
-            Caller-authoritative tier-3 typed metadata applied at
-            create time. Validated against the
-            doc_type's `metadata_schema` declared in vault config
-            (`document_types.{doc_type}.metadata_schema`); if the
-            doc_type has no schema declared, the ingest fails with
-            400 `tier3_schema_violation`. A field declared `format: date` takes a
-            full RFC 3339 date, and one declared `format: date-time` an RFC 3339
-            date-time with a timezone. Bare-dict form: the entire
-            object is the tier-3 metadata for the new document, whereas `update_metadata` takes a `set`/`unset` ops-object.
+            Caller-authoritative tier-3 typed metadata. Validated against the
+            doc_type's `metadata_schema` in vault config
+            (`document_types.{doc_type}.metadata_schema`); a doc_type with no
+            schema refuses it (400 `tier3_schema_violation`). A field declared
+            `format: date` takes a full RFC 3339 date, and one declared
+            `format: date-time` an RFC 3339 date-time with a timezone.
+            Bare-dict form: the object is the document's whole tier-3
+            metadata, whereas `update_metadata` takes a `set`/`unset`
+            ops-object. Omitted on a forced re-ingest, the stored value stands
+            and filename fields fill only gaps, if they fit; a doc_type change
+            the result breaks is refused (`tier3_schema_violation`).
         relocated_from:
           anyOf:
             - $ref: "#/components/schemas/RelocationPointer"
@@ -7537,8 +7595,10 @@ components:
           description: >-
             Advisory messages about non-blocking concerns. Present when
             the document's pipeline_status is non-terminal at the time
-            of the lifecycle transition. Absent or empty when there are
-            no warnings.
+            of the lifecycle transition, or when the transition was
+            stored but the document's search index was not updated,
+            naming the document and the repair. Absent or empty when
+            there are no warnings.
         dry_run:
           type: boolean
           default: false
@@ -8162,8 +8222,9 @@ components:
             type: string
           description: >-
             Advisory messages, such as a deprecation warning when the
-            item used a deprecated form; reserved for parity with
-            `BulkLifecycleItemResult`.
+            item used a deprecated form, or a notice that the update was
+            stored but the document's search index was not updated,
+            naming the document and the repair.
         error:
           type: [object, "null"]
           description: >-
@@ -8323,7 +8384,10 @@ components:
           description: >-
             Caller-facing warnings about the write. Names a created_by value
             that was ignored because the request authenticated as a
-            different principal.
+            different principal; a search-index write that failed after the
+            change was stored, with the document it concerns and the repair;
+            and a coverage record of the retained source that could not be
+            confirmed, with the document it concerns.
 
     DocTypeRequirements:
       type: object
@@ -8507,7 +8571,8 @@ components:
             document state into `relocated` raises `reserved_transition`
             even for another type. Forced previews recheck the predecessor's
             state as a real call does and refuse an existing edge with
-            `supersedes_edge_exists`.
+            `supersedes_edge_exists` and a supersession that would close a
+            loop with `supersession_cycle`.
         tier3_validated:
           type: boolean
           description: >-
@@ -11099,10 +11164,10 @@ components:
       properties:
         new:
           type: integer
-          description: Documents newly inserted this batch.
+          description: Documents this batch created and did not link as the successor of another.
         new_version:
           type: integer
-          description: Documents inserted as a new version of an existing chain.
+          description: Documents this batch created and linked as the successor of another.
 
     ProgressEvent:
       type: object
@@ -11242,16 +11307,17 @@ components:
             so the codes that can appear are the single-document codes that
             depend on none of a predecessor, a force re-ingest, a chain-head
             token or a relocation pointer: `adapter_config_invalid`,
-            `adapter_not_found`, `duplicate_content`, `invalid_doc_type`, `invalid_document_date`,
+            `adapter_not_found`, `duplicate_content`, `invalid_doc_type`, `invalid_document_date`, `invalid_parameter`,
             `reserved_transition`, `source_digest_mismatch`, `source_file_not_found`,
             `source_type_unresolved`, `source_unreadable`, `tier3_schema_violation`, `tier3_unique_constraint_inactive`, `tier3_unique_constraint_violation`,
             `vault_migration_in_flight`, `vault_source_path_refused`,
             `vault_source_store_refused` and `vault_source_store_unavailable`.
             `source_digest_mismatch` reports a declared digest that does not match
-            the delivered bytes, before retention, including on dry runs.
-            Of these, `vault_migration_in_flight` and
-            `vault_source_store_unavailable` are the ones a later attempt at
-            the same file may succeed past.
+            the delivered bytes, before retention, including on dry runs, or a
+            file that changed while it was being ingested.
+            A later attempt at the same file may succeed past
+            `vault_migration_in_flight`, `vault_source_store_unavailable`
+            and a file that changed.
         detail:
           type: [object, "null"]
           additionalProperties: true
@@ -11260,6 +11326,26 @@ components:
             typed SAGE error that carries one. Shape is per error code; for
             `vault_source_path_refused` it carries `source_path`, the refused
             file as the caller named it.
+
+    BatchPipelineFailure:
+      type: object
+      description: One file a batch stored as a document whose processing then failed.
+      required: [file_index, filename, document_id]
+      properties:
+        file_index:
+          type: integer
+          minimum: 0
+          description: Zero-based position of the file in the batch, as in `progress` events.
+        filename:
+          type: string
+          description: Basename of the file as staged for ingestion.
+        document_id:
+          type: string
+          pattern: "^[0-9a-f]{8}_[a-z0-9_]+$"
+          description: The document the file was stored as.
+        pipeline_error:
+          type: [string, "null"]
+          description: "The document's `pipeline_error`: why its processing failed."
 
     SummaryEvent:
       type: object
@@ -11337,6 +11423,16 @@ components:
             the batch, the staged filename, the file as the caller named it,
             and the error message, and a typed SAGE error additionally
             carries its code and detail.
+        pipeline_failures:
+          type: array
+          items:
+            $ref: "#/components/schemas/BatchPipelineFailure"
+          default: []
+          description: >-
+            Files that were ingested and whose processing then failed: the
+            document is stored with `pipeline_status` `failed`. They are not in
+            `errors` and not to be sent again; `recompute_pipeline` processes
+            the document again.
         edge_warnings:
           type: [array, "null"]
           items:
@@ -14466,6 +14562,40 @@ components:
           $ref: '#/components/schemas/SupersedesEdgeExistsErrorDetail'
       additionalProperties: false
       description: The refusal envelope for this error code.
+    SupersessionCycleErrorDetail:
+      type: object
+      additionalProperties: false
+      required:
+      - predecessor_id
+      - successor_id
+      properties:
+        predecessor_id:
+          type: string
+          description: Document the request would have superseded.
+        successor_id:
+          type: string
+          description: Document already in the predecessor's older version chain.
+      description: Additional context for this refusal.
+    SupersessionCycleError:
+      type: object
+      required:
+      - code
+      - message
+      - detail
+      properties:
+        code:
+          type: string
+          const: supersession_cycle
+          description: Machine-readable error code selecting this envelope.
+        message:
+          type: string
+          description: Human-readable error description.
+        read_meta:
+          $ref: '#/components/schemas/ReadMeta'
+        detail:
+          $ref: '#/components/schemas/SupersessionCycleErrorDetail'
+      additionalProperties: false
+      description: The refusal envelope for this error code.
     RestoreProvenanceMismatchErrorDetail:
       type: object
       additionalProperties: false
@@ -16574,6 +16704,7 @@ components:
             - storage_query_failed
             - supersede_target_not_active
             - supersedes_edge_exists
+            - supersession_cycle
             - synced_from_inapplicable_edge_type
             - synced_from_version_not_in_source_chain
             - tag_patch_overlap
@@ -16717,6 +16848,7 @@ components:
         - synced_from_inapplicable_edge_type
         - synced_from_version_not_in_source_chain
         - retired_edge_type
+        - supersession_cycle
         - undeclared_edge_type
         - tbd_policy_edge
         - undeclared_key
@@ -16850,6 +16982,7 @@ components:
         - statement_timeout
         - supersede_target_not_active
         - supersedes_edge_exists
+        - supersession_cycle
         - synced_from_inapplicable_edge_type
         - synced_from_version_not_in_source_chain
         - tbd_policy_edge
@@ -17051,6 +17184,7 @@ components:
         - internal_error
         - invalid_parameter
         - invalid_vault_id
+        - pipeline_work_in_flight
         - statement_timeout
         - unknown_parameter
         - vault_config_validation_error
@@ -17076,6 +17210,7 @@ components:
         - transfer_not_staged
         - transfer_token_invalid
         - unknown_parameter
+        - vault_migration_in_flight
         - vault_not_found
         - vault_source_path_refused
         - vault_source_store_refused
@@ -17140,6 +17275,7 @@ components:
         - statement_timeout
         - supersede_target_not_active
         - supersedes_edge_exists
+        - supersession_cycle
         - undeclared_key
         - unexpected_relocated_to
         - unexpected_successor_id
@@ -17191,6 +17327,7 @@ components:
         - internal_error
         - invalid_parameter
         - invalid_vault_id
+        - pipeline_work_in_flight
         - edge_type_in_use
         - edge_type_policy_change_refused
         - stale_vault_config
@@ -17356,6 +17493,7 @@ components:
       - $ref: '#/components/schemas/StorageQueryFailedError'
       - $ref: '#/components/schemas/SupersedeTargetNotActiveError'
       - $ref: '#/components/schemas/SupersedesEdgeExistsError'
+      - $ref: '#/components/schemas/SupersessionCycleError'
       - $ref: '#/components/schemas/SyncedFromInapplicableEdgeTypeError'
       - $ref: '#/components/schemas/SyncedFromVersionNotInSourceChainError'
       - $ref: '#/components/schemas/TagPatchOverlapError'
@@ -17501,6 +17639,7 @@ components:
           storage_query_failed: '#/components/schemas/StorageQueryFailedError'
           supersede_target_not_active: '#/components/schemas/SupersedeTargetNotActiveError'
           supersedes_edge_exists: '#/components/schemas/SupersedesEdgeExistsError'
+          supersession_cycle: '#/components/schemas/SupersessionCycleError'
           synced_from_inapplicable_edge_type: '#/components/schemas/SyncedFromInapplicableEdgeTypeError'
           synced_from_version_not_in_source_chain: '#/components/schemas/SyncedFromVersionNotInSourceChainError'
           tag_patch_overlap: '#/components/schemas/TagPatchOverlapError'

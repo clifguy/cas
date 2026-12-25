@@ -158,6 +158,50 @@ _CONFORMANCE_STREAMS: Final[str] = (
 )
 
 KNOWN_TEST_REMOVALS: Final[dict[str, str]] = {
+    "tests/sage/test_vault_source_binding_bytes.py::"
+    "test_vsbb_029_retain_consumes_the_supplied_digest_rather_than_recomputing": (
+        "A wrong digest is refused now instead of naming the copy; "
+        "test_vsbb_029_retain_holds_the_copy_to_the_supplied_digest holds it"
+    ),
+    "tests/sage/test_cancelled_streams.py::"
+    "test_a_disconnected_batch_upload_finishes_its_file_and_starts_no_other": (
+        "Runs as [read] and [write] now, for a client lost in either"
+    ),
+    "tests/sage/test_cancelled_streams.py::"
+    "test_a_disconnected_deferred_run_finishes_its_document_and_starts_no_other": (
+        "Runs as [read] and [write] now, for a client lost in either"
+    ),
+    "tests/app/test_batch_ingest_service.py::TestPerFileIngestion::"
+    "test_bis_011_abstract_tracking": (
+        "Each document counts by its own status now, not by the configuration; "
+        "test_bis_011_outcome_tracking holds it"
+    ),
+    "tests/sage/test_maintenance_beside_running_work.py::"
+    "test_a_migration_started_while_the_target_is_resolved_refuses_the_restore": (
+        "The migration is the one refused now; "
+        "test_a_migration_is_refused_while_a_restore_resolves_its_target holds it"
+    ),
+    "tests/sage/maintenance/test_internal.py::"
+    "test_content_failure_after_graph_success_is_traceable": (
+        "The content goes first now; test_content_failure_leaves_the_document_to_find holds it"
+    ),
+    "tests/sage/test_adapters.py::TestDocxUntitledHeadings::"
+    "test_ad_156_a_numbered_heading_without_text_keeps_its_number[empty]": (
+        "The outcome changed; test_ad_156_a_numbered_heading_without_text_is_not_a_heading holds it"
+    ),
+    "tests/sage/test_adapters.py::TestDocxUntitledHeadings::"
+    "test_ad_156_a_numbered_heading_without_text_keeps_its_number[spaces]": (
+        "The outcome changed; test_ad_156_a_numbered_heading_without_text_is_not_a_heading holds it"
+    ),
+    "tests/sage/test_adapters.py::TestDocxUntitledHeadings::"
+    "test_ad_156_a_numbered_heading_without_text_keeps_its_number[tab]": (
+        "The outcome changed; test_ad_156_a_numbered_heading_without_text_is_not_a_heading holds it"
+    ),
+    "tests/sage/test_openapi_conformance.py::test_live_openapi_matches_yaml_error_envelope"
+    "[POST /sage_vaults/{vault_id}/metadata -> 409]": (
+        "The operation never returned that status and no longer declares it; "
+        "test_update_metadata_declares_no_conflict_status holds it"
+    ),
     "tests/sage/test_writer_reuse.py::test_cancelled_reuse_leaves_a_recoverable_document": (
         "The document now finishes without a second call; "
         "test_a_cancelled_reuse_finishes_its_document holds it"

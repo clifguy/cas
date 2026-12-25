@@ -11,7 +11,9 @@ import asyncio
 import contextlib
 import dataclasses
 import os
+import uuid
 from collections.abc import AsyncIterator, Callable
+from datetime import datetime, timezone
 from pathlib import Path
 
 import pytest
@@ -356,6 +358,19 @@ def graph_store(request):
     this fixture exercise the port contract, not Postgres specifics.
     """
     return request.getfixturevalue("postgres_graph_store")
+
+
+async def store_unchecked_supersession(store, successor_id, predecessor_id):
+    """Write a supersedes edge past the store's checks, as an old vault may hold one."""
+    edge = stored_test_edge(
+        id=str(uuid.uuid4()),
+        created_at=datetime.now(timezone.utc),
+        source_id=successor_id,
+        target_id=predecessor_id,
+        edge_type="supersedes",
+    )
+    async with store._pool.connection() as conn, conn.transaction():
+        await store._exec_insert_edge(conn, edge)
 
 
 def stored_test_edge(**values):

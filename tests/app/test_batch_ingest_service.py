@@ -138,11 +138,12 @@ def _make_ingest_result(doc_id: str, is_new: bool = True, **doc_kwargs) -> Inges
     return IngestResult(document=_make_document(doc_id, **doc_kwargs), is_new=is_new)
 
 
-def _stored_as(doc_id: str, request) -> IngestResult:
+def _stored_as(doc_id: str, request, pipeline_status: str = "abstraction_skipped") -> IngestResult:
     """What ingesting ``request`` stores: a document carrying its metadata."""
     said = request.metadata or {}
     return _make_ingest_result(
         doc_id,
+        pipeline_status=pipeline_status,
         title=said.get("title", request.source),
         project=said.get("project"),
         doc_type=said.get("doc_type"),
@@ -153,7 +154,7 @@ def _stored_as(doc_id: str, request) -> IngestResult:
 
 def _make_services(
     *,
-    abstraction_enabled: bool = False,
+    pipeline_status: str = "abstraction_skipped",
     existing_docs: list[Document] | None = None,
 ):
     """Create a mock SAGEServices bundle."""
@@ -173,7 +174,7 @@ def _make_services(
     services.lock_manager = DocumentLockManager()
 
     # Config
-    services.config.abstraction.enabled = abstraction_enabled
+    services.config.abstraction.enabled = True
 
     # Graph store
     docs_pool: list[Document] = list(existing_docs or [])
@@ -219,7 +220,7 @@ def _make_services(
     async def _ingest(request, **kwargs):
         nonlocal call_count
         call_count += 1
-        return _stored_as(f"aaaaaaaa_doc_{call_count}", request)
+        return _stored_as(f"aaaaaaaa_doc_{call_count}", request, pipeline_status)
 
     services.ingestion_service.ingest = AsyncMock(side_effect=_ingest)
 
@@ -1039,31 +1040,31 @@ class TestPerFileIngestion:
         assert [to_wire(e) for e in event.errors] == expected
 
     @pytest.mark.asyncio
-    async def test_bis_011_abstract_tracking(self):
-        """Abstract tracking uses config.abstraction.enabled."""
-        # Abstraction disabled
-        services = _make_services(abstraction_enabled=False)
-        svc = BatchIngestService()
+    async def test_bis_011_outcome_tracking(self):
+        """Each stored document counts by the pipeline_status it came back with."""
+        statuses = iter(
+            ["abstraction_complete", "abstraction_skipped", "abstraction_interrupted", "failed"]
+        )
+        services = _make_services()
 
-        result = await svc.run(
-            files=[_fd("/tmp/a.md"), _fd("/tmp/b.md")],
+        async def ingest(request, **kwargs):
+            name = request.source.rsplit("/", 1)[-1]
+            document = _make_document(f"aaaaaaaa_{name[0]}", pipeline_status=next(statuses))
+            document.pipeline_error = f"error of {name}"
+            return IngestResult(document=document, is_new=True)
+
+        services.ingestion_service.ingest = AsyncMock(side_effect=ingest)
+        result = await BatchIngestService().run(
+            files=[_fd(f"/tmp/{name}.md") for name in "abcd"],
             vault_services=services,
             infer_edges=False,
         )
 
-        assert result.abstracts_generated == 0
-        assert result.abstracts_deferred == 2
-
-        # Abstraction enabled
-        services2 = _make_services(abstraction_enabled=True)
-        result2 = await svc.run(
-            files=[_fd("/tmp/c.md"), _fd("/tmp/d.md")],
-            vault_services=services2,
-            infer_edges=False,
-        )
-
-        assert result2.abstracts_generated == 2
-        assert result2.abstracts_deferred == 0
+        assert (result.abstracts_generated, result.abstracts_deferred) == (1, 1)
+        [failure] = result.pipeline_failures
+        assert (failure.file_index, failure.filename) == (3, "d.md")
+        assert (failure.document_id, failure.pipeline_error) == ("aaaaaaaa_d", "error of d.md")
+        assert (result.docs_new, result.error_count) == (4, 0)
 
 
 # ---------------------------------------------------------------------------
@@ -1405,7 +1406,7 @@ class TestCallerIntegration:
         )
 
         d = result.to_dict()
-        assert d["documents_created"]["new"] == 2
+        assert d["documents_created"] == {"new": 1, "new_version": 1}
         assert d["error_count"] == 1
         assert len(d["errors"]) == 1
         assert d["errors"][0]["filename"] == "bad.md"
@@ -1598,7 +1599,7 @@ class _MockGraphState:
         )
         return {"edge_id": edge_id}
 
-    async def _create_edge(self, request: LinkRequest) -> tuple:
+    async def _create_edge(self, request: LinkRequest, *, replacing=()) -> tuple:
         # Returns (edge, created). The mock semantics here are
         # always-created because the test scenarios never replay the
         # same natural-key triple.
@@ -1613,7 +1614,7 @@ class _MockGraphState:
         return UnlinkResponse(deleted=True, edge_id=edge_id)
 
     async def supersede_atomic(
-        self, predecessor_id: str, predecessor_updates: dict, edge: Edge
+        self, predecessor_id: str, predecessor_updates: dict, edge: Edge, *, replacing=()
     ) -> Document | None:
         # Mirrors the production contract the tests rely on:
         # all-or-nothing, and NaturalKeyConflict on a duplicate natural
@@ -1634,8 +1635,6 @@ class _MockGraphState:
 def _make_chain_services(
     docs: list[Document],
     edges: list[Edge],
-    *,
-    abstraction_enabled: bool = False,
 ) -> tuple[MagicMock, _MockGraphState]:
     """Build a SAGEServices mock backed by a _MockGraphState."""
     state = _MockGraphState(docs, edges)
@@ -1655,7 +1654,7 @@ def _make_chain_services(
     lifecycle._config = SimpleNamespace(vault=SimpleNamespace(owner="owner"))
     services.lifecycle_service = lifecycle
     services.lock_manager = DocumentLockManager()
-    services.config.abstraction.enabled = abstraction_enabled
+    services.config.abstraction.enabled = True
     services.graph_store.list_all_documents = AsyncMock(side_effect=state.list_all_documents)
     services.graph_store.query_documents = AsyncMock(side_effect=state.query_documents)
     services.graph_store.get_edges_by_source = AsyncMock(side_effect=state.get_edges_by_source)

@@ -5,7 +5,7 @@ These return predictable results and require no external services.
 
 import math
 import re
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from datetime import datetime, timedelta, timezone
 
 from sage.adapters.interfaces import (
@@ -15,6 +15,7 @@ from sage.adapters.interfaces import (
     AbstractionProvider,
     AbstractionUnderwayError,
     Chunk,
+    ContentAlreadyHeld,
     ContentStore,
     ContentStoreOptimizeSnapshot,
     DocumentSurface,
@@ -31,6 +32,7 @@ from sage.adapters.interfaces import (
 )
 from sage.models.abstraction_evidence import embedded_from_source, reserve_embedding
 from sage.models.coverage import (
+    TITLE_NOT_EMBEDDED,
     AbstractionQuality,
     CoverageDimension,
     ProcessingCoverage,
@@ -227,6 +229,10 @@ class StubContentStore(ContentStore):
                 != canonical_configuration_hash(identity.model_dump(mode="json"))
             ):
                 raise EmbeddingScopeChangedError
+        for written in (*(chunks or ()), *((surface,) if surface is not None else ())):
+            written.doc_type = doc.doc_type
+            written.lifecycle_status = doc.lifecycle_status
+            written.project = doc.project
         if surface is not None and surface.embedding is None:
             previous = self._surfaces.get(document_id)
             if previous is not None and previous.embedding is not None:
@@ -556,12 +562,38 @@ class StubContentStore(ContentStore):
         """Return the stored document-level row, for assertions in tests."""
         return self._surfaces.get(document_id)
 
+    async def _report_title_not_embedded(self, document_id: str) -> None:
+        """Say in the document's embedding coverage that its title has no vector."""
+        store = getattr(self, "_processing_store", None)
+        if store is None:
+            return
+        if self._processing_delegate is not None:
+            pool = self._processing_delegate._pool
+            async with pool.connection() as conn, conn.transaction():
+                await self._processing_delegate._report_title_not_embedded(conn, document_id)
+            return
+        doc = await store.get_document(document_id)
+        if doc is None or doc.processing_coverage is None:
+            return
+        coverage = doc.processing_coverage.model_copy(deep=True)
+        recorded = coverage.passage_embeddings
+        limitations = [TITLE_NOT_EMBEDDED, *recorded.limitations]
+        recorded.limitations = list(dict.fromkeys(limitations))[:16]
+        await store.update_document(
+            document_id,
+            {"processing_coverage": coverage},
+            advance_version=False,
+            advance_processing_attempt=False,
+        )
+
     async def update_document_surface_text(
         self, document_id: str, matchable: str, orienting: str
     ) -> bool:
         surface = self._surfaces.get(document_id)
         if surface is None:
             return False
+        if matchable and surface.matchable != matchable:
+            await self._report_title_not_embedded(document_id)
         surface.authored_embedding &= surface.matchable == matchable
         surface.matchable = matchable
         surface.orienting = orienting
@@ -1187,9 +1219,26 @@ class StubGraphStore(GraphStore):
         self.close_calls += 1
 
     # --- Documents ---
-    async def insert_document(self, doc: Document, *, processing_stage: str | None = None) -> None:
+    async def insert_document(
+        self,
+        doc: Document,
+        *,
+        processing_stage: str | None = None,
+        refuse_duplicate: bool = False,
+    ) -> None:
         if processing_stage not in (None, "indexing", "abstraction"):
             raise ValueError("invalid processing stage")
+        if refuse_duplicate:
+            held = await self.find_documents_by_hashes(
+                [doc.source_content_hash], prefer_lifecycle_statuses=frozenset()
+            )
+            for content_hash, holder_id in held.items():
+                delivered = self._docs[holder_id].source_content_hash == content_hash
+                raise ContentAlreadyHeld(
+                    content_hash,
+                    holder_id,
+                    "source_content_hash" if delivered else "stored_content_hash",
+                )
         if processing_stage is not None:
             doc = doc.model_copy(
                 update={
@@ -1345,7 +1394,13 @@ class StubGraphStore(GraphStore):
         if not definition.writable:
             raise EdgeTypeNotWritable(name)
 
-    async def insert_edge(self, edge: Edge, on_conflict: OnConflict = "raise") -> tuple[Edge, bool]:
+    async def insert_edge(
+        self,
+        edge: Edge,
+        on_conflict: OnConflict = "raise",
+        *,
+        replacing: Collection[str] = (),
+    ) -> tuple[Edge, bool]:
         existing = await self.find_edge_by_natural_key(
             edge.source_id, edge.target_id, edge.edge_type
         )
@@ -1366,7 +1421,12 @@ class StubGraphStore(GraphStore):
         return None
 
     async def supersede_atomic(
-        self, predecessor_id: str, predecessor_updates: dict, edge: Edge
+        self,
+        predecessor_id: str,
+        predecessor_updates: dict,
+        edge: Edge,
+        *,
+        replacing: Collection[str] = (),
     ) -> Document | None:
         raise self._unsupported("supersede_atomic")
 
@@ -1378,6 +1438,7 @@ class StubGraphStore(GraphStore):
         edge: Edge,
         *,
         processing_stage: str | None = None,
+        refuse_duplicate: bool = False,
     ) -> tuple[Document, Document]:
         raise self._unsupported("insert_with_supersede_atomic")
 

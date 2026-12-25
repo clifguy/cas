@@ -51,7 +51,9 @@ Safeguards:
   first destructive step, so the worst-case partial-failure outcome is "audit
   record, no delete", never "delete, no audit record". The graph/content schema
   drop and the filesystem removals are separate coordinated operations with no
-  cross-store atomicity (CAS-ADR-042 weakest-binding).
+  cross-store atomicity (CAS-ADR-042 weakest-binding). A caller whose working
+  directory does not outlive the run injects ``record_sink``, which stores the
+  record elsewhere before that first step; if it cannot, nothing is destroyed.
 - Idempotent and resumable: already-missing pieces are tolerated (``IF EXISTS``
   drop and guarded-but-skipped removal); each recursive
   removal tolerates a concurrent writer repopulating a directory mid-removal
@@ -142,6 +144,11 @@ def _noop_sink(run_dir: Path) -> None:
     in-cloud teardown job's container filesystem -- injects a sink that copies the
     snapshot to a durable off-box store before any destruction.
     """
+
+
+def _noop_record_sink(record: Path) -> str | None:
+    """The default record sink: the record is already durable where it was written."""
+    return None
 
 
 def _now() -> datetime:
@@ -299,13 +306,18 @@ async def delete_vault(
     input_fn: Callable[[str], str] = input,
     dump_runner: Callable[[list[str]], None] = _run_pg_dump,
     snapshot_sink: Callable[[Path], None] = _noop_sink,
+    record_sink: Callable[[Path], str | None] = _noop_record_sink,
 ) -> int:
     """Tear one vault down through injected dependencies. Returns a process exit code.
 
     ``apply=False`` prints the plan and returns 0. ``apply=True`` runs the ordered
     envelope: per-target root-escape guard -> typed confirmation -> snapshot
     (default ON) -> check for directories other vaults hold -> audit record ->
-    (in-process eviction) -> tree removal -> schema drop -> receipt. A filesystem
+    ``record_sink`` on it -> (in-process eviction) -> tree removal -> schema drop
+    -> receipt -> ``record_sink`` on it. The sink stores one file durably and
+    returns where, or ``None`` when the file is durable where it was written. A
+    sink that raises on the audit record stops the run before anything is
+    destroyed; one that raises on the receipt has it printed. Both exit 4. A filesystem
     target that escapes the bound root, or that another stored vault also holds,
     is skipped (left in place, recorded in the receipt) rather than aborting the
     teardown; the receipt marks each target removed or skipped. Every store/
@@ -484,7 +496,16 @@ async def delete_vault(
         "snapshot_dir": str(run_dir),
         "reason": reason,
     }
-    _append_jsonl(run_dir / "deletion_audit.jsonl", record)
+    audit_path = run_dir / "deletion_audit.jsonl"
+    _append_jsonl(audit_path, record)
+    try:
+        audit_location = record_sink(audit_path) or str(run_dir)
+    except Exception as exc:  # noqa: BLE001 -- operator tool surfaces any sink error
+        print(
+            f"refuse: audit record not archived ({exc}); no destruction performed.",
+            file=sys.stderr,
+        )
+        return 4
 
     try:
         # In-process eviction (only when a live registry holds the vault).
@@ -504,15 +525,25 @@ async def delete_vault(
     except Exception as exc:  # noqa: BLE001 -- operator tool surfaces any teardown error
         print(
             f"error during teardown: {exc}; the deletion audit record is retained "
-            f"at {run_dir}. Re-run to resume (the operation is idempotent).",
+            f"at {audit_location}. Re-run to resume (the operation is idempotent).",
             file=sys.stderr,
         )
         return 4
 
     receipt = {**record, "completed_at": _now().isoformat(), "status": "deleted"}
-    (run_dir / "receipt.json").write_text(json.dumps(receipt, indent=2) + "\n")
+    receipt_path = run_dir / "receipt.json"
+    receipt_path.write_text(json.dumps(receipt, indent=2) + "\n")
+    try:
+        receipt_location = record_sink(receipt_path) or str(receipt_path)
+    except Exception as exc:  # noqa: BLE001 -- operator tool surfaces any sink error
+        print(
+            f"error: vault {vault_id} was deleted and the deletion completed, but its "
+            f"receipt was not archived ({exc}). The receipt:\n{receipt_path.read_text()}",
+            file=sys.stderr,
+        )
+        return 4
 
-    print(f"delete complete: vault {vault_id} removed. Receipt: {run_dir / 'receipt.json'}")
+    print(f"delete complete: vault {vault_id} removed. Receipt: {receipt_location}")
     return 0
 
 

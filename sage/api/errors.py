@@ -437,6 +437,19 @@ class SupersedesEdgeExistsError(SAGEError):
         )
 
 
+class SupersessionCycleError(SAGEError):
+    """409: the predecessor already supersedes the successor, directly or not."""
+
+    def __init__(self, predecessor_id: str, successor_id: str) -> None:
+        super().__init__(
+            "supersession_cycle",
+            f"Document {successor_id} cannot supersede {predecessor_id}: {successor_id} is "
+            f"already in the version chain that {predecessor_id} supersedes.",
+            409,
+            {"predecessor_id": predecessor_id, "successor_id": successor_id},
+        )
+
+
 class ReservedTransitionError(SAGEError):
     """409: the vault declares a transition the engine reserves to itself.
 
@@ -2180,7 +2193,8 @@ class ProcessingAllowanceUnavailableError(SAGEError):
             "processing_allowance_unavailable",
             (
                 f"The {allowance} allowance of document {document_id!r} "
-                f"{self._CAUSES[reason]}. Nothing was changed. {remedy}"
+                f"{self._CAUSES[reason]}. The document's content and "
+                f"metadata were not changed. {remedy}"
             ),
             409,
             {"document_id": document_id, "allowance": allowance, "reason": reason},
@@ -2218,7 +2232,11 @@ class ReabstractRequiresRecomputeError(SAGEError):
 
 
 class PipelineWorkInFlightError(SAGEError):
-    """409: migrate_vault refused because pipeline work is in flight on the vault."""
+    """409: refused because pipeline work is in flight on the vault.
+
+    ``migrate_vault`` refuses for queued and running work alike. ``reload_vault``
+    and ``update_vault_config`` refuse only while a call is running.
+    """
 
     def __init__(self, vault_id: str) -> None:
         message = f"Pipeline work is queued or running on vault {vault_id!r}."
@@ -2694,14 +2712,16 @@ class SourceDigestMismatchError(SAGEError):
     ingest itself, against the digest of the source it reads. Both refuse
     before anything is staged or retained, so the same call with the right
     bytes succeeds, and on the upload leg the token stays unspent, short of
-    its refusal limit (see ``TransferRefusalLimitError``).
+    its refusal limit (see ``TransferRefusalLimitError``). An ingest is also
+    refused, declared digest or not, when its source file changes between
+    being hashed and being kept (``changed``); no document is stored.
 
-    The two arms disclose differently. The upload leg is authenticated by the
+    The arms disclose differently. The upload leg is authenticated by the
     token alone, so its refusal names only the transfer and the digest of the
     bytes just presented -- never the bound digest, which would tell the
-    holder of a leaked token which file to send. The ingest arm is an
-    authenticated call reporting on the caller's own declaration, and names
-    the source and both digests.
+    holder of a leaked token which file to send. The ingest arms answer an
+    authenticated call about its own source, and name the source and both
+    digests.
     """
 
     def __init__(
@@ -2711,6 +2731,7 @@ class SourceDigestMismatchError(SAGEError):
         transfer_id: str | None = None,
         source: str | None = None,
         declared_sha256: str | None = None,
+        changed: bool = False,
     ) -> None:
         detail: dict[str, str | None]
         if transfer_id is not None:
@@ -2720,6 +2741,17 @@ class SourceDigestMismatchError(SAGEError):
                 f"Deliver that file with the same token."
             )
             detail = {"transfer_id": transfer_id, "delivered_sha256": delivered_sha256}
+        elif changed:
+            message = (
+                f"{source} changed while it was being ingested: it had content hash "
+                f"{declared_sha256}, then {delivered_sha256}. Nothing was ingested; "
+                f"repeat the call once the file is no longer being written."
+            )
+            detail = {
+                "source": source,
+                "declared_sha256": declared_sha256,
+                "delivered_sha256": delivered_sha256,
+            }
         elif delivered_sha256 is None:
             message = (
                 f"{source} is resident in the vault's store with no recorded digest, so "
@@ -3317,6 +3349,9 @@ CODES_AND_TAGS_CONSTRAINT: Final[str] = (
     "codes and tags both set the document's tags; supply one, not both"
 )
 
+#: Why a single-valued ``metadata`` key may not take a list.
+METADATA_LIST_CONSTRAINT: Final[str] = "only tags and codes take a list; give this field one string"
+
 
 def codes_and_tags_conflict_error(
     candidates: Iterable[tuple[int, object]],
@@ -3443,6 +3478,15 @@ def translate_validation_error(
                 parameter=str(ctx.get("parameter", "metadata.tags")),
                 value=ctx.get("value"),
                 constraint=CODES_AND_TAGS_CONSTRAINT,
+            )
+
+        # 0c) Custom ``metadata_field_not_a_list`` from the same model, rebuilt
+        # here for the same reason.
+        if err_type == "metadata_field_not_a_list":
+            return InvalidParameterError(
+                parameter=str(ctx.get("parameter", "metadata")),
+                value=ctx.get("value"),
+                constraint=METADATA_LIST_CONSTRAINT,
             )
 
         if err_type == "legacy_form":

@@ -70,6 +70,7 @@ class _FakeServices:
 
     def __init__(self, order: list[str] | None = None) -> None:
         self.ingestion_service = _FakeIngestionService()
+        self.streamed_runs = set()
         self._order = order
         self.close_timing_called = False
         self.close_storage_called = False

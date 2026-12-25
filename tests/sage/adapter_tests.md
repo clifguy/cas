@@ -1769,9 +1769,10 @@ because downstream code uses `title` as the root `heading_path`.
 **Decision:** When the PDF has an outline, each outline entry becomes a
 `HeadingNode` whose `level` matches the outline depth (root = 1),
 `text` is the outline label, `path` is `" > ".join(ancestors + [text])`,
-and `content` is the text extracted from the page range from this
-entry's destination page up to (but not including) the next sibling or
-parent's next-sibling destination page.
+and `content` is the text from the place this entry's destination names,
+or the top of its page where it names none, up to the place of the next
+entry in the text. An entry that names no place and follows another on its
+page has no text. AD-330 and AD-331 cover places within a page.
 
 **Precondition:** Programmatic PDF with an outline:
 - Level 1: "Intro" (page 1)
@@ -1827,10 +1828,9 @@ AD-073's tag-emission contract for the docx adapter.
 **Artifact:** `sage/source_adapters/pdf_adapter.py` (PdfAdapter.project)
 **Category:** safety, headings
 **Decision:** Outline entries whose depth exceeds 10 are dropped from
-`result.headings`. Their underlying body text is still projected: by
-construction, the page range of the nearest level-≤10 ancestor covers
-the dropped entry's pages, so the dropped entry's body text appears in
-that ancestor's `content`.
+`result.headings`. Their underlying body text is still projected: a
+dropped entry ends no other entry's text, so its body text appears in
+the `content` of the kept entry before it.
 
 **Precondition:** Programmatic PDF with a synthetic 12-level deep
 outline. Each level's heading text is unique
@@ -1844,15 +1844,14 @@ outline. Each level's heading text is unique
 - No `HeadingNode` exists with `text == "Level11"` or
   `text == "Level12"`.
 - The level-10 `HeadingNode`'s `content` contains `"BODY_L11"` and
-  `"BODY_L12"` (their text is preserved within the ancestor's page
-  range).
+  `"BODY_L12"` (their text is preserved as the ancestor's).
 
 **Rationale:** Real-world outlines are rarely deeper than four levels;
 the cap exists purely as a safety bound against pathological or
 adversarial PDFs. Dropping (rather than collapsing into ancestors as
 explicit subheadings) preserves structural fidelity at the visible
-levels. Text loss is not a concern because page-range extraction
-inherently covers descendant page ranges.
+levels. Text loss is not a concern because the kept entries divide the
+whole text between them.
 
 ### Section 8.5 — Scanned-PDF detection
 
@@ -2806,16 +2805,16 @@ named heading are part of the preamble.
 **Category:** heading addressing
 **Expected:** A heading paragraph holding only spaces is untitled, at any level.
 
-### TEST-SAGE-AD-156: A numbered DOCX heading without text is titled by its number
+### TEST-SAGE-AD-156: A numbered DOCX heading without text is not a heading
 
 **Artifact:** `DocxAdapter.project`
 **Category:** scope boundary
-**Decision:** A list number is text the reader sees, so a numbered heading
-paragraph with no text of its own is titled by its number and remains a heading.
+**Decision:** A number alone names nothing. A numbered heading paragraph with no
+text of its own is no heading, as an unnumbered one is not, wherever its list is
+set. Word shows its number, so it still advances its list (AD-320).
 
-**Expected:** Whether the paragraph's own text is empty or only whitespace, the
-heading's text and path are its number alone, with no trailing whitespace, and it
-holds the body after it.
+**Expected:** Whether the paragraph's own text is empty or only whitespace, it
+starts no section, and the body after it belongs to the heading before it.
 
 ### TEST-SAGE-AD-157: A DOCX heading under an untitled one nests under the nearest named ancestor
 
@@ -4627,3 +4626,208 @@ Every file is read through a counting reader.
 - A debug log names the file.
 
 **Rationale:** The library is a dependency, not the identity check. The container sniff decides admission, and a library failure only costs the figures.
+
+## 16. Word, PowerPoint and PDF: Text Read or Reported
+
+An adapter projects a document's authored text or reports that it did not. A
+projection that met content it does not read sets `projection_complete` to
+False and names each kind in `projection_limitations`; ingestion records the
+projection as limited, with an unknown remainder. What an adapter leaves out by
+rule is listed in its module and is not reported. The controls matter as much as
+the reports: a document in which nothing was left unread stays complete.
+
+### TEST-SAGE-AD-311: Word text is read whatever wraps it
+
+**Artifact:** `DocxAdapter.project`
+**Category:** projection, containers
+**Precondition:** One marked paragraph between "Before" and "After", held in turn by: a block content control; one inside another; block custom XML; a control around a table, a row, a cell, and a cell's content; and a table inside a cell. A ninth document puts a control showing its placeholder around the middle cell of three.
+
+**Expected:** The marked text stands on its own line, or in its own cell with the row's other cells in place, between "Before" and "After". The placeholder cell reads as an empty cell. No limitation is reported.
+
+**Rationale:** Forms, cover pages and generated bibliographies hold their text in content controls. A dropped cell also shifts the rest of its row.
+
+### TEST-SAGE-AD-312: Prompts and the generated contents stay out; other control content does not
+
+**Artifact:** `DocxAdapter.project`
+**Category:** projection, containers
+**Precondition:** A block control holding "Contents" and "Intro 1", once showing its placeholder and once whose gallery is "Table of Contents". Separately, a control holding a Heading 1 and a paragraph.
+
+**Expected:** The first two documents project the body alone and are complete. The third has the heading, and the control's paragraph and the one after it are its content.
+
+**Rationale:** Entering controls must not bring in the prompt, or the contents list Word generates with its title.
+
+### TEST-SAGE-AD-313: A text box is read once, after its paragraph
+
+**Artifact:** `DocxAdapter.project`
+**Category:** projection, text boxes
+**Precondition:** A paragraph anchoring a text box stored as `mc:Choice` and `mc:Fallback` with different words, and one anchoring a text box in the older format alone.
+
+**Expected:** The newer copy's words follow the paragraph and the older copy's do not appear; the older format alone is read. Both documents are complete.
+
+### TEST-SAGE-AD-314: A note follows the first paragraph that cites it
+
+**Artifact:** `DocxAdapter.project`
+**Category:** projection, notes
+**Precondition:** A footnote cited by two paragraphs, an endnote cited in a table cell, and separator notes in both parts. Separately, a note of two paragraphs, a note holding a table, a note with an empty paragraph, and a note holding only an equation.
+
+**Expected:** Each note is marked `[Note: <text>]`. The footnote is the line after the first citing paragraph and appears once; the endnote is part of its cell. A note of several paragraphs is one line, and an empty one adds none. Those documents are complete; the equation is reported.
+
+**Rationale:** Unmarked, a note would read as the author's running text, or as a paragraph of its own.
+
+### TEST-SAGE-AD-315: Word content that is not read is named
+
+**Artifact:** `DocxAdapter.project`
+**Category:** coverage
+**Precondition:** One document each with an equation in a paragraph and in a cell, a chart, a diagram, an embedded object, an imported document, a drop-down form field, ruby text, older WordArt, and a comment; a header and a footer each with a chart, a diagram, an embedded object and a drop-down. A control document holds deleted and moved text, a prompt, a picture and an empty WordArt definition; another holds a paragraph in a contents-list style.
+
+**Expected:** Each document is incomplete with exactly the limitation of its kind. The controls are complete.
+
+### TEST-SAGE-AD-316: A header is reported only for words of its own
+
+**Artifact:** `DocxAdapter.project`
+**Category:** coverage
+**Precondition:** Headers holding own words, own words beside a page number, part of a word of the body, "Page N of M", a page number between dashes, a computed field, words the body has, and nothing. Then headers of several parts, divided by a tab, an alignment tab or a text box's paragraphs: some whose parts all stand in the body, one with a page number as a part, and some with one part of their own. A footer with words of its own.
+
+**Expected:** The first three are reported as `headers_and_footers_not_extracted`; the other single ones are not. A header of several parts is reported only when one part does not stand in the text as the same phrase; a line break does not divide a part. A footer is judged as a header is. A text box is compared from one stored copy, and deleted or moved text is passed over. No header text is projected.
+
+**Rationale:** If page numbers were reported, almost every document would be limited and the word would stop meaning anything.
+
+### TEST-SAGE-AD-317: A damaged notes part is reported
+
+**Artifact:** `DocxAdapter.project`
+**Category:** error handling
+**Precondition:** A document related to a footnotes part that is not well-formed XML.
+
+**Expected:** The body is projected and `other_text_not_extracted` is reported.
+
+### TEST-SAGE-AD-318: Word limitations reach the document's coverage without failing it
+
+**Artifact:** `IngestionService.ingest`
+**Category:** coverage, integration
+**Precondition:** A document read in full, and one holding every kind of AD-315 with a header of its own words.
+
+**Expected:** Both end `abstraction_complete`. The first is complete with no limitations. The second is limited with an unknown remainder, and its limitations are `adapter_projection_limited` and every kind.
+
+**Rationale:** The coverage record refuses too many limitations or an overlong one, and a refusal there fails the whole document. An adapter-level test cannot see that.
+
+### TEST-SAGE-AD-319: An earlier document gains its text when asked with a reason
+
+**Artifact:** `IngestionService.recompute_pipeline`, `IngestionService.ingest`
+**Category:** versioning, integration
+**Precondition:** A Word document stored by adapter 0.7.0 without the text of its content control.
+
+**Expected:** A recompute without a reason, and a forced ingest, are refused `processing_allowance_unavailable` with reason `changed`, and the document keeps its text and version. A recompute with a `reprocessing_decision`, or a forced ingest naming a configuration with another effect, gives it the new text, the current version and an abstract.
+
+### TEST-SAGE-AD-320: A Word heading has the number Word shows for it
+
+**Artifact:** `sage/source_adapters/docx_adapter.py` (_NumberingEngine)
+**Category:** numbering
+**Precondition:** Documents whose headings name a list on the paragraph, on the style, on the style it is based on, or on both; whose level is stated by the paragraph, by a style, or by the definition's tie to a style, with styles based on one tied to another level; one of whose headings is empty; whose list instances share one definition, override its start, or name a list style; and whose levels restart after no other level, show every level in decimal, show two digits, or are bullets.
+
+**Expected:** Each heading's number is the one its list gives in document order. Instances of one definition share its count, and a start override applies at the instance's first use. A list id of 0 on the paragraph removes the number, and that paragraph does not count. A bullet shows nothing. A level the paragraph does not state comes from the nearest style that settles it. An empty heading is not listed and still counts.
+
+**Rationale:** Most templates number headings through their style, so a reader sees "1 Scope" where the projection used to say "Scope". AD-048 to AD-052 hold for lists set on the paragraph and are unchanged.
+
+### TEST-SAGE-AD-321: A numbered paragraph advances its list wherever it stands
+
+**Artifact:** `sage/source_adapters/docx_adapter.py` (_NumberingEngine, DocxAdapter.project)
+**Category:** numbering, containers
+**Precondition:** Two headings of one list with a numbered paragraph of the same list in a table cell and another in a content control between them. Separately, three headings, with such a paragraph in a text box after the first and one in a note after the second.
+
+**Expected:** The headings are numbered 1 and 4, and 1, 3 and 5. The paragraphs between show no number of their own.
+
+### TEST-SAGE-AD-322: A PowerPoint shape stored in two copies is read once, in place
+
+**Artifact:** `PptxAdapter.project`
+**Category:** projection, compatibility wrappers
+**Precondition:** A shape moved into `mc:AlternateContent`, an equation added to the newer copy and other words in the older one: a text box between two others, the slide's title, a member of a group, and the speaker notes. A fifth wrapper holds the older copy alone.
+
+**Expected:** The newer copy's words are read where the shape stands, as title, body or notes, and the older copy's do not appear. Each deck reports the equation. The fifth reads the older copy and is complete.
+
+**Rationale:** PowerPoint wraps a whole text box when it holds an equation. The library skips the wrapper, so the ordinary words were lost with the equation. The wrappers are built by hand in the shape PowerPoint uses.
+
+### TEST-SAGE-AD-323: A chart gives its title and alt text
+
+**Artifact:** `PptxAdapter.project`
+**Category:** projection, charts
+**Precondition:** Charts with a title, with alt text, with both, with both the same, and with neither; one whose title refers to a cell; one in the newer chart format; and three whose part is missing, external or damaged.
+
+**Expected:** The title and the alt text are read, the title first, and the same words once. The cell's title reads as its stored value. A part that cannot be read gives no title and does not fail the deck. Every chart is reported as `chart_data_not_extracted`.
+
+### TEST-SAGE-AD-324: PowerPoint content that is not read is named
+
+**Artifact:** `PptxAdapter.project`
+**Category:** coverage
+**Precondition:** One deck each with a diagram, an embedded object, a comment, a chart and an equation; a two-slide deck with `max_slides` of 1; and a control deck of a text box, a table and notes.
+
+**Expected:** Each deck is incomplete with exactly the limitation of its kind; the second with `max_slides`. The control is complete.
+
+### TEST-SAGE-AD-325: PowerPoint limitations reach the deck's coverage without failing it
+
+**Artifact:** `IngestionService.ingest`
+**Category:** coverage, integration
+**Precondition:** A deck holding every kind of AD-324 and a second slide past `max_slides`, and a deck read in full.
+
+**Expected:** Both end `abstraction_complete`. The first is limited, with an unknown remainder and every kind among its limitations. The second is complete with none. A deck stored at the adapter's earlier version is recomputed only with a reason.
+
+### TEST-SAGE-AD-326: A PDF page that gave no text is named
+
+**Artifact:** `PdfAdapter.project`, `_holds_unread_content`
+**Category:** coverage, pages
+**Precondition:** PDFs of typed pages mixed with a scan, with curves, with a blank page and with a page of rules and a background; a page whose reading raises; one whose content stream does not decode; a scan whose recognition runs out of time; a scan with a blank page that is recognized; and a file longer than `max_pages`.
+
+**Expected:** `pages_without_text` names the scanned, curved, failed and damaged pages by number, with neighbours as a range. Blank and ruled pages are not named, and neither are pages that recognition read. A file past the limit reports `max_pages`.
+
+**Rationale:** Recognition runs only when no page has text, so a scanned page among typed ones was lost without a word, and a page that failed to read became an empty one.
+
+### TEST-SAGE-AD-327: Form values and annotations of a PDF are reported
+
+**Artifact:** `_has_form_values`, `_has_annotation_text`
+**Category:** coverage, forms
+**Precondition:** One field each: text, choice and tick box, filled and not, and a signature. One annotation each: a note, typed text, a highlight without text, a link, a note on a page past `max_pages`, and a note after a damaged annotation.
+
+**Expected:** `form_values_not_extracted` for the filled fields and `annotations_not_extracted` for the notes on pages that are read and the typed text. The rest report neither.
+
+### TEST-SAGE-AD-328: The list of unread pages fits its entry
+
+**Artifact:** `_page_ranges`
+**Category:** boundary
+**Precondition:** 50 to 5,000 separate pages, starting from page numbers of one to five digits.
+
+**Expected:** The whole entry is at most 512 characters, and the pages shown and the number said to be left out add up to the pages given.
+
+**Rationale:** The coverage record refuses a longer entry, and the refusal would fail the document.
+
+### TEST-SAGE-AD-329: PDF limitations reach the document's coverage without failing it
+
+**Artifact:** `IngestionService.ingest`
+**Category:** coverage, integration
+**Precondition:** A PDF of 1,002 pages read up to page 1,001, in which every second page holds curves and the first a filled field and a note; and a PDF with one blank page.
+
+**Expected:** Both end `abstraction_complete`. The first names all four limitations, the pages last. The second is complete with none. A PDF stored at the adapter's earlier version is recomputed only with a reason.
+
+### TEST-SAGE-AD-330: Outline entries on one page have their own text
+
+**Artifact:** `_distance_from_top`, `_entry_lines`, `_outline_sections`
+**Category:** headings, geometry
+**Precondition:** A page of four headings and an entry for each, whose destinations lie at the top of the heading, on its baseline, against the line above it, or give a height or an area alone; and the same page cropped, with its origin moved, turned by 90, 180 and 270 degrees, both turned and moved, and with the corners of its box in the other order.
+
+**Expected:** Each entry's content is its own heading and the lines under it.
+
+**Rationale:** The adapter kept only an entry's page, so of the entries that start on one page the last had the whole page and the others had nothing.
+
+### TEST-SAGE-AD-331: Each line belongs to one outline entry
+
+**Artifact:** `_outline_sections`
+**Category:** headings, boundary
+**Precondition:** Entries out of order; one that names no place, with and without an entry before it on the page; one with null places; two at one place; all at the page's corner; text above the first entry; an entry that ends partway down the next page; every entry past the page limit; and a page of two columns.
+
+**Expected:** The headings' contents and the preamble hold every character of the text once. An entry that names no place starts at the top of its page, or has no text when an entry before it is on that page. Of two at one place the last has the text. Columns are divided straight across, as the page's lines are.
+
+### TEST-SAGE-AD-332: Outline places need no more than the text
+
+**Artifact:** `_entry_lines`, `PdfAdapter.project`
+**Category:** headings, failure path
+**Precondition:** A page whose text can be read and whose line positions cannot, or do not match the text, holding a NUL and an undecoded character; a page with a line that is only a NUL; a scan of two pages with an entry for each; a scanned page with two entries at places on it; and a typed and a blank page with an entry for each, whose line positions cannot be read.
+
+**Expected:** The page keeps its text, without the NUL and with the character decoded, and its first entry has it. It is not reported as unread. The line of a NUL moves no place. The scans' entries have the text recognition gave for their pages and places. The blank page is not reported either, and its entry has no text.

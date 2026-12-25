@@ -27,6 +27,7 @@ from app.backend.ingest_streaming_service import (
 )
 from app.backend.models import (
     BatchIngestFileError,
+    BatchPipelineFailure,
     EdgeWarning,
     IngestFileItem,
     IngestRequest,
@@ -95,6 +96,14 @@ class TestSummaryEventFrom:
                     message="boom",
                 )
             ],
+            pipeline_failures=[
+                BatchPipelineFailure(
+                    file_index=1,
+                    filename="down.md",
+                    document_id="aaaaaaaa_down",
+                    pipeline_error="off",
+                )
+            ],
         )
         event = _summary_event_from(summary)
         assert isinstance(event, SummaryEvent)
@@ -117,6 +126,7 @@ class TestSummaryEventFrom:
                 "message": "boom",
             }
         ]
+        assert event.pipeline_failures == summary.pipeline_failures
         # Empty warnings list maps to None on the event, and the field is
         # declared optional, so the wire omits the key.
         assert event.edge_warnings is None

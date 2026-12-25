@@ -1,0 +1,15 @@
+classification: minor
+category: [caller-adaptation]
+summary: >-
+  update_lifecycles with supersede, create_edges with a supersedes edge, and ingest_document with
+  force and predecessor_id refuse a supersession whose successor the predecessor already
+  supersedes, directly or through other versions. The refusal is supersession_cycle (409), with
+  predecessor_id and successor_id in its detail; in a bulk call it is that item's error. A dry run
+  of any of the three gives the same refusal. A loop cannot be both stored and refused, so there
+  was no deprecation period to offer.
+for_callers: >-
+  On supersession_cycle the two documents already form a version chain in the other direction. If
+  that chain is wrong, remove the wrong link with delete_edge before retrying. A forced re-ingest
+  is refused before its document changes unless another request overlapped it: run
+  recompute_pipeline only when the message names a document that was updated. Loops stored earlier
+  are left as they are.

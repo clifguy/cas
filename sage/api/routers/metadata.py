@@ -38,15 +38,6 @@ router = APIRouter(route_class=WireRoute, tags=["Document Metadata"])
                 "`detail.available_vaults` lists the registered vaults."
             ),
         },
-        409: {
-            "model": ErrorResponse,
-            "description": (
-                "`stale_read`: a per-item `expected_version` does not match "
-                "the target document's current version (CAS-ADR-038 Primitive "
-                "B). Detail carries `document_id`, `expected_version`, and "
-                "`current_version`."
-            ),
-        },
         422: invalid_parameter_422(),
     },
 )

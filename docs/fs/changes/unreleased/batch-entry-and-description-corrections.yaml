@@ -1,0 +1,23 @@
+classification: minor
+category: [caller-adaptation]
+summary: >-
+  A batch entry whose own values fail validation, such as an unknown source_type, carries the code
+  invalid_parameter. A directory or an unreadable file whose type is given or inferred is refused
+  with source_file_not_found, and a malformed YAML, TOML, Word or Excel file with
+  source_unreadable, where each was an internal error. Null characters are left out of Markdown,
+  CSV and TSV text. The two recompute descriptions say that server start-up resumes a document a
+  restart left unfinished, and the ingest operation's 422 no longer describes unreadable sources.
+  update_metadata no longer declares a 409; it never returned one, and the never-served exemption
+  is claimed for that removal.
+for_callers: >-
+  Read invalid_parameter in a batch entry as a fault of that entry alone; the other entries are
+  ingested. Correct the path on source_file_not_found and the file on source_unreadable rather than
+  retrying. After a restart, wait for the server to resume an unfinished document instead of
+  re-issuing a recompute. The removed 409 of update_metadata ships under the never-served exemption:
+  a stale expected_version is still reported on its item in a 200 response, so no caller loses an
+  answer.
+exemption:
+  kind: never-served
+  reason: >-
+    update_metadata never returned 409. A stale expected_version is reported on its item in a 200
+    response.

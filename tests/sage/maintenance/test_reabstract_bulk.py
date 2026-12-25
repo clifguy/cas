@@ -587,3 +587,49 @@ def test_a_sweep_that_stalls_at_once_reports_inside_the_hosted_jobs_limit():
     template = Path(__file__).parents[3] / "infra/modules/maintenance-job.bicep"
     limit = int(re.search(r"replicaTimeout: (\d+)", template.read_text())[1])
     assert 0 < 2 * rb._WAIT_TIMEOUT_SECONDS < limit
+
+
+async def test_a_document_still_being_processed_is_named_and_not_dispatched(corpus, capsys):
+    graph = RecordingGraphStore(corpus)
+    ingestion = RecordingIngestion(graph)
+    worklist, _ = await rb.collect_worklist(
+        graph_store=graph, statuses=rb.DEFAULT_STATUSES, limit=2
+    )
+    first, second = worklist
+    graph.set_status(first.id, PipelineStatus.ABSTRACTION_IN_PROGRESS)
+    report = await rb.run_sweep(
+        graph_store=graph, ingestion_service=ingestion, vault_id=VAULT, worklist=worklist
+    )
+    assert ingestion.dispatched == [second.id]
+    assert [e.outcome for e in report.entries] == [
+        ReabstractOutcome.DISPATCH_FAILED,
+        ReabstractOutcome.SUCCESS,
+    ]
+    assert "abstraction_in_progress" in report.entries[0].error_message
+    assert (report.failed_count, report.reabstracted_count) == (1, 1)
+    assert "abstraction_in_progress" in capsys.readouterr().out
+
+
+async def test_a_document_that_cannot_be_read_at_its_turn_does_not_end_the_sweep(
+    corpus, monkeypatch
+):
+    graph = RecordingGraphStore(corpus)
+    ingestion = RecordingIngestion(graph)
+    worklist, _ = await rb.collect_worklist(
+        graph_store=graph, statuses=rb.DEFAULT_STATUSES, limit=2
+    )
+    first, second = worklist
+    read = graph.get_document
+
+    async def lost(document_id):
+        if document_id == first.id:
+            raise OSError("connection lost")
+        return await read(document_id)
+
+    monkeypatch.setattr(graph, "get_document", lost)
+    report = await rb.run_sweep(
+        graph_store=graph, ingestion_service=ingestion, vault_id=VAULT, worklist=worklist
+    )
+    assert ingestion.dispatched == [second.id]
+    assert (report.failed_count, report.reabstracted_count) == (1, 1)
+    assert "connection lost" in report.entries[0].error_message

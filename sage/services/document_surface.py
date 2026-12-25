@@ -7,10 +7,17 @@ Keeping the composition in one place is what stops a migrated vault and a
 freshly ingested one from carrying different text under the same contract.
 """
 
-from sage.adapters.interfaces import ContentStore, DocumentSurface
+import asyncio
+import contextlib
+import logging
+from collections.abc import AsyncIterator, Awaitable
+
+from sage.adapters.interfaces import ContentStore, DocumentSurface, GraphStore
 from sage.models.schemas import Document
 from sage.services.passage_structure import indexed_structure
 from sage.utils.text_normalization import expand_for_index
+
+logger = logging.getLogger(__name__)
 
 
 def source_path_stem(source_path: str | None) -> str:
@@ -82,6 +89,55 @@ def embedding_text(surface: DocumentSurface) -> str:
     return surface.matchable
 
 
+async def settle_search_index(write: Awaitable[object], document_id: str) -> list[str]:
+    """Await a search-index write that follows a stored change to a document.
+
+    The change stands whatever happens here, so a failure must not reach the
+    caller as the failure of the change. It is logged, and returned as a
+    warning that names the document and the repair, never the error.
+    """
+    try:
+        await write
+    except Exception:
+        logger.warning("search index update failed for document %s", document_id, exc_info=True)
+        return [
+            f"Document {document_id}: the change is stored, but its search index was not "
+            "updated, so searches may still match it as it was. Run recompute_pipeline on it; "
+            "if that is refused without a reprocessing_decision, send one."
+        ]
+    return []
+
+
+@contextlib.asynccontextmanager
+async def index_follows_a_cancelled_change(
+    store: GraphStore, content: ContentStore | None, document_id: str
+) -> AsyncIterator[None]:
+    """Keep a document's passages in its lifecycle state if the change to it is cancelled.
+
+    The state is stored first and copied to the passages after, so a cancellation
+    can fall between the two. The stored record then says which state holds, whether
+    or not the change landed, and the passages are given it before the cancellation
+    goes on. Enter it under the document's lock, which keeps a later change out until
+    the copy is made, and in an operation that a cancellation reaches once: a second
+    one would stop the copy. A copy that fails is logged, and the cancellation still
+    goes on. ``content`` is None when nothing is to be written.
+    """
+
+    async def copy_stored_state() -> None:
+        doc = await store.get_document(document_id)
+        if doc is not None:
+            await content.update_chunk_metadata(
+                document_id, {"lifecycle_status": doc.lifecycle_status}
+            )
+
+    try:
+        yield
+    except asyncio.CancelledError:
+        if content is not None:
+            await settle_search_index(copy_stored_state(), document_id)
+        raise
+
+
 async def refresh_derived_retrieval_text(
     content_store: ContentStore, document_id: str, doc: Document
 ) -> None:
@@ -96,7 +152,8 @@ async def refresh_derived_retrieval_text(
 
     The structure is re-derived through the same function ingest and the
     migration use, so every writer agrees. Only the keyword halves move;
-    nothing is re-embedded.
+    nothing is re-embedded, and a title or tags that changed are recorded in the
+    document's coverage as having no vector.
     """
     surface = compose_document_surface(document_id, doc)
     await content_store.update_document_surface_text(

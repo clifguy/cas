@@ -30,6 +30,12 @@ from app.backend.auth.session_store import Session, SessionStore
 #: connection or an exhausted pool is a fast-fail condition, not a slow answer.
 _DEFAULT_TIMEOUT = httpx.Timeout(connect=5.0, read=30.0, write=30.0, pool=5.0)
 
+#: How long an event stream from SAGE may be silent. A gateway in front of SAGE
+#: drops a connection after about four minutes, and may hold small events back
+#: until then, so this sits above that limit: the gateway, not this client, is
+#: what cuts a long silence short.
+EVENT_STREAM_READ_SECONDS = 300.0
+
 
 class DelegatedSageClient:
     """Reach SAGE over HTTP, attaching the session's delegated bearer token."""
@@ -75,18 +81,28 @@ class DelegatedSageClient:
         return await self._client.request(method, path, headers=headers, **kwargs)
 
     async def stream(
-        self, method: str, path: str, session: Session, **kwargs: Any
+        self,
+        method: str,
+        path: str,
+        session: Session,
+        *,
+        read_timeout: float | None = None,
+        **kwargs: Any,
     ) -> httpx.Response:
         """Issue a request whose body is left unread, for chunked relaying.
 
         Same bearer-first discipline as ``request`` -- a session that cannot
         mint a delegated token raises before anything is sent. The returned
         response holds a live stream; the caller must ``aclose()`` it after
-        consuming the body.
+        consuming the body. ``read_timeout`` replaces the client's read budget
+        for this one call.
         """
         token = await self._bearer(session)
         headers = dict(kwargs.pop("headers", None) or {})
         headers["Authorization"] = f"Bearer {token}"
+        if read_timeout is not None:
+            budget = self._client.timeout.as_dict() | {"read": read_timeout}
+            kwargs["timeout"] = httpx.Timeout(**budget)
         request = self._client.build_request(method, path, headers=headers, **kwargs)
         return await self._client.send(request, stream=True)
 

@@ -1038,7 +1038,7 @@ class TestAppBatchIngest:
             )
         )
         assert "documents_created" in result
-        assert result["documents_created"]["new"] == 2
+        assert result["documents_created"] == {"new": 1, "new_version": 1}
         assert "edges_created" in result
         assert "edges_staged" in result
         assert "edges_dropped" in result

@@ -58,7 +58,8 @@ async def purge_document(
 
     ``apply=False`` prints the enumeration and returns 0. ``apply=True`` runs the
     safeguard chain: preconditions -> typed-confirmation prompt -> audit append
-    -> graph cascade -> content removal (the last three via ``_purge_one``).
+    -> content removal -> graph cascade -> content removal again (the last four
+    via ``_purge_one``).
     """
     doc = await graph_store.get_document(document_id)
     if doc is None:

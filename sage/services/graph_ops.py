@@ -6,6 +6,7 @@ Covers behavioral tests BH-021, BH-023, BH-031 through BH-037.
 import asyncio
 import logging
 import uuid
+from collections.abc import Collection
 from datetime import datetime, timezone
 
 from sage.adapters.interfaces import (
@@ -14,6 +15,7 @@ from sage.adapters.interfaces import (
     EdgeTypeNotWritable,
     GraphStore,
     NaturalKeyConflict,
+    SupersessionCycle,
 )
 from sage.api.errors import (
     DocumentNotFoundError,
@@ -25,6 +27,7 @@ from sage.api.errors import (
     RetractTargetNotEdgeError,
     SAGEError,
     SelfReferentialEdgeError,
+    SupersessionCycleError,
     SyncedFromInapplicableEdgeType,
     SyncedFromVersionNotInSourceChain,
     TBDPolicyEdgeError,
@@ -67,6 +70,7 @@ from sage.request_identity import asserted_agent, edge_attribution
 from sage.services._bulk_envelope import sage_error_to_envelope
 from sage.services._dry_run import DRY_RUN_SENTINEL_EDGE_ID as _DRY_RUN_SENTINEL_EDGE_ID
 from sage.services.deprecations import with_coverage_warnings
+from sage.services.lifecycle import refuse_supersession_cycle
 from sage.storage.edge_provenance import derive_rationale_kind
 
 logger = logging.getLogger(__name__)
@@ -308,6 +312,10 @@ class GraphOpsService:
         (no-op on duplicate, return existing edge), use
         ``_create_edge``.
 
+        A new ``supersedes`` edge whose target already supersedes its
+        source, directly or through other versions, raises
+        ``SupersessionCycleError``.
+
         ``request.dry_run`` makes the call a preview — same
         validators run, but no edge is inserted. The response carries
         the would-be edge with the nil-UUID sentinel id and
@@ -315,7 +323,9 @@ class GraphOpsService:
         """
         return await self._create_edge_impl(request, on_conflict="raise")
 
-    async def _create_edge(self, request: LinkRequest) -> tuple[Edge, bool]:
+    async def _create_edge(
+        self, request: LinkRequest, *, replacing: Collection[str] = ()
+    ) -> tuple[Edge, bool]:
         """Idempotent variant of ``_create_edge_strict``. Returns ``(edge, created)``.
 
         The edges table carries a UNIQUE constraint on
@@ -344,7 +354,7 @@ class GraphOpsService:
         The would-be edge on the create path carries the nil-UUID
         sentinel id.
         """
-        response = await self._create_edge_impl(request, on_conflict="noop")
+        response = await self._create_edge_impl(request, on_conflict="noop", replacing=replacing)
         return response.edge, response.created
 
     async def create_edges(self, request: BulkLinkRequest) -> BulkLinkResponse:
@@ -365,7 +375,8 @@ class GraphOpsService:
         document existence, ``merged_from`` chain-head requirement,
         ``retracts`` field-presence rules, ``synced_from_*``
         applicability and chain-membership, TBD-policy unconditional
-        rejection, and the CAS-ADR-017 anchor policy per edge_type.
+        rejection, the loop a new ``supersedes`` edge may not close, and
+        the CAS-ADR-017 anchor policy per edge_type.
         See ``GraphOpsService._create_edge_strict`` for the full enumeration.
 
         Empty ``items`` is valid: the response carries an empty
@@ -464,7 +475,9 @@ class GraphOpsService:
             dry_run=request.dry_run,
         )
 
-    async def _create_edge_impl(self, request: LinkRequest, *, on_conflict: str) -> LinkResponse:
+    async def _create_edge_impl(
+        self, request: LinkRequest, *, on_conflict: str, replacing: Collection[str] = ()
+    ) -> LinkResponse:
         """Shared implementation used by ``_create_edge_strict`` and ``_create_edge``.
 
         ``on_conflict="raise"`` lets the storage-layer NaturalKeyConflict
@@ -478,7 +491,7 @@ class GraphOpsService:
         nil-UUID sentinel id). No persistence.
         """
         try:
-            return await self._write_edge(request, on_conflict=on_conflict)
+            return await self._write_edge(request, on_conflict=on_conflict, replacing=replacing)
         except EdgeTypeNotDefined as exc:
             raise UndeclaredEdgeTypeError(
                 exc.edge_type, policy_mismatch=exc.policy_mismatch
@@ -487,6 +500,8 @@ class GraphOpsService:
             raise RetiredEdgeTypeError(exc.edge_type) from exc
         except EdgeEndpointMissing as exc:
             raise DocumentNotFoundError(exc.document_id) from exc
+        except SupersessionCycle as exc:
+            raise SupersessionCycleError(exc.predecessor_id, exc.successor_id) from exc
         except NaturalKeyConflict as exc:
             # The existing edge went before it could be returned. A purge of
             # an endpoint takes its edges with it, so name the lost document.
@@ -496,7 +511,9 @@ class GraphOpsService:
                         raise DocumentNotFoundError(endpoint) from exc
             raise
 
-    async def _write_edge(self, request: LinkRequest, *, on_conflict: str) -> LinkResponse:
+    async def _write_edge(
+        self, request: LinkRequest, *, on_conflict: str, replacing: Collection[str] = ()
+    ) -> LinkResponse:
         name = request.edge_type
         definition = self._edge_type_registry.definition_for(request.edge_type)
         if definition is None:
@@ -624,6 +641,10 @@ class GraphOpsService:
                         request.target_id,
                         request.edge_type,
                     )
+                if request.edge_type == EdgeType.SUPERSEDES:
+                    await refuse_supersession_cycle(
+                        self._store, request.target_id, request.source_id
+                    )
 
             # Prefer the caller-supplied rationale_kind; otherwise
             # derive from the rationale-text prefix and fall back to MANUAL.
@@ -697,7 +718,10 @@ class GraphOpsService:
                     dry_run=False,
                 )
 
-            stored_edge, created = await self._store.insert_edge(edge, on_conflict=on_conflict)
+            options = {"replacing": replacing} if replacing else {}
+            stored_edge, created = await self._store.insert_edge(
+                edge, on_conflict=on_conflict, **options
+            )
             return LinkResponse(
                 edge=stored_edge,
                 created=created,

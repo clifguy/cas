@@ -37,7 +37,8 @@ Safety envelope, adapted to the CI/in-cloud context:
   misconfiguration is a usage error rather than a mid-run failure.
 - Re-dispatch follows the selector: the worklist is recomputed from live
   pipeline status each run, so a ``failed`` selector resumes (documents already
-  recovered drop out) while ``all`` redoes every document. This is what makes a
+  recovered drop out) while ``all`` redoes every document that is not being
+  processed at its turn. This is what makes a
   platform-level retry of an interrupted sweep safe; the destructive commands
   run with no retry at all (CAS-ADR-029).
 """

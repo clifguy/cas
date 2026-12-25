@@ -775,3 +775,30 @@ async def test_local_delete_without_a_config_row_removes_only_the_schema(built_v
     assert built_vault.brain_root.exists()
     (path,) = args["snapshot_dir"].rglob("receipt.json")
     assert json.loads(path.read_text())["targets"] == {}
+
+
+async def test_an_audit_record_the_sink_cannot_store_halts_before_any_destroy(built_vault, capsys):
+    prov = _SpyProvisioner()
+
+    def sink(_record):
+        raise RuntimeError("archive upload failed")
+
+    assert await delete_vault(**_common(built_vault, provisioner=prov, record_sink=sink)) == 4
+    assert prov.dropped == []
+    assert built_vault.storage_root.exists()
+    assert built_vault.vault_dir.exists()
+    assert "no destruction performed" in capsys.readouterr().err
+
+
+async def test_a_receipt_the_sink_cannot_store_is_printed_and_the_run_fails(built_vault, capsys):
+    prov = _SpyProvisioner()
+
+    def sink(record):
+        if record.name == "receipt.json":
+            raise RuntimeError("archive upload failed")
+
+    assert await delete_vault(**_common(built_vault, provisioner=prov, record_sink=sink)) == 4
+    assert prov.dropped == [built_vault.vault_id]
+    assert not built_vault.vault_dir.exists()
+    err = capsys.readouterr().err
+    assert '"status": "deleted"' in err and "deletion completed" in err

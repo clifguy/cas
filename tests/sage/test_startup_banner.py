@@ -154,6 +154,7 @@ class _FakeServices:
         self.config = config
         self.graph_store = _FakeGraphStore()
         self.ingestion_service = _FakeIngestionService()
+        self.streamed_runs = set()
 
     def close_timing(self) -> None:
         pass

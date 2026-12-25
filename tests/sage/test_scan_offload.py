@@ -16,10 +16,14 @@ stub graph store; no vault services are initialized.
 """
 
 import asyncio
+import errno
 import hashlib
+import os
 import threading
 from collections.abc import Callable
 from pathlib import Path
+
+import pytest
 
 import sage.services.scan as scan_module
 from sage.services.scan import scan_directory
@@ -652,3 +656,86 @@ async def test_scan_matches_an_absolute_stored_path_for_a_file_inside_the_vault(
 
     assert len(results) == 1
     assert results[0].sage_status == "modified"
+
+
+async def _scan(config, directory):
+    return await scan_directory(
+        directory=directory,
+        vault_config=config,
+        graph_store=_StubGraphStore(),
+        extension_map=EXT_MAP,
+    )
+
+
+def _names(results):
+    return [Path(result.file_path).name for result in results]
+
+
+@pytest.mark.parametrize("when", ["before its hash", "after its hash"])
+async def test_a_file_deleted_during_the_scan_is_named(minimal_config, tmp_path, monkeypatch, when):
+    """The hash, the size and the time each read the file again, so it can go
+    missing at any of them."""
+    _make_tree(tmp_path, 3)
+    real_hash = scan_module.hash_file
+
+    def _hash(path):
+        if path.name != "doc_01.md":
+            return real_hash(path)
+        if when == "before its hash":
+            path.unlink()
+            return real_hash(path)
+        digest = real_hash(path)
+        path.unlink()
+        return digest
+
+    monkeypatch.setattr(scan_module, "hash_file", _hash)
+    results, warnings, truncated = await _scan(minimal_config, tmp_path)
+
+    assert _names(results) == ["doc_00.md", "doc_02.md"]
+    assert warnings == [f"Could not read {tmp_path / 'doc_01.md'}: No such file or directory"]
+    assert truncated is False
+
+
+async def test_a_folder_whose_listing_fails_is_named(minimal_config, tmp_path, monkeypatch):
+    """A listing can fail for more reasons than a permission."""
+    _make_tree(tmp_path, 1)
+    (tmp_path / "broken").mkdir()
+    real_iterdir = Path.iterdir
+
+    def _iterdir(self):
+        if self.name == "broken":
+            raise OSError(errno.EIO, "Input/output error")
+        return real_iterdir(self)
+
+    monkeypatch.setattr(Path, "iterdir", _iterdir)
+    results, warnings, _truncated = await _scan(minimal_config, tmp_path)
+
+    assert _names(results) == ["doc_00.md"]
+    assert warnings == [f"Could not read {tmp_path / 'broken'}: Input/output error"]
+
+
+async def test_an_entry_gone_before_the_scan_looks_at_it_is_named(minimal_config, tmp_path):
+    """Listed by its folder and not there to read, as a link to nothing always is."""
+    _make_tree(tmp_path, 1)
+    (tmp_path / "gone.md").symlink_to(tmp_path / "nowhere.md")
+    results, warnings, _truncated = await _scan(minimal_config, tmp_path)
+
+    assert _names(results) == ["doc_00.md"]
+    assert warnings == [f"Could not read {tmp_path / 'gone.md'}: No such file or directory"]
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root reads any folder")
+async def test_files_in_a_folder_that_lists_but_does_not_open_are_named(minimal_config, tmp_path):
+    """A folder with read and no search permission names its files and opens none."""
+    _make_tree(tmp_path, 1)
+    locked = tmp_path / "locked"
+    locked.mkdir()
+    (locked / "inside.md").write_text("# Inside")
+    locked.chmod(0o444)
+    try:
+        results, warnings, _truncated = await _scan(minimal_config, tmp_path)
+    finally:
+        locked.chmod(0o755)
+
+    assert _names(results) == ["doc_00.md"]
+    assert warnings == [f"Permission denied: {locked / 'inside.md'}"]

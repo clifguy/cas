@@ -1619,12 +1619,13 @@ class IngestRequest(BaseModel):
             "treated exactly as an omitted field, so a null doc_type, project "
             "or authority_scope on a supersession still inherits the "
             "predecessor's value. A field name outside the recognized set is "
-            "ignored rather than stored. Values are strings except tags, "
-            "which may be supplied as a list of strings or as a "
-            "comma-separated string (parity with update_metadata's "
-            "list-typed tags field). `codes` sets the same field as `tags`, so "
-            "metadata supplying both is refused at `metadata.tags` rather "
-            "than resolved by which key is walked last."
+            "ignored rather than stored. An empty doc_type is refused "
+            "(`invalid_doc_type`). Values are strings except tags and codes, "
+            "each a list of strings or a comma-separated string; a list under "
+            "any other key is refused at that key (`invalid_parameter`). On a "
+            "forced re-ingest an empty one clears the caller's tags. `codes` "
+            "sets the same field as `tags`, so metadata supplying both is "
+            "refused at `metadata.tags`."
         ),
     )
     predecessor_id: DocumentIdStr | None = Field(
@@ -1665,16 +1666,17 @@ class IngestRequest(BaseModel):
     tier3_metadata: dict | None = Field(
         default=None,
         description=(
-            "Caller-authoritative tier-3 typed metadata applied at "
-            "create time. Validated against the "
-            "doc_type's `metadata_schema` declared in vault config "
-            "(`document_types.{doc_type}.metadata_schema`); if the "
-            "doc_type has no schema declared, the ingest fails with "
-            "400 `tier3_schema_violation`. A field declared `format: date` "
-            "takes a full RFC 3339 date, and one declared `format: date-time` "
-            "an RFC 3339 date-time with a timezone. Bare-dict form: the entire "
-            "object is the tier-3 metadata for the new document, "
-            "whereas `update_metadata` takes a `set`/`unset` ops-object."
+            "Caller-authoritative tier-3 typed metadata. Validated against the "
+            "doc_type's `metadata_schema` in vault config "
+            "(`document_types.{doc_type}.metadata_schema`); a doc_type with no "
+            "schema refuses it (400 `tier3_schema_violation`). A field declared "
+            "`format: date` takes a full RFC 3339 date, and one declared "
+            "`format: date-time` an RFC 3339 date-time with a timezone. "
+            "Bare-dict form: the object is the document's whole tier-3 "
+            "metadata, whereas `update_metadata` takes a `set`/`unset` "
+            "ops-object. Omitted on a forced re-ingest, the stored value stands "
+            "and filename fields fill only gaps, if they fit; a doc_type change "
+            "the result breaks is refused (`tier3_schema_violation`)."
         ),
     )
     relocated_from: RelocationPointer | None = Field(
@@ -1786,6 +1788,23 @@ class IngestRequest(BaseModel):
             value = self.metadata.get(key)
             if isinstance(value, str):
                 _validate_document_date(value)
+        return self
+
+    @model_validator(mode="after")
+    def _refuse_list_under_a_single_valued_key(self) -> "IngestRequest":
+        """Refuse a list under any ``metadata`` key but ``tags`` and ``codes``.
+
+        The value type is shared by every key, so the field alone admits a list
+        anywhere. Raised as a ``PydanticCustomError`` for the reason the
+        codes-and-tags refusal gives.
+        """
+        for key, value in (self.metadata or {}).items():
+            if isinstance(value, list) and key not in ("tags", "codes"):
+                raise PydanticCustomError(
+                    "metadata_field_not_a_list",
+                    "only tags and codes take a list",
+                    {"parameter": f"metadata.{key}", "value": value},
+                )
         return self
 
     @model_validator(mode="after")
@@ -2177,8 +2196,9 @@ class SetLifecycleResponse(BaseModel):
         description=(
             "Advisory messages about non-blocking concerns. Present when the "
             "document's pipeline_status is non-terminal at the time of the "
-            "lifecycle transition. Absent or empty when there are no "
-            "warnings."
+            "lifecycle transition, or when the transition was stored but the "
+            "document's search index was not updated, naming the document and "
+            "the repair. Absent or empty when there are no warnings."
         ),
     )
     dry_run: bool = Field(
@@ -2866,8 +2886,9 @@ class BulkMetadataItemResult(BaseModel):
         default=None,
         description=(
             "Advisory messages, such as a deprecation warning when the item "
-            "used a deprecated form; reserved for parity with "
-            "`BulkLifecycleItemResult`."
+            "used a deprecated form, or a notice that the update was stored "
+            "but the document's search index was not updated, naming the "
+            "document and the repair."
         ),
     )
     error: dict | None = Field(
@@ -2978,7 +2999,10 @@ class IngestResponse(BaseModel):
         default_factory=list,
         description=(
             "Caller-facing warnings about the write. Names a created_by value that "
-            "was ignored because the request authenticated as a different principal."
+            "was ignored because the request authenticated as a different principal; "
+            "a search-index write that failed after the change was stored, with the "
+            "document it concerns and the repair; and a coverage record of the retained "
+            "source that could not be confirmed, with the document it concerns."
         ),
     )
 
@@ -3128,7 +3152,8 @@ class IngestPreview(BaseModel):
             "`supersede_target_not_active`. A supersede rule from any document state "
             "into `relocated` raises `reserved_transition` even for another type. "
             "Forced previews recheck the predecessor's state as a real call does "
-            "and refuse an existing edge with `supersedes_edge_exists`."
+            "and refuse an existing edge with `supersedes_edge_exists` and a "
+            "supersession that would close a loop with `supersession_cycle`."
         )
     )
     tier3_validated: bool = Field(
@@ -6483,9 +6508,11 @@ class BatchIngestUploadMetadata(BaseModel):
 class DocumentsCreated(BaseModel):
     """Nested counter for ``SummaryEvent.documents_created``."""
 
-    new: int = Field(description="Documents newly inserted this batch.")
+    new: int = Field(
+        description="Documents this batch created and did not link as the successor of another.",
+    )
     new_version: int = Field(
-        description="Documents inserted as a new version of an existing chain.",
+        description="Documents this batch created and linked as the successor of another.",
     )
 
 
@@ -6626,17 +6653,18 @@ class BatchIngestFileError(BaseModel):
             "depend on none of a predecessor, a force re-ingest, a chain-head "
             "token or a relocation pointer: `adapter_config_invalid`, "
             "`adapter_not_found`, `duplicate_content`, `invalid_doc_type`, "
-            "`invalid_document_date`, "
+            "`invalid_document_date`, `invalid_parameter`, "
             "`reserved_transition`, `source_digest_mismatch`, `source_file_not_found`, "
             "`source_type_unresolved`, `source_unreadable`, `tier3_schema_violation`, "
             "`tier3_unique_constraint_inactive`, `tier3_unique_constraint_violation`, "
             "`vault_migration_in_flight`, `vault_source_path_refused`, "
             "`vault_source_store_refused` and `vault_source_store_unavailable`. "
             "`source_digest_mismatch` reports a declared digest that does not match "
-            "the delivered bytes, before retention, including on dry runs. "
-            "Of these, `vault_migration_in_flight` and "
-            "`vault_source_store_unavailable` are the ones a later attempt at "
-            "the same file may succeed past."
+            "the delivered bytes, before retention, including on dry runs, or a "
+            "file that changed while it was being ingested. "
+            "A later attempt at the same file may succeed past "
+            "`vault_migration_in_flight`, `vault_source_store_unavailable` "
+            "and a file that changed."
         ),
     )
     detail: dict[str, Any] | None = Field(
@@ -6647,6 +6675,20 @@ class BatchIngestFileError(BaseModel):
             "`vault_source_path_refused` it carries `source_path`, the refused "
             "file as the caller named it."
         ),
+    )
+
+
+class BatchPipelineFailure(BaseModel):
+    """One file a batch stored as a document whose processing then failed."""
+
+    file_index: BatchFileIndex = Field(
+        description="Zero-based position of the file in the batch, as in `progress` events.",
+    )
+    filename: str = Field(description="Basename of the file as staged for ingestion.")
+    document_id: DocumentIdStr = Field(description="The document the file was stored as.")
+    pipeline_error: str | None = Field(
+        default=None,
+        description="The document's `pipeline_error`: why its processing failed.",
     )
 
 
@@ -6714,6 +6756,15 @@ class SummaryEvent(BaseModel):
             "the batch, the staged filename, the file as the caller named it, "
             "and the error message, and a typed SAGE error additionally "
             "carries its code and detail."
+        ),
+    )
+    pipeline_failures: list[BatchPipelineFailure] = Field(
+        default_factory=list,
+        description=(
+            "Files that were ingested and whose processing then failed: the "
+            "document is stored with `pipeline_status` `failed`. They are not in "
+            "`errors` and not to be sent again; `recompute_pipeline` processes "
+            "the document again."
         ),
     )
     edge_warnings: list[EdgeWarning] | None = Field(

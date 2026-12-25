@@ -29,7 +29,8 @@ Safeguards:
 - Re-execution is selector-shaped: the worklist is recomputed from live pipeline
   status on every run, so a ``failed`` selector resumes an interrupted sweep
   (documents already recovered to ``abstraction_complete`` drop out) while
-  ``all`` redoes every document. Platform-level retry tolerance for the sweep
+  ``all`` redoes every document that is not being processed at its turn.
+  Platform-level retry tolerance for the sweep
   leans on this property; the destructive maintenance commands run with no
   retry at all (CAS-ADR-029).
 
@@ -221,14 +222,17 @@ async def run_sweep(
     reason: str | None = None,
     poll_interval: float = _POLL_INTERVAL_SECONDS,
 ) -> ReabstractReport:
-    """Dispatch reabstraction for every document in ``worklist`` and report.
+    """Dispatch reabstraction for the documents in ``worklist`` and report.
 
-    Each document is dispatched, then polled to a terminal status. A dispatch
-    that raises and a document that settles anywhere other than
-    ``abstraction_complete`` are both recorded as failures and the sweep
-    continues to the next document. Two documents in a row that do not settle
-    in time mean the worker itself has stalled: the sweep then ends, says how
-    many documents it did not dispatch, and reports the rest.
+    Each document is read again at its turn. One that is still being processed
+    is reported with its status as a failed dispatch and left alone. An abstract
+    another process starts between that read and the dispatch is still taken
+    over; unfinished indexing is refused. The others are dispatched, then polled
+    to a terminal status. A dispatch that raises and a document that settles
+    anywhere other than ``abstraction_complete`` are both recorded as failures
+    and the sweep continues to the next document. Two documents in a row that do
+    not settle in time mean the worker itself has stalled: the sweep then ends,
+    says how many documents it did not dispatch, and reports the rest.
 
     ``reason`` is recorded on each document as the decision to process it again,
     and opens one fresh abstract allowance for it. Without one, a document whose
@@ -239,8 +243,8 @@ async def run_sweep(
     recovering as any other document, so this sweep applies no source-type
     filter. The field is carried to keep the report shape uniform with the
     deferred-abstract report. ``no_readable_text_count`` is always zero for
-    the same reason: this sweep dispatches every document in the worklist the
-    operator selected and reports a refusal as what it is.
+    the same reason: this sweep passes over none of the documents the operator
+    selected without reporting why.
     """
     entries: list[ReabstractReportEntry] = []
     reabstracted = 0
@@ -250,11 +254,20 @@ async def run_sweep(
 
     for index, doc in enumerate(worklist, start=1):
         started = datetime.now(timezone.utc)
+        message = None
         try:
-            await ingestion_service.reabstract(doc.id, reprocessing_decision=reason)
+            current = await graph_store.get_document(doc.id)
+            if (
+                current is not None
+                and str(current.pipeline_status) not in TERMINAL_PIPELINE_STATUS_VALUES
+            ):
+                message = f"still being processed ({current.pipeline_status})"
+            else:
+                await ingestion_service.reabstract(doc.id, reprocessing_decision=reason)
         except Exception as exc:
-            elapsed = (datetime.now(timezone.utc) - started).total_seconds()
             message = f"dispatch failed: {exc!r}"
+        if message is not None:
+            elapsed = (datetime.now(timezone.utc) - started).total_seconds()
             entries.append(
                 ReabstractReportEntry(
                     document_id=doc.id,

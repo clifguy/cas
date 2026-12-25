@@ -13,6 +13,7 @@ import asyncio
 import contextlib
 import contextvars
 import dataclasses
+import errno
 import functools
 import hashlib
 import hmac
@@ -48,6 +49,7 @@ from sage.adapters.interfaces import (
     AbstractionProvider,
     BoundedEvidenceText,
     Chunk,
+    ContentAlreadyHeld,
     ContentStore,
     DocumentSurface,
     EdgeEndpointMissing,
@@ -158,18 +160,21 @@ from sage.services.bounded_abstraction import (
     abstraction_request,
 )
 from sage.services.caller_paths import caller_basename
+from sage.services.cancellation import cancelled_once
 from sage.services.deprecations import coverage_warnings, warnings_for
 from sage.services.discovery_inspection import InspectionAttempt, publish_inspection
 from sage.services.discovery_selection import select_discovery, selection_identity
 from sage.services.document_surface import (
     compose_document_surface,
     embedding_text,
+    index_follows_a_cancelled_change,
+    settle_search_index,
 )
 from sage.services.filename_parser import FilenameParser, ParsedMetadata
 from sage.services.graph_ops import supersedes_heads
 from sage.services.identifier_mention_inference import infer_identifier_mentions_for_document
 from sage.services.identity import generate_document_id
-from sage.services.lifecycle import validate_relocation_landing
+from sage.services.lifecycle import refuse_supersession_cycle, validate_relocation_landing
 from sage.services.passage_split import (
     MAX_TOKENIZATION_CHARACTERS,
     embedding_input,
@@ -191,6 +196,7 @@ from sage.services.selective_embedding import (
     restore_selected_vectors,
     select_passages,
 )
+from sage.services.source_io import run_source_work
 from sage.services.transfer import DeliveryDeclaration, caller_local_delivery
 from sage.services.vault_source_errors import report_refusal_as
 from sage.source_adapters.base import (
@@ -452,7 +458,8 @@ class IngestResult:
 
     document: Document
     is_new: bool
-    #: Caller-facing warnings about how the write was attributed.
+    #: Caller-facing warnings: how the write was attributed, and a following
+    #: search-index or coverage write that failed after the change was stored.
     warnings: list[str] = dataclasses.field(default_factory=list)
 
 
@@ -479,11 +486,15 @@ def _refuse_retention_as(source: str) -> Iterator[None]:
     own spelling -- and they keep separate codes, having separate remedies:
     rewrite the path, or resolve something at the store.
     """
-    from sage.vault_source_binding import VaultRootEscapeError
+    from sage.vault_source_binding import SourceChangedError, VaultRootEscapeError
 
     try:
         with report_refusal_as(source):
             yield
+    except SourceChangedError as exc:
+        raise SourceDigestMismatchError(
+            exc.found, source=source, declared_sha256=exc.hashed, changed=True
+        ) from exc
     except VaultRootEscapeError as exc:
         raise VaultSourcePathRefusedError(source, str(exc)) from exc
 
@@ -744,38 +755,6 @@ async def _finish_despite_cancellation(work: Coroutine[None, None, None]) -> Non
         logger.error("work that outlived its cancelled caller failed", exc_info=error)
 
 
-def _cancelled_once[**P, R](
-    operation: Callable[P, Coroutine[None, None, R]],
-) -> Callable[P, Coroutine[None, None, R]]:
-    """Pass a caller's cancellation on to ``operation`` once, and wait for it to end.
-
-    A request's cancel scope delivers its cancellation again on every pass of the
-    event loop. The database driver answers the first by waiting to learn whether
-    its statement took effect; a second makes it drop the connection, and a commit
-    under way then lands after the operation has looked. There is no time limit:
-    the caller waits as long as the operation takes to stop.
-    """
-
-    @functools.wraps(operation)
-    async def run(*args: P.args, **kwargs: P.kwargs) -> R:
-        task = asyncio.create_task(operation(*args, **kwargs))
-        cancelled = None
-        while not task.done():
-            try:
-                await asyncio.wait({task})
-            except asyncio.CancelledError as exc:
-                if cancelled is None:
-                    cancelled = exc
-                    task.cancel()
-        if cancelled is None:
-            return task.result()
-        if not task.cancelled() and (error := task.exception()) is not None:
-            logger.error("an operation failed after its caller was cancelled", exc_info=error)
-        raise cancelled
-
-    return run
-
-
 #: The metadata spellings that map straight to a document field of the same
 #: name. The remainder of ``INGEST_METADATA_SPELLINGS`` -- ``date``, ``codes``
 #: and ``tags`` -- is read for a different column, so subtraction keeps the
@@ -791,6 +770,30 @@ _PATH_BOUND_READ_FAULTS: tuple[type[OSError], ...] = (
     IsADirectoryError,
     NotADirectoryError,
 )
+
+
+#: The file errors that say the named source is missing, is a directory, or may
+#: not be read.
+_UNREADABLE_SOURCE_ERRNOS: frozenset[int] = frozenset(
+    {errno.ENOENT, errno.ENOTDIR, errno.EISDIR, errno.EACCES, errno.EPERM}
+)
+
+
+def _hash_delivered_source(source_path: Path, reported_source: str) -> str:
+    """Hash a caller's file, refusing one that is not a readable file.
+
+    A path that is missing, is a directory or may not be read is the caller's to
+    correct, and is refused under the spelling the caller used. Any other file
+    error is this server's and passes unchanged.
+    """
+    from sage.vault_source_binding import hash_file
+
+    try:
+        return hash_file(source_path)
+    except OSError as exc:
+        if exc.errno in _UNREADABLE_SOURCE_ERRNOS:
+            raise SourceFileNotFoundError(reported_source) from exc
+        raise
 
 
 def _carries_hash(doc: Document, content_hash: str) -> bool:
@@ -892,6 +895,11 @@ class IngestionService:
         self._migration_started_at: datetime | None = None
         self._ingests_running = 0
 
+        # Calls holding this vault's services: a batch for its whole run, and a
+        # call inside ``_claim_until_queued``. Read only by
+        # ``refuse_replacement``; ``exclude_pipeline_work`` does not read it.
+        self._service_holds = 0
+
         # In-memory abstraction work queue drained by a single per-vault worker.
         # The queue is created lazily on first enqueue (so it binds to the
         # running loop) and is NOT itself durable: durability comes from the
@@ -965,6 +973,28 @@ class IngestionService:
         if self._migration_started_at is not None:
             raise VaultMigrationInFlightError(self._config.vault.id, self._migration_started_at)
 
+    def refuse_replacement(self) -> None:
+        """Raise while a migration or a call holds this vault's services; never awaits.
+
+        Queued work does not refuse: closing the services settles it at
+        ``abstraction_interrupted``. The count is this process's.
+        """
+        self.refuse_during_migration()
+        if self._service_holds:
+            raise PipelineWorkInFlightError(self._config.vault.id)
+
+    @contextlib.contextmanager
+    def hold_services(self) -> Iterator[None]:
+        """Keep this vault's services from being replaced until the block ends.
+
+        Refuses nothing itself, and never awaits.
+        """
+        self._service_holds += 1
+        try:
+            yield
+        finally:
+            self._service_holds -= 1
+
     @contextlib.contextmanager
     def exclude_pipeline_work(self) -> Iterator[None]:
         """Hold the vault free of pipeline work for a migration, however the block ends.
@@ -982,6 +1012,21 @@ class IngestionService:
             yield
         finally:
             self._migration_started_at = None
+
+    @contextlib.contextmanager
+    def exclude_migration(self) -> Iterator[None]:
+        """Keep ``migrate_vault`` from starting, and the services, until the block ends.
+
+        For work outside the pipeline that writes a retained file, which a
+        migration reads. Check and hold happen with no await between them.
+        """
+        self.refuse_during_migration()
+        self._ingests_running += 1
+        try:
+            with self.hold_services():
+                yield
+        finally:
+            self._ingests_running -= 1
 
     def is_processing(self, document_id: str) -> bool:
         """Whether this service still has work queued or running for a document.
@@ -1011,20 +1056,22 @@ class IngestionService:
         The call takes the share inside the block with ``_take_claim`` and gives
         it to its job with ``_hand_over``. Every other way out of the block
         releases it. A cancellation first queues the document when the call had
-        recorded the start of its processing; any other failure leaves it.
+        recorded the start of its processing; any other failure leaves it. The
+        vault's services are held for the whole block.
         """
         held = _HeldClaim()
-        try:
+        with self.hold_services():
             try:
-                yield held
-            except asyncio.CancelledError:
-                if held.document_id is not None and held.admitting:
-                    await _finish_despite_cancellation(self._queue_cancelled_start(held))
-                raise
-        finally:
-            if held.document_id is not None:
-                self._release_claim(held.document_id)
-                held.document_id = None
+                try:
+                    yield held
+                except asyncio.CancelledError:
+                    if held.document_id is not None and held.admitting:
+                        await _finish_despite_cancellation(self._queue_cancelled_start(held))
+                    raise
+            finally:
+                if held.document_id is not None:
+                    self._release_claim(held.document_id)
+                    held.document_id = None
 
     def _take_claim(
         self, held: _HeldClaim, document_id: str, kind: str, *, allow_join: bool = False
@@ -1878,7 +1925,7 @@ class IngestionService:
         discovery_configuration(merged)
         return merged
 
-    @_cancelled_once
+    @cancelled_once
     @observe_operation("ingest")
     async def ingest(
         self,
@@ -1946,8 +1993,10 @@ class IngestionService:
         from not projecting and are reported rather than hidden: the
         adapter's own ``tier3_metadata`` extraction cannot be consulted,
         so ``tier3_validated`` is false when the caller supplied no
-        payload and a real run may still raise
-        ``Tier3SchemaViolationError``; and a source resident in the
+        payload, a real run that creates a document may still raise
+        ``Tier3SchemaViolationError`` for those fields, and a forced dry
+        run that changes a document's type may raise it where the real
+        run, with those fields, would not; and a source resident in the
         store with no prior document record has no digest to inherit,
         so its hash and duplicate verdict come back null and a force
         pin on it goes unchecked. Every
@@ -2062,7 +2111,11 @@ class IngestionService:
             AdapterConfigInvalidError: the source adapter refused a value in
                 the merged config; raised before the source is retained, and by
                 a dry run.
-            DocumentNotFoundError: `predecessor_id` does not exist.
+            DocumentNotFoundError: `predecessor_id` does not exist, and
+                nothing is created; or the document went missing while the
+                call ran: the one a forced re-ingest had selected to reuse,
+                and none is created in its place, or a new one removed just
+                after it was stored.
             SupersedeTargetNotActiveError: the vault's lifecycle
                 transition table does not permit ``supersede`` from the
                 predecessor's current state. Which states it does permit
@@ -2083,8 +2136,8 @@ class IngestionService:
                 value already in use on a doc_type with a ``unique``
                 constraint (CAS-ADR-031). ``force=True`` does
                 not override.
-            InvalidDocTypeError: ``request.metadata["doc_type"]`` names a
-                value the vault's ``document_types`` vocabulary does not
+            InvalidDocTypeError: ``request.metadata["doc_type"]`` is empty or
+                names a value the vault's ``document_types`` vocabulary does not
                 declare. Scoped to the caller-named value; the fallback,
                 a predecessor's inherited value, and a filename-inferred
                 value are each admitted.
@@ -2092,7 +2145,19 @@ class IngestionService:
                 validation against the resolved doc_type's
                 ``metadata_schema``, or the doc_type has no
                 ``metadata_schema`` declared and a non-empty payload was
-                supplied.
+                supplied; or a forced re-ingest changes the doc_type and the
+                stored typed metadata does not fit the new one. A real run
+                judges it with the fields the adapter reads from the
+                filename, a dry run without them.
+            ProcessingAllowanceUnavailableError: the processing allowance of the
+                document a forced re-ingest reuses does not cover this call, as
+                the document is when the call writes it. The document's content
+                and metadata are unchanged.
+            VaultSourceStoreUnavailableError: the vault-source store declined to
+                serve a read or a write just now, or other work on the document a
+                forced re-ingest reuses was accepted before each of its writes. A
+                retry may succeed; in the second case the document's content and
+                metadata were not changed.
             VaultMigrationInFlightError: ``migrate_vault`` is running on the
                 vault. Raised before anything else, dry runs included.
             ValueError: the request carries a ``transfer_token`` or no
@@ -2437,7 +2502,6 @@ class IngestionService:
         source_input = Path(request.source)
 
         from sage.mcp_init import get_stack_config, resolve_stack_vault_source_store
-        from sage.vault_source_binding import hash_file
 
         vault_source_store = resolve_stack_vault_source_store(get_stack_config())
 
@@ -2491,7 +2555,9 @@ class IngestionService:
                 if not source_input.exists():
                     raise SourceFileNotFoundError(reported_source)
                 source_path = source_input.resolve()
-                delivered_hash = hash_file(source_path)
+                delivered_hash = await run_source_work(
+                    lambda: _hash_delivered_source(source_path, reported_source)
+                )
             else:
                 # Relative source: a vault-relative path into the store. When the
                 # bytes are present on the local tree, retain in place / upload as
@@ -2504,9 +2570,13 @@ class IngestionService:
                 )
                 if local_source is not None:
                     source_path = local_source
-                    delivered_hash = hash_file(source_path)
-                elif vault_source_store.source_exists(
-                    self._config.vault.id, storage_root, request.source
+                    delivered_hash = await run_source_work(
+                        lambda: _hash_delivered_source(source_path, reported_source)
+                    )
+                elif await run_source_work(
+                    lambda: vault_source_store.source_exists(
+                        self._config.vault.id, storage_root, request.source
+                    )
                 ):
                     # Normalized rather than stored as given: this is the one
                     # branch that records the caller's string verbatim, and a
@@ -2566,6 +2636,36 @@ class IngestionService:
                 else None
             )
 
+            # Parse filename per vault config (CAS-ADR-015) only when the caller
+            # opts in to review (CAS-ADR-021). Default ingests are caller-
+            # authoritative: filename inference does not run and the adapter's
+            # ProjectionResult.title remains the title fallback. When
+            # needs_review is True, current filename-inference behavior is
+            # preserved end-to-end.
+            parsed = (
+                self._parse_source_filename(source_path, request.source_type)
+                if request.needs_review
+                else None
+            )
+
+            # What the request alone rules out is refused before its bytes are
+            # retained, for the reason given above. The later checks stay the
+            # authority: this one cannot see metadata the adapter extracts or a
+            # write that lands while the source is projected. A forced
+            # re-ingest that reuses a document normally reuses its copy too, and
+            # is judged against that document, once, further down.
+            if not request.force or (delivered_hash is not None and force_target is None):
+                if request.tier3_metadata is not None:
+                    resolved_dt = self._resolve_ingest_doc_type(
+                        request=request, parsed=parsed, predecessor=predecessor
+                    )
+                    self._validate_tier3_payload(resolved_dt, request.tier3_metadata)
+                    await require_active_unique_keys(
+                        self._store, self._config, resolved_dt, set_fields(request.tier3_metadata)
+                    )
+                if predecessor is not None:
+                    await self._refuse_stale_head(request, predecessor)
+
             if resident:
                 # Nothing to retain: the bytes are already on the store and
                 # this call only re-projects them.
@@ -2589,10 +2689,20 @@ class IngestionService:
                 # raise. The binding is already the cheap answer here: a
                 # source inside the vault is retained in place, with no copy
                 # to avoid.
-                vault_relative = vault_source_store.retain_source(
-                    self._config.vault.id, storage_root, source_path, delivered_hash
+                vault_relative = await run_source_work(
+                    lambda: vault_source_store.retain_source(
+                        self._config.vault.id, storage_root, source_path, delivered_hash
+                    )
                 )
                 retained = True
+
+        # Whether the file projected below is the very file hashed above, and not
+        # a copy of it: a file of the vault's own tree, however the caller named it.
+        in_place = (
+            not resident
+            and vault_source_store.has_local_tree
+            and (storage_root / vault_relative).resolve() == source_path.resolve()
+        )
 
         # Stage 1: Projection (synchronous). Merge vault-level adapter config
         # with the per-request config; per-request keys override vault keys
@@ -2600,7 +2710,9 @@ class IngestionService:
         # for adapter behavior across all ingests; the request override is
         # recorded on the document, so a later re-projection of this source
         # shapes its passages the way this call did.
-        with self._project_source(vault_source_store, storage_root, vault_relative) as project_path:
+        async with self._project_source(
+            vault_source_store, storage_root, vault_relative
+        ) as project_path:
             with (
                 _refuse_unreadable_source(request.source_type, reported_source),
                 _translate_projection_failure(project_path, reported_source),
@@ -2610,18 +2722,15 @@ class IngestionService:
                     adapter, project_path, merged_config, source_hash=delivered_hash
                 )
                 retained_source_size = project_path.stat().st_size
-
-        # Parse filename per vault config (CAS-ADR-015) only when the caller
-        # opts in to review (CAS-ADR-021). Default ingests are caller-
-        # authoritative: filename inference does not run and the adapter's
-        # ProjectionResult.title remains the title fallback. When
-        # needs_review is True, current filename-inference behavior is
-        # preserved end-to-end.
-        parsed = (
-            self._parse_source_filename(source_path, request.source_type)
-            if request.needs_review
-            else None
-        )
+        projected_hash = canonicalize_sha256(projection.content_hash)
+        if in_place and projected_hash != delivered_hash:
+            # No copy was made of it, so only the projection's own read can tell.
+            raise SourceDigestMismatchError(
+                projected_hash,
+                source=reported_source,
+                declared_sha256=delivered_hash,
+                changed=True,
+            )
 
         # Resolve tier3_metadata with caller-precedence over adapter
         # extraction (CAS-ADR-021). The markdown adapter may surface
@@ -2713,23 +2822,11 @@ class IngestionService:
 
         if hash_matches and not request.force:
             # Hash-only check: identical content already in vault (BH-066)
-            existing_id = next(iter(hash_matches.values()))
-            existing = await self._store.get_document(existing_id)
-            # The lookup answers on either digest; the refusal says which, so
-            # a caller can tell a downloaded retained copy from a re-delivered
-            # original. Read only on this refusal path.
-            matched_field = (
-                "stored_content_hash"
-                if existing is not None and existing.source_content_hash != provenance_hash
-                else "source_content_hash"
-            )
-            raise DuplicateContentError(existing_id, provenance_hash, matched_field)
+            raise await self._duplicate_content(hash_matches[provenance_hash], provenance_hash)
 
         # Branch detection: force-reingest reuses an existing record;
         # otherwise this is a new-doc insert (with or without predecessor).
-        # `existing_doc is not None` is the canonical narrowing predicate
-        # for the force-reingest branch from this point forward.
-        existing_doc: Document | None = None
+        reused: tuple[Document, ProcessingIdentity] | None = None
         # The record a force re-ingest acts on was resolved above retention
         # when bytes were delivered, and is resolved here otherwise, before
         # any branch can fall back to a record the caller did not name. A
@@ -2745,8 +2842,10 @@ class IngestionService:
         writer, attribution_warnings = attributed_writer(
             request.created_by, self._config.vault.owner
         )
+        warnings = list(attribution_warnings)
 
-        if hash_matches and request.force and force_target is not None:
+        # A pin names one record, so losing it is refused and never creates another.
+        if force_target is not None and (hash_matches or request.document_id is not None):
             # Check what can be refused before changing the reused document.
             # The token applies to this check only. The ordinary lifecycle
             # operation below acquires the same non-reentrant lock itself.
@@ -2755,191 +2854,31 @@ class IngestionService:
                     fresh_pred = await self._store.get_document(predecessor.id)
                     if fresh_pred is None:
                         raise DocumentNotFoundError(predecessor.id)
-                    if request.expected_head_version is not None:
-                        token = request.expected_head_version
-                        if fresh_pred.version_token != token:
-                            head = await self._stale_chain_head(fresh_pred)
-                            raise StaleChainHeadError(
-                                predecessor_id=fresh_pred.id,
-                                expected_head_version=token,
-                                current_head_id=head.id,
-                                current_head_version=head.version_token,
-                            )
+                    await self._refuse_stale_head(request, fresh_pred)
                     await self._prepare_forced_supersede(
                         fresh_pred, force_target.id, provenance_hash, modified_by=writer
                     )
 
-            # The target may change while waiting for the predecessor.
-            # Read it after releasing the lock so path, type and metadata
-            # validation use the document as it stands after that wait.
-            existing_doc = await self._store.get_document(force_target.id)
-            if (
-                existing_doc is None
-                and predecessor is not None
-                and self._lifecycle_service is not None
-            ):
-                raise DocumentNotFoundError(force_target.id)
-            # Cross-document collision guard: force-reingest keys its target by
-            # content hash alone, so a hash match stored at a *different* path
-            # may be an unrelated document that merely shares content bytes.
-            # Overwriting it would silently discard that document's identity
-            # (source_path, and title when filename inference contributed it).
-            # Refuse unless the caller confirmed this record via document_id.
-            # Same-path re-ingest (BH-019) never trips this. Without a
-            # supersede check, the original missing-row fallback still applies.
-            if (
-                existing_doc is not None
-                and existing_doc.source_path != vault_relative
-                and request.document_id != existing_doc.id
-            ):
-                raise ForceReingestPathMismatchError(
-                    resolved_id=existing_doc.id,
-                    resolved_source_path=existing_doc.source_path,
-                    incoming_source_path=vault_relative,
-                    content_hash=provenance_hash,
-                )
-
-        # The force re-ingest's tier3 validation, deferred from above until
-        # the reused record is known. Nothing has been written to the store
-        # yet: only reads sit between here and the non-force check.
-        if final_tier3 is not None and request.force:
-            resolved_dt = self._resolve_ingest_doc_type(
-                request=request, parsed=parsed, predecessor=predecessor, reused=existing_doc
-            )
-            self._validate_tier3_payload(resolved_dt, final_tier3)
-            await require_active_unique_keys(
-                self._store, self._config, resolved_dt, set_fields(final_tier3)
+            reused = await self._write_reused_document(
+                request,
+                force_target.id,
+                projection,
+                held,
+                vault_relative=vault_relative,
+                provenance_hash=provenance_hash,
+                stored_hash=stored_hash if retained else None,
+                parsed=parsed,
+                resolved_title=resolved_title,
+                predecessor=predecessor,
+                adapter_tier3=adapter_tier3,
+                merged_config=merged_config,
+                source_modified_at=source_modified_at,
+                writer=writer,
+                now=now,
             )
 
-        # Compute the merged metadata in memory before any insert/update
-        # touches the store. Closes the partial-metadata window
-        # that existed when these layers ran as separate post-insert
-        # update_document calls. The baseline differs by branch: empty
-        # for new-doc, the existing record's fields for force-reingest.
-        baseline: dict = existing_doc.model_dump() if existing_doc is not None else {}
-        adapter_tags = list(projection.metadata.get("adapter_tags") or [])
-        adapter_tag_prefixes = list(projection.metadata.get("adapter_tag_prefixes") or [])
-        field_updates = self._compute_metadata_field_updates(
-            baseline=baseline,
-            parsed=parsed,
-            caller_metadata=request.metadata,
-            predecessor=predecessor,
-            adapter_tags=adapter_tags,
-            adapter_tag_prefixes=adapter_tag_prefixes,
-            needs_review=request.needs_review,
-            source_modified_at=source_modified_at,
-            vault_timezone=self._config.vault.timezone,
-        )
-
-        if existing_doc is not None:
-            self._refuse_retype_out_of_scope(
-                existing_doc, field_updates.get("doc_type", existing_doc.doc_type)
-            )
-            if (
-                request.config or None
-            ) != existing_doc.adapter_config and self._config_changes_effect(
-                existing_doc, projection
-            ):
-                # Naming another configuration for this document is the decision
-                # to process it again. An adapter upgrade alone is not, nor is
-                # another spelling of the configuration it already has.
-                await self._open_allowances(
-                    existing_doc.id,
-                    f"forced ingest of {existing_doc.source_content_hash} under config "
-                    f"{canonical_configuration_hash(request.config or {})} after attempt "
-                    # Tells a config set again later from a retry of this call.
-                    f"{existing_doc.processing_coverage.attempt}",
-                )
-            await self._refuse_uncovered_indexing(existing_doc, projection)
-            # Force re-ingestion: reuse existing record (BH-019, BH-067).
-            # The pre-merged field_updates carry the full metadata into
-            # this single update_document call.
-            updates: dict[str, object] = {
-                "pipeline_status": PipelineStatus.PROJECTION_COMPLETE.value,
-                "pipeline_error": None,
-                "projected_at": now.isoformat(),
-                "adapter_version": projection.adapter_version,
-                # The predecessor wait may have outlasted another edit.
-                "updated_at": (
-                    datetime.now(timezone.utc)
-                    if predecessor is not None and self._lifecycle_service is not None
-                    else now
-                ).isoformat(),
-                "source_modified_at": source_modified_at_str,
-                # Replaced rather than kept: the passages about to be written
-                # are shaped by this call's config, and by nothing else.
-                "adapter_config": request.config or None,
-                **modifier_fields(writer),
-            }
-            if retained:
-                # The record is reused because the delivered bytes matched one of
-                # its digests. source_content_hash is left as it is: it records
-                # what was delivered at the original ingest, and a re-delivered
-                # retained copy is not that -- but this call
-                # wrote the source again, and a binding that rewrites its copy at
-                # rest produced a fresh one, so the as-stored digest is re-read
-                # from this projection rather than left describing the previous
-                # copy. Skipped when nothing was written: the stored bytes are
-                # then whatever they already were, and re-recording a digest for
-                # them would silently adopt an out-of-band change as the expected
-                # state -- exactly the drift the integrity audit exists to report.
-                updates["stored_content_hash"] = stored_hash
-            updates.update(field_updates)
-            # Tier3 metadata override (caller authority on force-reingest,
-            # CAS-ADR-021). Pre-validated above against the resolved
-            # doc_type's schema; storage replacement is top-level.
-            # Resolved tier3 may come from caller or from the adapter's
-            # filename extraction; caller wins per the precedence above.
-            if final_tier3 is not None:
-                updates["tier3_metadata"] = final_tier3
-            # System-populated from the bytes just projected (CAS-ADR-061), and
-            # written even when null, so a re-ingest never keeps a record that
-            # describes the previous source.
-            updates["media_properties"] = projection.media_properties
-            # Relocation provenance, on the same caller-authority footing as
-            # tier3 above: a force-reingest that names where the document came
-            # from is restating that fact, and leaving the previous value in
-            # place would have the record describe a move it no longer claims.
-            # Absent from the call, the stored pointer stands -- an ordinary
-            # re-ingest of a relocated document is not an undo of the move.
-            if request.relocated_from is not None:
-                updates["relocated_from"] = request.relocated_from
-            # Title reaffirmation (force branch): when filename parse
-            # contributed, refresh title from the freshly-resolved value
-            # in case the filename changed between ingestions.
-            if parsed is not None and resolved_title:
-                updates["title"] = resolved_title
-            # Update source_path if the file moved (BH-067). A different path
-            # here is reached only when the caller confirmed this record via
-            # document_id; the cross-document collision guard above rejects an
-            # unconfirmed different-path hash match before this point.
-            if vault_relative != existing_doc.source_path:
-                updates["source_path"] = vault_relative
-            identity = self._coverage_identity(
-                existing_doc.model_copy(update={"adapter_version": projection.adapter_version}),
-                merged_config,
-            )
-            # Joins work already queued or running for the document. This write
-            # raises the attempt, so what that work still holds is refused.
-            self._take_claim(held, existing_doc.id, "ingest", allow_join=True)
-            held.before, held.admitting = existing_doc.processing_coverage.attempt, True
-            try:
-                doc = await self._store.update_document(
-                    existing_doc.id, updates, processing_stage="indexing"
-                )
-            except Tier3UniqueViolation as exc:
-                raise Tier3UniqueConstraintViolation(
-                    doc_type=exc.doc_type,
-                    field=exc.field,
-                    colliding_value=exc.colliding_value,
-                    existing_document_id=exc.existing_document_id,
-                ) from exc
-            if doc is None:
-                held.admitting = False
-            else:
-                self._record_admission(held, doc.processing_coverage.attempt)
-            if doc is None and predecessor is not None and self._lifecycle_service is not None:
-                raise DocumentNotFoundError(existing_doc.id)
+        if reused is not None:
+            doc, identity = reused
             is_new = False
 
             if predecessor is not None and self._lifecycle_service is not None:
@@ -2948,6 +2887,7 @@ class IngestionService:
                         predecessor.id,
                         SetLifecycleRequest(action="supersede", successor_id=doc.id),
                         modified_by=writer,
+                        index_warnings=warnings,
                     )
                 except SAGEError as exc:
                     # Retain the ingest error vocabulary and the lifecycle
@@ -2980,6 +2920,29 @@ class IngestionService:
                         raise
                     raise refusal from exc
         else:
+            # The force re-ingest's tier3 validation, deferred from above until
+            # it was known that no record is reused.
+            if final_tier3 is not None and request.force:
+                resolved_dt = self._resolve_ingest_doc_type(
+                    request=request, parsed=parsed, predecessor=predecessor
+                )
+                self._validate_tier3_payload(resolved_dt, final_tier3)
+                await require_active_unique_keys(
+                    self._store, self._config, resolved_dt, set_fields(final_tier3)
+                )
+            # Composed before the insert so that no partly described document
+            # is ever stored.
+            field_updates = self._compute_metadata_field_updates(
+                baseline={},
+                parsed=parsed,
+                caller_metadata=request.metadata,
+                predecessor=predecessor,
+                adapter_tags=list(projection.metadata.get("adapter_tags") or []),
+                adapter_tag_prefixes=list(projection.metadata.get("adapter_tag_prefixes") or []),
+                needs_review=request.needs_review,
+                source_modified_at=source_modified_at,
+                vault_timezone=self._config.vault.timezone,
+            )
             # New document. When a predecessor is being superseded the
             # doc insert + predecessor lifecycle flip + supersedes edge
             # commit as a single database transaction (BH-136). This
@@ -3036,7 +2999,12 @@ class IngestionService:
                 # still-active predecessor, forking the supersedes chain
                 # into a tree and violating CAS-ADR-023's linear-chain
                 # invariant.
-                async with self._locks.lock(predecessor.id):
+                async with (
+                    self._locks.lock(predecessor.id),
+                    index_follows_a_cancelled_change(
+                        self._store, self._content_store, predecessor.id
+                    ),
+                ):
                     # Re-read the predecessor inside the lock to catch a
                     # concurrent archive (or version bump) that happened
                     # after pre-validation. prepare_supersede consults
@@ -3048,16 +3016,7 @@ class IngestionService:
                     # fires when the caller opts in; omission preserves
                     # the pre-Primitive-C contract (with the side-benefit
                     # that the lock above still prevents silent forks).
-                    if request.expected_head_version is not None:
-                        token = request.expected_head_version
-                        if fresh_pred.version_token != token:
-                            head = await self._stale_chain_head(fresh_pred)
-                            raise StaleChainHeadError(
-                                predecessor_id=fresh_pred.id,
-                                expected_head_version=token,
-                                current_head_id=head.id,
-                                current_head_version=head.version_token,
-                            )
+                    await self._refuse_stale_head(request, fresh_pred)
                     transition = self._lifecycle_service.prepare_supersede(
                         fresh_pred, doc.id, modified_by=writer
                     )
@@ -3069,7 +3028,10 @@ class IngestionService:
                             transition.predecessor_updates,
                             transition.edge,
                             processing_stage="indexing",
+                            refuse_duplicate=not request.force,
                         )
+                    except ContentAlreadyHeld as exc:
+                        raise await self._late_duplicate(exc) from exc
                     except EdgeEndpointMissing as exc:
                         raise DocumentNotFoundError(exc.document_id) from exc
                     except Tier3UniqueViolation as exc:
@@ -3089,13 +3051,20 @@ class IngestionService:
                     # document's current state.
                     new_pred_lifecycle = transition.predecessor_updates.get("lifecycle_status")
                     if new_pred_lifecycle is not None:
-                        await self._content_store.update_chunk_metadata(
-                            fresh_pred.id, {"lifecycle_status": new_pred_lifecycle}
+                        warnings += await settle_search_index(
+                            self._content_store.update_chunk_metadata(
+                                fresh_pred.id, {"lifecycle_status": new_pred_lifecycle}
+                            ),
+                            fresh_pred.id,
                         )
             else:
                 held.before, held.admitting = 0, True
                 try:
-                    await self._store.insert_document(doc, processing_stage="indexing")
+                    await self._store.insert_document(
+                        doc, processing_stage="indexing", refuse_duplicate=not request.force
+                    )
+                except ContentAlreadyHeld as exc:
+                    raise await self._late_duplicate(exc) from exc
                 except Tier3UniqueViolation as exc:
                     raise Tier3UniqueConstraintViolation(
                         doc_type=exc.doc_type,
@@ -3107,31 +3076,51 @@ class IngestionService:
             is_new = True
 
         admitted_attempt = doc.processing_coverage.attempt
+        retention_warnings: list[str] = []
         if retained or is_new:
-            attempt = admitted_attempt
-            retained_published = await self._content_store.publish_processing(
-                doc.id,
-                attempt,
-                {
-                    "source_retention": CoverageDimension(
-                        scope="complete",
-                        identity=identity,
-                        unknown_remainder=False,
-                        counts=[
-                            {
-                                "unit": "bytes",
-                                "observed": retained_source_size,
-                                "represented": retained_source_size,
-                                "total": retained_source_size,
-                            }
-                        ],
-                    ),
-                },
-            )
-            if not retained_published:
-                raise _SupersededProcessing("stale source retention publication")
-            admitted_attempt = attempt
-            doc = await self._store.get_document(doc.id) or doc
+            try:
+                # Refused when the attempt has moved, which the read below shows.
+                await self._content_store.publish_processing(
+                    doc.id,
+                    admitted_attempt,
+                    {
+                        "source_retention": CoverageDimension(
+                            scope="complete",
+                            identity=identity,
+                            unknown_remainder=False,
+                            counts=[
+                                {
+                                    "unit": "bytes",
+                                    "observed": retained_source_size,
+                                    "represented": retained_source_size,
+                                    "total": retained_source_size,
+                                }
+                            ],
+                        ),
+                    },
+                )
+            except Exception:
+                logger.warning(
+                    "source retention was not recorded for document %s", doc.id, exc_info=True
+                )
+                retention_warnings.append(
+                    f"Document {doc.id} is stored and will be processed, but the record that its "
+                    "source was retained could not be confirmed; its processing_coverage may "
+                    "report source_retention as unknown."
+                )
+        current = await self._store.get_document(doc.id)
+        if current is None:
+            raise DocumentNotFoundError(doc.id)
+        doc = current
+        # An edit leaves the document interrupted with no owner, and the job below
+        # resumes it. Under any other status newer work has it and will finish it.
+        if (
+            doc.processing_coverage.attempt != admitted_attempt
+            and doc.pipeline_status != PipelineStatus.ABSTRACTION_INTERRUPTED
+        ):
+            logger.info("processing attempt superseded for document %s", doc.id)
+            return IngestResult(document=doc, is_new=is_new, warnings=warnings)
+        warnings += retention_warnings
 
         # The supersede lifecycle transition was bundled into the same
         # database transaction as the new-document insert above (BH-129,
@@ -3163,7 +3152,51 @@ class IngestionService:
                 ),
             )
 
-        return IngestResult(document=doc, is_new=is_new, warnings=attribution_warnings)
+        return IngestResult(document=doc, is_new=is_new, warnings=warnings)
+
+    async def _duplicate_content(
+        self, existing_id: str, content_hash: str
+    ) -> DuplicateContentError:
+        """The refusal of bytes that ``existing_id`` already holds."""
+        existing = await self._store.get_document(existing_id)
+        # The lookup answers on either digest; the refusal says which, so
+        # a caller can tell a downloaded retained copy from a re-delivered
+        # original. Read only on this refusal path.
+        matched_field = (
+            "stored_content_hash"
+            if existing is not None and existing.source_content_hash != content_hash
+            else "source_content_hash"
+        )
+        return DuplicateContentError(existing_id, content_hash, matched_field)
+
+    async def _late_duplicate(self, held: ContentAlreadyHeld) -> DuplicateContentError:
+        """The refusal of an insert that found its content held.
+
+        Looks the holder up as a later call would, so both name the same one.
+        A holder purged in between is named as the store saw it.
+        """
+        matches = await self._store.find_documents_by_hashes(
+            [held.content_hash],
+            prefer_lifecycle_statuses=self._config.lifecycle.supersession_surviving_states(),
+        )
+        if held.content_hash in matches:
+            return await self._duplicate_content(matches[held.content_hash], held.content_hash)
+        return DuplicateContentError(
+            held.existing_document_id, held.content_hash, held.matched_hash_field
+        )
+
+    async def _refuse_stale_head(self, request: IngestRequest, predecessor: Document) -> None:
+        """Refuse a supersede whose ``expected_head_version`` no longer matches."""
+        token = request.expected_head_version
+        if token is None or predecessor.version_token == token:
+            return
+        head = await self._stale_chain_head(predecessor)
+        raise StaleChainHeadError(
+            predecessor_id=predecessor.id,
+            expected_head_version=token,
+            current_head_id=head.id,
+            current_head_version=head.version_token,
+        )
 
     async def _stale_chain_head(self, predecessor: Document) -> Document:
         """The chain head a stale supersede of ``predecessor`` should name.
@@ -3189,7 +3222,11 @@ class IngestionService:
         *,
         modified_by: str | None,
     ) -> None:
-        """Check a reused successor against a freshly read predecessor without writing."""
+        """Check a reused successor against a freshly read predecessor without writing.
+
+        The answer is one of stored state. An overlapping request can still close a
+        loop, or supersede the predecessor, before the supersession is written.
+        """
         if predecessor.id == successor_id:
             raise IdenticalContentSupersedeError(predecessor.id, provenance_hash)
         self._lifecycle_service.prepare_supersede(
@@ -3202,6 +3239,266 @@ class IngestionService:
             raise SupersedesEdgeExistsError(
                 predecessor.id, successor_id, existing.id, predecessor.lifecycle_status
             )
+        await refuse_supersession_cycle(self._store, predecessor.id, successor_id)
+
+    async def _write_reused_document(
+        self,
+        request: IngestRequest,
+        document_id: str,
+        projection: ProjectionResult,
+        held: _HeldClaim,
+        *,
+        vault_relative: str,
+        provenance_hash: str,
+        stored_hash: str | None,
+        parsed: ParsedMetadata | None,
+        resolved_title: str | None,
+        predecessor: Document | None,
+        adapter_tier3: dict | None,
+        merged_config: dict | None,
+        source_modified_at: datetime | None,
+        writer: str | None,
+        now: datetime,
+    ) -> tuple[Document, ProcessingIdentity] | None:
+        """Write a forced re-ingest onto the document it reuses.
+
+        The request is checked against the row it replaces, under the document's
+        lock, and the write lands only if the attempt and the status are those
+        the allowance was checked at. Otherwise other work was accepted
+        meanwhile and everything is checked again. The lock covers a read, the
+        check and the write; nothing that reads the source store, projects or
+        records an allowance runs inside it.
+
+        ``stored_hash`` is None when this call retained no bytes.
+
+        Returns:
+            The written document and the identity its coverage is recorded
+            under, or None when there is no document left to reuse and the
+            caller neither pinned one nor names a predecessor.
+        """
+        must_exist = request.document_id is not None or (
+            predecessor is not None and self._lifecycle_service is not None
+        )
+        reason: str | None = None
+        for _ in range(_ADMISSION_CHECKS):
+            checked = await self._store.get_document(document_id)
+            if checked is None:
+                if must_exist:
+                    raise DocumentNotFoundError(document_id)
+                return None
+            # Once read, a document that goes missing was removed under the call.
+            must_exist = True
+            compose = functools.partial(
+                self._compose_reuse,
+                request,
+                projection,
+                vault_relative=vault_relative,
+                provenance_hash=provenance_hash,
+                parsed=parsed,
+                predecessor=predecessor,
+                adapter_tier3=adapter_tier3,
+                source_modified_at=source_modified_at,
+            )
+            await compose(checked)
+            if reason is None:
+                # One reason for the whole call, so checking again opens nothing
+                # more. The attempt tells a config set again later from a retry.
+                reason = (
+                    f"forced ingest of {checked.source_content_hash} under config "
+                    f"{canonical_configuration_hash(request.config or {})} after attempt "
+                    f"{checked.processing_coverage.attempt}"
+                )
+            if (request.config or None) != checked.adapter_config and self._config_changes_effect(
+                checked, projection
+            ):
+                # Naming another configuration for this document is the decision
+                # to process it again. An adapter upgrade alone is not, nor is
+                # another spelling of the configuration it already has.
+                await self._open_allowances(document_id, reason)
+            try:
+                await self._refuse_uncovered_indexing(checked, projection)
+            except ProcessingAllowanceUnavailableError:
+                # A row that is gone reads as an allowance for another scope.
+                if await self._store.get_document(document_id) is None:
+                    raise DocumentNotFoundError(document_id) from None
+                raise
+            async with self._locks.lock(document_id):
+                current = await self._store.get_document(document_id)
+                if current is None:
+                    raise DocumentNotFoundError(document_id)
+                attempt = checked.processing_coverage.attempt
+                if (current.processing_coverage.attempt, current.pipeline_status) != (
+                    attempt,
+                    checked.pipeline_status,
+                ):
+                    continue
+                field_updates = await compose(current)
+                updates: dict[str, object] = {
+                    "pipeline_status": PipelineStatus.PROJECTION_COMPLETE.value,
+                    "pipeline_error": None,
+                    "projected_at": now.isoformat(),
+                    "adapter_version": projection.adapter_version,
+                    # The waits before this write may have outlasted another edit.
+                    "updated_at": datetime.now(timezone.utc).isoformat(),
+                    "source_modified_at": projection.metadata.get("source_modified_at"),
+                    # Replaced rather than kept: the passages about to be written
+                    # are shaped by this call's config, and by nothing else.
+                    "adapter_config": request.config or None,
+                    **modifier_fields(writer),
+                }
+                if stored_hash is not None:
+                    # source_content_hash is left as it is: it records what was
+                    # delivered at the original ingest, and a re-delivered retained
+                    # copy is not that -- but this call wrote the source again, and
+                    # a binding that rewrites its copy at rest produced a fresh one,
+                    # so the as-stored digest is taken from this projection. Skipped
+                    # when nothing was written: re-recording a digest for bytes this
+                    # call did not store would silently adopt an out-of-band change
+                    # as the expected state -- exactly the drift the integrity audit
+                    # exists to report.
+                    updates["stored_content_hash"] = stored_hash
+                updates.update(field_updates)
+                # System-populated from the bytes just projected (CAS-ADR-061), and
+                # written even when null, so a re-ingest never keeps a record that
+                # describes the previous source.
+                updates["media_properties"] = projection.media_properties
+                # A force-reingest that names where the document came from is
+                # restating that fact. Absent from the call, the stored pointer
+                # stands -- an ordinary re-ingest of a relocated document is not an
+                # undo of the move.
+                if request.relocated_from is not None:
+                    updates["relocated_from"] = request.relocated_from
+                # When the filename contributed, the title follows it, in case the
+                # filename changed between ingestions.
+                if parsed is not None and resolved_title:
+                    updates["title"] = resolved_title
+                # A different path is reached only when the caller confirmed this
+                # record via document_id (BH-067).
+                if vault_relative != current.source_path:
+                    updates["source_path"] = vault_relative
+                identity = self._coverage_identity(
+                    current.model_copy(update={"adapter_version": projection.adapter_version}),
+                    merged_config,
+                )
+                # Joins work already queued or running for the document. This write
+                # raises the attempt, so what that work still holds is refused.
+                self._take_claim(held, document_id, "ingest", allow_join=True)
+                held.before, held.admitting = attempt, True
+                try:
+                    doc = await self._store.update_document(
+                        document_id,
+                        updates,
+                        processing_stage="indexing",
+                        expected_processing_attempt=attempt,
+                        expected_pipeline_status=checked.pipeline_status.value,
+                    )
+                except Tier3UniqueViolation as exc:
+                    raise Tier3UniqueConstraintViolation(
+                        doc_type=exc.doc_type,
+                        field=exc.field,
+                        colliding_value=exc.colliding_value,
+                        existing_document_id=exc.existing_document_id,
+                    ) from exc
+                if doc is None:
+                    held.admitting = False
+                    continue
+                self._record_admission(held, doc.processing_coverage.attempt)
+                return doc, identity
+        last = await self._store.get_document(document_id)
+        if last is None:
+            raise DocumentNotFoundError(document_id)
+        raise VaultSourceStoreUnavailableError(
+            last.source_path, "update a document that other work kept changing"
+        )
+
+    async def _compose_reuse(
+        self,
+        request: IngestRequest,
+        projection: ProjectionResult,
+        current: Document,
+        *,
+        vault_relative: str,
+        provenance_hash: str,
+        parsed: ParsedMetadata | None,
+        predecessor: Document | None,
+        adapter_tier3: dict | None,
+        source_modified_at: datetime | None,
+    ) -> dict:
+        """The metadata a forced re-ingest writes on ``current``, or its refusal."""
+        # Cross-document collision guard: force-reingest keys its target by
+        # content hash alone, so a hash match stored at a *different* path
+        # may be an unrelated document that merely shares content bytes.
+        # Overwriting it would silently discard that document's identity
+        # (source_path, and title when filename inference contributed it).
+        # Refuse unless the caller confirmed this record via document_id.
+        # Same-path re-ingest (BH-019) never trips this.
+        if current.source_path != vault_relative and request.document_id != current.id:
+            raise ForceReingestPathMismatchError(
+                resolved_id=current.id,
+                resolved_source_path=current.source_path,
+                incoming_source_path=vault_relative,
+                content_hash=provenance_hash,
+            )
+        tier3 = await self._resolve_reused_tier3(
+            request,
+            current,
+            self._resolve_ingest_doc_type(
+                request=request, parsed=parsed, predecessor=predecessor, reused=current
+            ),
+            adapter_tier3,
+        )
+        field_updates = self._compute_metadata_field_updates(
+            baseline=current.model_dump(),
+            parsed=parsed,
+            caller_metadata=request.metadata,
+            predecessor=predecessor,
+            adapter_tags=list(projection.metadata.get("adapter_tags") or []),
+            adapter_tag_prefixes=list(projection.metadata.get("adapter_tag_prefixes") or []),
+            needs_review=request.needs_review,
+            source_modified_at=source_modified_at,
+            vault_timezone=self._config.vault.timezone,
+        )
+        self._refuse_retype_out_of_scope(current, field_updates.get("doc_type", current.doc_type))
+        # Absent, the stored typed metadata stands.
+        if tier3 is not None:
+            field_updates["tier3_metadata"] = tier3
+        return field_updates
+
+    async def _resolve_reused_tier3(
+        self,
+        request: IngestRequest,
+        current: Document,
+        doc_type: str,
+        adapter_tier3: dict | None,
+    ) -> dict | None:
+        """The typed metadata a forced re-ingest writes on ``current``; None leaves it.
+
+        A caller's payload replaces the stored one. Otherwise the stored payload
+        stands. The adapter's fields fill only what it lacks, and are left out
+        when the result does not fit the type. A stored payload is checked only
+        when the document changes type.
+        """
+        if request.tier3_metadata is not None:
+            self._validate_tier3_payload(doc_type, request.tier3_metadata)
+            await require_active_unique_keys(
+                self._store, self._config, doc_type, set_fields(request.tier3_metadata)
+            )
+            return request.tier3_metadata
+        stored = current.tier3_metadata or {}
+        filled = {**(adapter_tier3 or {}), **stored}
+        payload: dict | None = None
+        if filled != stored:
+            with contextlib.suppress(Tier3SchemaViolationError):
+                self._validate_tier3_payload(doc_type, filled)
+                payload = filled
+        if stored and doc_type != current.doc_type:
+            if payload is None:
+                self._validate_tier3_payload(doc_type, stored)
+            governed = payload or stored
+        else:
+            governed = {k: v for k, v in (payload or {}).items() if k not in stored}
+        await require_active_unique_keys(self._store, self._config, doc_type, set_fields(governed))
+        return payload
 
     async def _preview_ingest(
         self,
@@ -3231,7 +3528,6 @@ class IngestionService:
         verdict come back null rather than guessed.
         """
         from sage.mcp_init import get_stack_config, resolve_stack_vault_source_store
-        from sage.vault_source_binding import hash_file
 
         storage_root = Path(self._config.vault.storage_root).expanduser().resolve()
         source_input = Path(request.source)
@@ -3247,16 +3543,22 @@ class IngestionService:
             if not source_input.exists():
                 raise SourceFileNotFoundError(reported_source)
             source_path = source_input.resolve()
-            delivered_hash = hash_file(source_path)
+            delivered_hash = await run_source_work(
+                lambda: _hash_delivered_source(source_path, reported_source)
+            )
         else:
             local_candidate = self._contained_local_source(
                 vault_source_store, storage_root, request.source, reported_source
             )
             if local_candidate is not None:
                 source_path = local_candidate
-                delivered_hash = hash_file(source_path)
-            elif vault_source_store.source_exists(
-                self._config.vault.id, storage_root, request.source
+                delivered_hash = await run_source_work(
+                    lambda: _hash_delivered_source(source_path, reported_source)
+                )
+            elif await run_source_work(
+                lambda: vault_source_store.source_exists(
+                    self._config.vault.id, storage_root, request.source
+                )
             ):
                 from sage.vault_source_binding import normalize_vault_relative
 
@@ -3342,7 +3644,12 @@ class IngestionService:
         resolved_doc_type = self._resolve_ingest_doc_type(
             request=request, parsed=parsed, predecessor=predecessor, reused=reused
         )
-        if request.tier3_metadata is not None and request.force:
+        if reused is not None:
+            # The fields a filename would add are unknown here: only the
+            # adapter reads them. So a type change that they would complete is
+            # refused here and accepted by the run.
+            await self._resolve_reused_tier3(request, reused, resolved_doc_type, None)
+        elif request.tier3_metadata is not None and request.force:
             self._validate_tier3_payload(resolved_doc_type, request.tier3_metadata)
             await require_active_unique_keys(
                 self._store, self._config, resolved_doc_type, set_fields(request.tier3_metadata)
@@ -4170,7 +4477,7 @@ class IngestionService:
         )
         await self._abstract_package(document_id, doc_type, attempt, projection.discovery_evidence)
 
-    @_cancelled_once
+    @cancelled_once
     async def reabstract(
         self, document_id: str, *, reprocessing_decision: str | None = None
     ) -> dict:
@@ -4428,7 +4735,9 @@ class IngestionService:
         effective = self._merge_adapter_config(doc.source_type, doc.adapter_config) or {}
         settings = _InspectionSettings.resolve(adapter, effective)
         selection = settings.selection
-        with self._project_source(vault_source_store, storage_root, doc.source_path) as source:
+        async with self._project_source(
+            vault_source_store, storage_root, doc.source_path
+        ) as source:
 
             def inspect() -> EvidencePackage:
                 # Streaming integrity validation is independent of tokenization.
@@ -4721,7 +5030,7 @@ class IngestionService:
             document_id, PipelineStatus.ABSTRACTION_COMPLETE, expected_attempt=attempt
         )
 
-    @_cancelled_once
+    @cancelled_once
     async def recompute_pipeline(
         self, document_id: str, *, reprocessing_decision: str | None = None
     ) -> dict:
@@ -4793,7 +5102,7 @@ class IngestionService:
             # store after a restart (CAS-ADR-043).
             start_time = datetime.now(timezone.utc)
             merged_config = self._merge_adapter_config(doc.source_type, doc.adapter_config)
-            with self._project_source(
+            async with self._project_source(
                 vault_source_store, storage_root, doc.source_path
             ) as project_path:
                 # This caller named a document, not a path, so the record's own
@@ -4900,7 +5209,7 @@ class IngestionService:
 
         vault_source_store = resolve_stack_vault_source_store(get_stack_config())
         merged_config = self._merge_adapter_config(doc.source_type, doc.adapter_config)
-        with self._project_source(
+        async with self._project_source(
             vault_source_store, storage_root, doc.source_path
         ) as project_path:
             # Reaches a reader as the document's own ``pipeline_error`` rather
@@ -5028,29 +5337,34 @@ class IngestionService:
         )
         if existing_id is not None:
             existing = await self._store.get_document(existing_id)
-            if (
-                existing is not None
-                and store.source_exists(vault_id, storage_root, existing.source_path)
-                # A link at the recorded path is not a present retained copy.
-                # ``source_exists`` resolves one, so without this the reuse hands
-                # back a path whose bytes live wherever the link's owner points --
-                # and which the write side refuses -- confirming as healthy the
-                # very state a re-delivery is the natural moment to surface.
-                # Falling through sends the bytes to ``retain_source``, whose own
-                # guard refuses rather than writing through the link.
-                and not store.source_is_symlink(vault_id, storage_root, existing.source_path)
-                # Nor is a path that resolves outside the vault's source tree.
-                # The same shape of mistake one level up: reuse would hand back a
-                # path every later read follows out of the tree, and which the
-                # write side likewise refuses. Falling through reaches
-                # ``retain_source``, whose containment guard refuses rather than
-                # landing the copy outside the vault while the returned
-                # vault-relative path claims it is inside.
-                and not store.source_is_out_of_root(vault_id, storage_root, existing.source_path)
+
+            def reusable(path: str) -> bool:
+                return (
+                    store.source_exists(vault_id, storage_root, path)
+                    # A link at the recorded path is not a present retained copy.
+                    # ``source_exists`` resolves one, so without this the reuse hands
+                    # back a path whose bytes live wherever the link's owner points --
+                    # and which the write side refuses -- confirming as healthy the
+                    # very state a re-delivery is the natural moment to surface.
+                    # Falling through sends the bytes to ``retain_source``, whose own
+                    # guard refuses rather than writing through the link.
+                    and not store.source_is_symlink(vault_id, storage_root, path)
+                    # Nor is a path that resolves outside the vault's source tree.
+                    # The same shape of mistake one level up: reuse would hand back a
+                    # path every later read follows out of the tree, and which the
+                    # write side likewise refuses. Falling through reaches
+                    # ``retain_source``, whose containment guard refuses rather than
+                    # landing the copy outside the vault while the returned
+                    # vault-relative path claims it is inside.
+                    and not store.source_is_out_of_root(vault_id, storage_root, path)
+                )
+
+            if existing is not None and await run_source_work(
+                lambda: reusable(existing.source_path)
             ):
                 return existing.source_path, False
-        return store.retain_source(
-            self._config.vault.id, storage_root, source_path, delivered_hash
+        return await run_source_work(
+            lambda: store.retain_source(vault_id, storage_root, source_path, delivered_hash)
         ), True
 
     def _contained_local_source(
@@ -5087,10 +5401,10 @@ class IngestionService:
         )
         return resolved if resolved.exists() else None
 
-    @contextlib.contextmanager
-    def _project_source(
+    @contextlib.asynccontextmanager
+    async def _project_source(
         self, store: "VaultSourceStore", storage_root: Path, source_path: str
-    ) -> Iterator[Path]:
+    ) -> AsyncIterator[Path]:
         """Yield a local filesystem path to project a retained source from.
 
         A retained source in the filesystem binding's local tree is projected in place.
@@ -5106,13 +5420,16 @@ class IngestionService:
         if store.has_local_tree and local.exists():
             yield local
             return
-        if not store.source_exists(vault_id, storage_root, source_path):
-            raise SourceFileNotFoundError(source_path)
-        data = store.read_source(vault_id, storage_root, source_path)
         staging = Path(tempfile.mkdtemp(prefix="sage-project-"))
+        staged = staging / Path(source_path).name
+
+        def fetch() -> None:
+            if not store.source_exists(vault_id, storage_root, source_path):
+                raise SourceFileNotFoundError(source_path)
+            staged.write_bytes(store.read_source(vault_id, storage_root, source_path))
+
         try:
-            staged = staging / Path(source_path).name
-            staged.write_bytes(data)
+            await run_source_work(fetch)
             yield staged
         finally:
             shutil.rmtree(staging, ignore_errors=True)
@@ -5170,7 +5487,7 @@ class IngestionService:
         to config load rather than to this path.
         """
         caller_doc_type = (request.metadata or {}).get("doc_type")
-        if not isinstance(caller_doc_type, str) or not caller_doc_type:
+        if caller_doc_type is None:
             return
         valid = self._config.valid_doc_type_values()
         if caller_doc_type not in valid:
@@ -5607,7 +5924,8 @@ class IngestionService:
           1. filename parse
           2. caller-supplied metadata (overwrites filename parse)
           3. chain inheritance (gap-fill only, never overwrites)
-          4. adapter-tag merge (composes with current tags, prefix-strip)
+          4. adapter-tag merge (composes with current tags, prefix-strip);
+             empty caller tags count as current tags, so only the adapter's remain
           5. derived defaults (metadata_confirmed, doc_type, document_date)
 
         Inheritance and defaults consult ``baseline`` for force-reingest's
@@ -5635,7 +5953,7 @@ class IngestionService:
                 field_updates.setdefault(k, v)
 
         if adapter_tags or adapter_tag_prefixes:
-            current_tags = list(field_updates.get("tags") or baseline.get("tags") or [])
+            current_tags = list(field_updates.get("tags", baseline.get("tags")) or [])
             field_updates["tags"] = self._compute_adapter_tag_merge(
                 current_tags, adapter_tags, adapter_tag_prefixes
             )
@@ -6205,7 +6523,7 @@ class IngestionService:
         storage_root = Path(self._config.vault.storage_root).expanduser().resolve()
         try:
             merged_config = self._merge_adapter_config(doc.source_type, doc.adapter_config)
-            with self._project_source(
+            async with self._project_source(
                 vault_source_store, storage_root, doc.source_path
             ) as project_path:
                 projection = await _run_projection(adapter, project_path, merged_config)

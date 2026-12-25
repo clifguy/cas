@@ -15,6 +15,22 @@ has no overall percentage. Source retention records durable storage, while the e
 source and stored hashes identify provenance and the expected retained bytes. Retention
 does not assert a fresh integrity audit.
 
+The Word, PowerPoint and PDF adapters say so when they meet authored text they do not
+project, and the projection dimension is then limited with an unknown remainder. A Word document names the kinds
+it holds: `equations_not_extracted`, `charts_not_extracted`, `diagrams_not_extracted`,
+`embedded_objects_not_extracted`, `imported_documents_not_extracted`,
+`form_values_not_extracted`, `headers_and_footers_not_extracted`,
+`comments_not_extracted`, and `other_text_not_extracted` for text no other name
+covers, or for a footnotes or endnotes part that does not parse. A PowerPoint deck
+shares `equations_not_extracted`, `diagrams_not_extracted`,
+`embedded_objects_not_extracted` and `comments_not_extracted`, and adds
+`chart_data_not_extracted`, for a chart whose title alone is read, and `max_slides`,
+for slides past the configured limit. A PDF has `form_values_not_extracted`,
+`annotations_not_extracted`, `max_pages`, for pages past the configured limit, and an
+entry that names by number the pages that hold content and gave no text, as in
+`pages_without_text: 2, 5-7`; a list that would not fit ends with how many more there
+are. What an adapter leaves out by rule, listed in its module, is not reported.
+
 `begin_processing_attempt` increments a durable document fence without changing served
 artifacts or their dimension generations. `publish_processing` checks that fence under
 a database row lock, replaces an affected artifact group and its evidence in one
@@ -67,7 +83,10 @@ still active, the same transaction records `abstraction_interrupted` and its cau
 The superseded worker publishes nothing under the old attempt. If the source is
 unchanged and nothing newer owns the document, it admits the document again and
 continues from the stored checkpoint, keeping its claim; otherwise it releases the
-claim, and startup recovery takes up whatever is still interrupted. Metadata changes preserve source and selected passage scope. Rewriting derived
+claim, and startup recovery takes up whatever is still interrupted. Metadata changes preserve source and selected passage scope. A changed title or tags
+are reported on `passage_embeddings` as `document_title_not_embedded`, because no vector
+was made from the new text; when the edit lands while an ingest or a recompute writes the
+abstract, the resumed run embeds it within the document's existing budget. Rewriting derived
 keyword text invalidates published keyword evidence; rewriting a document surface
 invalidates its published abstraction evidence. Unsupported producer facts stay unknown.
 

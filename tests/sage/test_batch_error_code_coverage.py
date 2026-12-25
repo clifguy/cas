@@ -86,6 +86,7 @@ UNREACHABLE_PER_FILE: dict[str, tuple[str, ...]] = {
     "stale_chain_head": ("expected_head_version",),
     "expected_head_version_requires_predecessor": ("expected_head_version",),
     "supersedes_edge_exists": ("force",),
+    "supersession_cycle": ("force",),
     "force_reingest_path_mismatch": ("force",),
     "force_reingest_pin_mismatch": ("force", "document_id"),
     "force_reingest_retained_copy": ("force",),
@@ -101,14 +102,13 @@ UNREACHABLE_PER_FILE: dict[str, tuple[str, ...]] = {
 #: whole call, before any file is attempted -- so they surface as the batch
 #: operation's own status and never as a per-file entry.
 #:
-#: ``invalid_parameter`` is here for the codes-and-tags conflict, which the
-#: single document refuses on its request model and a batch refuses across the
-#: whole envelope before anything is staged or delivered. By the time a batch
-#: builds a per-file request, no entry carries both, so the per-file
-#: construction cannot raise it.
-BATCH_BOUNDARY: frozenset[str] = frozenset(
-    {"invalid_vault_id", "vault_not_found", "invalid_parameter"}
-)
+#: ``invalid_parameter`` is not here: see ``BOUNDARY_AND_PER_FILE``.
+BATCH_BOUNDARY: frozenset[str] = frozenset({"invalid_vault_id", "vault_not_found"})
+
+#: Refused both ways: for the whole call where the fault spans the envelope (an
+#: entry supplying both ``codes`` and ``tags``), and per file where one entry's
+#: own value fails validation.
+BOUNDARY_AND_PER_FILE: frozenset[str] = frozenset({"invalid_parameter"})
 
 #: Codes a request surface refuses at its boundary, before any operation runs,
 #: because of a name and where it was spelled -- one the operation does not
@@ -581,7 +581,7 @@ def test_translation_is_confined_to_request_construction():
         for node in ast.walk(tree)
         if isinstance(node, ast.Call)
         and isinstance(node.func, ast.Name)
-        and node.func.id == "translate_validation_error"
+        and node.func.id == "validation_error_envelope"
     ]
     assert len(translations) == 1, f"expected one translation, found {len(translations)}"
     (translation,) = translations
@@ -620,7 +620,8 @@ def test_exclusion_tables_are_not_stale(core, catalog):
     stale = sorted((set(UNREACHABLE_PER_FILE) | BATCH_BOUNDARY | REQUEST_BOUNDARY) - declared)
     assert not stale, f"exclusions naming codes {_INGEST_OPERATION} does not declare: {stale}"
     for spec_name, operation_id in _BATCH_OPERATIONS:
-        missing = sorted(BATCH_BOUNDARY - _declared(_load(spec_name), operation_id, catalog))
+        boundary = BATCH_BOUNDARY | BOUNDARY_AND_PER_FILE
+        missing = sorted(boundary - _declared(_load(spec_name), operation_id, catalog))
         assert not missing, f"{operation_id} does not declare its boundary codes {missing}"
 
 

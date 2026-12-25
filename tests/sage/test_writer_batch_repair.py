@@ -174,7 +174,7 @@ async def test_batch_repair_overlap_ends_as_if_the_batch_ran_first(
                 monkeypatch,
                 graph_ops_service,
                 "_create_edge",
-                when=lambda request: request.target_id == oldest,
+                when=lambda request, **kwargs: request.target_id == oldest,
             )
         )
         async with seam.holding(batch) as writer:
@@ -210,7 +210,7 @@ async def test_batch_repair_withholds_group_when_landed_target_disappears(
         monkeypatch,
         graph_ops_service,
         "_create_edge",
-        when=lambda request: request.target_id == oldest,
+        when=lambda request, **kwargs: request.target_id == oldest,
     )
     batch = _run(
         plan,

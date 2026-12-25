@@ -10,7 +10,7 @@ port depends only on the models leaf, never on a concrete store module.
 """
 
 from abc import ABC, abstractmethod
-from collections.abc import AsyncIterator, Sequence
+from collections.abc import AsyncIterator, Collection, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import datetime, timedelta
@@ -382,6 +382,8 @@ class ContentStore(ABC):
         evidence or generation, and refuses a stale text/attempt snapshot.
         With expected_version_token, a document whose version is no longer that
         one is refused as a stale attempt is.
+        Passages and surface are written with the document type, lifecycle state
+        and project the stored document has at publication, not the caller's.
         """
         raise NotImplementedError
 
@@ -528,6 +530,9 @@ class ContentStore(ABC):
         re-embedding a corpus. The stored vector therefore keeps describing the
         text as it read when the document was last indexed -- the same posture
         passages already have, where a metadata edit never re-embeds either.
+        A matchable text that changed has no vector made from it, so the same
+        write records ``document_title_not_embedded`` in the document's
+        ``passage_embeddings`` coverage, until processing embeds the new text.
 
         Returns whether a row was updated; false when the document has no
         document-level row.
@@ -968,6 +973,24 @@ class NaturalKeyConflict(Exception):
         self.edge_type = edge_type
 
 
+class ContentAlreadyHeld(Exception):
+    """An insert asked to be the only holder of its content, and it is not.
+
+    Raised inside the insert's own transaction, before it writes anything, so
+    nothing the insert carried is stored. ``existing_document_id`` is one
+    document that holds the content and ``matched_hash_field`` the digest column
+    it was found under. Backend-neutral by design, like ``NaturalKeyConflict``.
+    """
+
+    def __init__(
+        self, content_hash: str, existing_document_id: str, matched_hash_field: str
+    ) -> None:
+        super().__init__(f"{content_hash} is already held by document {existing_document_id!r}")
+        self.content_hash = content_hash
+        self.existing_document_id = existing_document_id
+        self.matched_hash_field = matched_hash_field
+
+
 class EdgeTypeNotDefined(Exception):
     """The edge type or the (type, policy) pair has no definition."""
 
@@ -975,6 +998,19 @@ class EdgeTypeNotDefined(Exception):
         self.edge_type = edge_type
         self.policy_mismatch = policy_mismatch
         super().__init__(f"edge type {edge_type!r} has no matching definition")
+
+
+class SupersessionCycle(Exception):
+    """A new supersedes edge would lead back to the document it starts from.
+
+    Raised by the store, because only the transaction that writes the edge can
+    see every supersession committed before it, whichever process wrote it.
+    """
+
+    def __init__(self, predecessor_id: str, successor_id: str) -> None:
+        self.predecessor_id = predecessor_id
+        self.successor_id = successor_id
+        super().__init__(f"{predecessor_id} already supersedes {successor_id}, directly or not")
 
 
 class EdgeTypeNotWritable(Exception):
@@ -1265,8 +1301,21 @@ class GraphStore(ABC):
 
     # --- Documents ---
     @abstractmethod
-    async def insert_document(self, doc: Document, *, processing_stage: str | None = None) -> None:
-        """Persist a new record and optional internal indexing/abstraction checkpoint atomically."""
+    async def insert_document(
+        self,
+        doc: Document,
+        *,
+        processing_stage: str | None = None,
+        refuse_duplicate: bool = False,
+    ) -> None:
+        """Persist a new record and optional internal indexing/abstraction checkpoint atomically.
+
+        With ``refuse_duplicate`` the insert happens only if no document holds
+        ``doc.source_content_hash`` as either of its digests; otherwise it
+        raises ``ContentAlreadyHeld`` with nothing written. Concurrent inserts
+        of the same content that ask are serialized, so one of them lands. An
+        insert that does not ask is neither refused nor made to wait.
+        """
 
     @abstractmethod
     async def get_document(self, doc_id: str) -> Document | None:
@@ -1507,8 +1556,20 @@ class GraphStore(ABC):
         """Return the durable definitions from this vault."""
 
     @abstractmethod
-    async def insert_edge(self, edge: Edge, on_conflict: OnConflict = "raise") -> tuple[Edge, bool]:
-        """Insert an edge; return (edge, created). on_conflict picks raise vs no-op."""
+    async def insert_edge(
+        self,
+        edge: Edge,
+        on_conflict: OnConflict = "raise",
+        *,
+        replacing: Collection[str] = (),
+    ) -> tuple[Edge, bool]:
+        """Insert an edge; return (edge, created). on_conflict picks raise vs no-op.
+
+        Raises SupersessionCycle, writing nothing, for a new supersedes edge
+        whose source its target already supersedes, directly or not.
+        ``replacing`` names supersedes edges the new one takes the place of:
+        one that would close such a loop is deleted in the same transaction.
+        """
 
     @abstractmethod
     async def find_edge_by_natural_key(
@@ -1518,11 +1579,17 @@ class GraphStore(ABC):
 
     @abstractmethod
     async def supersede_atomic(
-        self, predecessor_id: str, predecessor_updates: dict, edge: Edge
+        self,
+        predecessor_id: str,
+        predecessor_updates: dict,
+        edge: Edge,
+        *,
+        replacing: Collection[str] = (),
     ) -> Document | None:
         """Atomically mark a predecessor superseded and insert the supersedes edge.
 
         Raises ValueError before opening a transaction if the edge endpoints are equal.
+        Raises SupersessionCycle and honors ``replacing`` as ``insert_edge`` does.
         """
 
     @abstractmethod
@@ -1534,8 +1601,12 @@ class GraphStore(ABC):
         edge: Edge,
         *,
         processing_stage: str | None = None,
+        refuse_duplicate: bool = False,
     ) -> tuple[Document, Document]:
         """Insert and supersede atomically; return both rows from that transaction.
+
+        ``refuse_duplicate`` is that of ``insert_document``; a refusal leaves
+        the predecessor as it was.
 
         Raises ValueError before opening a transaction if the edge endpoints are equal.
         Snapshots include edge effects and this insertion's own admission fence.

@@ -44,11 +44,12 @@ from sage.services._dry_run import doc_type_requirements
 from sage.services._tier3_uniqueness import require_active_unique_keys, set_fields
 from sage.services.deprecations import (
     carried_components,
+    merge_warnings,
     response_field_warnings,
     warnings_for,
     with_item_coverage_warnings,
 )
-from sage.services.document_surface import refresh_derived_retrieval_text
+from sage.services.document_surface import refresh_derived_retrieval_text, settle_search_index
 from sage.storage.locks import DocumentLockManager
 from sage.storage.tier3_uniqueness import Tier3UniqueViolation
 from sage.temporal import describe_violation
@@ -176,6 +177,8 @@ class MetadataService:
         document_id: str,
         request: UpdateMetadataRequest,
         modified_by: str | None = None,
+        *,
+        index_warnings: list[str] | None = None,
     ) -> UpdateMetadataResponse:
         """Partial update of mutable metadata fields with patch semantics.
 
@@ -189,6 +192,9 @@ class MetadataService:
         existing tier3 key overwrites without error. The merged
         tier3 dict is validated against the resolved doc_type's
         metadata_schema after applying the patch in memory.
+
+        A search-index write that fails after the update is stored is logged,
+        and appended as a warning to ``index_warnings`` when given.
 
         Empty-call confirmation-flip semantics (CAS-ADR-021):
         A call carrying only ``document_id`` and ``modified_by`` -- with
@@ -388,16 +394,25 @@ class MetadataService:
             # on LifecycleService); only doc_type and project flow
             # through here.
             if self._content:
+                failed: list[str] = []
                 chunk_updates: dict[str, str | None] = {}
                 if "doc_type" in updates:
                     chunk_updates["doc_type"] = updates["doc_type"]
                 if "project" in updates:
                     chunk_updates["project"] = updates["project"]
                 if chunk_updates:
-                    await self._content.update_chunk_metadata(document_id, chunk_updates)
+                    failed += await settle_search_index(
+                        self._content.update_chunk_metadata(document_id, chunk_updates),
+                        document_id,
+                    )
 
                 if "title" in updates or "tags" in updates:
-                    await refresh_derived_retrieval_text(self._content, document_id, doc)
+                    failed += await settle_search_index(
+                        refresh_derived_retrieval_text(self._content, document_id, doc),
+                        document_id,
+                    )
+                if index_warnings is not None:
+                    index_warnings.extend(failed)
 
             # Capture the response after derived-text maintenance, while still
             # holding the mutation lock: maintenance advances artifact evidence.
@@ -418,7 +433,8 @@ class MetadataService:
         item's per-document lock and per-item transaction provide
         isolation. Anything outside the SAGEError hierarchy is treated
         as a programmer or infrastructure bug and propagates out of the
-        batch.
+        batch. A failed search-index write after a stored update is
+        reported on the item as a warning.
 
         Per-item validation surface:
         Each item inherits the full ``MetadataService._update_metadata``
@@ -500,12 +516,17 @@ class MetadataService:
                 resolved_id = resolve_item_document_id(
                     item.document_id, item.doc_id, tool="update_metadata"
                 )
-                response = await self._update_metadata(resolved_id, single, modified_by)
+                index_warnings: list[str] = []
+                response = await self._update_metadata(
+                    resolved_id, single, modified_by, index_warnings=index_warnings
+                )
                 results.append(
                     BulkMetadataItemResult(
                         document_id=resolved_id,
                         status="success",
-                        warnings=warnings_for("update_metadata", item) or None,
+                        warnings=merge_warnings(
+                            warnings_for("update_metadata", item), index_warnings
+                        ),
                         # Light mode: drop the document body. The
                         # caller already knows the document_id (they
                         # passed it); the body's primary bloat field

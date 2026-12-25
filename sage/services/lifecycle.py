@@ -14,6 +14,7 @@ from sage.adapters.interfaces import (
     EdgeEndpointMissing,
     GraphStore,
     NaturalKeyConflict,
+    SupersessionCycle,
 )
 from sage.api.errors import (
     DocumentNotFoundError,
@@ -26,6 +27,7 @@ from sage.api.errors import (
     SelfReferentialEdgeError,
     SupersedesEdgeExistsError,
     SupersedeTargetNotActiveError,
+    SupersessionCycleError,
     UnexpectedFieldError,
 )
 from sage.config import (
@@ -57,7 +59,12 @@ from sage.models.schemas import (
 from sage.request_identity import asserted_agent, current_actor, edge_attribution, modifier_fields
 from sage.services._bulk_envelope import resolve_item_document_id, sage_error_to_envelope
 from sage.services._dry_run import DRY_RUN_SENTINEL_EDGE_ID as _DRY_RUN_SENTINEL_EDGE_ID
+from sage.services.cancellation import cancelled_once
 from sage.services.deprecations import with_item_coverage_warnings
+from sage.services.document_surface import (
+    index_follows_a_cancelled_change,
+    settle_search_index,
+)
 from sage.storage.locks import DocumentLockManager
 
 
@@ -85,6 +92,18 @@ def validate_relocation_landing(from_state: str, action: str, to_state: str) -> 
             f"'{RELOCATED_STATE}', because the relocation pointer is "
             "required on that action alone",
         )
+
+
+async def refuse_supersession_cycle(
+    store: GraphStore, predecessor_id: str, successor_id: str
+) -> None:
+    """Raise ``SupersessionCycleError`` if the predecessor already supersedes the successor.
+
+    This reads stored state without a lock, for a call that writes no edge or
+    has work to do first. The store checks again, under lock, when it writes one.
+    """
+    if successor_id in await store.get_supersedes_lineage(predecessor_id):
+        raise SupersessionCycleError(predecessor_id, successor_id)
 
 
 class LifecycleService:
@@ -117,8 +136,13 @@ class LifecycleService:
         request: SetLifecycleRequest,
         *,
         modified_by: str | None = None,
+        index_warnings: list[str] | None = None,
     ) -> SetLifecycleResponse:
         """Execute a lifecycle state transition (or preview it on dry-run).
+
+        A failed search-index write after the stored transition is a warning on
+        the response, and is appended to ``index_warnings`` when given, for a
+        caller that wants it apart from the pipeline advisory.
 
         When ``request.dry_run`` is True, runs every validator in
         the same order as a real run but skips the persistence call
@@ -135,8 +159,13 @@ class LifecycleService:
             DocumentNotFoundError: successor_id does not exist (supersede).
             ReservedTransitionError: the table breaks the relocation reservation.
             SupersedesEdgeExistsError: the supersede would duplicate an edge.
+            SupersessionCycleError: the document already supersedes its successor.
         """
-        async with self._locks.lock(document_id):
+        written = None if request.dry_run else self._content
+        async with (
+            self._locks.lock(document_id),
+            index_follows_a_cancelled_change(self._store, written, document_id),
+        ):
             doc = await self._store.get_document(document_id)
             if doc is None:
                 raise DocumentNotFoundError(document_id)
@@ -284,6 +313,7 @@ class LifecycleService:
                         raise SupersedesEdgeExistsError(
                             document_id, request.successor_id, existing.id, doc.lifecycle_status
                         )
+                    await refuse_supersession_cycle(self._store, document_id, request.successor_id)
                 # On dry-run, build the would-be edge with a
                 # sentinel id so callers can never mistake it for a
                 # persisted edge. On real-run, mint the real uuid up
@@ -312,6 +342,8 @@ class LifecycleService:
                         )
                     except EdgeEndpointMissing as exc:
                         raise DocumentNotFoundError(exc.document_id) from exc
+                    except SupersessionCycle as exc:
+                        raise SupersessionCycleError(document_id, request.successor_id) from exc
                     except NaturalKeyConflict as exc:
                         existing = await self._store.find_edge_by_natural_key(
                             request.successor_id, document_id, "supersedes"
@@ -356,13 +388,18 @@ class LifecycleService:
             # Skipped on dry-run — the chunk-store sync is a
             # persistence side effect and must not run when the caller
             # asked for a preview.
+            warnings: list[str] = []
             if self._content is not None and not request.dry_run:
-                await self._content.update_chunk_metadata(
-                    document_id, {"lifecycle_status": to_state}
+                warnings = await settle_search_index(
+                    self._content.update_chunk_metadata(
+                        document_id, {"lifecycle_status": to_state}
+                    ),
+                    document_id,
                 )
+                if index_warnings is not None:
+                    index_warnings.extend(warnings)
 
             # Generate warnings (BH-014, BH-015)
-            warnings: list[str] = []
             if updated_doc.pipeline_status not in TERMINAL_PIPELINE_STATUSES:
                 warnings.append(
                     f"Document pipeline is {updated_doc.pipeline_status}; "
@@ -408,6 +445,7 @@ class LifecycleService:
                 changes=changes,
             )
 
+    @cancelled_once
     async def bulk_set_lifecycle(self, request: BulkLifecycleRequest) -> BulkLifecycleResponse:
         """Apply one lifecycle transition per item; per-item lock and
         per-item transaction.
@@ -417,7 +455,8 @@ class LifecycleService:
         item's per-document lock and per-item transaction provide
         isolation. Anything outside the SAGEError hierarchy is treated
         as a programmer or infrastructure bug and propagates out of the
-        batch.
+        batch. A failed search-index write after a stored transition is
+        reported on the item as a warning.
 
         Per-item validation surface:
         Each item resolves its identifier through
@@ -432,7 +471,8 @@ class LifecycleService:
         does not permit the action from the current state, and, for
         ``supersede``, ``MissingFieldError`` and
         ``DocumentNotFoundError`` on the successor or
-        ``SupersedesEdgeExistsError`` on a duplicate edge. See
+        ``SupersedesEdgeExistsError`` on a duplicate edge, or
+        ``SupersessionCycleError`` where the versions would form a loop. See
         ``LifecycleService._set_lifecycle`` for other refusals.
 
         Ingest validation and ``prepare_supersede`` can raise

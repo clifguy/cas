@@ -294,7 +294,21 @@ paths:
               $ref: "#/components/schemas/IngestRequest"
       responses:
         "200":
-          description: Server-Sent Event stream of progress and summary events.
+          description: >-
+            Server-Sent Event stream of progress and summary events.
+
+
+            While a file takes long, the stream carries a comment line
+            (`: keepalive`) about every 15 seconds, which a reader of an event
+            stream ignores.
+
+
+            If the client goes away before the `summary`, the batch ends early:
+            the file in progress finishes, no other file is started, and the
+            files stored so far are linked as `infer_edges` asks. Sending the
+            same files again ingests the rest and adds any missing version link;
+            a file already stored is then reported in `errors` as
+            `duplicate_content`.
           content:
             text/event-stream:
               schema:
@@ -799,16 +813,17 @@ components:
             so the codes that can appear are the single-document codes that
             depend on none of a predecessor, a force re-ingest, a chain-head
             token or a relocation pointer: `adapter_config_invalid`,
-            `adapter_not_found`, `duplicate_content`, `invalid_doc_type`, `invalid_document_date`,
+            `adapter_not_found`, `duplicate_content`, `invalid_doc_type`, `invalid_document_date`, `invalid_parameter`,
             `reserved_transition`, `source_digest_mismatch`, `source_file_not_found`,
             `source_type_unresolved`, `source_unreadable`, `tier3_schema_violation`, `tier3_unique_constraint_inactive`, `tier3_unique_constraint_violation`,
             `vault_migration_in_flight`, `vault_source_path_refused`,
             `vault_source_store_refused` and `vault_source_store_unavailable`.
             `source_digest_mismatch` reports a declared digest that does not match
-            the delivered bytes, before retention, including on dry runs.
-            Of these, `vault_migration_in_flight` and
-            `vault_source_store_unavailable` are the ones a later attempt at
-            the same file may succeed past.
+            the delivered bytes, before retention, including on dry runs, or a
+            file that changed while it was being ingested.
+            A later attempt at the same file may succeed past
+            `vault_migration_in_flight`, `vault_source_store_unavailable`
+            and a file that changed.
         detail:
           type: [object, "null"]
           additionalProperties: true
@@ -817,6 +832,26 @@ components:
             typed SAGE error that carries one. Shape is per error code; for
             `vault_source_path_refused` it carries `source_path`, the refused
             file as the caller named it.
+
+    BatchPipelineFailure:
+      type: object
+      description: One file a batch stored as a document whose processing then failed.
+      required: [file_index, filename, document_id]
+      properties:
+        file_index:
+          type: integer
+          minimum: 0
+          description: Zero-based position of the file in the batch, as in `progress` events.
+        filename:
+          type: string
+          description: Basename of the file as staged for ingestion.
+        document_id:
+          type: string
+          pattern: "^[0-9a-f]{8}_[a-z0-9_]+$"
+          description: The document the file was stored as.
+        pipeline_error:
+          type: [string, "null"]
+          description: "The document's `pipeline_error`: why its processing failed."
 
     SummaryEvent:
       type: object
@@ -848,10 +883,10 @@ components:
           properties:
             new:
               type: integer
-              description: Documents newly inserted this batch.
+              description: Documents this batch created and did not link as the successor of another.
             new_version:
               type: integer
-              description: Documents inserted as a new version of an existing chain.
+              description: Documents this batch created and linked as the successor of another.
         metadata_pending:
           type: integer
           description: >-
@@ -903,6 +938,16 @@ components:
             the batch, the staged filename, the file as the caller named it,
             and the error message, and a typed SAGE error additionally
             carries its code and detail.
+        pipeline_failures:
+          type: array
+          items:
+            $ref: "#/components/schemas/BatchPipelineFailure"
+          default: []
+          description: >-
+            Files that were ingested and whose processing then failed: the
+            document is stored with `pipeline_status` `failed`. They are not in
+            `errors` and not to be sent again; `recompute_pipeline` processes
+            the document again.
         edge_warnings:
           type: [array, "null"]
           items:
@@ -1111,7 +1156,8 @@ components:
             document state into `relocated` raises `reserved_transition`
             even for another type. Forced previews recheck the predecessor's
             state as a real call does and refuse an existing edge with
-            `supersedes_edge_exists`.
+            `supersedes_edge_exists` and a supersession that would close a
+            loop with `supersession_cycle`.
         tier3_validated:
           type: boolean
           description: >-
@@ -4034,6 +4080,40 @@ components:
           $ref: '#/components/schemas/SupersedesEdgeExistsErrorDetail'
       additionalProperties: false
       description: The refusal envelope for this error code.
+    SupersessionCycleErrorDetail:
+      type: object
+      additionalProperties: false
+      required:
+      - predecessor_id
+      - successor_id
+      properties:
+        predecessor_id:
+          type: string
+          description: Document the request would have superseded.
+        successor_id:
+          type: string
+          description: Document already in the predecessor's older version chain.
+      description: Additional context for this refusal.
+    SupersessionCycleError:
+      type: object
+      required:
+      - code
+      - message
+      - detail
+      properties:
+        code:
+          type: string
+          const: supersession_cycle
+          description: Machine-readable error code selecting this envelope.
+        message:
+          type: string
+          description: Human-readable error description.
+        read_meta:
+          $ref: '#/components/schemas/ReadMeta'
+        detail:
+          $ref: '#/components/schemas/SupersessionCycleErrorDetail'
+      additionalProperties: false
+      description: The refusal envelope for this error code.
     RestoreProvenanceMismatchErrorDetail:
       type: object
       additionalProperties: false
@@ -6142,6 +6222,7 @@ components:
             - storage_query_failed
             - supersede_target_not_active
             - supersedes_edge_exists
+            - supersession_cycle
             - synced_from_inapplicable_edge_type
             - synced_from_version_not_in_source_chain
             - tag_patch_overlap
@@ -6285,6 +6366,7 @@ components:
         - synced_from_inapplicable_edge_type
         - synced_from_version_not_in_source_chain
         - retired_edge_type
+        - supersession_cycle
         - undeclared_edge_type
         - tbd_policy_edge
         - undeclared_key
@@ -6418,6 +6500,7 @@ components:
         - statement_timeout
         - supersede_target_not_active
         - supersedes_edge_exists
+        - supersession_cycle
         - synced_from_inapplicable_edge_type
         - synced_from_version_not_in_source_chain
         - tbd_policy_edge
@@ -6619,6 +6702,7 @@ components:
         - internal_error
         - invalid_parameter
         - invalid_vault_id
+        - pipeline_work_in_flight
         - statement_timeout
         - unknown_parameter
         - vault_config_validation_error
@@ -6644,6 +6728,7 @@ components:
         - transfer_not_staged
         - transfer_token_invalid
         - unknown_parameter
+        - vault_migration_in_flight
         - vault_not_found
         - vault_source_path_refused
         - vault_source_store_refused
@@ -6708,6 +6793,7 @@ components:
         - statement_timeout
         - supersede_target_not_active
         - supersedes_edge_exists
+        - supersession_cycle
         - undeclared_key
         - unexpected_relocated_to
         - unexpected_successor_id
@@ -6759,6 +6845,7 @@ components:
         - internal_error
         - invalid_parameter
         - invalid_vault_id
+        - pipeline_work_in_flight
         - edge_type_in_use
         - edge_type_policy_change_refused
         - stale_vault_config
@@ -6924,6 +7011,7 @@ components:
       - $ref: '#/components/schemas/StorageQueryFailedError'
       - $ref: '#/components/schemas/SupersedeTargetNotActiveError'
       - $ref: '#/components/schemas/SupersedesEdgeExistsError'
+      - $ref: '#/components/schemas/SupersessionCycleError'
       - $ref: '#/components/schemas/SyncedFromInapplicableEdgeTypeError'
       - $ref: '#/components/schemas/SyncedFromVersionNotInSourceChainError'
       - $ref: '#/components/schemas/TagPatchOverlapError'
@@ -7069,6 +7157,7 @@ components:
           storage_query_failed: '#/components/schemas/StorageQueryFailedError'
           supersede_target_not_active: '#/components/schemas/SupersedeTargetNotActiveError'
           supersedes_edge_exists: '#/components/schemas/SupersedesEdgeExistsError'
+          supersession_cycle: '#/components/schemas/SupersessionCycleError'
           synced_from_inapplicable_edge_type: '#/components/schemas/SyncedFromInapplicableEdgeTypeError'
           synced_from_version_not_in_source_chain: '#/components/schemas/SyncedFromVersionNotInSourceChainError'
           tag_patch_overlap: '#/components/schemas/TagPatchOverlapError'

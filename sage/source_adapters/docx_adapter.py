@@ -14,6 +14,14 @@ inventory in metadata["template_style_inventory"] and emits namespaced
 tags via metadata["adapter_tags"] so agentic queries can discover
 templates by defined style and by auto-numbering.
 
+Text is read from paragraphs, tables, text boxes, footnotes and endnotes,
+whatever wraps them. Left out by rule, and not reported: tracked deletions and
+the origin of a move; placeholder prompts; generated tables of contents and
+lists of captions; pictures; symbol characters; the numbers and bullets of
+lists; and, in headers and footers, watermarks, page numbers, computed fields
+and phrases the document's text already has. Other content that is not read is
+named in the projection's limitations.
+
 Computes SHA-256 of raw file bytes for content_hash.
 """
 
@@ -22,10 +30,13 @@ import re
 import shutil
 import tempfile
 import zipfile
+from collections.abc import Iterator
 from datetime import datetime, timezone
 from pathlib import Path
 
 from docx import Document
+from docx.opc.constants import RELATIONSHIP_TYPE as RT
+from docx.oxml import parse_xml
 from docx.oxml.ns import qn
 from lxml import etree
 
@@ -61,86 +72,191 @@ _W = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
 _DEFAULT_STYLE_MAP: dict[str, int] = {f"Heading {i}": i for i in range(1, 10)}
 
 
-class _NumberingEngine:
-    """Computes rendered heading number prefixes from Word numbering definitions.
+def _int_val(parent, tag: str, default: int | None = None) -> int | None:
+    """The integer in the ``w:val`` of ``parent``'s child ``tag``, else ``default``."""
+    child = parent.find(qn(tag)) if parent is not None else None
+    try:
+        return int(child.get(qn("w:val"))) if child is not None else default
+    except TypeError, ValueError:
+        return default
 
-    Parses w:abstractNum definitions from the document's numbering part,
-    tracks per-level counters, and formats composite prefixes using the
-    lvlText template (e.g., "%1.%2" -> "1.2").
+
+class _NumberingEngine:
+    """Computes the number Word shows before a paragraph in a numbered list.
+
+    A paragraph names a list instance (``w:num``) and a level, directly or
+    through its style; the instance names the definition (``w:abstractNum``)
+    whose counters it advances. Instances of one definition share its counters,
+    so a list whose paragraphs name different instances continues, unless an
+    instance overrides a level's start. A composite number follows the level's
+    text template: "%1.%2" reads "1.2".
     """
 
-    def __init__(self, numbering_part) -> None:
-        # abstractNumId -> {ilvl -> {start, numFmt, lvlText}}
-        self._abstract_defs: dict[int, dict[int, dict]] = {}
-        # numId -> abstractNumId
-        self._num_map: dict[int, int] = {}
-        # (numId, ilvl) -> current counter value
-        self._counters: dict[tuple[int, int], int] = {}
-
+    def __init__(self, numbering_part, style_elements: dict[str, object]) -> None:
+        self._abstracts: dict[int, object] = {}
+        self._nums: dict[int, object] = {}
+        self._styles = style_elements
+        # abstractNumId -> {ilvl -> current value}
+        self._counters: dict[int, dict[int, int]] = {}
+        # (numId, ilvl) pairs whose start override has been applied
+        self._started: set[tuple[int, int]] = set()
+        # numId -> (abstractNumId, levels)
+        self._resolved: dict[int, tuple[int, dict[int, dict]] | None] = {}
         if numbering_part is None:
             return
+        numbering = numbering_part.numbering_definitions._numbering
+        for tag, key, target in (
+            ("w:abstractNum", "w:abstractNumId", self._abstracts),
+            ("w:num", "w:numId", self._nums),
+        ):
+            for element in numbering.findall(qn(tag)):
+                try:
+                    target[int(element.get(qn(key)))] = element
+                except TypeError, ValueError:
+                    continue
 
-        numbering_elm = numbering_part.numbering_definitions._numbering
+    def number(self, p_elem) -> str:
+        """Advance the paragraph's list, if it is in one, and return its number."""
+        reference = self._reference(p_elem)
+        return self._next(*reference) if reference is not None else ""
 
-        for abstract in numbering_elm.findall(qn("w:abstractNum")):
-            abs_id = int(abstract.get(qn("w:abstractNumId")))
-            levels: dict[int, dict] = {}
-            for lvl in abstract.findall(qn("w:lvl")):
-                ilvl = int(lvl.get(qn("w:ilvl")))
-                start_elem = lvl.find(qn("w:start"))
-                fmt_elem = lvl.find(qn("w:numFmt"))
-                text_elem = lvl.find(qn("w:lvlText"))
-                levels[ilvl] = {
-                    "start": int(start_elem.get(qn("w:val"))) if start_elem is not None else 1,
-                    "numFmt": fmt_elem.get(qn("w:val")) if fmt_elem is not None else "decimal",
-                    "lvlText": text_elem.get(qn("w:val")) if text_elem is not None else "",
-                }
-            self._abstract_defs[abs_id] = levels
+    def _reference(self, p_elem) -> tuple[int, int] | None:
+        """The (numId, ilvl) that applies to a paragraph; its own settings win."""
+        p_pr = p_elem.find(qn("w:pPr"))
+        if p_pr is None:
+            return None
+        num_pr = p_pr.find(qn("w:numPr"))
+        num_id, ilvl = _int_val(num_pr, "w:numId"), _int_val(num_pr, "w:ilvl")
+        chain = self._style_settings(p_pr)
+        if num_id is None:
+            named = (_int_val(settings, "w:numId") for _, settings in chain)
+            num_id = next((value for value in named if value is not None), None)
+        if not num_id:
+            return None
+        return num_id, self._style_level(num_id, chain) if ilvl is None else ilvl
 
-        for num in numbering_elm.findall(qn("w:num")):
-            num_id = int(num.get(qn("w:numId")))
-            abs_ref = num.find(qn("w:abstractNumId"))
-            if abs_ref is not None:
-                self._num_map[num_id] = int(abs_ref.get(qn("w:val")))
+    def _style_settings(self, p_pr) -> list[tuple[str, object]]:
+        """The paragraph's style and those it is based on, nearest first.
 
-    def next_number(self, num_id: int, ilvl: int) -> str:
-        """Advance counter for (numId, ilvl) and return formatted prefix."""
-        abs_id = self._num_map.get(num_id)
-        if abs_id is None:
-            return ""
-        levels = self._abstract_defs.get(abs_id)
-        if levels is None:
-            return ""
-        level_def = levels.get(ilvl)
-        if level_def is None:
-            return ""
+        Each with its list settings, or None where it states none.
+        """
+        chain: dict[str, object] = {}
+        p_style = p_pr.find(qn("w:pStyle"))
+        style_id = p_style.get(qn("w:val")) if p_style is not None else None
+        while style_id in self._styles and style_id not in chain:
+            style = self._styles[style_id]
+            chain[style_id] = style.find(f"{qn('w:pPr')}/{qn('w:numPr')}")
+            based_on = style.find(qn("w:basedOn"))
+            style_id = based_on.get(qn("w:val")) if based_on is not None else None
+        return list(chain.items())
 
-        # Initialize counter if needed
-        key = (num_id, ilvl)
-        if key not in self._counters:
-            self._counters[key] = level_def["start"]
+    def _style_level(self, num_id: int, chain: list[tuple[str, object]]) -> int:
+        """The level the styles give, from the nearest that settles it.
+
+        The definition can tie a level to a style, which then has that level;
+        otherwise it is the level the style states. With neither, the first.
+        """
+        resolved = self._resolve(num_id)
+        tied = {level["style"]: ilvl for ilvl, level in resolved[1].items()} if resolved else {}
+        for style_id, settings in chain:
+            ilvl = tied.get(style_id, _int_val(settings, "w:ilvl"))
+            if ilvl is not None:
+                return ilvl
+        return 0
+
+    def _resolve(
+        self, num_id: int, seen: tuple[int, ...] = ()
+    ) -> tuple[int, dict[int, dict]] | None:
+        """The definition a list instance counts on, and its levels as overridden."""
+        if num_id in self._resolved:
+            return self._resolved[num_id]
+        num = self._nums.get(num_id)
+        abstract_id = _int_val(num, "w:abstractNumId")
+        abstract = self._abstracts.get(abstract_id)
+        if abstract is None or num_id in seen:
+            return None
+        link = abstract.find(qn("w:numStyleLink"))
+        if link is not None:
+            style = self._styles.get(link.get(qn("w:val")))
+            linked = _int_val(
+                style.find(f"{qn('w:pPr')}/{qn('w:numPr')}") if style is not None else None,
+                "w:numId",
+            )
+            resolved = self._resolve(linked, (*seen, num_id)) if linked else None
+            if resolved is None:
+                return None
+            abstract_id, levels = resolved[0], {k: dict(v) for k, v in resolved[1].items()}
         else:
-            self._counters[key] += 1
+            levels = {}
+            for element in abstract.findall(qn("w:lvl")):
+                self._read_level(element, levels)
+        for override in num.findall(qn("w:lvlOverride")):
+            for element in override.findall(qn("w:lvl")):
+                self._read_level(element, levels)
+            start = _int_val(override, "w:startOverride")
+            try:
+                ilvl = int(override.get(qn("w:ilvl")))
+            except TypeError, ValueError:
+                continue
+            if start is not None and ilvl in levels:
+                levels[ilvl] = {**levels[ilvl], "start": start, "restarts": True}
+        self._resolved[num_id] = (abstract_id, levels)
+        return self._resolved[num_id]
 
-        # Reset all child levels
-        for child_ilvl in levels:
-            if child_ilvl > ilvl:
-                child_key = (num_id, child_ilvl)
-                if child_key in self._counters:
-                    del self._counters[child_key]
+    @staticmethod
+    def _read_level(element, levels: dict[int, dict]) -> None:
+        def value(tag: str, default: str) -> str:
+            child = element.find(qn(tag))
+            return child.get(qn("w:val"), default) if child is not None else default
 
-        # Build formatted text from lvlText template
-        lvl_text = level_def["lvlText"]
-        result = lvl_text
-        for ref_ilvl in range(ilvl + 1):
-            placeholder = f"%{ref_ilvl + 1}"
+        try:
+            ilvl = int(element.get(qn("w:ilvl")))
+        except TypeError, ValueError:
+            return
+        legal = element.find(qn("w:isLgl"))
+        levels[ilvl] = {
+            "start": _int_val(element, "w:start", 0),
+            "format": value("w:numFmt", "decimal"),
+            "text": value("w:lvlText", ""),
+            "after": _int_val(element, "w:lvlRestart"),
+            "style": value("w:pStyle", ""),
+            "decimal": legal is not None and _is_on(legal),
+            "restarts": False,
+        }
+
+    def _next(self, num_id: int, ilvl: int) -> str:
+        resolved = self._resolve(num_id)
+        if resolved is None or ilvl not in resolved[1]:
+            return ""
+        abstract_id, levels = resolved
+        level = levels[ilvl]
+        counters = self._counters.setdefault(abstract_id, {})
+        restarting = level["restarts"] and (num_id, ilvl) not in self._started
+        self._started.add((num_id, ilvl))
+        if restarting or ilvl not in counters:
+            counters[ilvl] = level["start"]
+        else:
+            counters[ilvl] += 1
+        for deeper, definition in levels.items():
+            # A level restarts after any level above it, unless it names the one
+            # it restarts after; zero names none.
+            after = definition["after"]
+            if deeper > ilvl and (after is None or ilvl < after):
+                counters.pop(deeper, None)
+
+        if level["format"] == "bullet":
+            return ""
+        result = level["text"]
+        for ref in range(ilvl + 1):
+            placeholder = f"%{ref + 1}"
             if placeholder in result:
-                ref_key = (num_id, ref_ilvl)
-                counter_val = self._counters.get(ref_key, levels.get(ref_ilvl, {}).get("start", 1))
-                ref_fmt = levels.get(ref_ilvl, {}).get("numFmt", "decimal")
-                result = result.replace(placeholder, _format_number(counter_val, ref_fmt))
-
-        return result
+                definition = levels.get(ref, {})
+                shown = _format_number(
+                    counters.get(ref, definition.get("start", 1)),
+                    "decimal" if level["decimal"] else definition.get("format", "decimal"),
+                )
+                result = result.replace(placeholder, shown)
+        return result.strip()
 
 
 def _format_style_name_with_numbering(entry: dict) -> str:
@@ -159,8 +275,12 @@ def _format_style_name_with_numbering(entry: dict) -> str:
 
 def _format_number(value: int, num_fmt: str) -> str:
     """Format a counter value according to Word's numFmt."""
+    if num_fmt == "none":
+        return ""
     if num_fmt == "decimal":
         return str(value)
+    elif num_fmt == "decimalZero":
+        return f"{value:02d}"
     elif num_fmt == "upperRoman":
         return _to_roman(value)
     elif num_fmt == "lowerRoman":
@@ -256,6 +376,11 @@ _TRANSPARENT_RUN_WRAPPERS = frozenset(
 )
 
 
+# The wrappers a paragraph, table, row or cell can stand in. Tracked insertions
+# are read as accepted, as they are within a paragraph.
+_TRANSPARENT_BLOCK_WRAPPERS = frozenset({"sdt", "sdtContent", "customXml", "ins", "moveTo"})
+
+
 # Run children that stand for text, read as python-docx's run text reads
 # them: a line break or carriage return as a newline, a tab as a tab. A page or
 # column break has no text equivalent.
@@ -291,7 +416,7 @@ def _single_line(text: str) -> str:
     return " ".join(lines)
 
 
-def _extract_paragraph_text(p_elem) -> str:
+def _extract_paragraph_text(p_elem, found: _Found) -> str:
     """Extract visible text from a paragraph element.
 
     Collects the w:t text of the paragraph's runs, including runs nested in
@@ -311,39 +436,184 @@ def _extract_paragraph_text(p_elem) -> str:
     hyphens. Everything else is skipped. That excludes w:instrText, so a
     field's instruction is excluded while its cached display value (in w:t
     runs between the separate and end markers) is included; it also excludes
-    drawings, whose text boxes are not paragraph text.
+    drawings, whose text boxes are not paragraph text. ``found`` receives those
+    text boxes, and the notes the paragraph cites.
     """
     parts: list[str] = []
-    _collect_run_text(p_elem, parts)
+    _collect_run_text(p_elem, parts, found)
     return "".join(parts)
 
 
-def _collect_run_text(container, parts: list[str]) -> None:
+def _local(element) -> str:
+    return etree.QName(element.tag).localname if isinstance(element.tag, str) else ""
+
+
+def _collect_run_text(container, parts: list[str], found: _Found) -> None:
     """Append the text of runs in ``container``, entering run wrappers.
 
     A run contributes its w:t text and the characters its tab, break,
     carriage-return and non-breaking-hyphen elements stand for. A content
-    control showing its placeholder is passed over.
+    control showing its placeholder is passed over. ``found`` also receives what
+    the runs anchor outside the line: the text boxes and notes, in order.
     """
     for child in container:
-        tag = etree.QName(child.tag).localname if isinstance(child.tag, str) else ""
+        tag = _local(child)
         if tag == "r":
             for run_child in child:
-                rc_tag = (
-                    etree.QName(run_child.tag).localname if isinstance(run_child.tag, str) else ""
-                )
+                rc_tag = _local(run_child)
                 if rc_tag == "t":
                     if run_child.text:
                         parts.append(run_child.text)
+                        found.read.add(run_child)
                 elif rc_tag == "br":
                     if run_child.get(qn("w:type"), "textWrapping") == "textWrapping":
                         parts.append("\n")
                 elif rc_tag in _RUN_CHARACTER_ELEMENTS:
                     parts.append(_RUN_CHARACTER_ELEMENTS[rc_tag])
+                elif rc_tag in ("footnoteReference", "endnoteReference"):
+                    found.anchored.append(run_child)
+                elif rc_tag in ("AlternateContent", "drawing", "pict"):
+                    found.anchored.extend(_text_boxes(run_child))
         elif tag == "sdt" and _shows_placeholder(child):
             continue
         elif tag in _TRANSPARENT_RUN_WRAPPERS:
-            _collect_run_text(child, parts)
+            _collect_run_text(child, parts, found)
+
+
+def _text_boxes(element) -> Iterator:
+    """The outermost text boxes in a drawing, each stored copy read once.
+
+    Word stores a text box twice, for newer and older readers: the older copy
+    is read only where there is no newer one.
+    """
+    if _local(element) == "txbxContent":
+        yield element
+        return
+    children = list(element)
+    if _local(element) == "AlternateContent":
+        children = _chosen(element)
+    for child in children:
+        yield from _text_boxes(child)
+
+
+def _chosen(alternate) -> list:
+    """The one branch of a compatibility wrapper that is read."""
+    branches = [c for c in alternate if _local(c) in ("Choice", "Fallback")]
+    branches.sort(key=lambda branch: _local(branch) != "Choice")
+    return branches[:1]
+
+
+class _Found:
+    """What reading a document's text met, beside the text itself."""
+
+    def __init__(self) -> None:
+        # The w:t elements read. Holding the elements keeps them comparable.
+        self.read: set = set()
+        # Text boxes and note references of the paragraph being read.
+        self.anchored: list = []
+
+    def take_anchored(self) -> list:
+        anchored, self.anchored = self.anchored, []
+        return anchored
+
+
+def _entered(container, wanted: str, *, blank: bool = False) -> Iterator[tuple]:
+    """``container``'s children named ``wanted``, through wrappers that hide nothing.
+
+    ``wanted`` is a table's row or a row's cell. Yields each with whether it
+    stands in a content control showing its placeholder: such a cell still holds
+    its place in the row, with no text of its own.
+    """
+    for child in container:
+        tag = _local(child)
+        if tag == wanted:
+            yield child, blank
+        elif tag in _TRANSPARENT_BLOCK_WRAPPERS:
+            showing = tag == "sdt" and _shows_placeholder(child)
+            yield from _entered(child, wanted, blank=blank or showing)
+
+
+def _blocks(container) -> Iterator:
+    """The paragraphs and tables of ``container``, through wrappers, in order."""
+    for child in container:
+        tag = _local(child)
+        if tag in ("p", "tbl"):
+            yield child
+        elif tag in _TRANSPARENT_BLOCK_WRAPPERS and not (
+            tag == "sdt" and (_shows_placeholder(child) or _is_contents_list(child))
+        ):
+            yield from _blocks(child)
+
+
+# The limitation each kind of content is reported under, by the element that
+# holds it. No text is read from these elements.
+_UNREAD_ELEMENTS = {
+    "oMath": "equations_not_extracted",
+    "chart": "charts_not_extracted",
+    "relIds": "diagrams_not_extracted",
+    "OLEObject": "embedded_objects_not_extracted",
+    "altChunk": "imported_documents_not_extracted",
+    "subDoc": "imported_documents_not_extracted",
+    "ddList": "form_values_not_extracted",
+}
+# Text that no rule leaves out and no reading reached, or a notes part that
+# cannot be parsed.
+_OTHER_TEXT = "other_text_not_extracted"
+
+# Elements that hold no text of the document as it reads now: what was deleted
+# or moved away, and properties.
+_PASSED_OVER = frozenset({"", "del", "moveFrom", "sdtPr", "pPr", "rPr"})
+
+
+def _is_passed_over(element) -> bool:
+    """Whether an element and all it holds are no text: a comment, a prompt, a deletion."""
+    tag = _local(element)
+    return tag in _PASSED_OVER or (tag == "sdt" and _shows_placeholder(element))
+
+
+def _unread(container, found: _Found, is_contents_entry) -> set[str]:
+    """The kinds of content in ``container`` that reading it left out.
+
+    What is left out by rule is not reported: text deleted or moved away,
+    placeholder prompts, contents entries, and the second copy of a text box.
+    """
+    kinds: set[str] = set()
+    stack = [container]
+    while stack:
+        for child in stack.pop():
+            tag = _local(child)
+            if _is_passed_over(child) or (tag == "sdt" and _is_contents_list(child)):
+                continue
+            if tag == "p" and is_contents_entry(child):
+                continue
+            if tag == "AlternateContent":
+                stack.extend(_chosen(child))
+            elif tag in _UNREAD_ELEMENTS:
+                kinds.add(_UNREAD_ELEMENTS[tag])
+            elif tag == "textpath":
+                # Older WordArt holds its words in an attribute.
+                if child.get("string", "").strip():
+                    kinds.add(_OTHER_TEXT)
+            elif tag == "t":
+                if child not in found.read and (child.text or "").strip():
+                    kinds.add(_OTHER_TEXT)
+            else:
+                stack.append(child)
+    return kinds
+
+
+def _is_on(flag) -> bool:
+    return flag.get(qn("w:val"), "true").lower() not in _FALSE_ON_OFF_VALUES
+
+
+def _is_contents_list(sdt) -> bool:
+    """Whether a content control holds the table of contents Word inserted."""
+    return any(
+        gallery.get(qn("w:val")) == "Table of Contents"
+        for gallery in sdt.iterfind(
+            f"{qn('w:sdtPr')}/{qn('w:docPartObj')}/{qn('w:docPartGallery')}"
+        )
+    )
 
 
 def _shows_placeholder(sdt) -> bool:
@@ -351,7 +621,190 @@ def _shows_placeholder(sdt) -> bool:
     flag = sdt.find(f"{qn('w:sdtPr')}/{qn('w:showingPlcHdr')}")
     if flag is None:
         return False
-    return flag.get(qn("w:val"), "true").lower() not in _FALSE_ON_OFF_VALUES
+    return _is_on(flag)
+
+
+_PAGE_FIELD = re.compile(r"\s*(PAGE|NUMPAGES|SECTIONPAGES)\b", re.IGNORECASE)
+_PAGE_WORDS = frozenset({"page", "of"})
+
+
+def _shown(container, *, boxes: bool = True) -> Iterator:
+    """What is below ``container``, in order, of what a header or footer shows.
+
+    Of a text box stored in two copies, one is entered; without ``boxes``, none.
+    What a field stored as one element holds is computed, so it is not entered.
+    """
+    for child in container:
+        tag = _local(child)
+        if _is_passed_over(child) or (tag == "txbxContent" and not boxes):
+            continue
+        yield child
+        if tag == "AlternateContent":
+            yield from _shown(_chosen(child), boxes=boxes)
+        elif tag != "fldSimple":
+            yield from _shown(child, boxes=boxes)
+
+
+def _own_parts(p_elem) -> Iterator[str]:
+    """The parts of a header or footer paragraph that are its own text.
+
+    A tab divides a paragraph, as it does "Annual Report" from the page number
+    across the line. What a field computes is no text, and the words that go
+    with a page number ("Page 2 of 9") are part of it. A text box anchored in
+    the paragraph is not part of its text.
+    """
+    parts = [""]
+    numbered: set[int] = set()  # the parts that hold a page number
+    fields: list[str] = []  # the instructions of the fields that are open
+    for element in _shown(p_elem, boxes=False):
+        tag = _local(element)
+        instruction = None
+        if tag == "fldSimple":
+            instruction = element.get(qn("w:instr"), "")
+        elif tag == "fldChar":
+            kind = element.get(qn("w:fldCharType"))
+            if kind == "begin":
+                fields.append("")
+            elif kind == "end" and fields:
+                instruction = fields.pop()
+        elif fields:
+            if tag == "instrText":
+                fields[-1] += element.text or ""
+        elif tag == "t":
+            parts[-1] += element.text or ""
+        elif tag == "br":
+            parts[-1] += " "
+        elif _RUN_CHARACTER_ELEMENTS.get(tag) == "\t":
+            parts.append("")
+        elif tag in _RUN_CHARACTER_ELEMENTS:
+            parts[-1] += _RUN_CHARACTER_ELEMENTS[tag]
+        if instruction and _PAGE_FIELD.match(instruction):
+            numbered.add(len(parts) - 1)
+    for index, part in enumerate(parts):
+        words = re.findall(r"\w+", part)
+        if index in numbered and all(word.lower() in _PAGE_WORDS for word in words):
+            continue
+        if words:
+            yield " ".join(part.split())
+
+
+class _DocumentReader:
+    """Reads the parts of one document's text that stand outside its paragraphs."""
+
+    def __init__(self, doc, engine: _NumberingEngine, style_names: dict[str, str]) -> None:
+        self.found = _Found()
+        self._doc = doc
+        self._engine = engine
+        self._style_names = style_names
+        self._damaged: set[str] = set()
+        self._notes = {
+            "footnoteReference": self._note_elements(RT.FOOTNOTES),
+            "endnoteReference": self._note_elements(RT.ENDNOTES),
+        }
+        self._notes_read: list = []
+
+    def _parts(self, *kinds: str) -> Iterator:
+        """The parsed root of each part the document relates to as one of ``kinds``.
+
+        A footnotes or endnotes part that cannot be parsed is reported, and the
+        document's own text stands without it. The other parts were parsed when
+        the document was opened.
+        """
+        for relation in self._doc.part.rels.values():
+            if relation.reltype in kinds and not relation.is_external:
+                part = relation.target_part
+                element = getattr(part, "element", None)
+                try:
+                    yield element if element is not None else parse_xml(part.blob)
+                except etree.XMLSyntaxError:
+                    self._damaged.add(_OTHER_TEXT)
+
+    def _note_elements(self, kind: str) -> dict[str, object]:
+        """The notes in the part of ``kind``, by id."""
+        return {note.get(qn("w:id")): note for root in self._parts(kind) for note in root}
+
+    def style_name(self, p_elem) -> str | None:
+        p_style = p_elem.find(f"{qn('w:pPr')}/{qn('w:pStyle')}")
+        style_id = p_style.get(qn("w:val")) if p_style is not None else None
+        return self._style_names.get(style_id, style_id) if style_id is not None else None
+
+    def is_contents_entry(self, p_elem) -> bool:
+        name = self.style_name(p_elem)
+        return bool(name and _CONTENTS_LIST_STYLE.fullmatch(name))
+
+    def _lines(self, container) -> list[str]:
+        """The text under ``container``, one line per paragraph or table row."""
+        lines: list[str] = []
+        for block in _blocks(container):
+            if _local(block) == "tbl":
+                lines.append(self.table(block))
+            elif not self.is_contents_entry(block):
+                self._engine.number(block)
+                lines.append(_extract_paragraph_text(block, self.found))
+                lines.extend(self.anchored_lines())
+        return [line for line in lines if line.strip()]
+
+    def anchored_lines(self) -> list[str]:
+        """The text boxes and notes anchored in the paragraph just read, in order.
+
+        A note is one marked line, read where it is first cited.
+        """
+        lines: list[str] = []
+        for anchor in self.found.take_anchored():
+            if _local(anchor) == "txbxContent":
+                lines.extend(self._lines(anchor))
+                continue
+            note = self._notes[_local(anchor)].pop(anchor.get(qn("w:id")), None)
+            if note is not None:
+                self._notes_read.append(note)
+                if text := _single_line(" ".join(self._lines(note))).strip():
+                    lines.append(f"[Note: {text}]")
+        return lines
+
+    def table(self, tbl_elem) -> str:
+        """A table as pipe-delimited rows; a table in a cell reads as cell text."""
+        rows: list[str] = []
+        for row, row_blank in _entered(tbl_elem, "tr"):
+            cells = [
+                "" if blank else self._cell(cell)
+                for cell, blank in _entered(row, "tc", blank=row_blank)
+            ]
+            rows.append("| " + " | ".join(cells) + " |")
+        return "\n".join(rows)
+
+    def _cell(self, tc_elem) -> str:
+        parts: list[str] = []
+        for block in _blocks(tc_elem):
+            if _local(block) == "tbl":
+                for row, row_blank in _entered(block, "tr"):
+                    for cell, blank in _entered(row, "tc", blank=row_blank):
+                        if not blank and (text := self._cell(cell)):
+                            parts.append(text)
+            elif not self.is_contents_entry(block):
+                self._engine.number(block)
+                parts.append(_extract_paragraph_text(block, self.found))
+                parts.extend(self.anchored_lines())
+        return _single_line(" ".join(parts)).strip()
+
+    def limitations(self, projected: str) -> tuple[str, ...]:
+        """The kinds of content the document holds that its projection does not."""
+        kinds: set[str] = set()
+        for container in (self._doc.element.body, *self._notes_read):
+            kinds |= _unread(container, self.found, self.is_contents_entry)
+        shown = " ".join(projected.split())
+        for root in self._parts(RT.HEADER, RT.FOOTER):
+            elements = list(_shown(root))
+            kinds.update(
+                _UNREAD_ELEMENTS[tag] for e in elements if (tag := _local(e)) in _UNREAD_ELEMENTS
+            )
+            paragraphs = (element for element in elements if _local(element) == "p")
+            for part in (part for paragraph in paragraphs for part in _own_parts(paragraph)):
+                if not re.search(rf"(?<!\w){re.escape(part)}(?!\w)", shown):
+                    kinds.add("headers_and_footers_not_extracted")
+        for root in self._parts(RT.COMMENTS):
+            if any((t.text or "").strip() for t in root.iter(qn("w:t"))):
+                kinds.add("comments_not_extracted")
+        return tuple(sorted(kinds | self._damaged))
 
 
 class DocxAdapter(SourceAdapter):
@@ -372,7 +825,12 @@ class DocxAdapter(SourceAdapter):
     # deletions still are not. A content control showing its placeholder and a
     # contents or figure-list paragraph contribute nothing; tabs and line breaks
     # inside runs are read, and headings and table cells stay on one line.
-    VERSION = "0.7.0"
+    # 0.8.0: paragraphs, tables, rows and cells in content controls and custom XML
+    # are read, as are tables in cells, text boxes and notes; content that is not
+    # read is reported. A heading's number is the one Word shows, whether its
+    # list is set on the paragraph or its style, and a numbered heading paragraph
+    # with no text is not a heading.
+    VERSION = "0.8.0"
     EXTENSIONS = [".docx", ".dotx"]
 
     def check_config(self, config: dict | None) -> None:
@@ -393,6 +851,9 @@ class DocxAdapter(SourceAdapter):
 
         is_template = source_path.suffix.lower() == ".dotx"
         doc = self._open_document(source_path, is_template)
+        # A document part whose root is another element has no ``body`` to ask for.
+        if getattr(doc.element, "body", None) is None:
+            raise SourceReadError(f"Document has no body: {source_path}")
         style_id_to_name = self._build_style_id_to_name(doc)
 
         # Initialize numbering engine
@@ -401,7 +862,15 @@ class DocxAdapter(SourceAdapter):
             numbering_part = doc.part.numbering_part
         except Exception:  # noqa: S110 -- optional docx feature; absence is expected
             pass
-        engine = _NumberingEngine(numbering_part)
+        engine = _NumberingEngine(
+            numbering_part,
+            {
+                style_id: element
+                for element in doc.styles.element.iter(qn("w:style"))
+                if (style_id := element.get(qn("w:styleId")))
+            },
+        )
+        reader = _DocumentReader(doc, engine, style_id_to_name)
 
         headings: list[HeadingNode] = []
         text_parts: list[str] = []
@@ -413,16 +882,18 @@ class DocxAdapter(SourceAdapter):
         first_body_para: str | None = None
 
         # Walk document body children in order (paragraphs and tables)
-        for element in doc.element.body:
-            tag = etree.QName(element.tag).localname if isinstance(element.tag, str) else ""
+        for element in _blocks(doc.element.body):
+            tag = _local(element)
 
             if tag == "p":
-                style_name = self._get_style_name(element, style_id_to_name)
+                style_name = reader.style_name(element)
                 # Contents and figure-list entries are left out.
-                if style_name and _CONTENTS_LIST_STYLE.fullmatch(style_name):
+                if reader.is_contents_entry(element):
                     continue
 
-                para_text = _extract_paragraph_text(element)
+                # Every numbered paragraph advances its list, heading or not.
+                prefix = engine.number(element)
+                para_text = _extract_paragraph_text(element, reader.found)
                 level = style_map.get(style_name) if style_name else None
 
                 # Capture first paragraph with Title style
@@ -431,20 +902,15 @@ class DocxAdapter(SourceAdapter):
 
                 heading_text = None
                 if level is not None:
-                    prefix = self._get_numbering_prefix(element, engine)
                     heading_line = _single_line(para_text)
-                    numbered_text = (
-                        f"{prefix} {heading_line}"
-                        if prefix and heading_line.strip()
-                        else prefix or heading_line
-                    )
-                    # A heading with no text addresses nothing: its path would
-                    # be the empty path that addresses text under no heading,
-                    # or carry an empty segment. It is read as the body text it
-                    # holds, which is none, so what follows it stays in the
-                    # current section.
-                    if numbered_text.strip():
-                        heading_text = numbered_text
+                    # A heading with no text of its own names nothing, though
+                    # its number counts: its path would be the empty path that
+                    # addresses text under no heading, carry an empty segment,
+                    # or be a bare number. It is read as the body text it holds,
+                    # which is none, so what follows it stays in the current
+                    # section.
+                    if heading_line.strip():
+                        heading_text = f"{prefix} {heading_line}" if prefix else heading_line
 
                 if heading_text is not None:
                     # Flush content to the previous heading, or, before the
@@ -482,8 +948,13 @@ class DocxAdapter(SourceAdapter):
                         if first_body_para is None and style_name != "Title":
                             first_body_para = para_text.strip()
 
+                # What the paragraph anchors, in the section it stands in.
+                for line in reader.anchored_lines():
+                    current_content_lines.append(line)
+                    text_parts.append(line)
+
             elif tag == "tbl":
-                table_text = self._render_table(element, style_id_to_name)
+                table_text = reader.table(element)
                 if table_text:
                     current_content_lines.append(table_text)
                     text_parts.append(table_text)
@@ -506,6 +977,7 @@ class DocxAdapter(SourceAdapter):
             metadata["adapter_tier3_metadata"] = adapter_tier3
 
         projected_text = "\n".join(text_parts)
+        limitations = reader.limitations(projected_text)
 
         # Template-only enrichment: style inventory, namespaced tags, and
         # a synthesized prose projection derived from the style surface.
@@ -543,6 +1015,8 @@ class DocxAdapter(SourceAdapter):
             title=title,
             metadata=metadata,
             preamble=preamble,
+            projection_complete=not limitations,
+            projection_limitations=limitations,
         )
 
     @staticmethod
@@ -936,55 +1410,6 @@ class DocxAdapter(SourceAdapter):
             if style.style_id and style.name:
                 mapping[style.style_id] = style.name
         return mapping
-
-    def _get_style_name(self, p_elem, style_id_to_name: dict[str, str]) -> str | None:
-        """Get the style name for a paragraph element."""
-        pPr = p_elem.find(qn("w:pPr"))
-        if pPr is None:
-            return None
-        pStyle = pPr.find(qn("w:pStyle"))
-        if pStyle is None:
-            return None
-        style_id = pStyle.get(qn("w:val"))
-        if style_id is None:
-            return None
-        return style_id_to_name.get(style_id, style_id)
-
-    def _get_numbering_prefix(self, p_elem, engine: _NumberingEngine) -> str:
-        """Extract numbering prefix for a paragraph, if any."""
-        pPr = p_elem.find(qn("w:pPr"))
-        if pPr is None:
-            return ""
-        numPr = pPr.find(qn("w:numPr"))
-        if numPr is None:
-            return ""
-        ilvl_elem = numPr.find(qn("w:ilvl"))
-        numId_elem = numPr.find(qn("w:numId"))
-        if ilvl_elem is None or numId_elem is None:
-            return ""
-        ilvl = int(ilvl_elem.get(qn("w:val")))
-        num_id = int(numId_elem.get(qn("w:val")))
-        if num_id == 0:
-            return ""
-        return engine.next_number(num_id, ilvl)
-
-    def _render_table(self, tbl_elem, style_id_to_name: dict[str, str]) -> str:
-        """Render a table element as pipe-delimited text rows."""
-        rows: list[str] = []
-        for tr in tbl_elem.findall(qn("w:tr")):
-            cells: list[str] = []
-            for tc in tr.findall(qn("w:tc")):
-                # Collect text from the cell's paragraphs, leaving out
-                # contents and figure-list entries as the body walk does.
-                cell_parts: list[str] = []
-                for p in tc.findall(qn("w:p")):
-                    style_name = self._get_style_name(p, style_id_to_name)
-                    if style_name and _CONTENTS_LIST_STYLE.fullmatch(style_name):
-                        continue
-                    cell_parts.append(_extract_paragraph_text(p))
-                cells.append(_single_line(" ".join(cell_parts)).strip())
-            rows.append("| " + " | ".join(cells) + " |")
-        return "\n".join(rows)
 
     def _extract_title(
         self,

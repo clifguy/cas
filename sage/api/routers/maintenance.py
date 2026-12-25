@@ -7,20 +7,25 @@ The ``/maintenance/`` URL segment is canonical; the retired ``/admin/``
 paths are not served.
 """
 
+import asyncio
+import contextlib
 import json
 from collections.abc import AsyncGenerator
 
 from fastapi import APIRouter, Body, Depends
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
+from starlette.background import BackgroundTask
 
 from sage.api.dependencies import (
     get_maintenance_service,
     get_vault_id,
     get_vault_registry_service,
+    get_vault_services,
 )
 from sage.api.response_docs import boundary_400, invalid_parameter_422
 from sage.api.wire_route import WireRoute
+from sage.mcp_init import SAGEServices
 from sage.models.schemas import (
     DriftReport,
     ErrorResponse,
@@ -38,6 +43,7 @@ from sage.models.schemas import (
 )
 from sage.models.wire import to_wire
 from sage.services.maintenance import MaintenanceService, ReabstractEvent
+from sage.services.streamed_run import Report, close_stream, stream_run
 from sage.services.vault_registry import VaultRegistryService
 
 router = APIRouter(route_class=WireRoute, tags=["Maintenance"])
@@ -58,12 +64,22 @@ def _sse_event(event: BaseModel) -> str:
 
 async def _format_reabstract_stream(
     events: AsyncGenerator[ReabstractEvent, None],
+    services: SAGEServices,
 ) -> AsyncGenerator[str, None]:
-    """Adapter that wraps the service-layer event generator in SSE wire
-    format. Keeps the route handler one line.
+    """Send the service layer's events as SSE lines while the vault's services
+    hold the run. When the client goes away the run is cancelled once: the
+    document in progress still finishes, and no other is started.
     """
-    async for event in events:
-        yield _sse_event(event)
+
+    async def run(report: Report) -> None:
+        async for event in events:
+            report(_sse_event(event))
+
+    async with contextlib.aclosing(
+        stream_run(services.streamed_runs, run, asyncio.Task.cancel)
+    ) as lines:
+        async for line in lines:
+            yield line
 
 
 @router.post(
@@ -81,9 +97,9 @@ async def _format_reabstract_stream(
         409: {
             "model": ErrorResponse,
             "description": (
-                "`pipeline_work_in_flight`: an ingest, reabstract or recompute is "
-                "queued or running on the vault. Detail carries `vault_id`; retry "
-                "once it has drained.\n\n"
+                "`pipeline_work_in_flight`: an ingest, reabstract, recompute or "
+                "restore is queued or running on the vault. Detail carries `vault_id`; "
+                "retry once it has drained.\n\n"
                 "`vault_migration_in_flight`: another `migrate_vault` is running "
                 "on this vault. Detail carries `vault_id` and the time it started."
             ),
@@ -121,7 +137,12 @@ async def migrate_vault(
                 "`vault_migration_in_flight`: `migrate_vault` is running on this "
                 "vault; the vault keeps serving from its current services. "
                 "Detail carries `vault_id` and the migration's ISO 8601 "
-                "`start_time`; retry once it has returned."
+                "`start_time`; retry once it has returned.\n\n"
+                "`pipeline_work_in_flight`: an ingest, a bulk ingest, a restore, or a "
+                "`recompute_pipeline` or `recompute_abstract` call is running on this "
+                "vault, so nothing is replaced and the vault keeps serving from its "
+                "current services. Queued work does not refuse. Detail carries "
+                "`vault_id`; retry once the running call has returned."
             ),
         },
         503: {
@@ -174,7 +195,10 @@ async def detect_drift(
                 "state transition (started + completed/failed/skipped), "
                 "then one final ``summary`` event carrying the "
                 "ReabstractReport payload. See sage.models.schemas."
-                "ReabstractProgressEvent and ReabstractSummaryEvent."
+                "ReabstractProgressEvent and ReabstractSummaryEvent. A quiet "
+                "stream carries a comment line about every 15 seconds. If "
+                "the client goes away, the document in progress finishes "
+                "and no other is started."
             ),
         },
         404: {
@@ -201,6 +225,7 @@ async def reabstract_deferred(
     body: ReabstractRequest = Body(default_factory=ReabstractRequest),
     vault_id: VaultIdStr = Depends(get_vault_id),
     service: MaintenanceService = Depends(get_maintenance_service),
+    services: SAGEServices = Depends(get_vault_services),
 ) -> StreamingResponse:
     # Route now streams per-document SSE events instead of
     # returning a synchronous ReabstractReport JSON body. The
@@ -212,9 +237,11 @@ async def reabstract_deferred(
     # SSE leaking. Mirrors the EmptyFileListError pattern at
     # app/backend/ingest_streaming_service.py:109-115.
     events = service.reabstract_deferred_events(include_pdf=body.include_pdf)
+    stream = _format_reabstract_stream(events, services)
     return StreamingResponse(
-        _format_reabstract_stream(events),
+        stream,
         media_type="text/event-stream",
+        background=BackgroundTask(close_stream, stream),
     )
 
 
@@ -332,7 +359,10 @@ async def verify_vault_source_files(
             "model": ErrorResponse,
             "description": (
                 "`transfer_not_staged`: `transfer_token` names a transfer whose "
-                "bytes have not been delivered to the upload endpoint yet."
+                "bytes have not been delivered to the upload endpoint yet.\n\n"
+                "`vault_migration_in_flight`: `migrate_vault` is running on this "
+                "vault. Detail carries `vault_id` and the migration's ISO 8601 "
+                "`start_time`; retry once it has returned."
             ),
         },
         410: {

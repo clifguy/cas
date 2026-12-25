@@ -1,0 +1,8 @@
+classification: patch
+summary: >-
+  Of overlapping ingests of the same bytes, one is stored and the others are refused
+  duplicate_content. An ingest that its own tier3_metadata or a stale expected_head_version rules
+  out is refused before its file is copied into the vault, so of two faults a different one can be
+  named first. A search-index or retention write that fails after a change is stored is a warning
+  on the ingest, lifecycle or metadata result instead of an error, and the document is still
+  processed. No field, status or error code is added.

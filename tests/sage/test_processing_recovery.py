@@ -123,7 +123,9 @@ async def test_recovery_publishes_the_requested_generation_without_repeating_com
     if interruption == "metadata":
         # The service that was stopped by the edit has already resumed.
         assert await service.recover_incomplete_documents() == 0
-        assert len(project_calls) == (0 if entry == "reabstract" else 2 if stage == 2 else 1)
+        # An edit after indexing leaves the title without a vector, and the
+        # resumed run projects the source again to embed it.
+        assert len(project_calls) == (0 if entry == "reabstract" else 2)
     if interruption == "shutdown":
         interrupted = await service._store.get_document(document_id)
         assert interrupted.pipeline_status.value == "abstraction_interrupted"
@@ -163,10 +165,10 @@ async def test_recovery_publishes_the_requested_generation_without_repeating_com
             > before.processing_coverage.projection.generation
         )
     if stage == 3 and entry != "reabstract":
-        assert (
-            current.processing_coverage.projection.generation
-            == held_row.processing_coverage.projection.generation
-        )
+        held = held_row.processing_coverage.projection.generation
+        generation = current.processing_coverage.projection.generation
+        # Projecting again publishes under the resumed attempt.
+        assert generation > held if interruption == "metadata" else generation == held
     assert current.indexed_at is not None
     assert current.indexed_at >= current.projected_at
     await service.stop_worker()

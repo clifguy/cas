@@ -12,6 +12,7 @@ from datetime import datetime, timedelta, timezone
 from sage.models.enums import EdgeType, PipelineStatus, ResolutionPolicy, SourceType
 from sage.models.schemas import Document, Edge, LinkRequest
 from sage.services.graph_ops import supersedes_heads
+from tests.sage.conftest import store_unchecked_supersession
 
 
 def _id(name: str) -> str:
@@ -249,7 +250,7 @@ async def test_cyclic_target_chain_is_reported_not_raised(graph_store, graph_ops
     await graph_store.insert_document(_make_doc("pa"))
     await graph_store.insert_document(_make_doc("pb"))
     await _supersede(graph_store, "pb", "pa", 1)
-    await _supersede(graph_store, "pa", "pb", 2)
+    await store_unchecked_supersession(graph_store, _id("pa"), _id("pb"))
     await _depend(graph_ops_service, "fn", "pa")
 
     result = await graph_ops_service.check_preconditions(_id("fn"))

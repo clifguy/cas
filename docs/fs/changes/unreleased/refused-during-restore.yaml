@@ -1,0 +1,8 @@
+classification: minor
+category: [caller-adaptation]
+summary: >-
+  migrate_vault, reload_vault and update_vault_config are refused with pipeline_work_in_flight while
+  restore_vault_source_file runs. A restore no longer stops the server while it transfers, so they
+  could otherwise overlap it.
+for_callers: >-
+  Retry migrate_vault, reload_vault or update_vault_config once the restore has returned.

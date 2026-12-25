@@ -16,12 +16,13 @@ by hoping a parallel run stays green.
 
 from __future__ import annotations
 
+import asyncio
 import http.server
 import socket
 import threading
 import time
-from collections.abc import Callable, Iterator
-from contextlib import contextmanager
+from collections.abc import AsyncIterator, Callable, Iterator
+from contextlib import asynccontextmanager, contextmanager, nullcontext
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:  # pragma: no cover -- typing only
@@ -143,3 +144,30 @@ def serve_uvicorn(app: ASGIApp, *, startup_timeout: float = 30.0) -> Iterator[st
         finally:
             server.should_exit = True
             thread.join(timeout=_JOIN_TIMEOUT)
+
+
+@asynccontextmanager
+async def serve_uvicorn_on_this_loop(app: ASGIApp) -> AsyncIterator[str]:
+    """Serve an ASGI app on the running event loop; yield its base URL.
+
+    For an app whose stores belong to that loop, which a server in a thread
+    could not use. The app's lifespan is not run: the caller has set it up.
+    """
+    import uvicorn
+
+    with reserved_loopback_socket() as sock:
+        port = sock.getsockname()[1]
+        config = uvicorn.Config(
+            app, host="127.0.0.1", port=port, lifespan="off", log_level="warning"
+        )
+        server = uvicorn.Server(config)
+        server.capture_signals = nullcontext  # type: ignore[method-assign]
+        task = asyncio.create_task(server.serve(sockets=[sock]))
+        try:
+            async with asyncio.timeout(10):
+                while not server.started and not task.done():
+                    await asyncio.sleep(0.01)
+            yield f"http://127.0.0.1:{port}"
+        finally:
+            server.should_exit = True
+            await task

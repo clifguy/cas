@@ -1,0 +1,14 @@
+classification: minor
+category: [capability]
+summary: >-
+  The batch ingest summary counts each stored document by the status its processing reached, and
+  gains pipeline_failures (SummaryEvent in both OpenAPI specifications, new component
+  BatchPipelineFailure, and the bulk_ingest_document description). documents_created.new_version,
+  which was always 0, counts the documents the batch linked as the successor of another. errors and
+  error_count are unchanged.
+for_callers: >-
+  A batch ingest summary lists each stored file whose processing failed in pipeline_failures, with
+  its document id and its pipeline_error. Do not send such a file again; recompute_pipeline
+  processes the document. abstracts_generated no longer counts these files or files with no
+  readable text, and documents_created.new no longer counts a file the batch linked as a new
+  version, which new_version now counts.

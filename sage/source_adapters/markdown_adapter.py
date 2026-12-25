@@ -64,6 +64,8 @@ class MarkdownAdapter(SourceAdapter):
             raise SourceReadError(
                 f"Markdown source is not valid UTF-8: {source_path}: {exc}"
             ) from exc
+        # PostgreSQL text cannot hold a null character.
+        text = text.replace("\x00", "")
 
         headings, preamble = self._parse_headings(text, self._tokens(text, dialect))
         title = self._extract_title(headings, source_path)

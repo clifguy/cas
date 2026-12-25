@@ -401,6 +401,23 @@ def test_tx_008_sage_client_builds_an_explicit_generous_timeout():
     assert timeout.pool == 5.0
 
 
+async def test_a_streams_read_limit_replaces_only_the_read_limit():
+    """An unreachable SAGE is still reported quickly on a route that may be silent."""
+    seen: list[dict[str, float]] = []
+
+    async def answer(request: httpx.Request) -> httpx.Response:
+        seen.append(request.extensions["timeout"])
+        return httpx.Response(200)
+
+    client = DelegatedSageClient("http://sage.test", _StubOidc())
+    client._client._transport = httpx.MockTransport(answer)
+    for limit in (None, 300.0):
+        await (await client.stream("GET", "/x", _session(), read_timeout=limit)).aclose()
+    general = {"connect": 5.0, "read": 30.0, "write": 30.0, "pool": 5.0}
+    assert seen == [general, general | {"read": 300.0}]
+    await client.aclose()
+
+
 def _echo_sage_app() -> FastAPI:
     """A SAGE app answering one POST with the body and every query value it got,
     once buffered and once as a stream."""

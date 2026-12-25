@@ -94,6 +94,16 @@ def _patch_resolvers(monkeypatch, *, source_store=None, provisioner=None):
         "sage.storage_binding.build_stack_storage_provisioner",
         lambda cfg, **kw: provisioner if provisioner is not None else _FakeProvisioner(),
     )
+    monkeypatch.setattr(
+        "sage.vault_source_document_store.build_sharepoint_graph_client",
+        lambda cfg, **kw: _RecordingGraphClient(),
+    )
+
+    async def _password():
+        return "tok"
+
+    monkeypatch.setattr(dvc, "_cloud_dump_password", _password)
+    monkeypatch.setattr(dvc, "_build_dump_runner", lambda _password: lambda _argv: None)
 
 
 def _clear_env(monkeypatch):
@@ -598,26 +608,19 @@ def test_cloud_shutdown_cleanup_runs_when_teardown_raises(monkeypatch):
 
 
 def test_cloud_shutdown_snapshot_off_closes_source_and_credential(monkeypatch):
-    """With snapshot OFF no archive client is built, so cleanup closes only the
-    source store and the credential -- and never tries to close a nonexistent
-    archive client.
-
-    Anti-coincidental-pass: the ``build_sharepoint_graph_client`` sentinel raises if
-    called, proving the snapshot-off path builds no archive client; the source store
-    and credential still close.
-    """
+    """An applied run builds its archive client with the snapshot off too, and
+    closes it with the source store and the credential."""
     _clear_env(monkeypatch)
     store = _FakeSourceStore()
-
-    def _must_not_build(cfg, **kw):
-        raise AssertionError("archive client built with snapshot off")
+    archive = _RecordingGraphClient()
 
     async def _ok_delete(**kwargs):
         return 0
 
     _patch_resolvers(monkeypatch, source_store=store)
     monkeypatch.setattr(
-        "sage.vault_source_document_store.build_sharepoint_graph_client", _must_not_build
+        "sage.vault_source_document_store.build_sharepoint_graph_client",
+        lambda cfg, **kw: archive,
     )
     monkeypatch.setattr(dvc, "delete_vault", _ok_delete)
     cred = _CredentialCloseRecorder()
@@ -631,6 +634,7 @@ def test_cloud_shutdown_snapshot_off_closes_source_and_credential(monkeypatch):
     rc = main()
 
     assert rc == 0
+    assert archive.closed is True
     assert store.closed is True
     assert cred.calls == 1
 
@@ -683,3 +687,59 @@ def test_teardown_archive_holds_a_complete_manifest_or_nothing(tmp_path, fail_se
         assert json.loads(manifest.read_text()) == _PAGED_FILES
         [(path, data)] = uploads
         assert "sources_manifest.json" in path and data == _PAGED_FILES
+
+
+def _request(monkeypatch, *, apply="1", snapshot="false"):
+    monkeypatch.setenv("SAGE_DELETE_VAULT_ID", "cas_smoke")
+    monkeypatch.setenv("SAGE_DELETE_CONFIRM", "cas_smoke")
+    monkeypatch.setenv("SAGE_DELETE_APPLY", apply)
+    monkeypatch.setenv("SAGE_DELETE_SNAPSHOT", snapshot)
+
+
+def test_a_cloud_deletion_destroys_nothing_when_the_audit_record_is_not_archived(monkeypatch):
+    _clear_env(monkeypatch)
+    store, prov = _FakeSourceStore(), _FakeProvisioner()
+    _patch_resolvers(monkeypatch, source_store=store, provisioner=prov)
+
+    class Refusing(_RecordingGraphClient):
+        def write_archive(self, archive_path, data):
+            raise RuntimeError("upload refused")
+
+    monkeypatch.setattr(
+        "sage.vault_source_document_store.build_sharepoint_graph_client",
+        lambda cfg, **kw: Refusing(),
+    )
+    _request(monkeypatch)
+    assert main() == 4
+    assert (prov.dropped, store.deleted_trees) == ([], [])
+
+
+def test_a_failed_cloud_deletion_names_the_archive(monkeypatch, capsys):
+    _clear_env(monkeypatch)
+
+    class Failing(_FakeProvisioner):
+        async def drop_vault_schema(self, vault_id):
+            raise RuntimeError("drop failed")
+
+    _patch_resolvers(monkeypatch, provisioner=Failing())
+    _request(monkeypatch)
+    assert main() == 4
+    # The lines on skipped directories name the job's working directory too.
+    [failure] = [x for x in capsys.readouterr().err.splitlines() if "error during teardown" in x]
+    assert "_teardown_archives/cas_smoke-" in failure
+    assert "sage-teardown-" not in failure
+
+
+@pytest.mark.parametrize("snapshot", ["true", "false"])
+def test_a_cloud_dry_run_builds_no_archive_client(monkeypatch, snapshot):
+    _clear_env(monkeypatch)
+    _patch_resolvers(monkeypatch)
+
+    def _must_not_build(cfg, **kw):
+        raise AssertionError("archive client built on a dry run")
+
+    monkeypatch.setattr(
+        "sage.vault_source_document_store.build_sharepoint_graph_client", _must_not_build
+    )
+    _request(monkeypatch, apply="false", snapshot=snapshot)
+    assert main() == 0

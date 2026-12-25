@@ -14,6 +14,7 @@ import json
 from collections.abc import AsyncGenerator, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
+from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, NamedTuple
 
@@ -68,6 +69,7 @@ from sage.services._tier3_uniqueness import (
 from sage.services.document_surface import compose_document_surface
 from sage.services.maintenance_log import MAINTENANCE_LOG_FILENAME
 from sage.services.passage_structure import indexed_structure
+from sage.services.source_io import run_source_work
 from sage.services.transfer import DeliveryDeclaration, caller_local_delivery
 from sage.vault_management import vault_dir_for_vault
 
@@ -360,6 +362,9 @@ class MaintenanceService:
         # bugs). _reabstract_started_at is set inside the lock so a
         # rejected concurrent caller can read it without racing.
         self._reabstract_lock = asyncio.Lock()
+        # A restore judges the retained copy, writes it and refreshes the record.
+        # Two at once would each judge a copy or a record the other is changing.
+        self._restore_lock = asyncio.Lock()
         self._reabstract_started_at: datetime | None = None
 
     async def migrate_vault(self) -> MigrationReport:
@@ -879,7 +884,7 @@ class MaintenanceService:
             # whichever operation asked. The error names the document the store
             # declined on, that document's path being what the refused call was
             # made with, rather than the walk as a whole.
-            entry = self._check_document_source_file(doc, storage_root, check_hashes, store)
+            entry = await self._audit_document(doc, storage_root, check_hashes, store)
             if entry is not None:
                 entries.append(entry)
 
@@ -898,6 +903,34 @@ class MaintenanceService:
             summary=summary,
             entries=entries,
         )
+
+    async def _audit_document(
+        self,
+        doc: Document,
+        storage_root: Path,
+        check_hashes: bool,
+        store: VaultSourceStore,
+    ) -> SourceFileIntegrityEntry | None:
+        """Check one document's file, against its record as it stands by then.
+
+        Other writes run while a file is read, so a finding counts only when the
+        record still names the path and the digest it was made from.
+        """
+        current: Document | None = doc
+        while current is not None:
+            judged = current
+            entry = await run_source_work(
+                partial(self._check_document_source_file, judged, storage_root, check_hashes, store)
+            )
+            if entry is None:
+                return None
+            current = await self._graph_store.get_document(doc.id)
+            if current is not None and (
+                current.source_path,
+                _expected_stored_hash(current),
+            ) == (judged.source_path, _expected_stored_hash(judged)):
+                return entry
+        return None
 
     def _check_document_source_file(
         self,
@@ -1087,6 +1120,8 @@ class MaintenanceService:
             SourceFileNotFoundError: no readable file at the resolved path.
             SourceDigestMismatchError: ``sha256`` was supplied and the
                 delivered bytes have another digest.
+            VaultMigrationInFlightError: ``migrate_vault`` is running on this
+                vault. Nothing was written, and a token redeems again.
         """
         with caller_local_delivery(
             self._vault_id,
@@ -1097,12 +1132,18 @@ class MaintenanceService:
             (delivery,) = plan.resolved
             if source is not None and not delivery.caller_absolute:
                 raise RestoreSourceNotAbsoluteError(source)
-            return await self._restore_delivered(
-                delivery.path,
-                document_id,
-                sha256=sha256,
-                reported_source=delivery.declared_source or source or delivery.path,
+            # A migration rebuilds passages from the retained copies, so neither
+            # runs while the other does.
+            exclusion = (
+                self._ingestion.exclude_migration() if self._ingestion else contextlib.nullcontext()
             )
+            with exclusion:
+                return await self._restore_delivered(
+                    delivery.path,
+                    document_id,
+                    sha256=sha256,
+                    reported_source=delivery.declared_source or source or delivery.path,
+                )
 
     async def _restore_delivered(
         self,
@@ -1161,12 +1202,12 @@ class MaintenanceService:
         if not delivered.is_file():
             raise SourceFileNotFoundError(source)
 
-        from sage.vault_source_binding import VaultRootEscapeError, hash_file
+        from sage.vault_source_binding import hash_file
 
         # A streamed digest: the target has to be resolved from it before
         # anything is written, and the write streams the file from its path
         # again, so at no point does the delivered file need to fit in memory.
-        delivered_hash = hash_file(delivered)
+        delivered_hash = await run_source_work(lambda: hash_file(delivered))
         # Held to the caller's declaration before the target is resolved or
         # anything is read back or written, so a refused restore leaves the
         # retained copy exactly as it found it.
@@ -1180,6 +1221,29 @@ class MaintenanceService:
                 )
 
         doc, provenance_verified = await self._resolve_restore_target(delivered_hash, document_id)
+        async with self._restore_lock:
+            # Read again: another restore may have refreshed the record meanwhile.
+            current = await self._graph_store.get_document(doc.id)
+            if current is None:
+                raise DocumentNotFoundError(doc.id)
+            return await self._write_back(
+                current,
+                delivered,
+                delivered_hash,
+                provenance_verified=provenance_verified,
+            )
+
+    async def _write_back(
+        self,
+        doc: Document,
+        delivered: Path,
+        delivered_hash: str,
+        *,
+        provenance_verified: bool,
+    ) -> SourceFileRestoreReport:
+        """Put the delivered bytes at the document's recorded path unless it holds them."""
+        from sage.vault_source_binding import VaultRootEscapeError
+
         storage_root = self._storage_root()
         store = self._vault_source_store()
 
@@ -1190,12 +1254,30 @@ class MaintenanceService:
         # differently on it. Both are typed at the binding, so neither depends
         # on the repair remembering to cover it.
         # The same observation the integrity audit classifies, so the copy the
-        # audit reports drifted is the copy this repairs, and no other.
-        observation = self._observe_retained_copy(doc, storage_root, store)
+        # audit reports drifted is the copy this repairs, and no other. Judged
+        # and written in one piece of work, so a cancelled call does both or neither.
+        def repair() -> tuple[_RetainedCopyObservation, str | None]:
+            seen = self._observe_retained_copy(doc, storage_root, store)
+            if seen.intact:
+                return seen, None
+            return seen, store.write_source(
+                self._vault_id, storage_root, doc.source_path, delivered
+            )
+
+        try:
+            observation, restored_hash = await run_source_work(repair)
+        except VaultRootEscapeError as exc:
+            # The binding refuses a destination it cannot write at the named
+            # path. Translated here rather than left to propagate: it is a
+            # ``ValueError``, not a ``SAGEError``, so the HTTP surface would
+            # return a bare 500 with no error code against a spec that declares
+            # none. The binding's own message travels with it -- it has several
+            # distinct causes and only it knows which one fired.
+            raise VaultSourcePathRefusedError(doc.source_path, str(exc)) from exc
         expected = observation.expected_hash
         observed = observation.observed_hash
 
-        if observation.intact:
+        if restored_hash is None:
             # The retained bytes are the ones the passages were built from, so a
             # re-projection that failed against them failed for a reason outside
             # the file; the record of that failure no longer settles anything.
@@ -1212,18 +1294,6 @@ class MaintenanceService:
                 stored_content_hash=observed,
             )
 
-        try:
-            restored_hash = store.write_source(
-                self._vault_id, storage_root, doc.source_path, delivered
-            )
-        except VaultRootEscapeError as exc:
-            # The binding refuses a destination it cannot write at the named
-            # path. Translated here rather than left to propagate: it is a
-            # ``ValueError``, not a ``SAGEError``, so the HTTP surface would
-            # return a bare 500 with no error code against a spec that declares
-            # none. The binding's own message travels with it -- it has several
-            # distinct causes and only it knows which one fired.
-            raise VaultSourcePathRefusedError(doc.source_path, str(exc)) from exc
         # The bytes a re-projection found missing or changed may be these, so a
         # record that it could not bring the passages current no longer holds.
         await self._graph_store.clear_reprojection_skip(doc.id)

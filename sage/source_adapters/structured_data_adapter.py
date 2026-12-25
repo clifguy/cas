@@ -120,7 +120,7 @@ class StructuredDataAdapter(SourceAdapter):
             ) from exc
 
         try:
-            data, text = _project(suffix, source)
+            data, text = _project(suffix, source, source_path)
         except (
             json.JSONDecodeError,
             tomllib.TOMLDecodeError,
@@ -153,7 +153,7 @@ class StructuredDataAdapter(SourceAdapter):
         )
 
 
-def _project(suffix: str, source: str) -> tuple[object, str]:
+def _project(suffix: str, source: str, source_path: Path) -> tuple[object, str]:
     """The parsed data of ``source`` and its projection text."""
     if suffix == _JSON:
         data = loads(source)
@@ -165,14 +165,28 @@ def _project(suffix: str, source: str) -> tuple[object, str]:
         records = [loads(line) for line in lines]
         return records, "\n\n".join(lines) + "\n"
     if suffix in _YAML:
-        documents = list(yaml.safe_load_all(source))
+        try:
+            documents = list(yaml.safe_load_all(source))
+        except (ValueError, LookupError, AttributeError, OverflowError, TypeError) as exc:
+            # The parser accepted the text and could not build a value from it.
+            raise SourceReadError(
+                f"Structured-data source holds a value that cannot be read: {source_path}: {exc}"
+            ) from exc
         return (documents[0] if len(documents) == 1 else documents), _yaml_text(source)
     if suffix == _XML:
         root = _xml_parse(source)
         return root, _xml_text(source, root)
     if suffix in _DELIMITERS:
-        return _delimited_text(source, _DELIMITERS[suffix])
-    data = tomllib.loads(source)
+        # PostgreSQL text cannot hold a null character.
+        return _delimited_text(source.replace("\x00", ""), _DELIMITERS[suffix])
+    try:
+        data = tomllib.loads(source)
+    except tomllib.TOMLDecodeError:
+        raise
+    except ValueError as exc:
+        raise SourceReadError(
+            f"Structured-data source holds a value that cannot be read: {source_path}: {exc}"
+        ) from exc
     return data, _toml_text(source, data)
 
 

@@ -35,6 +35,9 @@ Safety envelope, adapted to the CI/in-cloud context:
 - Snapshot-before-destroy is ON by default. The container filesystem is ephemeral,
   so the snapshot is pushed to a durable SharePoint archive folder -- a sibling of
   the vault tree, so it survives the vault-folder delete -- before any destruction.
+- The audit record and the receipt go to the same folder on every applied run, with
+  the snapshot on or off: the audit record before any destruction, the receipt after
+  it. An audit record that cannot be stored there stops the run with nothing destroyed.
 """
 
 from __future__ import annotations
@@ -136,11 +139,18 @@ async def _run_cloud(
 
     archive_client = None
     try:
-        if snapshot:
-            dump_runner = _build_dump_runner(await _cloud_dump_password())
+        if apply:
             archive_client = build_sharepoint_graph_client(
                 stack_config.document_store, managed_identity=True
             )
+
+        def record_sink(record: Path) -> str:
+            location = f"{_ARCHIVE_ROOT}/{record.parent.name}/{record.name}"
+            archive_client.write_archive(location, record.read_bytes())
+            return location
+
+        if snapshot:
+            dump_runner = _build_dump_runner(await _cloud_dump_password())
 
             def snapshot_sink(run_dir: Path) -> None:
                 upload_teardown_archive(archive_client, vault_id, run_dir)
@@ -166,12 +176,13 @@ async def _run_cloud(
             input_fn=lambda _prompt: confirm,
             dump_runner=dump_runner,
             snapshot_sink=snapshot_sink,
+            record_sink=record_sink,
         )
     finally:
         # Short-lived job: release the HTTP/aiohttp clients deterministically at
         # shutdown so they do not surface unclosed-session warnings on exit. The
-        # archive client exists only on the snapshot path; the source store's Graph
-        # client and the cached Entra credential are always built.
+        # archive client exists on every applied run and on no dry run; the source
+        # store's Graph client and the cached Entra credential are always built.
         if archive_client is not None:
             archive_client.close()
         source_store.close()

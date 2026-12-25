@@ -17,6 +17,7 @@ imports it back.
 
 from __future__ import annotations
 
+import contextlib
 import ctypes
 import ctypes.util
 import errno
@@ -27,7 +28,10 @@ import re
 import shutil
 import stat
 import sys
+import threading
 import time
+import uuid
+import weakref
 from abc import ABC, abstractmethod
 from collections.abc import Iterator
 from pathlib import Path, PurePosixPath
@@ -65,6 +69,19 @@ class VaultRootEscapeError(ValueError):
     ``ValueError`` subclass so an existing ``except ValueError`` handler routes
     it like any other shape failure.
     """
+
+
+class SourceChangedError(Exception):
+    """A source no longer holds the bytes its caller hashed.
+
+    Raised by a retention before anything is kept. The binding sits below the
+    API layer, so the service translates it for a caller.
+    """
+
+    def __init__(self, hashed: str, found: str) -> None:
+        super().__init__(f"the source hashed to {hashed} and then held {found}")
+        self.hashed = hashed
+        self.found = found
 
 
 def resolve_and_assert_within_root(
@@ -164,9 +181,9 @@ def _assert_plain_vault_relative(source_path: str) -> None:
 
     Shared rather than left to each binding because only one of them has a local
     tree to resolve against: the document-store binding addresses sources by
-    vault id and would otherwise hand the segments to a URL builder that joins
-    them verbatim, giving the port's containment promise no implementation at
-    all on that side.
+    vault id and would otherwise hand the segments to a URL builder that leaves
+    ``/`` and ``..`` as they are, giving the port's containment promise no
+    implementation at all on that side.
     """
     candidate = PurePosixPath(source_path)
     if candidate.is_absolute() or Path(source_path).is_absolute():
@@ -214,13 +231,10 @@ def _assert_not_directory(dest: Path, display: str) -> None:
     """Refuse a destination that is a directory rather than hashing or writing at it.
 
     A directory (or a link to one) where a retained copy belongs is not a
-    collision retention can disambiguate around: hashing it fails outright,
-    and ``shutil.copy2`` into it raises nothing -- it lands the bytes *under*
-    the directory, and the record would then name the directory as its own
-    source. Checked wherever a destination is about to be read or written,
-    which for retention is twice: the planned path, before the collision
-    comparison hashes it, and the settled path, before the copy lands there.
-    ``display`` is the vault-relative spelling, as for the symlink guard.
+    collision retention can disambiguate around: hashing it fails outright.
+    Checked wherever a destination is about to be read or written, which for
+    retention is every name it tries. ``display`` is the vault-relative
+    spelling, as for the symlink guard.
     """
     if dest.is_dir():
         raise VaultRootEscapeError(
@@ -248,6 +262,94 @@ def _ensure_directory(directory: Path, display: str) -> None:
         ) from exc
 
 
+def _clear_user_lock(path: Path) -> None:
+    """Clear the macOS user lock (``UF_IMMUTABLE``, ``UF_APPEND``) from a file.
+
+    Copied metadata carries it from a locked source, and a locked file can be
+    neither renamed nor unlinked. No-op where files carry no such flags.
+    """
+    flags = getattr(os.lstat(path), "st_flags", 0)
+    if flags & (stat.UF_IMMUTABLE | stat.UF_APPEND):
+        os.chflags(path, flags & ~(stat.UF_IMMUTABLE | stat.UF_APPEND))
+
+
+@contextlib.contextmanager
+def _placed_whole(dest: Path, *, new: bool = False) -> Iterator[Path]:
+    """Yield a temporary name beside ``dest``, and move it to ``dest`` at the end.
+
+    ``dest`` is therefore the complete new file or what was there before. When
+    the block raises, the temporary file is removed and ``dest`` is untouched.
+    With ``new`` the move happens only if nothing has the name, and raises
+    ``FileExistsError`` otherwise, so two writers cannot both take it.
+    The name is hidden so a directory listing passes over it; a process killed
+    in mid-write can leave one behind.
+    """
+    staged = dest.with_name(f".{uuid.uuid4().hex}.partial")
+    try:
+        yield staged
+        if new:
+            _link_new(staged, dest)
+        else:
+            os.replace(staged, dest)
+    finally:
+        staged.unlink(missing_ok=True)
+
+
+def _link_new(staged: Path, dest: Path) -> None:
+    """Give the finished ``staged`` the name ``dest``, unless something has it."""
+    try:
+        os.link(staged, dest)
+    except FileExistsError:
+        raise
+    except OSError:
+        # A filesystem without hard links: take the name first, then move the
+        # file over it. What holds the name meanwhile is random, so another
+        # writer that hashes it does not take it for its own file, whole or not.
+        with dest.open("xb") as claim:
+            claim.write(uuid.uuid4().bytes)
+        try:
+            os.replace(staged, dest)
+        except BaseException:
+            dest.unlink(missing_ok=True)
+            raise
+
+
+def _copy_digested(source: Path, dest: Path) -> str:
+    """Copy ``source`` with its metadata; return the digest of the bytes copied."""
+    digest = hashlib.sha256()
+    with source.open("rb") as incoming, dest.open("xb") as outgoing:
+        for chunk in iter(lambda: incoming.read(_SOURCE_CHUNK_BYTES), b""):
+            digest.update(chunk)
+            outgoing.write(chunk)
+    shutil.copystat(source, dest)
+    return f"sha256:{digest.hexdigest()}"
+
+
+class _NameLock:
+    """A lock that can be dropped once nobody holds or waits for it."""
+
+    def __init__(self) -> None:
+        self.held = threading.Lock()
+
+
+_NAME_LOCKS: weakref.WeakValueDictionary[tuple[str, str], _NameLock] = weakref.WeakValueDictionary()
+_NAME_LOCKS_GUARD = threading.Lock()
+
+
+@contextlib.contextmanager
+def _holding_name(vault_id: str, source_path: str) -> Iterator[None]:
+    """Keep this process's other writers off one name in the document store.
+
+    The store is asked to refuse a taken name as well, which covers other
+    processes. This covers one that turns out not to. The key ignores case, as
+    the store does. Module state, because a store object lasts for one call.
+    """
+    with _NAME_LOCKS_GUARD:
+        lock = _NAME_LOCKS.setdefault((vault_id, source_path.casefold()), _NameLock())
+    with lock.held:
+        yield
+
+
 def _disambiguation_token(canonical_hash: str) -> str:
     """The 8-hex token that names a content-disambiguated retained copy.
 
@@ -258,6 +360,30 @@ def _disambiguation_token(canonical_hash: str) -> str:
     Both bindings derive the suffix here so the rule cannot drift between them.
     """
     return canonical_hash.removeprefix("sha256:")[:8]
+
+
+_MOST_COPIES_OF_ONE_NAME = 9
+
+
+def _disambiguated_names(planned: str, canonical_hash: str) -> Iterator[str]:
+    """The names to try, in order, once other bytes hold the ``planned`` one.
+
+    The hashed name is nearly always free or already holds these bytes. It holds
+    others when the store rewrote an earlier copy of them, and numbering the
+    next keeps that copy, which a document may record.
+    """
+    path = PurePosixPath(planned)
+    hashed = f"{path.stem}_{_disambiguation_token(canonical_hash)}"
+    yield str(path.with_name(f"{hashed}{path.suffix}"))
+    for number in range(2, _MOST_COPIES_OF_ONE_NAME + 1):
+        yield str(path.with_name(f"{hashed}_{number}{path.suffix}"))
+
+
+def _names_taken(planned: str) -> VaultRootEscapeError:
+    return VaultRootEscapeError(
+        f"refusing to write {planned!r}: files with other bytes hold that name "
+        f"and every name tried in its place."
+    )
 
 
 class VaultSourceStore(ABC):
@@ -312,17 +438,19 @@ class VaultSourceStore(ABC):
         vault-relative path returned unchanged. An external source is copied in
         (under ``imports/`` on the filesystem binding); on a name collision the
         identical-content copy is reused, and differing content is disambiguated
-        with a content-hash suffix. UI-layer invisibility markers are stripped
-        from the retained copy (CAS-ADR-016).
+        with a content-hash suffix, then a number. A file already there is never
+        replaced, by overlapping calls either. When every name is taken,
+        :class:`VaultRootEscapeError`. UI-layer invisibility markers are
+        stripped from the retained copy (CAS-ADR-016).
 
         ``delivered_hash`` is the canonical ``sha256:<hex>`` digest of
         ``source_path``'s bytes, when the caller already holds one. A caller
         that must hash before retaining -- an ingest resolves content identity
         first, so it always does -- passes it here rather than leaving the
-        binding to take a second digest of the same file. The value is
-        *trusted*: it decides both the identical-content reuse and the
-        disambiguation suffix, so a caller supplying a digest that does not
-        describe these bytes gets a copy homed under the wrong name. Optional,
+        binding to take a second digest of the same file. It decides both the
+        identical-content reuse and the disambiguation suffix. The filesystem
+        binding also holds a new copy to it, and raises
+        :class:`SourceChangedError` when the copied bytes do not have it. Optional,
         and defaulting to computing it, so the port stays satisfiable by its
         weakest binding and no caller is obliged to hash first.
         """
@@ -763,69 +891,58 @@ class FilesystemVaultSourceStore(VaultSourceStore):
         # the one ``planned_source_path`` reports must not be able to drift
         # apart, since anything reasoning about placement without retaining
         # reads the latter.
-        dest = storage_root / self.planned_source_path(vault_id, storage_root, source_path)
-        reuse = False
-        if dest.exists():
-            # A directory here is not a collision the branch below can
-            # disambiguate around: hashing it fails before any guard has run,
-            # so it is refused ahead of the comparison rather than at the
-            # settled-destination guards, which it would never reach.
-            _assert_not_directory(dest, str(dest.relative_to(storage_root)))
-            # The caller's digest when it has one, so the delivered bytes are
-            # hashed once across the whole ingest rather than once here and once
-            # by whoever had to establish content identity first.
-            content_hash = delivered_hash or hash_file(source_path)
-            existing_hash = hash_file(dest)
-            if content_hash == existing_hash:
-                # Identical content already imported: this path is the answer,
-                # with no copy to make.
-                reuse = True
-            else:
-                # Different content: disambiguate with the 8-char content hash.
-                token = _disambiguation_token(content_hash)
-                safe = PurePosixPath(safe_retained_name(source_path.name))
-                dest = imports_dir / f"{safe.stem}_{token}{safe.suffix}"
+        planned = self.planned_source_path(vault_id, storage_root, source_path)
+        if self._keep_at(storage_root / planned, storage_root, source_path, delivered_hash):
+            return planned
+        content_hash = delivered_hash or hash_file(source_path)
+        for rel in _disambiguated_names(planned, content_hash):
+            if self._keep_at(storage_root / rel, storage_root, source_path, content_hash):
+                return rel
+        raise _names_taken(planned)
 
-        # The destination is settled, so it is guarded once. Both outcomes need
-        # the same assurance about the same path and differ only in what they
-        # then do with it: the reuse below returns it as the record's
-        # ``source_path``, the copy lands bytes at it. Deciding first and
-        # guarding after is what keeps that true, since a guard placed on a
-        # candidate destination is only ever correct for the branch that happens
-        # to keep it. The one exit that does not arrive here is the internal
-        # short-circuit above, which returns a path already inside the tree
-        # without choosing one. The directory check alone appears twice: the
-        # planned path had to be examined before the collision comparison
-        # hashed it, which is earlier than any settled destination exists.
-        #
+    @staticmethod
+    def _keep_at(
+        dest: Path, storage_root: Path, source_path: Path, content_hash: str | None
+    ) -> bool:
+        """Have ``dest`` hold the source's bytes; False when other bytes have the name.
+
+        A file already there is reused when its bytes are the source's, and is
+        never replaced. A new copy is hashed as it is made and takes the name
+        only when it is what ``content_hash`` describes.
+        """
         # Every guard names the destination by its vault-relative spelling. A
-        # refusal travels to the caller verbatim, and that spelling is the one
-        # it can relate to what it sent; an absolute server path would only
-        # disclose the host's layout.
+        # refusal travels to the caller verbatim, and an absolute server path
+        # would only disclose the host's layout.
         vault_relative = str(dest.relative_to(storage_root))
-        # The disambiguated name can be a directory as readily as the planned
-        # one, and ``copy2`` into a directory raises nothing -- it lands the
-        # bytes *under* it while the returned path would name the directory.
-        _assert_not_directory(dest, vault_relative)
-        # A link at the destination would otherwise redirect a copy onto its
-        # target, or become a record's ``source_path`` -- every read following
-        # it wherever its owner points, and a later repair refusing the very
-        # path the record names.
-        _assert_not_symlinked(dest, vault_relative)
-        # Containment resolves the whole path, so a symlinked *ancestor* --
-        # ``imports/`` itself, say -- cannot land the copy outside the tree while
-        # the returned vault-relative path claims it is inside. Asserted rather
-        # than substituted: the copy goes to the path as named, and the returned
-        # vault-relative form is computed against ``storage_root`` as given, so a
-        # storage root that is itself reached through a link keeps working.
-        resolve_and_assert_within_root(dest, storage_root, display=vault_relative)
-
-        if not reuse:
-            shutil.copy2(source_path, dest)
-            # Strip UI-layer invisibility markers that shutil.copy2 may have
-            # propagated from an agent's temp source (CAS-ADR-016).
-            _strip_ui_invisibility(dest)
-        return vault_relative
+        while True:
+            # A directory is refused ahead of the comparison, which would fail on it.
+            _assert_not_directory(dest, vault_relative)
+            taken = dest.exists()
+            if taken and hash_file(dest) != (content_hash or hash_file(source_path)):
+                return False
+            # A link at the destination would redirect a copy onto its target, or
+            # become a record's ``source_path`` -- every read following it
+            # wherever its owner points.
+            _assert_not_symlinked(dest, vault_relative)
+            # Containment resolves the whole path, so a symlinked *ancestor*
+            # cannot land the copy outside the tree. Asserted rather than
+            # substituted, so a storage root reached through a link keeps working.
+            resolve_and_assert_within_root(dest, storage_root, display=vault_relative)
+            if taken:
+                return True
+            try:
+                with _placed_whole(dest, new=True) as staged:
+                    copied = _copy_digested(source_path, staged)
+                    _clear_user_lock(staged)
+                    if content_hash is not None and copied != content_hash:
+                        raise SourceChangedError(content_hash, copied)
+                    # Strip UI-layer invisibility markers the copied metadata may
+                    # carry from an agent's temp source (CAS-ADR-016).
+                    _strip_ui_invisibility(staged)
+            except FileExistsError:
+                # Another writer took the name since it was looked at.
+                continue
+            return True
 
     def write_source(
         self, vault_id: str, storage_root: Path, source_path: str, source_file: Path
@@ -842,33 +959,29 @@ class FilesystemVaultSourceStore(VaultSourceStore):
         # that it stays inside the tree this vault's sources live in.
         dest = resolve_and_assert_within_root(dest, storage_root, display=source_path)
         # A delivered file that *is* the retained copy -- its own path, or a
-        # link to it -- is refused before anything is opened. The streaming
-        # write below truncates the destination before it has read the source,
-        # and on a shared inode that would empty the copy and report the empty
-        # digest as what was written; there are no bytes anywhere else to
-        # recover it from. Compared by inode, not by spelling, so a link
-        # outside the tree pointing at the copy is caught with it.
+        # link to it -- is refused before anything is opened: writing a copy
+        # over itself repairs nothing and would report success. Compared by
+        # inode, not by spelling, so a link outside the tree pointing at the
+        # copy is caught with it.
         if dest.exists() and source_file.exists() and os.path.samefile(source_file, dest):
             raise VaultRootEscapeError(
                 f"refusing to write {source_path!r}: the delivered file is the "
                 "retained copy itself."
             )
         _ensure_directory(dest.parent, str(PurePosixPath(source_path).parent))
-        # One pass: the delivered file is streamed into place and digested as
-        # it goes by, so it is never held whole and the destination is never
-        # read back. This binding stores what it is handed, so the digest of
-        # the bytes in flight is the digest of the copy at rest. The source is
-        # opened before the destination is truncated, so a missing source
-        # leaves the existing copy as it was -- and a source that is the
-        # destination never reaches this point at all.
+        # One pass: the delivered file is streamed to its temporary name and
+        # digested as it goes by, so it is never held whole and never read
+        # back. This binding stores what it is handed, so the digest of the
+        # bytes in flight is the digest of the copy at rest.
         digest = hashlib.sha256()
-        with source_file.open("rb") as incoming, dest.open("wb") as outgoing:
-            for chunk in iter(lambda: incoming.read(_SOURCE_CHUNK_BYTES), b""):
-                digest.update(chunk)
-                outgoing.write(chunk)
-        # Same CAS-ADR-016 sanitization ``retain_source`` applies: a restored
-        # copy must be no more UI-visible-or-hidden than a freshly retained one.
-        _strip_ui_invisibility(dest)
+        with _placed_whole(dest) as staged:
+            with source_file.open("rb") as incoming, staged.open("xb") as outgoing:
+                for chunk in iter(lambda: incoming.read(_SOURCE_CHUNK_BYTES), b""):
+                    digest.update(chunk)
+                    outgoing.write(chunk)
+            # Same CAS-ADR-016 sanitization ``retain_source`` applies: a restored
+            # copy must be no more UI-visible-or-hidden than a freshly retained one.
+            _strip_ui_invisibility(staged)
         return f"sha256:{digest.hexdigest()}"
 
     def source_exists(self, vault_id: str, storage_root: Path, source_path: str) -> bool:
@@ -988,20 +1101,13 @@ class DocumentStoreVaultSourceStore(VaultSourceStore):
         # The caller's digest when it has one, else a streamed one: the file
         # is never loaded here, since the upload streams it from its path.
         content_hash = delivered_hash or hash_file(source_path)
-        client = self._get_client()
         rel = self.planned_source_path(vault_id, storage_root, source_path)
-        if client.source_item(vault_id, rel) is not None:  # type: ignore[attr-defined]
-            # Hashed at the store, streamed, rather than pulled down and hashed
-            # here: the comparison needs a digest, and materializing the whole
-            # stored copy to obtain one costs a full network round-trip of a file
-            # this method is about to overwrite or walk past either way.
-            existing_hash = client.hash_source_bytes(vault_id, rel)  # type: ignore[attr-defined]
-            if existing_hash == content_hash:
-                # Identical content already retained -- reuse the existing path.
+        with _holding_name(vault_id, rel):
+            if self._keep_at(vault_id, rel, source_path, content_hash):
                 return rel
             # Different content under the same name: disambiguate with the hash.
             #
-            # Note the limit of the comparison above: it weighs the *incoming*
+            # Note the limit of that comparison: it weighs the *incoming*
             # bytes against the bytes the store holds. For a format the store
             # rewrites at rest those can never be equal, so re-delivering such a
             # source reaches this line and lands a second copy. The binding
@@ -1009,11 +1115,23 @@ class DocumentStoreVaultSourceStore(VaultSourceStore):
             # made from -- so the reuse decision for those formats is taken by
             # the caller, which does hold that record, before it ever calls this
             # method (see ``planned_source_path``).
-            token = _disambiguation_token(content_hash)
-            safe = PurePosixPath(safe_retained_name(source_path.name))
-            rel = f"imports/{safe.stem}_{token}{safe.suffix}"
-        client.upload_source(vault_id, rel, source_path)  # type: ignore[attr-defined]
-        return rel
+            for name in _disambiguated_names(rel, content_hash):
+                if self._keep_at(vault_id, name, source_path, content_hash):
+                    return name
+            raise _names_taken(rel)
+
+    def _keep_at(self, vault_id: str, rel: str, source_path: Path, content_hash: str) -> bool:
+        """Have the item at ``rel`` hold the source's bytes; False when others have it.
+
+        The store creates the item only if the name is free. An item already
+        there is hashed at the store, streamed, and is never replaced.
+        """
+        client = self._get_client()
+        if client.source_item(vault_id, rel) is None and client.upload_source(  # type: ignore[attr-defined]
+            vault_id, rel, source_path, new=True
+        ):
+            return True
+        return client.hash_source_bytes(vault_id, rel) == content_hash  # type: ignore[attr-defined]
 
     def write_source(
         self, vault_id: str, storage_root: Path, source_path: str, source_file: Path
@@ -1024,12 +1142,13 @@ class DocumentStoreVaultSourceStore(VaultSourceStore):
         #
         # The shape check is not redundant with the filesystem binding's: there
         # is no local tree here for a resolver to catch an escape against, and
-        # the client's URL builder joins path segments verbatim -- so without it
-        # the port's containment promise would have no implementation at all on
-        # this side.
+        # the client's URL builder leaves ``/`` and ``..`` as they are -- so
+        # without it the port's containment promise would have no implementation
+        # at all on this side.
         _assert_plain_vault_relative(source_path)
         client = self._get_client()
-        client.upload_source(vault_id, source_path, source_file)  # type: ignore[attr-defined]
+        with _holding_name(vault_id, source_path):
+            client.upload_source(vault_id, source_path, source_file)  # type: ignore[attr-defined]
         # The as-stored digest is a streamed read of the copy, and this is the
         # one binding where that read still belongs: the store rewrites some
         # formats at rest and reports no SHA-256 of its own, so what it now
@@ -1055,9 +1174,9 @@ class DocumentStoreVaultSourceStore(VaultSourceStore):
     def source_is_out_of_root(self, vault_id: str, storage_root: Path, source_path: str) -> bool:
         # The shape of the path is the whole containment question on this side.
         # There is no local tree for a resolver to walk, and the client's URL
-        # builder joins segments verbatim, so the shape check is what this
-        # binding's ``write_source`` refuses on -- and running it here is what
-        # keeps the answer and the refusal one fact rather than two.
+        # builder leaves ``/`` and ``..`` as they are, so the shape check is what
+        # this binding's ``write_source`` refuses on -- and running it here is
+        # what keeps the answer and the refusal one fact rather than two.
         #
         # Scoped to the key, as ``source_is_symlink`` is scoped to the leaf: the
         # store has a shortcut concept, and a folder shortcut standing in for a
@@ -1077,7 +1196,17 @@ class DocumentStoreVaultSourceStore(VaultSourceStore):
             raise FileNotFoundError(
                 f"no retained source {source_path!r} for vault {vault_id!r} in the document store."
             )
-        return int(item["size"])
+        size = item.get("size")
+        if type(size) is not int:
+            from sage.vault_source_document_store import SourceStoreRefusalError
+
+            raise SourceStoreRefusalError(
+                "the document store returned no usable size for the item",
+                operation="stat source",
+                target=f"{vault_id}/{source_path}",
+                retryable=True,
+            )
+        return size
 
     def read_source(self, vault_id: str, storage_root: Path, source_path: str) -> bytes:
         return self._get_client().read_source_bytes(vault_id, source_path)  # type: ignore[attr-defined]

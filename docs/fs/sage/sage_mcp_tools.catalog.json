@@ -2993,7 +2993,7 @@
           "openWorldHint": false,
           "readOnlyHint": false
         },
-        "description": "Ingest multiple files with optional batch edge comparisons.\n\nPass scanned files from ``list_directory``. Each uses the same ingest\nprecedence as ``ingest_document``. The pipeline runs inline, so each\ndocument reaches terminal ``pipeline_status`` before the summary.\nLarge batches can exceed the RPC timeout.\n\nThe batch is NOT atomic: a per-file failure lands in\n``summary.errors[]`` carrying its ``code`` and ``detail``, and the\nbatch continues.\n\nWhen the server cannot read the caller's filesystem and an entry\nnames an absolute ``file_path``, the call returns an upload recipe\n(``status: upload_required``): deliver each file to its URL, then\nrepeat the call with ``transfer_token`` in place of ``file_path``.\n\nPer-file precondition surface: every per-file ingest runs the full\n``ingest_document`` precondition pipeline, so a ``summary.errors[]``\nentry can carry ``adapter_config_invalid``, ``adapter_not_found``,\n``duplicate_content``, ``invalid_doc_type``,\n``invalid_document_date``, ``reserved_transition``,\n``source_digest_mismatch``, ``source_file_not_found``,\n``source_type_unresolved``, ``source_unreadable``,\n``tier3_schema_violation``, ``tier3_unique_constraint_inactive``,\n``tier3_unique_constraint_violation``,\n``vault_migration_in_flight``, ``vault_source_path_refused``,\n``vault_source_store_refused`` and ``vault_source_store_unavailable``.\n\nError modes:\n- ``invalid_vault_id`` (400)\n- ``vault_not_found`` (404)\n- ``empty_file_list`` (string in response)\n- 400: ``undeclared_key``, ``invalid_sha256``, ``ambiguous_ingest_source``,\n  ``missing_ingest_source``\n- ``invalid_parameter`` (422)\n- ``transfer_token_invalid`` (410) / ``transfer_not_staged`` (409)\n- ``transfer_endpoint_not_configured`` (500)\n",
+        "description": "Ingest multiple files with optional batch edge comparisons.\n\nPass scanned files from ``list_directory``. Each is ingested inline as\nby ``ingest_document``, so its document reaches terminal\n``pipeline_status`` before the summary. Large batches can exceed the\nRPC timeout.\n\nThe batch is NOT atomic: a per-file failure lands in\n``summary.errors[]`` with its ``code`` and ``detail``, and the batch\ncontinues. A file stored whose processing failed is in\n``pipeline_failures[]``: do not resend.\n\nWhen the server cannot read the caller's filesystem and an entry\nnames an absolute ``file_path``, the call returns an upload recipe\n(``status: upload_required``): deliver each file to its URL, then\nrepeat the call with ``transfer_token`` for ``file_path``.\n\nPer-file precondition surface: as ``ingest_document``, so an\n``errors[]`` entry can carry ``adapter_config_invalid``, ``adapter_not_found``,\n``duplicate_content``, ``invalid_doc_type``,\n``invalid_document_date``, ``invalid_parameter``, ``reserved_transition``,\n``source_digest_mismatch``, ``source_file_not_found``,\n``source_type_unresolved``, ``source_unreadable``,\n``tier3_schema_violation``, ``tier3_unique_constraint_inactive``,\n``tier3_unique_constraint_violation``,\n``vault_migration_in_flight``, ``vault_source_path_refused``,\n``vault_source_store_refused`` and ``vault_source_store_unavailable``.\n\nError modes:\n- ``invalid_vault_id`` (400)\n- ``vault_not_found`` (404)\n- ``empty_file_list`` (string in response)\n- 400: ``undeclared_key``, ``invalid_sha256``, ``ambiguous_ingest_source``,\n  ``missing_ingest_source``\n- ``invalid_parameter`` (422)\n- ``transfer_token_invalid`` (410) / ``transfer_not_staged`` (409)\n- ``transfer_endpoint_not_configured`` (500)\n",
         "inputSchema": {
           "additionalProperties": false,
           "properties": {
@@ -4461,6 +4461,49 @@
                 ],
                 "type": "object"
               },
+              "SupersessionCycleError": {
+                "additionalProperties": false,
+                "description": "The refusal envelope for this error code.",
+                "properties": {
+                  "detail": {
+                    "$ref": "#/$defs/SupersessionCycleErrorDetail"
+                  },
+                  "error": {
+                    "const": "supersession_cycle",
+                    "description": "Machine-readable error code selecting this envelope.",
+                    "type": "string"
+                  },
+                  "message": {
+                    "description": "Human-readable error description.",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "error",
+                  "message",
+                  "detail"
+                ],
+                "type": "object"
+              },
+              "SupersessionCycleErrorDetail": {
+                "additionalProperties": false,
+                "description": "Additional context for this refusal.",
+                "properties": {
+                  "predecessor_id": {
+                    "description": "Document the request would have superseded.",
+                    "type": "string"
+                  },
+                  "successor_id": {
+                    "description": "Document already in the predecessor's older version chain.",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "predecessor_id",
+                  "successor_id"
+                ],
+                "type": "object"
+              },
               "SyncedFromInapplicableEdgeTypeError": {
                 "additionalProperties": false,
                 "description": "The refusal envelope for this error code.",
@@ -4843,6 +4886,7 @@
                 "retract_target_not_edge": "#/$defs/RetractTargetNotEdgeError",
                 "self_referential_edge": "#/$defs/SelfReferentialEdgeError",
                 "statement_timeout": "#/$defs/StatementTimeoutError",
+                "supersession_cycle": "#/$defs/SupersessionCycleError",
                 "synced_from_inapplicable_edge_type": "#/$defs/SyncedFromInapplicableEdgeTypeError",
                 "synced_from_version_not_in_source_chain": "#/$defs/SyncedFromVersionNotInSourceChainError",
                 "tbd_policy_edge": "#/$defs/TbdPolicyEdgeError",
@@ -4900,6 +4944,9 @@
                 "$ref": "#/$defs/StatementTimeoutError"
               },
               {
+                "$ref": "#/$defs/SupersessionCycleError"
+              },
+              {
                 "$ref": "#/$defs/SyncedFromInapplicableEdgeTypeError"
               },
               {
@@ -4928,7 +4975,7 @@
           "openWorldHint": false,
           "readOnlyHint": false
         },
-        "description": "Create typed edges between documents in the graph.\n\n``items=[{...}]`` is the single-edge form; this is the sole MCP entry\npoint for edge creation. Dispatch is idempotent: a duplicate\nnatural-key triple (``source_id``, ``target_id``, ``edge_type``)\nreturns the existing edge with ``created=false``.\n\n**For ``supersedes`` edges, prefer ``update_lifecycles`` with\n``action=\"supersede\"``** (or ``ingest_document(..., predecessor_id=...)``):\nthose transition the predecessor too. Use this only to stitch a\nmissing edge into a chain whose lifecycle states are already correct.\n\n**A ``depends_on`` edge is evaluated later, not when it is\ncreated;** ``verify_preconditions`` evaluates it. With no\nconfiguration the dependency-satisfying set is the engine default,\n``active`` and ``completed``, so a target that is still open\nsatisfies the dependency: ``depends_on`` means the target exists and\nis live, not that it is finished. A vault opts a base state out by\ndeclaring ``satisfies_dependency: false`` on it in its lifecycle\nconfiguration, and opts a domain state in with\n``satisfies_dependency: true``. To make ``depends_on`` mean blocked\nuntil the target is complete, declare ``satisfies_dependency:\nfalse`` on ``active``; ``completed`` then remains the only\nsatisfying base state.\n\n**The batch is NOT atomic.** Inspect each\n``BulkLinkItemResult.status`` and ``success_count`` /\n``error_count``. Empty ``items`` is valid: empty ``results``, all\ncounts zero.\n\nPer-item errors:\n- 400: ``self_referential_edge``, ``tbd_policy_edge``, ``undeclared_edge_type``,\n  ``edge_anchor_policy_violation``, ``retract_target_not_edge``, ``merged_from_validation``,\n  ``synced_from_inapplicable_edge_type``\n- 404: ``document_not_found``, ``synced_from_version_not_in_source_chain``\n- 409: ``retired_edge_type``\n\nError modes:\n- ``vault_not_found`` (404)\n- 400: ``invalid_vault_id``, ``undeclared_key``, ``invalid_sha256``,\n  ``invalid_document_id``, ``invalid_edge_id``\n- ``invalid_parameter`` (422): a malformed item or ``response_mode``\n",
+        "description": "Create typed edges between documents in the graph.\n\n``items=[{...}]`` is the single-edge form; this is the sole MCP entry\npoint for edge creation. Dispatch is idempotent: a duplicate\nnatural-key triple (``source_id``, ``target_id``, ``edge_type``)\nreturns the existing edge with ``created=false``.\n\n**For ``supersedes`` edges, prefer ``update_lifecycles`` with\n``action=\"supersede\"``** (or ``ingest_document(..., predecessor_id=...)``):\nthose transition the predecessor too. Use this only to stitch a\nmissing edge into a chain whose lifecycle states are already correct.\n\n**A ``depends_on`` edge is evaluated later, not when it is\ncreated;** ``verify_preconditions`` evaluates it. With no\nconfiguration the dependency-satisfying set is the engine default,\n``active`` and ``completed``, so a target that is still open\nsatisfies the dependency: ``depends_on`` means the target exists and\nis live, not that it is finished. A vault opts a base state out by\ndeclaring ``satisfies_dependency: false`` on it in its lifecycle\nconfiguration, and opts a domain state in with\n``satisfies_dependency: true``. To make ``depends_on`` mean blocked\nuntil the target is complete, declare ``satisfies_dependency:\nfalse`` on ``active``; ``completed`` then remains the only\nsatisfying base state.\n\n**The batch is NOT atomic.** Inspect each\n``BulkLinkItemResult.status`` and ``success_count`` /\n``error_count``. Empty ``items`` is valid: empty ``results``, all\ncounts zero.\n\nPer-item errors:\n- 400: ``self_referential_edge``, ``tbd_policy_edge``, ``undeclared_edge_type``,\n  ``edge_anchor_policy_violation``, ``retract_target_not_edge``, ``merged_from_validation``,\n  ``synced_from_inapplicable_edge_type``\n- 404: ``document_not_found``, ``synced_from_version_not_in_source_chain``\n- 409: ``retired_edge_type``, ``supersession_cycle``\n\nError modes:\n- ``vault_not_found`` (404)\n- 400: ``invalid_vault_id``, ``undeclared_key``, ``invalid_sha256``,\n  ``invalid_document_id``, ``invalid_edge_id``\n- ``invalid_parameter`` (422): a malformed item or ``response_mode``\n",
         "inputSchema": {
           "additionalProperties": false,
           "properties": {
@@ -8869,6 +8916,49 @@
                 ],
                 "type": "object"
               },
+              "SupersessionCycleError": {
+                "additionalProperties": false,
+                "description": "The refusal envelope for this error code.",
+                "properties": {
+                  "detail": {
+                    "$ref": "#/$defs/SupersessionCycleErrorDetail"
+                  },
+                  "error": {
+                    "const": "supersession_cycle",
+                    "description": "Machine-readable error code selecting this envelope.",
+                    "type": "string"
+                  },
+                  "message": {
+                    "description": "Human-readable error description.",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "error",
+                  "message",
+                  "detail"
+                ],
+                "type": "object"
+              },
+              "SupersessionCycleErrorDetail": {
+                "additionalProperties": false,
+                "description": "Additional context for this refusal.",
+                "properties": {
+                  "predecessor_id": {
+                    "description": "Document the request would have superseded.",
+                    "type": "string"
+                  },
+                  "successor_id": {
+                    "description": "Document already in the predecessor's older version chain.",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "predecessor_id",
+                  "successor_id"
+                ],
+                "type": "object"
+              },
               "SyncedFromInapplicableEdgeTypeError": {
                 "additionalProperties": false,
                 "description": "The refusal envelope for this error code.",
@@ -9758,6 +9848,7 @@
                 "statement_timeout": "#/$defs/StatementTimeoutError",
                 "supersede_target_not_active": "#/$defs/SupersedeTargetNotActiveError",
                 "supersedes_edge_exists": "#/$defs/SupersedesEdgeExistsError",
+                "supersession_cycle": "#/$defs/SupersessionCycleError",
                 "synced_from_inapplicable_edge_type": "#/$defs/SyncedFromInapplicableEdgeTypeError",
                 "synced_from_version_not_in_source_chain": "#/$defs/SyncedFromVersionNotInSourceChainError",
                 "tbd_policy_edge": "#/$defs/TbdPolicyEdgeError",
@@ -9913,6 +10004,9 @@
                 "$ref": "#/$defs/SupersedesEdgeExistsError"
               },
               {
+                "$ref": "#/$defs/SupersessionCycleError"
+              },
+              {
                 "$ref": "#/$defs/SyncedFromInapplicableEdgeTypeError"
               },
               {
@@ -9974,7 +10068,7 @@
           "openWorldHint": false,
           "readOnlyHint": false
         },
-        "description": "Ingest a file through projection, indexing and abstraction.\n\nStages 2-3 run in the background; a requested supersede runs\nsynchronously, so the version chain is complete on return. The\ndocument can at once be read, patched, linked and superseded;\nonly passage search and the abstract wait.\nWait for a terminal ``pipeline_status`` if the next step needs\nit, else once per batch, bounded: ``abstraction_complete``,\n``abstraction_skipped``, ``failed`` (sets ``pipeline_error``) or\n``abstraction_interrupted`` (resumes after an edit, else at restart).\n\nMetadata is caller-authoritative. ``dry_run=true`` previews the\ncall, persisting nothing.\n\nError modes:\n- ``vault_not_found`` (404)\n- 400: ``invalid_vault_id``, ``invalid_document_id``,\n  ``invalid_document_date``, ``invalid_sha256``, ``misplaced_metadata``,\n  ``misplaced_top_level_field``, ``undeclared_key``, ``invalid_doc_type``,\n  ``source_type_unresolved``, ``adapter_not_found``, ``source_unreadable``,\n  ``adapter_config_invalid``, ``source_digest_mismatch``,\n  ``vault_source_path_refused``, ``relocated_from_provenance_mismatch``,\n  ``relocation_source_undelivered``, ``ambiguous_ingest_source``,\n  ``missing_ingest_source``, ``tier3_schema_violation``,\n  ``expected_head_version_requires_predecessor``\n- 404: ``source_file_not_found``, ``document_not_found``\n- 409: ``duplicate_content``, ``force_reingest_path_mismatch``,\n  ``force_reingest_pin_mismatch``, ``force_reingest_retained_copy``,\n  ``force_reingest_source_type_mismatch``, ``processing_allowance_unavailable``,\n  ``lifecycle_state_not_applicable``, ``supersede_target_not_active``,\n  ``identical_content_supersede``, ``stale_chain_head``,\n  ``tier3_unique_constraint_inactive``, ``transfer_not_staged``,\n  ``tier3_unique_constraint_violation``, ``reserved_transition``,\n  ``supersedes_edge_exists``,\n  ``vault_migration_in_flight``\n- 410: ``transfer_token_invalid``\n- 422: ``invalid_parameter``\n- 500: ``transfer_endpoint_not_configured``\n- 502/503: ``vault_source_store_refused``/``vault_source_store_unavailable``\n",
+        "description": "Ingest a file through projection, indexing and abstraction.\n\nStages 2-3 run in the background; a requested supersede runs\nsynchronously, so the version chain is complete on return. The\ndocument can at once be read, patched, linked and superseded;\nonly passage search and the abstract wait.\nWait for a terminal ``pipeline_status`` if the next step needs\nit, else once per batch, bounded: ``abstraction_complete``,\n``abstraction_skipped``, ``failed`` (sets ``pipeline_error``) or\n``abstraction_interrupted`` (resumes after an edit, else at restart).\n\nMetadata is caller-authoritative. ``dry_run=true`` previews the\ncall.\n\nError modes:\n- ``vault_not_found`` (404)\n- 400: ``invalid_vault_id``, ``invalid_document_id``,\n  ``invalid_document_date``, ``invalid_sha256``, ``misplaced_metadata``,\n  ``misplaced_top_level_field``, ``undeclared_key``, ``invalid_doc_type``,\n  ``source_type_unresolved``, ``adapter_not_found``, ``source_unreadable``,\n  ``adapter_config_invalid``, ``source_digest_mismatch``,\n  ``vault_source_path_refused``, ``relocated_from_provenance_mismatch``,\n  ``relocation_source_undelivered``, ``ambiguous_ingest_source``,\n  ``missing_ingest_source``, ``tier3_schema_violation``,\n  ``expected_head_version_requires_predecessor``\n- 404: ``source_file_not_found``, ``document_not_found``\n- 409: ``duplicate_content``, ``force_reingest_path_mismatch``,\n  ``force_reingest_pin_mismatch``, ``force_reingest_retained_copy``,\n  ``force_reingest_source_type_mismatch``, ``processing_allowance_unavailable``,\n  ``lifecycle_state_not_applicable``, ``supersede_target_not_active``,\n  ``identical_content_supersede``, ``stale_chain_head``,\n  ``tier3_unique_constraint_inactive``, ``transfer_not_staged``,\n  ``tier3_unique_constraint_violation``, ``reserved_transition``,\n  ``supersedes_edge_exists``, ``supersession_cycle``,\n  ``vault_migration_in_flight``\n- 410: ``transfer_token_invalid``\n- 422: ``invalid_parameter``\n- 500: ``transfer_endpoint_not_configured``\n- 502/503: ``vault_source_store_refused``/``vault_source_store_unavailable``\n",
         "inputSchema": {
           "additionalProperties": false,
           "properties": {
@@ -10031,7 +10125,7 @@
             "metadata": {
               "additionalProperties": true,
               "default": null,
-              "description": "Caller-supplied metadata fields to merge into the document record at ingestion time. Callers are authoritative for metadata; SAGE applies values per-field with the precedence chain caller > filename parse (only when needs_review=true) > the reused record's own value (only on a force re-ingest that reuses a record) > chain inherit (predecessor's doc_type, project, authority_scope when predecessor_id is set and the caller omitted the field) > vault default (doc_type only, falls through to `misc`). A field whose value is null is treated exactly as an omitted field, so a null doc_type, project or authority_scope on a supersession still inherits the predecessor's value. A field name outside the recognized set is ignored rather than stored. Values are strings except tags, which may be supplied as a list of strings or as a comma-separated string (parity with update_metadata's list-typed tags field). `codes` sets the same field as `tags`, so metadata supplying both is refused at `metadata.tags` rather than resolved by which key is walked last. Recognized keys: ``title``, ``version_label``, ``project``, ``doc_type``, ``authority_scope``, ``document_date``, ``tags`` -- e.g. metadata={\"title\": \"...\", \"tags\": [\"...\"]}. A key passed at the top level is refused with misplaced_metadata naming every misplaced key; an argument this tool declares -- notably ``tier3_metadata`` -- spelled inside ``metadata`` is refused with misplaced_top_level_field.",
+              "description": "Caller-supplied metadata fields to merge into the document record at ingestion time. Callers are authoritative for metadata; SAGE applies values per-field with the precedence chain caller > filename parse (only when needs_review=true) > the reused record's own value (only on a force re-ingest that reuses a record) > chain inherit (predecessor's doc_type, project, authority_scope when predecessor_id is set and the caller omitted the field) > vault default (doc_type only, falls through to `misc`). A field whose value is null is treated exactly as an omitted field, so a null doc_type, project or authority_scope on a supersession still inherits the predecessor's value. A field name outside the recognized set is ignored rather than stored. An empty doc_type is refused (`invalid_doc_type`). Values are strings except tags and codes, each a list of strings or a comma-separated string; a list under any other key is refused at that key (`invalid_parameter`). On a forced re-ingest an empty one clears the caller's tags. `codes` sets the same field as `tags`, so metadata supplying both is refused at `metadata.tags`. Recognized keys: ``title``, ``version_label``, ``project``, ``doc_type``, ``authority_scope``, ``document_date``, ``tags`` -- e.g. metadata={\"title\": \"...\", \"tags\": [\"...\"]}. A key passed at the top level is refused with misplaced_metadata naming every misplaced key; an argument this tool declares -- notably ``tier3_metadata`` -- spelled inside ``metadata`` is refused with misplaced_top_level_field.",
               "type": "object"
             },
             "needs_review": {
@@ -10078,7 +10172,7 @@
             "tier3_metadata": {
               "additionalProperties": true,
               "default": null,
-              "description": "Caller-authoritative tier-3 typed metadata applied at create time. Validated against the doc_type's `metadata_schema` declared in vault config (`document_types.{doc_type}.metadata_schema`); if the doc_type has no schema declared, the ingest fails with 400 `tier3_schema_violation`. A field declared `format: date` takes a full RFC 3339 date, and one declared `format: date-time` an RFC 3339 date-time with a timezone. Bare-dict form: the entire object is the tier-3 metadata for the new document, whereas `update_metadata` takes a `set`/`unset` ops-object. Tier3 uniqueness: a field the doc_type declares unique is unique within it; force does not override it. Archived chain heads keep their values; only a superseded predecessor's is free. A declared field not yet enforced refuses the write with tier3_unique_constraint_inactive. dry_run=true lists unique, enforced and required fields under requirements. Queryable via ``search`` as filters={\"tier3_metadata\": {...}}.",
+              "description": "Caller-authoritative tier-3 typed metadata. Validated against the doc_type's `metadata_schema` in vault config (`document_types.{doc_type}.metadata_schema`); a doc_type with no schema refuses it (400 `tier3_schema_violation`). A field declared `format: date` takes a full RFC 3339 date, and one declared `format: date-time` an RFC 3339 date-time with a timezone. Bare-dict form: the object is the document's whole tier-3 metadata, whereas `update_metadata` takes a `set`/`unset` ops-object. Omitted on a forced re-ingest, the stored value stands and filename fields fill only gaps, if they fit; a doc_type change the result breaks is refused (`tier3_schema_violation`). Tier3 uniqueness: a field the doc_type declares unique is unique within it; force does not override it. Archived chain heads keep their values; only a superseded predecessor's is free. A declared field not yet enforced refuses the write with tier3_unique_constraint_inactive. dry_run=true lists unique, enforced and required fields under requirements. Queryable via ``search`` as filters={\"tier3_metadata\": {...}}.",
               "type": "object"
             },
             "title": {
@@ -14939,7 +15033,7 @@
           "openWorldHint": false,
           "readOnlyHint": false
         },
-        "description": "Re-run abstraction on an existing document (fire-and-forget).\nA background task writes the regenerated abstract. If it is\nstill off-topic, change the configured abstraction model.\n\nThe call flips ``pipeline_status=abstraction_in_progress`` and\nreturns ``{\"status\": \"reabstract_started\", \"document_id\",\n\"dispatched_at\"}``. The task ends at ``abstraction_complete`` or\n``failed`` (with ``pipeline_error``). The document can be read and\npatched throughout; only its abstract waits on the task. To observe\nthe outcome, wait for a terminal ``pipeline_status``, as one bounded\nwait. It must also accept ``abstraction_interrupted``: the queue stopped\nor an artifact rewrite superseded the attempt. After an edit it resumes\nat once, else at the next start.\nRefused while the document is being ingested or recomputed.\nA document left at ``abstraction_in_progress`` after a restart never\nreaches a terminal status: find it via ``search(mode=\"catalog\",\nfilters={\"pipeline_status\": \"abstraction_in_progress\"})`` and re-issue\n``recompute_abstract``.\n\nError modes:\n- ``invalid_vault_id`` (400)\n- ``vault_not_found`` (404)\n- ``invalid_document_id`` (400)\n- ``document_not_found`` (404)\n- ``no_projection`` (404): no stored chunks\n- ``reabstract_document_already_in_flight`` (409): ``detail.start_time`` names it\n- ``processing_allowance_unavailable`` (409)\n- ``reabstract_requires_recompute`` (409)\n- ``vault_migration_in_flight`` (409)\n",
+        "description": "Re-run abstraction on an existing document (fire-and-forget).\nA background task writes the regenerated abstract. If it is\nstill off-topic, change the configured abstraction model.\n\nThe call flips ``pipeline_status=abstraction_in_progress`` and\nreturns ``{\"status\": \"reabstract_started\", \"document_id\",\n\"dispatched_at\"}``. The task ends at ``abstraction_complete`` or\n``failed`` (with ``pipeline_error``). The document can be read and\npatched throughout; only its abstract waits on the task. To observe\nthe outcome, wait for a terminal ``pipeline_status``, as one bounded\nwait. It must also accept ``abstraction_interrupted``: the queue stopped\nor an artifact rewrite superseded the attempt. After an edit it resumes\nat once, else at the next start.\nRefused while the document is being ingested or recomputed.\nServer start-up resumes a document that a restart left unfinished.\n\nError modes:\n- ``invalid_vault_id`` (400)\n- ``vault_not_found`` (404)\n- ``invalid_document_id`` (400)\n- ``document_not_found`` (404)\n- ``no_projection`` (404): no stored chunks\n- ``reabstract_document_already_in_flight`` (409): ``detail.start_time`` names it\n- ``processing_allowance_unavailable`` (409)\n- ``reabstract_requires_recompute`` (409)\n- ``vault_migration_in_flight`` (409)\n",
         "inputSchema": {
           "additionalProperties": false,
           "properties": {
@@ -16138,7 +16232,7 @@
           "openWorldHint": false,
           "readOnlyHint": false
         },
-        "description": "Re-run the full ingestion pipeline against an existing document.\n\nOperator repair for a document stuck at\n``pipeline_status=projection_complete`` with no chunks, the state left\nwhen background indexing is lost. Projection re-runs from the\ndocument's ``source_path`` within this call, so a source or adapter\nfailure is refused here. Indexing and abstraction then run as a\nbackground task, and the call returns without waiting for them.\n\nThe document can be read and patched throughout; only passage search\nand its abstract wait on the background task. To observe the outcome,\nwait for a terminal ``pipeline_status`` with\n``get_document``, as one bounded wait: ``abstraction_complete`` or\n``abstraction_skipped`` on success, ``failed`` with ``pipeline_error``\npopulated, or ``abstraction_interrupted``, which resumes after an\nedit, else at the next start. A run with a spent abstract\nallowance keeps the served abstract and says so in\n``abstraction_evidence`` coverage. A document left in\n``indexing_in_progress`` or\n``abstraction_in_progress`` after a process restart never reaches a\nterminal status on its own.\n\nRefused while the document is being ingested or recomputed. After a crash,\nfind the stuck documents with a catalog ``search`` filtered on\n``pipeline_status=projection_complete``, and re-issue this call\nagainst each.\n\nError modes:\n- ``invalid_vault_id`` (400)\n- ``vault_not_found`` (404)\n- ``invalid_document_id`` (400)\n- ``document_not_found`` (404)\n- ``adapter_not_found``, ``adapter_config_invalid``, ``source_unreadable`` (400)\n- ``source_file_not_found`` (404): the retained source no longer resolves\n- ``recompute_pipeline_already_in_flight`` (409): also when other work was\n  accepted after this call read the document; nothing changed, call again\n- ``processing_allowance_unavailable`` (409)\n- ``vault_migration_in_flight`` (409)\n- ``vault_source_store_refused`` (502) / ``vault_source_store_unavailable`` (503)\n",
+        "description": "Re-run the full ingestion pipeline against an existing document.\n\nOperator repair for a document stuck at\n``pipeline_status=projection_complete`` with no chunks, the state left\nwhen background indexing is lost. Projection re-runs from the\ndocument's ``source_path`` within this call, so a source or adapter\nfailure is refused here. Indexing and abstraction then run as a\nbackground task, and the call returns without waiting for them.\n\nThe document can be read and patched throughout; only passage search\nand its abstract wait on the background task. To observe the outcome,\nwait for a terminal ``pipeline_status`` with\n``get_document``, as one bounded wait: ``abstraction_complete`` or\n``abstraction_skipped`` on success, ``failed`` with ``pipeline_error``\npopulated, or ``abstraction_interrupted``, which resumes after an\nedit, else at the next start. A run with a spent abstract\nallowance keeps the served abstract and says so in\n``abstraction_evidence`` coverage. Server start-up resumes a document\nthat a restart left unfinished.\n\nRefused while the document is being ingested or recomputed.\n\nError modes:\n- ``invalid_vault_id`` (400)\n- ``vault_not_found`` (404)\n- ``invalid_document_id`` (400)\n- ``document_not_found`` (404)\n- ``adapter_not_found``, ``adapter_config_invalid``, ``source_unreadable`` (400)\n- ``source_file_not_found`` (404): the retained source no longer resolves\n- ``recompute_pipeline_already_in_flight`` (409): also when other work was\n  accepted after this call read the document; nothing changed, call again\n- ``processing_allowance_unavailable`` (409)\n- ``vault_migration_in_flight`` (409)\n- ``vault_source_store_refused`` (502) / ``vault_source_store_unavailable`` (503)\n",
         "inputSchema": {
           "additionalProperties": false,
           "properties": {
@@ -19165,6 +19259,49 @@
                 ],
                 "type": "object"
               },
+              "SupersessionCycleError": {
+                "additionalProperties": false,
+                "description": "The refusal envelope for this error code.",
+                "properties": {
+                  "detail": {
+                    "$ref": "#/$defs/SupersessionCycleErrorDetail"
+                  },
+                  "error": {
+                    "const": "supersession_cycle",
+                    "description": "Machine-readable error code selecting this envelope.",
+                    "type": "string"
+                  },
+                  "message": {
+                    "description": "Human-readable error description.",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "error",
+                  "message",
+                  "detail"
+                ],
+                "type": "object"
+              },
+              "SupersessionCycleErrorDetail": {
+                "additionalProperties": false,
+                "description": "Additional context for this refusal.",
+                "properties": {
+                  "predecessor_id": {
+                    "description": "Document the request would have superseded.",
+                    "type": "string"
+                  },
+                  "successor_id": {
+                    "description": "Document already in the predecessor's older version chain.",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "predecessor_id",
+                  "successor_id"
+                ],
+                "type": "object"
+              },
               "UndeclaredKeyError": {
                 "additionalProperties": false,
                 "description": "The refusal envelope for this error code.",
@@ -19484,6 +19621,7 @@
                 "statement_timeout": "#/$defs/StatementTimeoutError",
                 "supersede_target_not_active": "#/$defs/SupersedeTargetNotActiveError",
                 "supersedes_edge_exists": "#/$defs/SupersedesEdgeExistsError",
+                "supersession_cycle": "#/$defs/SupersessionCycleError",
                 "undeclared_key": "#/$defs/UndeclaredKeyError",
                 "unexpected_relocated_to": "#/$defs/UnexpectedRelocatedToError",
                 "unexpected_successor_id": "#/$defs/UnexpectedSuccessorIdError",
@@ -19557,6 +19695,9 @@
                 "$ref": "#/$defs/SupersedesEdgeExistsError"
               },
               {
+                "$ref": "#/$defs/SupersessionCycleError"
+              },
+              {
                 "$ref": "#/$defs/UndeclaredKeyError"
               },
               {
@@ -19579,7 +19720,7 @@
           "openWorldHint": false,
           "readOnlyHint": false
         },
-        "description": "Apply lifecycle state transitions to documents.\n\nAccepts per-item transition requests.\n``items=[{...}]`` is the single-transition form. This is the sole\nMCP entry point for lifecycle transitions.\n\nThe ``action`` vocabulary is vault-config-defined, not a fixed\nSAGE-wide set. Call with ``dry_run=true`` to learn it without\nwriting: an action the vault does not offer the document's doc_type\ncomes back as ``invalid_action`` carrying ``known_actions``, and a\nknown action illegal from the document's current state comes back as\n``invalid_lifecycle_transition`` carrying ``valid_actions``. For the\nfull (from_state, action, to_state, creates_edge, doc_types) table\nrather than either answer, read ``lifecycle.transitions`` in the\nvault config via ``get_vault_config``.\n\n**``supersede`` is the canonical atomic form for replacing one\ndocument with another:** it transitions the predecessor AND creates\nthe ``supersedes`` edge (new -> old) in one operation. ``relocate``\nis the origin half of a move to another vault.\n\nA non-terminal ``pipeline_status`` is not a refusal, on ``complete``\nor on any other action: the transition applies and the item's\n``warnings`` carries the pipeline-still-in-progress advisory.\n\n**The batch is NOT atomic.** Inspect each\n``BulkLifecycleItemResult.status`` and the aggregate\n``success_count`` / ``error_count``. Empty ``items`` is valid: empty\n``results``, all counts zero.\n\nPer-item error modes (inside the response envelope):\n``missing_document_identifier``, ``ambiguous_document_identifier``,\n``document_not_found``, ``invalid_action``,\n``invalid_lifecycle_transition``, ``missing_successor_id``,\n``missing_relocated_to``, ``unexpected_successor_id``,\n``unexpected_relocated_to``, ``relocated_to_provenance_mismatch``,\n``reserved_transition``, ``supersedes_edge_exists``, ``self_referential_edge``.\n\nError modes:\n- ``invalid_vault_id`` (400)\n- ``vault_not_found`` (404)\n- ``undeclared_key`` (400): ``detail.parameter`` locates the object\n- ``invalid_document_id`` (400)\n- ``invalid_sha256`` (400)\n",
+        "description": "Apply lifecycle state transitions to documents.\n\n``items=[{...}]`` is the single-transition form. This is the sole\nMCP entry point for lifecycle transitions.\n\nThe ``action`` vocabulary is vault-config-defined, not a fixed\nSAGE-wide set. Call with ``dry_run=true`` to learn it without\nwriting: an action the vault does not offer the document's doc_type\ncomes back as ``invalid_action`` carrying ``known_actions``, and a\nknown action illegal from the document's current state comes back as\n``invalid_lifecycle_transition`` carrying ``valid_actions``. For the\nfull (from_state, action, to_state, creates_edge, doc_types) table\nrather than either answer, read ``lifecycle.transitions`` in the\nvault config via ``get_vault_config``.\n\n**``supersede`` is the canonical atomic form for replacing one\ndocument with another:** it transitions the predecessor AND creates\nthe ``supersedes`` edge (new -> old) in one operation. ``relocate``\nis the origin half of a move to another vault.\n\nA non-terminal ``pipeline_status`` is not a refusal, on ``complete``\nor on any other action: the transition applies and the item's\n``warnings`` carries the pipeline-still-in-progress advisory.\n\n**The batch is NOT atomic.** Inspect each\n``BulkLifecycleItemResult.status`` and the aggregate\n``success_count`` / ``error_count``. Empty ``items`` is valid: empty\n``results``, all counts zero.\n\nPer-item error modes (inside the response envelope):\n``missing_document_identifier``, ``ambiguous_document_identifier``,\n``document_not_found``, ``invalid_action``,\n``invalid_lifecycle_transition``, ``missing_successor_id``,\n``missing_relocated_to``, ``unexpected_successor_id``,\n``unexpected_relocated_to``, ``relocated_to_provenance_mismatch``,\n``reserved_transition``, ``supersedes_edge_exists``, ``supersession_cycle``,\n``self_referential_edge``.\n\nError modes:\n- ``invalid_vault_id`` (400)\n- ``vault_not_found`` (404)\n- ``undeclared_key`` (400): ``detail.parameter`` locates the object\n- ``invalid_document_id`` (400)\n- ``invalid_sha256`` (400)\n",
         "inputSchema": {
           "additionalProperties": false,
           "properties": {
@@ -21146,7 +21287,7 @@
           "openWorldHint": false,
           "readOnlyHint": false
         },
-        "description": "Patch mutable metadata fields on documents.\n\nAccepts ``items`` as a list of per-item patch requests;\n``items=[{...}]`` is the single-document form.\n\nScalars use set-or-omit semantics: pass to set, omit to leave\nunchanged.\n\nEach successful per-item patch sets ``metadata_confirmed=true``; an\nitem carrying only ``document_id`` is a pure-confirmation flip, not a\nno-op. The ``doc_type`` value must be one this vault declares. Call\nwith ``dry_run=true`` to learn which without writing: an undeclared\nvalue comes back as ``invalid_doc_type`` carrying ``valid_types``,\nthe whole vocabulary, and a payload that fails a declared doc_type's\ntyped-metadata schema comes back as ``tier3_schema_violation``\ncarrying ``requirements``.\n\n**The batch is NOT atomic.** A per-item error surfaces in that\nitem's error envelope without rolling back other items; inspect each\n``BulkMetadataItemResult.status`` and ``success_count`` /\n``error_count``. Empty ``items`` is valid: empty ``results``, all\ncounts zero.\n\nPer-item error modes (inside the response envelope):\n``document_not_found`` (404); 400: ``invalid_doc_type``,\n``{field}_add_conflict`` / ``{field}_remove_conflict``,\n``tag_patch_overlap``, ``tier3_unset_conflict``,\n``tier3_patch_overlap``, ``patch_empty``, ``tier3_schema_violation``,\n``tier3_doc_type_change_stale_keys``; 409:\n``lifecycle_state_not_applicable``, ``stale_read``,\n``tier3_unique_constraint_violation``,\n``tier3_unique_constraint_inactive``.\n\nError modes:\n- ``invalid_vault_id`` (400)\n- ``vault_not_found`` (404)\n- 400: ``legacy_form``, ``invalid_document_id``, ``invalid_document_date``\n- ``undeclared_key`` (400): ``lifecycle_status`` is set with ``update_lifecycles``\n- ``invalid_parameter`` (422): a malformed item or ``response_mode``\n",
+        "description": "Patch mutable metadata fields on documents.\n\nAccepts ``items`` as a list of per-item patch requests;\n``items=[{...}]`` is the single-document form.\n\nScalars use set-or-omit semantics: pass to set, omit to leave\nunchanged.\n\nA changed title or tags match by keyword at once, but not by meaning\nuntil ``recompute_pipeline`` runs; until then ``passage_embeddings``\ncoverage lists ``document_title_not_embedded``.\n\nEach successful per-item patch sets ``metadata_confirmed=true``; an\nitem carrying only ``document_id`` is a pure-confirmation flip, not a\nno-op. The ``doc_type`` value must be one this vault declares. Call\nwith ``dry_run=true`` to learn which without writing: an undeclared\nvalue comes back as ``invalid_doc_type`` carrying ``valid_types``,\nthe whole vocabulary, and a payload that fails a declared doc_type's\ntyped-metadata schema comes back as ``tier3_schema_violation``\ncarrying ``requirements``.\n\n**The batch is NOT atomic.** A per-item error surfaces in that\nitem's error envelope without rolling back other items; inspect each\n``BulkMetadataItemResult.status`` and ``success_count`` /\n``error_count``. Empty ``items`` is valid: empty ``results``, all\ncounts zero.\n\nPer-item error modes (inside the response envelope):\n``document_not_found`` (404); 400: ``invalid_doc_type``,\n``{field}_add_conflict`` / ``{field}_remove_conflict``,\n``tag_patch_overlap``, ``tier3_unset_conflict``,\n``tier3_patch_overlap``, ``patch_empty``, ``tier3_schema_violation``,\n``tier3_doc_type_change_stale_keys``; 409:\n``lifecycle_state_not_applicable``, ``stale_read``,\n``tier3_unique_constraint_violation``,\n``tier3_unique_constraint_inactive``.\n\nError modes:\n- ``invalid_vault_id`` (400)\n- ``vault_not_found`` (404)\n- 400: ``legacy_form``, ``invalid_document_id``, ``invalid_document_date``\n- ``undeclared_key`` (400): ``lifecycle_status`` is set with ``update_lifecycles``\n- ``invalid_parameter`` (422): a malformed item or ``response_mode``\n",
         "inputSchema": {
           "additionalProperties": false,
           "properties": {
@@ -25397,7 +25538,7 @@
           "openWorldHint": false,
           "readOnlyHint": false
         },
-        "description": "Run the schema-migration surface's backfill and tier3-uniqueness scan.\n\n``columns_added`` is always empty (the schema is provisioned\nexternally).\n\n``backfills_applied`` names each data backfill that changed\nsomething. They clear a recovered failure's stale\n``pipeline_error``, reduce a stored ``source_path`` to the plain\nform ingest records (each rewrite in ``source_paths_normalized``; a\npath leaving the source tree is left as is), bring passages and keyword\nvectors to the current shape, and drop retired tables and indexes.\nTwo backfills read sources: the heading backfill, and one marking\nan ``abstraction_skipped`` document with no passages whose source\nprojects no text, so ``recompute_deferred_vault_abstracts`` reports\nit ``no_readable_text``, not failed. A document a backfill cannot repair\n(source changed, unreadable, or now with text) is listed once in\n``documents_not_repaired`` and not reread until its source is\nrestored. Nothing is re-abstracted; only rewritten documents are\nre-embedded.\n\nIdempotent: a re-call with nothing to repair reports empty\nlists, except ``tier3_uniqueness_activations``, which\nre-lists each clean declaration.\n\n**The passage-structure backfill is expensive, exclusive and\none-time:** minutes at tens of thousands of passages.\n\nRefused while ingest, reabstract or recompute is queued or\nrunning, and refuses them meanwhile (this process only). A run\noutlives its caller: poll ``get_vault_stats`` for\n``migration_started_at``; a re-call starts a new run.\n\ntier3 uniqueness: each ``unique_keys`` declaration in vault config\nwhose data is clean gets a partial UNIQUE index, listed in\n``tier3_uniqueness_activations``; a violated one is recorded in\n``tier3_uniqueness_collisions`` and not activated, and a previously\nclean index is preserved. **Inspect both fields** on every call.\n\nError modes:\n- ``invalid_vault_id`` (400)\n- ``vault_not_found`` (404)\n- ``pipeline_work_in_flight`` (409): retry once it has drained\n- ``vault_migration_in_flight`` (409): another ``migrate_vault`` is running\n",
+        "description": "Run the schema-migration surface's backfill and tier3-uniqueness scan.\n\n``columns_added`` is always empty (the schema is provisioned\nexternally).\n\n``backfills_applied`` names each data backfill that changed\nsomething. They clear a recovered failure's stale\n``pipeline_error``, reduce a stored ``source_path`` to the plain\nform ingest records (each rewrite in ``source_paths_normalized``; a\npath leaving the source tree is left as is), bring passages and keyword\nvectors to the current shape, and drop retired tables and indexes.\nTwo backfills read sources: the heading backfill, and one marking\nan ``abstraction_skipped`` document with no passages whose source\nprojects no text, so ``recompute_deferred_vault_abstracts`` reports\nit ``no_readable_text``, not failed. A document a backfill cannot repair\n(source changed, unreadable, or now with text) is listed once in\n``documents_not_repaired`` and not reread until its source is\nrestored. Nothing is re-abstracted; only rewritten documents are\nre-embedded.\n\nIdempotent: a re-call with nothing to repair reports empty\nlists, except ``tier3_uniqueness_activations``, which\nre-lists each clean declaration.\n\n**The passage-structure backfill is expensive, exclusive and\none-time:** minutes at tens of thousands of passages.\n\nRefused while pipeline work or a restore is queued or\nrunning, and refuses them meanwhile (this process only). A run\noutlives its caller: poll ``get_vault_stats`` for\n``migration_started_at``; a re-call starts a new run.\n\ntier3 uniqueness: each ``unique_keys`` declaration in vault config\nwhose data is clean gets a partial UNIQUE index, listed in\n``tier3_uniqueness_activations``; a violated one is recorded in\n``tier3_uniqueness_collisions`` and not activated, and a previously\nclean index is preserved. **Inspect both fields** on every call.\n\nError modes:\n- ``invalid_vault_id`` (400)\n- ``vault_not_found`` (404)\n- ``pipeline_work_in_flight`` (409): retry once drained\n- ``vault_migration_in_flight`` (409): another ``migrate_vault`` is running\n",
         "inputSchema": {
           "additionalProperties": false,
           "properties": {
@@ -27411,6 +27552,44 @@
                 ],
                 "type": "object"
               },
+              "PipelineWorkInFlightError": {
+                "additionalProperties": false,
+                "description": "The refusal envelope for this error code.",
+                "properties": {
+                  "detail": {
+                    "$ref": "#/$defs/PipelineWorkInFlightErrorDetail"
+                  },
+                  "error": {
+                    "const": "pipeline_work_in_flight",
+                    "description": "Machine-readable error code selecting this envelope.",
+                    "type": "string"
+                  },
+                  "message": {
+                    "description": "Human-readable error description.",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "error",
+                  "message",
+                  "detail"
+                ],
+                "type": "object"
+              },
+              "PipelineWorkInFlightErrorDetail": {
+                "additionalProperties": false,
+                "description": "Additional context for this refusal.",
+                "properties": {
+                  "vault_id": {
+                    "description": "Vault id.",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "vault_id"
+                ],
+                "type": "object"
+              },
               "StatementTimeoutError": {
                 "additionalProperties": false,
                 "description": "The refusal envelope for this error code.",
@@ -27668,6 +27847,7 @@
                 "internal_error": "#/$defs/InternalErrorError",
                 "invalid_parameter": "#/$defs/InvalidParameterError",
                 "invalid_vault_id": "#/$defs/InvalidVaultIdError",
+                "pipeline_work_in_flight": "#/$defs/PipelineWorkInFlightError",
                 "statement_timeout": "#/$defs/StatementTimeoutError",
                 "unknown_parameter": "#/$defs/UnknownParameterError",
                 "vault_config_validation_error": "#/$defs/VaultConfigValidationErrorError",
@@ -27686,6 +27866,9 @@
               },
               {
                 "$ref": "#/$defs/InvalidVaultIdError"
+              },
+              {
+                "$ref": "#/$defs/PipelineWorkInFlightError"
               },
               {
                 "$ref": "#/$defs/StatementTimeoutError"
@@ -27713,7 +27896,7 @@
           "openWorldHint": false,
           "readOnlyHint": false
         },
-        "description": "Reload a vault by closing its current services and reinitializing.\n\nReload reads the vault's stored PostgreSQL configuration. Use it\nwhen another process has committed a configuration that the current\nservices have yet to load. An injected configuration is reused, and\nstack-wide configuration is read only at process start.\n\nThe reload builds the new services before tearing down the old ones.\nIf construction fails, the error is returned and the vault keeps\nserving from its existing services, so the call can be retried once\nthe cause is addressed. Abstraction work in flight does not survive a\nsuccessful reload: a document being abstracted or waiting to be\nsettles at ``abstraction_interrupted``, and nothing re-runs it until\nthe next server start.\n\n``document_count`` spans every lifecycle state, including archived\npredecessors -- it says how much a vault holds, not how much of it is\ncurrent; ``get_vault_stats`` gives the per-state breakdown. It is\nnull, never zero, when the count could not be read after the reload\nsucceeded: the reload is still reported, and the null says the count\nis unknown rather than the vault empty.\n\nError modes:\n- ``invalid_vault_id`` (400)\n- ``vault_not_found`` (404)\n- ``vault_config_validation_error`` (400): the stored configuration\n  failed validation; ``detail.errors`` names each problem\n- ``vault_migration_in_flight`` (409): ``migrate_vault`` is running\n",
+        "description": "Reload a vault by closing its current services and reinitializing.\n\nReload reads the vault's stored PostgreSQL configuration. Use it\nwhen another process has committed a configuration that the current\nservices have yet to load. An injected configuration is reused, and\nstack-wide configuration is read only at process start.\n\nThe reload builds the new services before tearing down the old ones.\nIf construction fails, the error is returned and the vault keeps\nserving from its existing services, so the call can be retried once\nthe cause is addressed. Abstraction work in flight does not survive a\nsuccessful reload: a document being abstracted or waiting to be\nsettles at ``abstraction_interrupted``, and nothing re-runs it until\nthe next server start.\n\n``document_count`` spans every lifecycle state, including archived\npredecessors -- it says how much a vault holds, not how much of it is\ncurrent; ``get_vault_stats`` gives the per-state breakdown. It is\nnull, never zero, when the count could not be read after the reload\nsucceeded: the reload is still reported, and the null says the count\nis unknown rather than the vault empty.\n\nError modes:\n- ``invalid_vault_id`` (400)\n- ``vault_not_found`` (404)\n- ``vault_config_validation_error`` (400): stored configuration failed validation\n- ``vault_migration_in_flight``, ``pipeline_work_in_flight`` (409): a migration, ingest,\n  recompute or restore runs\n",
         "inputSchema": {
           "additionalProperties": false,
           "properties": {
@@ -28494,6 +28677,49 @@
                 ],
                 "type": "object"
               },
+              "VaultMigrationInFlightError": {
+                "additionalProperties": false,
+                "description": "The refusal envelope for this error code.",
+                "properties": {
+                  "detail": {
+                    "$ref": "#/$defs/VaultMigrationInFlightErrorDetail"
+                  },
+                  "error": {
+                    "const": "vault_migration_in_flight",
+                    "description": "Machine-readable error code selecting this envelope.",
+                    "type": "string"
+                  },
+                  "message": {
+                    "description": "Human-readable error description.",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "error",
+                  "message",
+                  "detail"
+                ],
+                "type": "object"
+              },
+              "VaultMigrationInFlightErrorDetail": {
+                "additionalProperties": false,
+                "description": "Additional context for this refusal.",
+                "properties": {
+                  "start_time": {
+                    "description": "Start time.",
+                    "type": "string"
+                  },
+                  "vault_id": {
+                    "description": "Vault id.",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "vault_id",
+                  "start_time"
+                ],
+                "type": "object"
+              },
               "VaultNotFoundError": {
                 "additionalProperties": false,
                 "description": "The refusal envelope for this error code.",
@@ -28694,6 +28920,7 @@
                 "transfer_not_staged": "#/$defs/TransferNotStagedError",
                 "transfer_token_invalid": "#/$defs/TransferTokenInvalidError",
                 "unknown_parameter": "#/$defs/UnknownParameterError",
+                "vault_migration_in_flight": "#/$defs/VaultMigrationInFlightError",
                 "vault_not_found": "#/$defs/VaultNotFoundError",
                 "vault_source_path_refused": "#/$defs/VaultSourcePathRefusedError",
                 "vault_source_store_refused": "#/$defs/VaultSourceStoreRefusedError",
@@ -28757,6 +28984,9 @@
                 "$ref": "#/$defs/UnknownParameterError"
               },
               {
+                "$ref": "#/$defs/VaultMigrationInFlightError"
+              },
+              {
                 "$ref": "#/$defs/VaultNotFoundError"
               },
               {
@@ -28776,7 +29006,7 @@
           "openWorldHint": false,
           "readOnlyHint": false
         },
-        "description": "Repair a document's retained source file by writing delivered bytes back over it.\n\nThe repair counterpart of ``verify_vault_source_files``. Re-ingesting\ncannot stand in: it would home the document at a second path and\nleave the damaged copy in place. This writes to the path the document\nrecord already names. The target is resolved from the delivered\nbytes' digest, so ``document_id`` is normally unnecessary.\n\nWrites nothing when the retained copy already hashes to its recorded\ndigest, returning ``status: already_intact``. A recorded path that is\na *link*, or that resolves *outside* the vault's source tree, is\nnever reported that way: the write is refused\n(``vault_source_path_refused``). Remove the link or re-point the path,\nthen re-run.\n\n``status: restored`` does not by itself mean the record matches: it\nmatches when ``stored_content_hash`` equals ``expected_content_hash``.\n``record_refreshed`` false means the recorded digest was left alone:\nit follows the store only where the store demonstrably rewrote the\nbytes. ``provenance_verified`` false means nothing on the record could\nconfirm the delivered bytes.\n\nTwo-phase when the server cannot read the caller's filesystem: an\nabsolute ``source`` returns an upload recipe (``status:\nupload_required``), the caller's environment delivers the bytes, and\nthe call is repeated with the recipe's token as ``transfer_token``.\n\nError modes:\n- 400: ``invalid_vault_id``, ``invalid_document_id``, ``invalid_sha256``\n- 400: ``ambiguous_ingest_source``, ``missing_ingest_source``\n- 400: ``restore_source_not_absolute``, ``restore_provenance_mismatch``\n- 400: ``source_digest_mismatch``, ``vault_source_path_refused``\n- ``vault_not_found`` (404)\n- 404: ``document_not_found``, ``source_file_not_found``, ``restore_target_unresolved``\n- 409: ``transfer_not_staged``\n- 410: ``transfer_token_invalid``\n- 500: ``transfer_endpoint_not_configured``\n- 502: ``vault_source_store_refused``\n- 503: ``vault_source_store_unavailable``\n",
+        "description": "Repair a document's retained source file by writing delivered bytes back over it.\n\nThe repair counterpart of ``verify_vault_source_files``. Re-ingesting\ncannot stand in: it would home the document at a second path and\nleave the damaged copy in place. This writes to the path the document\nrecord already names. The target is resolved from the delivered\nbytes' digest, so ``document_id`` is normally unnecessary.\n\nWrites nothing when the retained copy already hashes to its recorded\ndigest, returning ``status: already_intact``. A recorded path that is\na *link*, or that resolves *outside* the vault's source tree, is\nnever reported that way: the write is refused\n(``vault_source_path_refused``). Remove the link or re-point the path,\nthen re-run.\n\n``status: restored`` does not by itself mean the record matches: it\nmatches when ``stored_content_hash`` equals ``expected_content_hash``.\n``record_refreshed`` false means the recorded digest was left alone:\nit follows the store only where the store demonstrably rewrote the\nbytes. ``provenance_verified`` false means nothing on the record could\nconfirm the delivered bytes.\n\nTwo-phase when the server cannot read the caller's filesystem: an\nabsolute ``source`` returns an upload recipe (``status:\nupload_required``), the caller's environment delivers the bytes, and\nthe call is repeated with the recipe's token as ``transfer_token``.\n\nError modes:\n- 400: ``invalid_vault_id``, ``invalid_document_id``, ``invalid_sha256``\n- 400: ``ambiguous_ingest_source``, ``missing_ingest_source``\n- 400: ``restore_source_not_absolute``, ``restore_provenance_mismatch``\n- 400: ``source_digest_mismatch``, ``vault_source_path_refused``\n- ``vault_not_found`` (404)\n- 404: ``document_not_found``, ``source_file_not_found``, ``restore_target_unresolved``\n- 409: ``transfer_not_staged``, ``vault_migration_in_flight``\n- 410: ``transfer_token_invalid``\n- 500: ``transfer_endpoint_not_configured``\n- 502: ``vault_source_store_refused``\n- 503: ``vault_source_store_unavailable``\n",
         "inputSchema": {
           "additionalProperties": false,
           "properties": {
@@ -29106,6 +29336,44 @@
                 "required": [
                   "vault_id",
                   "expected"
+                ],
+                "type": "object"
+              },
+              "PipelineWorkInFlightError": {
+                "additionalProperties": false,
+                "description": "The refusal envelope for this error code.",
+                "properties": {
+                  "detail": {
+                    "$ref": "#/$defs/PipelineWorkInFlightErrorDetail"
+                  },
+                  "error": {
+                    "const": "pipeline_work_in_flight",
+                    "description": "Machine-readable error code selecting this envelope.",
+                    "type": "string"
+                  },
+                  "message": {
+                    "description": "Human-readable error description.",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "error",
+                  "message",
+                  "detail"
+                ],
+                "type": "object"
+              },
+              "PipelineWorkInFlightErrorDetail": {
+                "additionalProperties": false,
+                "description": "Additional context for this refusal.",
+                "properties": {
+                  "vault_id": {
+                    "description": "Vault id.",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "vault_id"
                 ],
                 "type": "object"
               },
@@ -29481,6 +29749,7 @@
                 "internal_error": "#/$defs/InternalErrorError",
                 "invalid_parameter": "#/$defs/InvalidParameterError",
                 "invalid_vault_id": "#/$defs/InvalidVaultIdError",
+                "pipeline_work_in_flight": "#/$defs/PipelineWorkInFlightError",
                 "stale_vault_config": "#/$defs/StaleVaultConfigError",
                 "statement_timeout": "#/$defs/StatementTimeoutError",
                 "tier3_unique_activation_blocked": "#/$defs/Tier3UniqueActivationBlockedError",
@@ -29510,6 +29779,9 @@
               },
               {
                 "$ref": "#/$defs/InvalidVaultIdError"
+              },
+              {
+                "$ref": "#/$defs/PipelineWorkInFlightError"
               },
               {
                 "$ref": "#/$defs/StaleVaultConfigError"
@@ -29543,7 +29815,7 @@
           "openWorldHint": false,
           "readOnlyHint": false
         },
-        "description": "Update vault configuration at the section level. Replace complete sections.\nOmit any section to preserve it. For edge_type_registry, null is invalid.\nFor other sections, null also preserves the section.\nSupply entries to replace the set. Empty entries requests removal of all\nauxiliary types. A vault section must include the current vault.id,\nwhich cannot change.\n\nForce permits removing a doc_type or lifecycle state that still has documents.\nUses block auxiliary type removal and policy replacement even with force.\nStale versions also block writes.\nA preview reports these findings as warnings. config_version identifies the\ncommitted configuration or the stored configuration on a preview.\nUnique keys take effect before return. tier3_uniqueness_collisions names\nunenforced entries.\n\nError modes:\n- ``invalid_vault_id`` (400)\n- ``vault_not_found`` (404)\n- ``vault_config_validation_error`` (400): invalid configuration or version\n- ``stale_vault_config`` (409): configuration version changed\n- ``edge_type_in_use`` (409): removing a referenced auxiliary type\n- ``edge_type_policy_change_refused`` (409): replacing its policy while in use\n- ``destructive_config_change`` (409): an in-use doc_type or state needs force\n- ``tier3_unique_activation_blocked`` (409): a unique_keys collision\n- ``vault_migration_in_flight`` (409): preview still answers\n",
+        "description": "Update vault configuration at the section level. Replace complete sections.\nOmit any section to preserve it. For edge_type_registry, null is invalid.\nFor other sections, null also preserves the section.\nSupply entries to replace the set. Empty entries requests removal of all\nauxiliary types. A vault section must include the current vault.id,\nwhich cannot change.\n\nForce permits removing a doc_type or lifecycle state that still has documents.\nUses block auxiliary type removal and policy replacement even with force.\nStale versions also block writes.\nA preview reports these findings as warnings. config_version identifies the\ncommitted configuration or the stored configuration on a preview.\nUnique keys take effect before return. tier3_uniqueness_collisions names\nunenforced entries.\n\nError modes:\n- ``invalid_vault_id`` (400)\n- ``vault_not_found`` (404)\n- ``vault_config_validation_error`` (400): invalid configuration or version\n- ``stale_vault_config`` (409): version changed\n- ``edge_type_in_use`` (409): removing a referenced type\n- ``edge_type_policy_change_refused`` (409): replacing its policy while in use\n- ``destructive_config_change`` (409): in-use doc_type or state needs force\n- ``tier3_unique_activation_blocked`` (409): unique_keys collision\n- ``vault_migration_in_flight``, ``pipeline_work_in_flight`` (409): preview still answers\n",
         "inputSchema": {
           "additionalProperties": false,
           "properties": {

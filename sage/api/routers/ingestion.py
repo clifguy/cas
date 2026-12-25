@@ -8,6 +8,7 @@ runs the three-phase batch pipeline server-side, streaming SSE progress.
 from fastapi import APIRouter, Depends, File, Form, UploadFile
 from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import ValidationError
+from starlette.background import BackgroundTask
 
 from sage.api.dependencies import get_ingestion_service, get_vault_id, get_vault_services
 from sage.api.errors import (
@@ -36,6 +37,7 @@ from sage.models.schemas import (
 from sage.models.wire import to_wire
 from sage.services.batch_ingest_stream import UploadedFile, stream_uploaded_batch_ingest
 from sage.services.ingestion import IngestionService
+from sage.services.streamed_run import close_stream
 
 router = APIRouter(route_class=WireRoute, tags=["Ingestion"])
 
@@ -153,8 +155,8 @@ def _codes_and_tags_conflict(
             "`expected_head_version` was supplied without "
             "`predecessor_id`. The token is bound to the chain head "
             "identified by the predecessor (CAS-ADR-038 Primitive C).\n\n"
-            "`invalid_doc_type`: `metadata.doc_type` names a value the "
-            "vault does not declare. Detail carries `doc_type` and "
+            "`invalid_doc_type`: `metadata.doc_type` is empty or names a value "
+            "the vault does not declare. Detail carries `doc_type` and "
             "`valid_types`, the whole vocabulary. Scoped to the "
             "caller-named value: omitting the field, inheriting a "
             "predecessor's value, and a filename-inferred value are all "
@@ -164,7 +166,12 @@ def _codes_and_tags_conflict(
             "payload failed validation. Detail carries `doc_type`, "
             "`path`, `message`, `instance`, and `requirements` -- the "
             "doc_type's declared and required field names, unique keys "
-            "and permitted source types.\n\n"
+            "and permitted source types. A `force: true` re-ingest that "
+            "changes the document's doc_type and supplies no "
+            "`tier3_metadata` is refused the same way when the stored typed "
+            "metadata, with any field the filename supplies, does not fit "
+            "the new type. A dry run judges the stored metadata alone, so it "
+            "can refuse a change the real run accepts.\n\n"
             "`relocated_from_provenance_mismatch`: `relocated_from` names "
             "a source content hash this vault will not record for the "
             "source. The pointer names the bytes that travelled between "
@@ -192,13 +199,20 @@ def _codes_and_tags_conflict(
             "resident source no document here records, since there is no "
             "digest to hold the declaration to. Checked before the source is "
             "retained, so a refused call leaves no copy behind, and a "
-            "redeemed `transfer_token` stays redeemable.",
+            "redeemed `transfer_token` stays redeemable. Also returned when "
+            "the source file changed while it was being ingested: "
+            "`declared_sha256` is then the digest it had at first, and nothing "
+            "was ingested. Repeat the call once the file is no longer being "
+            "written.",
         ),
         404: {
             "model": ErrorResponse,
             "description": (
                 "`source_file_not_found`: `source` does not resolve to a readable file on disk.\n\n"
-                "`document_not_found`: `predecessor_id` names no document in the vault.\n\n"
+                "`document_not_found`: `predecessor_id` names no document in the vault, and "
+                "nothing is created. It can also mean that the document went missing while the "
+                "call ran: the one a `force: true` re-ingest had selected to reuse, and none is "
+                "created in its place, or a new one removed just after it was stored.\n\n"
                 "`vault_not_found`: no vault registered with that id; `detail.available_vaults` "
                 "lists the registered vaults."
             ),
@@ -259,15 +273,18 @@ def _codes_and_tags_conflict(
                 "`source_type`.\n\n"
                 "`processing_allowance_unavailable`: `force: true` and the "
                 "document's embedding or abstract allowance was opened for another "
-                "adapter version, vault default configuration or limit. The document is "
+                "adapter version, vault default configuration or limit, judged as the document "
+                "is when the call writes it. The document's content and metadata are "
                 "unchanged; `recompute_pipeline` with a `reprocessing_decision` "
-                "continues. A `config` with another effect is not refused: it opens a fresh "
-                "allowance. Detail carries `document_id`, `allowance` and "
-                "`reason`.\n\n"
+                "continues. A `config` with another effect opens one fresh "
+                "allowance for the call; it is refused only if other work then takes "
+                "the document under another configuration. Detail carries "
+                "`document_id`, `allowance` and `reason`.\n\n"
                 "`lifecycle_state_not_applicable`: `force: true` would change "
                 "the existing document's `doc_type` while it holds a lifecycle "
                 "state whose `doc_types` excludes the new doc_type; transition "
-                "it to a state the new doc_type holds first.\n\n"
+                "it to a state the new doc_type holds first. Both are read as the call "
+                "writes the document.\n\n"
                 "`supersede_target_not_active`: `predecessor_id` was set but "
                 "the vault's lifecycle transition table does not permit "
                 "`supersede` from the predecessor's current state. Detail "
@@ -303,6 +320,11 @@ def _codes_and_tags_conflict(
                 "after the update, the message names the reused document and "
                 "`recompute_pipeline` to finish its pipeline. `existing_edge_id` "
                 "identifies the edge at lookup and is null if absent.\n\n"
+                "`supersession_cycle`: forced re-ingest names a predecessor that "
+                "already supersedes the reused document, directly or through other "
+                "versions. When the refusal follows the update of the reused "
+                "document, the message names that document and "
+                "`recompute_pipeline`.\n\n"
                 "`stale_chain_head`: `expected_head_version` was supplied "
                 "and did not match the predecessor's current version at "
                 "the check. Forced reuse checks once before the document update. "
@@ -340,12 +362,11 @@ def _codes_and_tags_conflict(
         },
         422: invalid_parameter_422(
             extra=(
-                "Ingestion failure. The source adapter could not produce a "
-                "valid projection (unsupported format, corrupt content).\n\n"
                 "`invalid_parameter`: `metadata` supplies both `codes` and "
-                "`tags`, which set the same field. `detail.parameter` locates "
-                "it at `metadata.tags` and `detail.constraint` states the "
-                "rule. No document is created."
+                "`tags`, which set the same field, or a list under any other "
+                "key. `detail.parameter` locates it, at `metadata.tags` or at "
+                "that key, and `detail.constraint` states the rule. No document "
+                "is created."
             ),
         ),
         500: {
@@ -371,7 +392,9 @@ def _codes_and_tags_conflict(
                 "`vault_source_store_unavailable`: the vault-source store declined to "
                 "serve the operation just now -- throttling, a transient backend "
                 "signal, an upload session it expired. The same request may succeed "
-                "on a later attempt."
+                "on a later attempt. A `force: true` re-ingest also answers this when other "
+                "work on the document was accepted before each of its writes: the document's "
+                "content and metadata were not changed, and the same call may be retried."
             ),
         },
     },
@@ -414,7 +437,10 @@ async def ingest(
                 "``IngestPreview`` in ``previews`` per file that would have "
                 "been ingested; a file that would have been refused appears "
                 "in ``errors`` instead, so the two lists together account "
-                "for the batch."
+                "for the batch. A quiet stream carries a comment line about "
+                "every 15 seconds. If the client goes away, the file in "
+                "progress finishes, no other is started, and the stored "
+                "files are linked if the request asked for links."
             ),
         },
         400: boundary_400(
@@ -479,8 +505,10 @@ async def bulk_ingest_document_upload(
     an empty upload, invalid ``metadata`` JSON, or a metadata/file-count
     mismatch all raise BEFORE the ``StreamingResponse`` is constructed, so
     the client receives an ``application/json`` error envelope rather than a
-    started 200 stream. Staged files are removed in a ``finally`` once the
-    stream is exhausted.
+    started 200 stream. Staged files are removed when the run ends. A
+    client that goes away first does not cut the run off: the file in progress
+    finishes, no other is started, and the stored files are linked if the
+    request asked for links.
 
     A dry run changes none of that: the envelope is validated and the vault
     resolved on the same terms, the bytes are staged and evaluated, and the
@@ -533,14 +561,16 @@ async def bulk_ingest_document_upload(
         )
         for index, (upload, meta) in enumerate(zip(files, envelope.files))
     ]
+    stream = stream_uploaded_batch_ingest(
+        uploads,
+        services,
+        infer_edges=envelope.infer_edges,
+        needs_review=envelope.needs_review,
+        dry_run=envelope.dry_run,
+        agent=envelope.agent,
+    )
     return StreamingResponse(
-        stream_uploaded_batch_ingest(
-            uploads,
-            services,
-            infer_edges=envelope.infer_edges,
-            needs_review=envelope.needs_review,
-            dry_run=envelope.dry_run,
-            agent=envelope.agent,
-        ),
+        stream,
         media_type="text/event-stream",
+        background=BackgroundTask(close_stream, stream),
     )

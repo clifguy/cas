@@ -104,6 +104,9 @@ class _FakeIngestionService:
     def refuse_during_migration(self) -> None:
         """No migration runs on a fake vault."""
 
+    def refuse_replacement(self) -> None:
+        """No migration runs on a fake vault."""
+
 
 class _FakeServices:
     """Minimal SAGEServices stand-in covering every attribute touched by
@@ -119,6 +122,7 @@ class _FakeServices:
         self.config = config
         self.graph_store = _FakeGraphStore()
         self.ingestion_service = _FakeIngestionService()
+        self.streamed_runs = set()
         self.tier3_uniqueness_collisions: list = []
         self.tier3_uniqueness_activations: list = []
         self.timing_thread = None

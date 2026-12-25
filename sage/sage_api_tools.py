@@ -869,7 +869,7 @@ def register_sage_tools(
         ``abstraction_interrupted`` (resumes after an edit, else at restart).
 
         Metadata is caller-authoritative. ``dry_run=true`` previews the
-        call, persisting nothing.
+        call.
 
         Error modes:
         - ``vault_not_found`` (404)
@@ -890,7 +890,7 @@ def register_sage_tools(
           ``identical_content_supersede``, ``stale_chain_head``,
           ``tier3_unique_constraint_inactive``, ``transfer_not_staged``,
           ``tier3_unique_constraint_violation``, ``reserved_transition``,
-          ``supersedes_edge_exists``,
+          ``supersedes_edge_exists``, ``supersession_cycle``,
           ``vault_migration_in_flight``
         - 410: ``transfer_token_invalid``
         - 422: ``invalid_parameter``
@@ -1125,7 +1125,6 @@ def register_sage_tools(
     ) -> dict:
         """Apply lifecycle state transitions to documents.
 
-        Accepts per-item transition requests.
         ``items=[{...}]`` is the single-transition form. This is the sole
         MCP entry point for lifecycle transitions.
 
@@ -1159,7 +1158,8 @@ def register_sage_tools(
         ``invalid_lifecycle_transition``, ``missing_successor_id``,
         ``missing_relocated_to``, ``unexpected_successor_id``,
         ``unexpected_relocated_to``, ``relocated_to_provenance_mismatch``,
-        ``reserved_transition``, ``supersedes_edge_exists``, ``self_referential_edge``.
+        ``reserved_transition``, ``supersedes_edge_exists``, ``supersession_cycle``,
+        ``self_referential_edge``.
 
         Error modes:
         - ``invalid_vault_id`` (400)
@@ -1234,7 +1234,7 @@ def register_sage_tools(
           ``edge_anchor_policy_violation``, ``retract_target_not_edge``, ``merged_from_validation``,
           ``synced_from_inapplicable_edge_type``
         - 404: ``document_not_found``, ``synced_from_version_not_in_source_chain``
-        - 409: ``retired_edge_type``
+        - 409: ``retired_edge_type``, ``supersession_cycle``
 
         Error modes:
         - ``vault_not_found`` (404)
@@ -1280,6 +1280,10 @@ def register_sage_tools(
 
         Scalars use set-or-omit semantics: pass to set, omit to leave
         unchanged.
+
+        A changed title or tags match by keyword at once, but not by meaning
+        until ``recompute_pipeline`` runs; until then ``passage_embeddings``
+        coverage lists ``document_title_not_embedded``.
 
         Each successful per-item patch sets ``metadata_confirmed=true``; an
         item carrying only ``document_id`` is a pure-confirmation flip, not a
@@ -2232,12 +2236,12 @@ def register_sage_tools(
         - ``invalid_vault_id`` (400)
         - ``vault_not_found`` (404)
         - ``vault_config_validation_error`` (400): invalid configuration or version
-        - ``stale_vault_config`` (409): configuration version changed
-        - ``edge_type_in_use`` (409): removing a referenced auxiliary type
+        - ``stale_vault_config`` (409): version changed
+        - ``edge_type_in_use`` (409): removing a referenced type
         - ``edge_type_policy_change_refused`` (409): replacing its policy while in use
-        - ``destructive_config_change`` (409): an in-use doc_type or state needs force
-        - ``tier3_unique_activation_blocked`` (409): a unique_keys collision
-        - ``vault_migration_in_flight`` (409): preview still answers
+        - ``destructive_config_change`` (409): in-use doc_type or state needs force
+        - ``tier3_unique_activation_blocked`` (409): unique_keys collision
+        - ``vault_migration_in_flight``, ``pipeline_work_in_flight`` (409): preview still answers
         """
         from sage.services.vault_config import config_update_request_refusal
 
@@ -2566,10 +2570,7 @@ def register_sage_tools(
         or an artifact rewrite superseded the attempt. After an edit it resumes
         at once, else at the next start.
         Refused while the document is being ingested or recomputed.
-        A document left at ``abstraction_in_progress`` after a restart never
-        reaches a terminal status: find it via ``search(mode="catalog",
-        filters={"pipeline_status": "abstraction_in_progress"})`` and re-issue
-        ``recompute_abstract``.
+        Server start-up resumes a document that a restart left unfinished.
 
         Error modes:
         - ``invalid_vault_id`` (400)
@@ -2621,15 +2622,10 @@ def register_sage_tools(
         populated, or ``abstraction_interrupted``, which resumes after an
         edit, else at the next start. A run with a spent abstract
         allowance keeps the served abstract and says so in
-        ``abstraction_evidence`` coverage. A document left in
-        ``indexing_in_progress`` or
-        ``abstraction_in_progress`` after a process restart never reaches a
-        terminal status on its own.
+        ``abstraction_evidence`` coverage. Server start-up resumes a document
+        that a restart left unfinished.
 
-        Refused while the document is being ingested or recomputed. After a crash,
-        find the stuck documents with a catalog ``search`` filtered on
-        ``pipeline_status=projection_complete``, and re-issue this call
-        against each.
+        Refused while the document is being ingested or recomputed.
 
         Error modes:
         - ``invalid_vault_id`` (400)
@@ -2711,7 +2707,7 @@ def register_sage_tools(
         **The passage-structure backfill is expensive, exclusive and
         one-time:** minutes at tens of thousands of passages.
 
-        Refused while ingest, reabstract or recompute is queued or
+        Refused while pipeline work or a restore is queued or
         running, and refuses them meanwhile (this process only). A run
         outlives its caller: poll ``get_vault_stats`` for
         ``migration_started_at``; a re-call starts a new run.
@@ -2725,7 +2721,7 @@ def register_sage_tools(
         Error modes:
         - ``invalid_vault_id`` (400)
         - ``vault_not_found`` (404)
-        - ``pipeline_work_in_flight`` (409): retry once it has drained
+        - ``pipeline_work_in_flight`` (409): retry once drained
         - ``vault_migration_in_flight`` (409): another ``migrate_vault`` is running
         """
         try:
@@ -2892,7 +2888,7 @@ def register_sage_tools(
         - 400: ``source_digest_mismatch``, ``vault_source_path_refused``
         - ``vault_not_found`` (404)
         - 404: ``document_not_found``, ``source_file_not_found``, ``restore_target_unresolved``
-        - 409: ``transfer_not_staged``
+        - 409: ``transfer_not_staged``, ``vault_migration_in_flight``
         - 410: ``transfer_token_invalid``
         - 500: ``transfer_endpoint_not_configured``
         - 502: ``vault_source_store_refused``
@@ -3054,9 +3050,9 @@ def register_sage_tools(
         Error modes:
         - ``invalid_vault_id`` (400)
         - ``vault_not_found`` (404)
-        - ``vault_config_validation_error`` (400): the stored configuration
-          failed validation; ``detail.errors`` names each problem
-        - ``vault_migration_in_flight`` (409): ``migrate_vault`` is running
+        - ``vault_config_validation_error`` (400): stored configuration failed validation
+        - ``vault_migration_in_flight``, ``pipeline_work_in_flight`` (409): a migration, ingest,
+          recompute or restore runs
         """
         try:
             vault_id = _VAULT_ID_ADAPTER.validate_python(vault_id)

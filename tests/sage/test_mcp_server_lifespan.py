@@ -59,6 +59,9 @@ class _FakeIngestionService:
     def refuse_during_migration(self) -> None:
         """No migration runs on a fake vault."""
 
+    def refuse_replacement(self) -> None:
+        """No migration runs on a fake vault."""
+
 
 class _FakeServices:
     def __init__(self, config: VaultConfig) -> None:

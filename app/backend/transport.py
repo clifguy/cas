@@ -111,12 +111,15 @@ class SageTransport(ABC):
         params: QueryParams | None = None,
         headers: Mapping[str, str] | None = None,
         content: bytes | None = None,
+        read_timeout: float | None = None,
     ) -> SageStreamingResponse:
         """Issue ``method`` against SAGE ``path``, leaving the response body unread.
 
         The streaming counterpart of ``request`` for responses relayed as they
         arrive -- a large body, or an event stream -- so no hop holds the
         response whole. ``content`` is the request body, as for ``request``.
+        ``read_timeout`` is how many seconds the response may be silent, or
+        None for the binding's own limit; a binding with no limit ignores it.
         The same ``session`` semantics as ``request`` apply. Satisfiable by
         both bindings, so it is part of the port contract (CAS-ADR-042).
         """
@@ -176,6 +179,7 @@ class HttpSageTransport(SageTransport):
         params: QueryParams | None = None,
         headers: Mapping[str, str] | None = None,
         content: bytes | None = None,
+        read_timeout: float | None = None,
     ) -> SageStreamingResponse:
         if session is None:
             from sage.api.errors import SAGEError
@@ -192,6 +196,7 @@ class HttpSageTransport(SageTransport):
             params=params or None,
             headers=dict(headers) if headers else None,
             content=content,
+            read_timeout=read_timeout,
         )
         return SageStreamingResponse(
             status_code=response.status_code,
@@ -251,6 +256,7 @@ class InProcessSageTransport(SageTransport):
         params: QueryParams | None = None,
         headers: Mapping[str, str] | None = None,
         content: bytes | None = None,
+        read_timeout: float | None = None,
     ) -> SageStreamingResponse:
         # Unlike ``request``'s per-call ``async with``, the client is released
         # by the ``aclose`` closure rather than before returning: the caller

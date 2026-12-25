@@ -614,6 +614,15 @@ export interface BatchIngestFileError {
   detail?: Record<string, unknown>;
 }
 
+// One file a batch stored whose processing then failed (BatchPipelineFailure in
+// both API specs). The file is in the vault: it is not to be sent again.
+export interface BatchPipelineFailure {
+  file_index: number;
+  filename: string;
+  document_id: string;
+  pipeline_error?: string | null;
+}
+
 export interface IngestSummaryEvent {
   event_type: 'summary';
   documents_created: { new: number; new_version: number };
@@ -626,6 +635,7 @@ export interface IngestSummaryEvent {
   abstracts_deferred: number;
   error_count: number;
   errors: BatchIngestFileError[];
+  pipeline_failures?: BatchPipelineFailure[];
   edge_warnings?: EdgeWarning[] | null;
   dry_run?: boolean;
   previews?: IngestPreview[] | null;
@@ -760,6 +770,7 @@ export interface BatchSummaryEvent {
   abstracts_deferred: number;
   error_count: number;
   errors: BatchIngestFileError[];
+  pipeline_failures?: BatchPipelineFailure[];
   edge_warnings?: EdgeWarning[] | null;
   // Echo of the request flag. When true every creation and edge count above is
   // zero by construction; error_count is not, since a file the batch would have

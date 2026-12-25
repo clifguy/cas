@@ -24,7 +24,7 @@ from sage.models.schemas import (
 )
 from sage.services.identity import generate_document_id
 from sage.storage.postgres.graph_store import _SORTABLE_COLUMNS, PostgresGraphStore
-from tests.sage.conftest import stored_test_edge
+from tests.sage.conftest import store_unchecked_supersession, stored_test_edge
 
 _DOC_ID_RE = re.compile(r"^[0-9a-f]{8}_[a-z0-9_]+$")
 
@@ -317,7 +317,7 @@ async def test_get_supersedes_lineage_terminates_on_two_cycle(graph_store):
     await graph_store.insert_document(_make_doc(_id("doc_a")))
     await graph_store.insert_document(_make_doc(_id("doc_b")))
     await _make_supersedes_edge(graph_store, _id("doc_a"), _id("doc_b"))
-    await _make_supersedes_edge(graph_store, _id("doc_b"), _id("doc_a"))
+    await store_unchecked_supersession(graph_store, _id("doc_b"), _id("doc_a"))
 
     result = await asyncio.wait_for(
         graph_store.get_supersedes_lineage(_id("doc_a")),

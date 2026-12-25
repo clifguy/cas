@@ -23,10 +23,12 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import stat
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import NamedTuple
 
 from sage.adapters.interfaces import GraphStore
 from sage.config import VaultConfig
@@ -86,6 +88,21 @@ class ScanResult:
         return d
 
 
+class DirectoryScan(NamedTuple):
+    """What a scan found: the files, its warnings, and whether a ceiling cut it."""
+
+    files: list[ScanResult]
+    warnings: list[str]
+    truncated: bool
+
+
+def _unreadable(path: Path, exc: OSError) -> str:
+    """The warning naming an entry the scan could not read and left out."""
+    if isinstance(exc, PermissionError):
+        return f"Permission denied: {path}"
+    return f"Could not read {path}: {exc.strerror or type(exc).__name__}"
+
+
 def _get_mtime_iso(path: Path) -> str:
     """Get file modification time as ISO 8601 string."""
     mtime = path.stat().st_mtime
@@ -137,8 +154,8 @@ def _walk_directory(
             return
         try:
             entries = sorted(current.iterdir())
-        except PermissionError:
-            warnings.append(f"Permission denied: {current}")
+        except OSError as exc:
+            warnings.append(_unreadable(current, exc))
             return
 
         for entry in entries:
@@ -147,15 +164,19 @@ def _walk_directory(
             if entry.name.startswith(".") or entry.name.startswith("~$"):
                 continue  # Skip hidden files and Word temp files
             try:
-                if entry.is_file():
-                    if len(files) >= max_files:
-                        file_capped = True
-                        return
-                    files.append(entry)
-                elif entry.is_dir():
-                    _walk(entry, depth + 1)
-            except PermissionError:
-                warnings.append(f"Permission denied: {entry}")
+                # Asked with ``stat`` because ``is_file`` and ``is_dir`` answer
+                # False for an entry that cannot be read, which would drop it.
+                mode = entry.stat().st_mode
+            except OSError as exc:
+                warnings.append(_unreadable(entry, exc))
+                continue
+            if stat.S_ISREG(mode):
+                if len(files) >= max_files:
+                    file_capped = True
+                    return
+                files.append(entry)
+            elif stat.S_ISDIR(mode):
+                _walk(entry, depth + 1)
 
     _walk(directory, 0)
     return files, warnings, file_capped, depth_pruned
@@ -216,9 +237,13 @@ def _scan_files_sync(
             )
             break
         adapter = _detect_adapter(path, extension_map)
-        file_hash = hash_file(path)
-        bytes_hashed += path.stat().st_size
-        mtime = _get_mtime_iso(path)
+        try:
+            file_hash = hash_file(path)
+            bytes_hashed += path.stat().st_size
+            mtime = _get_mtime_iso(path)
+        except OSError as exc:
+            warnings.append(_unreadable(path, exc))
+            continue
         vault_relative = _vault_relative_path(path, storage_root) if adapter is not None else None
         file_infos.append((path, file_hash, adapter, mtime, vault_relative))
 
@@ -233,7 +258,7 @@ async def scan_directory(
     max_depth: int | None = None,
     max_files: int | None = None,
     max_bytes: int | None = None,
-) -> tuple[list[ScanResult], list[str], bool]:
+) -> DirectoryScan:
     """Scan a directory and return file metadata with SAGE status.
 
     The blocking walk-and-hash phase runs on the dedicated scan executor;
@@ -260,8 +285,8 @@ async def scan_directory(
 
     Returns:
         (scan_results, warnings, truncated): Results for each file,
-        warnings (permission errors and any ceiling cuts), and whether a
-        ceiling truncated the scan.
+        warnings (entries that could not be read and any ceiling cuts), and
+        whether a ceiling truncated the scan.
     """
     doc_types_raw = [
         {"value": dt.value, "source_types": dt.source_types}
@@ -345,4 +370,4 @@ async def scan_directory(
             )
         )
 
-    return results, warnings, truncated
+    return DirectoryScan(results, warnings, truncated)

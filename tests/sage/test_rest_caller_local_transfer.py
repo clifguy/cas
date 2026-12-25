@@ -719,3 +719,27 @@ async def test_delivery_shape_refusal_is_identical_on_both_surfaces(
     assert rest.status_code == 400, rest.text
     assert rest.json()["code"] == mcp["error"]
     assert rest.json()["message"] == mcp["message"]
+
+
+async def test_a_restore_refused_during_a_migration_keeps_its_token(vault, client, tmp_path):
+    """Both surfaces refuse while ``migrate_vault`` runs, and the uploaded bytes stay redeemable."""
+    application, root = vault
+    body = b"# R14\n\nThe original bytes.\n"
+    src, retained = await _ingest_then_drift(client, root, tmp_path, "r14_note.md", body)
+    await drain_vaults(application.state.vault_registry)
+    ingestion = application.state.vault_registry[_VAULT_ID].ingestion_service
+
+    with _profile("cloud"):
+        minted = await client.post(_RESTORE, json={"source": str(src)})
+        item = _assert_recipe_for(minted.json(), str(src))
+        await _deliver(client, item, body)
+        with ingestion.exclude_pipeline_work():
+            rest = await client.post(_RESTORE, json={"transfer_token": item["token"]})
+            mcp = _parse(await restore_vault_source_file(_VAULT_ID, transfer_token=item["token"]))
+        assert rest.status_code == 409, rest.text
+        assert rest.json()["code"] == mcp["error"] == "vault_migration_in_flight"
+        assert retained.read_bytes() == b"something else wrote here"
+        done = await client.post(_RESTORE, json={"transfer_token": item["token"]})
+
+    assert done.status_code == 200, done.text
+    assert retained.read_bytes() == body

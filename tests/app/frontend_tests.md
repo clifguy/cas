@@ -374,7 +374,8 @@ ingestions, especially for diagnosing adapter failures.
 **Category:** ingest
 
 **Decision:** Cancel stops the remaining ingestion. Files already ingested are
-retained; files not yet processed are skipped.
+retained; files not yet processed are skipped. The run is reported as cancelled,
+and every file whose result was not received is named.
 
 **Precondition:** Ingestion in progress with multiple files remaining.
 
@@ -384,10 +385,65 @@ retained; files not yet processed are skipped.
 - Ingestion stops after the currently-in-progress file completes (or aborts)
 - Files already ingested remain in the vault
 - Files not yet processed are skipped
-- View advances to Step 4 (Results Summary) with partial results
+- The heading reads "Ingestion cancelled", not "Ingestion complete"
+- Every file sent without a received result is listed, with the advice to send the
+  files again
 
 **Rationale:** Cancellation is non-destructive. Already-completed work is
 preserved to avoid wasting the time already spent.
+
+### TEST-APP-UI-018a: Step 3 -- only a received summary completes a run
+
+**Category:** ingest
+
+**Decision:** A run has one of four endings: completed, cancelled, interrupted or
+refused. Only the summary event completes it. A request that the server answers with
+an error before any stream begins is refused. A response that fails later, that ends
+without a summary, or whose error does not show whether the run had begun, is
+interrupted.
+
+**Precondition:** Ingestion of three files in progress.
+
+**Input:** End the response before the summary: once with a network error during
+the first file, once by closing it after the first file's result. Separately, answer
+the request with a SAGE error instead of a stream.
+
+**Expected:**
+- The heading reads "Ingestion interrupted"
+- The first case lists all three files as having no result, and gives the reason;
+  the second lists the last two
+- The error count is not shown as 0: it reads "Not known", or "At least" the number
+  of failures received
+- Both say that the server finishes a file only if it had begun one, and advise
+  sending the files again
+- The refused request reads "Ingestion refused", gives the server's reason and says
+  that no file was started; it lists no file and does not advise sending them again
+- After a summary, no such list is shown, and a stored file whose processing failed
+  is named with its recorded error
+
+**Rationale:** A lost connection says nothing about the files not yet reported on.
+Reporting the run as complete would hide them. A refusal is the opposite case: it says
+that nothing was started, and the same request would be refused again.
+
+### TEST-APP-UI-018b: Maintenance -- a deferred-abstract run that ends without a result
+
+**Category:** maintenance
+
+**Decision:** The page says that the result did not arrive and reads the count of
+waiting documents again, however the run ended.
+
+**Precondition:** The count reads 5; two documents finish before the response ends.
+
+**Input:** End the response with an error, and separately without a summary.
+
+**Expected:**
+- An error is shown, and no success summary
+- Unless the request was refused, the error says that the document in progress may
+  still be finishing, so the count can include it
+- The count reads 3
+- The run can be started again
+
+**Rationale:** The documents that finished are done, so the old count is wrong.
 
 ### TEST-APP-UI-019: Step 4 -- results summary displays all categories
 

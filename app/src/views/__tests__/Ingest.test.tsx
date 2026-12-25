@@ -336,3 +336,102 @@ describe('Ingest view — hosted profile', () => {
     expect(items[0].source_type).toBe('markdown');
   });
 });
+
+describe('Ingest view — how a run ended', () => {
+  const names = ['one.md', 'two.md', 'three.md'];
+
+  async function upload(run: (onEvent: (e: BatchIngestEvent) => void, signal: AbortSignal) => Promise<void>) {
+    detectIngestProfileMock.mockResolvedValue('hosted');
+    uploadBatchIngestMock.mockImplementation((_vault, _items, onEvent, signal) => run(onEvent, signal!));
+    const user = userEvent.setup();
+    render(<TestWrapper vaultId="example_vault" vault={mockVault} />);
+    await user.upload(
+      await screen.findByTestId('upload-file-input'),
+      names.map(n => new File([n], n, { type: 'text/markdown' })),
+    );
+    await user.click(await screen.findByRole('button', { name: /upload selected \(3\)/i }));
+    return user;
+  }
+
+  const done = (file_index: number): BatchIngestEvent => ({
+    event_type: 'progress', file_index, total_files: 3, filename: names[file_index],
+    stage: 'projection', status: 'completed', document_id: `aaaaaaaa_${file_index}`,
+  });
+
+  const unknown = () =>
+    Array.from(screen.getByTestId('unknown-outcomes').querySelectorAll('li')).map(li => li.textContent);
+
+  it('E10: a stream cut in the first file is interrupted, and names every file', async () => {
+    await upload(() => Promise.reject(new TypeError('network error')));
+    expect(await screen.findByText('Ingestion interrupted')).toBeInTheDocument();
+    expect(screen.queryByText('Ingestion complete')).not.toBeInTheDocument();
+    expect(unknown()).toEqual(names);
+    expect(screen.getByRole('alert')).toHaveTextContent('network error');
+    expect(screen.getByRole('alert')).toHaveTextContent('If the server had begun a file');
+  });
+
+  it('E11: a stream that ends without a summary is interrupted', async () => {
+    await upload(async onEvent => { onEvent(done(0)); });
+    expect(await screen.findByText('Ingestion interrupted')).toBeInTheDocument();
+    expect(unknown()).toEqual(['two.md', 'three.md']);
+    expect(screen.getByTestId('error-count')).toHaveTextContent('Not known');
+    expect(screen.queryByText('Results Summary')).not.toBeInTheDocument();
+  });
+
+  it('E11a: a failure received before the cut is at least one error', async () => {
+    await upload(async onEvent => {
+      onEvent({
+        event_type: 'progress', file_index: 0, total_files: 3, filename: 'one.md',
+        stage: 'projection', status: 'failed', error: 'refused',
+      });
+    });
+    expect(await screen.findByText('Ingestion interrupted')).toBeInTheDocument();
+    expect(screen.getByTestId('error-count')).toHaveTextContent('At least 1');
+  });
+
+  it('E12: Cancel is reported as cancelled', async () => {
+    const user = await upload((onEvent, signal) => new Promise((_, reject) => {
+      onEvent(done(0));
+      signal.addEventListener('abort', () => reject(new DOMException('aborted', 'AbortError')));
+    }));
+    await user.click(await screen.findByRole('button', { name: 'Cancel' }));
+    expect(await screen.findByText('Ingestion cancelled')).toBeInTheDocument();
+    expect(unknown()).toEqual(['two.md', 'three.md']);
+  });
+
+  it('E13: a summary completes the run and names files whose processing failed', async () => {
+    await upload(async onEvent => {
+      [0, 1, 2].forEach(i => onEvent(done(i)));
+      onEvent({
+        event_type: 'summary', documents_created: { new: 3, new_version: 0 }, metadata_pending: 0,
+        edges_created: {}, edges_staged: {}, edges_removed: 0, edges_dropped: 0,
+        abstracts_generated: 2, abstracts_deferred: 0, error_count: 0, errors: [], dry_run: false,
+        pipeline_failures: [{ file_index: 1, filename: 'two.md', document_id: 'aaaaaaaa_1', pipeline_error: 'index refused' }],
+      });
+    });
+    expect(await screen.findByText('Ingestion complete')).toBeInTheDocument();
+    expect(screen.getByTestId('error-count')).toHaveTextContent('0');
+    expect(screen.queryByTestId('unknown-outcomes')).not.toBeInTheDocument();
+    expect(screen.getByTestId('pipeline-failures')).toHaveTextContent('two.md: index refused');
+  });
+
+  it('E14: a request refused before the stream is refused, and names no file', async () => {
+    await upload(() => Promise.reject(new ApiError('vault_migration_in_flight', 'A migration is running.')));
+    expect(await screen.findByText('Ingestion refused')).toBeInTheDocument();
+    expect(screen.getByRole('alert')).toHaveTextContent('A migration is running.');
+    expect(screen.getByRole('alert')).toHaveTextContent('No file was started.');
+    expect(screen.queryByText(/Send the files again/)).not.toBeInTheDocument();
+    expect(screen.queryByTestId('unknown-outcomes')).not.toBeInTheDocument();
+    names.forEach(name => expect(screen.queryByText(name)).not.toBeInTheDocument());
+    expect(screen.getByTestId('ingest-progress-bar')).not.toHaveStyle({ background: '#2e7d32' });
+  });
+
+  it.each(['NO_BODY', 'sage_upstream_timeout', 'sage_upstream_unavailable', 'HTTP_504'])(
+    'E15: %s does not show whether the run began, so it is interrupted',
+    async code => {
+      await upload(() => Promise.reject(new ApiError(code, 'no answer')));
+      expect(await screen.findByText('Ingestion interrupted')).toBeInTheDocument();
+      expect(unknown()).toEqual(names);
+    },
+  );
+});

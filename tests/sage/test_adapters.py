@@ -3349,7 +3349,9 @@ class TestPdfAdapter:
 
         def _stub_extract(p, max_pages):
             calls["n"] += 1
-            return original_extract(p, max_pages) if calls["n"] == 1 else ([""], [], None, 1, 1)
+            if calls["n"] == 1:
+                return original_extract(p, max_pages)
+            return pdf_adapter_mod._Extraction([""], [], None, 1, [], set())
 
         monkeypatch.setattr(pdf_adapter_mod, "_extract_from_path", _stub_extract)
 
@@ -3456,7 +3458,7 @@ class TestPdfAdapter:
             call_count["n"] += 1
             if call_count["n"] == 1:
                 return original_extract(path, max_pages)
-            return ([""], [], None, 1, 1)
+            return pdf_adapter_mod._Extraction([""], [], None, 1, [], set())
 
         monkeypatch.setattr(pdf_adapter_mod, "_extract_from_path", _stub_extract)
 
@@ -4965,7 +4967,9 @@ class TestDotxPreamble:
 
         result = await DocxAdapter().project(path)
 
-        assert [h.path for h in result.headings] == ["Intro"], "control: the template has a heading"
+        assert [h.path for h in result.headings] == ["1 Intro"], (
+            "control: the template has a heading, numbered by its style"
+        )
         assert "Appendix Heading" in result.preamble
         assert result.text.startswith(result.preamble)
         assert result.headings[0].content.startswith("Body paragraph.")
@@ -5162,8 +5166,8 @@ class TestDocxUntitledHeadings:
         ]
 
     @pytest.mark.parametrize("blank", ["", "   ", "\t"], ids=["empty", "spaces", "tab"])
-    async def test_ad_156_a_numbered_heading_without_text_keeps_its_number(self, tmp_path, blank):
-        """AD-156: A numbered DOCX heading without text is titled by its number."""
+    async def test_ad_156_a_numbered_heading_without_text_is_not_a_heading(self, tmp_path, blank):
+        """AD-156: A numbered DOCX heading without text starts no section."""
         doc = docx.Document()
         _inject_numbering(doc, DECIMAL_ABSTRACT_NUM_XML, DECIMAL_NUM_XML)
         first = doc.add_paragraph("Named", style="Heading 1")
@@ -5174,8 +5178,9 @@ class TestDocxUntitledHeadings:
 
         result = await self._project(tmp_path, doc, untitled=1)
 
-        assert [(h.text, h.path) for h in result.headings] == [("1 Named", "1 Named"), ("2", "2")]
-        assert result.headings[1].content == "Numbered body."
+        assert [(h.text, h.path, h.content) for h in result.headings] == [
+            ("1 Named", "1 Named", "Numbered body.")
+        ]
 
     async def test_ad_157_a_heading_under_an_untitled_one_nests_under_the_named_ancestor(
         self, tmp_path
