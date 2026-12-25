@@ -86,6 +86,7 @@ UNREACHABLE_PER_FILE: dict[str, tuple[str, ...]] = {
     "stale_chain_head": ("expected_head_version",),
     "expected_head_version_requires_predecessor": ("expected_head_version",),
     "supersedes_edge_exists": ("force",),
+    "supersession_cycle": ("force",),
     "force_reingest_path_mismatch": ("force",),
     "force_reingest_pin_mismatch": ("force", "document_id"),
     "force_reingest_retained_copy": ("force",),

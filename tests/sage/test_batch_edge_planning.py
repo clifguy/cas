@@ -1,6 +1,7 @@
 """Batch version links follow the documents that were stored, not what the call described."""
 
 import asyncio
+import dataclasses
 import json
 
 import pytest
@@ -8,6 +9,12 @@ import pytest
 from sage.mcp_server import _vaults
 from sage.models.schemas import BulkLifecycleRequest, BulkMetadataRequest, LinkRequest
 from sage.services.batch_ingest import BatchIngestService, FileDescriptor, ParsedMetadataInput
+from sage.services.graph_ops import GraphOpsService
+from sage.services.ingestion import IngestionService
+from sage.services.lifecycle import LifecycleService
+from sage.storage.locks import DocumentLockManager
+from sage.storage.postgres.graph_store import PostgresGraphStore
+from sage.storage.postgres.pool import pool_from_conninfo
 from tests.sage.test_batch_ingest_endpoint import (
     _client,
     _md_part,
@@ -498,3 +505,68 @@ async def test_overlapping_batches_leave_one_chain(vault, tmp_path, monkeypatch,
     if len(labels) == 1:
         [warning] = refused
         assert warning.detail == "Version links conflict with the planned supersession."
+
+
+@pytest.fixture
+async def other_process(vault):
+    """The same vault as a second server holds it: its own pool, store, locks and services."""
+    async with vault.graph_store._pool.connection() as conn:
+        [path] = await (await conn.execute("SHOW search_path")).fetchone()
+        dsn = conn.info.dsn
+    pool = pool_from_conninfo(dsn, search_path=path)
+    await pool.open()
+    store = PostgresGraphStore(pool)
+    await store.initialize()
+    locks, config, content = DocumentLockManager(), vault.config, vault.content_store
+    lifecycle = LifecycleService(store, locks, config, content)
+    links = GraphOpsService(store, config, vault.graph_ops_service._edge_type_registry)
+    ingestion = IngestionService(
+        graph_store=store,
+        lock_manager=locks,
+        content_store=content,
+        embedding_provider=vault.ingestion_service._embedding,
+        abstraction_provider=vault.ingestion_service._abstraction,
+        config=config,
+        source_adapters=vault.ingestion_service._adapters,
+        lifecycle_service=lifecycle,
+        graph_ops_service=links,
+    )
+    try:
+        yield dataclasses.replace(
+            vault,
+            graph_store=store,
+            lock_manager=locks,
+            lifecycle_service=lifecycle,
+            graph_ops_service=links,
+            ingestion_service=ingestion,
+        )
+    finally:
+        await ingestion.stop_worker()
+        await store.close()
+        await pool.close()
+
+
+@pytest.mark.parametrize("labels", [("v1",), ("v1", "v2", "v3")], ids="-".join)
+async def test_overlapping_batches_from_two_processes_leave_one_newest_version(
+    vault, other_process, tmp_path, monkeypatch, labels
+):
+    """No lock is shared, so only the database can refuse the link that closes the loop."""
+    stored, planned = asyncio.Barrier(2), asyncio.Barrier(2)
+    plan = BatchIngestService._build_edge_plan
+
+    async def together(self, *args, **kwargs):
+        await stored.wait()
+        result = await plan(self, *args, **kwargs)
+        await planned.wait()
+        return result
+
+    monkeypatch.setattr(BatchIngestService, "_build_edge_plan", together)
+    files = [[_file(tmp_path, f"{b}_{label}.md", label) for label in labels] for b in "ab"]
+    async with asyncio.timeout(30):
+        await asyncio.gather(_batch(vault, *files[0]), _batch(other_process, *files[1]))
+    graph = await _graph(vault)
+    [head] = [name for name, (state, _) in graph.items() if state == "active"]
+    ids = {name: document.id for name, document in (await _documents(vault)).items()}
+    assert set(await vault.graph_store.get_supersedes_lineage(ids[head])) == set(ids.values())
+    superseded = [name for _, older in graph.values() for name in older]
+    assert sorted([*superseded, head]) == sorted(graph), graph
