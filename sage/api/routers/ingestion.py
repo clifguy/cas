@@ -8,6 +8,7 @@ runs the three-phase batch pipeline server-side, streaming SSE progress.
 from fastapi import APIRouter, Depends, File, Form, UploadFile
 from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import ValidationError
+from starlette.background import BackgroundTask
 
 from sage.api.dependencies import get_ingestion_service, get_vault_id, get_vault_services
 from sage.api.errors import (
@@ -36,6 +37,7 @@ from sage.models.schemas import (
 from sage.models.wire import to_wire
 from sage.services.batch_ingest_stream import UploadedFile, stream_uploaded_batch_ingest
 from sage.services.ingestion import IngestionService
+from sage.services.streamed_run import close_stream
 
 router = APIRouter(route_class=WireRoute, tags=["Ingestion"])
 
@@ -431,7 +433,10 @@ async def ingest(
                 "``IngestPreview`` in ``previews`` per file that would have "
                 "been ingested; a file that would have been refused appears "
                 "in ``errors`` instead, so the two lists together account "
-                "for the batch."
+                "for the batch. A quiet stream carries a comment line about "
+                "every 15 seconds. If the client goes away, the file in "
+                "progress finishes, no other is started, and the stored "
+                "files are linked if the request asked for links."
             ),
         },
         400: boundary_400(
@@ -496,8 +501,10 @@ async def bulk_ingest_document_upload(
     an empty upload, invalid ``metadata`` JSON, or a metadata/file-count
     mismatch all raise BEFORE the ``StreamingResponse`` is constructed, so
     the client receives an ``application/json`` error envelope rather than a
-    started 200 stream. Staged files are removed in a ``finally`` once the
-    stream is exhausted.
+    started 200 stream. Staged files are removed when the run ends. A
+    client that goes away first does not cut the run off: the file in progress
+    finishes, no other is started, and the stored files are linked if the
+    request asked for links.
 
     A dry run changes none of that: the envelope is validated and the vault
     resolved on the same terms, the bytes are staged and evaluated, and the
@@ -550,14 +557,16 @@ async def bulk_ingest_document_upload(
         )
         for index, (upload, meta) in enumerate(zip(files, envelope.files))
     ]
+    stream = stream_uploaded_batch_ingest(
+        uploads,
+        services,
+        infer_edges=envelope.infer_edges,
+        needs_review=envelope.needs_review,
+        dry_run=envelope.dry_run,
+        agent=envelope.agent,
+    )
     return StreamingResponse(
-        stream_uploaded_batch_ingest(
-            uploads,
-            services,
-            infer_edges=envelope.infer_edges,
-            needs_review=envelope.needs_review,
-            dry_run=envelope.dry_run,
-            agent=envelope.agent,
-        ),
+        stream,
         media_type="text/event-stream",
+        background=BackgroundTask(close_stream, stream),
     )

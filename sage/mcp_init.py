@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import logging.handlers
 import os
@@ -287,6 +288,9 @@ class SAGEServices:
     # Postgres connection pool. None when the caller filled both store slots
     # itself, in which case the provisioner was never consulted.
     storage: "VaultStorageHandle | None" = None
+    # Runs started by a streamed response, each held here until it ends: a run
+    # finishes what it began after its client has gone.
+    streamed_runs: set[asyncio.Task[None]] = field(default_factory=set)
 
     async def close_storage(self) -> None:
         """Close the graph store, then release the storage handle's resource.

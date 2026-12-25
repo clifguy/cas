@@ -15,11 +15,12 @@ layer stays free of HTTP-framework coupling.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import logging
 import shutil
 import tempfile
-from collections.abc import AsyncGenerator
+from collections.abc import AsyncGenerator, Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -34,6 +35,7 @@ from sage.services.batch_ingest import (
     IngestSummary,
     parsed_metadata_input,
 )
+from sage.services.streamed_run import Report, stream_run
 from sage.services.transfer import staging_name
 
 logger = logging.getLogger(__name__)
@@ -105,21 +107,23 @@ async def batch_ingest_sse_stream(
     needs_review: bool = True,
     dry_run: bool = False,
     agent: str | None = None,
+    release: Callable[[], None] | None = None,
 ) -> AsyncGenerator[str, None]:
     """Run a batch ingest and yield its progress/summary events as SSE lines.
 
-    The per-file callbacks enqueue ``ProgressEvent`` payloads as the
-    batch advances; a final ``SummaryEvent`` is enqueued when the run
-    completes. A background task drives the pipeline while this
-    generator drains the queue, so progress streams to the client as
-    each file lands rather than all at once at the end.
+    The pipeline runs as a task the vault's services hold (``stream_run``), so
+    progress streams to the client as each file lands. When the client goes
+    away first the run is not cancelled: it is asked to stop, and finishes the
+    file in progress and links the files it stored, starting no other. The two
+    ways a client is lost, by cancelling and by dropping the connection, look
+    the same here. ``release`` is called once when the run ends, however it
+    ends, for what the run reads and the response must not take away.
 
     A per-file failure does not end the stream -- it is collected into the
     summary's ``errors``. A failure of the batch itself does, and by
-    propagating: the sentinel is enqueued unconditionally so the consumer
-    always reaches ``await task``, which re-raises and tears the caller's
-    response down. The client sees a stream that ends without a ``summary``
-    event; the cause is logged, not sent.
+    propagating, which tears the caller's response down. The client sees a
+    stream that ends without a ``summary`` event; the cause is logged, not
+    sent.
 
     No error event is emitted, because by then the ``200`` is already
     committed -- both the staging loop and the pipeline run on this
@@ -129,61 +133,25 @@ async def batch_ingest_sse_stream(
     other SSE stream in the service layer, whose exceptions propagate the
     same way.
     """
-    queue: asyncio.Queue[BaseModel | None] = asyncio.Queue()
+    stop = asyncio.Event()
 
-    async def on_file_start(index: int, total_files: int, filename: str) -> None:
-        await queue.put(
-            ProgressEvent(
-                event_type="progress",
-                file_index=index,
-                total_files=total_files,
-                filename=filename,
-                stage="projection",
-                status="started",
+    async def run(report: Report) -> None:
+        async def on_file_start(index: int, total_files: int, filename: str) -> None:
+            report(_progress_line(index, total_files, filename, "started"))
+
+        async def on_file_done(
+            index: int, total_files: int, filename: str, document_id: str | None
+        ) -> None:
+            report(
+                _progress_line(index, total_files, filename, "completed", document_id=document_id)
             )
-        )
 
-    async def on_file_done(
-        index: int,
-        total_files: int,
-        filename: str,
-        document_id: str | None,
-    ) -> None:
-        await queue.put(
-            ProgressEvent(
-                event_type="progress",
-                file_index=index,
-                total_files=total_files,
-                filename=filename,
-                stage="projection",
-                status="completed",
-                document_id=document_id,
-            )
-        )
+        async def on_file_error(index: int, total_files: int, filename: str, error: str) -> None:
+            logger.error("Failed to ingest %s: %s", filename, error)
+            report(_progress_line(index, total_files, filename, "failed", error=error))
 
-    async def on_file_error(
-        index: int,
-        total_files: int,
-        filename: str,
-        error_message: str,
-    ) -> None:
-        logger.error("Failed to ingest %s: %s", filename, error_message)
-        await queue.put(
-            ProgressEvent(
-                event_type="progress",
-                file_index=index,
-                total_files=total_files,
-                filename=filename,
-                stage="projection",
-                status="failed",
-                error=error_message,
-            )
-        )
-
-    async def run_service() -> None:
-        svc = BatchIngestService()
         try:
-            result = await svc.run(
+            result = await BatchIngestService().run(
                 files=descriptors,
                 vault_services=vault_services,
                 infer_edges=infer_edges,
@@ -193,28 +161,39 @@ async def batch_ingest_sse_stream(
                 on_file_start=on_file_start,
                 on_file_done=on_file_done,
                 on_file_error=on_file_error,
+                should_stop=stop.is_set,
             )
-            await queue.put(_summary_event_from(result))
+            report(_sse_event(_summary_event_from(result)))
         except Exception:
             # The stream carries no error payload, so the log is the only
             # place the cause survives; `exception` keeps the traceback.
             logger.exception("Batch ingest failed; ending the SSE stream")
             raise
         finally:
-            # Unconditional: the consumer's only exit is this sentinel, so a
-            # run that raised before enqueueing it would leave the consumer
-            # blocked forever on a response whose 200 is already committed.
-            await queue.put(None)
+            if release is not None:
+                release()
 
-    task = asyncio.create_task(run_service())
-    try:
-        while True:
-            event = await queue.get()
-            if event is None:
-                break
-            yield _sse_event(event)
-    finally:
-        await task
+    async with contextlib.aclosing(
+        stream_run(vault_services.streamed_runs, run, lambda _task: stop.set())
+    ) as lines:
+        async for line in lines:
+            yield line
+
+
+def _progress_line(
+    index: int, total_files: int, filename: str, status: str, **outcome: str | None
+) -> str:
+    return _sse_event(
+        ProgressEvent(
+            event_type="progress",
+            file_index=index,
+            total_files=total_files,
+            filename=filename,
+            stage="projection",
+            status=status,
+            **outcome,
+        )
+    )
 
 
 async def stream_uploaded_batch_ingest(
@@ -243,11 +222,12 @@ async def stream_uploaded_batch_ingest(
     the token leg applies, rather than resolving to the staging directory
     itself and failing mid-stream. A per-file failure names the file by the
     upload's own filename, not by the staging path it was written to. The
-    staging directory is removed once the stream is exhausted.
+    run removes the staging directory when it ends, which may be after the
+    response has: it reads each file only when it comes to it.
 
     Under ``dry_run`` the bytes are staged and evaluated exactly as they
     otherwise would be, and then discarded with the staging directory when
-    the stream ends: content arrives by upload rather than by path here, so
+    the run ends: content arrives by upload rather than by path here, so
     the preview cannot spare the transfer, only the persistence. Retaining
     the staged copy for a later real call would mean holding a caller's
     bytes past the request that delivered them, which needs a handle to
@@ -276,14 +256,21 @@ async def stream_uploaded_batch_ingest(
                     sha256=upload.sha256,
                 )
             )
-        async for chunk in batch_ingest_sse_stream(
+    except BaseException:
+        shutil.rmtree(staging_dir, ignore_errors=True)
+        raise
+    # From here the run owns the staged bytes: it reads them for as long as it
+    # lasts, which may be longer than the response.
+    async with contextlib.aclosing(
+        batch_ingest_sse_stream(
             descriptors,
             vault_services,
             infer_edges=infer_edges,
             needs_review=needs_review,
             dry_run=dry_run,
             agent=agent,
-        ):
+            release=lambda: shutil.rmtree(staging_dir, ignore_errors=True),
+        )
+    ) as chunks:
+        async for chunk in chunks:
             yield chunk
-    finally:
-        shutil.rmtree(staging_dir, ignore_errors=True)

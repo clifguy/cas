@@ -54,6 +54,7 @@ from sage.mcp_init import (
     resolve_stack_auth_validator,
 )
 from sage.models.edge_registry import EdgeTypeRegistry
+from sage.services.streamed_run import end_runs
 from sage.services.vault_registry import VaultRegistryService
 from sage.startup_banner import render_startup_banner
 
@@ -823,6 +824,7 @@ def create_app(
             # way none is running here, and migrate_vault is idempotent, so a
             # re-call after restart finishes what a cancelled run left.
             for services in app.state.vault_registry.values():
+                await end_runs(services.streamed_runs)
                 await close_vault_services_after_failure(services)
             app.state.vault_registry.clear()
             # Close the BFF session store and release the process-wide async Entra

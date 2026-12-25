@@ -1191,6 +1191,19 @@ paths:
           description: >-
             Server-Sent Event stream of per-file progress events and a final
             summary event.
+
+
+            While a file takes long, the stream carries a comment line
+            (`: keepalive`) about every 15 seconds, which a reader of an event
+            stream ignores.
+
+
+            If the client goes away before the `summary`, the batch ends early:
+            the file in progress finishes, no other file is started, and the
+            files stored so far are linked as `infer_edges` asks. Sending the
+            same files again ingests the rest and adds any missing version link;
+            a file already stored is then reported in `errors` as
+            `duplicate_content`.
           content:
             text/event-stream:
               schema:
@@ -4605,6 +4618,12 @@ paths:
           description: >-
             Server-Sent Event stream of per-document progress events
             and a final summary event.
+
+
+            While a document takes long, the stream carries a comment line
+            (`: keepalive`) about every 15 seconds, which a reader of an event
+            stream ignores. If the client goes away before the `summary`, the
+            document in progress still finishes and no other is started.
           content:
             text/event-stream:
               schema:

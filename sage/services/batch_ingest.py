@@ -193,6 +193,7 @@ class IngestSummary:
 OnFileStart = Callable[[int, int, str], Awaitable[None]]
 OnFileDone = Callable[[int, int, str, str | None], Awaitable[None]]
 OnFileError = Callable[[int, int, str, str], Awaitable[None]]
+ShouldStop = Callable[[], bool]
 
 
 # ---------------------------------------------------------------------------
@@ -243,6 +244,7 @@ class BatchIngestService:
         on_file_error: OnFileError | None = None,
         dry_run: bool = False,
         agent: str | None = None,
+        should_stop: ShouldStop | None = None,
     ) -> IngestSummary:
         """Execute the three-phase batch ingestion pipeline.
 
@@ -396,6 +398,8 @@ class BatchIngestService:
             on_file_error: Optional callback on per-file failure.
             agent: The asserted agent every write in the batch records, in
                 place of the one the request's User-Agent names.
+            should_stop: Read before each file. Once true, no further file
+                is started; the files already stored are linked as usual.
         """
         if not files:
             raise ValueError("No files selected for ingestion")
@@ -409,6 +413,7 @@ class BatchIngestService:
                 on_file_done=on_file_done,
                 on_file_error=on_file_error,
                 dry_run=dry_run,
+                should_stop=should_stop,
             )
 
     async def _run(
@@ -422,6 +427,7 @@ class BatchIngestService:
         on_file_done: OnFileDone | None,
         on_file_error: OnFileError | None,
         dry_run: bool,
+        should_stop: ShouldStop | None,
     ) -> IngestSummary:
         """The three phases ``run`` describes, under its agent binding."""
 
@@ -442,6 +448,10 @@ class BatchIngestService:
         created_ids: set[str] = set()
         seen_paths: set[str] = set()
         for i, fd in enumerate(files):
+            if should_stop is not None and should_stop():
+                logger.info("Batch ingest stopped after %d of %d files", i, total)
+                files = files[:i]
+                break
             first_entry = fd.file_path not in seen_paths
             seen_paths.add(fd.file_path)
             filename = Path(fd.file_path).name

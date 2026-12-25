@@ -294,7 +294,21 @@ paths:
               $ref: "#/components/schemas/IngestRequest"
       responses:
         "200":
-          description: Server-Sent Event stream of progress and summary events.
+          description: >-
+            Server-Sent Event stream of progress and summary events.
+
+
+            While a file takes long, the stream carries a comment line
+            (`: keepalive`) about every 15 seconds, which a reader of an event
+            stream ignores.
+
+
+            If the client goes away before the `summary`, the batch ends early:
+            the file in progress finishes, no other file is started, and the
+            files stored so far are linked as `infer_edges` asks. Sending the
+            same files again ingests the rest and adds any missing version link;
+            a file already stored is then reported in `errors` as
+            `duplicate_content`.
           content:
             text/event-stream:
               schema:

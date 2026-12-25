@@ -22,6 +22,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 from fastapi.responses import StreamingResponse
+from starlette.background import BackgroundTask
 
 from app.backend.exceptions import EmptyFileListError
 from app.backend.models import IngestFileItem, IngestRequest
@@ -31,6 +32,7 @@ from sage.services.batch_ingest_stream import (
     _summary_event_from,  # noqa: F401 -- re-exported for the BFF import surface
     batch_ingest_sse_stream,
 )
+from sage.services.streamed_run import close_stream
 
 if TYPE_CHECKING:
     from sage.mcp_init import SAGEServices
@@ -82,14 +84,16 @@ class IngestStreamingService:
         if conflict is not None:
             raise conflict
         descriptors = [_to_file_descriptor(f) for f in body.files]
+        stream = batch_ingest_sse_stream(
+            descriptors,
+            self.vault_services,
+            infer_edges=body.infer_edges,
+            needs_review=body.needs_review,
+            dry_run=body.dry_run,
+            agent=body.agent,
+        )
         return StreamingResponse(
-            batch_ingest_sse_stream(
-                descriptors,
-                self.vault_services,
-                infer_edges=body.infer_edges,
-                needs_review=body.needs_review,
-                dry_run=body.dry_run,
-                agent=body.agent,
-            ),
+            stream,
             media_type="text/event-stream",
+            background=BackgroundTask(close_stream, stream),
         )
