@@ -158,6 +158,7 @@ def test_a_name_still_being_filled_is_not_taken_for_a_kept_copy(other, root, tmp
 
     monkeypatch.setattr(binding_module.os, "replace", overlapped)
     held = store.retain_source("v", root, deliver(tmp_path, b"whole file"))
+    assert held != paths[1]
     assert kept(root) == {held: b"whole file", paths[1]: other}
 
 
@@ -333,6 +334,7 @@ def test_a_name_taken_while_the_store_refuses_the_condition_is_not_replaced(size
     path = DocumentStoreVaultSourceStore(StackDocumentStoreConfig(), client=client).retain_source(
         "v", root, deliver(tmp_path, ours)
     )
+    assert path == f"imports/x_{token(ours)}.md"
     assert library.items == {"imports/x.md": b"theirs", path: ours}
 
 
