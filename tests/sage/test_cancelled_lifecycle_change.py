@@ -206,6 +206,18 @@ async def test_a_failed_copy_is_logged_and_the_new_document_still_finishes(
     await _finished(vault)
 
 
+async def test_a_document_purged_before_its_copy_is_left_alone(vault, monkeypatch, caplog):  # noqa: F811
+    at, call = _held_after_its_commit(monkeypatch, vault, "archive")
+    copies = Seam(monkeypatch, vault.content, "update_chunk_metadata", when=_to_old(vault))
+    async with asyncio.timeout(LIMIT):
+        async with at.holding(call) as writer:
+            await vault.store.remove_document(vault.old)
+            writer.cancel()
+        assert isinstance(await outcome(writer), asyncio.CancelledError)
+    assert not copies.reached.is_set()
+    assert not [r for r in caplog.records if "search index update failed" in r.getMessage()]
+
+
 async def test_a_cancelled_forced_reingest_settles_the_predecessor(vault, monkeypatch):  # noqa: F811
     seam = Seam(monkeypatch, vault.store, "supersede_atomic", after=True)
     call = vault.ingestion.ingest(_force(predecessor_id=vault.old), wait_for_pipeline=False)

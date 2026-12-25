@@ -119,7 +119,8 @@ async def index_follows_a_cancelled_change(
     or not the change landed, and the passages are given it before the cancellation
     goes on. Enter it under the document's lock, which keeps a later change out until
     the copy is made, and in an operation that a cancellation reaches once: a second
-    one would stop the copy. ``content`` is None when nothing is to be written.
+    one would stop the copy. A copy that fails is logged, and the cancellation still
+    goes on. ``content`` is None when nothing is to be written.
     """
 
     async def copy_stored_state() -> None:
