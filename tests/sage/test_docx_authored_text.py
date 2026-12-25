@@ -169,6 +169,23 @@ async def test_ad_313_a_text_box_in_the_older_format_is_read(tmp_path):
     assert result.projection_complete is True
 
 
+@pytest.mark.parametrize("style", ["Heading1", "Normal"])
+async def test_ad_313_what_a_paragraph_anchors_belongs_to_its_section(tmp_path, style):
+    """AD-313, AD-314: Text boxes and notes are section content, which passages are made from."""
+    note = _run('<w:footnoteReference w:id="2"/>')
+    box = _run(f"<w:pict>{_box(_para('Boxed'))}</w:pict>")
+    heading = '<w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr>'
+    first, second = (
+        (_text("Cover") + note + box, "") if style == "Heading1" else (_text("Cover"), note + box)
+    )
+    result = await _project(
+        tmp_path, f"{heading}{first}</w:p>", f"<w:p>{_text('Claim.')}{second}</w:p>", setup=_notes
+    )
+    anchored = ["[Note: The footnote.]", "Boxed"]
+    content = [*anchored, "Claim."] if style == "Heading1" else ["Claim.", *anchored]
+    assert [(h.text, h.content) for h in result.headings] == [("Cover", "\n".join(content))]
+
+
 def _notes(document) -> None:
     for kind, tag in ((RT.FOOTNOTES, "footnote"), (RT.ENDNOTES, "endnote")):
         separator = _run("<w:separator/>")
@@ -313,11 +330,34 @@ async def test_ad_315_what_a_rule_leaves_out_is_not_reported(tmp_path):
     assert result.projection_complete is not False
 
 
-def _header(*pieces: str):
+async def test_ad_315_contents_entries_are_not_reported(tmp_path):
+    """AD-315: An entry of a generated contents list, known by its style, is left out by rule."""
+
+    def contents(document) -> None:
+        document.styles.add_style("toc 1", 1)
+        document.add_paragraph("Intro 1", style="toc 1")
+
+    result = await _project(tmp_path, _para("Body"), setup=contents)
+    assert result.text == "Body"
+    assert result.projection_limitations == ()
+
+
+@pytest.mark.parametrize("place", ["header", "footer"])
+@pytest.mark.parametrize("kind", ["chart", "diagram", "embedded", "drop-down"])
+async def test_ad_315_a_header_or_footer_is_looked_at_too(tmp_path, kind, place):
+    """AD-315: Unread content is named wherever in the document it stands."""
+    block, limitation = UNREAD[kind]
+    content = block.removeprefix("<w:p>").removesuffix("</w:p>")
+    result = await _project(tmp_path, _para("Body"), setup=_header(content, place=place))
+    assert result.projection_complete is False
+    assert result.projection_limitations == (limitation,)
+
+
+def _header(*pieces: str, place: str = "header"):
     """A header of plain runs, computed fields ("@NAME") and WordprocessingML ("<...")."""
 
     def setup(document) -> None:
-        header = document.sections[0].header
+        header = getattr(document.sections[0], place)
         header.is_linked_to_previous = False
         paragraph = header.paragraphs[0]._p
         for piece in pieces:
@@ -377,6 +417,7 @@ def _header_box(newer: str, older: str) -> str:
         pytest.param(("Secret", _TAB, "body"), True, id="own-tab"),
         pytest.param(("body", _header_box(_para("Secret"), _para("body"))), True, id="box-own"),
         pytest.param(("The body", _run("<w:br/>"), "text"), False, id="break-known"),
+        pytest.param(("text", _run("<w:br/>"), "The"), True, id="break-does-not-divide"),
         pytest.param(("The", _TAB, "text"), False, id="tab-known"),
         pytest.param(("The", _ALIGNMENT_TAB, "text"), False, id="ptab-known"),
         pytest.param(("body", _TAB, "Page ", "@PAGE"), False, id="tab-page"),
@@ -407,6 +448,12 @@ async def test_ad_316_a_header_is_compared_part_by_part(tmp_path, pieces, report
     result = await _project(tmp_path, _para("The body text"), setup=_header(*pieces))
     expected = ("headers_and_footers_not_extracted",) if reported else ()
     assert result.projection_limitations == expected
+
+
+async def test_ad_316_a_footer_is_compared_as_a_header_is(tmp_path):
+    """AD-316: Words of its own in a footer are reported."""
+    result = await _project(tmp_path, _para("Body"), setup=_header("Secret", place="footer"))
+    assert result.projection_limitations == ("headers_and_footers_not_extracted",)
 
 
 async def test_ad_317_a_damaged_notes_part_is_reported(tmp_path):

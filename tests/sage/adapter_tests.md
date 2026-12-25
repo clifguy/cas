@@ -4678,17 +4678,17 @@ the reports: a document in which nothing was left unread stays complete.
 
 **Artifact:** `DocxAdapter.project`
 **Category:** coverage
-**Precondition:** One document each with an equation in a paragraph and in a cell, a chart, a diagram, an embedded object, an imported document, a drop-down form field, ruby text, older WordArt, and a comment. A control document holds deleted and moved text, a prompt, a picture and an empty WordArt definition.
+**Precondition:** One document each with an equation in a paragraph and in a cell, a chart, a diagram, an embedded object, an imported document, a drop-down form field, ruby text, older WordArt, and a comment; a header and a footer each with a chart, a diagram, an embedded object and a drop-down. A control document holds deleted and moved text, a prompt, a picture and an empty WordArt definition; another holds a paragraph in a contents-list style.
 
-**Expected:** Each document is incomplete with exactly the limitation of its kind. The control is complete.
+**Expected:** Each document is incomplete with exactly the limitation of its kind. The controls are complete.
 
 ### TEST-SAGE-AD-316: A header is reported only for words of its own
 
 **Artifact:** `DocxAdapter.project`
 **Category:** coverage
-**Precondition:** Headers holding own words, own words beside a page number, part of a word of the body, "Page N of M", a page number between dashes, a computed field, words the body has, and nothing. Then headers of several parts, divided by a tab, an alignment tab or a text box's paragraphs: some whose parts all stand in the body, one with a page number as a part, and some with one part of their own.
+**Precondition:** Headers holding own words, own words beside a page number, part of a word of the body, "Page N of M", a page number between dashes, a computed field, words the body has, and nothing. Then headers of several parts, divided by a tab, an alignment tab or a text box's paragraphs: some whose parts all stand in the body, one with a page number as a part, and some with one part of their own. A footer with words of its own.
 
-**Expected:** The first three are reported as `headers_and_footers_not_extracted`; the other single ones are not. A header of several parts is reported only when one part does not stand in the text as the same phrase. A text box is compared from one stored copy, and deleted or moved text is passed over. No header text is projected.
+**Expected:** The first three are reported as `headers_and_footers_not_extracted`; the other single ones are not. A header of several parts is reported only when one part does not stand in the text as the same phrase; a line break does not divide a part. A footer is judged as a header is. A text box is compared from one stored copy, and deleted or moved text is passed over. No header text is projected.
 
 **Rationale:** If page numbers were reported, almost every document would be limited and the word would stop meaning anything.
 

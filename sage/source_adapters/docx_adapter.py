@@ -706,8 +706,9 @@ class _DocumentReader:
     def _parts(self, *kinds: str) -> Iterator:
         """The parsed root of each part the document relates to as one of ``kinds``.
 
-        A part that cannot be parsed is reported, and the document's own text
-        stands without it.
+        A footnotes or endnotes part that cannot be parsed is reported, and the
+        document's own text stands without it. The other parts were parsed when
+        the document was opened.
         """
         for relation in self._doc.part.rels.values():
             if relation.reltype in kinds and not relation.is_external:
@@ -792,7 +793,11 @@ class _DocumentReader:
             kinds |= _unread(container, self.found, self.is_contents_entry)
         shown = " ".join(projected.split())
         for root in self._parts(RT.HEADER, RT.FOOTER):
-            paragraphs = (element for element in _shown(root) if _local(element) == "p")
+            elements = list(_shown(root))
+            kinds.update(
+                _UNREAD_ELEMENTS[tag] for e in elements if (tag := _local(e)) in _UNREAD_ELEMENTS
+            )
+            paragraphs = (element for element in elements if _local(element) == "p")
             for part in (part for paragraph in paragraphs for part in _own_parts(paragraph)):
                 if not re.search(rf"(?<!\w){re.escape(part)}(?!\w)", shown):
                     kinds.add("headers_and_footers_not_extracted")

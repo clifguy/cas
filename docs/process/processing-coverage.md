@@ -15,8 +15,8 @@ has no overall percentage. Source retention records durable storage, while the e
 source and stored hashes identify provenance and the expected retained bytes. Retention
 does not assert a fresh integrity audit.
 
-An adapter that meets authored text it does not project says so, and the projection
-dimension is then limited with an unknown remainder. A Word document names the kinds
+The Word, PowerPoint and PDF adapters say so when they meet authored text they do not
+project, and the projection dimension is then limited with an unknown remainder. A Word document names the kinds
 it holds: `equations_not_extracted`, `charts_not_extracted`, `diagrams_not_extracted`,
 `embedded_objects_not_extracted`, `imported_documents_not_extracted`,
 `form_values_not_extracted`, `headers_and_footers_not_extracted`,
