@@ -332,6 +332,9 @@ class _FakeIngestionService:
     def refuse_during_migration(self) -> None:
         return None
 
+    def refuse_replacement(self) -> None:
+        return None
+
     async def stop_worker(self, *, restamp: bool = True) -> None:
         self.stop_worker_called = True
 
@@ -704,6 +707,9 @@ def _row_reload(config, monkeypatch, *, from_declaration, store):
 
     class Services(SimpleNamespace):
         def refuse_during_migration(self):
+            pass
+
+        def refuse_replacement(self):
             pass
 
         async def stop_worker(self, *, restamp: bool = True):

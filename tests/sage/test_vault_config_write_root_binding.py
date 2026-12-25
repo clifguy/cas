@@ -53,6 +53,9 @@ class _FakeIngestionService:
     def refuse_during_migration(self):
         pass
 
+    def refuse_replacement(self):
+        pass
+
     # _build_vault_summary iterates registered_adapters.items().
     registered_adapters: dict = {}
 
