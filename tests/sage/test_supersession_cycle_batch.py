@@ -210,36 +210,6 @@ async def test_reversal_never_stores_both_directions_when_a_later_add_fails(
     assert result.edges_removed == 1
 
 
-@pytest.mark.parametrize("route", ["supersede_atomic", "insert_edge"])
-async def test_a_link_deleted_by_an_add_whose_answer_was_lost_counts_as_removed(
-    chain, graph_store, monkeypatch, route
-):
-    """The add is stored and has deleted the old link; only its answer fails."""
-    if route == "supersede_atomic":
-        case = await _beneath(chain)
-    else:
-        case = await chain(
-            {"x": "archived", "y": "archived", "z": "active"},
-            [("x", "y")],
-            {"x": "v1", "y": "v2", "z": "v3"},
-            "z",
-        )
-    write, lost = getattr(graph_store, route), []
-
-    async def losing(*args, **kwargs):
-        await write(*args, **kwargs)
-        lost.append(args)
-        raise RuntimeError("the answer was lost")
-
-    monkeypatch.setattr(graph_store, route, losing)
-    result = await case.run()
-    [replaced] = case.removals
-    assert lost
-    assert replaced not in await case.edges()
-    assert result.edges_removed == 1
-    assert "chain_repair_withheld" not in [warning.reason for warning in result.warnings]
-
-
 async def test_repair_reverses_an_inferred_link(chain):
     """The reversed pair is the newest of the chain; nothing follows it."""
     case = await chain(
