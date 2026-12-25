@@ -39,6 +39,7 @@ from sage.adapters.interfaces import (
     DOCUMENT_FACET_FIELDS,
     NON_CANONICAL_SOURCE_PATH_PATTERN,
     TIER3_FIELD_PREFIX,
+    ContentAlreadyHeld,
     EdgeEndpointMissing,
     EdgeTypeNotDefined,
     EdgeTypeNotWritable,
@@ -705,7 +706,45 @@ class PostgresGraphStore(GraphStore):
     # Document operations
     # ------------------------------------------------------------------
 
-    async def insert_document(self, doc: Document, *, processing_stage: str | None = None) -> None:
+    async def _refuse_held_content(self, conn: Any, new_doc: Document) -> None:
+        """Raise ``ContentAlreadyHeld`` if a document holds what ``new_doc`` delivers.
+
+        Runs inside the caller's insert transaction. The advisory locks make
+        every other insert that asks about the same content wait until this
+        transaction ends, and the statement after them sees the row of any
+        insert that was waited for. Both digests are locked because either may
+        match: an original and the copy a store rewrote share only the second
+        one. The sorted order keeps two inserts that share both from waiting on
+        each other. The key carries the schema because an advisory key covers
+        the whole database, and a vault is a schema.
+        """
+        digests = {new_doc.source_content_hash, new_doc.stored_content_hash} - {None}
+        for digest in sorted(digests):
+            await conn.execute(
+                "SELECT pg_advisory_xact_lock("
+                "hashtextextended('sage.content:' || current_schema() || ':' || %s, 0))",
+                (digest,),
+            )
+        cursor = await conn.execute(
+            "SELECT id, source_content_hash = %(digest)s FROM documents "
+            "WHERE source_content_hash = %(digest)s OR stored_content_hash = %(digest)s LIMIT 1",
+            {"digest": new_doc.source_content_hash},
+        )
+        holder = await cursor.fetchone()
+        if holder is not None:
+            raise ContentAlreadyHeld(
+                new_doc.source_content_hash,
+                holder[0],
+                "source_content_hash" if holder[1] else "stored_content_hash",
+            )
+
+    async def insert_document(
+        self,
+        doc: Document,
+        *,
+        processing_stage: str | None = None,
+        refuse_duplicate: bool = False,
+    ) -> None:
         with self._query_timer.measure("insert_document"):
             try:
                 async with observed_context(
@@ -714,6 +753,8 @@ class PostgresGraphStore(GraphStore):
                     async with observed_context(
                         conn.transaction(), "graph.begin", "graph.commit", "graph.rollback"
                     ):
+                        if refuse_duplicate:
+                            await self._refuse_held_content(conn, doc)
                         await self._exec_insert_document(
                             conn, doc, processing_stage=processing_stage
                         )
@@ -1632,6 +1673,7 @@ class PostgresGraphStore(GraphStore):
         edge: Edge,
         *,
         processing_stage: str | None = None,
+        refuse_duplicate: bool = False,
     ) -> tuple[Document, Document]:
         self._check_supersede_endpoints(edge)
         updates_with_chain_head = {**predecessor_updates, "is_chain_head": False}
@@ -1642,6 +1684,11 @@ class PostgresGraphStore(GraphStore):
                 async with observed_context(
                     conn.transaction(), "graph.begin", "graph.commit", "graph.rollback"
                 ):
+                    # Ahead of the predecessor's row: the content lock always
+                    # precedes a row lock, and nothing that holds a row lock
+                    # takes it, so it cannot close a ring of waiters.
+                    if refuse_duplicate:
+                        await self._refuse_held_content(conn, new_doc)
                     await self._exec_update_document(conn, predecessor_id, updates_with_chain_head)
                     await self._exec_insert_document(
                         conn, new_doc, processing_stage=processing_stage

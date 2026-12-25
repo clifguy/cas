@@ -1283,8 +1283,21 @@ class GraphStore(ABC):
 
     # --- Documents ---
     @abstractmethod
-    async def insert_document(self, doc: Document, *, processing_stage: str | None = None) -> None:
-        """Persist a new record and optional internal indexing/abstraction checkpoint atomically."""
+    async def insert_document(
+        self,
+        doc: Document,
+        *,
+        processing_stage: str | None = None,
+        refuse_duplicate: bool = False,
+    ) -> None:
+        """Persist a new record and optional internal indexing/abstraction checkpoint atomically.
+
+        With ``refuse_duplicate`` the insert happens only if no document holds
+        ``doc.source_content_hash`` as either of its digests; otherwise it
+        raises ``ContentAlreadyHeld`` with nothing written. Concurrent inserts
+        of the same content that ask are serialized, so one of them lands. An
+        insert that does not ask is neither refused nor made to wait.
+        """
 
     @abstractmethod
     async def get_document(self, doc_id: str) -> Document | None:
@@ -1552,8 +1565,12 @@ class GraphStore(ABC):
         edge: Edge,
         *,
         processing_stage: str | None = None,
+        refuse_duplicate: bool = False,
     ) -> tuple[Document, Document]:
         """Insert and supersede atomically; return both rows from that transaction.
+
+        ``refuse_duplicate`` is that of ``insert_document``; a refusal leaves
+        the predecessor as it was.
 
         Raises ValueError before opening a transaction if the edge endpoints are equal.
         Snapshots include edge effects and this insertion's own admission fence.

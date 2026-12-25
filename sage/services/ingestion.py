@@ -49,6 +49,7 @@ from sage.adapters.interfaces import (
     AbstractionProvider,
     BoundedEvidenceText,
     Chunk,
+    ContentAlreadyHeld,
     ContentStore,
     DocumentSurface,
     EdgeEndpointMissing,
@@ -2608,6 +2609,36 @@ class IngestionService:
                 else None
             )
 
+            # Parse filename per vault config (CAS-ADR-015) only when the caller
+            # opts in to review (CAS-ADR-021). Default ingests are caller-
+            # authoritative: filename inference does not run and the adapter's
+            # ProjectionResult.title remains the title fallback. When
+            # needs_review is True, current filename-inference behavior is
+            # preserved end-to-end.
+            parsed = (
+                self._parse_source_filename(source_path, request.source_type)
+                if request.needs_review
+                else None
+            )
+
+            # What the request alone rules out is refused before its bytes are
+            # retained, for the reason given above. The later checks stay the
+            # authority: this one cannot see metadata the adapter extracts or a
+            # write that lands while the source is projected. A forced
+            # re-ingest that reuses a document copies nothing in and is judged
+            # against that document, once, further down.
+            if not request.force or (delivered_hash is not None and force_target is None):
+                if request.tier3_metadata is not None:
+                    resolved_dt = self._resolve_ingest_doc_type(
+                        request=request, parsed=parsed, predecessor=predecessor
+                    )
+                    self._validate_tier3_payload(resolved_dt, request.tier3_metadata)
+                    await require_active_unique_keys(
+                        self._store, self._config, resolved_dt, set_fields(request.tier3_metadata)
+                    )
+                if predecessor is not None:
+                    await self._refuse_stale_head(request, predecessor)
+
             if resident:
                 # Nothing to retain: the bytes are already on the store and
                 # this call only re-projects them.
@@ -2652,18 +2683,6 @@ class IngestionService:
                     adapter, project_path, merged_config, source_hash=delivered_hash
                 )
                 retained_source_size = project_path.stat().st_size
-
-        # Parse filename per vault config (CAS-ADR-015) only when the caller
-        # opts in to review (CAS-ADR-021). Default ingests are caller-
-        # authoritative: filename inference does not run and the adapter's
-        # ProjectionResult.title remains the title fallback. When
-        # needs_review is True, current filename-inference behavior is
-        # preserved end-to-end.
-        parsed = (
-            self._parse_source_filename(source_path, request.source_type)
-            if request.needs_review
-            else None
-        )
 
         # Resolve tier3_metadata with caller-precedence over adapter
         # extraction (CAS-ADR-021). The markdown adapter may surface
@@ -2755,17 +2774,7 @@ class IngestionService:
 
         if hash_matches and not request.force:
             # Hash-only check: identical content already in vault (BH-066)
-            existing_id = next(iter(hash_matches.values()))
-            existing = await self._store.get_document(existing_id)
-            # The lookup answers on either digest; the refusal says which, so
-            # a caller can tell a downloaded retained copy from a re-delivered
-            # original. Read only on this refusal path.
-            matched_field = (
-                "stored_content_hash"
-                if existing is not None and existing.source_content_hash != provenance_hash
-                else "source_content_hash"
-            )
-            raise DuplicateContentError(existing_id, provenance_hash, matched_field)
+            raise await self._duplicate_content(hash_matches[provenance_hash], provenance_hash)
 
         # Branch detection: force-reingest reuses an existing record;
         # otherwise this is a new-doc insert (with or without predecessor).
@@ -2796,16 +2805,7 @@ class IngestionService:
                     fresh_pred = await self._store.get_document(predecessor.id)
                     if fresh_pred is None:
                         raise DocumentNotFoundError(predecessor.id)
-                    if request.expected_head_version is not None:
-                        token = request.expected_head_version
-                        if fresh_pred.version_token != token:
-                            head = await self._stale_chain_head(fresh_pred)
-                            raise StaleChainHeadError(
-                                predecessor_id=fresh_pred.id,
-                                expected_head_version=token,
-                                current_head_id=head.id,
-                                current_head_version=head.version_token,
-                            )
+                    await self._refuse_stale_head(request, fresh_pred)
                     await self._prepare_forced_supersede(
                         fresh_pred, force_target.id, provenance_hash, modified_by=writer
                     )
@@ -2961,16 +2961,7 @@ class IngestionService:
                     # fires when the caller opts in; omission preserves
                     # the pre-Primitive-C contract (with the side-benefit
                     # that the lock above still prevents silent forks).
-                    if request.expected_head_version is not None:
-                        token = request.expected_head_version
-                        if fresh_pred.version_token != token:
-                            head = await self._stale_chain_head(fresh_pred)
-                            raise StaleChainHeadError(
-                                predecessor_id=fresh_pred.id,
-                                expected_head_version=token,
-                                current_head_id=head.id,
-                                current_head_version=head.version_token,
-                            )
+                    await self._refuse_stale_head(request, fresh_pred)
                     transition = self._lifecycle_service.prepare_supersede(
                         fresh_pred, doc.id, modified_by=writer
                     )
@@ -2982,7 +2973,10 @@ class IngestionService:
                             transition.predecessor_updates,
                             transition.edge,
                             processing_stage="indexing",
+                            refuse_duplicate=not request.force,
                         )
+                    except ContentAlreadyHeld as exc:
+                        raise await self._late_duplicate(exc) from exc
                     except EdgeEndpointMissing as exc:
                         raise DocumentNotFoundError(exc.document_id) from exc
                     except Tier3UniqueViolation as exc:
@@ -3008,7 +3002,11 @@ class IngestionService:
             else:
                 held.before, held.admitting = 0, True
                 try:
-                    await self._store.insert_document(doc, processing_stage="indexing")
+                    await self._store.insert_document(
+                        doc, processing_stage="indexing", refuse_duplicate=not request.force
+                    )
+                except ContentAlreadyHeld as exc:
+                    raise await self._late_duplicate(exc) from exc
                 except Tier3UniqueViolation as exc:
                     raise Tier3UniqueConstraintViolation(
                         doc_type=exc.doc_type,
@@ -3085,6 +3083,50 @@ class IngestionService:
             )
 
         return IngestResult(document=doc, is_new=is_new, warnings=attribution_warnings)
+
+    async def _duplicate_content(
+        self, existing_id: str, content_hash: str
+    ) -> DuplicateContentError:
+        """The refusal of bytes that ``existing_id`` already holds."""
+        existing = await self._store.get_document(existing_id)
+        # The lookup answers on either digest; the refusal says which, so
+        # a caller can tell a downloaded retained copy from a re-delivered
+        # original. Read only on this refusal path.
+        matched_field = (
+            "stored_content_hash"
+            if existing is not None and existing.source_content_hash != content_hash
+            else "source_content_hash"
+        )
+        return DuplicateContentError(existing_id, content_hash, matched_field)
+
+    async def _late_duplicate(self, held: ContentAlreadyHeld) -> DuplicateContentError:
+        """The refusal of an insert that found its content held.
+
+        Looks the holder up as a later call would, so both name the same one.
+        A holder purged in between is named as the store saw it.
+        """
+        matches = await self._store.find_documents_by_hashes(
+            [held.content_hash],
+            prefer_lifecycle_statuses=self._config.lifecycle.supersession_surviving_states(),
+        )
+        if held.content_hash in matches:
+            return await self._duplicate_content(matches[held.content_hash], held.content_hash)
+        return DuplicateContentError(
+            held.existing_document_id, held.content_hash, held.matched_hash_field
+        )
+
+    async def _refuse_stale_head(self, request: IngestRequest, predecessor: Document) -> None:
+        """Refuse a supersede whose ``expected_head_version`` no longer matches."""
+        token = request.expected_head_version
+        if token is None or predecessor.version_token == token:
+            return
+        head = await self._stale_chain_head(predecessor)
+        raise StaleChainHeadError(
+            predecessor_id=predecessor.id,
+            expected_head_version=token,
+            current_head_id=head.id,
+            current_head_version=head.version_token,
+        )
 
     async def _stale_chain_head(self, predecessor: Document) -> Document:
         """The chain head a stale supersede of ``predecessor`` should name.

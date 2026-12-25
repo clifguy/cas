@@ -15,6 +15,7 @@ from sage.adapters.interfaces import (
     AbstractionProvider,
     AbstractionUnderwayError,
     Chunk,
+    ContentAlreadyHeld,
     ContentStore,
     ContentStoreOptimizeSnapshot,
     DocumentSurface,
@@ -1187,9 +1188,26 @@ class StubGraphStore(GraphStore):
         self.close_calls += 1
 
     # --- Documents ---
-    async def insert_document(self, doc: Document, *, processing_stage: str | None = None) -> None:
+    async def insert_document(
+        self,
+        doc: Document,
+        *,
+        processing_stage: str | None = None,
+        refuse_duplicate: bool = False,
+    ) -> None:
         if processing_stage not in (None, "indexing", "abstraction"):
             raise ValueError("invalid processing stage")
+        if refuse_duplicate:
+            held = await self.find_documents_by_hashes(
+                [doc.source_content_hash], prefer_lifecycle_statuses=frozenset()
+            )
+            for content_hash, holder_id in held.items():
+                delivered = self._docs[holder_id].source_content_hash == content_hash
+                raise ContentAlreadyHeld(
+                    content_hash,
+                    holder_id,
+                    "source_content_hash" if delivered else "stored_content_hash",
+                )
         if processing_stage is not None:
             doc = doc.model_copy(
                 update={
@@ -1378,6 +1396,7 @@ class StubGraphStore(GraphStore):
         edge: Edge,
         *,
         processing_stage: str | None = None,
+        refuse_duplicate: bool = False,
     ) -> tuple[Document, Document]:
         raise self._unsupported("insert_with_supersede_atomic")
 
