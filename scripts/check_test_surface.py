@@ -158,6 +158,14 @@ _CONFORMANCE_STREAMS: Final[str] = (
 )
 
 KNOWN_TEST_REMOVALS: Final[dict[str, str]] = {
+    "tests/sage/test_cancelled_streams.py::"
+    "test_a_disconnected_batch_upload_finishes_its_file_and_starts_no_other": (
+        "Runs as [read] and [write] now, for a client lost in either"
+    ),
+    "tests/sage/test_cancelled_streams.py::"
+    "test_a_disconnected_deferred_run_finishes_its_document_and_starts_no_other": (
+        "Runs as [read] and [write] now, for a client lost in either"
+    ),
     "tests/app/test_batch_ingest_service.py::TestPerFileIngestion::"
     "test_bis_011_abstract_tracking": (
         "Each document counts by its own status now, not by the configuration; "
