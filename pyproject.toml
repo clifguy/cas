@@ -43,6 +43,9 @@ dependencies = [
     "python-pptx>=1.0",
     "openpyxl>=3.1.5",
     "pdfplumber>=0.11",
+    # The parser under pdfplumber, which pins the exact release. Declared here
+    # because the PDF adapter imports it directly.
+    "pdfminer.six>=20231228",
     "pypdf>=6.11.0",
     # Image source adapter (CAS-ADR-061): decodes still images to read their
     # dimensions and embedded capture metadata and to rasterize them for OCR.
