@@ -743,9 +743,9 @@ async def test_stop_worker_ends_when_a_cancelled_embedding_cannot_be_recorded(
 
 
 async def test_stop_worker_ends_when_a_step_turns_the_cancellation_into_an_error(
-    tmp_vault_dir, ingestion_service, graph_store
+    tmp_vault_dir, ingestion_service, graph_store, caplog
 ):
-    """A failure raised while unwinding is not retried and does not keep the worker."""
+    """A failure raised while unwinding is logged, not retried, and does not keep the worker."""
 
     class _FailsWhenCancelled(_GatedAbstractionProvider):
         async def generate_abstract(self, *args, **kwargs):
@@ -764,6 +764,7 @@ async def test_stop_worker_ends_when_a_step_turns_the_cancellation_into_an_error
     assert provider.calls == 1
     doc = await graph_store.get_document(doc_id)
     assert doc.pipeline_status == PipelineStatus.ABSTRACTION_INTERRUPTED
+    assert "the connection broke while unwinding" in caplog.text
 
 
 async def test_stop_worker_ends_when_a_job_finishes_despite_the_cancellation(

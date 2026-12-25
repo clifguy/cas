@@ -747,6 +747,9 @@ def _raise_if_cancelled(cause: Exception | None = None) -> None:
     """
     task = asyncio.current_task()
     if task is not None and task.cancelling():
+        if cause is not None:
+            # Whoever awaits the task sees only the cancellation.
+            logger.error("work failed while it was being stopped", exc_info=cause)
         raise asyncio.CancelledError from cause
 
 
