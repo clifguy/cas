@@ -76,6 +76,7 @@ class _FakeServices:
         self.vault_id = vault_id
         self.graph_store = _FakeGraphStore()
         self.ingestion_service = _FakeIngestionService()
+        self.streamed_runs = set()
 
     def close_timing(self) -> None:
         # SAGEServices.close_timing stops the timing flusher and releases the

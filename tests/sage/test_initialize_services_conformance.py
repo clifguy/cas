@@ -122,6 +122,7 @@ class _FakeServices:
         self.config = config
         self.graph_store = _FakeGraphStore()
         self.ingestion_service = _FakeIngestionService()
+        self.streamed_runs = set()
         self.tier3_uniqueness_collisions: list = []
         self.tier3_uniqueness_activations: list = []
         self.timing_thread = None

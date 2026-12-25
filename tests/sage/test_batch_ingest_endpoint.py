@@ -8,8 +8,8 @@ three-phase BatchIngestService the co-located profile drives, streaming
 SSE progress. Pre-stream validation (empty list, metadata/file-count
 mismatch, invalid metadata JSON, unknown vault) resolves synchronously
 BEFORE the stream opens and returns an application/json ErrorResponse
-with no SSE events emitted. Staged upload files are removed once the
-stream is exhausted.
+with no SSE events emitted. Staged upload files are removed when the run
+ends.
 """
 
 from __future__ import annotations
@@ -709,12 +709,14 @@ async def test_b13_stage_writes_same_named_parts_to_distinct_paths(monkeypatch):
         needs_review=True,
         dry_run=False,
         agent=None,
+        release=None,
     ):
         for fd in descriptors:
             staged = Path(fd.file_path)
             seen.append((staged.name, staged.read_bytes(), fd.declared_source))
             roots.add(next(p for p in staged.parents if p.name.startswith("sage-batch-ingest-")))
         yield "data: {}\n\n"
+        release()
 
     monkeypatch.setattr(batch_ingest_stream, "batch_ingest_sse_stream", fake_stream)
     uploads = [
@@ -754,6 +756,7 @@ async def test_b14_degenerate_upload_names_stage_under_a_synthetic_basename(monk
         needs_review=True,
         dry_run=False,
         agent=None,
+        release=None,
     ):
         for fd in descriptors:
             staged = Path(fd.file_path)
