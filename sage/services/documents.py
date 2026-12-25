@@ -49,6 +49,7 @@ from sage.services.caller_paths import (
 )
 from sage.services.deprecations import with_coverage_warnings
 from sage.services.read_diagnostics import build_not_found_detail
+from sage.services.source_io import run_source_work
 from sage.source_adapters.registry import openable_source_extensions
 from sage.vault_source_binding import SupportsSourceDownloadUrl, VaultSourceStore
 
@@ -302,18 +303,26 @@ class DocumentsService:
                 storage_root = Path(self._config.vault.storage_root).expanduser().resolve()
                 store = resolve_stack_vault_source_store(get_stack_config())
                 vault_id = self._config.vault.id
+
                 # The recipe promises a digest and a size the store has to
                 # answer for. A refusal on either is the store declining, not a
                 # document that has gone missing, so it reaches the caller as
                 # the typed refusal rather than a bare internal error.
-                if not store.source_exists(vault_id, storage_root, doc.source_path):
-                    raise ContentFileMissingError(doc.id, doc.source_path)
+                def describe() -> tuple[str, int]:
+                    if not store.source_exists(vault_id, storage_root, doc.source_path):
+                        raise ContentFileMissingError(doc.id, doc.source_path)
+                    return (
+                        store.hash_source(vault_id, storage_root, doc.source_path),
+                        store.source_size(vault_id, storage_root, doc.source_path),
+                    )
+
+                content_hash, content_size = await run_source_work(describe)
                 built = mint_download_recipe_for_source(
                     vault_id,
                     document_id=doc.id,
                     source_path=doc.source_path,
-                    content_hash=store.hash_source(vault_id, storage_root, doc.source_path),
-                    content_size=store.source_size(vault_id, storage_root, doc.source_path),
+                    content_hash=content_hash,
+                    content_size=content_size,
                     write_to_path=write_to_path,
                     processing_coverage=doc.processing_coverage,
                 )
@@ -348,9 +357,15 @@ class DocumentsService:
             store = resolve_stack_vault_source_store(get_stack_config())
             vault_id = self._config.vault.id
             if include_content:
-                _attach_inline_content(response, doc, vault_id, storage_root, store)
+                await run_source_work(
+                    lambda: _attach_inline_content(response, doc, vault_id, storage_root, store)
+                )
             else:
-                _deliver_to_path(response, doc, vault_id, storage_root, write_to_path, store)
+                await run_source_work(
+                    lambda: _deliver_to_path(
+                        response, doc, vault_id, storage_root, write_to_path, store
+                    )
+                )
 
         # Self-describing read markers (CAS-ADR-039). The content body is the
         # inlined bytes; write-to-path delivery and the default request both
@@ -403,13 +418,17 @@ class DocumentsService:
         store = resolve_stack_vault_source_store(get_stack_config())
         storage_root = Path(self._config.vault.storage_root).expanduser().resolve()
         vault_id = self._config.vault.id
+
         # The chunk iterator is created here but first pulled by the response,
         # after the headers are out, so a store refusal raised on that pull is
         # typed but cannot become a status code. The reads below resolve before
         # this returns, so theirs can.
-        if not store.source_exists(vault_id, storage_root, doc.source_path):
-            raise ContentFileMissingError(doc.id, doc.source_path)
+        def measure() -> int:
+            if not store.source_exists(vault_id, storage_root, doc.source_path):
+                raise ContentFileMissingError(doc.id, doc.source_path)
+            return store.source_size(vault_id, storage_root, doc.source_path)
 
+        size = await run_source_work(measure)
         filename = Path(doc.source_path).name
         if doc.source_type in MEDIA_SOURCE_TYPES:
             media_type = _media_type_of(doc)
@@ -418,7 +437,7 @@ class DocumentsService:
         return SourceContentDelivery(
             filename=filename,
             media_type=media_type,
-            size=store.source_size(vault_id, storage_root, doc.source_path),
+            size=size,
             chunks=store.iter_source(vault_id, storage_root, doc.source_path),
         )
 
@@ -445,12 +464,15 @@ class DocumentsService:
 
         storage_root = Path(self._config.vault.storage_root).expanduser().resolve()
         vault_id = self._config.vault.id
+
         # A store that declines is a different fact from a binding that
         # cannot mint a URL at all, and the caller is owed the distinction.
-        if not store.source_exists(vault_id, storage_root, doc.source_path):
-            raise ContentFileMissingError(doc.id, doc.source_path)
+        def mint() -> str | None:
+            if not store.source_exists(vault_id, storage_root, doc.source_path):
+                raise ContentFileMissingError(doc.id, doc.source_path)
+            return store.download_url(vault_id, storage_root, doc.source_path)
 
-        url = store.download_url(vault_id, storage_root, doc.source_path)
+        url = await run_source_work(mint)
         if url is None:
             raise DownloadUrlNotAvailableError(document_id)
 

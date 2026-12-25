@@ -97,9 +97,9 @@ async def _format_reabstract_stream(
         409: {
             "model": ErrorResponse,
             "description": (
-                "`pipeline_work_in_flight`: an ingest, reabstract or recompute is "
-                "queued or running on the vault. Detail carries `vault_id`; retry "
-                "once it has drained.\n\n"
+                "`pipeline_work_in_flight`: an ingest, reabstract, recompute or "
+                "restore is queued or running on the vault. Detail carries `vault_id`; "
+                "retry once it has drained.\n\n"
                 "`vault_migration_in_flight`: another `migrate_vault` is running "
                 "on this vault. Detail carries `vault_id` and the time it started."
             ),
@@ -138,7 +138,7 @@ async def migrate_vault(
                 "vault; the vault keeps serving from its current services. "
                 "Detail carries `vault_id` and the migration's ISO 8601 "
                 "`start_time`; retry once it has returned.\n\n"
-                "`pipeline_work_in_flight`: an ingest, a bulk ingest, or a "
+                "`pipeline_work_in_flight`: an ingest, a bulk ingest, a restore, or a "
                 "`recompute_pipeline` or `recompute_abstract` call is running on this "
                 "vault, so nothing is replaced and the vault keeps serving from its "
                 "current services. Queued work does not refuse. Detail carries "

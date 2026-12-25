@@ -2656,12 +2656,12 @@ paths:
             Detail carries `vault_id` and the migration's ISO 8601
             `start_time`; retry once it has returned.
 
-            `pipeline_work_in_flight`: an ingest, a bulk ingest, or a
+            `pipeline_work_in_flight`: an ingest, a bulk ingest, a restore, or a
             `recompute_pipeline` or `recompute_abstract` call is running on
             this vault, so nothing is written; a dry run is still answered.
             Queued work does not refuse. Detail carries `vault_id`; retry once
-            the running call has returned. An ingest or recompute call that
-            starts after the configuration is stored does not refuse: the
+            the running call has returned. An ingest, restore or recompute call
+            that starts after the configuration is stored does not refuse: the
             response is `updated`, with a warning to call `reload_vault`.
           content:
             application/json:
@@ -4136,7 +4136,7 @@ paths:
             Detail carries `vault_id` and the migration's ISO 8601
             `start_time`; retry once it has returned.
 
-            `pipeline_work_in_flight`: an ingest, a bulk ingest, or a
+            `pipeline_work_in_flight`: an ingest, a bulk ingest, a restore, or a
             `recompute_pipeline` or `recompute_abstract` call is running on
             this vault, so nothing is replaced and the vault keeps serving
             from its current services. Queued work does not refuse. Detail
@@ -4509,7 +4509,7 @@ paths:
         one-time: minutes at tens of thousands of passages.
 
 
-        Refused while ingest, reabstract or recompute is queued or
+        Refused while pipeline work or a restore is queued or
         running, and refuses them meanwhile (this process only). A run
         outlives its caller: poll get_vault_stats for
         migration_started_at; a re-call starts a new run.
@@ -4543,9 +4543,9 @@ paths:
                 $ref: "#/components/schemas/ErrorResponse"
         "409":
           description: >-
-            `pipeline_work_in_flight`: an ingest, reabstract or recompute is
-            queued or running on the vault. Detail carries `vault_id`; retry
-            once it has drained.
+            `pipeline_work_in_flight`: an ingest, reabstract, recompute or
+            restore is queued or running on the vault. Detail carries `vault_id`;
+            retry once it has drained.
 
 
             `vault_migration_in_flight`: another `migrate_vault` is running

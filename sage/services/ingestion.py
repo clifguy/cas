@@ -1013,6 +1013,21 @@ class IngestionService:
         finally:
             self._migration_started_at = None
 
+    @contextlib.contextmanager
+    def exclude_migration(self) -> Iterator[None]:
+        """Keep ``migrate_vault`` from starting, and the services, until the block ends.
+
+        For work outside the pipeline that writes a retained file, which a
+        migration reads. Check and hold happen with no await between them.
+        """
+        self.refuse_during_migration()
+        self._ingests_running += 1
+        try:
+            with self.hold_services():
+                yield
+        finally:
+            self._ingests_running -= 1
+
     def is_processing(self, document_id: str) -> bool:
         """Whether this service still has work queued or running for a document.
 

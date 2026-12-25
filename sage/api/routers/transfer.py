@@ -29,6 +29,7 @@ from sage.api.errors import (
 from sage.api.response_docs import boundary_400
 from sage.api.wire_route import WireRoute
 from sage.models.schemas import ErrorResponse, TransferUploadResult
+from sage.services.source_io import run_source_work
 from sage.services.transfer import (
     PendingTransfer,
     TransferStore,
@@ -212,7 +213,9 @@ async def transfer_download(
 
         source_store = resolve_stack_vault_source_store(get_stack_config())
         storage_root = Path(services.config.vault.storage_root).expanduser().resolve()
-        if not source_store.source_exists(entry.vault_id, storage_root, entry.source_path):
+        if not await run_source_work(
+            lambda: source_store.source_exists(entry.vault_id, storage_root, entry.source_path)
+        ):
             raise ContentFileMissingError(entry.document_id, entry.source_path)
         chunks = source_store.iter_source(entry.vault_id, storage_root, entry.source_path)
 

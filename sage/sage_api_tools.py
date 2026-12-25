@@ -2707,7 +2707,7 @@ def register_sage_tools(
         **The passage-structure backfill is expensive, exclusive and
         one-time:** minutes at tens of thousands of passages.
 
-        Refused while ingest, reabstract or recompute is queued or
+        Refused while pipeline work or a restore is queued or
         running, and refuses them meanwhile (this process only). A run
         outlives its caller: poll ``get_vault_stats`` for
         ``migration_started_at``; a re-call starts a new run.
@@ -2721,7 +2721,7 @@ def register_sage_tools(
         Error modes:
         - ``invalid_vault_id`` (400)
         - ``vault_not_found`` (404)
-        - ``pipeline_work_in_flight`` (409): retry once it has drained
+        - ``pipeline_work_in_flight`` (409): retry once drained
         - ``vault_migration_in_flight`` (409): another ``migrate_vault`` is running
         """
         try:
@@ -3051,8 +3051,8 @@ def register_sage_tools(
         - ``invalid_vault_id`` (400)
         - ``vault_not_found`` (404)
         - ``vault_config_validation_error`` (400): stored configuration failed validation
-        - ``vault_migration_in_flight``, ``pipeline_work_in_flight`` (409): a migration, ingest or
-          recompute runs
+        - ``vault_migration_in_flight``, ``pipeline_work_in_flight`` (409): a migration, ingest,
+          recompute or restore runs
         """
         try:
             vault_id = _VAULT_ID_ADAPTER.validate_python(vault_id)
