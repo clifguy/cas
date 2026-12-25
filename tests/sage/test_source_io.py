@@ -2,6 +2,7 @@
 
 import asyncio
 import threading
+from concurrent.futures import Future
 from pathlib import Path
 
 import pytest
@@ -51,6 +52,27 @@ async def test_work_still_waiting_for_a_thread_is_dropped_when_its_caller_is_can
         release.set()
         await asyncio.gather(*held)
     await run_source_work(lambda: None)
+    assert ran == []
+
+
+async def test_work_a_thread_picks_up_as_its_caller_goes_is_not_run(monkeypatch):
+    """The pool can no longer take the work back, but the work has not begun."""
+    taken, ran = [], []
+
+    class Pool:
+        def submit(self, call, *args):
+            future = Future()
+            future.set_running_or_notify_cancel()
+            taken.append(lambda: call(*args))
+            return future
+
+    monkeypatch.setattr(source_io, "_executor", Pool())
+    caller = asyncio.create_task(run_source_work(lambda: ran.append(True)))
+    await asyncio.sleep(0)
+    caller.cancel()
+    ended, _ = await asyncio.wait({caller}, timeout=1)
+    assert ended and caller.cancelled()
+    taken[0]()
     assert ran == []
 
 

@@ -82,20 +82,38 @@ async def test_a_reprojection_leaves_the_loop_free(stored, library, ingestion_se
     assert gap < DELAY / 2
 
 
+@pytest.mark.parametrize("in_vault", [False, True])
 @pytest.mark.parametrize("dry_run", [True, False])
 async def test_hashing_a_delivered_file_leaves_the_loop_free(
-    dry_run, ingestion_service, tmp_path, monkeypatch
+    dry_run, in_vault, ingestion_service, tmp_path, monkeypatch
 ):
-    source = tmp_path / "new.md"
+    """A file named by its own path, or by its place in the vault's local tree."""
+    root = Path(ingestion_service._config.vault.storage_root).expanduser().resolve()
+    source = (root / "imports" if in_vault else tmp_path) / "new.md"
+    source.parent.mkdir(parents=True, exist_ok=True)
     source.write_text("# New\n\nbody")
+    name = "imports/new.md" if in_vault else source
     hashed = slow_hashing(monkeypatch)
-    result, gap = await longest_stall(ingestion_service.ingest(request(source, dry_run=dry_run)))
+    result, gap = await longest_stall(ingestion_service.ingest(request(name, dry_run=dry_run)))
     assert hashed
     assert gap < DELAY / 2
     if not dry_run:
         await await_pipeline_idle(
             ingestion_service._store, result.document.id, service=ingestion_service
         )
+
+
+async def test_asking_whether_a_stored_copy_can_be_reused_leaves_the_loop_free(
+    stored, library, ingestion_service, tmp_path
+):
+    """A forced ingest of the same content keeps the copy the store holds."""
+    source = tmp_path / "held.md"
+    _, gap = await longest_stall(ingestion_service.ingest(request(source, force=True)))
+    assert library.seen["GET"]
+    assert not library.seen["PUT"]
+    assert gap < DELAY / 2
+    library.delay = 0.0
+    await await_pipeline_idle(ingestion_service._store, stored, service=ingestion_service)
 
 
 @pytest.mark.parametrize("dry_run", [True, False])
