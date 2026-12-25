@@ -9,6 +9,7 @@ The tests marked ``requires_ocr`` run the real tools and skip where those are no
 installed. The others replace the ``ocrmypdf`` module, so they run everywhere.
 """
 
+import errno
 import hashlib
 import io
 import shutil
@@ -307,6 +308,25 @@ async def test_a_pdf_whose_pages_cannot_be_counted_never_reaches_ocr(tmp_path, f
     with pytest.raises(SourceReadError):
         await pdf_adapter.PdfAdapter().project(source, {"max_pages": 1})
     assert calls == []
+
+
+async def test_a_failed_read_of_the_recognised_text_is_not_the_sources_fault(
+    tmp_path, monkeypatch, fake_ocr
+):
+    """Rival: answering that the scan is unreadable, or that it holds no text."""
+    fake_ocr([["page zero"]])
+    path = _text_pdf(tmp_path / "scan.pdf", [[]])
+    real = Path.read_bytes
+
+    def read_bytes(self):
+        if self != path:
+            raise OSError(errno.EIO, "Input/output error", str(self))
+        return real(self)
+
+    monkeypatch.setattr(Path, "read_bytes", read_bytes)
+    with pytest.raises(OSError) as failed:
+        await pdf_adapter.PdfAdapter().project(path)
+    assert str(path) in str(failed.value)
 
 
 @requires_ocr

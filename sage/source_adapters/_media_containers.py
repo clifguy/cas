@@ -14,7 +14,8 @@ Both seek over boxes or elements they do not need, so media data is skipped,
 not read. Every read is charged against ``READ_BUDGET_BYTES``, and nesting and
 element counts are capped. A walk that reaches a limit, a truncated file or a
 malformed structure stops there and keeps the facts already read. A reader
-never raises for damaged input.
+never raises for damaged input, but a fault of the disk is raised, since the
+facts it hides are in the file.
 
 ``sniff`` names the container family a file's first bytes declare, so an
 adapter admits only a file whose bytes are the container its extension names.
@@ -25,6 +26,8 @@ import struct
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from typing import BinaryIO
+
+from sage.source_adapters.base import is_disk_fault
 
 # The most bytes one walk reads. Header structures of ordinary recordings are
 # far smaller; the largest, a long variable-frame-rate time-to-sample table,
@@ -249,8 +252,9 @@ def read_iso_bmff(handle: BinaryIO, size: int) -> ContainerFacts:
     source = _Source(handle, size)
     try:
         _walk_boxes(source, 0, size, 0, state)
-    except _Stop, struct.error, ValueError, IndexError, OSError, ArithmeticError:
-        pass
+    except (_Stop, struct.error, ValueError, IndexError, OSError, ArithmeticError) as exc:
+        if is_disk_fault(exc):
+            raise
     state.finish()
     return facts
 
@@ -808,8 +812,9 @@ def read_ebml(handle: BinaryIO, size: int) -> ContainerFacts:
     source = _Source(handle, size)
     try:
         _walk_ebml(source, facts)
-    except _Stop, struct.error, ValueError, IndexError, OSError, ArithmeticError:
-        pass
+    except (_Stop, struct.error, ValueError, IndexError, OSError, ArithmeticError) as exc:
+        if is_disk_fault(exc):
+            raise
     return facts
 
 

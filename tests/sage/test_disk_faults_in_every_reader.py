@@ -1,4 +1,9 @@
-"""No reader blames a source, or loses part of it in silence, when the disk fails."""
+"""No reader blames a source, or loses part of it in silence, when the disk fails.
+
+One small sample stands for each extension. The disk's own error is simulated, for
+reads made in this process: text recognition, whose tools read the file themselves,
+is outside these tests.
+"""
 
 import builtins
 import errno
@@ -16,7 +21,7 @@ from reportlab.pdfgen import canvas
 
 from sage.services.ingestion import _run_inspected_projection
 from sage.source_adapters import image_adapter
-from sage.source_adapters.base import SourceReadError
+from sage.source_adapters.base import SourceBytes, SourceReadError
 from sage.source_adapters.registry import build_source_adapter_registry
 from tests.helpers import media_fixtures as fx
 
@@ -106,7 +111,11 @@ def _write(path: Path) -> Path:
 
 
 class _Disk:
-    """Counts the reads of one file, and fails some of them."""
+    """Counts the reads of one file, and fails some of them.
+
+    Nothing is read ahead, so a small sample is read from the disk as often as a
+    file larger than a read buffer would be.
+    """
 
     def __init__(self, path: Path, monkeypatch) -> None:
         self.opens, self.reads, self.fails = 0, 0, lambda nth: False
@@ -132,7 +141,7 @@ class _Disk:
             handle = Handle(file)
             if buffering == 0:
                 return handle
-            buffered = io.BufferedReader(handle)
+            buffered = io.BufferedReader(handle, 1)
             return (
                 buffered if "b" in mode else io.TextIOWrapper(buffered, encoding, errors, newline)
             )
@@ -197,12 +206,18 @@ async def test_a_source_a_library_reads_is_opened_once(tmp_path, monkeypatch, su
     assert disk.opens == 1
 
 
-@pytest.mark.parametrize("suffix", [".docx", ".pptx", ".pdf", ".png"])
-async def test_a_refusal_names_the_file_and_not_the_object_read(tmp_path, suffix):
-    """Rival: a library's own text about what it was given, which is an address in memory."""
-    path = tmp_path / f"a{suffix}"
-    path.write_bytes(b"not one of these")
+async def test_a_refusal_names_the_file_and_not_the_object_read(tmp_path):
+    """Rival: the image library's own text, which would be an address in memory."""
+    path = tmp_path / "a.png"
+    path.write_bytes(b"not an image")
     with pytest.raises(SourceReadError) as refused:
-        await _ADAPTERS[suffix].project(path)
-    assert str(path) in str(refused.value)
+        await _ADAPTERS[".png"].project(path)
+    assert str(refused.value).count(str(path)) == 2
     assert "object at 0x" not in str(refused.value)
+
+
+def test_a_source_in_memory_reads_as_its_path():
+    """Each form alone, since a library may use either and one falls back to the other."""
+    path = Path("folder") / "a.docx"
+    source = SourceBytes(b"", path)
+    assert (str(source), repr(source)) == (str(path), repr(str(path)))
