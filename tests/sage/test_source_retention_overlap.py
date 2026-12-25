@@ -1,0 +1,303 @@
+"""Two retentions that overlap both keep their file, and what is kept is what was hashed."""
+
+import hashlib
+import json
+import os
+import threading
+from concurrent.futures import ThreadPoolExecutor, wait
+from urllib.parse import unquote
+
+import httpx
+import pytest
+
+import sage.vault_source_binding as binding_module
+import sage.vault_source_document_store as graph_module
+from sage.config import StackDocumentStoreConfig
+from sage.models.enums import SourceType
+from sage.models.schemas import IngestRequest
+from sage.vault_source_binding import (
+    DocumentStoreVaultSourceStore,
+    FilesystemVaultSourceStore,
+    hash_file,
+)
+from sage.vault_source_document_store import (
+    _UPLOAD_FRAGMENT_QUANTUM,
+    SharePointGraphClient,
+    SourceStoreRefusalError,
+)
+from tests.helpers.writer_schedules import Seam, assert_refused, outcome
+
+LIMIT = 10
+WRITTEN = 1_000_000_000
+
+
+def token(body):
+    return hashlib.sha256(body).hexdigest()[:8]
+
+
+class Library:
+    """A document library. ``condition`` says what it makes of a create-only write."""
+
+    def __init__(self, condition="honoured"):
+        self.items, self.condition = {}, condition
+        self.sessions, self.before_put, self.rewrite = {}, lambda: None, lambda body: body
+        self.conditions = []
+        self.lock = threading.Lock()
+
+    def _store(self, path, behavior, body):
+        with self.lock:
+            if behavior == "fail" and self.condition == "honoured" and path in self.items:
+                return httpx.Response(409, json={"error": {"code": "nameAlreadyExists"}})
+            self.items[path] = self.rewrite(body)
+        return httpx.Response(201, json={})
+
+    def __call__(self, request):
+        if request.url.host == "upload.example":
+            path, behavior, held = self.sessions[request.url.path]
+            if request.method == "DELETE":
+                return httpx.Response(204)
+            held.append(request.read())
+            sent, _, size = request.headers["content-range"].removeprefix("bytes ").partition("/")
+            if int(sent.split("-")[1]) + 1 < int(size):
+                return httpx.Response(202, json={})
+            self.before_put()
+            return self._store(path, behavior, b"".join(held))
+        raw = request.url.raw_path.decode().split("?")[0].split("root:/", 1)[1]
+        path, _, verb = raw.partition(":/")
+        path = unquote(path).removeprefix("vaults/v/")
+        if request.method in ("PUT", "POST"):
+            if request.method == "PUT":
+                behavior = request.url.params.get("@microsoft.graph.conflictBehavior", "replace")
+            else:
+                behavior = json.loads(request.read())["item"]["@microsoft.graph.conflictBehavior"]
+            self.conditions.append(behavior)
+            if behavior == "fail" and self.condition == "unknown":
+                return httpx.Response(400, json={"error": {"code": "invalidRequest"}})
+            if request.method == "POST":
+                url = f"/{len(self.sessions)}"
+                self.sessions[url] = (path, behavior, [])
+                return httpx.Response(200, json={"uploadUrl": f"https://upload.example{url}"})
+            body = request.read()
+            self.before_put()
+            return self._store(path, behavior, body)
+        with self.lock:
+            if path not in self.items:
+                return httpx.Response(404)
+            body = self.items[path]
+        if verb == "content":
+            return httpx.Response(200, content=body)
+        return httpx.Response(200, json={"size": len(body)})
+
+    def binding(self):
+        client = SharePointGraphClient(
+            site_id="s",
+            drive_id="d",
+            root_path="vaults",
+            token_provider=lambda: "t",
+            http_client=httpx.Client(transport=httpx.MockTransport(self)),
+            sleep=lambda s: None,
+        )
+        return DocumentStoreVaultSourceStore(StackDocumentStoreConfig(), client=client)
+
+
+def deliver(tmp_path, body, name="x.md"):
+    source = tmp_path / token(body) / name
+    source.parent.mkdir(exist_ok=True)
+    source.write_bytes(body)
+    return source
+
+
+@pytest.fixture
+def root(tmp_path):
+    root = tmp_path / "vault"
+    root.mkdir()
+    return root
+
+
+def kept(root):
+    return {p.relative_to(root).as_posix(): p.read_bytes() for p in root.rglob("*") if p.is_file()}
+
+
+def test_a_name_taken_during_a_copy_is_not_replaced(root, tmp_path, monkeypatch):
+    store = FilesystemVaultSourceStore(tmp_path)
+    first, second = deliver(tmp_path, b"first"), deliver(tmp_path, b"second")
+    copy, landed = binding_module.shutil.copystat, []
+
+    def overtaken(*args, **kwargs):
+        copy(*args, **kwargs)
+        if not landed:
+            landed.append("claimed")
+            landed.append(store.retain_source("v", root, second))
+
+    monkeypatch.setattr(binding_module.shutil, "copystat", overtaken)
+    held = store.retain_source("v", root, first)
+    assert landed[1] == "imports/x.md"
+    assert held == f"imports/x_{token(b'first')}.md"
+    assert kept(root) == {landed[1]: b"second", held: b"first"}
+
+
+@pytest.mark.parametrize("links", [True, False])
+def test_many_overlapping_copies_of_one_name_all_stay(links, root, tmp_path, monkeypatch):
+    if not links:
+
+        def unsupported(*args, **kwargs):
+            raise OSError(45, "Operation not supported")
+
+        monkeypatch.setattr(binding_module.os, "link", unsupported)
+    store = FilesystemVaultSourceStore(tmp_path)
+    bodies = [f"body {i}".encode() * 4000 for i in range(24)]
+    sources = [deliver(tmp_path, body) for body in bodies]
+    for source in sources:
+        os.utime(source, (WRITTEN, WRITTEN))
+    start = threading.Barrier(len(bodies))
+
+    def retain(source):
+        start.wait(LIMIT)
+        return store.retain_source("v", root, source, hash_file(source))
+
+    with ThreadPoolExecutor(len(bodies)) as pool:
+        paths = list(pool.map(retain, sources))
+    assert kept(root) == dict(zip(paths, bodies, strict=True))
+    assert {(root / path).stat().st_mtime for path in paths} == {WRITTEN}
+
+
+def test_an_occupied_hashed_name_is_not_replaced(root, tmp_path):
+    store = FilesystemVaultSourceStore(tmp_path)
+    (root / "imports").mkdir()
+    (root / "imports/x.md").write_bytes(b"another")
+    altered = root / f"imports/x_{token(b'new')}.md"
+    altered.write_bytes(b"altered")
+    path = store.retain_source("v", root, deliver(tmp_path, b"new"))
+    assert path == f"imports/x_{token(b'new')}_2.md"
+    assert altered.read_bytes() == b"altered"
+
+
+def test_a_source_that_changed_since_its_hash_is_not_kept(root, tmp_path):
+    source = deliver(tmp_path, b"old")
+    hashed = hash_file(source)
+    source.write_bytes(b"new")
+    with pytest.raises(binding_module.SourceChangedError):
+        FilesystemVaultSourceStore(tmp_path).retain_source("v", root, source, hashed)
+    assert kept(root) == {}
+
+
+SIZES = {"single": 10, "session": _UPLOAD_FRAGMENT_QUANTUM * 2}
+
+
+@pytest.fixture(params=SIZES)
+def size(request, monkeypatch):
+    monkeypatch.setattr(graph_module, "_UPLOAD_SESSION_THRESHOLD_BYTES", _UPLOAD_FRAGMENT_QUANTUM)
+    monkeypatch.setattr(graph_module, "_UPLOAD_FRAGMENT_BYTES", _UPLOAD_FRAGMENT_QUANTUM)
+    return SIZES[request.param]
+
+
+def test_a_name_another_process_took_is_not_replaced(size, root, tmp_path):
+    library = Library()
+    ours = b"o" * size
+    library.before_put = lambda: library.items.setdefault("imports/x.md", b"theirs")
+    path = library.binding().retain_source("v", root, deliver(tmp_path, ours))
+    assert path == f"imports/x_{token(ours)}.md"
+    assert library.items == {"imports/x.md": b"theirs", path: ours}
+
+
+@pytest.mark.parametrize("condition", ["honoured", "ignored", "unknown"])
+def test_overlapping_uploads_of_one_name_both_stay(condition, size, root, tmp_path):
+    """The second call arrives while the first one's bytes are on their way."""
+    library = Library(condition)
+    first, second = b"1" * size, b"2" * size
+    later = deliver(tmp_path, second)
+
+    with ThreadPoolExecutor(1) as pool:
+        started = []
+
+        def overlap():
+            if not started:
+                started.append(
+                    pool.submit(lambda: library.binding().retain_source("v", root, later))
+                )
+                # It ends here only when nothing makes it wait.
+                wait(started, timeout=0.3)
+
+        library.before_put = overlap
+        paths = [library.binding().retain_source("v", root, deliver(tmp_path, first))]
+        paths.append(started[0].result(LIMIT))
+    assert library.items == dict(zip(paths, [first, second], strict=True))
+
+
+def test_a_condition_the_store_does_not_know_does_not_stop_an_upload(size, root, tmp_path):
+    library = Library("unknown")
+    path = library.binding().retain_source("v", root, deliver(tmp_path, b"o" * size))
+    assert library.items == {path: b"o" * size}
+    assert library.conditions == ["fail", "replace"]
+
+
+def test_an_upload_refused_for_another_reason_is_still_refused(size, root, tmp_path):
+    library = Library()
+    library.before_put = lambda: None
+    library._store = lambda *args: httpx.Response(409, json={})
+    with pytest.raises(SourceStoreRefusalError) as failure:
+        library.binding().retain_source("v", root, deliver(tmp_path, b"o" * size))
+    assert failure.value.status == 409
+
+
+def test_a_copy_the_store_rewrote_is_not_replaced(root, tmp_path):
+    library = Library()
+    stamps = iter(range(9))
+    library.rewrite = lambda body: body + b" stamp %d" % next(stamps)
+    source = deliver(tmp_path, b"office")
+    paths = [library.binding().retain_source("v", root, source) for _ in range(4)]
+    assert len(set(paths)) == 4
+    assert [library.items[p] for p in paths] == [b"office stamp %d" % i for i in range(4)]
+
+
+@pytest.mark.parametrize(
+    "where", ["outside", "in the vault", "in the vault, by its full path", "a link into the vault"]
+)
+async def test_a_source_rewritten_while_it_is_ingested_is_refused(
+    where, ingestion_service, tmp_vault_dir, tmp_path, monkeypatch
+):
+    sources = tmp_vault_dir / "sources"
+    if where == "outside":
+        (tmp_path / "x.md").write_text("# old")
+        source, request = tmp_path / "x.md", str(tmp_path / "x.md")
+    else:
+        sources.mkdir(exist_ok=True)
+        (sources / "x.md").write_text("# old")
+        source, request = sources / "x.md", "x.md"
+        if where.endswith("full path"):
+            request = str(source)
+        elif where.startswith("a link"):
+            (tmp_path / "link.md").symlink_to(source)
+            request = str(tmp_path / "link.md")
+    before = kept(sources) if sources.exists() else {}
+    old, new = hash_file(source), "# new\n\nbody"
+    call = ingestion_service.ingest(IngestRequest(source=request, source_type=SourceType.MARKDOWN))
+    if where == "outside":
+        seam = Seam(monkeypatch, ingestion_service._store, "find_documents_by_hashes")
+        async with seam.holding(call) as task:
+            source.write_text(new)
+        result = await outcome(task)
+    else:
+        # On this path nothing is copied: the file is hashed, then projected.
+        real = binding_module.hash_file
+
+        def hash_then_rewrite(path):
+            digest = real(path)
+            source.write_text(new)
+            return digest
+
+        monkeypatch.setattr(binding_module, "hash_file", hash_then_rewrite)
+        result = await outcome(call)
+        before = {name: new.encode() for name in before}
+    found = "sha256:" + hashlib.sha256(new.encode()).hexdigest()
+    assert_refused(
+        result,
+        "source_digest_mismatch",
+        400,
+        source=request,
+        declared_sha256=old,
+        delivered_sha256=found,
+    )
+    assert "changed while" in result.message
+    assert await ingestion_service._store.list_all_documents() == []
+    assert kept(sources) == before

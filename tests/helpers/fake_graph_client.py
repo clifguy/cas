@@ -104,17 +104,22 @@ class FakeGraphClient:
         self.source_reads += 1
         return self.sources[source_path]
 
-    def upload_source(self, vault_id: str, source_path: str, source_file: Path) -> None:
+    def upload_source(
+        self, vault_id: str, source_path: str, source_file: Path, *, new: bool = False
+    ) -> bool:
         # Consumed in bounded chunks, as the real client streams a file up:
         # mirroring the path-taking signature is what keeps a binding test from
         # passing against a bytes-taking stand-in the production client no
         # longer has.
         if self.refuse_upload is not None:
             raise self.refuse_upload
+        if new and source_path in self.sources:
+            return False
         self.source_uploads += 1
         with source_file.open("rb") as f:
             chunks = list(iter(lambda: f.read(STREAM_CHUNK_BYTES), b""))
         self.sources[source_path] = self._store_form(source_path, b"".join(chunks))
+        return True
 
     def _store_form(self, source_path: str, data: bytes) -> bytes:
         """The bytes the store retains for an upload of ``data``.

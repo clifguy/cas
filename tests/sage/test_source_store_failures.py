@@ -282,7 +282,7 @@ class Library:
         self.partial = False
 
     def __call__(self, request):
-        path = unquote(request.url.raw_path.decode().split("root:/", 1)[1])
+        path = unquote(request.url.raw_path.decode().split("?")[0].split("root:/", 1)[1])
         content = path.endswith(":/content")
         path = path.removesuffix(":/content").removesuffix(":/createUploadSession")
         if request.method == "PUT":

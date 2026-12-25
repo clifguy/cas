@@ -20,6 +20,7 @@ from pathlib import Path
 
 import pytest
 
+import sage.vault_source_binding as binding_module
 from sage.vault_source_binding import (
     _SOURCE_CHUNK_BYTES,
     FilesystemVaultSourceStore,
@@ -217,30 +218,17 @@ def test_vsbb_028_retain_with_supplied_digest_still_reuses_identical_content(
     assert list((storage_root / "imports").glob("dup*.md")) == [storage_root / "imports" / "dup.md"]
 
 
-def test_vsbb_029_retain_consumes_the_supplied_digest_rather_than_recomputing(
-    store, storage_root, tmp_path
-):
-    """The supplied digest is the one the collision decision uses -- the binding
-    trusts its caller and does not re-derive a digest from the bytes.
-
-    Anti-coincidental-pass: this is the only assertion that proves the parameter
-    is load-bearing. VSBB-027 passes a *correct* digest, so an implementation
-    that accepted the argument and silently recomputed would satisfy it. Here the
-    digest is deliberately wrong, so the disambiguation suffix can only carry the
-    supplied value if the supplied value was actually read. The
-    default-to-computing path stays covered by VSBB-001 through VSBB-005, none of
-    which pass a digest at all.
-    """
+def test_vsbb_029_retain_holds_the_copy_to_the_supplied_digest(store, storage_root, tmp_path):
+    """The supplied digest is what the kept bytes must have: a source that no
+    longer has it is refused, and nothing is kept under any name."""
     a = _external(tmp_path, "doc.md", b"alpha")
     store.retain_source(VID, storage_root, a)
 
     b = _external(tmp_path / "other", "doc.md", b"bravo")
-    wrong = f"sha256:{'0' * 64}"
-    rel_b = store.retain_source(VID, storage_root, b, delivered_hash=wrong)
+    with pytest.raises(binding_module.SourceChangedError):
+        store.retain_source(VID, storage_root, b, delivered_hash=f"sha256:{'0' * 64}")
 
-    assert rel_b == "imports/doc_00000000.md"
-    assert rel_b != f"imports/doc_{hashlib.sha256(b'bravo').hexdigest()[:8]}.md"
-    assert (storage_root / rel_b).read_bytes() == b"bravo"
+    assert [p.name for p in (storage_root / "imports").iterdir()] == ["doc.md"]
 
 
 # --------------------------------------------------------------------------- #
