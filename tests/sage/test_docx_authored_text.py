@@ -494,6 +494,7 @@ async def test_ad_317_a_damaged_notes_part_is_reported(tmp_path):
         ("Times New Roman", "2014", "\u2014"),
         ("Arial", "00B5", "\u00b5"),
         ("Lucida Sans Unicode", "2212", "\u2212"),
+        ("Lucida Sans Unicode", "0100", "\u0100"),
     ],
 )
 async def test_ad_333_a_symbol_is_read_as_the_character_it_shows(tmp_path, font, char, shown):
@@ -517,6 +518,7 @@ async def test_ad_333_a_symbol_is_read_as_the_character_it_shows(tmp_path, font,
         ("ZapfDingbats", "0034"),
         ("SymbolMT", "006D"),
         ("SymbolMT", "00B3"),
+        ("SymbolMT", "00FF"),
         ("Euclid Symbol", "006D"),
         ("Monotype Sorts", "006E"),
         ("", "0041"),

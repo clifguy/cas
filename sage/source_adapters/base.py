@@ -379,11 +379,12 @@ _MAX_MEMBER_RATIO = 100
 _RATIO_CHECKED_FROM_BYTES = 1024 * 1024
 
 
-class PackageBytes(io.BytesIO):
-    """A package read whole, for a library to open without going back to the disk.
+class SourceBytes(io.BytesIO):
+    """A source read whole, for a library to open without going back to the disk.
 
-    A library that opens a file itself reports a failed read as a bad package.
-    ``str`` gives the file's path, which the libraries put in their messages.
+    A library that opens a file itself can report a failed read as a bad file, or
+    leave out what it did not read. Text made from this object gives the file's
+    path, which the libraries put in their messages.
     """
 
     def __init__(self, raw: bytes, path: Path) -> None:
@@ -393,8 +394,11 @@ class PackageBytes(io.BytesIO):
     def __str__(self) -> str:
         return str(self._path)
 
+    def __repr__(self) -> str:
+        return repr(str(self._path))
 
-def check_zip_package(path: "Path | PackageBytes") -> None:
+
+def check_zip_package(path: "Path | SourceBytes") -> None:
     """Refuse a zip package whose declared sizes exceed the decompression limits.
 
     Reads only the archive's central directory, so the check costs nothing in

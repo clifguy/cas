@@ -224,15 +224,15 @@ async def test_a_path_that_names_no_file_is_a_missing_file(
 _PACKAGES = ["a.docx", "a.dotx", "a.pptx", "a.potx", "a.xlsx"]
 
 
-@pytest.mark.parametrize("name", _PACKAGES)
-@pytest.mark.parametrize("nth", range(1, 10))
-async def test_a_disk_fault_reading_a_package_directory_is_not_an_unreadable_file(
-    vault_id, client, tmp_path, monkeypatch, name, nth
+@pytest.mark.parametrize("nth", range(1, 9))
+async def test_a_disk_fault_reading_a_workbook_directory_is_not_an_unreadable_file(
+    vault_id, client, tmp_path, monkeypatch, nth
 ):
-    """From whichever read on the disk fails, no answer blames the file.
+    """From whichever opening of the workbook the disk fails, no answer blames the file.
 
     The standard library answers a failed read here as "not a zip file".
     """
+    name = "a.xlsx"
     _structured(tmp_path / name)
     opened = []
 
@@ -251,8 +251,8 @@ async def test_a_disk_fault_reading_a_package_directory_is_not_an_unreadable_fil
         f"/sage_vaults/{vault_id}/documents", json={"source": str(tmp_path / name)}
     )
     assert "source_unreadable" not in response.text
-    assert response.status_code == (500 if len(opened) >= nth else 201)
-    assert opened or not name.endswith("xlsx")
+    assert len(opened) >= nth
+    assert response.status_code == 500
 
 
 @pytest.mark.parametrize("name", _PACKAGES)

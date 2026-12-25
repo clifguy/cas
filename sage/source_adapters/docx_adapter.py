@@ -52,9 +52,9 @@ from sage.adapters.interfaces import HEADING_PATH_SEPARATOR
 from sage.source_adapters.base import (
     AdapterConfigError,
     HeadingNode,
-    PackageBytes,
     ProjectionResult,
     SourceAdapter,
+    SourceBytes,
     SourceReadError,
     check_zip_package,
     extract_adr_id_from_filename,
@@ -1201,13 +1201,14 @@ class DocxAdapter(SourceAdapter):
         the [Content_Types].xml entry. The body XML and all other parts are
         unchanged, so the rest of the adapter is unaffected.
         """
-        package = PackageBytes(raw_bytes, source_path)
+        package = SourceBytes(raw_bytes, source_path)
         check_zip_package(package)
         if not is_template:
             try:
                 return Document(package)
             except Exception as exc:
-                # An OSError is this process failing to reach the file, not the file.
+                # An OSError is this process failing, over a file of the library's
+                # own, say. The source's bytes are already in memory.
                 error = ValueError if isinstance(exc, OSError) else SourceReadError
                 raise error(f"Failed to open document {source_path}: {exc}") from exc
 
@@ -1233,7 +1234,7 @@ class DocxAdapter(SourceAdapter):
                 error = ValueError if isinstance(exc, OSError) else SourceReadError
                 raise error(f"Failed to read document package {source_path}: {detail}") from exc
             try:
-                return Document(PackageBytes(shadow.read_bytes(), shadow))
+                return Document(SourceBytes(shadow.read_bytes(), shadow))
             except Exception as exc:
                 # The library names whichever file it was given, which on this
                 # branch is always the shadow. The branch is entered on the

@@ -3344,16 +3344,16 @@ class TestPdfAdapter:
         # First extraction (against the source) trips is_scanned; the second
         # (against the OCR output) returns empty so we do not need a real OCR'd
         # PDF -- the assertion is on the kwargs the OCR call received.
-        original_extract = pdf_adapter_mod._extract_from_path
+        original_extract = pdf_adapter_mod._extract_from_bytes
         calls = {"n": 0}
 
-        def _stub_extract(p, max_pages):
+        def _stub_extract(raw, p, max_pages):
             calls["n"] += 1
             if calls["n"] == 1:
-                return original_extract(p, max_pages)
+                return original_extract(raw, p, max_pages)
             return pdf_adapter_mod._Extraction([""], [], None, 1, [], set())
 
-        monkeypatch.setattr(pdf_adapter_mod, "_extract_from_path", _stub_extract)
+        monkeypatch.setattr(pdf_adapter_mod, "_extract_from_bytes", _stub_extract)
 
         path = _make_scanned_pdf(tmp_path / "scanned-bounds.pdf")
         await PdfAdapter().project(path)
@@ -3448,25 +3448,25 @@ class TestPdfAdapter:
         fake_ocrmypdf.ocr = _noop_ocr
         monkeypatch.setitem(sys.modules, "ocrmypdf", fake_ocrmypdf)
 
-        # Wrap _extract_from_path: first call (against the source) runs the
+        # Wrap _extract_from_bytes: first call (against the source) runs the
         # real extraction so is_scanned trips; second call (against the
         # OCR tempfile) returns empty page texts to simulate a blank scan.
-        original_extract = pdf_adapter_mod._extract_from_path
+        original_extract = pdf_adapter_mod._extract_from_bytes
         call_count = {"n": 0}
 
-        def _stub_extract(path, max_pages):
+        def _stub_extract(raw, path, max_pages):
             call_count["n"] += 1
             if call_count["n"] == 1:
-                return original_extract(path, max_pages)
+                return original_extract(raw, path, max_pages)
             return pdf_adapter_mod._Extraction([""], [], None, 1, [], set())
 
-        monkeypatch.setattr(pdf_adapter_mod, "_extract_from_path", _stub_extract)
+        monkeypatch.setattr(pdf_adapter_mod, "_extract_from_bytes", _stub_extract)
 
         path = _make_scanned_pdf(tmp_path / "scanned-blank.pdf")
         adapter = PdfAdapter()
         result = await adapter.project(path)
 
-        assert call_count["n"] == 2, "OCR path must invoke _extract_from_path twice"
+        assert call_count["n"] == 2, "OCR path must invoke _extract_from_bytes twice"
         assert result.text == ""
         assert result.headings == []
         adapter_tags = result.metadata.get("adapter_tags", [])

@@ -53,9 +53,9 @@ from pptx.oxml import parse_xml
 from sage.adapters.interfaces import HEADING_PATH_SEPARATOR
 from sage.source_adapters.base import (
     HeadingNode,
-    PackageBytes,
     ProjectionResult,
     SourceAdapter,
+    SourceBytes,
     SourceReadError,
     check_zip_package,
     positive_int,
@@ -331,13 +331,14 @@ def _open_presentation(source_path: Path, raw_bytes: bytes) -> Presentation:
     file with that one entry rewritten; every other part is untouched, so
     the rest of the adapter is unaffected.
     """
-    package = PackageBytes(raw_bytes, source_path)
+    package = SourceBytes(raw_bytes, source_path)
     check_zip_package(package)
     try:
         with zipfile.ZipFile(package) as archive:
             content_types = archive.read("[Content_Types].xml")
     except (zipfile.BadZipFile, KeyError, OSError) as exc:
-        # An OSError is this process failing to read the file, not the package.
+        # An OSError is this process failing, over a file of the library's own,
+        # say. The source's bytes are already in memory.
         error = ValueError if isinstance(exc, OSError) else SourceReadError
         raise error(f"Failed to read presentation package {source_path}: {exc}") from exc
 
@@ -369,7 +370,7 @@ def _open_presentation(source_path: Path, raw_bytes: bytes) -> Presentation:
             error = ValueError if isinstance(exc, OSError) else SourceReadError
             raise error(f"Failed to read presentation package {source_path}: {detail}") from exc
         try:
-            return Presentation(PackageBytes(shadow.read_bytes(), shadow))
+            return Presentation(SourceBytes(shadow.read_bytes(), shadow))
         except Exception as exc:
             # Names the caller's own file in the library's text as well as in the
             # prefix. The library names whichever file it was given, which on this

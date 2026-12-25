@@ -42,6 +42,7 @@ from sage.source_adapters.base import (
     HeadingNode,
     ProjectionResult,
     SourceAdapter,
+    SourceBytes,
     SourceReadError,
     is_disk_fault,
     positive_int,
@@ -437,11 +438,11 @@ _DECODE_ERRORS = (
 
 
 def _extract(
-    source_path: Path, max_pixels: int, timeout: float
+    raw: bytes, source_path: Path, max_pixels: int, timeout: float
 ) -> tuple[MediaProperties, list[str], tuple[str, ...]]:
     """Decode, describe and OCR the image. Blocking; runs on the OCR executor."""
     try:
-        image = Image.open(source_path, formats=_FORMATS)
+        image = Image.open(SourceBytes(raw, source_path), formats=_FORMATS)
     except Image.DecompressionBombError:
         # Pillow refuses to open an image this large at all, so only the
         # declared encoding, read from the name, can be reported.
@@ -515,7 +516,7 @@ class ImageAdapter(SourceAdapter):
             raise SourceReadError(f"Failed to read image {source_path}: {exc}") from exc
         loop = asyncio.get_running_loop()
         properties, blocks, limitations = await loop.run_in_executor(
-            get_ocr_executor(), _extract, source_path, max_pixels, float(timeout)
+            get_ocr_executor(), _extract, raw, source_path, max_pixels, float(timeout)
         )
         labels = [f"Text block {n}" for n in range(1, len(blocks) + 1)]
         headings = [

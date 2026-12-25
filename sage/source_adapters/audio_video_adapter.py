@@ -336,6 +336,8 @@ def _describe_audio(source_path: Path, expected: _Format) -> tuple[str, MediaPro
                 tag = TinyTag.get(file_obj=reader, tags=False)
                 clipped = reader.clipped
             except Exception as exc:  # noqa: BLE001 -- a reader failure costs only the figures
+                if is_disk_fault(exc):
+                    raise
                 logger.debug("Audio stream figures unavailable for %s: %s", source_path, exc)
         content_hash = _sha256(handle)
     fields: dict = {"media_type": expected.media_type}
