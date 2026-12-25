@@ -23,8 +23,8 @@ import yaml
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from sage.adapters.interfaces import Chunk, SearchResult  # noqa: E402
-from sage.adapters.tokenization import MAX_TOKENIZATION_CHARACTERS  # noqa: E402
+from sage.adapters.interfaces import Chunk, DocumentSurface, SearchResult  # noqa: E402
+from sage.adapters.tokenization import MAX_TOKENIZATION_CHARACTERS, TokenizerInputTooLargeError  # noqa: E402
 from sage.services.passage_split import (  # noqa: E402
     embedding_input,
     group_sections,
@@ -82,6 +82,7 @@ class Unit:
     heading_path: str
     text: str
     level: str
+    start: int
 
     @property
     def section_key(self) -> tuple[str, int]:
@@ -190,16 +191,30 @@ def build_arm(
     units: list[Unit] = []
     for section in sections:
 
-        def make(text: str, level: str, section: Section = section) -> Unit:
-            return Unit(
-                section.document_id, section.section_index, section.heading_path, text, level
-            )
+        def locate(parts: Sequence[str], level: str, section: Section = section) -> list[Unit]:
+            result = []
+            start = 0
+            for text in parts:
+                result.append(
+                    Unit(
+                        section.document_id,
+                        section.section_index,
+                        section.heading_path,
+                        text,
+                        level,
+                        start,
+                    )
+                )
+                start += len(text)
+            return result
 
-        whole = [make(piece, "section") for piece in section.pieces]
+        whole = locate(section.pieces, "section")
         if arm == "baseline":
             units += whole
             continue
-        small = divide_small(section.text, section.heading_path, spec, count, bound)
+        small = locate(
+            divide_small(section.text, section.heading_path, spec, count, bound), "small"
+        )
         if len(small) == 1:
             # Nothing smaller to add: the stored passages already are the section.
             units += whole
@@ -207,8 +222,8 @@ def build_arm(
         if arm == "two_level":
             present = set(section.pieces)
             units += whole
-            small = [piece for piece in small if piece not in present]
-        units += [make(piece, "small") for piece in small]
+            small = [piece for piece in small if piece.text not in present]
+        units += small
     return units
 
 
@@ -478,6 +493,9 @@ class VectorCache:
             self._counts[text] = self.provider.count_tokens(text)
         return self._counts[text]
 
+    def fits(self, text: str) -> bool:
+        return len(text) <= MAX_TOKENIZATION_CHARACTERS and self.count(text) <= self.bound
+
     def _read(self, keys: list[bytes]) -> dict[bytes, np.ndarray]:
         found = {}
         for start in range(0, len(keys), 500):
@@ -499,6 +517,8 @@ class VectorCache:
         """Unit-length vectors in order, embedding only what is missing."""
         if not texts:
             return np.zeros((0, self.provider.dimensions), np.float32)
+        if not all(self.fits(t) for t in texts):
+            raise ValueError("oversized embedding input")
         keys = [hashlib.sha256(t.encode()).digest() for t in texts]
         found = self._read(list(dict.fromkeys(keys)))
         missing = {k: t for k, t in zip(keys, texts, strict=True) if k not in found}
@@ -547,6 +567,7 @@ class Corpus:
     # Bounded passages the vault holds without a vector, which this run adds.
     unembedded: int = 0
     stored_agreement: float | None = None
+    stored_checks: dict = field(default_factory=dict)
 
     @property
     def parents(self) -> dict[tuple[str, int], Section]:
@@ -604,6 +625,7 @@ async def read_vault(
     # The name is placed in SQL on the live connection, where quoting out of it
     # could lift the read-only setting.
     from sage.adapters.content_store_postgres import _passage_rows_only
+    from sage.services.document_surface import embedding_text
 
     validate_schema_name(vault)
     if not states or vault == "synthetic":
@@ -620,8 +642,8 @@ async def read_vault(
         ids = [row[0] for row in documents]
         rows = await (
             await conn.execute(
-                "SELECT document_id, heading_path, coalesce(keyword_content, content),"  # noqa: S608
-                " chunk_index, section_index, embedding::text FROM chunks"
+                "SELECT document_id, heading_path, content,"  # noqa: S608
+                " chunk_index, section_index, embedding::text, keyword_content FROM chunks"
                 f" WHERE document_id = ANY(%s) AND {_passage_rows_only()}"
                 " ORDER BY document_id, chunk_index",
                 (ids,),
@@ -629,19 +651,26 @@ async def read_vault(
         ).fetchall()
         surfaces = await (
             await conn.execute(
-                "SELECT document_id, embedding::text FROM document_surface"
+                "SELECT document_id, embedding::text, matchable, orienting FROM document_surface"
                 " WHERE authored_embedding AND embedding IS NOT NULL AND document_id = ANY(%s)",
                 (ids,),
             )
         ).fetchall()
     by_document: dict[str, list[Chunk]] = defaultdict(list)
     held: dict[str, np.ndarray] = {}
-    for document_id, heading, content, index, section, vector in rows:
+    passages = []
+    for document_id, heading, content, index, section, vector, authored in rows:
+        if authored is not None and (authored != content or not authored):
+            raise ValueError("unsupported non-contiguous projection")
+        if not content:
+            continue
         by_document[document_id].append(
             Chunk(document_id, heading, content, chunk_index=index, section_index=section)
         )
         if vector is not None:
-            held[embedding_input(heading, content)] = _vector(vector)
+            text = embedding_input(heading, content)
+            held[text] = _vector(vector)
+            passages.append((text, held[text]))
     sections = [
         Section(document_id, group[0].section_key, group[0].heading_path, pieces)
         for document_id, chunks in by_document.items()
@@ -651,19 +680,37 @@ async def read_vault(
     corpus = Corpus(
         vault,
         sections,
-        {doc: _vector(v) for doc, v in surfaces},
+        {doc: _vector(v) for doc, v, _, _ in surfaces},
         {row[0]: row[1] for row in documents},
         {row[0]: row[2] for row in documents},
-        unembedded=sum(1 for row in rows if row[5] is None),
+        unembedded=sum(1 for row in rows if row[2] and row[5] is None),
     )
-    # Before stored vectors are trusted, a spread of them is embedded afresh.
-    sample = sorted(held)[:: max(1, len(held) // 40)]
-    fresh = np.asarray(await cache.provider.embed(sample), np.float32)
-    corpus.stored_agreement = float(
-        min(np.dot(a, held[t]) for a, t in zip(fresh, sample, strict=True))
-    )
-    if corpus.stored_agreement < 0.999:
-        raise RuntimeError(f"stored vectors differ from the current model in {vault!r}")
+    # Validate every row, including duplicate passage texts, before seeding.
+    titles = [
+        (embedding_text(DocumentSurface(doc, matchable, orienting)), corpus.surfaces[doc])
+        for doc, _, matchable, orienting in surfaces
+    ]
+    minima = []
+    for kind, population in (("passages", passages), ("surfaces", titles)):
+        minimum = None
+        for start in range(0, len(population), 128):
+            batch = population[start : start + 128]
+            inputs = [text for text, _ in batch]
+            if not all(cache.fits(t) for t in inputs):
+                raise ValueError("oversized stored embedding input")
+            fresh = await cache.provider.embed(inputs)
+            for (_, stored), current in zip(batch, fresh, strict=True):
+                score = float(np.dot(current, stored))
+                if (
+                    not np.isclose(np.linalg.norm(stored), 1, atol=1e-4)
+                    or not 0.999 <= score <= 1.001
+                ):
+                    raise RuntimeError(f"stored vectors differ from the current model in {vault!r}")
+                minimum = score if minimum is None else min(minimum, score)
+        corpus.stored_checks[kind] = {"checked": len(population), "minimum": minimum}
+        if minimum is not None:
+            minima.append(minimum)
+    corpus.stored_agreement = min(minima, default=None)
     cache.seed(list(held), list(held.values()))
     return corpus
 
@@ -770,19 +817,13 @@ def budgeted(units: Sequence[Unit], cache: VectorCache) -> list[int]:
 def coverage(units: Sequence[Unit], kept: Sequence[int], sections: Sequence[Section]) -> float:
     """The share of section text that at least one embedded unit carries.
 
-    Units of one level follow each other through their section, so each is found
-    after the one before it, and text held at both levels counts once.
+    Use the original span even when earlier duplicate pieces were omitted.
     """
     texts = {s.key: s.text for s in sections}
     reached = {key: np.zeros(len(text), dtype=bool) for key, text in texts.items()}
-    ends: Counter = Counter()
-    chosen = set(kept)
-    for i, item in enumerate(units):
-        key, place = item.section_key, (item.section_key, item.level)
-        start = texts[key].index(item.text, ends[place])
-        ends[place] = start + len(item.text)
-        if i in chosen:
-            reached[key][start : ends[place]] = True
+    for i in kept:
+        item = units[i]
+        reached[item.section_key][item.start : item.start + len(item.text)] = True
     return sum(int(r.sum()) for r in reached.values()) / sum(map(len, texts.values()))
 
 
@@ -948,7 +989,12 @@ def paragraph_vectors(corpus: Corpus, queries: Sequence[Query], cache: VectorCac
         section = parents[(query.target, query.target_section)]
         parts = paragraphs_of(section.text)
         chosen = "".join(parts[i] for i in query.paragraphs) if query.paragraphs else section.text
-        texts[query.id] = embedding_input(section.heading_path, chosen)
+        try:
+            text = embedding_input(section.heading_path, chosen)
+        except TokenizerInputTooLargeError:
+            continue
+        if cache.fits(text):
+            texts[query.id] = text
     return dict(zip(texts, cache.embed(list(texts.values())), strict=True))
 
 
@@ -962,12 +1008,12 @@ def prevalence(
         top = index.rank(vectors[query.id], 2)
         rival = next((r for r in top if r.document_id != query.target), None)
         wins = top[0].document_id == query.target
-        mine = float(alone[query.id] @ vectors[query.id])
+        mine = float(alone[query.id] @ vectors[query.id]) if query.id in alone else None
         rows[query.id] = {
             "target_first": wins,
             "answer_alone": mine,
             "rival": rival.score if rival else None,
-            "diluted": bool(not wins and rival and mine > rival.score),
+            "diluted": None if mine is None else bool(not wins and rival and mine > rival.score),
         }
     return rows
 
@@ -1126,11 +1172,13 @@ def integrity(corpus: Corpus, indexes: dict[str, Index], cache: VectorCache) -> 
     texts: dict[tuple[str, int], list[str]] = defaultdict(list)
     for item in indexes["small"].units:
         texts[item.section_key].append(item.text)
-    baseline = [u for u in indexes["two_level"].units if u.level == "section"]
+    combined, original = indexes["two_level"], indexes["baseline"]
+    rows = [i for i, u in enumerate(combined.units) if u.level == "section"]
     return {
         "sections": len(corpus.sections),
         "sections_rejoined": sum("".join(texts[s.key]) == s.text for s in corpus.sections),
-        "baseline_vectors_kept": baseline == list(indexes["baseline"].units),
+        "baseline_vectors_kept": [combined.units[i] for i in rows] == list(original.units)
+        and np.array_equal(combined.vectors[rows], original.vectors[: len(original.units)]),
         "over_input_bound": sum(
             cache.count(u.input) > cache.bound for u in indexes["small"].units if u.level == "small"
         ),
@@ -1215,6 +1263,7 @@ async def run_evaluate(args: argparse.Namespace, cache: VectorCache) -> dict:
         "spec": asdict(spec),
         "documents": len(corpus.titles),
         "stored_agreement": corpus.stored_agreement,
+        "stored_checks": corpus.stored_checks,
         "passages_without_stored_vector": corpus.unembedded,
         "queries": {q.id: asdict(q) for q in queries},
         "excluded": excluded,
@@ -1323,13 +1372,16 @@ def render_report(results: list[dict]) -> str:
             f"left out because the corpus lacks their answer {len(result['excluded'])}",
             f"- detail queries lost to a wrong document "
             f"{sum(not d['target_first'] for d in diluted)}/{len(diluted)}, of which the answer "
-            f"alone would have won {sum(d['diluted'] for d in diluted)}",
+            f"alone would have won {sum(d['diluted'] is True for d in diluted)}"
+            f" (answer comparison unavailable for "
+            f"{sum(d['diluted'] is None for d in diluted)} detail queries)",
             f"- integrity {json.dumps(result['integrity'])}; "
             f"keyword results unchanged {result['keyword_unchanged']}",
             f"- stored-vector agreement {result['stored_agreement']}; passages given a vector "
             f"for this run {result['passages_without_stored_vector']}",
+            f"- stored rows verified {json.dumps(result.get('stored_checks', {}))}",
             "",
-            "| arm | vectors | tokens | table MB | index MB | load s | p50 ms | p95 ms | "
+            "| arm | vectors | tokens | total MB | index MB | load s | p50 ms | p95 ms | "
             "budget coverage | store parity | right section | wrong-top length |",
             "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
         ]

@@ -150,6 +150,8 @@ def test_bad_settings_are_private(tmp_path: Path) -> None:
         "negative",
         "invalid-split",
         "time",
+        "naive",
+        "offset",
         "reviewer",
     ],
 )
@@ -197,9 +199,13 @@ def test_reject_before_opening_source(
     approval = src / "approval.json"
     if invalid != "missing":
         ev.approve_queries(queries, approval, "reviewer")
-    if invalid in ("time", "reviewer"):
+    if invalid in ("time", "reviewer", "naive", "offset"):
         record = json.loads(approval.read_text())
-        if invalid == "time":
+        if invalid in ("naive", "offset"):
+            record["approved_at"] = "2026-01-01T12:00:00" + (
+                "+01:00" if invalid == "offset" else ""
+            )
+        elif invalid == "time":
             record["approved_at"] = "not a timestamp"
         else:
             del record["approved_by"]
@@ -217,7 +223,7 @@ def test_reject_before_opening_source(
         settings["scratch_dsn"] = settings["source_dsn"]
     (src / "settings.json").write_text(json.dumps(settings))
     monkeypatch.chdir(tmp_path)
-    if invalid in ("time", "reviewer"):
+    if invalid in ("time", "reviewer", "naive", "offset"):
         with pytest.raises(ValueError, match="approval"):
             prepare(src)
     elif invalid in ("implicit", "service"):

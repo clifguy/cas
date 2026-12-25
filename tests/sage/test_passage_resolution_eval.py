@@ -164,8 +164,8 @@ def test_a_heading_that_leaves_no_room_keeps_the_stored_division() -> None:
     assert len(divide_small(PARAGRAPHS, "h", SmallSpec("paragraph", 4), words, 60)) > 1
 
 
-def unit(doc: str, section: int, text: str, level: str = "section") -> Unit:
-    return Unit(doc, section, f"{doc}/{section}", text, level)
+def unit(doc: str, section: int, text: str, level: str = "section", start: int = 0) -> Unit:
+    return Unit(doc, section, f"{doc}/{section}", text, level, start)
 
 
 def test_a_document_with_many_hits_appears_once_with_its_parent_section() -> None:
@@ -227,12 +227,12 @@ def test_coverage_counts_text_reached_at_either_level_once() -> None:
     sections = [Section("a", 0, "h", ("abcd", "efgh")), Section("a", 1, "h", ("zz",))]
     units = [
         unit("a", 0, "abcd"),
-        unit("a", 0, "efgh"),
+        unit("a", 0, "efgh", start=4),
         unit("a", 0, "ab", "small"),
-        unit("a", 0, "cdef", "small"),
-        unit("a", 0, "gh", "small"),
+        unit("a", 0, "cdef", "small", 2),
+        unit("a", 0, "gh", "small", 6),
         unit("a", 1, "z", "small"),
-        unit("a", 1, "z", "small"),
+        unit("a", 1, "z", "small", 1),
     ]
 
     assert coverage(units, range(7), sections) == 1
@@ -255,7 +255,9 @@ def test_a_query_counts_as_diluted_only_if_its_answer_alone_would_have_won() -> 
         np.array([held["whole"], held["rival"]]),
         {s.key: s for s in sections},
     )
-    cache = SimpleNamespace(embed=lambda texts: np.array([held[t.lstrip("\n")] for t in texts]))
+    cache = SimpleNamespace(
+        fits=lambda t: True, embed=lambda texts: np.array([held[t.lstrip("\n")] for t in texts])
+    )
     queries = [
         Query("won", "detail", "held_out", "c", "?", "t", 0, (0,)),
         Query("lost", "detail", "held_out", "c", "?", "t", 0, (1,)),
@@ -513,6 +515,7 @@ async def test_the_service_searches_the_arm_it_is_given(pg_dsn: str, tmp_path: P
 
     first = {arm: modes["service_semantic"]["q"][0] for arm, modes in outcome["rankings"].items()}
     assert first == {"baseline": "one", "small": "two", "two_level": "two"}
+    assert outcome["rankings"]["baseline"]["service_hybrid"]["q"][0] == "two"
 
 
 async def test_a_stored_run_reports_disagreement_and_changed_keywords(
@@ -566,6 +569,9 @@ async def test_a_disposable_source_is_evaluated_and_reported(
 
     vault = "sage_test_passres_vault"
     corpus, cache = entries_corpus(), vocabulary_cache(tmp_path / "cache")
+    # Only the last of 33 small passages answers the query. The cap omits it.
+    paragraphs = ["kitchen repair"] * 32 + ["harbour walk"]
+    corpus.sections[1] = Section("two", 0, "", ("\n\n".join(paragraphs),))
     whole = arm_indexes(corpus, cache)["baseline"]
     async with disposable_schema(pg_dsn, vault) as pool:
         await seed_synthetic(pool, corpus)
@@ -582,7 +588,7 @@ async def test_a_disposable_source_is_evaluated_and_reported(
 
         def row(name: str, split: str, target: str, query: str) -> dict:
             common = {"id": name, "type": "detail", "split": split, "query": query}
-            return common | {"target": target, "paragraphs": [0]}
+            return common | {"target": target, "paragraphs": [32]}
 
         queries = tmp_path / "queries"
         rows = [
@@ -602,6 +608,42 @@ async def test_a_disposable_source_is_evaluated_and_reported(
         filtered = await read_vault(pg_dsn, vault, cache, ["active"])
         assert len(filtered.sections) == len(corpus.sections)
         assert not filtered.unembedded
+
+        for authored in ("cell", ""):
+            async with pool.connection() as conn:
+                await conn.execute(
+                    "UPDATE chunks SET keyword_content=%s WHERE document_id=%s",
+                    (authored, ids["one"]),
+                )
+            with pytest.raises(ValueError, match="projection"):
+                await read_vault(pg_dsn, vault, cache, ["active"])
+        async with pool.connection() as conn:
+            await conn.execute("UPDATE chunks SET keyword_content=NULL")
+
+        async def set_surface(text: str, scale: float = 1.0) -> None:
+            vector = cache.provider.vector(text) * scale
+            async with pool.connection() as conn:
+                await conn.execute(
+                    "UPDATE document_surface SET matchable='garden', authored_embedding=true,"
+                    " embedding=%s::vector WHERE document_id=%s",
+                    (str(vector.tolist()), ids["three"]),
+                )
+
+        await set_surface("garden")
+        checked = await read_vault(pg_dsn, vault, cache, ["active"])
+        assert checked.stored_checks["passages"]["checked"] == 3
+        assert checked.stored_checks["surfaces"]["checked"] == 1
+        assert checked.stored_checks["surfaces"]["minimum"] == pytest.approx(1)
+        assert np.allclose(checked.surfaces[ids["three"]], cache.provider.vector("garden"))
+        for text, scale in [("harbour walk", 1.0), ("garden", 2.0)]:
+            await set_surface(text, scale)
+            with pytest.raises(RuntimeError, match="stored vectors differ"):
+                await read_vault(pg_dsn, vault, cache, ["active"])
+        async with pool.connection() as conn:
+            await conn.execute(
+                "UPDATE document_surface SET authored_embedding=false, embedding=NULL"
+            )
+
         shared = {"live_dsn": pg_dsn, "scratch_dsn": pg_dsn, "repeats": 1, "states": ["active"]}
         tuned = await run_tune(argparse.Namespace(queries=[queries], **shared), cache)
         frozen, approval = tmp_path / "frozen", tmp_path / "approval"
@@ -687,6 +729,23 @@ sys.exit(ev.main())
     assert result["documents"] == 3
     assert result["scores"]["baseline"]["semantic"]["h1"]["rr"] < 1
     assert result["scores"]["small"]["semantic"]["h1"]["rr"] == 1
+    for arm in ARMS:
+        modes = {"semantic", "hybrid", "service_hybrid", "service_semantic", "budgeted"}
+        if arm != "baseline":
+            modes.add("capped")
+        if arm == "small":
+            modes.add("hybrid_own_keywords")
+        assert set(result["rankings"][arm]) == set(result["scores"][arm]) == modes
+        for mode in modes:
+            order = result["rankings"][arm][mode]["h1"]
+            expected = 1 / (1 + order.index(ids["two"])) if ids["two"] in order else 0
+            assert result["scores"][arm][mode]["h1"]["rr"] == expected
+    for arm in ("two_level", "small"):
+        assert result["rankings"][arm]["capped"]["h1"][0] == ids["one"]
+        assert result["scores"][arm]["capped"]["h1"]["rr"] < 1
+        assert result["rankings"][arm]["semantic"]["h1"][0] == ids["two"]
+        assert result["scores"][arm]["semantic"]["h1"]["rr"] == 1
+    assert "| total MB | index MB |" in render_report([result])
     assert result["prevalence"]["h1"]["diluted"]
     assert result["integrity"]["sections_rejoined"] == 3
     assert result["keyword_unchanged"] and set(result["parity"].values()) == {1.0}
@@ -760,9 +819,18 @@ def test_the_budget_applies_to_each_document_separately(tmp_path: Path) -> None:
 def test_integrity_reports_a_section_that_does_not_rejoin(tmp_path: Path) -> None:
     corpus, cache = entries_corpus(), vocabulary_cache(tmp_path / "cache")
     indexes = arm_indexes(corpus, cache)
-    assert integrity(corpus, indexes, cache)["sections_rejoined"] == 3
+    checked = integrity(corpus, indexes, cache)
+    assert checked["sections_rejoined"] == 3
+    assert checked["baseline_vectors_kept"]
+    combined = indexes["two_level"]
+    combined.vectors[-1] *= -1
+    assert integrity(corpus, indexes, cache)["baseline_vectors_kept"]
+    combined.vectors[0] *= -1
+    assert not integrity(corpus, indexes, cache)["baseline_vectors_kept"]
+    combined.vectors[0] *= -1
 
     indexes["small"].units = indexes["small"].units[1:]
+    assert integrity(corpus, indexes, cache)["baseline_vectors_kept"]
     indexes["two_level"].units = indexes["two_level"].units[1:]
     broken = integrity(corpus, indexes, cache)
     assert (broken["sections_rejoined"], broken["baseline_vectors_kept"]) == (2, False)
@@ -837,6 +905,9 @@ def test_the_report_gives_each_type_its_own_change() -> None:
     assert "| semantic | small | all | 16 | 0.000 | 1.000 | 0.450 | +0.050 (" in text
     assert "lost to a wrong document 4/4, of which the answer alone would have won 4" in text
     assert "| 7.5 |" in text
+    saved = saved_result("c", 0.0, STEADY)
+    saved["prevalence"]["detail0"]["diluted"] = None
+    assert "won 3 (answer comparison unavailable for 1 detail queries)" in render_report([saved])
 
 
 @pytest.mark.parametrize(
@@ -920,3 +991,35 @@ async def test_private_reads_hold_a_single_snapshot(pg_dsn: str) -> None:
                 await writer.commit()
                 assert await (await writer.execute(query)).fetchone() == (2,)
                 assert await (await source.execute(query)).fetchone() == (1,)
+
+
+def test_coverage_preserves_offsets_after_omitting_a_duplicate_passage() -> None:
+    sections = [Section("a", 0, "", ("alpha beta\n\n", "al", "pha"))]
+    units = build_arm("two_level", sections, SmallSpec("paragraph", 1), words, 64)
+    assert [u.text for u in units] == [*sections[0].pieces, "alpha"]
+    assert coverage(units, [0, 3], sections) == 1
+    assert coverage(units, [1, 2, 3], sections) == pytest.approx(5 / len(sections[0].text))
+
+
+@pytest.mark.parametrize("parts", [(), (0, 1)])
+@pytest.mark.parametrize("piece", ["one " * 1100, "a" * 17000], ids=["tokens", "characters"])
+def test_answer_comparison_never_embeds_an_oversize_reconstruction(
+    tmp_path: Path, parts: tuple, piece: str
+) -> None:
+    from scripts.evaluate_passage_resolution import paragraph_vectors
+
+    cache = vocabulary_cache(tmp_path / "cache")
+    corpus = Corpus("c", [Section("t", 0, "h", (piece + "\n\n", piece))])
+    q = Query("q", "detail", "held_out", "c", "?", "t", 0, parts)
+    assert paragraph_vectors(corpus, [q], cache) == {}
+    assert cache.embedded == 0
+    index = Index([unit("t", 0, "part")], np.array([[1.0, 0.0]]), corpus.parents)
+    row = prevalence(corpus, [q], {"q": np.array([1.0, 0.0])}, index, cache)["q"]
+    assert row["target_first"] and row["diluted"] is None and row["answer_alone"] is None
+
+
+def test_reject_oversized_model_inputs_before_encoding(tmp_path: Path) -> None:
+    cache = vocabulary_cache(tmp_path / "cache")
+    for text in ("one " * 2050, "x" * (MAX_TOKENIZATION_CHARACTERS + 1)):
+        with pytest.raises(ValueError, match="embedding input"):
+            cache.embed([text])

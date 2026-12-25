@@ -51,7 +51,16 @@ The input directory contains three ordinary files owned by this account.
 ```
 
 The source connection holds one read-only snapshot. Plan for the duration
-of a long read transaction. A new temporary PostgreSQL instance runs with a
+of a long read transaction. Each phase verifies every stored passage and
+authored document vector against fresh embeddings and records the count
+and minimum agreement separately. This can be expensive. Use contiguous
+text projections only. Separate authored values such as spreadsheet cells
+are refused when their display text differs or the value is empty.
+Oversized model inputs stop the run. When only the reconstructed answer
+exceeds a limit, its answer-alone score and dilution flag are null. The
+query still counts toward retrieval metrics.
+
+A new temporary PostgreSQL instance runs with a
 private Unix socket and no TCP listener. The harness accepts no writable
 connection setting. It copies selected rows into this disposable store, tunes
 on the tuning split, freezes the settings, and scores held-out queries.
