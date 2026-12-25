@@ -32,11 +32,12 @@ The input directory contains three ordinary files owned by this account.
 
 * `settings.json` contains exactly five fields. `owner` and `deployment` label the
   approved environment. `source_dsn` is the explicit connection string for
-  a SELECT-only source role. Supply all connection settings explicitly.
+  a SELECT-only source role. Specify a single host, numeric port, user and database explicitly.
+  Service profiles and host address overrides are refused.
   `vault` selects a schema and `states` is the nonempty list of lifecycle
   states defining the population. Keep connection details private.
 * `queries.yaml` contains a single `corpus` matching the configured vault and
-  a `queries` list. Use the fixture's row shape, unique IDs, zero-based
+  a `queries` list. Use the fixture's row shape, unique nonempty string IDs, zero-based
   paragraph indexes and explicit `tuning` and `held_out` splits. A missing
   split assigns every fourth row starting with the first to tuning. A struck
   row is omitted. Keep at least one scoreable query in each split.

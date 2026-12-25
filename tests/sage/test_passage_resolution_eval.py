@@ -10,6 +10,7 @@ run away from live data. The embedding model is a stand-in throughout.
 from __future__ import annotations
 
 import argparse
+import getpass
 import hashlib
 import json
 import os
@@ -449,7 +450,7 @@ def test_a_query_whose_answer_is_not_in_the_corpus_is_excluded_and_named() -> No
             query("whole-section", "a", 0),
             query("no-document", "gone", 0, 0),
             query("no-section", "a", 7, 0),
-            query("no-paragraph", "a", 0, 2),
+            query("no-paragraph", "a", 0, 0, 2),
         ],
         corpus,
     )
@@ -590,6 +591,17 @@ async def test_a_disposable_source_is_evaluated_and_reported(
             row("h2", "held_out", "00000000_gone", "a query with no document"),
         ]
         queries.write_text(yaml.safe_dump({"corpus": vault, "queries": rows}))
+        from sage.adapters.interfaces import LEGACY_DOCUMENT_HEADER_CHUNK_INDEX
+
+        async with pool.connection() as conn:
+            await conn.execute(
+                "INSERT INTO chunks(document_id,heading_path,content,chunk_index)"
+                " VALUES (%s,'Legacy','marker',%s)",
+                (ids["one"], LEGACY_DOCUMENT_HEADER_CHUNK_INDEX),
+            )
+        filtered = await read_vault(pg_dsn, vault, cache, ["active"])
+        assert len(filtered.sections) == len(corpus.sections)
+        assert not filtered.unembedded
         shared = {"live_dsn": pg_dsn, "scratch_dsn": pg_dsn, "repeats": 1, "states": ["active"]}
         tuned = await run_tune(argparse.Namespace(queries=[queries], **shared), cache)
         frozen, approval = tmp_path / "frozen", tmp_path / "approval"
@@ -615,7 +627,12 @@ async def test_a_disposable_source_is_evaluated_and_reported(
                             owner=marker,
                             deployment="fixture",
                             vault=vault,
-                            source_dsn=pg_dsn,
+                            source_dsn=psycopg.conninfo.make_conninfo(
+                                pg_dsn,
+                                user=psycopg.conninfo.conninfo_to_dict(pg_dsn).get(
+                                    "user", getpass.getuser()
+                                ),
+                            ),
                             states=["active"],
                         )
                     )
@@ -638,11 +655,18 @@ sys.exit(ev.main())
                 ).hexdigest()
                 recorded = json.loads((run / "results.json").read_text())
                 assert recorded["provenance"]["owner"] == marker
+                assert recorded["provenance"]["isolation"] == "repeatable read"
+                assert recorded["provenance"]["read_only"] == "on"
                 assert (
                     recorded["provenance"]["inputs"]["approval.json"]
                     == hashlib.sha256(approval.read_bytes()).hexdigest()
                 )
                 assert set(row[0] for row in recorded["source"]) == set(ids.values())
+                assert (
+                    set(recorded["queries"])
+                    == set(recorded["scores"]["small"]["semantic"])
+                    == {"h1"}
+                )
                 assert recorded["queries"]["h1"]["query"] == "a harbour walk"
                 assert vault in (run / "report.md").read_text()
                 assert not list(run.glob("tmp*"))
@@ -694,6 +718,20 @@ async def test_tuning_freezes_the_best_two_level_size(tmp_path: Path) -> None:
     args = argparse.Namespace(queries=[FIXTURE])
     tuned = await run_tune(args, vocabulary_cache(tmp_path / "cache"))
 
+    assert tuned["n"] == len(load_queries(FIXTURE, "tuning"))
+    modified = yaml.safe_load(FIXTURE.read_text())
+    for i, row in enumerate(modified["queries"]):
+        if row.get("split", "held_out" if i % 4 else "tuning") == "held_out":
+            row["query"] = "replacement"
+            row["target"] = "absent"
+    changed = tmp_path / "changed"
+    changed.write_text(yaml.safe_dump(modified))
+    again = await run_tune(
+        argparse.Namespace(queries=[changed]), vocabulary_cache(tmp_path / "other")
+    )
+    assert {k: v for k, v in tuned.items() if k != "query_files"} == {
+        k: v for k, v in again.items() if k != "query_files"
+    }
     label = f"{tuned['spec']['kind']}{tuned['spec']['size']}"
     means = {k: v for k, v in tuned["mean_rr"].items() if k.startswith("two_level/")}
     assert len(set(means.values())) > 1
@@ -807,6 +845,7 @@ def test_the_report_gives_each_type_its_own_change() -> None:
         ((0.0, 0.0), STEADY, "adopt"),
         # One corpus losing coverage is enough, whatever the other does.
         ((0.0, -0.2), STEADY, "further_study"),
+        ((0.0, 0.0), STEADY | {"neighbour": -0.2}, "retain"),
         ((0.0, 0.0), STEADY | {"theme": -0.2}, "retain"),
         ((0.0, 0.0), STEADY | {"control": -0.2}, "retain"),
         ((0.0, 0.0), STEADY | {"detail": 0.0}, "retain"),
@@ -819,3 +858,65 @@ def test_the_reported_verdict_uses_every_type_and_the_worst_coverage(
 
     verdicts = re.findall(r"^- (?:small|two_level), \w+: \*\*(\w+)\*\*", text, re.MULTILINE)
     assert verdicts == [expected] * 4
+
+
+async def test_tuning_requires_a_scoreable_target(tmp_path: Path) -> None:
+    queries = tmp_path / "queries"
+    queries.write_text(
+        yaml.safe_dump(
+            {"queries": [{"id": "t", "type": "detail", "query": "missing", "target": "absent"}]}
+        )
+    )
+    with pytest.raises(ValueError, match="no scoreable tuning"):
+        await run_tune(argparse.Namespace(queries=[queries]), vocabulary_cache(tmp_path / "cache"))
+
+
+@pytest.mark.parametrize("ending", ["\n", "\r\n", "\r"])
+def test_paragraph_positions_ignore_single_line_ends(ending: str) -> None:
+    from scripts.evaluate_passage_resolution import paragraphs_of
+
+    first = f"alpha{ending}beta{ending} {ending}"
+    assert paragraphs_of(first + "gamma") == [first, "gamma"]
+
+
+@pytest.mark.parametrize("spec", [SmallSpec("paragraph", 4), SmallSpec("tokens", 32)])
+def test_heading_shares_character_budget(spec: SmallSpec) -> None:
+    from sage.services.passage_split import embedding_input, split_passage
+
+    heading = "Heading"
+    text = "w" * (MAX_TOKENIZATION_CHARACTERS + 232)
+
+    def count(value: str) -> int:
+        require_bounded_tokenizer_length(len(value))
+        return len(value.split()) + 2
+
+    pieces = split_passage(
+        text, lambda part: len(part) + len(heading) + 2 <= MAX_TOKENIZATION_CHARACTERS
+    )
+    section = Section("long", 0, heading, tuple(pieces))
+    for arm in ("small", "two_level"):
+        units = build_arm(arm, [section], spec, count, 2048)
+        assert units and all(
+            len(embedding_input(heading, u.text)) <= MAX_TOKENIZATION_CHARACTERS for u in units
+        )
+        assert (
+            "".join(u.text for u in units if u.level == ("small" if arm == "small" else "section"))
+            == text
+        )
+
+
+async def test_private_reads_hold_a_single_snapshot(pg_dsn: str) -> None:
+    from scripts.passage_resolution_private import snapshot
+
+    async with disposable_schema(pg_dsn, "sage_test_passres_snapshot") as pool:
+        query = "SELECT n FROM sage_test_passres_snapshot.marker"
+        async with pool.connection() as writer:
+            await writer.execute("CREATE TABLE marker(n integer)")
+            await writer.execute("INSERT INTO marker VALUES (1)")
+            await writer.commit()
+            async with snapshot(pg_dsn) as source:
+                assert await (await source.execute(query)).fetchone() == (1,)
+                await writer.execute("UPDATE marker SET n=2")
+                await writer.commit()
+                assert await (await writer.execute(query)).fetchone() == (2,)
+                assert await (await source.execute(query)).fetchone() == (1,)

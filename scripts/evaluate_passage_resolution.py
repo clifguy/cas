@@ -48,7 +48,7 @@ RECALL_AT = 10
 FUSION_DEPTH = 150
 # The loss, in mean reciprocal rank or in embedded coverage, treated as material.
 MARGIN = 0.05
-_BLANK_LINES = re.compile(r"(?:\r\n|\r|\n)[ \t]*(?:\r\n|\r|\n)\s*")
+_BLANK_LINES = re.compile(r"(?:\r\n|\r(?!\n)|(?<!\r)\n)[ \t]*(?:\r\n|\r(?!\n)|(?<!\r)\n)\s*")
 
 
 class ApprovalError(RuntimeError):
@@ -156,12 +156,20 @@ def divide_small(
     fit ``bound`` with its heading; a heading that leaves no room is embedded
     with the section as the index already divides it.
     """
-    room = bound - count(embedding_input(heading_path, ""))
+    heading = embedding_input(heading_path, "")
+    room = bound - count(heading)
+
+    def fits(piece: str) -> bool:
+        return (
+            len(heading) + len(piece) <= MAX_TOKENIZATION_CHARACTERS
+            and count(embedding_input(heading_path, piece)) <= bound
+        )
+
     if room < bound // 4:
         return [text]
     if spec.kind == "tokens":
         limit = min(spec.size, room)
-        return split_passage(text, lambda piece: count(piece) <= limit)
+        return split_passage(text, lambda piece: fits(piece) and count(piece) <= limit)
     merged: list[str] = []
     pending = ""
     for paragraph in paragraphs_of(text):
@@ -172,11 +180,7 @@ def divide_small(
             pending = ""
     if pending:
         merged[-1:] = [merged[-1] + pending] if merged else [pending]
-    return [
-        piece
-        for part in merged
-        for piece in split_passage(part, lambda candidate: count(candidate) <= room)
-    ]
+    return [piece for part in merged for piece in split_passage(part, fits)]
 
 
 def build_arm(
@@ -382,6 +386,25 @@ def recommend(
 def load_queries(path: Path, split: str | None = None) -> list[Query]:
     """Read a query file. Rows naming no split put every fourth one in tuning."""
     data = yaml.safe_load(path.read_text())
+    for row in data["queries"]:
+        if type(row.get("struck", False)) is not bool:
+            raise ValueError("invalid query strike")
+        if row.get("struck"):
+            continue
+        positions = row.get("paragraphs", [])
+        if (
+            not all(
+                isinstance(row.get(key), str) and row[key].strip()
+                for key in ("id", "type", "query", "target")
+            )
+            or row.get("split", "tuning") not in ("tuning", "held_out")
+            or not isinstance(positions, list)
+            or any(
+                type(index) is not int or index < 0
+                for index in [row.get("target_section", 0), *positions]
+            )
+        ):
+            raise ValueError("invalid query fields")
     queries = [
         Query(
             id=row["id"],
@@ -396,6 +419,8 @@ def load_queries(path: Path, split: str | None = None) -> list[Query]:
         for i, row in enumerate(data["queries"])
         if not row.get("struck")
     ]
+    if len({q.id for q in queries}) != len(queries):
+        raise ValueError("one population with unique query ids required")
     if unknown := {q.type for q in queries} - set(TYPES):
         raise ValueError(f"unknown query types: {sorted(unknown)}")
     return [q for q in queries if split in (None, q.split)]
@@ -578,6 +603,8 @@ async def read_vault(
     """Load a vault's current documents, reusing the vectors it already holds."""
     # The name is placed in SQL on the live connection, where quoting out of it
     # could lift the read-only setting.
+    from sage.adapters.content_store_postgres import _passage_rows_only
+
     validate_schema_name(vault)
     if not states or vault == "synthetic":
         raise ValueError("explicit population required")
@@ -593,9 +620,10 @@ async def read_vault(
         ids = [row[0] for row in documents]
         rows = await (
             await conn.execute(
-                "SELECT document_id, heading_path, coalesce(keyword_content, content),"
+                "SELECT document_id, heading_path, coalesce(keyword_content, content),"  # noqa: S608
                 " chunk_index, section_index, embedding::text FROM chunks"
-                " WHERE document_id = ANY(%s) ORDER BY document_id, chunk_index",
+                f" WHERE document_id = ANY(%s) AND {_passage_rows_only()}"
+                " ORDER BY document_id, chunk_index",
                 (ids,),
             )
         ).fetchall()
@@ -1118,6 +1146,8 @@ async def run_tune(args: argparse.Namespace, cache: VectorCache) -> dict:
         queries = load_queries(path, "tuning")
         corpus = await load_corpus(queries[0].corpus, args, cache)
         queries, missing = scoreable(queries, corpus)
+        if not queries:
+            raise ValueError("no scoreable tuning queries")
         excluded += missing
         vectors = query_vectors(queries, cache)
         variants = {"baseline": (index_for(corpus, "baseline", SPECS[0], cache), None)}
@@ -1158,6 +1188,8 @@ async def run_evaluate(args: argparse.Namespace, cache: VectorCache) -> dict:
     spec = SmallSpec(**frozen["spec"])
     corpus = await load_corpus(queries[0].corpus, args, cache)
     queries, excluded = scoreable(queries, corpus)
+    if not queries:
+        raise ValueError("no scoreable held-out queries")
     vectors = query_vectors(queries, cache)
     indexes = {arm: index_for(corpus, arm, spec, cache) for arm in ARMS}
     stored = await stored_run(args, corpus, indexes, queries, cache, corpus.name)

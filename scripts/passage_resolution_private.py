@@ -14,9 +14,9 @@ import tempfile
 import time
 import traceback
 from argparse import Namespace
-from collections.abc import Iterator
-from contextlib import contextmanager
-from datetime import datetime, timezone
+from collections.abc import AsyncIterator, Iterator
+from contextlib import asynccontextmanager, contextmanager
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import psycopg
@@ -108,6 +108,13 @@ def scratch() -> Iterator[str]:
             shutil.rmtree(folder)
 
 
+@asynccontextmanager
+async def snapshot(dsn: str) -> AsyncIterator[psycopg.AsyncConnection]:
+    async with await ev.live_connection(dsn) as conn:
+        await conn.execute("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY")
+        yield conn
+
+
 async def evaluate(settings: dict, cache: ev.VectorCache, scratch_dsn: str) -> None:
     queries = Path("queries.yaml")
     approval = Path("approval.json")
@@ -115,11 +122,16 @@ async def evaluate(settings: dict, cache: ev.VectorCache, scratch_dsn: str) -> N
     args = Namespace(
         queries=[queries], states=settings["states"], scratch_dsn=scratch_dsn, repeats=3
     )
-    async with await ev.live_connection(settings["source_dsn"]) as live:
-        await live.execute("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY")
+    async with snapshot(settings["source_dsn"]) as live:
+        isolation, read_only = await (
+            await live.execute(
+                "SELECT current_setting('transaction_isolation'), "
+                "current_setting('transaction_read_only')"
+            )
+        ).fetchone()
         args.live_dsn = live
         tuned = await ev.run_tune(args, cache)
-        ev._write_new(frozen, json.dumps(tuned))
+        ev._write_new(frozen, json.dumps(tuned, allow_nan=False))
         args.queries = queries
         args.split = "held_out"
         args.approval = approval
@@ -138,6 +150,8 @@ async def evaluate(settings: dict, cache: ev.VectorCache, scratch_dsn: str) -> N
         )[0]
     result["provenance"] = {
         "mode": "fresh",
+        "isolation": isolation,
+        "read_only": read_only,
         "finished_at": datetime.now(timezone.utc).isoformat(),
         "software_lock": ev._digest(Path(ev.__file__).resolve().parents[1] / "uv.lock"),
         "owner": settings["owner"],
@@ -159,6 +173,19 @@ def prepare(source: Path) -> dict:
         isinstance(settings[k], str) and settings[k].strip() for k in fields - {"states"}
     ):
         raise ValueError("missing or unexpected settings")
+    connection = psycopg.conninfo.conninfo_to_dict(settings["source_dsn"])
+    if (
+        "service" in connection
+        or "hostaddr" in connection
+        or any(
+            not connection.get(k, "").strip() or "," in connection[k]
+            for k in ("host", "port", "user", "dbname")
+        )
+        or not connection["port"].isascii()
+        or not connection["port"].isdigit()
+        or not 1 <= int(connection["port"]) <= 65535
+    ):
+        raise ValueError("explicit single source connection required")
     states = settings["states"]
     if (
         not isinstance(states, list)
@@ -182,11 +209,15 @@ def prepare(source: Path) -> dict:
         isinstance(record.get(k), str) and record[k].strip() for k in ("approved_by", "approved_at")
     ) or not ev.load_held_out(queries, approval):
         raise ValueError("approval required")
+    try:
+        stamp = datetime.fromisoformat(record["approved_at"])
+    except ValueError as exc:
+        raise ValueError("invalid approval timestamp") from exc
+    if stamp.utcoffset() != timedelta(0):
+        raise ValueError("UTC approval timestamp required")
     rows = ev.load_queries(queries)
-    if (
-        not any(q.split == "tuning" for q in rows)
-        or len({q.id for q in rows}) != len(rows)
-        or any(q.corpus != vault or q.split not in ("tuning", "held_out") for q in rows)
+    if not any(q.split == "tuning" for q in rows) or any(
+        q.corpus != vault or q.split not in ("tuning", "held_out") for q in rows
     ):
         raise ValueError("one population with unique query ids required")
     return settings

@@ -50,9 +50,10 @@ def test_approval_is_immutable(tmp_path: Path) -> None:
 def test_no_free_form_report(tmp_path: Path) -> None:
     source = tmp_path / "secret"
     source.write_text("[]")
+    assert source.is_file()
     output = tmp_path / "public"
     result = command("report", str(source), "--out", str(output))
-    assert result.returncode and not output.exists()
+    assert result.returncode == 2 and "Expected synthetic" in result.stderr and not output.exists()
     assert str(source) not in result.stderr
 
 
@@ -134,7 +135,23 @@ def test_bad_settings_are_private(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize(
-    "invalid", ["missing", "changed", "mixed", "linked", "duplicate", "states", "scratch"]
+    "invalid",
+    [
+        "missing",
+        "changed",
+        "mixed",
+        "linked",
+        "duplicate",
+        "states",
+        "scratch",
+        "implicit",
+        "service",
+        "mixed-id",
+        "negative",
+        "invalid-split",
+        "time",
+        "reviewer",
+    ],
 )
 def test_reject_before_opening_source(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, invalid: str
@@ -146,7 +163,7 @@ def test_reject_before_opening_source(
     settings = {
         "owner": "example",
         "deployment": "local-test",
-        "source_dsn": "unused",
+        "source_dsn": "host=unused.invalid port=5432 dbname=fixture user=reader",
         "vault": "sample_source",
         "states": ["current"],
     }
@@ -163,9 +180,30 @@ def test_reject_before_opening_source(
     if invalid == "duplicate":
         rows[0]["id"] = rows[1]["id"]
         write()
+    if invalid == "mixed-id":
+        rows[0]["id"] = 1
+        rows[1]["id"] = "1"
+        write()
+    if invalid == "negative":
+        rows[0]["paragraphs"] = [-1]
+        write()
+    if invalid == "invalid-split":
+        rows[0]["split"] = False
+        write()
+    if invalid == "implicit":
+        settings["source_dsn"] = "postgresql:///"
+    if invalid == "service":
+        settings["source_dsn"] += " service=implicit"
     approval = src / "approval.json"
     if invalid != "missing":
         ev.approve_queries(queries, approval, "reviewer")
+    if invalid in ("time", "reviewer"):
+        record = json.loads(approval.read_text())
+        if invalid == "time":
+            record["approved_at"] = "not a timestamp"
+        else:
+            del record["approved_by"]
+        approval.write_text(json.dumps(record))
     if invalid == "changed":
         queries.write_text(queries.read_text() + "\n")
     if invalid == "mixed":
@@ -179,7 +217,16 @@ def test_reject_before_opening_source(
         settings["scratch_dsn"] = settings["source_dsn"]
     (src / "settings.json").write_text(json.dumps(settings))
     monkeypatch.chdir(tmp_path)
-    if invalid in ("missing", "linked"):
+    if invalid in ("time", "reviewer"):
+        with pytest.raises(ValueError, match="approval"):
+            prepare(src)
+    elif invalid in ("implicit", "service"):
+        with pytest.raises(ValueError, match="source connection"):
+            prepare(src)
+    elif invalid in ("mixed-id", "negative", "invalid-split"):
+        with pytest.raises(ValueError, match="invalid query"):
+            prepare(src)
+    elif invalid in ("missing", "linked"):
         with pytest.raises(OSError) as error:
             prepare(src)
         assert error.value.errno == (errno.ENOENT if invalid == "missing" else errno.ELOOP)
@@ -210,3 +257,11 @@ def test_failed_run_cannot_be_reused(tmp_path: Path) -> None:
     second = command(*options)
     assert second.returncode == 1 and second.stderr == "Private evaluation failed.\n"
     assert log.read_bytes() == original and not (run / "complete").exists()
+
+
+def test_synthetic_leaves_no_files(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("PYTHONPATH", str(Path(ev.__file__).resolve().parents[1]))
+    result = command("synthetic")
+    assert result.returncode == 0 and json.loads(result.stdout)["baseline"]["all"]["n"] == 36
+    assert not list(tmp_path.iterdir())
