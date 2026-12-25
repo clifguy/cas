@@ -1,0 +1,135 @@
+# Invented diary entries and queries. The last two are single-topic controls.
+documents:
+  - id: diary01
+    title: "Diary, 4 January"
+    paragraphs:
+      - "Snow until noon. The plough did not reach our street, so I dug a path to the gate and then another for Mrs Okafor, who paid me in ginger biscuits."
+      - "Finished the second chapter of the harbour novel. The lighthouse keeper still has no reason to stay, and until he has one nobody will believe the storm scene."
+      - "The boiler is making the knocking noise again. Turning the pressure down to one bar quieted it, but the engineer cannot come before the fourteenth."
+      - "Rang Tomas. He has been offered the post in Lisbon and has a week to decide. He asked what I would do and I told him I was the wrong person to ask."
+  - id: diary02
+    title: "Diary, 11 January"
+    paragraphs:
+      - "Tomas is going to Lisbon. He starts on the first of March and wants to leave the cello with me until he finds a flat with thick walls."
+      - "Soup from the last of the parsnips. Too much nutmeg. The dog refused it, which I took personally."
+      - "Reading about tidal mills. The one at Eling still grinds flour on the ebb, and I wonder whether the harbour novel wants a miller instead of a lighthouse keeper."
+      - "My knee was sore after the stairs at the archive. Doctor Lindqvist says to swim rather than walk until spring."
+  - id: diary03
+    title: "Diary, 19 January"
+    paragraphs:
+      - "First swim in eleven years. Eight lengths, two of them dignified. The knee did not complain until the walk home."
+      - "The engineer replaced the expansion vessel and the knocking has stopped. He also found that the previous owner had wired the thermostat backwards."
+      - "The archive has the ferry company's wage books from 1911. Three men are listed as drowned and still paid to the end of the quarter."
+      - "Planted garlic in the tin bath behind the shed. It is late for garlic, but the packet was going soft."
+  - id: diary04
+    title: "Diary, 2 February"
+    paragraphs:
+      - "Swam twenty lengths. A small boy asked whether I was racing anybody and I said yes, and that I was losing."
+      - "The car failed its inspection on the rear brakes and a cracked mirror. The garage wants four hundred. I walked home through the allotments to think it over."
+      - "Dream about the ferry again. The deck was full of people I had been to school with, and none of them had coats."
+      - "Wrote to the council about the broken streetlight outside the chapel. This is the third letter. The light has now outlasted two councillors."
+  - id: diary05
+    title: "Diary, 14 February"
+    paragraphs:
+      - "Paid for the brakes. Did not pay for the mirror, and fixed that myself with a kit and a great deal of swearing."
+      - "Ines sent a card with a heron on it. No message inside, only the date, which is how she used to sign letters when she was cross with me."
+      - "The lighthouse keeper is gone and the miller is in. The first page was easier at once, because a miller has to be somewhere twice a day."
+      - "The bakery on Coil Street is closing at Easter. Forty-one years. They are giving the sourdough starter away in jam jars to anyone who asks."
+  - id: diary06
+    title: "Diary, 27 February"
+    paragraphs:
+      - "Drove Tomas to the airport before dawn. He talked about the traffic the whole way, and then at the barrier he could not talk at all."
+      - "The cello is in the spare room under a sheet. It looks like a guest who has been taken ill."
+      - "Collected a jar of the Coil Street starter. It has to be fed every day, or every week if it is kept cold, and it already smells better than the shop did."
+      - "Garlic is up, nine shoots out of twelve cloves."
+  - id: diary07
+    title: "Diary, 9 March"
+    paragraphs:
+      - "Tomas telephoned. The office is kind, the hills are cruel, and he has found a room above a shop that sells nothing but buttons."
+      - "First loaf from the starter. It was heavy enough to hold a door open. Doubling the second rise is the advice from the woman at the library."
+      - "Rain got in over the back bedroom. Two slipped tiles, I think, close to the chimney. I put the preserving pan under the drip and moved the books."
+      - "Forty lengths, and for the first time the knee was not the thing I was thinking about."
+  - id: diary08
+    title: "Diary, 21 March"
+    paragraphs:
+      - "The roofer found that the flashing had lifted, and the tiles were blameless. He was done in an hour and would only take cash."
+      - "Second loaf much better. I took half to Mrs Okafor, who said that it was bread, in the voice of someone giving evidence."
+      - "Wrote four pages at the mill. The miller has a daughter now. I did not plan her, and she arrived already arguing."
+      - "The streetlight outside the chapel is mended. Nobody has admitted to it."
+  - id: diary09
+    title: "Diary, 5 April"
+    paragraphs:
+      - "A wedding at the chapel, and the couple were photographed under the mended streetlight as though it had been put there for them."
+      - "Ines came. We walked round the reservoir and did not mention the money until the last half mile. She will pay it back by the autumn, and I said there was no hurry, which was not true."
+      - "Lost my reading glasses. Found them in the bread bin."
+      - "The ferry wage books mention a cook called Adaeze Bell, who was the only woman aboard and was paid less than the boy who carried coal."
+  - id: diary10
+    title: "Diary, 18 April"
+    paragraphs:
+      - "I have put Adaeze Bell into the novel. She runs the kitchen at the mill and knows what the miller did during the flood."
+      - "The dog ate something on the common and was sick in the car, on the hall rug, and with great care inside my left shoe. The vet says charcoal and rest."
+      - "Frost on the garlic. I covered it with the old net curtains, and the garden looks as if it is expecting the bishop."
+      - "Queue at the bakery on its last day went as far as the bridge. I did not join it. I had a loaf in the oven."
+  - id: diary11
+    title: "Diary, 3 May"
+    paragraphs:
+      - "The dog is well, unrepentant, and on boiled rice until Sunday."
+      - "Letter from the tax office. They think I owe them for the year I was in hospital. I have found the discharge papers, but not the envelope with the receipts."
+      - "Tomas has joined a quartet and has asked for the cello. It will have to go by road, because the airline wants to charge it as a passenger."
+      - "Sixty lengths. The small boy has stopped asking who is winning."
+  - id: diary12
+    title: "Diary, 16 May"
+    paragraphs:
+      - "Two men with a van full of blankets took the cello to Lisbon. The spare room is only a room again and I keep looking in."
+      - "The receipts were in the piano stool. I posted copies to the tax office and kept the originals, having learned something in sixty years."
+      - "Mrs Okafor's sister is visiting from Leeds and beat us both at cribbage, then explained at length how."
+      - "Chapter nine. The miller's daughter has found the letter behind the hopper, and now everything has to be told out of order."
+  - id: diary13
+    title: "Diary, 30 May"
+    paragraphs:
+      - "All day on the mill novel and nothing else. Chapter ten opens with the sluice gate shut and the wheel still turning, which cannot happen, and which the daughter is the only one to notice."
+      - "By lunch I had cut the flood scene from the middle of the book. It belongs at the end, once the reader knows whose fault it was. The miller confesses to Adaeze in the kitchen instead."
+      - "In the evening I read the whole of it aloud to the dog. The dialogue in the mill yard is stiff, and the ending comes two pages after it should have stopped."
+  - id: diary14
+    title: "Diary, 12 June"
+    paragraphs:
+      - "Garlic day. I lifted all nine bulbs, shook off the soil, and laid them on the shed roof to dry in the sun."
+      - "The bed they came out of is thin and grey, so I dug in two barrows of compost from the allotment heap and watered it well."
+      - "Beans go in there next. I soaked the seed overnight and set up the canes in a row against the south wall."
+queries:
+  - {id: syn-d01, type: detail, target: diary01, paragraphs: [0], query: "What was I given for clearing the neighbour's snow?"}
+  - {id: syn-d02, type: detail, target: diary01, paragraphs: [2], query: "What pressure setting stopped the heating from banging?"}
+  - {id: syn-d03, type: detail, target: diary02, paragraphs: [3], query: "What exercise was recommended while my leg recovers?"}
+  - {id: syn-d04, type: detail, target: diary02, paragraphs: [1], query: "Which dish did the pet turn its nose up at?"}
+  - {id: syn-d05, type: detail, target: diary03, paragraphs: [1], query: "Who had connected the heating control the wrong way round?"}
+  - {id: syn-d06, type: detail, target: diary03, paragraphs: [2], query: "Employees who died at sea but stayed on the payroll"}
+  - {id: syn-d07, type: detail, target: diary04, paragraphs: [2], query: "The nightmare with old classmates on a boat"}
+  - {id: syn-d08, type: detail, target: diary04, paragraphs: [3], query: "How many times had I complained about the lamp that was out?"}
+  - {id: syn-d09, type: detail, target: diary05, paragraphs: [1], query: "Who posted me a picture of a wading bird?"}
+  - {id: syn-d10, type: detail, target: diary05, paragraphs: [3], query: "How long had the shop been baking before it announced it would shut?"}
+  - {id: syn-d11, type: detail, target: diary06, paragraphs: [0], query: "Saying goodbye before an early flight"}
+  - {id: syn-d12, type: detail, target: diary07, paragraphs: [0], query: "What does the store beneath his lodgings stock?"}
+  - {id: syn-d13, type: detail, target: diary07, paragraphs: [2], query: "What did I use to catch the water coming through the ceiling?"}
+  - {id: syn-d14, type: detail, target: diary08, paragraphs: [0], query: "What was the real cause of the leak upstairs?"}
+  - {id: syn-d15, type: detail, target: diary09, paragraphs: [1], query: "When will the loan be repaid?"}
+  - {id: syn-d16, type: detail, target: diary09, paragraphs: [2], query: "Where had my spectacles got to?"}
+  - {id: syn-d17, type: detail, target: diary10, paragraphs: [1], query: "What treatment was the animal prescribed after being poisoned?"}
+  - {id: syn-d18, type: detail, target: diary11, paragraphs: [1], query: "A government demand for money covering the time I was ill"}
+  - {id: syn-d19, type: detail, target: diary12, paragraphs: [2], query: "Who won the card game?"}
+  - {id: syn-d20, type: detail, target: diary12, paragraphs: [1], query: "Where did the missing paperwork turn up?"}
+  - {id: syn-t01, type: theme, target: diary13, paragraphs: [0, 1, 2], query: "A day spent revising the book from start to finish"}
+  - {id: syn-t02, type: theme, target: diary14, paragraphs: [0, 1, 2], query: "Harvesting one crop and getting the ground ready for another"}
+  - {id: syn-t03, type: theme, target: diary01, paragraphs: [0, 1, 2, 3], query: "A snowy winter day of chores, writing and a call about a job abroad"}
+  - {id: syn-t04, type: theme, target: diary06, paragraphs: [0, 1], query: "The day Tomas left and how empty the house felt"}
+  - {id: syn-t05, type: theme, target: diary08, paragraphs: [0, 1, 3], query: "The entry in which everything that was broken finally got put right"}
+  - {id: syn-t06, type: theme, target: diary12, paragraphs: [0, 1, 2, 3], query: "The instrument is shipped away, the tax trouble is dealt with and we play cards"}
+  - {id: syn-n01, type: neighbour, target: diary13, paragraphs: [0, 1], query: "What happens to the flood in the draft that begins with a closed sluice?"}
+  - {id: syn-n02, type: neighbour, target: diary14, paragraphs: [1, 2], query: "What was sown where the compost had been dug in?"}
+  - {id: syn-n03, type: neighbour, target: diary06, paragraphs: [0, 1], query: "What did the friend I took to the airport leave in my house?"}
+  - {id: syn-n04, type: neighbour, target: diary02, paragraphs: [0, 2], query: "Moving abroad in March, and a mill that might replace the lighthouse"}
+  - {id: syn-n05, type: neighbour, target: diary10, paragraphs: [2, 3], query: "Why I stayed away from the closing-day queue in the week I covered the plants"}
+  - {id: syn-n06, type: neighbour, target: diary11, paragraphs: [1, 2], query: "Which month brought both a tax letter and the request to send the cello?"}
+  - {id: syn-c01, type: control, target: diary13, paragraphs: [0], query: "What impossible thing does the girl spot about the water wheel?"}
+  - {id: syn-c02, type: control, target: diary13, paragraphs: [2], query: "What did I think was wrong with the closing pages?"}
+  - {id: syn-c03, type: control, target: diary14, paragraphs: [0], query: "Where were the bulbs put to dry?"}
+  - {id: syn-c04, type: control, target: diary14, paragraphs: [2], query: "Which wall are the bean poles against?"}
