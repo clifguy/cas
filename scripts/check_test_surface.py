@@ -158,6 +158,11 @@ _CONFORMANCE_STREAMS: Final[str] = (
 )
 
 KNOWN_TEST_REMOVALS: Final[dict[str, str]] = {
+    "tests/sage/test_vault_source_binding_bytes.py::"
+    "test_vsbb_029_retain_consumes_the_supplied_digest_rather_than_recomputing": (
+        "A wrong digest is refused now instead of naming the copy; "
+        "test_vsbb_029_retain_holds_the_copy_to_the_supplied_digest holds it"
+    ),
     "tests/sage/test_cancelled_streams.py::"
     "test_a_disconnected_batch_upload_finishes_its_file_and_starts_no_other": (
         "Runs as [read] and [write] now, for a client lost in either"
