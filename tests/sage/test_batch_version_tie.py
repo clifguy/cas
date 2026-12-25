@@ -674,3 +674,20 @@ async def test_cross_title_successor_is_a_conflict_without_evidence_of_change(
     [warning] = summary.edge_warnings
     assert warning.reason == "supersede_target_not_transitionable"
     assert warning.detail == "Version links conflict with the planned supersession."
+
+
+async def test_a_batch_file_with_a_failed_retention_record_is_ingested(
+    vault, tmp_path, monkeypatch, caplog
+):
+    store = vault.content_store
+    publish = store.publish_processing
+
+    async def lost(document_id, attempt, dimensions, **kwargs):
+        if "source_retention" in dimensions:
+            raise RuntimeError("connection lost")
+        return await publish(document_id, attempt, dimensions, **kwargs)
+
+    monkeypatch.setattr(store, "publish_processing", lost)
+    summary = await _batch(vault, _file(tmp_path, "novel.md", "1"))
+    assert (summary.docs_new, summary.error_count, summary.errors) == (1, 0, [])
+    assert "connection lost" in caplog.text

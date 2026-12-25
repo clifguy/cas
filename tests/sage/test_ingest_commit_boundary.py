@@ -1,7 +1,8 @@
-"""What holds at an ingest's commit: one document per content.
+"""What holds at an ingest's commit: one document per content, and no commit left unprocessed.
 
-The first half overlaps ingests of the same bytes. The second half refuses a
-request for what it alone rules out, before its file is kept.
+The first part overlaps ingests of the same bytes. The second refuses a request
+for what it alone rules out, before its file is kept. The third fails a write
+that follows a stored change, which must then be a warning.
 """
 
 import asyncio
@@ -12,7 +13,17 @@ import pytest
 from sage.adapters.interfaces import ContentAlreadyHeld
 from sage.adapters.stubs import StubGraphStore
 from sage.models.enums import SourceType
-from sage.models.schemas import IngestRequest
+from sage.models.schemas import (
+    BulkLifecycleItem,
+    BulkLifecycleRequest,
+    BulkMetadataItem,
+    BulkMetadataItemResult,
+    BulkMetadataRequest,
+    IngestRequest,
+    IngestResponse,
+    SetLifecycleRequest,
+    SetLifecycleResponse,
+)
 from sage.source_adapters.base import SourceReadError
 from tests.helpers.writer_schedules import (
     LIMIT,
@@ -23,7 +34,7 @@ from tests.helpers.writer_schedules import (
     queued_on,
 )
 from tests.sage.test_supersede_precondition_table_driven import _seed_file
-from tests.sage.test_writer_reuse import _another_process, _force, vault  # noqa: F401
+from tests.sage.test_writer_reuse import _another_process, _force, _processed, vault  # noqa: F401
 
 BODY = "# same\n\nThe same bytes."
 
@@ -401,3 +412,265 @@ async def test_a_forced_reuse_reports_an_unreadable_source_ahead_of_a_stale_head
         vault.ingestion.ingest(_force(predecessor_id=vault.old, expected_head_version="stale"))
     )
     assert_refused(refused, "source_unreadable", 400)
+
+
+# --- No committed document left unprocessed --------------------------------
+
+
+def _failing(monkeypatch, target, name, when=lambda *args, **kwargs: True):
+    original = getattr(target, name)
+
+    async def failing(*args, **kwargs):
+        if when(*args, **kwargs):
+            raise RuntimeError("connection lost")
+        return await original(*args, **kwargs)
+
+    monkeypatch.setattr(target, name, failing)
+    return lambda: monkeypatch.setattr(target, name, original)
+
+
+def _index_warnings(item):
+    """An item's warnings, without the deprecation notices any item can carry."""
+    return [warning for warning in item.warnings or [] if "recompute_pipeline" in warning]
+
+
+def _is_retention(document_id, attempt, dimensions, **kwargs):
+    return "source_retention" in dimensions
+
+
+@pytest.mark.parametrize("wait", [False, True])
+async def test_successor_is_processed_when_the_predecessor_index_is_not_updated(
+    vault,  # noqa: F811
+    monkeypatch,
+    wait,
+):
+    _seed_file(vault.root, "next.md", "# next\n\nA new version.")
+    restore = _failing(monkeypatch, vault.content, "update_chunk_metadata")
+    result = await vault.ingestion.ingest(
+        _plain("next.md", predecessor_id=vault.old), wait_for_pipeline=wait
+    )
+    (warning,) = result.warnings
+    assert vault.old in warning and "recompute_pipeline" in warning
+    assert "connection lost" not in warning
+    await _processed(vault.store, vault.ingestion, result.document.id)
+    assert (await vault.store.get_document(vault.old)).lifecycle_status == "archived"
+    # The named repair works.
+    statuses = {c.lifecycle_status for c in await vault.content.get_all_chunks(vault.old)}
+    assert statuses == {"active"}
+    restore()
+    await vault.ingestion.recompute_pipeline(vault.old)
+    await _processed(vault.store, vault.ingestion, vault.old)
+    statuses = {c.lifecycle_status for c in await vault.content.get_all_chunks(vault.old)}
+    assert statuses == {"archived"}
+
+
+@pytest.mark.parametrize("wait", [False, True])
+@pytest.mark.parametrize("forced", [False, True])
+async def test_document_is_processed_when_retention_is_not_recorded(
+    vault,  # noqa: F811
+    monkeypatch,
+    wait,
+    forced,
+):
+    _seed_file(vault.root, "novel.md", "# novel\n\nNovel.")
+    _failing(monkeypatch, vault.content, "publish_processing", _is_retention)
+    request = _force() if forced else _plain("novel.md")
+    result = await vault.ingestion.ingest(request, wait_for_pipeline=wait)
+    (warning,) = result.warnings
+    assert result.document.id in warning and "source_retention" in warning
+    assert "connection lost" not in warning
+    await _processed(vault.store, vault.ingestion, result.document.id)
+
+
+async def _labels(vault, document_id):  # noqa: F811
+    labels = {c.lifecycle_status for c in await vault.content.get_all_chunks(document_id)}
+    return labels | {vault.content._surfaces[document_id].lifecycle_status}
+
+
+def _publication(monkeypatch, vault, *, move, answer):  # noqa: F811
+    """Answer the source-retention record with ``answer``, after newer work if ``move``."""
+    publish = vault.content.publish_processing
+    reached = []
+
+    async def stand_in(document_id, attempt, dimensions, **kwargs):
+        if "source_retention" not in dimensions:
+            return await publish(document_id, attempt, dimensions, **kwargs)
+        reached.append(document_id)
+        if move:
+            await vault.store.update_document(
+                document_id,
+                {"pipeline_status": "indexing_in_progress"},
+                processing_stage="indexing",
+            )
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    monkeypatch.setattr(vault.content, "publish_processing", stand_in)
+    return reached
+
+
+async def test_an_overtaken_ingest_queues_nothing(vault, monkeypatch):  # noqa: F811
+    _seed_file(vault.root, "novel.md", "# novel\n\nNovel.")
+    reached = _publication(monkeypatch, vault, move=True, answer=False)
+    result = await vault.ingestion.ingest(_plain("novel.md"), wait_for_pipeline=False)
+    assert (reached, result.warnings) == ([result.document.id], [])
+    assert result.is_new and vault.ingestion._inflight == {}
+
+
+@pytest.mark.parametrize("forced", [False, True])
+async def test_an_overtaken_ingest_still_names_the_predecessor(vault, monkeypatch, forced):  # noqa: F811
+    _seed_file(vault.root, "next.md", "# next\n\nA new version.")
+    _failing(monkeypatch, vault.content, "update_chunk_metadata")
+    reached = _publication(monkeypatch, vault, move=True, answer=False)
+    request = (_force if forced else _plain)(
+        "new.md" if forced else "next.md", predecessor_id=vault.old
+    )
+    result = await vault.ingestion.ingest(request, wait_for_pipeline=False)
+    assert reached == [result.document.id] and vault.ingestion._inflight == {}
+    (warning,) = result.warnings
+    assert vault.old in warning
+
+
+async def test_an_overtaken_ingest_does_not_warn_about_retention(vault, monkeypatch, caplog):  # noqa: F811
+    _seed_file(vault.root, "novel.md", "# novel\n\nNovel.")
+    _publication(monkeypatch, vault, move=True, answer=RuntimeError("connection lost"))
+    result = await vault.ingestion.ingest(_plain("novel.md"), wait_for_pipeline=False)
+    assert (result.warnings, vault.ingestion._inflight) == ([], {})
+    assert "connection lost" in caplog.text
+
+
+@pytest.mark.parametrize("kind", ["index", "retention"])
+async def test_a_warning_names_the_document_and_not_the_error(vault, monkeypatch, caplog, kind):  # noqa: F811
+    _seed_file(vault.root, "next.md", "# next\n\nA new version.")
+    if kind == "index":
+        _failing(monkeypatch, vault.content, "update_chunk_metadata")
+    else:
+        _failing(monkeypatch, vault.content, "publish_processing", _is_retention)
+    result = await vault.ingestion.ingest(_plain("next.md", predecessor_id=vault.old))
+    named, wanted = (
+        (vault.old, ("recompute_pipeline", "reprocessing_decision"))
+        if kind == "index"
+        else (result.document.id, ("processing_coverage", "source_retention"))
+    )
+    (warning,) = result.warnings
+    assert all(word in warning for word in (named, *wanted))
+    assert "connection lost" not in warning
+    [record] = [r for r in caplog.records if r.exc_info and named in r.getMessage()]
+    assert "connection lost" in str(record.exc_info[1])
+
+
+@pytest.mark.parametrize("reason", [None, "Bring its search index into line"])
+async def test_recompute_brings_a_named_predecessor_into_line(vault, monkeypatch, reason):  # noqa: F811
+    _seed_file(vault.root, "next.md", "# next\n\nA new version.")
+    restore = _failing(monkeypatch, vault.content, "update_chunk_metadata")
+    result = await vault.ingestion.ingest(_plain("next.md", predecessor_id=vault.old))
+    restore()
+    assert vault.old in result.warnings[0]
+    assert await _labels(vault, vault.old) == {"active"}
+    if reason is not None:
+        adapter = vault.ingestion._adapters[SourceType.MARKDOWN]
+        monkeypatch.setattr(adapter, "VERSION", "99.0.0", raising=False)
+        refused = await outcome(vault.ingestion.recompute_pipeline(vault.old))
+        assert_refused(refused, "processing_allowance_unavailable", 409)
+    await vault.ingestion.recompute_pipeline(vault.old, reprocessing_decision=reason)
+    await _processed(vault.store, vault.ingestion, vault.old)
+    assert await _labels(vault, vault.old) == {"archived"}
+
+
+async def test_forced_supersede_reports_the_predecessor_index(vault, monkeypatch):  # noqa: F811
+    _failing(monkeypatch, vault.content, "update_chunk_metadata")
+    result = await vault.ingestion.ingest(_force(predecessor_id=vault.old))
+    (warning,) = result.warnings
+    assert vault.old in warning and "recompute_pipeline" in warning
+    await _processed(vault.store, vault.ingestion, vault.new)
+
+
+async def test_forced_supersede_of_a_document_in_progress_adds_no_warning(vault):  # noqa: F811
+    """Only a failed step is carried over, not what the lifecycle call says of the predecessor."""
+    await vault.store.update_document(vault.old, {"pipeline_status": "projection_complete"})
+    result = await vault.ingestion.ingest(_force(predecessor_id=vault.old))
+    assert result.warnings == []
+    assert (await vault.store.get_document(vault.old)).lifecycle_status == "archived"
+    await _processed(vault.store, vault.ingestion, vault.new)
+
+
+async def test_lifecycle_batch_continues_past_a_failed_index_update(vault, monkeypatch):  # noqa: F811
+    _failing(
+        monkeypatch,
+        vault.content,
+        "update_chunk_metadata",
+        when=lambda document_id, metadata: document_id == vault.old,
+    )
+    response = await vault.lifecycle.bulk_set_lifecycle(
+        BulkLifecycleRequest(
+            items=[
+                BulkLifecycleItem(document_id=vault.old, action="archive"),
+                BulkLifecycleItem(document_id=vault.new, action="archive"),
+            ]
+        )
+    )
+    first, second = response.results
+    assert (first.status, second.status) == ("success", "success")
+    (warning,) = _index_warnings(first)
+    assert vault.old in warning
+    assert _index_warnings(second) == []
+    assert (await vault.store.get_document(vault.old)).lifecycle_status == "archived"
+
+
+@pytest.mark.parametrize(
+    "write, change",
+    [
+        ("update_chunk_metadata", {"project": "Other"}),
+        ("update_document_surface_text", {"title": "Renamed"}),
+        ("get_heading_paths", {"title": "Renamed"}),
+    ],
+)
+async def test_metadata_batch_continues_past_a_failed_index_update(
+    vault,  # noqa: F811
+    monkeypatch,
+    write,
+    change,
+):
+    _failing(
+        monkeypatch, vault.content, write, when=lambda document_id, *args: document_id == vault.old
+    )
+    response = await vault.metadata.bulk_update_metadata(
+        BulkMetadataRequest(
+            items=[BulkMetadataItem(document_id=i, **change) for i in (vault.old, vault.new)]
+        )
+    )
+    first, second = response.results
+    assert (first.status, second.status) == ("success", "success")
+    (warning,) = _index_warnings(first)
+    assert vault.old in warning
+    assert _index_warnings(second) == []
+    stored = await vault.store.get_document(vault.old)
+    assert all(getattr(stored, key) == value for key, value in change.items())
+
+
+async def test_dry_run_and_success_carry_no_index_warning(vault):  # noqa: F811
+    _seed_file(vault.root, "novel.md", "# novel\n\nNovel.")
+    plain = await vault.ingestion.ingest(_plain("novel.md"))
+    assert plain.warnings == []
+    preview = await vault.lifecycle._set_lifecycle(
+        vault.old, SetLifecycleRequest(action="archive", dry_run=True)
+    )
+    done = await vault.lifecycle._set_lifecycle(vault.old, SetLifecycleRequest(action="archive"))
+    assert preview.warnings is None and done.warnings is None
+
+
+def test_warnings_descriptions_say_what_they_can_hold():
+    for model in (IngestResponse, SetLifecycleResponse, BulkMetadataItemResult):
+        assert "search" in model.model_fields["warnings"].description
+        assert "index" in model.model_fields["warnings"].description
+    assert "coverage" in IngestResponse.model_fields["warnings"].description
+
+
+def test_the_ingest_description_offers_a_repair_for_the_search_index_only():
+    """Nothing writes a lost retention record again, so its clause must not promise a repair."""
+    clauses = IngestResponse.model_fields["warnings"].description.split(";")
+    (index,) = [clause for clause in clauses if "search-index" in clause]
+    (coverage,) = [clause for clause in clauses if "coverage" in clause]
+    assert "repair" in index
+    assert "repair" not in coverage and "recompute" not in coverage
