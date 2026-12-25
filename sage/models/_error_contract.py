@@ -1280,6 +1280,7 @@ SCHEMAS = json.loads(
         "storage_query_failed": "#/components/schemas/StorageQueryFailedError",
         "supersede_target_not_active": "#/components/schemas/SupersedeTargetNotActiveError",
         "supersedes_edge_exists": "#/components/schemas/SupersedesEdgeExistsError",
+        "supersession_cycle": "#/components/schemas/SupersessionCycleError",
         "synced_from_inapplicable_edge_type": "#/components/schemas/SyncedFromInapplicableEdgeTypeError",
         "synced_from_version_not_in_source_chain": "#/components/schemas/SyncedFromVersionNotInSourceChainError",
         "tag_patch_overlap": "#/components/schemas/TagPatchOverlapError",
@@ -1635,6 +1636,9 @@ SCHEMAS = json.loads(
         "$ref": "#/components/schemas/SupersedesEdgeExistsError"
       },
       {
+        "$ref": "#/components/schemas/SupersessionCycleError"
+      },
+      {
         "$ref": "#/components/schemas/SyncedFromInapplicableEdgeTypeError"
       },
       {
@@ -1866,6 +1870,7 @@ SCHEMAS = json.loads(
         "synced_from_inapplicable_edge_type",
         "synced_from_version_not_in_source_chain",
         "retired_edge_type",
+        "supersession_cycle",
         "undeclared_edge_type",
         "tbd_policy_edge",
         "undeclared_key",
@@ -2009,6 +2014,7 @@ SCHEMAS = json.loads(
         "statement_timeout",
         "supersede_target_not_active",
         "supersedes_edge_exists",
+        "supersession_cycle",
         "synced_from_inapplicable_edge_type",
         "synced_from_version_not_in_source_chain",
         "tbd_policy_edge",
@@ -2320,6 +2326,7 @@ SCHEMAS = json.loads(
         "statement_timeout",
         "supersede_target_not_active",
         "supersedes_edge_exists",
+        "supersession_cycle",
         "undeclared_key",
         "unexpected_relocated_to",
         "unexpected_successor_id",
@@ -2585,6 +2592,7 @@ SCHEMAS = json.loads(
             "storage_query_failed",
             "supersede_target_not_active",
             "supersedes_edge_exists",
+            "supersession_cycle",
             "synced_from_inapplicable_edge_type",
             "synced_from_version_not_in_source_chain",
             "tag_patch_overlap",
@@ -6337,6 +6345,52 @@ SCHEMAS = json.loads(
       "successor_id",
       "existing_edge_id",
       "current_state"
+    ],
+    "type": "object"
+  },
+  "SupersessionCycleError": {
+    "additionalProperties": false,
+    "description": "The refusal envelope for this error code.",
+    "properties": {
+      "code": {
+        "const": "supersession_cycle",
+        "description": "Machine-readable error code selecting this envelope.",
+        "type": "string"
+      },
+      "detail": {
+        "$ref": "#/components/schemas/SupersessionCycleErrorDetail"
+      },
+      "message": {
+        "description": "Human-readable error description.",
+        "type": "string"
+      },
+      "read_meta": {
+        "$ref": "#/components/schemas/ReadMeta"
+      }
+    },
+    "required": [
+      "code",
+      "message",
+      "detail"
+    ],
+    "type": "object"
+  },
+  "SupersessionCycleErrorDetail": {
+    "additionalProperties": false,
+    "description": "Additional context for this refusal.",
+    "properties": {
+      "predecessor_id": {
+        "description": "Document the request would have superseded.",
+        "type": "string"
+      },
+      "successor_id": {
+        "description": "Document already in the predecessor's older version chain.",
+        "type": "string"
+      }
+    },
+    "required": [
+      "predecessor_id",
+      "successor_id"
     ],
     "type": "object"
   },

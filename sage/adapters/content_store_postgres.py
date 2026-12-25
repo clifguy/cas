@@ -1657,8 +1657,12 @@ class PostgresContentStore(ContentStore):
                 rebuilding = not await self._vector_is_current(conn)
                 drop, add, index = CHUNKS_TSV_REBUILD
 
+                # Both loops lock documents rows in id order, as a supersession locks
+                # its version chain, so that neither holds a row the other waits for.
                 if rebuilding:
-                    affected = await conn.execute("SELECT DISTINCT document_id FROM chunks")
+                    affected = await conn.execute(
+                        "SELECT DISTINCT document_id FROM chunks ORDER BY document_id"
+                    )
                     for (document_id,) in await affected.fetchall():
                         await self._invalidate_processing(conn, document_id, ("keyword_indexing",))
                     await conn.execute(drop)
@@ -1666,7 +1670,7 @@ class PostgresContentStore(ContentStore):
                 if derived:
                     pending = await conn.execute(
                         "SELECT DISTINCT document_id FROM chunks WHERE indexed_structure IS NULL "
-                        "AND document_id = ANY(%s)",
+                        "AND document_id = ANY(%s) ORDER BY document_id",
                         (list({doc for doc, _, _ in derived}),),
                     )
                     for (document_id,) in await pending.fetchall():

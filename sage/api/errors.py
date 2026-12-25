@@ -437,6 +437,19 @@ class SupersedesEdgeExistsError(SAGEError):
         )
 
 
+class SupersessionCycleError(SAGEError):
+    """409: the predecessor already supersedes the successor, directly or not."""
+
+    def __init__(self, predecessor_id: str, successor_id: str) -> None:
+        super().__init__(
+            "supersession_cycle",
+            f"Document {successor_id} cannot supersede {predecessor_id}: {successor_id} is "
+            f"already in the version chain that {predecessor_id} supersedes.",
+            409,
+            {"predecessor_id": predecessor_id, "successor_id": successor_id},
+        )
+
+
 class ReservedTransitionError(SAGEError):
     """409: the vault declares a transition the engine reserves to itself.
 

@@ -825,8 +825,9 @@ async def resolve_and_execute(
     The residuals, stated exactly: the chunk sync is best-effort; the
     predecessor lock coordinates writers in this process only; the
     convergence write is a single unguarded call; and a
-    partially landed repair group keeps both its old and its new edges
-    and may require manual repair.
+    partially landed repair group keeps both its old and its new edges,
+    except an old edge through which a new one would have closed a loop,
+    which goes with its replacement, and may require manual repair.
 
     Args:
         edge_plan: The edge plan.
@@ -1182,6 +1183,27 @@ async def _execute_plan(
         and s.planned.edge_type == EdgeType.SUPERSEDES
     }
 
+    # Each add names what its group replaces: the store deletes, with the add, an
+    # edge through which it would close a loop. One found gone after an add needs
+    # nothing more from the removal pass and counts as removed.
+    replaced_by_group: dict[str, list[str]] = {}
+    for removal in edge_plan.removals:
+        if removal.repair_group:
+            replaced_by_group.setdefault(removal.repair_group, []).append(removal.edge_id)
+    already_removed: set[str] = set()
+
+    def _replacing(group: str | None) -> dict[str, list[str]]:
+        replaced = replaced_by_group.get(group or "")
+        return {"replacing": replaced} if replaced else {}
+
+    async def _note_removed(group: str | None) -> None:
+        try:
+            for edge_id in replaced_by_group.get(group or "", ()):
+                if edge_id not in already_removed and await graph_store.get_edge(edge_id) is None:
+                    already_removed.add(edge_id)
+        except Exception:  # the add is stored; the removal pass reports what it finds
+            logger.exception("Failed to re-read the edges repair group %s replaces", group)
+
     # Pass 3 -- adds, written before the removals they replace. A repair
     # group whose replacement fails at write time joins the withheld set
     # below, so the removal pass never commits a removal whose
@@ -1292,7 +1314,10 @@ async def _execute_plan(
                 to_state = transition.predecessor_updates["lifecycle_status"]
                 try:
                     await graph_store.supersede_atomic(
-                        target_id, transition.predecessor_updates, transition.edge
+                        target_id,
+                        transition.predecessor_updates,
+                        transition.edge,
+                        **_replacing(planned.repair_group),
                     )
                 except NaturalKeyConflict:
                     # The edge already exists but the target still needs
@@ -1350,6 +1375,7 @@ async def _execute_plan(
                         withheld_groups.add(planned.repair_group)
                     continue
 
+                await _note_removed(planned.repair_group)
                 key = planned.edge_type
                 result.edges_created[key] = result.edges_created.get(key, 0) + 1
                 await _sync_chunk_lifecycle(source_id, target_id, planned.edge_type, to_state)
@@ -1396,7 +1422,8 @@ async def _execute_plan(
                     expected = by_target.get((planned.repair_group, target_id), set())
                     async with lock_manager.lock(target_id):
                         incoming = await graph_store.get_edges_by_target(target_id, "supersedes")
-                        if {e.id for e in incoming if e.source_id != source_id} != expected:
+                        stored = {e.id for e in incoming if e.source_id != source_id}
+                        if stored != expected - already_removed:
                             result.edges_dropped += 1
                             result.warnings.append(
                                 EdgeWarning(
@@ -1411,9 +1438,18 @@ async def _execute_plan(
                             if planned.repair_group in groups_with_removals:
                                 withheld_groups.add(planned.repair_group)
                             continue
-                        _edge, created = await graph_ops_service._create_edge(request)
+                        _edge, created = await graph_ops_service._create_edge(
+                            request, **_replacing(planned.repair_group)
+                        )
                 else:
-                    _edge, created = await graph_ops_service._create_edge(request)
+                    options = (
+                        _replacing(planned.repair_group)
+                        if planned.edge_type == EdgeType.SUPERSEDES
+                        else {}
+                    )
+                    _edge, created = await graph_ops_service._create_edge(request, **options)
+                if planned.edge_type == EdgeType.SUPERSEDES:
+                    await _note_removed(planned.repair_group)
                 key = planned.edge_type
                 if created:
                     result.edges_created[key] = result.edges_created.get(key, 0) + 1
@@ -1462,6 +1498,9 @@ async def _execute_plan(
     # replace them exist, except where the replacement was refused or
     # failed to land above.
     for removal in edge_plan.removals:
+        if removal.edge_id in already_removed:
+            result.edges_removed += 1
+            continue
         if removal.repair_group in withheld_groups:
             logger.warning(
                 "Chain-repair removal of edge %s (%s -> %s) withheld: a replacement "

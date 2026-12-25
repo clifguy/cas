@@ -24,11 +24,11 @@ covering both directions while satisfying the one-reference rule.
 from __future__ import annotations
 
 import re
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from datetime import datetime
 from typing import Any, Final
 
-from psycopg import AsyncConnection
+from psycopg import AsyncConnection, Rollback
 from psycopg import errors as pg_errors
 from psycopg import sql as pg_sql
 from psycopg.rows import dict_row
@@ -47,6 +47,7 @@ from sage.adapters.interfaces import (
     GraphStore,
     NaturalKeyConflict,
     StorageQueryError,
+    SupersessionCycle,
     Tier3FacetSpec,
     Tier3InstantMatch,
     Tier3ListPredicate,
@@ -229,6 +230,21 @@ _BOOST_CUT_ORDER: Final[str] = (
     "CASE WHEN lifecycle_status = ANY(%s) THEN 1 ELSE 0 END, "
     f"CASE WHEN {_BOOST_CUT_DATE} IS NULL THEN 1 ELSE 0 END, "
     f"{_BOOST_CUT_DATE} DESC"
+)
+
+# Single-direction recursive walk (source=newer -> target=older); one
+# self-reference, legal in Postgres. UNION (not UNION ALL) terminates on cycles
+# and dedupes diamonds. The last parameter names edges not to follow.
+_SUPERSEDES_LINEAGE_SQL: Final[str] = (
+    "WITH RECURSIVE lineage(doc_id) AS ("
+    "  SELECT %s::text"
+    "  UNION"
+    "  SELECT e.target_id "
+    "  FROM edges e "
+    "  INNER JOIN lineage l ON e.source_id = l.doc_id "
+    "  WHERE e.edge_type = %s AND e.id <> ALL(%s::text[])"
+    ") "
+    "SELECT doc_id FROM lineage"
 )
 
 # Chain-head maintenance trigger DDL (CAS-ADR-031 supersession-lineage rule).
@@ -1544,7 +1560,75 @@ class PostgresGraphStore(GraphStore):
             raise EdgeTypeNotWritable(edge_type) from exc
         raise exc
 
-    async def insert_edge(self, edge: Edge, on_conflict: OnConflict = "raise") -> tuple[Edge, bool]:
+    @staticmethod
+    async def _exec_supersedes_lineage(
+        conn: Any, doc_id: str, ignoring: Collection[str] = ()
+    ) -> set[str]:
+        """``doc_id`` and all it supersedes, without following edges in ``ignoring``."""
+        rows = await conn.execute(
+            _SUPERSEDES_LINEAGE_SQL, (doc_id, EdgeType.SUPERSEDES, list(ignoring))
+        )
+        return {row[0] for row in await rows.fetchall()}
+
+    async def _lock_supersedes_lineage(self, conn: Any, edge: Edge) -> set[str]:
+        """Lock the edge's source and every document from its target back.
+
+        Returns the target's lineage as it stands under those locks. A request
+        that would close a loop from the other side starts from one of these
+        documents, so the later of the two waits here and then sees the
+        earlier. The wait may have been for an edge that made the lineage
+        longer. The savepoint then gives the locks back, and the longer list is
+        locked from its start, so that all locks are always taken in id order.
+        NO KEY leaves other edges naming these documents free.
+        """
+        wanted = await self._exec_supersedes_lineage(conn, edge.target_id) | {edge.source_id}
+        while True:
+            async with conn.transaction() as savepoint:
+                await conn.execute(
+                    "SELECT 1 FROM documents WHERE id = ANY(%s) ORDER BY id FOR NO KEY UPDATE",
+                    (sorted(wanted),),
+                )
+                lineage = await self._exec_supersedes_lineage(conn, edge.target_id)
+                if lineage <= wanted:
+                    return lineage
+                wanted |= lineage
+                raise Rollback(savepoint)
+
+    async def _keep_chain_acyclic(self, conn: Any, edge: Edge, replacing: Collection[str]) -> None:
+        """Refuse a new supersedes edge whose source its target already supersedes.
+
+        Call first in the transaction that writes the edge. An edge named in
+        ``replacing`` does not cause a refusal. It is deleted here if the new
+        edge would close a loop through it, and is otherwise left alone, so
+        that a caller interrupted later never finds the chain cut.
+        """
+        if edge.source_id not in await self._lock_supersedes_lineage(conn, edge):
+            return
+        stored = await conn.execute(
+            "SELECT 1 FROM edges WHERE source_id = %s AND target_id = %s AND edge_type = %s",
+            (edge.source_id, edge.target_id, EdgeType.SUPERSEDES),
+        )
+        if await stored.fetchone():
+            return  # It closes nothing new: the insert reports the duplicate.
+        kept = await self._exec_supersedes_lineage(conn, edge.target_id, replacing)
+        if edge.source_id in kept:
+            raise SupersessionCycle(edge.target_id, edge.source_id)
+        replaced = await conn.execute(
+            "SELECT id, target_id FROM edges"
+            " WHERE id = ANY(%s) AND source_id = ANY(%s) AND edge_type = %s",
+            (list(replacing), list(kept), EdgeType.SUPERSEDES),
+        )
+        for edge_id, target_id in await replaced.fetchall():
+            if edge.source_id in await self._exec_supersedes_lineage(conn, target_id):
+                await conn.execute("DELETE FROM edges WHERE id = %s", (edge_id,))
+
+    async def insert_edge(
+        self,
+        edge: Edge,
+        on_conflict: OnConflict = "raise",
+        *,
+        replacing: Collection[str] = (),
+    ) -> tuple[Edge, bool]:
         with self._query_timer.measure("insert_edge"):
             try:
                 async with observed_context(
@@ -1553,6 +1637,11 @@ class PostgresGraphStore(GraphStore):
                     async with observed_context(
                         conn.transaction(), "graph.begin", "graph.commit", "graph.rollback"
                     ):
+                        if edge.edge_type == EdgeType.SUPERSEDES and edge.target_id not in (
+                            None,
+                            edge.source_id,
+                        ):
+                            await self._keep_chain_acyclic(conn, edge, replacing)
                         await self._exec_insert_edge(conn, edge)
             except pg_errors.UniqueViolation as exc:
                 if exc.diag.constraint_name == _EDGES_UNIQ_INDEX:
@@ -1644,7 +1733,12 @@ class PostgresGraphStore(GraphStore):
             )
 
     async def supersede_atomic(
-        self, predecessor_id: str, predecessor_updates: dict, edge: Edge
+        self,
+        predecessor_id: str,
+        predecessor_updates: dict,
+        edge: Edge,
+        *,
+        replacing: Collection[str] = (),
     ) -> Document | None:
         self._check_supersede_endpoints(edge)
         updates_with_chain_head = {**predecessor_updates, "is_chain_head": False}
@@ -1655,6 +1749,7 @@ class PostgresGraphStore(GraphStore):
                 async with observed_context(
                     conn.transaction(), "graph.begin", "graph.commit", "graph.rollback"
                 ):
+                    await self._keep_chain_acyclic(conn, edge, replacing)
                     await self._exec_update_document(conn, predecessor_id, updates_with_chain_head)
                     await self._exec_insert_edge(conn, edge)
         except pg_errors.UniqueViolation as exc:
@@ -1820,20 +1915,8 @@ class PostgresGraphStore(GraphStore):
             exists = await self._fetch_scalar("SELECT 1 FROM documents WHERE id = %s", (doc_id,))
             if exists is None:
                 return []
-            # Single-direction recursive walk (source=newer -> target=older);
-            # one self-reference, legal in Postgres. UNION (not UNION ALL)
-            # terminates on cycles and dedupes diamonds.
             rows = await self._fetch_rows(
-                "WITH RECURSIVE lineage(doc_id) AS ("
-                "  SELECT %s::text"
-                "  UNION"
-                "  SELECT e.target_id "
-                "  FROM edges e "
-                "  INNER JOIN lineage l ON e.source_id = l.doc_id "
-                "  WHERE e.edge_type = %s"
-                ") "
-                "SELECT doc_id FROM lineage",
-                (doc_id, EdgeType.SUPERSEDES),
+                _SUPERSEDES_LINEAGE_SQL, (doc_id, EdgeType.SUPERSEDES, [])
             )
             return [r["doc_id"] for r in rows]
 
@@ -2510,9 +2593,14 @@ class PostgresGraphStore(GraphStore):
         if not statuses:
             return 0
         with self._query_timer.measure("clear_pipeline_error_for_statuses"):
+            # Every row is locked first, in id order, as a supersession locks its
+            # version chain. A plain UPDATE takes the rows as they are stored, and
+            # the two could then each hold a row the other waits for.
             return await self._execute(
-                "UPDATE documents SET pipeline_error = NULL "
-                "WHERE pipeline_error IS NOT NULL AND pipeline_status = ANY(%s)",
+                "UPDATE documents SET pipeline_error = NULL WHERE id = ANY(ARRAY("
+                "SELECT id FROM documents "
+                "WHERE pipeline_error IS NOT NULL AND pipeline_status = ANY(%s) "
+                "ORDER BY id FOR NO KEY UPDATE))",
                 (list(statuses),),
             )
 

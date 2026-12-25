@@ -14,6 +14,7 @@ from sage.adapters.interfaces import (
     EdgeEndpointMissing,
     GraphStore,
     NaturalKeyConflict,
+    SupersessionCycle,
 )
 from sage.api.errors import (
     DocumentNotFoundError,
@@ -26,6 +27,7 @@ from sage.api.errors import (
     SelfReferentialEdgeError,
     SupersedesEdgeExistsError,
     SupersedeTargetNotActiveError,
+    SupersessionCycleError,
     UnexpectedFieldError,
 )
 from sage.config import (
@@ -145,6 +147,7 @@ class LifecycleService:
             DocumentNotFoundError: successor_id does not exist (supersede).
             ReservedTransitionError: the table breaks the relocation reservation.
             SupersedesEdgeExistsError: the supersede would duplicate an edge.
+            SupersessionCycleError: the document already supersedes its successor.
         """
         written = None if request.dry_run else self._content
         async with (
@@ -326,6 +329,8 @@ class LifecycleService:
                         )
                     except EdgeEndpointMissing as exc:
                         raise DocumentNotFoundError(exc.document_id) from exc
+                    except SupersessionCycle as exc:
+                        raise SupersessionCycleError(document_id, request.successor_id) from exc
                     except NaturalKeyConflict as exc:
                         existing = await self._store.find_edge_by_natural_key(
                             request.successor_id, document_id, "supersedes"
@@ -453,7 +458,8 @@ class LifecycleService:
         does not permit the action from the current state, and, for
         ``supersede``, ``MissingFieldError`` and
         ``DocumentNotFoundError`` on the successor or
-        ``SupersedesEdgeExistsError`` on a duplicate edge. See
+        ``SupersedesEdgeExistsError`` on a duplicate edge, or
+        ``SupersessionCycleError`` where the versions would form a loop. See
         ``LifecycleService._set_lifecycle`` for other refusals.
 
         Ingest validation and ``prepare_supersede`` can raise

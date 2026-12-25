@@ -378,7 +378,9 @@ paths:
         `missing_successor_id`, `missing_relocated_to`,
         `unexpected_successor_id`, `unexpected_relocated_to`,
         `relocated_to_provenance_mismatch`, `reserved_transition`,
-        `supersedes_edge_exists`, `self_referential_edge`. A
+        `supersedes_edge_exists`, `supersession_cycle` (the predecessor
+        already supersedes the successor, directly or through other
+        versions), `self_referential_edge`. A
         non-terminal `pipeline_status` is not a refusal, on `complete`
         or on any other action: the transition applies and the item's
         `warnings` carries the pipeline-still-in-progress advisory.
@@ -991,6 +993,13 @@ paths:
             identifies the edge at lookup and is null if absent.
 
 
+            `supersession_cycle`: forced re-ingest names a predecessor that
+            already supersedes the reused document, directly or through other
+            versions. When the refusal follows the update of the reused
+            document, the message names that document and
+            `recompute_pipeline`.
+
+
             `stale_chain_head`: `expected_head_version` was supplied
             and did not match the predecessor's current version at
             the check. Forced reuse checks once before the document update.
@@ -1507,7 +1516,9 @@ paths:
         `tbd_policy_edge`, `undeclared_edge_type`, `retired_edge_type`,
         `merged_from_validation`,
         `synced_from_inapplicable_edge_type`,
-        `synced_from_version_not_in_source_chain`.
+        `synced_from_version_not_in_source_chain`, `supersession_cycle` (the
+        target of a `supersedes` edge already supersedes the source, directly
+        or through other versions).
 
 
         Empty `items` is valid: the response carries an empty `results`
@@ -14496,6 +14507,40 @@ components:
           $ref: '#/components/schemas/SupersedesEdgeExistsErrorDetail'
       additionalProperties: false
       description: The refusal envelope for this error code.
+    SupersessionCycleErrorDetail:
+      type: object
+      additionalProperties: false
+      required:
+      - predecessor_id
+      - successor_id
+      properties:
+        predecessor_id:
+          type: string
+          description: Document the request would have superseded.
+        successor_id:
+          type: string
+          description: Document already in the predecessor's older version chain.
+      description: Additional context for this refusal.
+    SupersessionCycleError:
+      type: object
+      required:
+      - code
+      - message
+      - detail
+      properties:
+        code:
+          type: string
+          const: supersession_cycle
+          description: Machine-readable error code selecting this envelope.
+        message:
+          type: string
+          description: Human-readable error description.
+        read_meta:
+          $ref: '#/components/schemas/ReadMeta'
+        detail:
+          $ref: '#/components/schemas/SupersessionCycleErrorDetail'
+      additionalProperties: false
+      description: The refusal envelope for this error code.
     RestoreProvenanceMismatchErrorDetail:
       type: object
       additionalProperties: false
@@ -16604,6 +16649,7 @@ components:
             - storage_query_failed
             - supersede_target_not_active
             - supersedes_edge_exists
+            - supersession_cycle
             - synced_from_inapplicable_edge_type
             - synced_from_version_not_in_source_chain
             - tag_patch_overlap
@@ -16747,6 +16793,7 @@ components:
         - synced_from_inapplicable_edge_type
         - synced_from_version_not_in_source_chain
         - retired_edge_type
+        - supersession_cycle
         - undeclared_edge_type
         - tbd_policy_edge
         - undeclared_key
@@ -16880,6 +16927,7 @@ components:
         - statement_timeout
         - supersede_target_not_active
         - supersedes_edge_exists
+        - supersession_cycle
         - synced_from_inapplicable_edge_type
         - synced_from_version_not_in_source_chain
         - tbd_policy_edge
@@ -17172,6 +17220,7 @@ components:
         - statement_timeout
         - supersede_target_not_active
         - supersedes_edge_exists
+        - supersession_cycle
         - undeclared_key
         - unexpected_relocated_to
         - unexpected_successor_id
@@ -17389,6 +17438,7 @@ components:
       - $ref: '#/components/schemas/StorageQueryFailedError'
       - $ref: '#/components/schemas/SupersedeTargetNotActiveError'
       - $ref: '#/components/schemas/SupersedesEdgeExistsError'
+      - $ref: '#/components/schemas/SupersessionCycleError'
       - $ref: '#/components/schemas/SyncedFromInapplicableEdgeTypeError'
       - $ref: '#/components/schemas/SyncedFromVersionNotInSourceChainError'
       - $ref: '#/components/schemas/TagPatchOverlapError'
@@ -17534,6 +17584,7 @@ components:
           storage_query_failed: '#/components/schemas/StorageQueryFailedError'
           supersede_target_not_active: '#/components/schemas/SupersedeTargetNotActiveError'
           supersedes_edge_exists: '#/components/schemas/SupersedesEdgeExistsError'
+          supersession_cycle: '#/components/schemas/SupersessionCycleError'
           synced_from_inapplicable_edge_type: '#/components/schemas/SyncedFromInapplicableEdgeTypeError'
           synced_from_version_not_in_source_chain: '#/components/schemas/SyncedFromVersionNotInSourceChainError'
           tag_patch_overlap: '#/components/schemas/TagPatchOverlapError'

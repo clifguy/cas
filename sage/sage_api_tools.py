@@ -869,7 +869,7 @@ def register_sage_tools(
         ``abstraction_interrupted`` (resumes after an edit, else at restart).
 
         Metadata is caller-authoritative. ``dry_run=true`` previews the
-        call, persisting nothing.
+        call.
 
         Error modes:
         - ``vault_not_found`` (404)
@@ -890,7 +890,7 @@ def register_sage_tools(
           ``identical_content_supersede``, ``stale_chain_head``,
           ``tier3_unique_constraint_inactive``, ``transfer_not_staged``,
           ``tier3_unique_constraint_violation``, ``reserved_transition``,
-          ``supersedes_edge_exists``,
+          ``supersedes_edge_exists``, ``supersession_cycle``,
           ``vault_migration_in_flight``
         - 410: ``transfer_token_invalid``
         - 422: ``invalid_parameter``
@@ -1125,7 +1125,6 @@ def register_sage_tools(
     ) -> dict:
         """Apply lifecycle state transitions to documents.
 
-        Accepts per-item transition requests.
         ``items=[{...}]`` is the single-transition form. This is the sole
         MCP entry point for lifecycle transitions.
 
@@ -1159,7 +1158,8 @@ def register_sage_tools(
         ``invalid_lifecycle_transition``, ``missing_successor_id``,
         ``missing_relocated_to``, ``unexpected_successor_id``,
         ``unexpected_relocated_to``, ``relocated_to_provenance_mismatch``,
-        ``reserved_transition``, ``supersedes_edge_exists``, ``self_referential_edge``.
+        ``reserved_transition``, ``supersedes_edge_exists``, ``supersession_cycle``,
+        ``self_referential_edge``.
 
         Error modes:
         - ``invalid_vault_id`` (400)
@@ -1234,7 +1234,7 @@ def register_sage_tools(
           ``edge_anchor_policy_violation``, ``retract_target_not_edge``, ``merged_from_validation``,
           ``synced_from_inapplicable_edge_type``
         - 404: ``document_not_found``, ``synced_from_version_not_in_source_chain``
-        - 409: ``retired_edge_type``
+        - 409: ``retired_edge_type``, ``supersession_cycle``
 
         Error modes:
         - ``vault_not_found`` (404)

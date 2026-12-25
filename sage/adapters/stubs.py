@@ -5,7 +5,7 @@ These return predictable results and require no external services.
 
 import math
 import re
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from datetime import datetime, timedelta, timezone
 
 from sage.adapters.interfaces import (
@@ -1394,7 +1394,13 @@ class StubGraphStore(GraphStore):
         if not definition.writable:
             raise EdgeTypeNotWritable(name)
 
-    async def insert_edge(self, edge: Edge, on_conflict: OnConflict = "raise") -> tuple[Edge, bool]:
+    async def insert_edge(
+        self,
+        edge: Edge,
+        on_conflict: OnConflict = "raise",
+        *,
+        replacing: Collection[str] = (),
+    ) -> tuple[Edge, bool]:
         existing = await self.find_edge_by_natural_key(
             edge.source_id, edge.target_id, edge.edge_type
         )
@@ -1415,7 +1421,12 @@ class StubGraphStore(GraphStore):
         return None
 
     async def supersede_atomic(
-        self, predecessor_id: str, predecessor_updates: dict, edge: Edge
+        self,
+        predecessor_id: str,
+        predecessor_updates: dict,
+        edge: Edge,
+        *,
+        replacing: Collection[str] = (),
     ) -> Document | None:
         raise self._unsupported("supersede_atomic")
 

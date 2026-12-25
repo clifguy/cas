@@ -10,7 +10,7 @@ port depends only on the models leaf, never on a concrete store module.
 """
 
 from abc import ABC, abstractmethod
-from collections.abc import AsyncIterator, Sequence
+from collections.abc import AsyncIterator, Collection, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import datetime, timedelta
@@ -1000,6 +1000,19 @@ class EdgeTypeNotDefined(Exception):
         super().__init__(f"edge type {edge_type!r} has no matching definition")
 
 
+class SupersessionCycle(Exception):
+    """A new supersedes edge would lead back to the document it starts from.
+
+    Raised by the store, because only the transaction that writes the edge can
+    see every supersession committed before it, whichever process wrote it.
+    """
+
+    def __init__(self, predecessor_id: str, successor_id: str) -> None:
+        self.predecessor_id = predecessor_id
+        self.successor_id = successor_id
+        super().__init__(f"{predecessor_id} already supersedes {successor_id}, directly or not")
+
+
 class EdgeTypeNotWritable(Exception):
     """The database will not write a new edge of the given type."""
 
@@ -1543,8 +1556,20 @@ class GraphStore(ABC):
         """Return the durable definitions from this vault."""
 
     @abstractmethod
-    async def insert_edge(self, edge: Edge, on_conflict: OnConflict = "raise") -> tuple[Edge, bool]:
-        """Insert an edge; return (edge, created). on_conflict picks raise vs no-op."""
+    async def insert_edge(
+        self,
+        edge: Edge,
+        on_conflict: OnConflict = "raise",
+        *,
+        replacing: Collection[str] = (),
+    ) -> tuple[Edge, bool]:
+        """Insert an edge; return (edge, created). on_conflict picks raise vs no-op.
+
+        Raises SupersessionCycle, writing nothing, for a new supersedes edge
+        whose source its target already supersedes, directly or not.
+        ``replacing`` names supersedes edges the new one takes the place of:
+        one that would close such a loop is deleted in the same transaction.
+        """
 
     @abstractmethod
     async def find_edge_by_natural_key(
@@ -1554,11 +1579,17 @@ class GraphStore(ABC):
 
     @abstractmethod
     async def supersede_atomic(
-        self, predecessor_id: str, predecessor_updates: dict, edge: Edge
+        self,
+        predecessor_id: str,
+        predecessor_updates: dict,
+        edge: Edge,
+        *,
+        replacing: Collection[str] = (),
     ) -> Document | None:
         """Atomically mark a predecessor superseded and insert the supersedes edge.
 
         Raises ValueError before opening a transaction if the edge endpoints are equal.
+        Raises SupersessionCycle and honors ``replacing`` as ``insert_edge`` does.
         """
 
     @abstractmethod
