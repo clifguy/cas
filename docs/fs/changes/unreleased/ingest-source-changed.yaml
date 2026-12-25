@@ -1,10 +1,13 @@
 classification: minor
 category: [caller-adaptation]
 summary: >-
-  An ingest whose source file changes between being hashed and being kept is refused with
-  source_digest_mismatch, naming the source and both digests, on ingest_document and per file on a
-  bulk ingest. It was stored before, with the new bytes recorded under the digest of the old ones.
+  Where a vault keeps its files on the server's own disk, an ingest whose source file changes between
+  being hashed and being kept is refused with source_digest_mismatch, naming the source and both
+  digests, on ingest_document and per file on a bulk ingest. It was stored before, with the new bytes
+  recorded under the digest of the old ones, and still is where a document library keeps the files.
   The old and new behaviour cannot be served side by side, so there was no deprecation to offer.
 for_callers: >-
   source_digest_mismatch can now answer a call that declared no sha256: the file was being written
-  while it was ingested. Nothing was stored; repeat the call once the file is complete.
+  while it was ingested. Nothing was stored; repeat the call once the file is complete. On a vault
+  whose files are in a document library such a change is still not noticed, so send only files that
+  are complete.

@@ -302,12 +302,13 @@ def _link_new(staged: Path, dest: Path) -> None:
     except FileExistsError:
         raise
     except OSError:
-        # A filesystem without hard links: take the name first, then fill it.
-        outgoing = dest.open("xb")
+        # A filesystem without hard links: take the name first, then move the
+        # file over it. What holds the name meanwhile is random, so another
+        # writer that hashes it does not take it for its own file, whole or not.
+        with dest.open("xb") as claim:
+            claim.write(uuid.uuid4().bytes)
         try:
-            with outgoing, staged.open("rb") as incoming:
-                shutil.copyfileobj(incoming, outgoing, _SOURCE_CHUNK_BYTES)
-            shutil.copystat(staged, dest)
+            os.replace(staged, dest)
         except BaseException:
             dest.unlink(missing_ok=True)
             raise

@@ -508,8 +508,8 @@ class SharePointGraphClient:
         URL is pre-authenticated, and Graph refuses a bearer on it). A fragment
         the store refuses cancels the session and fails closed, so no
         half-uploaded temporary lingers until the store expires it. Either way
-        the Graph item is replaced atomically server-side on completion, so no
-        temp-and-rename emulation is needed (SAGE is the sole writer).
+        the Graph item changes atomically server-side on completion, so no
+        temp-and-rename emulation is needed.
         """
         size = source_file.stat().st_size
         send = (

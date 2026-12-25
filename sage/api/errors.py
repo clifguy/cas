@@ -2712,14 +2712,16 @@ class SourceDigestMismatchError(SAGEError):
     ingest itself, against the digest of the source it reads. Both refuse
     before anything is staged or retained, so the same call with the right
     bytes succeeds, and on the upload leg the token stays unspent, short of
-    its refusal limit (see ``TransferRefusalLimitError``).
+    its refusal limit (see ``TransferRefusalLimitError``). An ingest is also
+    refused, declared digest or not, when its source file changes between
+    being hashed and being kept (``changed``); no document is stored.
 
-    The two arms disclose differently. The upload leg is authenticated by the
+    The arms disclose differently. The upload leg is authenticated by the
     token alone, so its refusal names only the transfer and the digest of the
     bytes just presented -- never the bound digest, which would tell the
-    holder of a leaked token which file to send. The ingest arm is an
-    authenticated call reporting on the caller's own declaration, and names
-    the source and both digests.
+    holder of a leaked token which file to send. The ingest arms answer an
+    authenticated call about its own source, and name the source and both
+    digests.
     """
 
     def __init__(

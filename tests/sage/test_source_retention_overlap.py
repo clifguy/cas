@@ -137,14 +137,46 @@ def test_a_name_taken_during_a_copy_is_not_replaced(root, tmp_path, monkeypatch)
     assert kept(root) == {landed[1]: b"second", held: b"first"}
 
 
+def without_links(monkeypatch):
+    def unsupported(*args, **kwargs):
+        raise OSError(45, "Operation not supported")
+
+    monkeypatch.setattr(binding_module.os, "link", unsupported)
+
+
+@pytest.mark.parametrize("other", [b"whole file", b"whole", b""], ids=["same", "start", "empty"])
+def test_a_name_still_being_filled_is_not_taken_for_a_kept_copy(other, root, tmp_path, monkeypatch):
+    without_links(monkeypatch)
+    store = FilesystemVaultSourceStore(tmp_path)
+    replace, paths = os.replace, []
+
+    def overlapped(staged, dest):
+        if not paths:
+            paths.append("claimed")
+            paths.append(store.retain_source("v", root, deliver(tmp_path, other)))
+        replace(staged, dest)
+
+    monkeypatch.setattr(binding_module.os, "replace", overlapped)
+    held = store.retain_source("v", root, deliver(tmp_path, b"whole file"))
+    assert kept(root) == {held: b"whole file", paths[1]: other}
+
+
+def test_a_name_that_could_not_be_filled_is_given_back(root, tmp_path, monkeypatch):
+    without_links(monkeypatch)
+
+    def failing(*args):
+        raise OSError(5, "Input/output error")
+
+    monkeypatch.setattr(binding_module.os, "replace", failing)
+    with pytest.raises(OSError, match="Input/output"):
+        FilesystemVaultSourceStore(tmp_path).retain_source("v", root, deliver(tmp_path, b"x"))
+    assert kept(root) == {}
+
+
 @pytest.mark.parametrize("links", [True, False])
 def test_many_overlapping_copies_of_one_name_all_stay(links, root, tmp_path, monkeypatch):
     if not links:
-
-        def unsupported(*args, **kwargs):
-            raise OSError(45, "Operation not supported")
-
-        monkeypatch.setattr(binding_module.os, "link", unsupported)
+        without_links(monkeypatch)
     store = FilesystemVaultSourceStore(tmp_path)
     bodies = [f"body {i}".encode() * 4000 for i in range(24)]
     sources = [deliver(tmp_path, body) for body in bodies]
@@ -171,6 +203,22 @@ def test_an_occupied_hashed_name_is_not_replaced(root, tmp_path):
     path = store.retain_source("v", root, deliver(tmp_path, b"new"))
     assert path == f"imports/x_{token(b'new')}_2.md"
     assert altered.read_bytes() == b"altered"
+
+
+@pytest.mark.parametrize("binding", ["filesystem", "document store"])
+def test_a_source_is_refused_once_every_name_is_taken(binding, root, tmp_path):
+    source = deliver(tmp_path, b"new")
+    hashed = f"imports/x_{token(b'new')}"
+    names = ["imports/x.md", f"{hashed}.md", *(f"{hashed}_{n}.md" for n in range(2, 10))]
+    library = Library()
+    (root / "imports").mkdir()
+    for name in names:
+        library.items[name] = b"another"
+        (root / name).write_bytes(b"another")
+    store = FilesystemVaultSourceStore(tmp_path)
+    with pytest.raises(binding_module.VaultRootEscapeError, match="every name"):
+        (store if binding == "filesystem" else library.binding()).retain_source("v", root, source)
+    assert kept(root) == library.items == dict.fromkeys(names, b"another")
 
 
 def test_a_source_that_changed_since_its_hash_is_not_kept(root, tmp_path):
@@ -267,6 +315,25 @@ def test_a_condition_the_store_does_not_know_does_not_stop_an_upload(size, root,
     path = library.binding().retain_source("v", root, deliver(tmp_path, b"o" * size))
     assert library.items == {path: b"o" * size}
     assert library.conditions == ["fail", "replace"]
+
+
+def test_a_name_taken_while_the_store_refuses_the_condition_is_not_replaced(size, root, tmp_path):
+    """The store does not take the condition, so only a second look finds the other file."""
+    library, answer = Library("unknown"), Library.__call__
+
+    def taken_meanwhile(request):
+        response = answer(library, request)
+        if response.status_code == 400:
+            library.items.setdefault("imports/x.md", b"theirs")
+        return response
+
+    client = library.binding()._get_client()
+    client._http = httpx.Client(transport=httpx.MockTransport(taken_meanwhile))
+    ours = b"o" * size
+    path = DocumentStoreVaultSourceStore(StackDocumentStoreConfig(), client=client).retain_source(
+        "v", root, deliver(tmp_path, ours)
+    )
+    assert library.items == {"imports/x.md": b"theirs", path: ours}
 
 
 def test_an_upload_refused_for_another_reason_is_still_refused(size, root, tmp_path):
