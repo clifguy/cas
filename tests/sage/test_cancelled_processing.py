@@ -15,8 +15,10 @@ from sage.api.errors import (
 from sage.models.enums import SourceType
 from sage.models.schemas import IngestRequest, UpdateMetadataRequest
 from sage.services.ingestion import _AbstractionJob, _cancelled_once
+from sage.services.metadata import MetadataService
+from sage.storage.locks import DocumentLockManager
 from tests.helpers.pipeline_wait import TERMINAL_PIPELINE_STATES, await_pipeline_idle
-from tests.helpers.writer_schedules import LIMIT, Seam, outcome
+from tests.helpers.writer_schedules import LIMIT, Seam, outcome, queued_on
 from tests.sage.test_abstraction_queue import _GatedAbstractionProvider
 from tests.sage.test_embedding_resend import _idle, _ledger, _queue, _retitle
 from tests.sage.test_embedding_resend import vault as stored_vault  # noqa: F401
@@ -534,16 +536,26 @@ async def test_a_cancelled_joiner_leaves_a_live_job_that_resumed_after_an_edit_a
         "update_document",
         when=lambda *args, **kwargs: kwargs.get("processing_stage") == "indexing",
     )
+    tidying = Seam(monkeypatch, ingestion, "_queue_cancelled_start")
+    # The joiner holds the document's lock here, so the edit comes from another server.
+    elsewhere = MetadataService(store, DocumentLockManager(), shipped.config, shipped.store)
     joiner = asyncio.create_task(ingestion.ingest(_force("a.md")))
-    async with asyncio.timeout(LIMIT):
-        await seam.reached.wait()
-        await _retitle(shipped, document_id, "Edited")
-        proceed[0].set()
-        await entered[1].wait()
-    before = (await store.get_document(document_id)).processing_coverage.attempt
-    joiner.cancel()
-    assert isinstance(await outcome(joiner), asyncio.CancelledError)
-    proceed[1].set()
+    try:
+        async with asyncio.timeout(LIMIT):
+            await seam.reached.wait()
+            await elsewhere._update_metadata(document_id, UpdateMetadataRequest(title="Edited"))
+            proceed[0].set()
+            await queued_on(ingestion._locks.lock(document_id), ingestion._worker_task)
+            joiner.cancel()
+            await tidying.reached.wait()
+            await entered[1].wait()
+            before = (await store.get_document(document_id)).processing_coverage.attempt
+            tidying.release.set()
+            assert isinstance(await outcome(joiner), asyncio.CancelledError)
+    finally:
+        # A failure above must not leave the job waiting when the fixture stops it.
+        for held in (*proceed, seam.release, tidying.release):
+            held.set()
     await _processed(store, ingestion, document_id)
     after = (await store.get_document(document_id)).processing_coverage.attempt
     assert (after, len(jobs), shipped.abstraction.calls) == (before, 1, 2)
