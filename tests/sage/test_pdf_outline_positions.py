@@ -5,6 +5,7 @@ import re
 
 import pdfplumber
 import pytest
+from PIL import Image, ImageDraw
 from pypdf import PdfReader, PdfWriter, Transformation
 from pypdf.generic import (
     ArrayObject,
@@ -16,6 +17,7 @@ from pypdf.generic import (
     RectangleObject,
     TextStringObject,
 )
+from reportlab.lib.utils import ImageReader
 from reportlab.pdfgen import canvas
 
 from sage.source_adapters.pdf_adapter import PdfAdapter
@@ -33,6 +35,10 @@ def _top(row, above=14):
 def _at(x, y):
     values = (NullObject() if value is None else FloatObject(value) for value in (x, y))
     return (NameObject("/XYZ"), *values, NullObject())
+
+
+def _area(left, bottom, right, top):
+    return (NameObject("/FitR"), *(FloatObject(value) for value in (left, bottom, right, top)))
 
 
 def _rows(pages=1):
@@ -100,21 +106,27 @@ def _shift(page):
     page.mediabox = page.cropbox = RectangleObject((100, 200, 712, 992))
 
 
-def _turn(degrees, x=0, y=0):
+def _turn(degrees, x=0, y=0, *, swapped=False):
     """Turn a page, with its text placed to read upright when it is shown.
 
-    The page's corner lies at ``x``, ``y``.
+    The page's corner lies at ``x``, ``y``. With ``swapped`` its box gives the
+    upper corner first.
     """
     turned = {
         90: Transformation().rotate(90).translate(792, 0),
         180: Transformation().rotate(180).translate(612, 792),
         270: Transformation().rotate(-90).translate(0, 612),
+        0: Transformation(),
     }[degrees]
 
     def change(page):
         page.add_transformation(turned.translate(x, y))
-        width, height = (612, 792) if degrees == 180 else (792, 612)
-        page.mediabox = page.cropbox = RectangleObject((x, y, x + width, y + height))
+        width, height = (612, 792) if degrees in (0, 180) else (792, 612)
+        box = (x, y, x + width, y + height)
+        if swapped:
+            box = box[2:] + box[:2]
+        page[NameObject("/MediaBox")] = ArrayObject(FloatObject(value) for value in box)
+        page[NameObject("/CropBox")] = page["/MediaBox"]
         page[NameObject("/Rotate")] = NumberObject(degrees)
 
     return change
@@ -134,6 +146,13 @@ def _turn(degrees, x=0, y=0):
         (lambda row: _at(_top(row), 540), _turn(270)),
         (lambda row: _at(892 - _top(row), 72), _turn(90, 100, 200)),
         (lambda row: _at(640, 992 - _top(row)), _turn(180, 100, 200)),
+        (lambda row: _area(72, _top(row) - 60, 540, _top(row)), None),
+        (lambda row: _area(72, 792 - _top(row), 540, 852 - _top(row)), _turn(180)),
+        (lambda row: _area(_top(row) - 60, 72, _top(row), 540), _turn(270)),
+        (lambda row: _at(72, _top(row)), _turn(0, swapped=True)),
+        (lambda row: _at(792 - _top(row), 72), _turn(90, swapped=True)),
+        (lambda row: _at(540, 792 - _top(row)), _turn(180, swapped=True)),
+        (lambda row: _at(_top(row), 540), _turn(270, swapped=True)),
     ],
     ids=[
         "top",
@@ -147,6 +166,13 @@ def _turn(degrees, x=0, y=0):
         "turned-270",
         "turned-90-and-shifted",
         "turned-180-and-shifted",
+        "area",
+        "area-turned-180",
+        "area-turned-270",
+        "corners-swapped",
+        "corners-swapped-turned-90",
+        "corners-swapped-turned-180",
+        "corners-swapped-turned-270",
     ],
 )
 async def test_ad_330_entries_on_one_page_have_their_own_text(tmp_path, place, change):
@@ -205,6 +231,17 @@ async def test_ad_331_an_entry_ends_partway_down_a_later_page(tmp_path):
     entries = [("B2", 1, _at(72, _top(2))), _ROW[1], ("B0", 1, _at(72, _top(0)))]
     sections = await _sections(tmp_path, _rows(2), entries)
     assert sections == {"B2": ["2", "3"], "H1": ["1", "2", "3"], "B0": ["0", "1"]}
+
+
+async def test_ad_331_entries_past_the_pages_read_take_no_text(tmp_path):
+    """AD-331: With every entry past the page limit, the text read has no heading over it."""
+    writer = PdfWriter(clone_from=_rows(3))
+    _outline(writer, [("A", 2, FIT), ("B", 2, _at(72, _top(1)))])
+    writer.write(tmp_path / "a.pdf")
+    result = await PdfAdapter().project(tmp_path / "a.pdf", {"max_pages": 2})
+    assert result.headings == []
+    assert "body 03 line 2" in result.text and "body 13 line 2" in result.text
+    assert result.preamble == result.text
 
 
 async def test_ad_331_columns_are_divided_straight_across(tmp_path):
@@ -277,11 +314,30 @@ async def test_ad_332_a_recognized_scan_is_divided_by_its_outline(tmp_path):
     """AD-332: The entries of a scan divide the text that recognition gave."""
 
     def change(writer):
-        writer.add_outline_item("S", page_number=0)
-        writer.add_outline_item("T", page_number=1)
+        _outline(writer, [("S", 0, FIT), ("T", 1, FIT)])
 
     path = pdf(tmp_path / "a.pdf", "scan", "scan", change=change)
     assert len(PdfReader(path).outline) == 2
     result = await PdfAdapter().project(path)
     assert [heading.text for heading in result.headings] == ["S", "T"]
     assert all("SCANNED" in heading.content for heading in result.headings)
+
+
+@requires_ocr
+async def test_ad_332_entries_on_one_scanned_page_have_their_own_text(tmp_path):
+    """AD-332: Recognized text has places too, so entries on one scanned page divide it."""
+    image = Image.new("RGB", (1224, 1584), "white")
+    for top, words in ((160, "FIRST PART"), (900, "SECOND PART")):
+        ImageDraw.Draw(image).text((160, top), words, fill="black", font_size=60)
+    drawn = io.BytesIO()
+    page = canvas.Canvas(drawn, pagesize=(612, 792))
+    page.drawImage(ImageReader(image), 0, 0, 612, 792)
+    page.save()
+    writer = PdfWriter(clone_from=drawn)
+    _outline(writer, [("A", 0, _at(72, 720)), ("B", 0, _at(72, 350))])
+    writer.write(tmp_path / "a.pdf")
+    result = await PdfAdapter().project(tmp_path / "a.pdf")
+    assert {heading.text: heading.content for heading in result.headings} == {
+        "A": "FIRST PART",
+        "B": "SECOND PART",
+    }

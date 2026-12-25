@@ -202,18 +202,19 @@ def _distance_from_top(page: pdfplumber.page.Page, edges: dict[str, float]) -> f
     """How far down the page, as shown, a destination lies; None if it does not say.
 
     A destination is given in the page's own space, which a rotated page is
-    turned from: the side that ends up on top is another one.
+    turned from: the side that ends up on top is another one. The corners are
+    taken in the order the file gives them, as the places of the text are.
     """
     x0, y0, x1, y1 = page.page_obj.mediabox
     side, origin, sign = {
-        0: ("top", y1, -1),
-        90: ("left", x0, 1),
-        180: ("bottom" if "bottom" in edges else "top", y0, 1),
-        270: ("right" if "right" in edges else "left", x1, -1),
+        0: ("top", y0, 1),
+        90: ("left", x1, -1),
+        180: ("bottom" if "bottom" in edges else "top", y1, -1),
+        270: ("right" if "right" in edges else "left", x0, 1),
     }[page.rotation]
     if side not in edges:
         return None
-    return page.mediabox[1] + sign * (edges[side] - origin)
+    return page.mediabox[1] + page.height - sign * (edges[side] - origin)
 
 
 def _entry_lines(
@@ -250,7 +251,8 @@ def _outline_sections(read: _Extraction) -> tuple[str, list[HeadingNode]]:
     several entries that start at one place the last has the text. An entry whose
     destination names a page but no place on it starts at the top of the page,
     unless an entry before it is on that page: then it has no text of its own,
-    and leaves that entry its text. Entries past the extracted pages are dropped.
+    and leaves that entry its text. Entries past the extracted pages are dropped;
+    if that is all of them, the whole text stands before the first entry.
     """
     pages = [text.split("\n") for text in read.page_texts]
     entries = [(i, e) for i, e in enumerate(read.outline) if 0 <= e.page < len(pages)]
@@ -274,10 +276,10 @@ def _outline_sections(read: _Extraction) -> tuple[str, list[HeadingNode]]:
         return "\n\n".join(part for part in parts if part)
 
     finish = (len(pages), 0)
-    ends = [*(start[:2] for start in starts[1:]), finish]
+    bounds = [*(start[:2] for start in starts), finish]
     content = {
-        index: text((page, line), end)
-        for (page, line, index), end in zip(starts, ends, strict=True)
+        index: text(begin, end)
+        for (_, _, index), begin, end in zip(starts, bounds, bounds[1:], strict=False)
     }
     headings: list[HeadingNode] = []
     ancestors: list[_OutlineEntry] = []
@@ -287,7 +289,7 @@ def _outline_sections(read: _Extraction) -> tuple[str, list[HeadingNode]]:
         ancestors.append(entry)
         path = HEADING_PATH_SEPARATOR.join(a.title for a in ancestors)
         headings.append(HeadingNode(entry.level, entry.title, path, content.get(index, "")))
-    return text((0, 0), starts[0][:2]) if starts else "", headings
+    return text((0, 0), bounds[0]), headings
 
 
 def _holds_unread_content(page: pdfplumber.page.Page) -> bool:

@@ -1771,7 +1771,8 @@ because downstream code uses `title` as the root `heading_path`.
 `text` is the outline label, `path` is `" > ".join(ancestors + [text])`,
 and `content` is the text from the place this entry's destination names,
 or the top of its page where it names none, up to the place of the next
-entry in the text. AD-330 and AD-331 cover places within a page.
+entry in the text. An entry that names no place and follows another on its
+page has no text. AD-330 and AD-331 cover places within a page.
 
 **Precondition:** Programmatic PDF with an outline:
 - Level 1: "Intro" (page 1)
@@ -1827,10 +1828,9 @@ AD-073's tag-emission contract for the docx adapter.
 **Artifact:** `sage/source_adapters/pdf_adapter.py` (PdfAdapter.project)
 **Category:** safety, headings
 **Decision:** Outline entries whose depth exceeds 10 are dropped from
-`result.headings`. Their underlying body text is still projected: by
-construction, the page range of the nearest level-≤10 ancestor covers
-the dropped entry's pages, so the dropped entry's body text appears in
-that ancestor's `content`.
+`result.headings`. Their underlying body text is still projected: a
+dropped entry ends no other entry's text, so its body text appears in
+the `content` of the kept entry before it.
 
 **Precondition:** Programmatic PDF with a synthetic 12-level deep
 outline. Each level's heading text is unique
@@ -1844,15 +1844,14 @@ outline. Each level's heading text is unique
 - No `HeadingNode` exists with `text == "Level11"` or
   `text == "Level12"`.
 - The level-10 `HeadingNode`'s `content` contains `"BODY_L11"` and
-  `"BODY_L12"` (their text is preserved within the ancestor's page
-  range).
+  `"BODY_L12"` (their text is preserved as the ancestor's).
 
 **Rationale:** Real-world outlines are rarely deeper than four levels;
 the cap exists purely as a safety bound against pathological or
 adversarial PDFs. Dropping (rather than collapsing into ancestors as
 explicit subheadings) preserves structural fidelity at the visible
-levels. Text loss is not a concern because page-range extraction
-inherently covers descendant page ranges.
+levels. Text loss is not a concern because the kept entries divide the
+whole text between them.
 
 ### Section 8.5 — Scanned-PDF detection
 
@@ -4811,7 +4810,7 @@ the reports: a document in which nothing was left unread stays complete.
 
 **Artifact:** `_distance_from_top`, `_entry_lines`, `_outline_sections`
 **Category:** headings, geometry
-**Precondition:** A page of four headings and an entry for each, whose destinations lie at the top of the heading, on its baseline, against the line above it, or give a height alone; and the same page cropped, with its origin moved, turned by 90, 180 and 270 degrees, and both turned and moved.
+**Precondition:** A page of four headings and an entry for each, whose destinations lie at the top of the heading, on its baseline, against the line above it, or give a height or an area alone; and the same page cropped, with its origin moved, turned by 90, 180 and 270 degrees, both turned and moved, and with the corners of its box in the other order.
 
 **Expected:** Each entry's content is its own heading and the lines under it.
 
@@ -4821,7 +4820,7 @@ the reports: a document in which nothing was left unread stays complete.
 
 **Artifact:** `_outline_sections`
 **Category:** headings, boundary
-**Precondition:** Entries out of order; one that names no place, with and without an entry before it on the page; one with null places; two at one place; all at the page's corner; text above the first entry; an entry that ends partway down the next page; and a page of two columns.
+**Precondition:** Entries out of order; one that names no place, with and without an entry before it on the page; one with null places; two at one place; all at the page's corner; text above the first entry; an entry that ends partway down the next page; every entry past the page limit; and a page of two columns.
 
 **Expected:** The headings' contents and the preamble hold every character of the text once. An entry that names no place starts at the top of its page, or has no text when an entry before it is on that page. Of two at one place the last has the text. Columns are divided straight across, as the page's lines are.
 
@@ -4829,6 +4828,6 @@ the reports: a document in which nothing was left unread stays complete.
 
 **Artifact:** `_entry_lines`, `PdfAdapter.project`
 **Category:** headings, failure path
-**Precondition:** A page whose text can be read and whose line positions cannot, or do not match the text, holding a NUL and an undecoded character; a page with a line that is only a NUL; a scan of two pages with an entry for each; and a typed and a blank page with an entry for each, whose line positions cannot be read.
+**Precondition:** A page whose text can be read and whose line positions cannot, or do not match the text, holding a NUL and an undecoded character; a page with a line that is only a NUL; a scan of two pages with an entry for each; a scanned page with two entries at places on it; and a typed and a blank page with an entry for each, whose line positions cannot be read.
 
-**Expected:** The page keeps its text, without the NUL and with the character decoded, and its first entry has it. It is not reported as unread. The line of a NUL moves no place. The scan's entries have the text recognition gave for their pages. The blank page is not reported either, and its entry has no text.
+**Expected:** The page keeps its text, without the NUL and with the character decoded, and its first entry has it. It is not reported as unread. The line of a NUL moves no place. The scans' entries have the text recognition gave for their pages and places. The blank page is not reported either, and its entry has no text.
