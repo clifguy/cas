@@ -382,17 +382,29 @@ in this section pass `yes`, and §6.1 exports `SP_VALIDATE_EXPECT_REWRITTEN` so 
 ad-hoc invocation inherits it; the `any` default exists for a caller that genuinely
 does not know its binding, not as a setting to leave alone.
 
-**A digest divergence that is only timing.** `stored_content_hash` is captured
-during the ingest, moments after the upload, and the audit compares a later
-re-read against it. That assumes the store's rewrite has landed by the time SAGE
-reads the copy back. If a tenant ever defers part of its post-upload processing,
-a correct deployment would report `check=provenance status=FAIL
-stored_not_retrieved_digest` — or the audit would report the `.docx` probe
-`hash_mismatch` — with nothing actually wrong. The tell is that a re-run against
-the same document passes: real corruption does not settle. Before treating either
-as a fault, re-read the document and re-run the phase; if it clears, the finding
-is a timing artifact and worth a ticket against the ingest-time capture rather
-than an investigation of the store.
+**An older Office file whose digest no longer matches.** `stored_content_hash` is
+captured during the ingest, moments after the upload, and the audit compares a later
+re-read against it. SharePoint can rewrite an Office file again long after that. Each
+package carries a copy of the library's column definitions and of the item's column
+values under `customXml/`, and after the library's columns change, SharePoint rewrites
+those parts in files already stored. Whether it does so at the change or when a file is
+next read is not known. The columns can change with no action by anyone here, since
+SharePoint manages some of them itself. Files stored in September 2026 matched their
+digests that month and no longer did in December; the column parts were the only parts
+of theirs that had changed, and what their authors wrote was byte-identical.
+
+The audit reports such a file `hash_mismatch`, and it does not clear: a later re-read
+returns the same new bytes. Recomputing the document from its retained copy is refused
+for the same reason. To tell the case from damage, compare the package parts with a copy
+downloaded earlier (not with the original, which SharePoint already rewrote once when it
+stored the file): differences confined to `customXml/` and to unused `[trash]/` entries
+are this rewrite, and a difference in any other part is not. The probes in this section
+are stored minutes before they are audited, so a mismatch on one of them is not
+explained by this and is worth investigating.
+
+The same library may state a size of zero, or an old size, in an Office file's
+metadata until the file's content is read. SAGE does not use that figure: every
+delivery is sized from the content it sends.
 
 `source_audit` runs `verify_vault_source_files` (`POST
 .../maintenance/verify-source-files`, `check_hashes=true`, `document_ids` set to the

@@ -28,6 +28,7 @@ import contextlib
 import hashlib
 import logging
 import math
+import tempfile
 import time
 from collections.abc import Callable, Iterator
 from datetime import datetime, timezone
@@ -39,6 +40,7 @@ from urllib.parse import quote
 import httpx
 
 from sage.config import StackDocumentStoreConfig
+from sage.vault_source_binding import OpenedSource
 
 logger = logging.getLogger(__name__)
 
@@ -169,6 +171,20 @@ def _file_range(source_file: Path, start: int, length: int) -> Iterator[bytes]:
                 return
             remaining -= len(chunk)
             yield chunk
+
+
+def _declared_size(resp: httpx.Response) -> int | None:
+    """The size of ``resp``'s content as its headers state it, if they do.
+
+    Only a plain ``Content-Length`` does: beside a content encoding it counts the
+    encoded bytes, and beside a transfer encoding it means nothing.
+    """
+    if resp.headers.get("Content-Encoding", "identity") != "identity":
+        return None
+    if "Transfer-Encoding" in resp.headers:
+        return None
+    value = resp.headers.get("Content-Length", "")
+    return int(value) if value.isascii() and value.isdigit() else None
 
 
 class SharePointGraphClient:
@@ -458,8 +474,9 @@ class SharePointGraphClient:
     def source_item(self, vault_id: str, source_path: str) -> dict | None:
         """Return a retained source's item metadata, or ``None`` when absent.
 
-        A metadata read, not a content download, so ``source_exists`` and
-        ``source_size`` resolve without pulling the bytes.
+        A metadata read, not a content download, so ``source_exists`` resolves
+        without pulling the bytes. Its ``size`` is not that of the content: the
+        library may leave it at zero or out of date until the file is read.
         """
         target = f"{vault_id}/{source_path}"
         with _source_request("stat source", target):
@@ -705,6 +722,60 @@ class SharePointGraphClient:
                 self._require_content(resp, "stream source", target)
                 yield from resp.iter_bytes(_SOURCE_CHUNK_BYTES)
                 return
+
+    def open_source_bytes(self, vault_id: str, source_path: str) -> OpenedSource:
+        """Open a retained source's content reply and measure it.
+
+        The size is the reply's own ``Content-Length``, which is asked for by
+        declining any encoding. A reply that does not state it is first copied to
+        an unnamed temporary file, and the copy is counted and delivered. Every
+        failure up to that point is refused here, before anything is delivered.
+        Carries the same single throttle/transient retry as the other reads.
+        """
+        url = self._content_url(vault_id, *source_path.split("/"))
+        operation, target = "stream source", f"{vault_id}/{source_path}"
+        for attempt in range(2):
+            headers = {
+                "Authorization": f"Bearer {self._token_provider()}",
+                "Accept-Encoding": "identity",
+            }
+            with _source_request(operation, target), contextlib.ExitStack() as held:
+                resp = held.enter_context(self._http.stream("GET", url, headers=headers))
+                if attempt == 0 and self._retry_after(resp):
+                    continue
+                self._require_content(resp, operation, target)
+                size = _declared_size(resp)
+                if size is None:
+                    return self._counted_copy(resp, operation, target)
+
+                def chunks() -> Iterator[bytes]:
+                    with _source_request(operation, target):
+                        yield from resp.iter_bytes(_SOURCE_CHUNK_BYTES)
+
+                return OpenedSource(size, chunks(), held.pop_all().close)
+        # ``range(2)`` is non-empty, so the loop always returns on the second
+        # attempt; this line is unreachable and only satisfies the type checker.
+        raise RuntimeError("vault-source Graph open retry loop produced no response")
+
+    def _counted_copy(self, resp: httpx.Response, operation: str, target: str) -> OpenedSource:
+        """Copy a reply's content to a temporary file and open that instead."""
+        try:
+            with contextlib.ExitStack() as held:
+                copy = held.enter_context(tempfile.TemporaryFile())
+                size = 0
+                for chunk in resp.iter_bytes(_SOURCE_CHUNK_BYTES):
+                    copy.write(chunk)
+                    size += len(chunk)
+                copy.seek(0)
+                chunks = iter(lambda: copy.read(_SOURCE_CHUNK_BYTES), b"")
+                return OpenedSource(size, chunks, held.pop_all().close)
+        except OSError as exc:
+            raise SourceStoreRefusalError(
+                f"the content of {target!r} could not be copied to be counted: {exc}",
+                operation=operation,
+                target=target,
+                retryable=True,
+            ) from exc
 
     def source_download_url(self, vault_id: str, source_path: str) -> str | None:
         """Return a retained source's short-lived pre-authenticated download URL.

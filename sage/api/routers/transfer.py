@@ -11,14 +11,14 @@ the vault binding travels inside the token.
 
 import hashlib
 import mimetypes
-from collections.abc import AsyncIterator, Iterator
+from collections.abc import Iterator
 from pathlib import Path
 
 from fastapi import APIRouter, Depends, Header, Request
 from fastapi.responses import StreamingResponse
 from starlette.requests import ClientDisconnect
 
-from sage.api._disposition import delivery_headers
+from sage.api._disposition import SourceResponse, delivery_headers
 from sage.api.dependencies import get_transfer_service
 from sage.api.errors import (
     ContentFileMissingError,
@@ -29,12 +29,13 @@ from sage.api.errors import (
 from sage.api.response_docs import boundary_400
 from sage.api.wire_route import WireRoute
 from sage.models.schemas import ErrorResponse, TransferUploadResult
-from sage.services.source_io import run_source_work
+from sage.services.source_io import open_source_work
 from sage.services.transfer import (
     PendingTransfer,
     TransferStore,
     max_transfer_bytes,
 )
+from sage.vault_source_binding import OpenedSource
 
 router = APIRouter(route_class=WireRoute, tags=["Transfer"])
 
@@ -186,12 +187,14 @@ async def transfer_download(
 ) -> StreamingResponse:
     """Fetch a pending transfer's bytes against a one-time download token.
 
-    Redemption is one-time and happens before any bytes flow, as does the
-    source's presence check, so those failures arrive as a structured JSON
-    envelope. A store refusal raised once the bytes are already flowing ends
-    the body short of the promised Content-Length instead. Source downloads
-    chunk straight from the vault-source store; projection downloads stream
-    the spool written at mint time, and reach no store at all.
+    Redemption is one-time and happens before any bytes flow, as does opening
+    the source, so those failures arrive as a structured JSON envelope. A store
+    refusal raised once the bytes are already flowing ends the body short of the
+    promised Content-Length instead. Source downloads chunk straight from the
+    vault-source store under the size of the content opened here, which differs
+    from the recipe's if the retained copy changed since; the recipe's digest
+    tells the two apart. Projection downloads stream the spool written at mint
+    time, and reach no store at all.
 
     A refusal spends the token, which the contract already answers for: a
     failed fetch is retried by re-issuing the originating call. There is
@@ -201,27 +204,29 @@ async def transfer_download(
     """
     entry = store.redeem_download(x_download_token, transfer_id=transfer_id)
 
-    chunks: Iterator[bytes] | AsyncIterator[bytes]
-    if entry.kind == "projection":
-        chunks = _spool_chunks(entry)
-    else:
-        registry = request.app.state.vault_registry
-        services = registry.get(entry.vault_id)
-        if services is None:
-            raise VaultNotFoundError(entry.vault_id, available_vaults=registry)
-        from sage.mcp_init import get_stack_config, resolve_stack_vault_source_store
-
-        source_store = resolve_stack_vault_source_store(get_stack_config())
-        storage_root = Path(services.config.vault.storage_root).expanduser().resolve()
-        if not await run_source_work(
-            lambda: source_store.source_exists(entry.vault_id, storage_root, entry.source_path)
-        ):
-            raise ContentFileMissingError(entry.document_id, entry.source_path)
-        chunks = source_store.iter_source(entry.vault_id, storage_root, entry.source_path)
-
     filename = entry.filename
-    return StreamingResponse(
-        chunks,
-        media_type=mimetypes.guess_type(filename)[0] or "application/octet-stream",
-        headers=delivery_headers(filename, entry.content_size),
+    media_type = mimetypes.guess_type(filename)[0] or "application/octet-stream"
+    if entry.kind == "projection":
+        return StreamingResponse(
+            _spool_chunks(entry),
+            media_type=media_type,
+            headers=delivery_headers(filename, entry.content_size),
+        )
+
+    registry = request.app.state.vault_registry
+    services = registry.get(entry.vault_id)
+    if services is None:
+        raise VaultNotFoundError(entry.vault_id, available_vaults=registry)
+    from sage.mcp_init import get_stack_config, resolve_stack_vault_source_store
+
+    source_store = resolve_stack_vault_source_store(get_stack_config())
+    storage_root = Path(services.config.vault.storage_root).expanduser().resolve()
+
+    def open_source() -> OpenedSource:
+        if not source_store.source_exists(entry.vault_id, storage_root, entry.source_path):
+            raise ContentFileMissingError(entry.document_id, entry.source_path)
+        return source_store.open_source(entry.vault_id, storage_root, entry.source_path)
+
+    return SourceResponse(
+        await open_source_work(open_source), filename=filename, media_type=media_type
     )

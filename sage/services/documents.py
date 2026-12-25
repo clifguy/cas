@@ -16,7 +16,6 @@ import shutil
 import subprocess
 import sys
 import tempfile
-from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -49,27 +48,26 @@ from sage.services.caller_paths import (
 )
 from sage.services.deprecations import with_coverage_warnings
 from sage.services.read_diagnostics import build_not_found_detail
-from sage.services.source_io import run_source_work
+from sage.services.source_io import open_source_work, run_source_work
 from sage.source_adapters.registry import openable_source_extensions
-from sage.vault_source_binding import SupportsSourceDownloadUrl, VaultSourceStore
+from sage.vault_source_binding import OpenedSource, SupportsSourceDownloadUrl, VaultSourceStore
 
 DEFAULT_MAX_INLINE_CONTENT_BYTES = 100 * 1024 * 1024
 
 
 @dataclass(frozen=True)
 class SourceContentDelivery:
-    """One streamed source delivery: response metadata plus the chunk iterator.
+    """One streamed source delivery: response metadata plus the opened source.
 
     A transport-neutral carrier the router turns into a streaming response.
-    ``chunks`` comes straight from the vault-source store's streaming read, so
-    consuming it never materializes the whole file. Deliberately a plain
-    dataclass: it is never serialized as a response body.
+    ``source`` states the size of the content it yields, and whoever takes the
+    delivery closes it. Deliberately a plain dataclass: it is never serialized
+    as a response body.
     """
 
     filename: str
     media_type: str
-    size: int
-    chunks: Iterator[bytes]
+    source: OpenedSource
 
 
 def _copy_for_opening(file_path: Path) -> Path | None:
@@ -121,22 +119,24 @@ def _attach_inline_content(
     """Populate `content` (base64) and `content_size` from the vault file.
 
     Reads the retained source through the vault-source store so delivery is
-    binding-agnostic (CAS-ADR-043). The size is checked before the bytes are
-    read, so an oversize source is rejected without loading it.
+    binding-agnostic (CAS-ADR-043). The opened content's size is checked before
+    the bytes are read, so an oversize source is rejected without loading it,
+    and the bytes are checked again once read.
 
     Raises ContentFileMissingError or ContentTooLargeError on failure.
     """
     if not store.source_exists(vault_id, storage_root, doc.source_path):
         raise ContentFileMissingError(doc.id, doc.source_path)
 
-    size = store.source_size(vault_id, storage_root, doc.source_path)
     ceiling = _max_inline_content_bytes()
-    if size > ceiling:
-        raise ContentTooLargeError(doc.id, size, ceiling)
-
-    data = store.read_source(vault_id, storage_root, doc.source_path)
+    with store.open_source(vault_id, storage_root, doc.source_path) as source:
+        if source.size > ceiling:
+            raise ContentTooLargeError(doc.id, source.size, ceiling)
+        data = b"".join(source)
+    if len(data) > ceiling:
+        raise ContentTooLargeError(doc.id, len(data), ceiling)
     response.content = base64.b64encode(data).decode("ascii")
-    response.content_size = size
+    response.content_size = len(data)
 
 
 def _deliver_to_path(
@@ -304,17 +304,18 @@ class DocumentsService:
                 store = resolve_stack_vault_source_store(get_stack_config())
                 vault_id = self._config.vault.id
 
-                # The recipe promises a digest and a size the store has to
-                # answer for. A refusal on either is the store declining, not a
-                # document that has gone missing, so it reaches the caller as
-                # the typed refusal rather than a bare internal error.
+                # The recipe promises a digest and a size, both taken in one
+                # read of the content. A refusal there is the store declining,
+                # not a document that has gone missing, so it reaches the caller
+                # as the typed refusal rather than a bare internal error.
                 def describe() -> tuple[str, int]:
                     if not store.source_exists(vault_id, storage_root, doc.source_path):
                         raise ContentFileMissingError(doc.id, doc.source_path)
-                    return (
-                        store.hash_source(vault_id, storage_root, doc.source_path),
-                        store.source_size(vault_id, storage_root, doc.source_path),
-                    )
+                    digest, size = hashlib.sha256(), 0
+                    for chunk in store.iter_source(vault_id, storage_root, doc.source_path):
+                        digest.update(chunk)
+                        size += len(chunk)
+                    return f"sha256:{digest.hexdigest()}", size
 
                 content_hash, content_size = await run_source_work(describe)
                 built = mint_download_recipe_for_source(
@@ -401,12 +402,13 @@ class DocumentsService:
         of container bytes inlined into JSON, and this raw byte channel is the
         sanctioned alternative, matching the download-url path.
 
-        The reads this call resolves -- the source's presence and its size --
-        raise before any bytes flow, so their failures reach the caller as a
-        structured error envelope. The chunk iterator is pulled by the
-        response, after the headers are out, so a store refusal raised on that
-        pull ends the body mid-stream instead; the promised Content-Length is
-        what tells a caller the delivery was cut short.
+        The source is opened here and its size is that of the content opened,
+        so a source that is absent or refused reaches the caller as a
+        structured error envelope before any bytes flow. The chunks are pulled
+        by the response, after the headers are out, so a store refusal raised on
+        a pull ends the body mid-stream instead; the promised Content-Length is
+        what tells a caller the delivery was cut short. The caller closes the
+        delivery's source.
         """
         doc = await self._store.get_document(document_id)
         if doc is None:
@@ -419,16 +421,11 @@ class DocumentsService:
         storage_root = Path(self._config.vault.storage_root).expanduser().resolve()
         vault_id = self._config.vault.id
 
-        # The chunk iterator is created here but first pulled by the response,
-        # after the headers are out, so a store refusal raised on that pull is
-        # typed but cannot become a status code. The reads below resolve before
-        # this returns, so theirs can.
-        def measure() -> int:
+        def open_source() -> OpenedSource:
             if not store.source_exists(vault_id, storage_root, doc.source_path):
                 raise ContentFileMissingError(doc.id, doc.source_path)
-            return store.source_size(vault_id, storage_root, doc.source_path)
+            return store.open_source(vault_id, storage_root, doc.source_path)
 
-        size = await run_source_work(measure)
         filename = Path(doc.source_path).name
         if doc.source_type in MEDIA_SOURCE_TYPES:
             media_type = _media_type_of(doc)
@@ -437,8 +434,7 @@ class DocumentsService:
         return SourceContentDelivery(
             filename=filename,
             media_type=media_type,
-            size=size,
-            chunks=store.iter_source(vault_id, storage_root, doc.source_path),
+            source=await open_source_work(open_source),
         )
 
     async def get_document_download_url(self, document_id: str) -> DocumentDownloadUrlResponse:

@@ -993,7 +993,7 @@ async def worker(args: argparse.Namespace) -> int:
             )
             delivery = await svc.documents_service.get_document_content(entry["id"])
             digest = hashlib.sha256()
-            for block in delivery.chunks:
+            for block in delivery.source:
                 digest.update(block)
             entry["retained_source_matches"] = digest.hexdigest() == entry["source_sha256"]
             require(entry["retained_source_matches"], "retained source bytes changed")
@@ -1104,7 +1104,7 @@ async def worker(args: argparse.Namespace) -> int:
             )
             delivery = await svc.documents_service.get_document_content(witness_id)
             digest = hashlib.sha256()
-            for block in delivery.chunks:
+            for block in delivery.source:
                 digest.update(block)
             control["retained_source_matches"] = digest.hexdigest() == witness["source_sha256"]
             report["recovery_control"] = control

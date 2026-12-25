@@ -33,7 +33,7 @@ import time
 import uuid
 import weakref
 from abc import ABC, abstractmethod
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from pathlib import Path, PurePosixPath
 from typing import Protocol, runtime_checkable
 
@@ -45,7 +45,7 @@ logger = logging.getLogger(__name__)
 # loaded whole into memory to compute its digest.
 _HASH_CHUNK_BYTES = 65536
 
-# Chunk size for streamed source delivery (``iter_source``). Hashing and
+# Chunk size for streamed source delivery (``open_source``, ``iter_source``). Hashing and
 # delivery are separate concerns that happen to share a size today; the two
 # constants keep them independently tunable.
 _SOURCE_CHUNK_BYTES = 65536
@@ -386,6 +386,36 @@ def _names_taken(planned: str) -> VaultRootEscapeError:
     )
 
 
+class OpenedSource:
+    """A retained source opened for delivery: its size, and its bytes in chunks.
+
+    ``size`` is that of the content the chunks come from, never a figure the
+    store keeps beside it. The open file or live reply behind the chunks is held
+    until :meth:`close`, which whoever holds this must call even when it reads
+    nothing: closing an iterator that was never pulled releases nothing.
+    """
+
+    def __init__(self, size: int, chunks: Iterator[bytes], release: Callable[[], None]) -> None:
+        self.size = size
+        self._chunks = chunks
+        self._release: Callable[[], None] | None = release
+
+    def __iter__(self) -> Iterator[bytes]:
+        return self._chunks
+
+    def close(self) -> None:
+        """Release what the source holds open. Later calls do nothing."""
+        release, self._release = self._release, None
+        if release is not None:
+            release()
+
+    def __enter__(self) -> OpenedSource:
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        self.close()
+
+
 class VaultSourceStore(ABC):
     """Port for retaining and serving source files (CAS-ADR-043)."""
 
@@ -543,8 +573,16 @@ class VaultSourceStore(ABC):
         """
 
     @abstractmethod
-    def source_size(self, vault_id: str, storage_root: Path, source_path: str) -> int:
-        """Byte size of a retained source, read cheaply (without loading it)."""
+    def open_source(self, vault_id: str, storage_root: Path, source_path: str) -> OpenedSource:
+        """Open a retained source for a delivery that states its size first.
+
+        The size is measured from the content being delivered. A store's own
+        record of a file's size is not used, since a store may leave it at zero
+        or out of date until the file is read (CAS-ADR-043). The source is
+        reached before this returns, so a store that refuses to serve it does so
+        here rather than at the first chunk. Chunks are at most
+        ``_SOURCE_CHUNK_BYTES`` long. The caller closes what it is given.
+        """
 
     @abstractmethod
     def read_source(self, vault_id: str, storage_root: Path, source_path: str) -> bytes:
@@ -1011,8 +1049,11 @@ class FilesystemVaultSourceStore(VaultSourceStore):
             return True
         return False
 
-    def source_size(self, vault_id: str, storage_root: Path, source_path: str) -> int:
-        return (storage_root / source_path).stat().st_size
+    def open_source(self, vault_id: str, storage_root: Path, source_path: str) -> OpenedSource:
+        f = (storage_root / source_path).open("rb")
+        return OpenedSource(
+            os.fstat(f.fileno()).st_size, iter(lambda: f.read(_SOURCE_CHUNK_BYTES), b""), f.close
+        )
 
     def read_source(self, vault_id: str, storage_root: Path, source_path: str) -> bytes:
         return (storage_root / source_path).read_bytes()
@@ -1190,23 +1231,8 @@ class DocumentStoreVaultSourceStore(VaultSourceStore):
             return True
         return False
 
-    def source_size(self, vault_id: str, storage_root: Path, source_path: str) -> int:
-        item = self._get_client().source_item(vault_id, source_path)  # type: ignore[attr-defined]
-        if item is None:
-            raise FileNotFoundError(
-                f"no retained source {source_path!r} for vault {vault_id!r} in the document store."
-            )
-        size = item.get("size")
-        if type(size) is not int:
-            from sage.vault_source_document_store import SourceStoreRefusalError
-
-            raise SourceStoreRefusalError(
-                "the document store returned no usable size for the item",
-                operation="stat source",
-                target=f"{vault_id}/{source_path}",
-                retryable=True,
-            )
-        return size
+    def open_source(self, vault_id: str, storage_root: Path, source_path: str) -> OpenedSource:
+        return self._get_client().open_source_bytes(vault_id, source_path)  # type: ignore[attr-defined]
 
     def read_source(self, vault_id: str, storage_root: Path, source_path: str) -> bytes:
         return self._get_client().read_source_bytes(vault_id, source_path)  # type: ignore[attr-defined]

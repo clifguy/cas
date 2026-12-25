@@ -383,19 +383,32 @@ def test_vsb_ds_073_out_of_root_is_answered_from_the_path_shape():
     assert fake.source_reads == 0
 
 
-def test_vsb_ds_034_source_size_is_a_cheap_stat():
-    """``source_size`` returns the byte length via item metadata without pulling
-    the content.
+def test_vsb_ds_034_open_source_does_not_ask_for_metadata():
+    """Opening a source sizes it from its content, with no item metadata read.
 
-    Anti-coincidental-pass: assert no content read occurred — an implementation
-    that downloaded the file to measure it would inflate ``source_reads``.
+    Anti-coincidental-pass: the size alone would also come from the metadata of a
+    store that keeps it current, so the metadata read is what must not happen.
     """
     fake = _FakeGraphClient()
     fake.sources["imports/s.md"] = b"abcde"
-    store = _binding(fake)
 
-    assert store.source_size("v", Path("/unused"), "imports/s.md") == 5
-    assert fake.source_reads == 0  # metadata only, no content download
+    with _binding(fake).open_source("v", Path("/unused"), "imports/s.md") as source:
+        assert (source.size, b"".join(source)) == (5, b"abcde")
+    assert fake.source_stats == 0
+
+
+def test_open_source_bytes_declines_encodings_and_retries_a_throttle_once():
+    """The content request asks for an unencoded reply, and a throttle is retried."""
+    seen: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return httpx.Response(429) if len(seen) == 1 else httpx.Response(200, content=b"SRC")
+
+    with _client(handler).open_source_bytes("vault_a", "imports/x.md") as source:
+        assert (source.size, b"".join(source)) == (3, b"SRC")
+    assert [request.headers["accept-encoding"] for request in seen] == ["identity"] * 2
+    assert str(seen[1].url).endswith("/vaults/vault_a/imports/x.md:/content")
 
 
 def test_vsb_ds_035_read_source_round_trips_bytes():
@@ -1757,6 +1770,7 @@ def test_list_sources_tolerates_an_absent_folder(root):
         ("read_source_bytes", "read source"),
         ("hash_source_bytes", "hash source"),
         ("stream_source_bytes", "stream source"),
+        ("open_source_bytes", "stream source"),
         ("source_download_url", "stat source"),
     ],
 )

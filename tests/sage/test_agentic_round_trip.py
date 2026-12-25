@@ -885,7 +885,7 @@ async def test_get_content_binary_container_not_refused(tmp_vault_dir, graph_sto
 
     delivery = await service.get_document_content(doc.id)
 
-    assert b"".join(delivery.chunks) == b"%PDF-1.4 fake body"
+    assert b"".join(delivery.source) == b"%PDF-1.4 fake body"
     assert delivery.media_type == "application/pdf"
     assert delivery.filename == "raw.pdf"
 

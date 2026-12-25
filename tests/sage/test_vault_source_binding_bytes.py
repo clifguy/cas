@@ -24,6 +24,7 @@ import sage.vault_source_binding as binding_module
 from sage.vault_source_binding import (
     _SOURCE_CHUNK_BYTES,
     FilesystemVaultSourceStore,
+    OpenedSource,
     VaultRootEscapeError,
     hash_file,
 )
@@ -1064,13 +1065,28 @@ def test_vsbb_066_out_of_root_agrees_with_what_write_source_refuses(store, stora
         )
 
 
-def test_vsbb_008_source_size_matches_byte_length(store, storage_root, tmp_path):
-    """``source_size`` equals the byte length of the retained source."""
-    body = b"twelve bytes"
-    ext = _external(tmp_path, "sized.md", body)
-    rel = store.retain_source(VID, storage_root, ext)
+def test_vsbb_008_open_source_states_the_size_it_yields(store, storage_root, tmp_path):
+    """The size an opened source states is that of its bytes, which arrive bounded."""
+    body = os.urandom(150_000)
+    rel = store.retain_source(VID, storage_root, _external(tmp_path, "sized.bin", body))
 
-    assert store.source_size(VID, storage_root, rel) == len(body)
+    with store.open_source(VID, storage_root, rel) as source:
+        chunks = list(source)
+
+    assert source.size == len(body)
+    assert b"".join(chunks) == body
+    assert all(len(chunk) <= _SOURCE_CHUNK_BYTES for chunk in chunks)
+    with pytest.raises(FileNotFoundError):
+        store.open_source(VID, storage_root, "imports/absent.bin")
+
+
+def test_an_opened_source_is_released_once_and_unread():
+    """Closing releases what is held though nothing was read, and only the first time."""
+    released = []
+    source = OpenedSource(1, iter([b"x"]), lambda: released.append(True))
+    source.close()
+    source.close()
+    assert released == [True]
 
 
 def test_vsbb_009_hash_source_canonical_sha256(store, storage_root, tmp_path):

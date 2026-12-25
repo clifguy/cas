@@ -575,7 +575,7 @@ async def test_content_route_serves_media_under_its_declared_type(
     delivery = await service.get_document_content(doc.id)
 
     assert delivery.media_type == "audio/mpeg"
-    assert b"".join(delivery.chunks) == b"ID3fake"
+    assert b"".join(delivery.source) == b"ID3fake"
 
 
 # ---------------------------------------------------------------------------

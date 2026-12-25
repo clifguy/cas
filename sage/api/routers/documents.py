@@ -11,7 +11,7 @@ mutually-exclusive content-delivery modes:
 from fastapi import APIRouter, Body, Depends, Query
 from fastapi.responses import StreamingResponse
 
-from sage.api._disposition import delivery_headers
+from sage.api._disposition import SourceResponse
 from sage.api.dependencies import (
     get_documents_service,
     get_ingestion_service,
@@ -335,10 +335,11 @@ async def get_document_content(
     Binary-container sources are served raw with their correct media type --
     the CAS-ADR-039 refusal guards text-scanning of container bytes inlined
     into JSON, and this raw byte channel is the sanctioned alternative. The
-    source's presence and size are resolved before the stream opens, so those
-    failures arrive as structured JSON envelopes; a vault-source store refusal
-    raised once the bytes are already flowing ends the body short of the
-    promised Content-Length instead. The bytes are delivered as an attachment
+    source is opened before the response starts, and ``Content-Length`` is the
+    size of the content opened, so a source that is absent or refused arrives as
+    a structured JSON envelope; a vault-source store refusal raised once the
+    bytes are already flowing ends the body short of the promised
+    Content-Length instead. The bytes are delivered as an attachment
     that a browser may neither sniff nor render as a page of this origin.
     They are the retained copy and match ``stored_content_hash`` (if null,
     ``source_content_hash``), which differs from ``source_content_hash`` (the
@@ -346,10 +347,8 @@ async def get_document_content(
     kept verbatim, as text formats are, carries equal hashes.
     """
     delivery = await service.get_document_content(document_id)
-    return StreamingResponse(
-        delivery.chunks,
-        media_type=delivery.media_type,
-        headers=delivery_headers(delivery.filename, delivery.size),
+    return SourceResponse(
+        delivery.source, filename=delivery.filename, media_type=delivery.media_type
     )
 
 
