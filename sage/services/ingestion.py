@@ -166,6 +166,7 @@ from sage.services.discovery_selection import select_discovery, selection_identi
 from sage.services.document_surface import (
     compose_document_surface,
     embedding_text,
+    settle_search_index,
 )
 from sage.services.filename_parser import FilenameParser, ParsedMetadata
 from sage.services.graph_ops import supersedes_heads
@@ -454,7 +455,8 @@ class IngestResult:
 
     document: Document
     is_new: bool
-    #: Caller-facing warnings about how the write was attributed.
+    #: Caller-facing warnings: how the write was attributed, and a following
+    #: search-index or coverage write that failed after the change was stored.
     warnings: list[str] = dataclasses.field(default_factory=list)
 
 
@@ -2794,6 +2796,7 @@ class IngestionService:
         writer, attribution_warnings = attributed_writer(
             request.created_by, self._config.vault.owner
         )
+        warnings = list(attribution_warnings)
 
         # A pin names one record, so losing it is refused and never creates another.
         if force_target is not None and (hash_matches or request.document_id is not None):
@@ -2838,6 +2841,7 @@ class IngestionService:
                         predecessor.id,
                         SetLifecycleRequest(action="supersede", successor_id=doc.id),
                         modified_by=writer,
+                        index_warnings=warnings,
                     )
                 except SAGEError as exc:
                     # Retain the ingest error vocabulary and the lifecycle
@@ -2996,8 +3000,11 @@ class IngestionService:
                     # document's current state.
                     new_pred_lifecycle = transition.predecessor_updates.get("lifecycle_status")
                     if new_pred_lifecycle is not None:
-                        await self._content_store.update_chunk_metadata(
-                            fresh_pred.id, {"lifecycle_status": new_pred_lifecycle}
+                        warnings += await settle_search_index(
+                            self._content_store.update_chunk_metadata(
+                                fresh_pred.id, {"lifecycle_status": new_pred_lifecycle}
+                            ),
+                            fresh_pred.id,
                         )
             else:
                 held.before, held.admitting = 0, True
@@ -3018,27 +3025,38 @@ class IngestionService:
             is_new = True
 
         admitted_attempt = doc.processing_coverage.attempt
+        retention_warnings: list[str] = []
         if retained or is_new:
-            # Refused when the attempt has moved, which the read below shows.
-            await self._content_store.publish_processing(
-                doc.id,
-                admitted_attempt,
-                {
-                    "source_retention": CoverageDimension(
-                        scope="complete",
-                        identity=identity,
-                        unknown_remainder=False,
-                        counts=[
-                            {
-                                "unit": "bytes",
-                                "observed": retained_source_size,
-                                "represented": retained_source_size,
-                                "total": retained_source_size,
-                            }
-                        ],
-                    ),
-                },
-            )
+            try:
+                # Refused when the attempt has moved, which the read below shows.
+                await self._content_store.publish_processing(
+                    doc.id,
+                    admitted_attempt,
+                    {
+                        "source_retention": CoverageDimension(
+                            scope="complete",
+                            identity=identity,
+                            unknown_remainder=False,
+                            counts=[
+                                {
+                                    "unit": "bytes",
+                                    "observed": retained_source_size,
+                                    "represented": retained_source_size,
+                                    "total": retained_source_size,
+                                }
+                            ],
+                        ),
+                    },
+                )
+            except Exception:
+                logger.warning(
+                    "source retention was not recorded for document %s", doc.id, exc_info=True
+                )
+                retention_warnings.append(
+                    f"Document {doc.id} is stored and will be processed, but the record that its "
+                    "source was retained could not be confirmed; its processing_coverage may "
+                    "report source_retention as unknown."
+                )
         current = await self._store.get_document(doc.id)
         if current is None:
             raise DocumentNotFoundError(doc.id)
@@ -3050,7 +3068,8 @@ class IngestionService:
             and doc.pipeline_status != PipelineStatus.ABSTRACTION_INTERRUPTED
         ):
             logger.info("processing attempt superseded for document %s", doc.id)
-            return IngestResult(document=doc, is_new=is_new, warnings=attribution_warnings)
+            return IngestResult(document=doc, is_new=is_new, warnings=warnings)
+        warnings += retention_warnings
 
         # The supersede lifecycle transition was bundled into the same
         # database transaction as the new-document insert above (BH-129,
@@ -3082,7 +3101,7 @@ class IngestionService:
                 ),
             )
 
-        return IngestResult(document=doc, is_new=is_new, warnings=attribution_warnings)
+        return IngestResult(document=doc, is_new=is_new, warnings=warnings)
 
     async def _duplicate_content(
         self, existing_id: str, content_hash: str

@@ -2196,8 +2196,9 @@ class SetLifecycleResponse(BaseModel):
         description=(
             "Advisory messages about non-blocking concerns. Present when the "
             "document's pipeline_status is non-terminal at the time of the "
-            "lifecycle transition. Absent or empty when there are no "
-            "warnings."
+            "lifecycle transition, or when the transition was stored but the "
+            "document's search index was not updated, naming the document and "
+            "the repair. Absent or empty when there are no warnings."
         ),
     )
     dry_run: bool = Field(
@@ -2885,8 +2886,9 @@ class BulkMetadataItemResult(BaseModel):
         default=None,
         description=(
             "Advisory messages, such as a deprecation warning when the item "
-            "used a deprecated form; reserved for parity with "
-            "`BulkLifecycleItemResult`."
+            "used a deprecated form, or a notice that the update was stored "
+            "but the document's search index was not updated, naming the "
+            "document and the repair."
         ),
     )
     error: dict | None = Field(
@@ -2997,7 +2999,10 @@ class IngestResponse(BaseModel):
         default_factory=list,
         description=(
             "Caller-facing warnings about the write. Names a created_by value that "
-            "was ignored because the request authenticated as a different principal."
+            "was ignored because the request authenticated as a different principal; "
+            "a search-index write that failed after the change was stored, with the "
+            "document it concerns and the repair; and a coverage record of the retained "
+            "source that could not be confirmed, with the document it concerns."
         ),
     )
 

@@ -7,10 +7,15 @@ Keeping the composition in one place is what stops a migrated vault and a
 freshly ingested one from carrying different text under the same contract.
 """
 
+import logging
+from collections.abc import Awaitable
+
 from sage.adapters.interfaces import ContentStore, DocumentSurface
 from sage.models.schemas import Document
 from sage.services.passage_structure import indexed_structure
 from sage.utils.text_normalization import expand_for_index
+
+logger = logging.getLogger(__name__)
 
 
 def source_path_stem(source_path: str | None) -> str:
@@ -80,6 +85,25 @@ def embedding_text(surface: DocumentSurface) -> str:
     Derived orientation remains in its ranking field for qualified documents.
     """
     return surface.matchable
+
+
+async def settle_search_index(write: Awaitable[object], document_id: str) -> list[str]:
+    """Await a search-index write that follows a stored change to a document.
+
+    The change stands whatever happens here, so a failure must not reach the
+    caller as the failure of the change. It is logged, and returned as a
+    warning that names the document and the repair, never the error.
+    """
+    try:
+        await write
+    except Exception:
+        logger.warning("search index update failed for document %s", document_id, exc_info=True)
+        return [
+            f"Document {document_id}: the change is stored, but its search index was not "
+            "updated, so searches may still match it as it was. Run recompute_pipeline on it; "
+            "if that is refused without a reprocessing_decision, send one."
+        ]
+    return []
 
 
 async def refresh_derived_retrieval_text(

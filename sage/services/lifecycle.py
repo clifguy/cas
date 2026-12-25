@@ -58,6 +58,7 @@ from sage.request_identity import asserted_agent, current_actor, edge_attributio
 from sage.services._bulk_envelope import resolve_item_document_id, sage_error_to_envelope
 from sage.services._dry_run import DRY_RUN_SENTINEL_EDGE_ID as _DRY_RUN_SENTINEL_EDGE_ID
 from sage.services.deprecations import with_item_coverage_warnings
+from sage.services.document_surface import settle_search_index
 from sage.storage.locks import DocumentLockManager
 
 
@@ -117,8 +118,13 @@ class LifecycleService:
         request: SetLifecycleRequest,
         *,
         modified_by: str | None = None,
+        index_warnings: list[str] | None = None,
     ) -> SetLifecycleResponse:
         """Execute a lifecycle state transition (or preview it on dry-run).
+
+        A failed search-index write after the stored transition is a warning on
+        the response, and is appended to ``index_warnings`` when given, for a
+        caller that wants it apart from the pipeline advisory.
 
         When ``request.dry_run`` is True, runs every validator in
         the same order as a real run but skips the persistence call
@@ -356,13 +362,18 @@ class LifecycleService:
             # Skipped on dry-run — the chunk-store sync is a
             # persistence side effect and must not run when the caller
             # asked for a preview.
+            warnings: list[str] = []
             if self._content is not None and not request.dry_run:
-                await self._content.update_chunk_metadata(
-                    document_id, {"lifecycle_status": to_state}
+                warnings = await settle_search_index(
+                    self._content.update_chunk_metadata(
+                        document_id, {"lifecycle_status": to_state}
+                    ),
+                    document_id,
                 )
+                if index_warnings is not None:
+                    index_warnings.extend(warnings)
 
             # Generate warnings (BH-014, BH-015)
-            warnings: list[str] = []
             if updated_doc.pipeline_status not in TERMINAL_PIPELINE_STATUSES:
                 warnings.append(
                     f"Document pipeline is {updated_doc.pipeline_status}; "
@@ -417,7 +428,8 @@ class LifecycleService:
         item's per-document lock and per-item transaction provide
         isolation. Anything outside the SAGEError hierarchy is treated
         as a programmer or infrastructure bug and propagates out of the
-        batch.
+        batch. A failed search-index write after a stored transition is
+        reported on the item as a warning.
 
         Per-item validation surface:
         Each item resolves its identifier through
