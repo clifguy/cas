@@ -455,6 +455,24 @@ class ContentStore(ABC):
         """
         raise NotImplementedError
 
+    async def embedding_admission(
+        self,
+        document_id: str,
+        identity: ProcessingIdentity,
+        inputs: list[tuple[str, int]],
+        *,
+        max_inputs: int,
+        max_tokens: int,
+        reserved_inputs: int = 0,
+        reserved_tokens: int = 0,
+    ) -> list[str]:
+        """What ``admit_embedding`` would tell the next attempt, without a debit.
+
+        ``inputs`` are texts with their token counts. Each is answered as though it
+        were the only one sent, so several can be admitted that do not fit together.
+        """
+        raise NotImplementedError
+
     async def publish_embedding_increment(
         self,
         document_id: str,

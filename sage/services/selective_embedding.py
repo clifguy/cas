@@ -17,6 +17,7 @@ from sage.models.coverage import TITLE_NOT_EMBEDDED, CoverageDimension, Processi
 from sage.models.discovery import AuthoredExcerpt, EvidencePackage, SelectionConfig
 from sage.models.schemas import Document
 from sage.services.discovery_selection import select_discovery
+from sage.services.document_surface import compose_document_surface
 from sage.services.passage_split import embedding_input
 from sage.source_adapters.base import ProjectionResult
 from sage.source_adapters.structure import SourceFact
@@ -61,6 +62,14 @@ class PassageWork(list[Chunk]):
 # title or tag edited later can still be embedded.
 TITLE_SHARE = 32
 
+# Vectors read back in one query, the bound ``read_embedding_vectors`` sets.
+_VECTOR_READ_WINDOW = 4096
+
+# Reasons that say an embedding run did not get to the end of its passages.
+_UNFINISHED_LIMITATIONS = frozenset(
+    {"embedding_pending", "embedding_failed", "embedding_interrupted"}
+)
+
 # The version of the rule that divides sections into passages
 # (``IngestionService._passages_for_sections``). Raise it when that rule changes
 # what it writes, so passages examined under the earlier rule are examined again.
@@ -91,6 +100,31 @@ def passage_division_mark(provider: EmbeddingProvider, content_hash: str) -> str
     return f"{tokenizer_identity(provider)}/division:{PASSAGE_DIVISION_RULE}@{content_hash}"
 
 
+def passage_allowance(config: SelectionConfig) -> dict[str, int]:
+    """The allowance and the part of it withheld from passages, as admission takes them.
+
+    Passages are chosen within what this leaves and admitted under the same
+    limits, so one that is chosen is not then refused for want of room.
+    """
+    return {
+        "max_inputs": config.max_excerpts,
+        "max_tokens": config.max_tokens,
+        "reserved_inputs": config.max_excerpts // TITLE_SHARE,
+        "reserved_tokens": config.max_tokens // TITLE_SHARE,
+    }
+
+
+def title_tokens(provider: EmbeddingProvider, text: str) -> int | None:
+    """What embedding a title and its tags costs, or None if that is not done.
+
+    There may be no text, or more than the embedder takes whole.
+    """
+    if not text or len(text) > 32768:
+        return None
+    tokens = provider.count_tokens(text)
+    return tokens if tokens <= provider.max_input_tokens else None
+
+
 def select_passages(
     chunks: list[Chunk],
     projection: ProjectionResult,
@@ -98,6 +132,7 @@ def select_passages(
     source_hash: str,
     *,
     configuration: dict | None = None,
+    title: str = "",
 ) -> PassageSelection:
     """Use the shared selector on complete passage inputs and exact inference tokens.
 
@@ -107,6 +142,10 @@ def select_passages(
 
     ``configuration`` is the inspection configuration the passages were made
     under, for a caller whose projection does not carry its evidence.
+
+    ``title`` is the document's own embedding input. It is charged to the same
+    allowance ahead of the passages, which are chosen within the rest of their
+    share (``passage_allowance``).
     """
     prior = projection.discovery_evidence
     captured = json.loads(prior.identity.configuration_json) if prior else configuration or {}
@@ -130,6 +169,8 @@ def select_passages(
         # A provider may silently truncate an oversized input. Never admit one.
         return count if count <= provider.max_input_tokens else config.max_tokens + 1
 
+    allowance = passage_allowance(config)
+    title_cost = title_tokens(provider, title)
     package = select_discovery(
         facts(),
         source_hash=source_hash,
@@ -138,6 +179,10 @@ def select_passages(
         tokenizer_identity=tokenizer_identity(provider),
         config=config,
         adapter_configuration=captured.get("adapter", {}),
+        excerpt_limit=allowance["max_inputs"]
+        - allowance["reserved_inputs"]
+        - (title_cost is not None),
+        token_limit=allowance["max_tokens"] - allowance["reserved_tokens"] - (title_cost or 0),
     )
     return PassageSelection(package, config)
 
@@ -186,7 +231,11 @@ async def restore_selected_vectors(
     selection: PassageSelection,
     chunks: list[Chunk],
 ) -> None:
-    """Reuse only matching positively established inputs, never ambiguous legacy vectors."""
+    """Reuse only matching positively established inputs, never ambiguous legacy vectors.
+
+    A passage that has its vector keeps it whether or not it is chosen now: the
+    vector is paid for, and what is chosen moves with the title and the limits.
+    """
     coverage, previous, _ = await store.read_processing_artifacts(document_id)
     if coverage.passage_embeddings.identity != selection.identity:
         return
@@ -201,6 +250,17 @@ async def restore_selected_vectors(
         if embedding_input(prior.heading_path, prior.authored_content) != excerpt.input_text:
             continue
         for index in associated_indices(excerpt):
+            chunks[index].embedding = vector
+    others = [
+        c.chunk_index
+        for c in chunks
+        if c.embedding is None
+        and (prior := old.get(c.chunk_index)) is not None
+        and (prior.heading_path, prior.authored_content) == (c.heading_path, c.authored_content)
+    ]
+    for start in range(0, len(others), _VECTOR_READ_WINDOW):
+        window = others[start : start + _VECTOR_READ_WINDOW]
+        for index, vector in (await store.read_embedding_vectors(document_id, window)).items():
             chunks[index].embedding = vector
 
 
@@ -240,10 +300,7 @@ async def embed_selected(
                     selection.identity,
                     excerpt.input_text,
                     excerpt.token_count,
-                    max_inputs=selection.config.max_excerpts,
-                    max_tokens=selection.config.max_tokens,
-                    reserved_inputs=selection.config.max_excerpts // TITLE_SHARE,
-                    reserved_tokens=selection.config.max_tokens // TITLE_SHARE,
+                    **passage_allowance(selection.config),
                 )
                 if decision == "stale":
                     raise StaleAttemptError("stale embedding admission")
@@ -330,6 +387,36 @@ async def _record_interruption(
     await store.publish_embedding_increment(document_id, attempt, {}, established)
 
 
+async def _nothing_left_to_embed(
+    store: ContentStore,
+    document_id: str,
+    selection: PassageSelection,
+    chunks: list[Chunk],
+    recorded: CoverageDimension,
+) -> bool:
+    """Whether another run would embed nothing and report nothing new.
+
+    So it is when every chosen passage has its vector. It is too when the
+    allowance would refuse each one that has none, and the coverage of a run
+    that reached its end already says so.
+    """
+    missing = [
+        (x.input_text, x.token_count)
+        for x in selection.package.selected
+        if chunks[x.order].embedding is None
+    ]
+    if not missing:
+        return True
+    if "embedding_limited" not in recorded.limitations or _UNFINISHED_LIMITATIONS.intersection(
+        recorded.limitations
+    ):
+        return False
+    answers = await store.embedding_admission(
+        document_id, selection.identity, missing, **passage_allowance(selection.config)
+    )
+    return all(answer == "limited" for answer in answers)
+
+
 async def reindex_passages(
     store: ContentStore,
     provider: EmbeddingProvider,
@@ -345,7 +432,8 @@ async def reindex_passages(
     """The migration/script seam uses the same source ledger and incremental writer.
 
     Stored passages alone establish their availability, never historical full
-    source projection. Ordinary second runs reuse vectors and consume no inference.
+    source projection. Ordinary second runs reuse vectors and consume no inference,
+    and write nothing if what is still missing is what the allowance refuses.
     Explicit scope expansion is attributable to the operator's recorded decision.
 
     The allowance is opened for the adapter version and configuration that made
@@ -370,7 +458,12 @@ async def reindex_passages(
         doc.title or "",
     )
     selection = select_passages(
-        chunks, projection, provider, doc.source_content_hash, configuration=configuration
+        chunks,
+        projection,
+        provider,
+        doc.source_content_hash,
+        configuration=configuration,
+        title=compose_document_surface(doc.id, doc).matchable,
     )
     prior, _, _ = await store.read_processing_artifacts(doc.id)
     read = doc.processing_coverage
@@ -390,12 +483,11 @@ async def reindex_passages(
         coverage, previous, _ = await store.read_processing_artifacts(doc.id)
         if (
             coverage.passage_embeddings.identity == selection.identity
-            and all(
-                chunks[excerpt.order].embedding is not None
-                for excerpt in selection.package.selected
-            )
             and [(c.heading_path, c.content, c.keyword_indexed, c.keyword_content) for c in chunks]
             == [(c.heading_path, c.content, c.keyword_indexed, c.keyword_content) for c in previous]
+            and await _nothing_left_to_embed(
+                store, doc.id, selection, chunks, coverage.passage_embeddings
+            )
         ):
             return False
     attempt = await store.begin_processing_attempt(

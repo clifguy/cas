@@ -245,15 +245,22 @@ vectors leave coverage once every selected input has its vector. Exhaustion or a
 a limitation rather than opening a transient retry loop. A source hash replacement
 records a new source decision. The document's title and tags are embedded first,
 while indexing is still marked unfinished, so an interruption there resumes indexing.
-One thirty-second of each budget is withheld from passages for later title edits. A
-title without a vector, because the budget is spent, the call failed or the text is
+One thirty-second of each budget is withheld from passages for later title edits.
+Passages are chosen within the rest, less what embedding the current title costs, so
+one that is chosen for a new document is not then refused for want of room. This
+narrower limit is not part of the recorded identity. What does not fit is reported as
+`selection_budget`. A title without a vector, because the budget is spent, the call failed or the text is
 too long, is reported as `document_title_not_embedded` on `passage_embeddings`. So is
 one edited after indexing, from the edit until its new text is embedded.
 Changing scope for the same source requires an
 explicit operator decision, supported by the stored-passage reindex script's
 `--reprocessing-decision` argument; the ledger retains its reason, prior consumption
 and attempt. Omitting it is a conservative retry, and a second completed run consumes
-no further inference. Normal ingest/recompute never silently invokes that reset.
+no further inference. That script writes nothing for a document whose passages are
+unchanged when every chosen passage has its vector, or when the allowance would refuse
+each one that has none and the coverage of a finished run already reports
+`embedding_limited`. Reindex and recompute keep the vector of a passage whose heading
+and text are unchanged even if it is no longer chosen. Normal ingest/recompute never silently invokes that reset.
 A caller of `recompute_abstract` or `recompute_pipeline` makes the decision by passing
 `reprocessing_decision`: it opens the abstract allowance, or both, and is recorded
 with its time and the consumption it replaced before the document changes. A forced
