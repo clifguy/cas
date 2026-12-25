@@ -203,7 +203,10 @@ def _codes_and_tags_conflict(
             "model": ErrorResponse,
             "description": (
                 "`source_file_not_found`: `source` does not resolve to a readable file on disk.\n\n"
-                "`document_not_found`: `predecessor_id` names no document in the vault.\n\n"
+                "`document_not_found`: `predecessor_id` names no document in the vault, and "
+                "nothing is created. It can also mean that the document went missing while the "
+                "call ran: the one a `force: true` re-ingest had selected to reuse, and none is "
+                "created in its place, or a new one removed just after it was stored.\n\n"
                 "`vault_not_found`: no vault registered with that id; `detail.available_vaults` "
                 "lists the registered vaults."
             ),

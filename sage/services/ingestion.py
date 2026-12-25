@@ -2089,7 +2089,11 @@ class IngestionService:
             AdapterConfigInvalidError: the source adapter refused a value in
                 the merged config; raised before the source is retained, and by
                 a dry run.
-            DocumentNotFoundError: `predecessor_id` does not exist.
+            DocumentNotFoundError: `predecessor_id` does not exist, and
+                nothing is created; or the document went missing while the
+                call ran: the one a forced re-ingest had selected to reuse,
+                and none is created in its place, or a new one removed just
+                after it was stored.
             SupersedeTargetNotActiveError: the vault's lifecycle
                 transition table does not permit ``supersede`` from the
                 predecessor's current state. Which states it does permit
@@ -2775,7 +2779,8 @@ class IngestionService:
             request.created_by, self._config.vault.owner
         )
 
-        if hash_matches and request.force and force_target is not None:
+        # A pin names one record, so losing it is refused and never creates another.
+        if force_target is not None and (hash_matches or request.document_id is not None):
             # Check what can be refused before changing the reused document.
             # The token applies to this check only. The ordinary lifecycle
             # operation below acquires the same non-reentrant lock itself.
@@ -2802,10 +2807,9 @@ class IngestionService:
             # Read it after releasing the lock so path, type and metadata
             # validation use the document as it stands after that wait.
             existing_doc = await self._store.get_document(force_target.id)
-            if (
-                existing_doc is None
-                and predecessor is not None
-                and self._lifecycle_service is not None
+            if existing_doc is None and (
+                request.document_id is not None
+                or (predecessor is not None and self._lifecycle_service is not None)
             ):
                 raise DocumentNotFoundError(force_target.id)
             # Cross-document collision guard: force-reingest keys its target by
@@ -2889,7 +2893,13 @@ class IngestionService:
                     # Tells a config set again later from a retry of this call.
                     f"{existing_doc.processing_coverage.attempt}",
                 )
-            await self._refuse_uncovered_indexing(existing_doc, projection)
+            try:
+                await self._refuse_uncovered_indexing(existing_doc, projection)
+            except ProcessingAllowanceUnavailableError:
+                # A row that is gone reads as an allowance for another scope.
+                if await self._store.get_document(existing_doc.id) is None:
+                    raise DocumentNotFoundError(existing_doc.id) from None
+                raise
             # Force re-ingestion: reuse existing record (BH-019, BH-067).
             # The pre-merged field_updates carry the full metadata into
             # this single update_document call.
@@ -2971,10 +2981,8 @@ class IngestionService:
                 ) from exc
             if doc is None:
                 held.admitting = False
-            else:
-                self._record_admission(held, doc.processing_coverage.attempt)
-            if doc is None and predecessor is not None and self._lifecycle_service is not None:
                 raise DocumentNotFoundError(existing_doc.id)
+            self._record_admission(held, doc.processing_coverage.attempt)
             is_new = False
 
             if predecessor is not None and self._lifecycle_service is not None:
@@ -3143,10 +3151,10 @@ class IngestionService:
 
         admitted_attempt = doc.processing_coverage.attempt
         if retained or is_new:
-            attempt = admitted_attempt
-            retained_published = await self._content_store.publish_processing(
+            # Refused when the attempt has moved, which the read below shows.
+            await self._content_store.publish_processing(
                 doc.id,
-                attempt,
+                admitted_attempt,
                 {
                     "source_retention": CoverageDimension(
                         scope="complete",
@@ -3163,10 +3171,18 @@ class IngestionService:
                     ),
                 },
             )
-            if not retained_published:
-                raise _SupersededProcessing("stale source retention publication")
-            admitted_attempt = attempt
-            doc = await self._store.get_document(doc.id) or doc
+        current = await self._store.get_document(doc.id)
+        if current is None:
+            raise DocumentNotFoundError(doc.id)
+        doc = current
+        # An edit leaves the document interrupted with no owner, and the job below
+        # resumes it. Under any other status newer work has it and will finish it.
+        if (
+            doc.processing_coverage.attempt != admitted_attempt
+            and doc.pipeline_status != PipelineStatus.ABSTRACTION_INTERRUPTED
+        ):
+            logger.info("processing attempt superseded for document %s", doc.id)
+            return IngestResult(document=doc, is_new=is_new, warnings=attribution_warnings)
 
         # The supersede lifecycle transition was bundled into the same
         # database transaction as the new-document insert above (BH-129,

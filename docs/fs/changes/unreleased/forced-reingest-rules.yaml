@@ -14,6 +14,12 @@ summary: >-
   stored, and ones that do not fit the type are left out silently where the call used to be refused.
   An empty tags or codes, as a list or as empty text, clears the caller's values for every file
   format.
+  A forced re-ingest whose document goes missing after the call selected it is refused as
+  document_not_found and creates none in its place, unless the call named neither a document_id nor a
+  predecessor and had not yet read the document. An ingest of a new document that is removed just
+  after it was stored gets the same answer. An ingest whose document other work takes over after it
+  was written returns that document. Each of these used to end in an internal error, a refusal naming
+  a processing allowance, or a second document.
   The refusals ship without a prior deprecation under the data-integrity exemption.
 for_callers: >-
   On every ingest, give one string for any metadata key except tags and codes, and omit doc_type or
@@ -21,7 +27,10 @@ for_callers: >-
   the doc_type, whether you name the new type or the filename does, or when a typed field already
   stored is to change: a renamed file no longer changes it. A dry run can refuse a type change that a
   field in the filename would complete in the real run. Send tags or codes only when the stored tags
-  are to be replaced; an empty one clears them. These refusals ship without a deprecation period
+  are to be replaced; an empty one clears them. On a forced re-ingest document_not_found can mean
+  that the document went missing after the call selected it, and none was created in its place. A new
+  document removed just after it was stored gets the same answer. The pipeline_status of a returned
+  document can show work that another call queued. These refusals ship without a deprecation period
   under the data-integrity exemption.
 exemption:
   kind: data-integrity
