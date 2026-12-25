@@ -1375,6 +1375,8 @@ async def _execute_plan(
                     )
                     if planned.repair_group in groups_with_removals:
                         withheld_groups.add(planned.repair_group)
+                    # It may be stored all the same, with only its answer lost.
+                    await _note_removed(planned.repair_group)
                     continue
 
                 await _note_removed(planned.repair_group)
@@ -1496,6 +1498,7 @@ async def _execute_plan(
                 and planned.repair_group in groups_with_removals
             ):
                 withheld_groups.add(planned.repair_group)
+                await _note_removed(planned.repair_group)
             continue
 
     # Pass 4 -- removals, after every replacement add has landed. Chain

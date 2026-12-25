@@ -109,8 +109,8 @@ async def _beneath(chain):
     return case
 
 
-async def test_repair_reverses_a_link_beneath_a_newer_version(chain, graph_store, monkeypatch):
-    case = await _beneath(chain)
+def _reads_of_links(monkeypatch, graph_store):
+    """The targets whose incoming links are read: twice each where an add checks them."""
     read, asked = graph_store.get_edges_by_target, []
 
     async def reading(target, *args):
@@ -118,6 +118,12 @@ async def test_repair_reverses_a_link_beneath_a_newer_version(chain, graph_store
         return await read(target, *args)
 
     monkeypatch.setattr(graph_store, "get_edges_by_target", reading)
+    return asked
+
+
+async def test_repair_reverses_a_link_beneath_a_newer_version(chain, graph_store, monkeypatch):
+    case = await _beneath(chain)
+    asked = _reads_of_links(monkeypatch, graph_store)
     result = await case.run()
     assert asked.count(case.ids["y"]) == 2, "once when settled and once under the target's lock"
     assert await case.edges() == {("y", "x"), ("z", "y")}
@@ -147,8 +153,10 @@ async def test_a_replaced_link_another_request_removed_counts_as_removed(
     changed = _before_the_first_add(
         monkeypatch, graph_store, lambda: graph_ops_service.unlink(removal.edge_id)
     )
+    asked = _reads_of_links(monkeypatch, graph_store)
     result = await case.run()
     assert len(changed) == 1
+    assert asked.count(case.ids["y"]) == 2
     assert await case.edges() == {("y", "x"), ("z", "y")}
     assert (result.edges_removed, result.edges_dropped, result.warnings) == (1, 0, [])
 
@@ -163,8 +171,10 @@ async def test_a_link_another_request_added_still_stops_the_repair(
     changed = _before_the_first_add(
         monkeypatch, graph_store, lambda: graph_ops_service._create_edge_strict(link)
     )
+    asked = _reads_of_links(monkeypatch, graph_store)
     result = await case.run()
     assert len(changed) == 1
+    assert asked.count(case.ids["y"]) == 2
     assert ("z", "y") not in await case.edges()
     superseding = await graph_store.get_edges_by_target(case.ids["y"], "supersedes")
     assert other.id in {edge.source_id for edge in superseding}
@@ -187,11 +197,47 @@ async def test_reversal_never_stores_both_directions_when_a_later_add_fails(
             "z",
         )
         reversed_link = ("y", "x")
+        assert case.planned == [("y", "x"), ("z", "y")] and case.removals == [("x", "y")]
+        assert {case.ids["x"], case.ids["y"]} <= set(case.plan.planned_states)
+        assert all(edge.repair_group for edge in case.plan.edges)
     _fail_add(monkeypatch, graph_store, case.ids["z"], RuntimeError("write failed"))
+    asked = _reads_of_links(monkeypatch, graph_store)
     result = await case.run()
+    if route == "historical":
+        assert asked.count(case.ids["x"]) == 2
     assert await case.edges() == {reversed_link}
     assert [w.reason for w in result.warnings] == ["edge_creation_failed"]
     assert result.edges_removed == 1
+
+
+@pytest.mark.parametrize("route", ["supersede_atomic", "insert_edge"])
+async def test_a_link_deleted_by_an_add_whose_answer_was_lost_counts_as_removed(
+    chain, graph_store, monkeypatch, route
+):
+    """The add is stored and has deleted the old link; only its answer fails."""
+    if route == "supersede_atomic":
+        case = await _beneath(chain)
+    else:
+        case = await chain(
+            {"x": "archived", "y": "archived", "z": "active"},
+            [("x", "y")],
+            {"x": "v1", "y": "v2", "z": "v3"},
+            "z",
+        )
+    write, lost = getattr(graph_store, route), []
+
+    async def losing(*args, **kwargs):
+        await write(*args, **kwargs)
+        lost.append(args)
+        raise RuntimeError("the answer was lost")
+
+    monkeypatch.setattr(graph_store, route, losing)
+    result = await case.run()
+    [replaced] = case.removals
+    assert lost
+    assert replaced not in await case.edges()
+    assert result.edges_removed == 1
+    assert "chain_repair_withheld" not in [warning.reason for warning in result.warnings]
 
 
 async def test_repair_reverses_an_inferred_link(chain):
