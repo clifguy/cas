@@ -42,7 +42,9 @@ from sage.source_adapters.base import (
     HeadingNode,
     ProjectionResult,
     SourceAdapter,
+    SourceBytes,
     SourceReadError,
+    is_disk_fault,
     positive_int,
     redact_temp_base,
     respell_created_path,
@@ -436,11 +438,11 @@ _DECODE_ERRORS = (
 
 
 def _extract(
-    source_path: Path, max_pixels: int, timeout: float
+    raw: bytes, source_path: Path, max_pixels: int, timeout: float
 ) -> tuple[MediaProperties, list[str], tuple[str, ...]]:
     """Decode, describe and OCR the image. Blocking; runs on the OCR executor."""
     try:
-        image = Image.open(source_path, formats=_FORMATS)
+        image = Image.open(SourceBytes(raw, source_path), formats=_FORMATS)
     except Image.DecompressionBombError:
         # Pillow refuses to open an image this large at all, so only the
         # declared encoding, read from the name, can be reported.
@@ -449,6 +451,8 @@ def _extract(
         )
         return MediaProperties(media_type=media_type), [], ("max_pixels",)
     except (UnidentifiedImageError, OSError, ValueError) as exc:
+        if is_disk_fault(exc):
+            raise
         raise SourceReadError(f"Failed to read image {source_path}: {exc}") from exc
     with image:
         width, height = image.size
@@ -462,6 +466,8 @@ def _extract(
             # Later frames are otherwise neither decoded nor validated.
             frames = 1 if image.format == "MPO" else getattr(image, "n_frames", 1)
         except _DECODE_ERRORS as exc:
+            if is_disk_fault(exc):
+                raise
             raise SourceReadError(f"Failed to decode image {source_path}: {exc}") from exc
         properties = _properties(image, source_path)
         if not _tesseract_available():
@@ -505,10 +511,12 @@ class ImageAdapter(SourceAdapter):
         try:
             raw = source_path.read_bytes()
         except OSError as exc:
+            if is_disk_fault(exc):
+                raise
             raise SourceReadError(f"Failed to read image {source_path}: {exc}") from exc
         loop = asyncio.get_running_loop()
         properties, blocks, limitations = await loop.run_in_executor(
-            get_ocr_executor(), _extract, source_path, max_pixels, float(timeout)
+            get_ocr_executor(), _extract, raw, source_path, max_pixels, float(timeout)
         )
         labels = [f"Text block {n}" for n in range(1, len(blocks) + 1)]
         headings = [

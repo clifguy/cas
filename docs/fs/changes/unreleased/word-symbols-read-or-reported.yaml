@@ -1,0 +1,14 @@
+classification: minor
+category: [caller-adaptation]
+summary: >-
+  The Word adapter reads a character inserted as a symbol, such as a Greek letter from the Symbol
+  font, where it used to drop it and report the document complete. A symbol whose character is not
+  known is named in processing_coverage. No field, parameter, status or error code is added. The two
+  readings of a document cannot be served side by side, so there was no deprecation to offer.
+for_callers: >-
+  The projection coverage of a Word document can now be limited by symbols_not_extracted. A Word
+  document ingested earlier, including one processed again with the previous reading, keeps its text
+  and coverage until it is processed again. Call recompute_pipeline with a reprocessing_decision to
+  give it its new text, passages and abstract; without one the call is refused as
+  processing_allowance_unavailable. A heading that holds a symbol gains it in its path, so read the
+  headings again before using a saved heading path.

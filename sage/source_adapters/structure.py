@@ -147,8 +147,10 @@ def source_facts(
             stream.limitations.append(str(exc))
             return
         except (ValueError, OSError, RecursionError) as exc:
-            from sage.source_adapters.base import SourceReadError
+            from sage.source_adapters.base import SourceReadError, is_disk_fault
 
+            if is_disk_fault(exc):
+                raise
             raise SourceReadError(f"Cannot inspect source {path}: {exc}") from exc
         stream.exhausted = True
 
@@ -802,7 +804,7 @@ def check_projection_work(path: Path, limits: FactLimits) -> None:
     import yaml
     from defusedxml import DefusedXmlException
 
-    from sage.source_adapters.base import SourceReadError, check_zip_package
+    from sage.source_adapters.base import SourceReadError, check_zip_package, is_disk_fault
 
     suffix = path.suffix.lower()
     if suffix not in {".json", ".jsonl", ".yaml", ".yml", ".toml", ".xml", ".xlsx", ".csv", ".tsv"}:
@@ -866,6 +868,8 @@ def check_projection_work(path: Path, limits: FactLimits) -> None:
         csv.Error,
         zipfile.BadZipFile,
     ) as exc:
+        if is_disk_fault(exc):
+            raise
         raise SourceReadError(f"Source {path} exceeds safe projection work: {exc}") from exc
 
 

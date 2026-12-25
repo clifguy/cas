@@ -891,9 +891,8 @@ async def test_b18_non_valueerror_adapter_failure_also_names_the_upload(batch_ap
 
     The seam cannot key on an exception type. An adapter that wraps its
     library's failure picks the type; one that lets the library's own
-    exception through does not, and python-docx raises its own
-    ``PackageNotFoundError`` -- naming the absolute path it was handed -- for
-    any input that is not a zip. Typing the seam to the shape the pdf and
+    exception through does not, and an input that is not a zip fails with the
+    standard library's ``BadZipFile``. Typing the seam to the shape the pdf and
     pptx adapters happen to use leaves that one on the wire.
 
     Drives the real adapter and the real library: no monkeypatch, no stub
@@ -924,9 +923,7 @@ async def test_b18_non_valueerror_adapter_failure_also_names_the_upload(batch_ap
     assert summary["error_count"] == 1, summary
     entry = summary["errors"][0]
     assert entry["source_path"] == "bogus.docx", entry
-    assert entry["message"] == (
-        "Failed to open document bogus.docx: Package not found at 'bogus.docx'"
-    ), entry
+    assert entry["message"] == ("Failed to open document bogus.docx: File is not a zip file"), entry
 
     rendered = json.dumps(summary)
     assert str(config.vault.storage_root) not in rendered, summary

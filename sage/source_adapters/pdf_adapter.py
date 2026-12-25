@@ -46,6 +46,7 @@ from sage.source_adapters.base import (
     HeadingNode,
     ProjectionResult,
     SourceAdapter,
+    SourceBytes,
     SourceReadError,
     positive_int,
     redact_temp_base,
@@ -397,16 +398,20 @@ def _extract_info_title(reader: pypdf.PdfReader) -> str | None:
         return None
 
 
-def _extract_from_path(path: Path, max_pages: int) -> _Extraction:
-    """Run the pypdf + pdfplumber extraction pipeline against a PDF on disk.
+def _extract_from_bytes(raw: bytes, path: Path, max_pages: int) -> _Extraction:
+    """Run the pypdf + pdfplumber extraction pipeline against a PDF read from ``path``.
+
+    The libraries open the bytes, not the file: reading it themselves, they
+    report a failure of the disk as damage, or as a page without text.
 
     Shared by the native-text path and the post-OCR re-extraction path.
     """
     with _suppress_pdf_noise():
         try:
-            reader = pypdf.PdfReader(str(path), strict=False)
+            reader = pypdf.PdfReader(SourceBytes(raw, path), strict=False)
         except Exception as e:
-            # An OSError is this process failing to reach the file, not the file.
+            # An OSError is this process failing, over a file of the library's own,
+            # say. The source's bytes are already in memory.
             error = ValueError if isinstance(e, OSError) else SourceReadError
             raise error(f"Failed to open PDF {path}: {e}") from e
 
@@ -440,7 +445,7 @@ def _extract_from_path(path: Path, max_pages: int) -> _Extraction:
 
         if pages_extracted > 0:
             try:
-                with pdfplumber.open(str(path)) as pdf:
+                with pdfplumber.open(SourceBytes(raw, path)) as pdf:
                     for i in range(pages_extracted):
                         text = ""
                         unread = True
@@ -552,9 +557,9 @@ def _ocr_and_extract(source_path: Path, page_limit: int) -> _Extraction:
     ocr_path = _ocr_to_tempfile(source_path, page_limit)
     try:
         try:
-            return _extract_from_path(ocr_path, page_limit)
+            return _extract_from_bytes(ocr_path.read_bytes(), ocr_path, page_limit)
         except Exception as exc:
-            # ``_extract_from_path`` is shared with the native-text path and names
+            # ``_extract_from_bytes`` is shared with the native-text path and names
             # whichever file it was handed, which on this branch is always the OCR
             # tempfile -- in the message prefix, not merely in a nested library
             # text. This function is the only one that knows both paths, so the
@@ -616,7 +621,7 @@ class PdfAdapter(SourceAdapter):
         content_hash = hashlib.sha256(raw_bytes).hexdigest()
         source_mtime = datetime.fromtimestamp(source_path.stat().st_mtime, tz=timezone.utc)
 
-        read = _extract_from_path(source_path, max_pages)
+        read = _extract_from_bytes(raw_bytes, source_path, max_pages)
         page_count, pages_extracted = read.page_count, len(read.page_texts)
         unread_pages = read.unread_pages
         # What the file holds beside its pages' text, read before OCR rewrites it.

@@ -1,5 +1,7 @@
 """A Word document's authored text is read, or its absence is reported."""
 
+import unicodedata
+
 import docx
 import pytest
 from docx.opc.constants import RELATIONSHIP_TYPE as RT
@@ -8,6 +10,7 @@ from docx.opc.part import Part
 from docx.oxml import parse_xml
 from docx.oxml.ns import nsdecls
 
+from sage.source_adapters import docx_adapter
 from sage.source_adapters.docx_adapter import DocxAdapter
 
 W = nsdecls("w")
@@ -30,6 +33,10 @@ def _run(content: str) -> str:
 
 def _text(words: str) -> str:
     return _run(f'<w:t xml:space="preserve">{words}</w:t>')
+
+
+def _symbol(font: str, char: str) -> str:
+    return _run(f'<w:sym w:font="{font}" w:char="{char}"/>')
 
 
 def _para(words: str = "MARK") -> str:
@@ -289,6 +296,10 @@ UNREAD = {
         + "</w:p>",
         "other_text_not_extracted",
     ),
+    "symbol": (
+        f"<w:p>{_text('see ')}{_symbol('Webdings', 'F04A')}</w:p>",
+        "symbols_not_extracted",
+    ),
     "older-word-art": (
         f"<w:p>{_run('<w:pict><v:shape><v:textpath string="Sale"/></v:shape></w:pict>')}</w:p>",
         "other_text_not_extracted",
@@ -465,3 +476,144 @@ async def test_ad_317_a_damaged_notes_part_is_reported(tmp_path):
     )
     assert result.text == "Body"
     assert result.projection_limitations == ("other_text_not_extracted",)
+
+
+@pytest.mark.parametrize(
+    ("font", "char", "shown"),
+    [
+        ("Symbol", "F06D", "\u03bc"),
+        ("Symbol", "006D", "\u03bc"),
+        ("symbol", "f0b3", "\u2265"),
+        ("Symbol", "F0B0", "\u00b0"),
+        ("Symbol", "F020", " "),
+        ("Symbol", "F07E", "\u223c"),
+        ("Symbol", "F0A0", "\u20ac"),
+        ("Symbol", "F0FE", "\u23ad"),
+        ("Wingdings", "F0FE", "\u2611"),
+        ("Wingdings", "F0E0", "\u2192"),
+        ("Times New Roman", "2014", "\u2014"),
+        ("Arial", "00B5", "\u00b5"),
+        ("Lucida Sans Unicode", "2212", "\u2212"),
+        ("Lucida Sans Unicode", "0100", "\u0100"),
+    ],
+)
+async def test_ad_333_a_symbol_is_read_as_the_character_it_shows(tmp_path, font, char, shown):
+    """AD-333: A symbol stands in the text where the document shows it."""
+    block = f"<w:p>{_text('dose 5 ')}{_symbol(font, char)}{_text('g daily')}</w:p>"
+    result = await _project(tmp_path, block, _table(_row(_cell(block))))
+    line = f"dose 5 {shown}g daily"
+    assert result.text.splitlines()[0] == line
+    assert f"| {line} |" in result.text
+    assert result.projection_limitations == ()
+    assert result.projection_complete is not False
+
+
+@pytest.mark.parametrize(
+    ("font", "char"),
+    [
+        ("Symbol", "F0F0"),
+        ("Wingdings", "F021"),
+        ("Wingdings 2", "0050"),
+        ("Webdings", "F061"),
+        ("ZapfDingbats", "0034"),
+        ("SymbolMT", "006D"),
+        ("SymbolMT", "00B3"),
+        ("SymbolMT", "00FF"),
+        ("Euclid Symbol", "006D"),
+        ("Monotype Sorts", "006E"),
+        ("", "0041"),
+        ("MT Extra", "006C"),
+        ("House Icons", "F041"),
+        ("Arial", "0007"),
+        ("Arial", "D800"),
+        ("Arial", "FFFE"),
+        ("Arial", "110000"),
+        ("Arial", "-41"),
+        ("Arial", "zz"),
+        ("Arial", ""),
+    ],
+)
+async def test_ad_334_a_symbol_with_no_known_character_is_reported(tmp_path, font, char):
+    """AD-334: Rivals: dropping it in silence; reading the code as a letter."""
+    result = await _project(tmp_path, f"<w:p>{_text('a')}{_symbol(font, char)}{_text('b')}</w:p>")
+    assert result.text == "ab"
+    assert result.projection_limitations == ("symbols_not_extracted",)
+
+
+def test_ad_333_the_symbol_font_agrees_with_adobes_encoding():
+    """AD-333: Every code, against another library's table.
+
+    That table gives Adobe's private codes for the pieces of tall brackets and
+    the second set of marks, which Unicode has since named, and its older
+    choices for Delta, Omega and the angle brackets.
+    """
+    from pypdf._codecs.symbol import _symbol_encoding
+
+    named = {0x44: "\u0394", 0x57: "\u03a9", 0xE1: "\u27e8", 0xF1: "\u27e9"}
+    named |= {0xBD: "\u23d0", 0xBE: "\u23af", 0xF4: "\u23ae"}
+    named |= dict(zip((0xD2, 0xD3, 0xD4, 0xE2, 0xE3, 0xE4), "\u00ae\u00a9\u2122" * 2, strict=True))
+    named |= {code: chr(0x239B + code - 0xE6) for code in range(0xE6, 0xE9)}
+    named |= {code: chr(0x239E + code - 0xF6) for code in range(0xF6, 0xF9)}
+    named |= {code: chr(0x23A1 + code - 0xE9) for code in range(0xE9, 0xEC)}
+    named |= {code: chr(0x23A4 + code - 0xF9) for code in range(0xF9, 0xFC)}
+    named |= {code: chr(0x23A7 + code - 0xEC) for code in range(0xEC, 0xF0)}
+    named |= {code: chr(0x23AB + code - 0xFC) for code in range(0xFC, 0xFF)}
+    unused = {0x60, 0xF0, 0xFF, *range(0x7F, 0xA0)}
+    expected = {
+        code: named.get(code, _symbol_encoding[code])
+        for code in range(0x20, 0x100)
+        if code not in unused
+    }
+    assert expected == docx_adapter._SYMBOL_FONT
+
+
+def test_ad_333_the_wingdings_marks_are_the_ones_named():
+    """AD-333: Every mark, by its Unicode name."""
+    assert {
+        code: unicodedata.name(mark) for code, mark in docx_adapter._WINGDINGS_FONT.items()
+    } == {
+        0x20: "SPACE",
+        0x6C: "BLACK CIRCLE",
+        0x6E: "BLACK SQUARE",
+        0x6F: "WHITE SQUARE",
+        0xA7: "BLACK SMALL SQUARE",
+        0xA8: "WHITE MEDIUM SQUARE",
+        0xDF: "LEFTWARDS ARROW",
+        0xE0: "RIGHTWARDS ARROW",
+        0xE1: "UPWARDS ARROW",
+        0xE2: "DOWNWARDS ARROW",
+        0xFB: "BALLOT X",
+        0xFC: "CHECK MARK",
+        0xFD: "BALLOT BOX WITH X",
+        0xFE: "BALLOT BOX WITH CHECK",
+    }
+
+
+async def test_ad_334_a_deleted_symbol_is_not_reported(tmp_path):
+    """AD-334: What a tracked deletion removed is left out by rule."""
+    gone = _symbol("Webdings", "F04A")
+    result = await _project(
+        tmp_path, f'<w:p>{_text("Kept")}<w:del w:id="1" w:author="A">{gone}</w:del></w:p>'
+    )
+    assert (result.text, result.projection_limitations) == ("Kept", ())
+
+
+@pytest.mark.parametrize(
+    ("body", "char", "limitations"),
+    [
+        ("5 \u03bcg", "F06D", ()),
+        ("5 g", "F06D", ("headers_and_footers_not_extracted",)),
+        ("5 g", "F0F0", ("symbols_not_extracted",)),
+    ],
+    ids=["repeated", "own", "unknown"],
+)
+async def test_ad_335_a_header_is_compared_with_its_symbols(tmp_path, body, char, limitations):
+    """AD-335: Rival: reading "5 g" in the header, which the body then seems to repeat."""
+
+    def header(document):
+        paragraph = document.sections[0].header.paragraphs[0]._p
+        for xml in (_text("5 "), _symbol("Symbol", char), _text("g")):
+            paragraph.append(parse_xml(xml.replace("<w:r>", f"<w:r {W}>", 1)))
+
+    result = await _project(tmp_path, _para(body), setup=header)
+    assert result.projection_limitations == limitations
