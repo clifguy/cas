@@ -158,6 +158,11 @@ _CONFORMANCE_STREAMS: Final[str] = (
 )
 
 KNOWN_TEST_REMOVALS: Final[dict[str, str]] = {
+    "tests/app/test_batch_ingest_service.py::TestPerFileIngestion::"
+    "test_bis_011_abstract_tracking": (
+        "Each document counts by its own status now, not by the configuration; "
+        "test_bis_011_outcome_tracking holds it"
+    ),
     "tests/sage/test_maintenance_beside_running_work.py::"
     "test_a_migration_started_while_the_target_is_resolved_refuses_the_restore": (
         "The migration is the one refused now; "
