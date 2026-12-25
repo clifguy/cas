@@ -758,6 +758,7 @@ UNRESOLVED_IDENTIFIERS: Final[dict[tuple[str, str], dict[str, str]]] = {
     },
     ("sage_core", "update_metadata"): {
         "other_key": "placeholder in a worked example, not a field name",
+        "document_title_not_embedded": "coverage limitation, carried as a string not an enum",
     },
     ("sage_core", "update_vault_config"): {
         "vault_config": "the per-vault YAML file, not a contract node",

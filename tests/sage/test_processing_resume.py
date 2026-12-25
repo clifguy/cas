@@ -225,8 +225,7 @@ async def test_an_edit_during_processing_is_resumed(vault, links, stage, edits, 
     assert await _vectors(vault, document_id) == (2, 2)
     assert await _gaps(vault, document_id) == []
     assert document_id in links
-    # An edit after indexing does not repeat it, so the title waits for a recompute.
-    assert await _title_embedded(vault, document_id) is (stage != "abstract")
+    assert await _title_embedded(vault, document_id)
     assert vault.abstraction.calls == (1 + edits if stage == "abstract" else 1)
     assert document_id not in vault.ingestion._inflight
 
