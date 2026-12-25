@@ -1,0 +1,10 @@
+classification: minor
+category: [caller-adaptation]
+summary: >-
+  restore_vault_source_file answers vault_migration_in_flight (409) while migrate_vault runs on the
+  vault. It was accepted before, and the migration could rebuild passages from the copy being
+  repaired. A retained file is now replaced in one step, so a write cut short leaves the old copy or
+  none. A publish writes the stored document type, lifecycle state and project to both search surfaces.
+for_callers: >-
+  Call again once the migration has returned; detail carries its start_time. A transfer_token already
+  issued redeems again.

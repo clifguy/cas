@@ -28536,6 +28536,49 @@
                 ],
                 "type": "object"
               },
+              "VaultMigrationInFlightError": {
+                "additionalProperties": false,
+                "description": "The refusal envelope for this error code.",
+                "properties": {
+                  "detail": {
+                    "$ref": "#/$defs/VaultMigrationInFlightErrorDetail"
+                  },
+                  "error": {
+                    "const": "vault_migration_in_flight",
+                    "description": "Machine-readable error code selecting this envelope.",
+                    "type": "string"
+                  },
+                  "message": {
+                    "description": "Human-readable error description.",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "error",
+                  "message",
+                  "detail"
+                ],
+                "type": "object"
+              },
+              "VaultMigrationInFlightErrorDetail": {
+                "additionalProperties": false,
+                "description": "Additional context for this refusal.",
+                "properties": {
+                  "start_time": {
+                    "description": "Start time.",
+                    "type": "string"
+                  },
+                  "vault_id": {
+                    "description": "Vault id.",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "vault_id",
+                  "start_time"
+                ],
+                "type": "object"
+              },
               "VaultNotFoundError": {
                 "additionalProperties": false,
                 "description": "The refusal envelope for this error code.",
@@ -28736,6 +28779,7 @@
                 "transfer_not_staged": "#/$defs/TransferNotStagedError",
                 "transfer_token_invalid": "#/$defs/TransferTokenInvalidError",
                 "unknown_parameter": "#/$defs/UnknownParameterError",
+                "vault_migration_in_flight": "#/$defs/VaultMigrationInFlightError",
                 "vault_not_found": "#/$defs/VaultNotFoundError",
                 "vault_source_path_refused": "#/$defs/VaultSourcePathRefusedError",
                 "vault_source_store_refused": "#/$defs/VaultSourceStoreRefusedError",
@@ -28799,6 +28843,9 @@
                 "$ref": "#/$defs/UnknownParameterError"
               },
               {
+                "$ref": "#/$defs/VaultMigrationInFlightError"
+              },
+              {
                 "$ref": "#/$defs/VaultNotFoundError"
               },
               {
@@ -28818,7 +28865,7 @@
           "openWorldHint": false,
           "readOnlyHint": false
         },
-        "description": "Repair a document's retained source file by writing delivered bytes back over it.\n\nThe repair counterpart of ``verify_vault_source_files``. Re-ingesting\ncannot stand in: it would home the document at a second path and\nleave the damaged copy in place. This writes to the path the document\nrecord already names. The target is resolved from the delivered\nbytes' digest, so ``document_id`` is normally unnecessary.\n\nWrites nothing when the retained copy already hashes to its recorded\ndigest, returning ``status: already_intact``. A recorded path that is\na *link*, or that resolves *outside* the vault's source tree, is\nnever reported that way: the write is refused\n(``vault_source_path_refused``). Remove the link or re-point the path,\nthen re-run.\n\n``status: restored`` does not by itself mean the record matches: it\nmatches when ``stored_content_hash`` equals ``expected_content_hash``.\n``record_refreshed`` false means the recorded digest was left alone:\nit follows the store only where the store demonstrably rewrote the\nbytes. ``provenance_verified`` false means nothing on the record could\nconfirm the delivered bytes.\n\nTwo-phase when the server cannot read the caller's filesystem: an\nabsolute ``source`` returns an upload recipe (``status:\nupload_required``), the caller's environment delivers the bytes, and\nthe call is repeated with the recipe's token as ``transfer_token``.\n\nError modes:\n- 400: ``invalid_vault_id``, ``invalid_document_id``, ``invalid_sha256``\n- 400: ``ambiguous_ingest_source``, ``missing_ingest_source``\n- 400: ``restore_source_not_absolute``, ``restore_provenance_mismatch``\n- 400: ``source_digest_mismatch``, ``vault_source_path_refused``\n- ``vault_not_found`` (404)\n- 404: ``document_not_found``, ``source_file_not_found``, ``restore_target_unresolved``\n- 409: ``transfer_not_staged``\n- 410: ``transfer_token_invalid``\n- 500: ``transfer_endpoint_not_configured``\n- 502: ``vault_source_store_refused``\n- 503: ``vault_source_store_unavailable``\n",
+        "description": "Repair a document's retained source file by writing delivered bytes back over it.\n\nThe repair counterpart of ``verify_vault_source_files``. Re-ingesting\ncannot stand in: it would home the document at a second path and\nleave the damaged copy in place. This writes to the path the document\nrecord already names. The target is resolved from the delivered\nbytes' digest, so ``document_id`` is normally unnecessary.\n\nWrites nothing when the retained copy already hashes to its recorded\ndigest, returning ``status: already_intact``. A recorded path that is\na *link*, or that resolves *outside* the vault's source tree, is\nnever reported that way: the write is refused\n(``vault_source_path_refused``). Remove the link or re-point the path,\nthen re-run.\n\n``status: restored`` does not by itself mean the record matches: it\nmatches when ``stored_content_hash`` equals ``expected_content_hash``.\n``record_refreshed`` false means the recorded digest was left alone:\nit follows the store only where the store demonstrably rewrote the\nbytes. ``provenance_verified`` false means nothing on the record could\nconfirm the delivered bytes.\n\nTwo-phase when the server cannot read the caller's filesystem: an\nabsolute ``source`` returns an upload recipe (``status:\nupload_required``), the caller's environment delivers the bytes, and\nthe call is repeated with the recipe's token as ``transfer_token``.\n\nError modes:\n- 400: ``invalid_vault_id``, ``invalid_document_id``, ``invalid_sha256``\n- 400: ``ambiguous_ingest_source``, ``missing_ingest_source``\n- 400: ``restore_source_not_absolute``, ``restore_provenance_mismatch``\n- 400: ``source_digest_mismatch``, ``vault_source_path_refused``\n- ``vault_not_found`` (404)\n- 404: ``document_not_found``, ``source_file_not_found``, ``restore_target_unresolved``\n- 409: ``transfer_not_staged``, ``vault_migration_in_flight``\n- 410: ``transfer_token_invalid``\n- 500: ``transfer_endpoint_not_configured``\n- 502: ``vault_source_store_refused``\n- 503: ``vault_source_store_unavailable``\n",
         "inputSchema": {
           "additionalProperties": false,
           "properties": {

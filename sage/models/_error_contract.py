@@ -2252,6 +2252,7 @@ SCHEMAS = json.loads(
         "transfer_not_staged",
         "transfer_token_invalid",
         "unknown_parameter",
+        "vault_migration_in_flight",
         "vault_not_found",
         "vault_source_path_refused",
         "vault_source_store_refused",

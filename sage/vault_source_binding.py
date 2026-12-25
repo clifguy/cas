@@ -17,6 +17,7 @@ imports it back.
 
 from __future__ import annotations
 
+import contextlib
 import ctypes
 import ctypes.util
 import errno
@@ -28,6 +29,7 @@ import shutil
 import stat
 import sys
 import time
+import uuid
 from abc import ABC, abstractmethod
 from collections.abc import Iterator
 from pathlib import Path, PurePosixPath
@@ -246,6 +248,34 @@ def _ensure_directory(directory: Path, display: str) -> None:
             f"refusing to write under {display!r}: something that is not a "
             f"directory sits at that path."
         ) from exc
+
+
+def _clear_user_lock(path: Path) -> None:
+    """Clear the macOS user lock (``UF_IMMUTABLE``, ``UF_APPEND``) from a file.
+
+    ``shutil.copy2`` copies it from a locked source, and a locked file can be
+    neither renamed nor unlinked. No-op where files carry no such flags.
+    """
+    flags = getattr(os.lstat(path), "st_flags", 0)
+    if flags & (stat.UF_IMMUTABLE | stat.UF_APPEND):
+        os.chflags(path, flags & ~(stat.UF_IMMUTABLE | stat.UF_APPEND))
+
+
+@contextlib.contextmanager
+def _placed_whole(dest: Path) -> Iterator[Path]:
+    """Yield a temporary name beside ``dest``, and move it to ``dest`` at the end.
+
+    ``dest`` is therefore the complete new file or what was there before. When
+    the block raises, the temporary file is removed and ``dest`` is untouched.
+    The name is hidden so a directory listing passes over it; a process killed
+    in mid-write can leave one behind.
+    """
+    staged = dest.with_name(f".{uuid.uuid4().hex}.partial")
+    try:
+        yield staged
+        os.replace(staged, dest)
+    finally:
+        staged.unlink(missing_ok=True)
 
 
 def _disambiguation_token(canonical_hash: str) -> str:
@@ -821,10 +851,12 @@ class FilesystemVaultSourceStore(VaultSourceStore):
         resolve_and_assert_within_root(dest, storage_root, display=vault_relative)
 
         if not reuse:
-            shutil.copy2(source_path, dest)
-            # Strip UI-layer invisibility markers that shutil.copy2 may have
-            # propagated from an agent's temp source (CAS-ADR-016).
-            _strip_ui_invisibility(dest)
+            with _placed_whole(dest) as staged:
+                shutil.copy2(source_path, staged)
+                _clear_user_lock(staged)
+                # Strip UI-layer invisibility markers that shutil.copy2 may have
+                # propagated from an agent's temp source (CAS-ADR-016).
+                _strip_ui_invisibility(staged)
         return vault_relative
 
     def write_source(
@@ -842,33 +874,29 @@ class FilesystemVaultSourceStore(VaultSourceStore):
         # that it stays inside the tree this vault's sources live in.
         dest = resolve_and_assert_within_root(dest, storage_root, display=source_path)
         # A delivered file that *is* the retained copy -- its own path, or a
-        # link to it -- is refused before anything is opened. The streaming
-        # write below truncates the destination before it has read the source,
-        # and on a shared inode that would empty the copy and report the empty
-        # digest as what was written; there are no bytes anywhere else to
-        # recover it from. Compared by inode, not by spelling, so a link
-        # outside the tree pointing at the copy is caught with it.
+        # link to it -- is refused before anything is opened: writing a copy
+        # over itself repairs nothing and would report success. Compared by
+        # inode, not by spelling, so a link outside the tree pointing at the
+        # copy is caught with it.
         if dest.exists() and source_file.exists() and os.path.samefile(source_file, dest):
             raise VaultRootEscapeError(
                 f"refusing to write {source_path!r}: the delivered file is the "
                 "retained copy itself."
             )
         _ensure_directory(dest.parent, str(PurePosixPath(source_path).parent))
-        # One pass: the delivered file is streamed into place and digested as
-        # it goes by, so it is never held whole and the destination is never
-        # read back. This binding stores what it is handed, so the digest of
-        # the bytes in flight is the digest of the copy at rest. The source is
-        # opened before the destination is truncated, so a missing source
-        # leaves the existing copy as it was -- and a source that is the
-        # destination never reaches this point at all.
+        # One pass: the delivered file is streamed to its temporary name and
+        # digested as it goes by, so it is never held whole and never read
+        # back. This binding stores what it is handed, so the digest of the
+        # bytes in flight is the digest of the copy at rest.
         digest = hashlib.sha256()
-        with source_file.open("rb") as incoming, dest.open("wb") as outgoing:
-            for chunk in iter(lambda: incoming.read(_SOURCE_CHUNK_BYTES), b""):
-                digest.update(chunk)
-                outgoing.write(chunk)
-        # Same CAS-ADR-016 sanitization ``retain_source`` applies: a restored
-        # copy must be no more UI-visible-or-hidden than a freshly retained one.
-        _strip_ui_invisibility(dest)
+        with _placed_whole(dest) as staged:
+            with source_file.open("rb") as incoming, staged.open("xb") as outgoing:
+                for chunk in iter(lambda: incoming.read(_SOURCE_CHUNK_BYTES), b""):
+                    digest.update(chunk)
+                    outgoing.write(chunk)
+            # Same CAS-ADR-016 sanitization ``retain_source`` applies: a restored
+            # copy must be no more UI-visible-or-hidden than a freshly retained one.
+            _strip_ui_invisibility(staged)
         return f"sha256:{digest.hexdigest()}"
 
     def source_exists(self, vault_id: str, storage_root: Path, source_path: str) -> bool:

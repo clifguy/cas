@@ -1095,7 +1095,7 @@ class PostgresContentStore(ContentStore):
         ):
             cur = await conn.execute(
                 "SELECT processing_coverage, source_content_hash, embedding_accounting, "
-                "semantic_abstract "
+                "semantic_abstract, doc_type, lifecycle_status, project "
                 "FROM documents "
                 "WHERE id = %s AND "
                 "COALESCE((processing_coverage->>'attempt')::bigint, 0) = %s AND "
@@ -1105,6 +1105,10 @@ class PostgresContentStore(ContentStore):
             row = await cur.fetchone()
             if row is None or (text_repair and row[3] != expected_abstract):
                 return False
+            # Both search surfaces carry the stored document's filter columns,
+            # not the caller's copies, which may be older than this lock.
+            for written in (*(chunks or ()), *((surface,) if surface is not None else ())):
+                written.doc_type, written.lifecycle_status, written.project = row[4:7]
             if abstraction_quality is not None:
                 from sage.models.abstraction_evidence import validate_quality_publication
 

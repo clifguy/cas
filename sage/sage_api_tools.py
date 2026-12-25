@@ -2884,7 +2884,7 @@ def register_sage_tools(
         - 400: ``source_digest_mismatch``, ``vault_source_path_refused``
         - ``vault_not_found`` (404)
         - 404: ``document_not_found``, ``source_file_not_found``, ``restore_target_unresolved``
-        - 409: ``transfer_not_staged``
+        - 409: ``transfer_not_staged``, ``vault_migration_in_flight``
         - 410: ``transfer_token_invalid``
         - 500: ``transfer_endpoint_not_configured``
         - 502: ``vault_source_store_refused``

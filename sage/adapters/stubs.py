@@ -228,6 +228,10 @@ class StubContentStore(ContentStore):
                 != canonical_configuration_hash(identity.model_dump(mode="json"))
             ):
                 raise EmbeddingScopeChangedError
+        for written in (*(chunks or ()), *((surface,) if surface is not None else ())):
+            written.doc_type = doc.doc_type
+            written.lifecycle_status = doc.lifecycle_status
+            written.project = doc.project
         if surface is not None and surface.embedding is None:
             previous = self._surfaces.get(document_id)
             if previous is not None and previous.embedding is not None:

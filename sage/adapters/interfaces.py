@@ -382,6 +382,8 @@ class ContentStore(ABC):
         evidence or generation, and refuses a stale text/attempt snapshot.
         With expected_version_token, a document whose version is no longer that
         one is refused as a stale attempt is.
+        Passages and surface are written with the document type, lifecycle state
+        and project the stored document has at publication, not the caller's.
         """
         raise NotImplementedError
 

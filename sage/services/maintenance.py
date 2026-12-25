@@ -1087,6 +1087,8 @@ class MaintenanceService:
             SourceFileNotFoundError: no readable file at the resolved path.
             SourceDigestMismatchError: ``sha256`` was supplied and the
                 delivered bytes have another digest.
+            VaultMigrationInFlightError: ``migrate_vault`` is running on this
+                vault. Nothing was written, and a token redeems again.
         """
         with caller_local_delivery(
             self._vault_id,
@@ -1182,6 +1184,11 @@ class MaintenanceService:
         doc, provenance_verified = await self._resolve_restore_target(delivered_hash, document_id)
         storage_root = self._storage_root()
         store = self._vault_source_store()
+
+        # A migration rebuilds passages from the retained copies. Nothing awaits
+        # between this check and the write, so none can start in between.
+        if self._ingestion is not None:
+            self._ingestion.refuse_during_migration()
 
         # A restore reads the retained copy before it decides whether to write
         # at all, and a refusal on that read is the same upstream fact to the

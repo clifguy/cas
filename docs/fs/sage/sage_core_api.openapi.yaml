@@ -4379,6 +4379,11 @@ paths:
           description: >-
             `transfer_not_staged`: `transfer_token` names a transfer whose
             bytes have not been delivered to the upload endpoint yet.
+
+
+            `vault_migration_in_flight`: `migrate_vault` is running on this
+            vault. Detail carries `vault_id` and the migration's ISO 8601
+            `start_time`; retry once it has returned.
           content:
             application/json:
               schema:
@@ -17095,6 +17100,7 @@ components:
         - transfer_not_staged
         - transfer_token_invalid
         - unknown_parameter
+        - vault_migration_in_flight
         - vault_not_found
         - vault_source_path_refused
         - vault_source_store_refused

@@ -337,7 +337,10 @@ async def verify_vault_source_files(
             "model": ErrorResponse,
             "description": (
                 "`transfer_not_staged`: `transfer_token` names a transfer whose "
-                "bytes have not been delivered to the upload endpoint yet."
+                "bytes have not been delivered to the upload endpoint yet.\n\n"
+                "`vault_migration_in_flight`: `migrate_vault` is running on this "
+                "vault. Detail carries `vault_id` and the migration's ISO 8601 "
+                "`start_time`; retry once it has returned."
             ),
         },
         410: {
