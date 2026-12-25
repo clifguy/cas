@@ -968,6 +968,24 @@ class NaturalKeyConflict(Exception):
         self.edge_type = edge_type
 
 
+class ContentAlreadyHeld(Exception):
+    """An insert asked to be the only holder of its content, and it is not.
+
+    Raised inside the insert's own transaction, before it writes anything, so
+    nothing the insert carried is stored. ``existing_document_id`` is one
+    document that holds the content and ``matched_hash_field`` the digest column
+    it was found under. Backend-neutral by design, like ``NaturalKeyConflict``.
+    """
+
+    def __init__(
+        self, content_hash: str, existing_document_id: str, matched_hash_field: str
+    ) -> None:
+        super().__init__(f"{content_hash} is already held by document {existing_document_id!r}")
+        self.content_hash = content_hash
+        self.existing_document_id = existing_document_id
+        self.matched_hash_field = matched_hash_field
+
+
 class EdgeTypeNotDefined(Exception):
     """The edge type or the (type, policy) pair has no definition."""
 

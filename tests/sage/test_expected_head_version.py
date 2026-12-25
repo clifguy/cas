@@ -407,11 +407,17 @@ async def _race_two_supersedes(
         edge: Edge,
         *,
         processing_stage: str | None = None,
+        **options: bool,
     ) -> tuple[Document, Document]:
         # This observation is before the real transaction, not after its result.
         assert set(initial_reads) == set(contenders.values())
         result = await original_insert(
-            new_doc, predecessor_id, predecessor_updates, edge, processing_stage=processing_stage
+            new_doc,
+            predecessor_id,
+            predecessor_updates,
+            edge,
+            processing_stage=processing_stage,
+            **options,
         )
         commits.append(result[0].id)
         return result
@@ -516,12 +522,18 @@ async def test_parallel_late_predecessor_read_rejects_not_active(
         edge: Edge,
         *,
         processing_stage: str | None = None,
+        **options: bool,
     ) -> tuple[Document, Document]:
         first_at_insert.set()
         await late_waiting.wait()
         assert late_waiting.is_set(), "commit started before the late contender arrived"
         result = await original_insert(
-            new_doc, predecessor_id, predecessor_updates, edge, processing_stage=processing_stage
+            new_doc,
+            predecessor_id,
+            predecessor_updates,
+            edge,
+            processing_stage=processing_stage,
+            **options,
         )
         commits.append(result[0].id)
         ordering.append("committed")
