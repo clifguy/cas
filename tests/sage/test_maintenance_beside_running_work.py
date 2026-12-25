@@ -27,7 +27,7 @@ from sage.services.lifecycle import LifecycleService
 from sage.services.maintenance import MaintenanceService
 from sage.storage.locks import DocumentLockManager
 from scripts.reproject_active_documents import reproject_vault_with_services
-from tests.helpers.pipeline_wait import await_pipeline_idle
+from tests.helpers.pipeline_wait import await_pipeline_idle, drain_abstraction_queue
 from tests.helpers.writer_schedules import Seam, outcome
 from tests.sage.maintenance.conftest import StubAuditSink
 from tests.sage.maintenance.test_delete_vault_cloud import (
@@ -99,7 +99,7 @@ async def _embedding_in_progress(vault, tmp_path):  # noqa: F811
 
 
 async def _settled(vault, document_id):  # noqa: F811
-    await vault.ingestion._abstraction_queue.join()
+    await drain_abstraction_queue(vault.ingestion)
     await await_pipeline_idle(vault.graph_store, document_id, service=vault.ingestion)
     doc = await vault.graph_store.get_document(document_id)
     chunks = await vault.store.get_all_chunks(document_id)
@@ -528,7 +528,7 @@ async def test_passages_published_between_the_removals_do_not_stay(
 
 
 @pytest.mark.parametrize("snapshot", ["true", "false"])
-def test_a_cloud_deletion_archives_its_audit_record_and_receipt(monkeypatch, snapshot):
+def test_a_cloud_deletion_archives_its_audit_record_and_receipt(monkeypatch, capsys, snapshot):
     _clear_env(monkeypatch)
     provisioner = _FakeProvisioner()
     _patch_resolvers(monkeypatch, source_store=_FakeSourceStore(), provisioner=provisioner)
@@ -563,3 +563,5 @@ def test_a_cloud_deletion_archives_its_audit_record_and_receipt(monkeypatch, sna
     assert cloud.main() == 0
     assert archived["deletion_audit.jsonl"] == [], "archived before anything is destroyed"
     assert archived["receipt.json"] == ["cas_smoke"]
+    [done] = [line for line in capsys.readouterr().out.splitlines() if "delete complete" in line]
+    assert "_teardown_archives/" in done, "the archived receipt, not the job's own copy"

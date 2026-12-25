@@ -225,14 +225,14 @@ async def run_sweep(
     """Dispatch reabstraction for the documents in ``worklist`` and report.
 
     Each document is read again at its turn. One that is still being processed
-    is reported with its status as a failed dispatch and left alone. A document
-    whose processing starts between that read and the dispatch is still taken
-    over. The others are dispatched, then polled to a terminal status. A dispatch
-    that raises and a document that settles anywhere other than
-    ``abstraction_complete`` are both recorded as failures and the sweep
-    continues to the next document. Two documents in a row that do not settle
-    in time mean the worker itself has stalled: the sweep then ends, says how
-    many documents it did not dispatch, and reports the rest.
+    is reported with its status as a failed dispatch and left alone. An abstract
+    another process starts between that read and the dispatch is still taken
+    over; unfinished indexing is refused. The others are dispatched, then polled
+    to a terminal status. A dispatch that raises and a document that settles
+    anywhere other than ``abstraction_complete`` are both recorded as failures
+    and the sweep continues to the next document. Two documents in a row that do
+    not settle in time mean the worker itself has stalled: the sweep then ends,
+    says how many documents it did not dispatch, and reports the rest.
 
     ``reason`` is recorded on each document as the decision to process it again,
     and opens one fresh abstract allowance for it. Without one, a document whose

@@ -18,10 +18,11 @@ Safeguards (SAGE No-Delete Invariant; CAS-ADR-029):
   on either refuses the batch.
 - Per-member cascade is the same graph-footprint + content removal as
   ``purge_document``. The audit record is written **before** each member's
-  removal. Members are removed oldest first and the head last; on a per-member
-  failure the loop halts, older members stay deleted with audit records, and the
-  same command run again finds from the same head the members whose row is still
-  there. The failing member is one of them unless only its last step failed.
+  removal. Members are removed in the reverse of the listed order, so the head
+  goes last; on a per-member failure the loop halts, the members already removed
+  stay deleted with audit records, and the same command run again finds from the
+  same head the members whose row is still there. The failing member is one of
+  them unless only its last step failed.
 - Each invocation generates a UUID ``chain_id`` shared across every audit entry
   from the same run, distinct from ``batch_id``.
 
@@ -183,7 +184,7 @@ async def purge_chain(
                 left = "no member is left to purge."
             print(
                 f"error: chain purge halted on member {doc_id!r}: {result.error}. "
-                f"Older members are already purged and audit-logged; {left}",
+                f"Members removed before it are already purged and audit-logged; {left}",
                 file=sys.stderr,
             )
             return 4
