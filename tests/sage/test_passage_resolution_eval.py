@@ -1142,3 +1142,119 @@ def test_report_keeps_each_modes_scores_and_verdict_separate() -> None:
     text = render_report([saved])
     assert "- small, semantic: **adopt**" in text
     assert "- small, hybrid: **retain**" in text
+    for arm in ("small", "two_level"):
+        for mode in ("semantic", "hybrid"):
+            verdict = "retain" if (arm, mode) == ("small", "hybrid") else "adopt"
+            assert f"- {arm}, {mode}: **{verdict}**" in text
+    for i, mode in enumerate(
+        ("semantic", "hybrid", "service_semantic", "service_hybrid", "budgeted")
+    ):
+        mean = 0.7 - 0.1 * i
+        assert (
+            f"| {mode} | two_level | detail | 4 | 0.000 | 1.000 | {mean:.3f} | "
+            f"{mean - 0.4 - 0.01 * i:+.3f} (" in text
+        )
+
+
+async def test_budget_drops_the_winning_passage_in_all_arms(
+    pg_dsn: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from scripts import evaluate_passage_resolution as ev
+
+    cache = vocabulary_cache(tmp_path / "cache")
+    # Each distinct section costs 1500 tokens. Five fit, the sixth answers.
+    texts = [
+        ("harbour walk" if i == 5 else "kitchen repair") + " " + (str(i) + " ") * 1498
+        for i in range(12)
+    ]
+    rival = "harbour boats"
+    sections = [Section("long", i, "", (text,)) for i, text in enumerate(texts)]
+    sections.append(Section("short", 0, "", (rival,)))
+    corpus = Corpus("synthetic", sections, titles={"long": "Long", "short": "Short"})
+    monkeypatch.setattr(ev, "synthetic_corpus", lambda cache: corpus)
+    q, approval, frozen = [tmp_path / n for n in ("queries", "approval", "frozen")]
+    row = dict(
+        id="q",
+        type="detail",
+        query="harbour walk",
+        target="long",
+        target_section=5,
+        split="held_out",
+    )
+    q.write_text(json.dumps({"queries": [row]}))
+    approve_queries(q, approval, "reviewer")
+    frozen.write_text(
+        json.dumps({"query_files": [ev._digest(q)], "spec": {"kind": "paragraph", "size": 2}})
+    )
+    args = argparse.Namespace(
+        queries=q, approval=approval, frozen=frozen, split="held_out", scratch_dsn=pg_dsn, repeats=1
+    )
+    result = await run_evaluate(args, cache)
+    fraction = (sum(map(len, texts[:5])) + len(rival)) / (sum(map(len, texts)) + len(rival))
+    for arm in ARMS:
+        assert result["units"][arm]["budgeted_vectors"] == 6
+        assert result["units"][arm]["budget_coverage"] == pytest.approx(fraction)
+        assert result["rankings"][arm]["semantic"]["q"] == ["long", "short"]
+        assert result["rankings"][arm]["budgeted"]["q"] == ["short", "long"]
+        assert result["scores"][arm]["budgeted"]["q"]["rr"] == 0.5
+
+
+@pytest.mark.parametrize("near", [True, False], ids=["store-tie", "duplicate-vector"])
+async def test_retained_vectors_and_order_match_source_rows(
+    pg_dsn: str, tmp_path: Path, near: bool
+) -> None:
+    from sage.adapters.content_store_postgres import PostgresContentStore
+    from scripts import evaluate_passage_resolution as ev
+
+    cache = vocabulary_cache(tmp_path / "c")
+    schema = "sage_test_passres_ordinal"
+    corpus = Corpus(
+        "synthetic", [Section(d, 0, "", ("walk",)) for d in "az"], titles={d: d for d in "az"}
+    )
+    names = sorted(ev.synthetic_id(d) for d in "az")
+    if near:
+        cache.provider.vector = lambda text: np.eye(1, 768, dtype=np.float32)[0]
+    q = cache.provider.vector("walk")
+    first = q.copy()
+    if near:
+        first[1] = 0.0001
+    else:
+        first += 0.01 * cache.provider.vector("other")
+        first /= np.linalg.norm(first)
+    async with disposable_schema(pg_dsn, schema) as pool:
+        await seed_synthetic(pool, corpus)
+        async with pool.connection() as conn:
+            for name, vector in zip(names, [first, q], strict=True):
+                await conn.execute(
+                    "UPDATE chunks SET embedding=%s::vector WHERE document_id=%s",
+                    (str(vector.tolist()), name),
+                )
+        rows = await PostgresContentStore(pool).search_semantic(q.tolist(), 2)
+        assert [r.document_id for r in rows] == (names if near else names[::-1])
+        args = argparse.Namespace(live_dsn=pg_dsn, scratch_dsn=pg_dsn, states=["active"])
+        source = await ev.load_corpus(schema, args, cache)
+        for arm in ARMS:
+            index = ev.index_for(source, arm, SmallSpec("paragraph", 1), cache)
+            assert np.array_equal(index.vectors, np.stack([first, q]))
+            for candidate in (index, ev.subset(index, [0, 1], source)):
+                ranked = candidate.rank(q, 2)
+                assert [r.document_id for r in ranked] == [r.document_id for r in rows]
+                assert [r.score for r in ranked] == pytest.approx(
+                    [r.score for r in rows], abs=1e-12
+                )
+        assert cache.embedded == 0
+        assert np.array_equal(cache.embed(["walk"])[0], q)
+        assert cache.embedded == 1
+
+
+def test_store_metric_keeps_position_over_batches(pg_dsn: str) -> None:
+    from scripts.evaluate_passage_resolution import _store_cosines
+
+    rows = np.zeros((259, 768), np.float32)
+    rows[:, 0] = 1
+    rows[255, 0] = -1
+    rows[256, 0] = 0
+    rows[257, 1] = 1
+    scores = _store_cosines(pg_dsn, rows, rows[0])
+    assert len(scores) == 259
+    assert scores[254:].tolist() == pytest.approx([1.0, -1.0, -np.inf, 2**-0.5, 1.0])

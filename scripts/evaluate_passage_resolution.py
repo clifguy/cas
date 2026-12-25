@@ -14,6 +14,7 @@ from collections.abc import AsyncIterator, Callable, Iterable, Sequence
 from contextlib import asynccontextmanager, nullcontext
 from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime, timezone
+from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -262,8 +263,27 @@ def _cosines(rows: np.ndarray, query: np.ndarray) -> np.ndarray:
     return scores
 
 
+def _store_cosines(dsn: str, rows: np.ndarray, query: np.ndarray) -> np.ndarray:
+    """Ask the disposable store for its own arithmetic, even during tuning."""
+    scores = []
+    with psycopg.connect(dsn, options="-c default_transaction_read_only=on") as conn:
+        for start in range(0, len(rows), 256):
+            batch = [str(v.tolist()) for v in rows[start : start + 256]]
+            result = conn.execute(
+                "SELECT 1 - (item::vector <=> %s::vector)"
+                " FROM unnest(%s::text[]) WITH ORDINALITY AS t(item, position)"
+                " ORDER BY position",
+                (str(query.tolist()), batch),
+            )
+            scores.extend(value if np.isfinite(value) else -np.inf for (value,) in result)
+    return np.asarray(scores, dtype=float)
+
+
+Metric = Callable[[np.ndarray, np.ndarray], np.ndarray]
+
+
 class Index:
-    """Exact document ranking over one arm, equal to the store's semantic search.
+    """Rank one arm using pgvector for private runs and NumPy for the public control.
 
     Each document takes its best cosine similarity across its units and, where
     given, its document-level vector. Ties fall to the document id and then to
@@ -276,7 +296,9 @@ class Index:
         vectors: np.ndarray,
         parents: dict[tuple[str, int], Section],
         surfaces: dict[str, np.ndarray] | None = None,
+        metric: Metric = _cosines,
     ) -> None:
+        self.metric = metric
         self.units = units
         self.parents = parents
         surfaces = surfaces or {}
@@ -291,7 +313,7 @@ class Index:
     def rank(
         self, query: np.ndarray, limit: int, section_weight: float | None = None
     ) -> list[Ranked]:
-        scores = _cosines(self.vectors, query)
+        scores = self.metric(self.vectors, query)
         if section_weight is not None:
             n = len(self.units)
             whole = np.full(self.section_count, -np.inf)
@@ -518,9 +540,6 @@ class VectorCache:
             found.update((key, np.frombuffer(value, np.float32)) for key, value in rows)
         return found
 
-    def seed(self, texts: list[str], vectors: list[np.ndarray]) -> None:
-        self._write([hashlib.sha256(t.encode()).digest() for t in texts], vectors)
-
     def _write(self, keys: list[bytes], vectors: Iterable[np.ndarray]) -> None:
         rows = [(k, np.asarray(v, np.float32).tobytes()) for k, v in zip(keys, vectors)]  # noqa: B905
         self._db.executemany("INSERT OR IGNORE INTO vectors VALUES (?, ?)", rows)
@@ -581,6 +600,8 @@ class Corpus:
     unembedded: int = 0
     stored_agreement: float | None = None
     stored_checks: dict = field(default_factory=dict)
+    retained: dict[tuple[str, int, int], np.ndarray] = field(default_factory=dict, repr=False)
+    metric: Metric = field(default=_cosines, repr=False)
 
     @property
     def parents(self) -> dict[tuple[str, int], Section]:
@@ -670,32 +691,37 @@ async def read_vault(
             )
         ).fetchall()
     by_document: dict[str, list[Chunk]] = defaultdict(list)
-    held: dict[str, np.ndarray] = {}
+    held: dict[tuple[str, int, int], np.ndarray] = {}
+    offsets: Counter = Counter()
     passages = []
     for document_id, heading, content, index, section, vector, authored in rows:
         if authored is not None and (authored != content or not authored):
             raise ValueError("unsupported non-contiguous projection")
         if not content:
             continue
-        by_document[document_id].append(
-            Chunk(document_id, heading, content, chunk_index=index, section_index=section)
-        )
+        chunk = Chunk(document_id, heading, content, chunk_index=index, section_index=section)
+        by_document[document_id].append(chunk)
+        key = (document_id, chunk.section_key)
         if vector is not None:
-            text = embedding_input(heading, content)
-            held[text] = _vector(vector)
-            passages.append((text, held[text]))
+            position = (*key, offsets[key])
+            held[position] = _vector(vector)
+            passages.append((embedding_input(heading, content), held[position]))
+        offsets[key] += len(content)
     sections = [
         Section(document_id, group[0].section_key, group[0].heading_path, pieces)
         for document_id, chunks in by_document.items()
         for group in group_sections(chunks)
         if (pieces := tuple(c.content for c in group if c.content))
     ]
+    if len({s.key for s in sections}) != len(sections):
+        raise ValueError("non-contiguous section identity")
     corpus = Corpus(
         vault,
         sections,
         {doc: _vector(v) for doc, v, _, _ in surfaces},
         {row[0]: row[1] for row in documents},
         {row[0]: row[2] for row in documents},
+        retained=held,
         unembedded=sum(1 for row in rows if row[2] and row[5] is None),
     )
     # Validate every row, including duplicate passage texts, before seeding.
@@ -724,7 +750,6 @@ async def read_vault(
         if minimum is not None:
             minima.append(minimum)
     corpus.stored_agreement = min(minima, default=None)
-    cache.seed(list(held), list(held.values()))
     return corpus
 
 
@@ -757,7 +782,9 @@ def ingestion_sections(
 async def load_corpus(name: str, args: argparse.Namespace, cache: VectorCache) -> Corpus:
     if name == "synthetic":
         return synthetic_corpus(cache)
-    return await read_vault(args.live_dsn, name, cache, args.states)
+    corpus = await read_vault(args.live_dsn, name, cache, args.states)
+    corpus.metric = partial(_store_cosines, args.scratch_dsn)
+    return corpus
 
 
 def scoreable(queries: Sequence[Query], corpus: Corpus) -> tuple[list[Query], list[str]]:
@@ -781,14 +808,29 @@ def scoreable(queries: Sequence[Query], corpus: Corpus) -> tuple[list[Query], li
 
 def index_for(corpus: Corpus, arm: str, spec: SmallSpec, cache: VectorCache) -> Index:
     units = build_arm(arm, corpus.sections, spec, cache.count, cache.bound)
-    vectors = cache.embed([u.input for u in units])
-    return Index(units, vectors, corpus.parents, corpus.surfaces)
+    # A retained vector belongs to one source span. Only newly generated
+    # evidence shares the text cache with other fresh embeddings.
+    vectors = np.empty((len(units), cache.provider.dimensions), dtype=np.float32)
+    missing = []
+    for i, u in enumerate(units):
+        stored = corpus.retained.get((*u.section_key, u.start)) if u.level == "section" else None
+        if stored is None:
+            missing.append(i)
+        else:
+            vectors[i] = stored
+    if missing:
+        vectors[missing] = cache.embed([units[i].input for i in missing])
+    return Index(units, vectors, corpus.parents, corpus.surfaces, corpus.metric)
 
 
 def subset(index: Index, keep: Sequence[int], corpus: Corpus) -> Index:
     keep = list(keep)
     return Index(
-        [index.units[i] for i in keep], index.vectors[keep], corpus.parents, corpus.surfaces
+        [index.units[i] for i in keep],
+        index.vectors[keep],
+        corpus.parents,
+        corpus.surfaces,
+        index.metric,
     )
 
 
@@ -1023,7 +1065,7 @@ def prevalence(
         wins = bool(top and top[0].document_id == query.target)
         mine = None
         if query.id in alone:
-            value = _cosines(alone[query.id][None, :], vectors[query.id])[0]
+            value = index.metric(alone[query.id][None, :], vectors[query.id])[0]
             if np.isfinite(value):
                 mine = float(value)
         diluted = None

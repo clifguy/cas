@@ -94,6 +94,8 @@ def scratch() -> Iterator[str]:
                     with psycopg.connect(dsn) as conn:
                         if conn.execute("SHOW data_directory").fetchone() != (str(data),):
                             raise RuntimeError("wrong server")
+                        # Private tuning uses the same cosine operator as stored search.
+                        conn.execute("CREATE EXTENSION IF NOT EXISTS vector")
                     break
                 except psycopg.OperationalError:
                     time.sleep(0.1)

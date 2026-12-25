@@ -271,3 +271,38 @@ def test_synthetic_leaves_no_files(monkeypatch: pytest.MonkeyPatch, tmp_path: Pa
     result = command("synthetic")
     assert result.returncode == 0 and json.loads(result.stdout)["baseline"]["all"]["n"] == 36
     assert not list(tmp_path.iterdir())
+
+
+@pytest.mark.parametrize("matches", [True, False])
+def test_enable_vector_only_on_the_new_server(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, matches: bool
+) -> None:
+    from unittest.mock import MagicMock
+
+    from scripts import passage_resolution_private as private
+
+    folder = tmp_path / "run"
+    folder.mkdir()
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(private.tempfile, "mkdtemp", lambda **kwargs: "run")
+    monkeypatch.setattr(private.subprocess, "run", MagicMock())
+    server = MagicMock()
+    server.poll.side_effect = [None, None, 0]
+    monkeypatch.setattr(private.subprocess, "Popen", MagicMock(return_value=server))
+    connect = MagicMock()
+    monkeypatch.setattr(private.psycopg, "connect", connect)
+    conn = connect.return_value.__enter__.return_value
+    conn.execute.return_value.fetchone.return_value = ("run/data" if matches else "other",)
+    if matches:
+        with private.scratch() as dsn:
+            assert connect.call_args.args == (dsn,)
+            assert [c.args[0] for c in conn.execute.call_args_list] == [
+                "SHOW data_directory",
+                "CREATE EXTENSION IF NOT EXISTS vector",
+            ]
+    else:
+        with pytest.raises(RuntimeError, match="wrong server"), private.scratch():
+            pytest.fail("unexpected database")
+        conn.execute.assert_called_once_with("SHOW data_directory")
+    server.wait.assert_called_once_with(timeout=30)
+    assert not folder.exists()

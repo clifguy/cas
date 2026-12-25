@@ -62,7 +62,11 @@ query still counts toward retrieval metrics.
 
 A new temporary PostgreSQL instance runs with a
 private Unix socket and no TCP listener. The harness accepts no writable
-connection setting. It copies selected rows into this disposable store, tunes
+connection setting. Tuning, answer comparisons and the budgeted and capped
+rankings use this local server's pgvector cosine operator. Stored passage
+vectors stay attached to their source positions. Only fresh embeddings
+share the text cache. Allow time for repeated batches of vector comparisons.
+The harness copies selected rows into this disposable store, tunes
 on the tuning split, freezes the settings, and scores held-out queries.
 Treat everything in `run` as private, including logs, source metadata, query
 text, scores, counts, cache, report and checksums. Verify a successful exit
