@@ -98,6 +98,7 @@ def _doc(document_id: str) -> Document:
         last_modified_by="t",
         updated_at=now,
         doc_type="ticket",
+        project="CAS",
         pipeline_status=PipelineStatus.ABSTRACTION_COMPLETE,
     )
 
