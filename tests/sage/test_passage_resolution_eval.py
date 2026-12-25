@@ -19,6 +19,7 @@ import subprocess
 import sys
 import tempfile
 from collections import Counter
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -282,6 +283,9 @@ def test_metrics_match_hand_worked_rankings_including_a_missing_target() -> None
         "q2": [f"x{i}" for i in range(10)] + ["t"],
         "q3": ["x", "y"],
     }
+    for position, expected in [(50, 0.02), (51, 0.0)]:
+        order = [f"x{i}" for i in range(position - 1)] + ["t"]
+        assert quality(q[:1], {"q0": order})["q0"]["rr"] == expected
     scores = quality(q, rankings)
 
     assert [scores[f"q{i}"]["rr"] for i in range(4)] == pytest.approx([1, 0.5, 1 / 11, 0])
@@ -625,7 +629,8 @@ async def test_a_disposable_source_is_evaluated_and_reported(
             async with pool.connection() as conn:
                 await conn.execute(
                     "UPDATE document_surface SET matchable='garden', authored_embedding=true,"
-                    " embedding=%s::vector WHERE document_id=%s",
+                    " embedding=%s::vector"
+                    " WHERE document_id=%s",
                     (str(vector.tolist()), ids["three"]),
                 )
 
@@ -653,6 +658,11 @@ async def test_a_disposable_source_is_evaluated_and_reported(
             queries=queries, approval=approval, frozen=frozen, split="held_out", **shared
         )
         result = await run_evaluate(args, cache)
+        frozen.write_text(json.dumps(tuned | {"spec": {"kind": "paragraph", "size": 512}}))
+        coarse = await run_evaluate(args, cache)
+        assert coarse["spec"]["size"] == 512
+        assert coarse["scores"]["small"]["semantic"]["h1"]["rr"] < 1
+        assert coarse["units"]["small"]["vectors"] < result["units"]["small"]["vectors"]
 
         if os.environ.get("PASSAGE_TEST_LOCAL_CLUSTER") == "1":
             with tempfile.TemporaryDirectory(dir=Path(os.environ["PASSAGE_TEST_ROOT"])) as folder:
@@ -721,6 +731,18 @@ sys.exit(ev.main())
             # Statistics are gathered for the run's own schemas and no others.
             assert await analyzed.fetchone() == (0,)
             other = str((np.ones(768) / 768**0.5).tolist())
+            await conn.execute("DELETE FROM chunks WHERE document_id=%s", (ids["three"],))
+        await set_surface("garden")
+        async with pool.connection() as conn:
+            await conn.execute(
+                "UPDATE document_surface SET matchable='a harbour walk', embedding=%s::vector"
+                " WHERE document_id=%s",
+                (str(cache.provider.vector("a harbour walk").tolist()), ids["three"]),
+            )
+        title_only = await run_evaluate(args, cache)
+        assert title_only["rankings"]["baseline"]["semantic"]["h1"][0] == ids["three"]
+        assert title_only["wrong_top_length_percentile"]["baseline"]["mean"] == pytest.approx(1 / 3)
+        async with pool.connection() as conn:
             await conn.execute("UPDATE chunks SET embedding = %s::vector", (other,))
         with pytest.raises(RuntimeError, match="stored vectors differ"):
             await read_vault(pg_dsn, vault, cache, ["active"])
@@ -1023,3 +1045,100 @@ def test_reject_oversized_model_inputs_before_encoding(tmp_path: Path) -> None:
     for text in ("one " * 2050, "x" * (MAX_TOKENIZATION_CHARACTERS + 1)):
         with pytest.raises(ValueError, match="embedding input"):
             cache.embed([text])
+
+
+async def test_cosine_near_unit_tie_matches_postgres(pg_dsn: str) -> None:
+    from sage.adapters.content_store_postgres import PostgresContentStore
+    from scripts.evaluate_passage_resolution import synthetic_id
+
+    corpus = entries_corpus()
+    names = sorted(synthetic_id(d) for d in corpus.titles)
+    vectors = np.zeros((3, 768), np.float32)
+    vectors[:, 0] = [1.0, 1.00005, 0.0]
+    query = vectors[0].copy()
+    async with disposable_schema(pg_dsn, "sage_test_passres_cosine") as pool:
+        await seed_synthetic(pool, corpus)
+        async with pool.connection() as conn:
+            for name, vector in zip(names, vectors, strict=True):
+                await conn.execute(
+                    "UPDATE chunks SET embedding=%s::vector WHERE document_id=%s",
+                    (str(vector.tolist()), name),
+                )
+        rows = await PostgresContentStore(pool).search_semantic(query.tolist(), 3)
+    assert [r.document_id for r in rows] == names[:2]
+    sections = [Section(d, 0, "", ("t",)) for d in names]
+    original = vectors.copy()
+    index = Index([unit(d, 0, "t") for d in names], vectors, {s.key: s for s in sections})
+    assert [(r.document_id, r.score) for r in index.rank(query * 2, 3)] == [
+        (d, 1.0) for d in names[:2]
+    ]
+    assert index.rank(np.zeros_like(query), 3) == []
+    assert np.array_equal(index.vectors, original)
+
+
+@pytest.mark.parametrize(("target", "rival", "won"), [("a", "z", True), ("z", "a", False)])
+def test_answer_tie_uses_document_order(tmp_path: Path, target: str, rival: str, won: bool) -> None:
+    cache = vocabulary_cache(tmp_path / "c")
+    corpus = Corpus(
+        "c",
+        [Section(target, 0, "", ("walk\n\nkitchen repair",)), Section(rival, 0, "", ("walk\n\n",))],
+    )
+    q = Query("q", "detail", "held_out", "c", "walk", target, 0, (0,))
+    row = prevalence(
+        corpus,
+        [q],
+        {"q": cache.provider.vector("walk")},
+        arm_indexes(corpus, cache)["baseline"],
+        cache,
+    )["q"]
+    assert not row["target_first"]
+    assert row["answer_alone"] == row["rival"]
+    assert row["diluted"] is won
+
+
+async def test_direct_fusion_distinguishes_both_keyword_sources(
+    pg_dsn: str, tmp_path: Path
+) -> None:
+    corpus, cache = entries_corpus(), vocabulary_cache(tmp_path / "c")
+    # Hold semantic rows constant while changing only the alternative lexical evidence.
+    index = arm_indexes(corpus, cache)["baseline"]
+    index.units = [
+        replace(u, text="harbour walk" if u.document_id == "three" else "library")
+        for u in index.units
+    ]
+    args = argparse.Namespace(scratch_dsn=pg_dsn, repeats=1)
+    out = await stored_run(args, corpus, {"small": index}, [HARBOUR], cache, "own")
+    ranks = out["rankings"]["small"]
+    assert [ranks[m]["q"][0] for m in ("semantic", "hybrid", "hybrid_own_keywords")] == [
+        "one",
+        "two",
+        "three",
+    ]
+
+
+def test_report_keeps_each_modes_scores_and_verdict_separate() -> None:
+    saved = saved_result("c", 0.0, STEADY)
+    for i, mode in enumerate(
+        ("semantic", "hybrid", "service_semantic", "service_hybrid", "budgeted")
+    ):
+        for arm, base in (("baseline", 0.4), ("small", 0.6), ("two_level", 0.7)):
+            scores = saved["scores"][arm]
+            scores[mode] = {k: dict(v) for k, v in scores[mode].items()}
+            for k, row in scores[mode].items():
+                if k.startswith("detail"):
+                    row["rr"] = base + (0.01 * i if arm == "baseline" else -0.1 * i)
+    text = render_report([saved])
+    assert "- small, semantic: **adopt**" in text
+    assert "- small, hybrid: **adopt**" in text
+    for i, mode in enumerate(
+        ("semantic", "hybrid", "service_semantic", "service_hybrid", "budgeted")
+    ):
+        mean = 0.6 - 0.1 * i
+        assert (
+            f"| {mode} | small | detail | 4 | 0.000 | 1.000 | {mean:.3f} | "
+            f"{mean - 0.4 - 0.01 * i:+.3f} (" in text
+        )
+    saved["scores"]["small"]["hybrid"] = saved["scores"]["small"]["budgeted"]
+    text = render_report([saved])
+    assert "- small, semantic: **adopt**" in text
+    assert "- small, hybrid: **retain**" in text

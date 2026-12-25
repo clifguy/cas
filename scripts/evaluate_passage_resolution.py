@@ -250,6 +250,18 @@ def cap_small_units(units: Sequence[Unit], cap: int) -> list[int]:
 # ---------------------------------------------------------------------------
 
 
+def _cosines(rows: np.ndarray, query: np.ndarray) -> np.ndarray:
+    """Keep stored rows unchanged. Zero vectors have no cosine in the store."""
+    dots = np.einsum("ij,j->i", rows, query, dtype=np.float64)
+    norms = np.sqrt(np.einsum("ij,ij->i", rows, rows, dtype=np.float64))
+    denominator = norms * np.linalg.norm(query.astype(np.float64))
+    scores = np.full(len(rows), -np.inf)
+    np.divide(dots, denominator, out=scores, where=denominator > 0)
+    valid = np.isfinite(scores)
+    scores[valid] = np.clip(scores[valid], -1.0, 1.0)
+    return scores
+
+
 class Index:
     """Exact document ranking over one arm, equal to the store's semantic search.
 
@@ -279,7 +291,7 @@ class Index:
     def rank(
         self, query: np.ndarray, limit: int, section_weight: float | None = None
     ) -> list[Ranked]:
-        scores = self.vectors @ query
+        scores = _cosines(self.vectors, query)
         if section_weight is not None:
             n = len(self.units)
             whole = np.full(self.section_count, -np.inf)
@@ -294,6 +306,7 @@ class Index:
             divided = np.isin(self.section, self.section[small]) & large
             scores[:n][divided] = -np.inf
         order = np.lexsort((np.arange(len(scores)), self.codes, -scores))
+        order = order[np.isfinite(scores[order])]
         _, first = np.unique(self.codes[order], return_index=True)
         best = order[np.sort(first)][:limit]
         return [self._row(int(i), float(scores[i])) for i in best]
@@ -700,7 +713,7 @@ async def read_vault(
                 raise ValueError("oversized stored embedding input")
             fresh = await cache.provider.embed(inputs)
             for (_, stored), current in zip(batch, fresh, strict=True):
-                score = float(np.dot(current, stored))
+                score = float(_cosines(stored[None, :], np.asarray(current))[0])
                 if (
                     not np.isclose(np.linalg.norm(stored), 1, atol=1e-4)
                     or not 0.999 <= score <= 1.001
@@ -1007,13 +1020,26 @@ def prevalence(
     for query in queries:
         top = index.rank(vectors[query.id], 2)
         rival = next((r for r in top if r.document_id != query.target), None)
-        wins = top[0].document_id == query.target
-        mine = float(alone[query.id] @ vectors[query.id]) if query.id in alone else None
+        wins = bool(top and top[0].document_id == query.target)
+        mine = None
+        if query.id in alone:
+            value = _cosines(alone[query.id][None, :], vectors[query.id])[0]
+            if np.isfinite(value):
+                mine = float(value)
+        diluted = None
+        if mine is not None:
+            diluted = bool(
+                not wins
+                and rival
+                and (
+                    mine > rival.score or (mine == rival.score and query.target < rival.document_id)
+                )
+            )
         rows[query.id] = {
             "target_first": wins,
             "answer_alone": mine,
             "rival": rival.score if rival else None,
-            "diluted": None if mine is None else bool(not wins and rival and mine > rival.score),
+            "diluted": diluted,
         }
     return rows
 
@@ -1243,7 +1269,7 @@ async def run_evaluate(args: argparse.Namespace, cache: VectorCache) -> dict:
     stored = await stored_run(args, corpus, indexes, queries, cache, corpus.name)
 
     rankings = stored.pop("rankings")
-    lengths = Counter()
+    lengths = Counter(dict.fromkeys(corpus.titles, 0))
     for section in corpus.sections:
         lengths[section.document_id] += len(section.text)
     kept = {arm: budgeted(index.units, cache) for arm, index in indexes.items()}
@@ -1297,7 +1323,7 @@ def _length_bias(
 ) -> dict[str, float | int | None]:
     """Where wrong first results sit in the corpus by document length, 0 to 1."""
     ordered = np.sort(np.array(list(lengths.values())))
-    wrong = [rankings[q.id][0] for q in queries if rankings[q.id][0] != q.target]
+    wrong = [rankings[q.id][0] for q in queries if rankings[q.id] and rankings[q.id][0] != q.target]
     places = [float(np.searchsorted(ordered, lengths[d], "right") / len(ordered)) for d in wrong]
     return {"n": len(wrong), "mean": float(np.mean(places)) if places else None}
 
