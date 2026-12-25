@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import logging
 from collections.abc import Iterable
 from dataclasses import dataclass, replace
 
@@ -19,6 +20,8 @@ from sage.services.discovery_selection import select_discovery
 from sage.services.passage_split import embedding_input
 from sage.source_adapters.base import ProjectionResult
 from sage.source_adapters.structure import SourceFact
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -282,35 +285,49 @@ async def embed_selected(
             indexing_complete=True,
         ):
             raise StaleAttemptError("stale indexing completion")
-    except (Exception, asyncio.CancelledError) as exc:
-        limitations.append(
-            "embedding_interrupted"
-            if isinstance(exc, asyncio.CancelledError)
-            else "embedding_failed"
-        )
-        # A failed database return can follow a committed transaction. Read the
-        # authoritative artifact evidence, never infer success from local vectors.
-        current, _, _ = await store.read_processing_artifacts(document_id)
-        established = current.passage_embeddings.model_copy(
-            update={
-                "limitations": list(
-                    dict.fromkeys(
-                        [
-                            *current.passage_embeddings.limitations,
-                            *selection.recovery_limitations,
-                            *limitations,
-                        ]
-                    )
-                )[:16],
-            }
-        )
-        await store.publish_embedding_increment(
-            document_id,
-            attempt,
-            {},
-            established,
+    except asyncio.CancelledError:
+        try:
+            await _record_interruption(
+                store, document_id, attempt, selection, [*limitations, "embedding_interrupted"]
+            )
+        except Exception:
+            # The cancellation is what the caller is waiting for.
+            logger.exception("could not record the interrupted embedding of %s", document_id)
+        raise
+    except Exception:
+        await _record_interruption(
+            store, document_id, attempt, selection, [*limitations, "embedding_failed"]
         )
         raise
+
+
+async def _record_interruption(
+    store: ContentStore,
+    document_id: str,
+    attempt: int,
+    selection: PassageSelection,
+    limitations: list[str],
+) -> None:
+    """Add ``limitations`` to the coverage of an embedding run that did not finish.
+
+    A failed database return can follow a committed transaction. Read the
+    authoritative artifact evidence, never infer success from local vectors.
+    """
+    current, _, _ = await store.read_processing_artifacts(document_id)
+    established = current.passage_embeddings.model_copy(
+        update={
+            "limitations": list(
+                dict.fromkeys(
+                    [
+                        *current.passage_embeddings.limitations,
+                        *selection.recovery_limitations,
+                        *limitations,
+                    ]
+                )
+            )[:16],
+        }
+    )
+    await store.publish_embedding_increment(document_id, attempt, {}, established)
 
 
 async def reindex_passages(
