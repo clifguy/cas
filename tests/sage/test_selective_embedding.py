@@ -508,6 +508,40 @@ async def test_cancellation_retains_content_and_debit_and_the_next_run_sends_aga
     assert (len(ledger["inputs"]), ledger["resent"]) == (2, 1), "the lost send stays charged"
 
 
+async def test_a_cancellation_that_cannot_be_recorded_still_reaches_the_caller(
+    pg_pool, ingestion_service_no_abstraction, graph_store, monkeypatch
+):
+    import asyncio
+
+    from sage.source_adapters.base import HeadingNode
+
+    doc = _doc(1)
+    await graph_store.insert_document(doc)
+    service = ingestion_service_no_abstraction
+    service._content_store = content = PostgresContentStore(pg_pool)
+    entered, embed = asyncio.Event(), service._embedding.embed
+
+    async def held(texts):
+        if not any("saffron" in text for text in texts):
+            return await embed(texts)
+        entered.set()
+        await asyncio.Event().wait()
+
+    async def lost(document_id):
+        raise RuntimeError("the store is gone")
+
+    monkeypatch.setattr(service._embedding, "embed", held)
+    projection = _projection_with_limits(
+        doc, [HeadingNode(1, "Held", "Held", "authored saffron")], max_excerpts=3
+    )
+    task = asyncio.create_task(service._stage2_indexing(doc.id, projection))
+    await asyncio.wait_for(entered.wait(), 5)
+    monkeypatch.setattr(content, "read_processing_artifacts", lost)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+
 @pytest.mark.skipif(
     not os.environ.get("SAGE_SELECTIVE_CSV_PROBE"),
     reason="explicit retained-source reproduction with real inference",

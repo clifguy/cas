@@ -695,6 +695,106 @@ async def test_stop_worker_restamps_the_in_flight_document(
     assert doc_id not in ingestion_service._inflight
 
 
+async def _assert_stop_worker_ends(service):
+    """Stop the worker and fail, rather than hang, when it does not end.
+
+    ``asyncio.wait_for`` would hide the fault: giving up cancels ``stop_worker``, which
+    passes a second cancellation to the worker, and that one ends it.
+    """
+    worker = service._worker_task
+    stopping = asyncio.create_task(service.stop_worker())
+    done, _ = await asyncio.wait({stopping}, timeout=5)
+    while not worker.done():
+        worker.cancel()
+        await asyncio.sleep(0.01)
+    await stopping
+    assert done, "stop_worker waited for a worker that had gone back to its queue"
+    assert worker.cancelled()
+
+
+async def test_stop_worker_ends_when_a_cancelled_embedding_cannot_be_recorded(
+    tmp_vault_dir, ingestion_service, graph_store, monkeypatch
+):
+    """The store fails while the worker records that its embedding was cut off."""
+    entered, embed = asyncio.Event(), ingestion_service._embedding.embed
+
+    async def held(texts):
+        if not any("Content." in text for text in texts):
+            return await embed(texts)  # The title, embedded before the passages.
+        entered.set()
+        await asyncio.Event().wait()
+
+    async def lost(document_id):
+        raise RuntimeError("the store is gone")
+
+    _create_test_file(tmp_vault_dir, "samples/s5.md", "# S5\n\nContent.")
+    monkeypatch.setattr(ingestion_service._embedding, "embed", held)
+    result = await ingestion_service.ingest(
+        IngestRequest(source="samples/s5.md", source_type=SourceType.MARKDOWN),
+        wait_for_pipeline=False,
+    )
+    await asyncio.wait_for(entered.wait(), timeout=5)
+    monkeypatch.setattr(ingestion_service._content_store, "read_processing_artifacts", lost)
+
+    await _assert_stop_worker_ends(ingestion_service)
+
+    doc = await graph_store.get_document(result.document.id)
+    assert doc.pipeline_status == PipelineStatus.ABSTRACTION_INTERRUPTED
+
+
+async def test_stop_worker_ends_when_a_step_turns_the_cancellation_into_an_error(
+    tmp_vault_dir, ingestion_service, graph_store
+):
+    """A failure raised while unwinding is not retried and does not keep the worker."""
+
+    class _FailsWhenCancelled(_GatedAbstractionProvider):
+        async def generate_abstract(self, *args, **kwargs):
+            try:
+                return await super().generate_abstract(*args, **kwargs)
+            except asyncio.CancelledError:
+                raise RuntimeError("the connection broke while unwinding") from None
+
+    doc_id = await _seed_indexed_doc(ingestion_service, tmp_vault_dir, "samples/s6.md")
+    ingestion_service._abstraction = provider = _FailsWhenCancelled()
+    await ingestion_service.reabstract(doc_id)
+    await asyncio.wait_for(provider.entered.wait(), timeout=5)
+
+    await _assert_stop_worker_ends(ingestion_service)
+
+    assert provider.calls == 1
+    doc = await graph_store.get_document(doc_id)
+    assert doc.pipeline_status == PipelineStatus.ABSTRACTION_INTERRUPTED
+
+
+async def test_stop_worker_ends_when_a_job_finishes_despite_the_cancellation(
+    tmp_vault_dir, ingestion_service, monkeypatch
+):
+    """The job in hand may finish, but the worker takes no other."""
+    entered, taken = asyncio.Event(), []
+
+    async def finishes(job):
+        taken.append(job.document_id)
+        entered.set()
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            pass
+        finally:
+            ingestion_service._release_claim(job.document_id)
+
+    first = await _seed_indexed_doc(ingestion_service, tmp_vault_dir, "samples/s7.md")
+    second = await _seed_indexed_doc(ingestion_service, tmp_vault_dir, "samples/s8.md")
+    monkeypatch.setattr(ingestion_service, "_process_abstraction_job", finishes)
+    await ingestion_service.reabstract(first)
+    await ingestion_service.reabstract(second)
+    await asyncio.wait_for(entered.wait(), timeout=5)
+
+    await _assert_stop_worker_ends(ingestion_service)
+
+    assert taken == [first]
+    assert not ingestion_service._inflight
+
+
 async def test_stop_worker_leaves_a_terminal_document_alone(
     tmp_vault_dir, ingestion_service, graph_store
 ):

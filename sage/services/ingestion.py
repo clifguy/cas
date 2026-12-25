@@ -738,6 +738,18 @@ _RECOVERABLE_STATUSES: frozenset[str] = frozenset(
 )
 
 
+def _raise_if_cancelled(cause: Exception | None = None) -> None:
+    """End the running task when it was cancelled and the cancellation was lost.
+
+    A cancellation reaches a coroutine as an exception, so an error raised while it
+    unwinds, such as a lost connection, takes its place. The request stays recorded
+    on the task.
+    """
+    task = asyncio.current_task()
+    if task is not None and task.cancelling():
+        raise asyncio.CancelledError from cause
+
+
 async def _finish_despite_cancellation(work: Coroutine[None, None, None]) -> None:
     """Run ``work`` to its end, however often the caller is cancelled meanwhile.
 
@@ -1204,6 +1216,8 @@ class IngestionService:
                 )
             finally:
                 queue.task_done()
+            # Whatever became of the job, a stopped worker takes no other.
+            _raise_if_cancelled()
 
     @observe_operation("pipeline")
     async def _process_abstraction_job(self, job: _AbstractionJob) -> None:
@@ -1302,6 +1316,9 @@ class IngestionService:
                     )
                     return True
                 except Exception as exc:
+                    # Unwinding can fail in its turn, and that failure is not one
+                    # to retry.
+                    _raise_if_cancelled(exc)
                     last_exc = exc
                     logger.warning(
                         "abstraction attempt %d/%d failed for %s: %s",

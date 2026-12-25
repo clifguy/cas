@@ -80,6 +80,8 @@ async def test_a_reprojection_leaves_the_loop_free(stored, library, ingestion_se
     _, gap = await longest_stall(ingestion_service.recompute_pipeline(stored))
     assert library.seen["GET"]
     assert gap < DELAY / 2
+    library.delay = 0.0
+    await await_pipeline_idle(ingestion_service._store, stored, service=ingestion_service)
 
 
 @pytest.mark.parametrize("in_vault", [False, True])
