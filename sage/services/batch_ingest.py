@@ -31,8 +31,10 @@ from typing import TYPE_CHECKING, Any
 from pydantic import ValidationError
 
 from sage.api.errors import SAGEError, validation_error_envelope
+from sage.models.enums import PipelineStatus
 from sage.models.schemas import (
     BatchIngestFileError,
+    BatchPipelineFailure,
     EdgeWarning,
     IngestPreview,
     IngestRequest,
@@ -146,6 +148,7 @@ class IngestSummary:
     edge_warnings: list[EdgeWarning] = field(default_factory=list)
     error_count: int = 0
     errors: list[BatchIngestFileError] = field(default_factory=list)
+    pipeline_failures: list[BatchPipelineFailure] = field(default_factory=list)
     dry_run: bool = False
     previews: list[IngestPreview] = field(default_factory=list)
 
@@ -171,6 +174,7 @@ class IngestSummary:
             "abstracts_deferred": self.abstracts_deferred,
             "error_count": self.error_count,
             "errors": [to_wire(e) for e in self.errors],
+            "pipeline_failures": [to_wire(f) for f in self.pipeline_failures],
             "dry_run": self.dry_run,
         }
         if self.dry_run:
@@ -435,6 +439,7 @@ class BatchIngestService:
         stored: dict[str, Document] = {}
         resolved: dict[str, str] = {}
         stored_ids: set[str] = set()
+        created_ids: set[str] = set()
         seen_paths: set[str] = set()
         for i, fd in enumerate(files):
             first_entry = fd.file_path not in seen_paths
@@ -470,16 +475,25 @@ class BatchIngestService:
 
                 if ingest_result.is_new:
                     summary.docs_new += 1
-                else:
-                    summary.docs_version += 1
+                    created_ids.add(ingest_result.document.id)
 
                 if not ingest_result.document.metadata_confirmed:
                     summary.metadata_pending += 1
 
-                if vault_services.config.abstraction.enabled:
-                    summary.abstracts_generated += 1
-                else:
-                    summary.abstracts_deferred += 1
+                match ingest_result.document.pipeline_status:
+                    case PipelineStatus.ABSTRACTION_COMPLETE:
+                        summary.abstracts_generated += 1
+                    case PipelineStatus.ABSTRACTION_SKIPPED:
+                        summary.abstracts_deferred += 1
+                    case PipelineStatus.FAILED:
+                        summary.pipeline_failures.append(
+                            BatchPipelineFailure(
+                                file_index=i,
+                                filename=filename,
+                                document_id=ingest_result.document.id,
+                                pipeline_error=ingest_result.document.pipeline_error,
+                            )
+                        )
 
                 if on_file_done is not None:
                     await on_file_done(i, total, filename, ingest_result.document.id)
@@ -526,6 +540,8 @@ class BatchIngestService:
             summary.edges_removed = edge_result.edges_removed
             summary.edges_dropped = edge_result.edges_dropped
             summary.edge_warnings = edge_result.warnings
+            summary.docs_version = len(created_ids & edge_result.successors)
+            summary.docs_new -= summary.docs_version
 
         return summary
 

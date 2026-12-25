@@ -11141,10 +11141,10 @@ components:
       properties:
         new:
           type: integer
-          description: Documents newly inserted this batch.
+          description: Documents this batch created and did not link as the successor of another.
         new_version:
           type: integer
-          description: Documents inserted as a new version of an existing chain.
+          description: Documents this batch created and linked as the successor of another.
 
     ProgressEvent:
       type: object
@@ -11303,6 +11303,26 @@ components:
             `vault_source_path_refused` it carries `source_path`, the refused
             file as the caller named it.
 
+    BatchPipelineFailure:
+      type: object
+      description: One file a batch stored as a document whose processing then failed.
+      required: [file_index, filename, document_id]
+      properties:
+        file_index:
+          type: integer
+          minimum: 0
+          description: Zero-based position of the file in the batch, as in `progress` events.
+        filename:
+          type: string
+          description: Basename of the file as staged for ingestion.
+        document_id:
+          type: string
+          pattern: "^[0-9a-f]{8}_[a-z0-9_]+$"
+          description: The document the file was stored as.
+        pipeline_error:
+          type: [string, "null"]
+          description: "The document's `pipeline_error`: why its processing failed."
+
     SummaryEvent:
       type: object
       description: >-
@@ -11379,6 +11399,16 @@ components:
             the batch, the staged filename, the file as the caller named it,
             and the error message, and a typed SAGE error additionally
             carries its code and detail.
+        pipeline_failures:
+          type: array
+          items:
+            $ref: "#/components/schemas/BatchPipelineFailure"
+          default: []
+          description: >-
+            Files that were ingested and whose processing then failed: the
+            document is stored with `pipeline_status` `failed`. They are not in
+            `errors` and not to be sent again; `recompute_pipeline` processes
+            the document again.
         edge_warnings:
           type: [array, "null"]
           items:

@@ -6508,9 +6508,11 @@ class BatchIngestUploadMetadata(BaseModel):
 class DocumentsCreated(BaseModel):
     """Nested counter for ``SummaryEvent.documents_created``."""
 
-    new: int = Field(description="Documents newly inserted this batch.")
+    new: int = Field(
+        description="Documents this batch created and did not link as the successor of another.",
+    )
     new_version: int = Field(
-        description="Documents inserted as a new version of an existing chain.",
+        description="Documents this batch created and linked as the successor of another.",
     )
 
 
@@ -6675,6 +6677,20 @@ class BatchIngestFileError(BaseModel):
     )
 
 
+class BatchPipelineFailure(BaseModel):
+    """One file a batch stored as a document whose processing then failed."""
+
+    file_index: BatchFileIndex = Field(
+        description="Zero-based position of the file in the batch, as in `progress` events.",
+    )
+    filename: str = Field(description="Basename of the file as staged for ingestion.")
+    document_id: DocumentIdStr = Field(description="The document the file was stored as.")
+    pipeline_error: str | None = Field(
+        default=None,
+        description="The document's `pipeline_error`: why its processing failed.",
+    )
+
+
 class SummaryEvent(BaseModel):
     """SSE ``summary`` event payload.
 
@@ -6739,6 +6755,15 @@ class SummaryEvent(BaseModel):
             "the batch, the staged filename, the file as the caller named it, "
             "and the error message, and a typed SAGE error additionally "
             "carries its code and detail."
+        ),
+    )
+    pipeline_failures: list[BatchPipelineFailure] = Field(
+        default_factory=list,
+        description=(
+            "Files that were ingested and whose processing then failed: the "
+            "document is stored with `pipeline_status` `failed`. They are not in "
+            "`errors` and not to be sent again; `recompute_pipeline` processes "
+            "the document again."
         ),
     )
     edge_warnings: list[EdgeWarning] | None = Field(

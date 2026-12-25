@@ -476,23 +476,23 @@ def register_app_tools(
     ) -> dict:
         """Ingest multiple files with optional batch edge comparisons.
 
-        Pass scanned files from ``list_directory``. Each uses the same ingest
-        precedence as ``ingest_document``. The pipeline runs inline, so each
-        document reaches terminal ``pipeline_status`` before the summary.
-        Large batches can exceed the RPC timeout.
+        Pass scanned files from ``list_directory``. Each is ingested inline as
+        by ``ingest_document``, so its document reaches terminal
+        ``pipeline_status`` before the summary. Large batches can exceed the
+        RPC timeout.
 
         The batch is NOT atomic: a per-file failure lands in
-        ``summary.errors[]`` carrying its ``code`` and ``detail``, and the
-        batch continues.
+        ``summary.errors[]`` with its ``code`` and ``detail``, and the batch
+        continues. A file stored whose processing failed is in
+        ``pipeline_failures[]``: do not resend.
 
         When the server cannot read the caller's filesystem and an entry
         names an absolute ``file_path``, the call returns an upload recipe
         (``status: upload_required``): deliver each file to its URL, then
-        repeat the call with ``transfer_token`` in place of ``file_path``.
+        repeat the call with ``transfer_token`` for ``file_path``.
 
-        Per-file precondition surface: each file runs the
-        ``ingest_document`` preconditions, so a ``summary.errors[]``
-        entry can carry ``adapter_config_invalid``, ``adapter_not_found``,
+        Per-file precondition surface: as ``ingest_document``, so an
+        ``errors[]`` entry can carry ``adapter_config_invalid``, ``adapter_not_found``,
         ``duplicate_content``, ``invalid_doc_type``,
         ``invalid_document_date``, ``invalid_parameter``, ``reserved_transition``,
         ``source_digest_mismatch``, ``source_file_not_found``,

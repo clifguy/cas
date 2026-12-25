@@ -235,6 +235,8 @@ class EdgeResult:
     edges_removed: int = 0
     edges_dropped: int = 0
     warnings: list[EdgeWarning] = field(default_factory=list)
+    #: The documents this run made the successor of another, by id.
+    successors: set[str] = field(default_factory=set)
 
 
 def _same_label(one: InferenceItem, other: InferenceItem) -> bool:
@@ -1378,6 +1380,7 @@ async def _execute_plan(
                 await _note_removed(planned.repair_group)
                 key = planned.edge_type
                 result.edges_created[key] = result.edges_created.get(key, 0) + 1
+                result.successors.add(source_id)
                 await _sync_chunk_lifecycle(source_id, target_id, planned.edge_type, to_state)
             continue
 
@@ -1453,6 +1456,8 @@ async def _execute_plan(
                 key = planned.edge_type
                 if created:
                     result.edges_created[key] = result.edges_created.get(key, 0) + 1
+                    if key == EdgeType.SUPERSEDES:
+                        result.successors.add(source_id)
                 else:
                     logger.debug(
                         "Edge %s -> %s (%s) already exists; auto-inference no-op",

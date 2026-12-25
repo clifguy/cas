@@ -87,6 +87,7 @@ def _summary_event_from(summary: IngestSummary) -> SummaryEvent:
         abstracts_deferred=summary.abstracts_deferred,
         error_count=summary.error_count,
         errors=summary.errors,
+        pipeline_failures=summary.pipeline_failures,
         edge_warnings=summary.edge_warnings if summary.edge_warnings else None,
         dry_run=summary.dry_run,
         # Carried rather than flattened the way edge_warnings is: an
