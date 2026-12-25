@@ -1,0 +1,12 @@
+classification: minor
+category: [caller-adaptation]
+summary: >-
+  reload_vault and update_vault_config answer 409 pipeline_work_in_flight while an ingest, a bulk
+  ingest, or a recompute_pipeline or recompute_abstract call is running on the vault. Both used to
+  close the storage under the running call.
+for_callers: >-
+  Retry reload_vault or update_vault_config once the running call has returned; work already queued
+  does not refuse, and a dry run of update_vault_config is still answered. update_vault_config may
+  answer updated with a warning to call reload_vault, when an ingest or recompute call started after
+  the configuration was stored. The earlier behaviour is not kept for a deprecation period, because
+  it broke the running ingest.

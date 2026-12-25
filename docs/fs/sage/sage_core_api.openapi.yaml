@@ -2620,6 +2620,14 @@ paths:
             vault, so nothing is written; a dry run is still answered.
             Detail carries `vault_id` and the migration's ISO 8601
             `start_time`; retry once it has returned.
+
+            `pipeline_work_in_flight`: an ingest, a bulk ingest, or a
+            `recompute_pipeline` or `recompute_abstract` call is running on
+            this vault, so nothing is written; a dry run is still answered.
+            Queued work does not refuse. Detail carries `vault_id`; retry once
+            the running call has returned. An ingest or recompute call that
+            starts after the configuration is stored does not refuse: the
+            response is `updated`, with a warning to call `reload_vault`.
           content:
             application/json:
               schema:
@@ -4092,6 +4100,12 @@ paths:
             vault; the vault keeps serving from its current services.
             Detail carries `vault_id` and the migration's ISO 8601
             `start_time`; retry once it has returned.
+
+            `pipeline_work_in_flight`: an ingest, a bulk ingest, or a
+            `recompute_pipeline` or `recompute_abstract` call is running on
+            this vault, so nothing is replaced and the vault keeps serving
+            from its current services. Queued work does not refuse. Detail
+            carries `vault_id`; retry once the running call has returned.
           content:
             application/json:
               schema:
@@ -17055,6 +17069,7 @@ components:
         - internal_error
         - invalid_parameter
         - invalid_vault_id
+        - pipeline_work_in_flight
         - statement_timeout
         - unknown_parameter
         - vault_config_validation_error
@@ -17195,6 +17210,7 @@ components:
         - internal_error
         - invalid_parameter
         - invalid_vault_id
+        - pipeline_work_in_flight
         - edge_type_in_use
         - edge_type_policy_change_refused
         - stale_vault_config

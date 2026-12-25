@@ -246,7 +246,14 @@ async def get_vault_config(
                 "`vault_migration_in_flight`: `migrate_vault` is running on this "
                 "vault, so nothing is written; a dry run is still answered. "
                 "Detail carries `vault_id` and the migration's ISO 8601 "
-                "`start_time`; retry once it has returned."
+                "`start_time`; retry once it has returned.\n\n"
+                "`pipeline_work_in_flight`: an ingest, a bulk ingest, or a "
+                "`recompute_pipeline` or `recompute_abstract` call is running on this "
+                "vault, so nothing is written; a dry run is still answered. Queued work "
+                "does not refuse. Detail carries `vault_id`; retry once the running call "
+                "has returned. An ingest or recompute call that starts after the "
+                "configuration is stored does not refuse: the response is `updated`, with "
+                "a warning to call `reload_vault`."
             ),
         },
         422: invalid_parameter_422(),

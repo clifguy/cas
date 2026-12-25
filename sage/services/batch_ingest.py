@@ -395,7 +395,7 @@ class BatchIngestService:
         """
         if not files:
             raise ValueError("No files selected for ingestion")
-        with asserted_agent(agent):
+        with asserted_agent(agent), vault_services.ingestion_service.hold_services():
             return await self._run(
                 files,
                 vault_services,

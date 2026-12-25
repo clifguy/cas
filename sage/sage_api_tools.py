@@ -2232,12 +2232,12 @@ def register_sage_tools(
         - ``invalid_vault_id`` (400)
         - ``vault_not_found`` (404)
         - ``vault_config_validation_error`` (400): invalid configuration or version
-        - ``stale_vault_config`` (409): configuration version changed
-        - ``edge_type_in_use`` (409): removing a referenced auxiliary type
+        - ``stale_vault_config`` (409): version changed
+        - ``edge_type_in_use`` (409): removing a referenced type
         - ``edge_type_policy_change_refused`` (409): replacing its policy while in use
-        - ``destructive_config_change`` (409): an in-use doc_type or state needs force
-        - ``tier3_unique_activation_blocked`` (409): a unique_keys collision
-        - ``vault_migration_in_flight`` (409): preview still answers
+        - ``destructive_config_change`` (409): in-use doc_type or state needs force
+        - ``tier3_unique_activation_blocked`` (409): unique_keys collision
+        - ``vault_migration_in_flight``, ``pipeline_work_in_flight`` (409): preview still answers
         """
         from sage.services.vault_config import config_update_request_refusal
 
@@ -3046,9 +3046,9 @@ def register_sage_tools(
         Error modes:
         - ``invalid_vault_id`` (400)
         - ``vault_not_found`` (404)
-        - ``vault_config_validation_error`` (400): the stored configuration
-          failed validation; ``detail.errors`` names each problem
-        - ``vault_migration_in_flight`` (409): ``migrate_vault`` is running
+        - ``vault_config_validation_error`` (400): stored configuration failed validation
+        - ``vault_migration_in_flight``, ``pipeline_work_in_flight`` (409): a migration, ingest or
+          recompute runs
         """
         try:
             vault_id = _VAULT_ID_ADAPTER.validate_python(vault_id)

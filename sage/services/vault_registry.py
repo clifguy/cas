@@ -433,6 +433,8 @@ class VaultRegistryService:
         Raises:
             VaultMigrationInFlightError: ``migrate_vault`` is running on the
                 vault; its services are left installed and serving.
+            PipelineWorkInFlightError: an ingest, a bulk ingest or a recompute
+                call is running on the vault; its services are left installed.
         """
         from sage.mcp_init import reload_vault_in_registry
 
@@ -471,7 +473,13 @@ class VaultRegistryService:
         return self._registry.get(vault_id) is services
 
     async def reload_vault(self, vault_id: str) -> ReloadVaultResponse:
-        """Rebuild the vault from its stored configuration without writing it."""
+        """Rebuild the vault from its stored configuration without writing it.
+
+        Raises:
+            VaultMigrationInFlightError: ``migrate_vault`` is running on the vault.
+            PipelineWorkInFlightError: an ingest, a bulk ingest or a recompute
+                call is running on the vault. Queued work does not refuse.
+        """
         from sage.mcp_init import (
             build_vault_for_registry,
             close_vault_services_after_failure,

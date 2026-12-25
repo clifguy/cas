@@ -890,6 +890,11 @@ class IngestionService:
         self._migration_started_at: datetime | None = None
         self._ingests_running = 0
 
+        # Calls holding this vault's services: a batch for its whole run, and a
+        # call inside ``_claim_until_queued``. Read only by
+        # ``refuse_replacement``; ``exclude_pipeline_work`` does not read it.
+        self._service_holds = 0
+
         # In-memory abstraction work queue drained by a single per-vault worker.
         # The queue is created lazily on first enqueue (so it binds to the
         # running loop) and is NOT itself durable: durability comes from the
@@ -963,6 +968,28 @@ class IngestionService:
         if self._migration_started_at is not None:
             raise VaultMigrationInFlightError(self._config.vault.id, self._migration_started_at)
 
+    def refuse_replacement(self) -> None:
+        """Raise while a migration or a call holds this vault's services; never awaits.
+
+        Queued work does not refuse: closing the services settles it at
+        ``abstraction_interrupted``. The count is this process's.
+        """
+        self.refuse_during_migration()
+        if self._service_holds:
+            raise PipelineWorkInFlightError(self._config.vault.id)
+
+    @contextlib.contextmanager
+    def hold_services(self) -> Iterator[None]:
+        """Keep this vault's services from being replaced until the block ends.
+
+        Refuses nothing itself, and never awaits.
+        """
+        self._service_holds += 1
+        try:
+            yield
+        finally:
+            self._service_holds -= 1
+
     @contextlib.contextmanager
     def exclude_pipeline_work(self) -> Iterator[None]:
         """Hold the vault free of pipeline work for a migration, however the block ends.
@@ -1009,20 +1036,22 @@ class IngestionService:
         The call takes the share inside the block with ``_take_claim`` and gives
         it to its job with ``_hand_over``. Every other way out of the block
         releases it. A cancellation first queues the document when the call had
-        recorded the start of its processing; any other failure leaves it.
+        recorded the start of its processing; any other failure leaves it. The
+        vault's services are held for the whole block.
         """
         held = _HeldClaim()
-        try:
+        with self.hold_services():
             try:
-                yield held
-            except asyncio.CancelledError:
-                if held.document_id is not None and held.admitting:
-                    await _finish_despite_cancellation(self._queue_cancelled_start(held))
-                raise
-        finally:
-            if held.document_id is not None:
-                self._release_claim(held.document_id)
-                held.document_id = None
+                try:
+                    yield held
+                except asyncio.CancelledError:
+                    if held.document_id is not None and held.admitting:
+                        await _finish_despite_cancellation(self._queue_cancelled_start(held))
+                    raise
+            finally:
+                if held.document_id is not None:
+                    self._release_claim(held.document_id)
+                    held.document_id = None
 
     def _take_claim(
         self, held: _HeldClaim, document_id: str, kind: str, *, allow_join: bool = False

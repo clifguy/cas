@@ -121,7 +121,12 @@ async def migrate_vault(
                 "`vault_migration_in_flight`: `migrate_vault` is running on this "
                 "vault; the vault keeps serving from its current services. "
                 "Detail carries `vault_id` and the migration's ISO 8601 "
-                "`start_time`; retry once it has returned."
+                "`start_time`; retry once it has returned.\n\n"
+                "`pipeline_work_in_flight`: an ingest, a bulk ingest, or a "
+                "`recompute_pipeline` or `recompute_abstract` call is running on this "
+                "vault, so nothing is replaced and the vault keeps serving from its "
+                "current services. Queued work does not refuse. Detail carries "
+                "`vault_id`; retry once the running call has returned."
             ),
         },
         503: {

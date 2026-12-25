@@ -2219,7 +2219,11 @@ class ReabstractRequiresRecomputeError(SAGEError):
 
 
 class PipelineWorkInFlightError(SAGEError):
-    """409: migrate_vault refused because pipeline work is in flight on the vault."""
+    """409: refused because pipeline work is in flight on the vault.
+
+    ``migrate_vault`` refuses for queued and running work alike. ``reload_vault``
+    and ``update_vault_config`` refuse only while a call is running.
+    """
 
     def __init__(self, vault_id: str) -> None:
         message = f"Pipeline work is queued or running on vault {vault_id!r}."

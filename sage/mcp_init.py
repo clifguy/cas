@@ -1255,7 +1255,7 @@ async def build_vault_for_registry(
     if old is not None:
         if from_declaration is None:
             from_declaration = old.from_declaration
-        old.ingestion_service.refuse_during_migration()
+        old.ingestion_service.refuse_replacement()
         content_store_factory = old.content_store_factory
         graph_store_factory = old.graph_store_factory
 
@@ -1388,7 +1388,7 @@ async def install_vault_in_registry(
     """Install a built vault and close its predecessor after the swap."""
     old = registry.get(vault_id)
     if old is not None:
-        old.ingestion_service.refuse_during_migration()
+        old.ingestion_service.refuse_replacement()
     new_services.config_generation = generation
     if (
         generation is not None

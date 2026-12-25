@@ -27411,6 +27411,44 @@
                 ],
                 "type": "object"
               },
+              "PipelineWorkInFlightError": {
+                "additionalProperties": false,
+                "description": "The refusal envelope for this error code.",
+                "properties": {
+                  "detail": {
+                    "$ref": "#/$defs/PipelineWorkInFlightErrorDetail"
+                  },
+                  "error": {
+                    "const": "pipeline_work_in_flight",
+                    "description": "Machine-readable error code selecting this envelope.",
+                    "type": "string"
+                  },
+                  "message": {
+                    "description": "Human-readable error description.",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "error",
+                  "message",
+                  "detail"
+                ],
+                "type": "object"
+              },
+              "PipelineWorkInFlightErrorDetail": {
+                "additionalProperties": false,
+                "description": "Additional context for this refusal.",
+                "properties": {
+                  "vault_id": {
+                    "description": "Vault id.",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "vault_id"
+                ],
+                "type": "object"
+              },
               "StatementTimeoutError": {
                 "additionalProperties": false,
                 "description": "The refusal envelope for this error code.",
@@ -27668,6 +27706,7 @@
                 "internal_error": "#/$defs/InternalErrorError",
                 "invalid_parameter": "#/$defs/InvalidParameterError",
                 "invalid_vault_id": "#/$defs/InvalidVaultIdError",
+                "pipeline_work_in_flight": "#/$defs/PipelineWorkInFlightError",
                 "statement_timeout": "#/$defs/StatementTimeoutError",
                 "unknown_parameter": "#/$defs/UnknownParameterError",
                 "vault_config_validation_error": "#/$defs/VaultConfigValidationErrorError",
@@ -27686,6 +27725,9 @@
               },
               {
                 "$ref": "#/$defs/InvalidVaultIdError"
+              },
+              {
+                "$ref": "#/$defs/PipelineWorkInFlightError"
               },
               {
                 "$ref": "#/$defs/StatementTimeoutError"
@@ -27713,7 +27755,7 @@
           "openWorldHint": false,
           "readOnlyHint": false
         },
-        "description": "Reload a vault by closing its current services and reinitializing.\n\nReload reads the vault's stored PostgreSQL configuration. Use it\nwhen another process has committed a configuration that the current\nservices have yet to load. An injected configuration is reused, and\nstack-wide configuration is read only at process start.\n\nThe reload builds the new services before tearing down the old ones.\nIf construction fails, the error is returned and the vault keeps\nserving from its existing services, so the call can be retried once\nthe cause is addressed. Abstraction work in flight does not survive a\nsuccessful reload: a document being abstracted or waiting to be\nsettles at ``abstraction_interrupted``, and nothing re-runs it until\nthe next server start.\n\n``document_count`` spans every lifecycle state, including archived\npredecessors -- it says how much a vault holds, not how much of it is\ncurrent; ``get_vault_stats`` gives the per-state breakdown. It is\nnull, never zero, when the count could not be read after the reload\nsucceeded: the reload is still reported, and the null says the count\nis unknown rather than the vault empty.\n\nError modes:\n- ``invalid_vault_id`` (400)\n- ``vault_not_found`` (404)\n- ``vault_config_validation_error`` (400): the stored configuration\n  failed validation; ``detail.errors`` names each problem\n- ``vault_migration_in_flight`` (409): ``migrate_vault`` is running\n",
+        "description": "Reload a vault by closing its current services and reinitializing.\n\nReload reads the vault's stored PostgreSQL configuration. Use it\nwhen another process has committed a configuration that the current\nservices have yet to load. An injected configuration is reused, and\nstack-wide configuration is read only at process start.\n\nThe reload builds the new services before tearing down the old ones.\nIf construction fails, the error is returned and the vault keeps\nserving from its existing services, so the call can be retried once\nthe cause is addressed. Abstraction work in flight does not survive a\nsuccessful reload: a document being abstracted or waiting to be\nsettles at ``abstraction_interrupted``, and nothing re-runs it until\nthe next server start.\n\n``document_count`` spans every lifecycle state, including archived\npredecessors -- it says how much a vault holds, not how much of it is\ncurrent; ``get_vault_stats`` gives the per-state breakdown. It is\nnull, never zero, when the count could not be read after the reload\nsucceeded: the reload is still reported, and the null says the count\nis unknown rather than the vault empty.\n\nError modes:\n- ``invalid_vault_id`` (400)\n- ``vault_not_found`` (404)\n- ``vault_config_validation_error`` (400): stored configuration failed validation\n- ``vault_migration_in_flight``, ``pipeline_work_in_flight`` (409): a migration, ingest or\n  recompute runs\n",
         "inputSchema": {
           "additionalProperties": false,
           "properties": {
@@ -29109,6 +29151,44 @@
                 ],
                 "type": "object"
               },
+              "PipelineWorkInFlightError": {
+                "additionalProperties": false,
+                "description": "The refusal envelope for this error code.",
+                "properties": {
+                  "detail": {
+                    "$ref": "#/$defs/PipelineWorkInFlightErrorDetail"
+                  },
+                  "error": {
+                    "const": "pipeline_work_in_flight",
+                    "description": "Machine-readable error code selecting this envelope.",
+                    "type": "string"
+                  },
+                  "message": {
+                    "description": "Human-readable error description.",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "error",
+                  "message",
+                  "detail"
+                ],
+                "type": "object"
+              },
+              "PipelineWorkInFlightErrorDetail": {
+                "additionalProperties": false,
+                "description": "Additional context for this refusal.",
+                "properties": {
+                  "vault_id": {
+                    "description": "Vault id.",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "vault_id"
+                ],
+                "type": "object"
+              },
               "StaleVaultConfigError": {
                 "additionalProperties": false,
                 "description": "The refusal envelope for this error code.",
@@ -29481,6 +29561,7 @@
                 "internal_error": "#/$defs/InternalErrorError",
                 "invalid_parameter": "#/$defs/InvalidParameterError",
                 "invalid_vault_id": "#/$defs/InvalidVaultIdError",
+                "pipeline_work_in_flight": "#/$defs/PipelineWorkInFlightError",
                 "stale_vault_config": "#/$defs/StaleVaultConfigError",
                 "statement_timeout": "#/$defs/StatementTimeoutError",
                 "tier3_unique_activation_blocked": "#/$defs/Tier3UniqueActivationBlockedError",
@@ -29510,6 +29591,9 @@
               },
               {
                 "$ref": "#/$defs/InvalidVaultIdError"
+              },
+              {
+                "$ref": "#/$defs/PipelineWorkInFlightError"
               },
               {
                 "$ref": "#/$defs/StaleVaultConfigError"
@@ -29543,7 +29627,7 @@
           "openWorldHint": false,
           "readOnlyHint": false
         },
-        "description": "Update vault configuration at the section level. Replace complete sections.\nOmit any section to preserve it. For edge_type_registry, null is invalid.\nFor other sections, null also preserves the section.\nSupply entries to replace the set. Empty entries requests removal of all\nauxiliary types. A vault section must include the current vault.id,\nwhich cannot change.\n\nForce permits removing a doc_type or lifecycle state that still has documents.\nUses block auxiliary type removal and policy replacement even with force.\nStale versions also block writes.\nA preview reports these findings as warnings. config_version identifies the\ncommitted configuration or the stored configuration on a preview.\nUnique keys take effect before return. tier3_uniqueness_collisions names\nunenforced entries.\n\nError modes:\n- ``invalid_vault_id`` (400)\n- ``vault_not_found`` (404)\n- ``vault_config_validation_error`` (400): invalid configuration or version\n- ``stale_vault_config`` (409): configuration version changed\n- ``edge_type_in_use`` (409): removing a referenced auxiliary type\n- ``edge_type_policy_change_refused`` (409): replacing its policy while in use\n- ``destructive_config_change`` (409): an in-use doc_type or state needs force\n- ``tier3_unique_activation_blocked`` (409): a unique_keys collision\n- ``vault_migration_in_flight`` (409): preview still answers\n",
+        "description": "Update vault configuration at the section level. Replace complete sections.\nOmit any section to preserve it. For edge_type_registry, null is invalid.\nFor other sections, null also preserves the section.\nSupply entries to replace the set. Empty entries requests removal of all\nauxiliary types. A vault section must include the current vault.id,\nwhich cannot change.\n\nForce permits removing a doc_type or lifecycle state that still has documents.\nUses block auxiliary type removal and policy replacement even with force.\nStale versions also block writes.\nA preview reports these findings as warnings. config_version identifies the\ncommitted configuration or the stored configuration on a preview.\nUnique keys take effect before return. tier3_uniqueness_collisions names\nunenforced entries.\n\nError modes:\n- ``invalid_vault_id`` (400)\n- ``vault_not_found`` (404)\n- ``vault_config_validation_error`` (400): invalid configuration or version\n- ``stale_vault_config`` (409): version changed\n- ``edge_type_in_use`` (409): removing a referenced type\n- ``edge_type_policy_change_refused`` (409): replacing its policy while in use\n- ``destructive_config_change`` (409): in-use doc_type or state needs force\n- ``tier3_unique_activation_blocked`` (409): unique_keys collision\n- ``vault_migration_in_flight``, ``pipeline_work_in_flight`` (409): preview still answers\n",
         "inputSchema": {
           "additionalProperties": false,
           "properties": {

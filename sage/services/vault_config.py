@@ -24,6 +24,7 @@ from sage.api.errors import (
     DestructiveConfigChangeError,
     EdgeTypeInUseError,
     EdgeTypePolicyChangeRefusedError,
+    PipelineWorkInFlightError,
     StaleVaultConfigError,
     Tier3UniqueActivationBlockedError,
     VaultConfigValidationError,
@@ -366,7 +367,7 @@ class VaultConfigService:
 
         replacement = await registry.build_config_replacement(vault_id, new_config, vocabulary)
         try:
-            registry.installed_services(vault_id).ingestion_service.refuse_during_migration()
+            registry.installed_services(vault_id).ingestion_service.refuse_replacement()
             committed, current, account = await provisioner.update_vault_config(
                 vault_id,
                 new_config,
@@ -403,6 +404,11 @@ class VaultConfigService:
         except VaultMigrationInFlightError:
             await close_vault_services(replacement)
             warnings.append("stored; call reload_vault when migrate_vault completes")
+        except PipelineWorkInFlightError:
+            await close_vault_services(replacement)
+            warnings.append(
+                "stored; call reload_vault when the running ingest or recompute call returns"
+            )
         except BaseException:
             if not registry.is_installed(vault_id, replacement):
                 await close_vault_services_after_failure(replacement)
