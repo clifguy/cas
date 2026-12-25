@@ -844,15 +844,18 @@ async def test_an_ingest_cancelled_after_an_edit_interrupted_it_still_finishes(s
 
 
 @contextlib.asynccontextmanager
-async def _slow_commit(pool, status):
-    """Make the commit that stores ``status`` take a while; yields a wait for it."""
+async def _slow_commit(pool, value, column="pipeline_status"):
+    """Make the commit that gives a document's ``column`` this ``value`` take a while.
+
+    Yields a wait for it.
+    """
     async with pool.connection() as conn:
         await conn.execute(
             f"""
             CREATE FUNCTION slow_commit() RETURNS trigger LANGUAGE plpgsql AS $$
             BEGIN
-              IF NEW.pipeline_status = '{status}' AND
-                 (TG_OP = 'INSERT' OR OLD.pipeline_status IS DISTINCT FROM NEW.pipeline_status)
+              IF NEW.{column} = '{value}' AND
+                 (TG_OP = 'INSERT' OR OLD.{column} IS DISTINCT FROM NEW.{column})
               THEN PERFORM pg_sleep(0.5); END IF;
               RETURN NULL;
             END $$;
