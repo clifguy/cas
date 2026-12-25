@@ -201,6 +201,10 @@ def embedding_coverage(
     represented = sum(c.embedding is not None for c in chunks)
     complete = represented == len(chunks)
     recovering = any(chunks[x.order].embedding is None for x in selection.package.selected)
+    if complete:
+        # A vector is kept when its passage is no longer chosen, so a narrower
+        # choice need not leave anything out.
+        limitations = [x for x in limitations if x != "selection_budget"]
     return CoverageDimension(
         scope="complete" if complete else "limited",
         identity=selection.identity,
@@ -394,11 +398,11 @@ async def _nothing_left_to_embed(
     chunks: list[Chunk],
     recorded: CoverageDimension,
 ) -> bool:
-    """Whether another run would embed nothing and report nothing new.
+    """Whether another run would embed nothing, with any passage it lacks reported.
 
     So it is when every chosen passage has its vector. It is too when the
     allowance would refuse each one that has none, and the coverage of a run
-    that reached its end already says so.
+    that reached its end already records a refusal.
     """
     missing = [
         (x.input_text, x.token_count)

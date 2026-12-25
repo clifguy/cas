@@ -249,7 +249,7 @@ One thirty-second of each budget is withheld from passages for later title edits
 Passages are chosen within the rest, less what embedding the current title costs, so
 one that is chosen for a new document is not then refused for want of room. This
 narrower limit is not part of the recorded identity. What does not fit is reported as
-`selection_budget`. A title without a vector, because the budget is spent, the call failed or the text is
+`selection_budget`, unless every passage already has its vector. A title without a vector, because the budget is spent, the call failed or the text is
 too long, is reported as `document_title_not_embedded` on `passage_embeddings`. So is
 one edited after indexing, from the edit until its new text is embedded.
 Changing scope for the same source requires an

@@ -470,6 +470,8 @@ class ContentStore(ABC):
 
         ``inputs`` are texts with their token counts. Each is answered as though it
         were the only one sent, so several can be admitted that do not fit together.
+        All are stale if the document is gone, and scope_changed if its source is
+        not the identity's, which ``admit_embedding`` refuses with an error.
         """
         raise NotImplementedError
 
