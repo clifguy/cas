@@ -301,6 +301,7 @@ ENROLLED_STREAMS: Final[Enrollment] = {
     "core": {
         "BatchDocumentsCreated": "DocumentsCreated",
         "BatchIngestFileError": "BatchIngestFileError",
+        "BatchPipelineFailure": "BatchPipelineFailure",
         "BatchProgressEvent": "ProgressEvent",
         "BatchSummaryEvent": "SummaryEvent",
         "DocTypeRequirements": "DocTypeRequirements",
@@ -312,6 +313,7 @@ ENROLLED_STREAMS: Final[Enrollment] = {
     },
     "app": {
         "BatchIngestFileError": "BatchIngestFileError",
+        "BatchPipelineFailure": "BatchPipelineFailure",
         "DocTypeRequirements": "DocTypeRequirements",
         "EdgeWarning": "EdgeWarning",
         "IngestPreview": "IngestPreview",

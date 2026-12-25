@@ -236,25 +236,32 @@ catches the exception, records the error, and continues with the next file.
 **Rationale:** Per-file error isolation is a critical behavior. Consolidating
 it in the service ensures both callers get identical error handling.
 
-### TEST-BIS-011: Abstract tracking uses vault config abstraction.enabled
+### TEST-BIS-011: Each stored document counts by the outcome of its processing
 
-**Artifact:** Both callers check services.config.abstraction.enabled
+**Artifact:** The batch summary's abstract counts and `pipeline_failures`
 **Category:** batch_ingest_service
 
-**Decision:** For each successfully ingested file, if
-config.abstraction.enabled is True, increment abstracts_generated; otherwise
-increment abstracts_deferred.
+**Decision:** For each stored file, the `pipeline_status` its document came back
+with decides the count: `abstraction_complete` increments abstracts_generated;
+`abstraction_skipped` (no readable text, or abstraction is off) increments
+abstracts_deferred; `failed` adds an entry to pipeline_failures. Any other
+status, such as `abstraction_interrupted`, which the server takes up again, is
+in none of the three.
 
-**Precondition:** Vault with abstraction.enabled=False.
+**Precondition:** An ingestion service that returns one document of each status.
 
-**Input:** Two files ingested successfully.
+**Input:** Four files: generated, skipped, interrupted and failed.
 
 **Expected:**
-- IngestSummary.abstracts_generated == 0
-- IngestSummary.abstracts_deferred == 2
+- IngestSummary.abstracts_generated == 1
+- IngestSummary.abstracts_deferred == 1
+- IngestSummary.pipeline_failures has one entry, with the failed file's
+  position and name, its document id and the document's pipeline_error
+- IngestSummary.docs_new == 4 and error_count == 0: a stored file is not in
+  `errors`, so a caller does not send it again
 
-**Rationale:** Abstract tracking is config-driven. Both callers currently
-implement this identically.
+**Rationale:** The vault's configuration says what was asked for, not what
+happened. A failed document counted as an abstract reads as a clean batch.
 
 ---
 
