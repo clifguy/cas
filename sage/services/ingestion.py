@@ -196,6 +196,7 @@ from sage.services.selective_embedding import (
     restore_selected_vectors,
     select_passages,
 )
+from sage.services.source_io import run_source_work
 from sage.services.transfer import DeliveryDeclaration, caller_local_delivery
 from sage.services.vault_source_errors import report_refusal_as
 from sage.source_adapters.base import (
@@ -2539,7 +2540,9 @@ class IngestionService:
                 if not source_input.exists():
                     raise SourceFileNotFoundError(reported_source)
                 source_path = source_input.resolve()
-                delivered_hash = _hash_delivered_source(source_path, reported_source)
+                delivered_hash = await run_source_work(
+                    lambda: _hash_delivered_source(source_path, reported_source)
+                )
             else:
                 # Relative source: a vault-relative path into the store. When the
                 # bytes are present on the local tree, retain in place / upload as
@@ -2552,9 +2555,13 @@ class IngestionService:
                 )
                 if local_source is not None:
                     source_path = local_source
-                    delivered_hash = _hash_delivered_source(source_path, reported_source)
-                elif vault_source_store.source_exists(
-                    self._config.vault.id, storage_root, request.source
+                    delivered_hash = await run_source_work(
+                        lambda: _hash_delivered_source(source_path, reported_source)
+                    )
+                elif await run_source_work(
+                    lambda: vault_source_store.source_exists(
+                        self._config.vault.id, storage_root, request.source
+                    )
                 ):
                     # Normalized rather than stored as given: this is the one
                     # branch that records the caller's string verbatim, and a
@@ -2667,8 +2674,10 @@ class IngestionService:
                 # raise. The binding is already the cheap answer here: a
                 # source inside the vault is retained in place, with no copy
                 # to avoid.
-                vault_relative = vault_source_store.retain_source(
-                    self._config.vault.id, storage_root, source_path, delivered_hash
+                vault_relative = await run_source_work(
+                    lambda: vault_source_store.retain_source(
+                        self._config.vault.id, storage_root, source_path, delivered_hash
+                    )
                 )
                 retained = True
 
@@ -2686,7 +2695,9 @@ class IngestionService:
         # for adapter behavior across all ingests; the request override is
         # recorded on the document, so a later re-projection of this source
         # shapes its passages the way this call did.
-        with self._project_source(vault_source_store, storage_root, vault_relative) as project_path:
+        async with self._project_source(
+            vault_source_store, storage_root, vault_relative
+        ) as project_path:
             with (
                 _refuse_unreadable_source(request.source_type, reported_source),
                 _translate_projection_failure(project_path, reported_source),
@@ -3517,16 +3528,22 @@ class IngestionService:
             if not source_input.exists():
                 raise SourceFileNotFoundError(reported_source)
             source_path = source_input.resolve()
-            delivered_hash = _hash_delivered_source(source_path, reported_source)
+            delivered_hash = await run_source_work(
+                lambda: _hash_delivered_source(source_path, reported_source)
+            )
         else:
             local_candidate = self._contained_local_source(
                 vault_source_store, storage_root, request.source, reported_source
             )
             if local_candidate is not None:
                 source_path = local_candidate
-                delivered_hash = _hash_delivered_source(source_path, reported_source)
-            elif vault_source_store.source_exists(
-                self._config.vault.id, storage_root, request.source
+                delivered_hash = await run_source_work(
+                    lambda: _hash_delivered_source(source_path, reported_source)
+                )
+            elif await run_source_work(
+                lambda: vault_source_store.source_exists(
+                    self._config.vault.id, storage_root, request.source
+                )
             ):
                 from sage.vault_source_binding import normalize_vault_relative
 
@@ -4703,7 +4720,9 @@ class IngestionService:
         effective = self._merge_adapter_config(doc.source_type, doc.adapter_config) or {}
         settings = _InspectionSettings.resolve(adapter, effective)
         selection = settings.selection
-        with self._project_source(vault_source_store, storage_root, doc.source_path) as source:
+        async with self._project_source(
+            vault_source_store, storage_root, doc.source_path
+        ) as source:
 
             def inspect() -> EvidencePackage:
                 # Streaming integrity validation is independent of tokenization.
@@ -5068,7 +5087,7 @@ class IngestionService:
             # store after a restart (CAS-ADR-043).
             start_time = datetime.now(timezone.utc)
             merged_config = self._merge_adapter_config(doc.source_type, doc.adapter_config)
-            with self._project_source(
+            async with self._project_source(
                 vault_source_store, storage_root, doc.source_path
             ) as project_path:
                 # This caller named a document, not a path, so the record's own
@@ -5175,7 +5194,7 @@ class IngestionService:
 
         vault_source_store = resolve_stack_vault_source_store(get_stack_config())
         merged_config = self._merge_adapter_config(doc.source_type, doc.adapter_config)
-        with self._project_source(
+        async with self._project_source(
             vault_source_store, storage_root, doc.source_path
         ) as project_path:
             # Reaches a reader as the document's own ``pipeline_error`` rather
@@ -5303,29 +5322,34 @@ class IngestionService:
         )
         if existing_id is not None:
             existing = await self._store.get_document(existing_id)
-            if (
-                existing is not None
-                and store.source_exists(vault_id, storage_root, existing.source_path)
-                # A link at the recorded path is not a present retained copy.
-                # ``source_exists`` resolves one, so without this the reuse hands
-                # back a path whose bytes live wherever the link's owner points --
-                # and which the write side refuses -- confirming as healthy the
-                # very state a re-delivery is the natural moment to surface.
-                # Falling through sends the bytes to ``retain_source``, whose own
-                # guard refuses rather than writing through the link.
-                and not store.source_is_symlink(vault_id, storage_root, existing.source_path)
-                # Nor is a path that resolves outside the vault's source tree.
-                # The same shape of mistake one level up: reuse would hand back a
-                # path every later read follows out of the tree, and which the
-                # write side likewise refuses. Falling through reaches
-                # ``retain_source``, whose containment guard refuses rather than
-                # landing the copy outside the vault while the returned
-                # vault-relative path claims it is inside.
-                and not store.source_is_out_of_root(vault_id, storage_root, existing.source_path)
+
+            def reusable(path: str) -> bool:
+                return (
+                    store.source_exists(vault_id, storage_root, path)
+                    # A link at the recorded path is not a present retained copy.
+                    # ``source_exists`` resolves one, so without this the reuse hands
+                    # back a path whose bytes live wherever the link's owner points --
+                    # and which the write side refuses -- confirming as healthy the
+                    # very state a re-delivery is the natural moment to surface.
+                    # Falling through sends the bytes to ``retain_source``, whose own
+                    # guard refuses rather than writing through the link.
+                    and not store.source_is_symlink(vault_id, storage_root, path)
+                    # Nor is a path that resolves outside the vault's source tree.
+                    # The same shape of mistake one level up: reuse would hand back a
+                    # path every later read follows out of the tree, and which the
+                    # write side likewise refuses. Falling through reaches
+                    # ``retain_source``, whose containment guard refuses rather than
+                    # landing the copy outside the vault while the returned
+                    # vault-relative path claims it is inside.
+                    and not store.source_is_out_of_root(vault_id, storage_root, path)
+                )
+
+            if existing is not None and await run_source_work(
+                lambda: reusable(existing.source_path)
             ):
                 return existing.source_path, False
-        return store.retain_source(
-            self._config.vault.id, storage_root, source_path, delivered_hash
+        return await run_source_work(
+            lambda: store.retain_source(vault_id, storage_root, source_path, delivered_hash)
         ), True
 
     def _contained_local_source(
@@ -5362,10 +5386,10 @@ class IngestionService:
         )
         return resolved if resolved.exists() else None
 
-    @contextlib.contextmanager
-    def _project_source(
+    @contextlib.asynccontextmanager
+    async def _project_source(
         self, store: "VaultSourceStore", storage_root: Path, source_path: str
-    ) -> Iterator[Path]:
+    ) -> AsyncIterator[Path]:
         """Yield a local filesystem path to project a retained source from.
 
         A retained source in the filesystem binding's local tree is projected in place.
@@ -5381,13 +5405,16 @@ class IngestionService:
         if store.has_local_tree and local.exists():
             yield local
             return
-        if not store.source_exists(vault_id, storage_root, source_path):
-            raise SourceFileNotFoundError(source_path)
-        data = store.read_source(vault_id, storage_root, source_path)
         staging = Path(tempfile.mkdtemp(prefix="sage-project-"))
+        staged = staging / Path(source_path).name
+
+        def fetch() -> None:
+            if not store.source_exists(vault_id, storage_root, source_path):
+                raise SourceFileNotFoundError(source_path)
+            staged.write_bytes(store.read_source(vault_id, storage_root, source_path))
+
         try:
-            staged = staging / Path(source_path).name
-            staged.write_bytes(data)
+            await run_source_work(fetch)
             yield staged
         finally:
             shutil.rmtree(staging, ignore_errors=True)
@@ -6481,7 +6508,7 @@ class IngestionService:
         storage_root = Path(self._config.vault.storage_root).expanduser().resolve()
         try:
             merged_config = self._merge_adapter_config(doc.source_type, doc.adapter_config)
-            with self._project_source(
+            async with self._project_source(
                 vault_source_store, storage_root, doc.source_path
             ) as project_path:
                 projection = await _run_projection(adapter, project_path, merged_config)
