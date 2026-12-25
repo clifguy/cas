@@ -94,6 +94,18 @@ def validate_relocation_landing(from_state: str, action: str, to_state: str) -> 
         )
 
 
+async def refuse_supersession_cycle(
+    store: GraphStore, predecessor_id: str, successor_id: str
+) -> None:
+    """Raise ``SupersessionCycleError`` if the predecessor already supersedes the successor.
+
+    This reads stored state without a lock, for a call that writes no edge or
+    has work to do first. The store checks again, under lock, when it writes one.
+    """
+    if successor_id in await store.get_supersedes_lineage(predecessor_id):
+        raise SupersessionCycleError(predecessor_id, successor_id)
+
+
 class LifecycleService:
     def __init__(
         self,
@@ -301,6 +313,7 @@ class LifecycleService:
                         raise SupersedesEdgeExistsError(
                             document_id, request.successor_id, existing.id, doc.lifecycle_status
                         )
+                    await refuse_supersession_cycle(self._store, document_id, request.successor_id)
                 # On dry-run, build the would-be edge with a
                 # sentinel id so callers can never mistake it for a
                 # persisted edge. On real-run, mint the real uuid up

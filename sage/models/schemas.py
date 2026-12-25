@@ -3152,7 +3152,8 @@ class IngestPreview(BaseModel):
             "`supersede_target_not_active`. A supersede rule from any document state "
             "into `relocated` raises `reserved_transition` even for another type. "
             "Forced previews recheck the predecessor's state as a real call does "
-            "and refuse an existing edge with `supersedes_edge_exists`."
+            "and refuse an existing edge with `supersedes_edge_exists` and a "
+            "supersession that would close a loop with `supersession_cycle`."
         )
     )
     tier3_validated: bool = Field(

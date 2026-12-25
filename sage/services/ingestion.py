@@ -174,7 +174,7 @@ from sage.services.filename_parser import FilenameParser, ParsedMetadata
 from sage.services.graph_ops import supersedes_heads
 from sage.services.identifier_mention_inference import infer_identifier_mentions_for_document
 from sage.services.identity import generate_document_id
-from sage.services.lifecycle import validate_relocation_landing
+from sage.services.lifecycle import refuse_supersession_cycle, validate_relocation_landing
 from sage.services.passage_split import (
     MAX_TOKENIZATION_CHARACTERS,
     embedding_input,
@@ -3175,7 +3175,11 @@ class IngestionService:
         *,
         modified_by: str | None,
     ) -> None:
-        """Check a reused successor against a freshly read predecessor without writing."""
+        """Check a reused successor against a freshly read predecessor without writing.
+
+        The answer is one of stored state. An overlapping request can still close a
+        loop, or supersede the predecessor, before the supersession is written.
+        """
         if predecessor.id == successor_id:
             raise IdenticalContentSupersedeError(predecessor.id, provenance_hash)
         self._lifecycle_service.prepare_supersede(
@@ -3188,6 +3192,7 @@ class IngestionService:
             raise SupersedesEdgeExistsError(
                 predecessor.id, successor_id, existing.id, predecessor.lifecycle_status
             )
+        await refuse_supersession_cycle(self._store, predecessor.id, successor_id)
 
     async def _write_reused_document(
         self,

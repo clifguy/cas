@@ -70,6 +70,7 @@ from sage.request_identity import asserted_agent, edge_attribution
 from sage.services._bulk_envelope import sage_error_to_envelope
 from sage.services._dry_run import DRY_RUN_SENTINEL_EDGE_ID as _DRY_RUN_SENTINEL_EDGE_ID
 from sage.services.deprecations import with_coverage_warnings
+from sage.services.lifecycle import refuse_supersession_cycle
 from sage.storage.edge_provenance import derive_rationale_kind
 
 logger = logging.getLogger(__name__)
@@ -639,6 +640,10 @@ class GraphOpsService:
                         request.source_id,
                         request.target_id,
                         request.edge_type,
+                    )
+                if request.edge_type == EdgeType.SUPERSEDES:
+                    await refuse_supersession_cycle(
+                        self._store, request.target_id, request.source_id
                     )
 
             # Prefer the caller-supplied rationale_kind; otherwise
