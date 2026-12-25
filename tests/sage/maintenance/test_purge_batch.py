@@ -337,3 +337,37 @@ async def test_halt_on_failure_preserves_prior_and_untouched(
 async def _insert(stub_graph, doc):
     await stub_graph.insert_document(doc)
     return doc
+
+
+async def test_an_interrupted_batch_purge_is_finished_by_the_same_command(
+    stub_graph, stub_content, stub_audit_sink, make_doc, make_chunk, monkeypatch
+):
+    docs = await _seed_in_window(stub_graph, make_doc, count=3)
+    middle = docs[1].id
+    await stub_content.index_chunks(middle, [make_chunk(middle, 0)])
+
+    async def run(count: int) -> int:
+        return await purge_batch(
+            graph_store=stub_graph,
+            content_store=stub_content,
+            audit_sink=stub_audit_sink,
+            since=_SINCE,
+            until=_UNTIL,
+            reason="r",
+            apply=True,
+            input_fn=lambda _prompt: str(count),
+        )
+
+    remove = stub_content.remove_document
+
+    async def lost(document_id):
+        if document_id == middle:
+            raise OSError("connection lost")
+        await remove(document_id)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(stub_content, "remove_document", lost)
+        assert await run(3) == 4
+    assert await run(2) == 0
+    assert await stub_content.get_all_chunks(middle) == []
+    assert [await stub_graph.get_document(d.id) for d in docs] == [None] * 3

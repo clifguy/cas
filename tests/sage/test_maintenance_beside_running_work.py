@@ -1,32 +1,66 @@
 """A maintenance command neither damages work in progress nor stops half done."""
 
+import asyncio
 import contextlib
 import os
 import resource
 import signal
 import stat
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 import yaml
 
+import sage.maintenance.delete_vault_cloud as cloud
+import sage.maintenance.reabstract_bulk as bulk
+from sage.adapters.content_store_postgres import PostgresContentStore
 from sage.adapters.interfaces import Chunk, DocumentSurface
 from sage.adapters.stubs import StubContentStore
 from sage.api.errors import SAGEError
+from sage.maintenance.purge_document import purge_document
 from sage.models.coverage import CoverageDimension
 from sage.models.enums import SourceType
 from sage.models.schemas import IngestRequest, SetLifecycleRequest
+from sage.services.ingestion import IngestionService
 from sage.services.lifecycle import LifecycleService
 from sage.services.maintenance import MaintenanceService
 from sage.storage.locks import DocumentLockManager
+from scripts.reproject_active_documents import reproject_vault_with_services
+from tests.helpers.pipeline_wait import await_pipeline_idle
 from tests.helpers.writer_schedules import Seam, outcome
+from tests.sage.maintenance.conftest import StubAuditSink
+from tests.sage.maintenance.test_delete_vault_cloud import (
+    _clear_env,
+    _FakeProvisioner,
+    _FakeSourceStore,
+    _patch_resolvers,
+)
+from tests.sage.test_postgres_purge_ports import _did, _doc
 from tests.sage.test_running_abstract_protection import _Record
 from tests.sage.test_text_before_first_heading_migration import (
+    _CountingAbstraction,
+    _RecordingEmbedder,
     vault,  # noqa: F401
 )
 
 ORIGINAL = b"Larkspur lead.\n\n# Guide\n\nLarkspur body.\n"
 DRIFTED = b"Foxglove lead.\n\n# Guide\n\nFoxglove body.\n"
+
+
+def _second_process(vault):  # noqa: F811
+    """An ingestion service with its own claims and locks, on the same stores."""
+    first = vault.ingestion
+    return IngestionService(
+        graph_store=vault.graph_store,
+        lock_manager=DocumentLockManager(),
+        content_store=vault.store,
+        embedding_provider=_RecordingEmbedder(),
+        abstraction_provider=_CountingAbstraction(),
+        config=first._config,
+        source_adapters=first._adapters,
+        lifecycle_service=first._lifecycle_service,
+    )
 
 
 def _maintenance(vault):  # noqa: F811
@@ -49,6 +83,143 @@ async def _ingest(vault, tmp_path, body=ORIGINAL, **kwargs):  # noqa: F811
     result = await vault.ingestion.ingest(request, **kwargs)
     retained = Path(vault.config.vault.storage_root).expanduser() / result.document.source_path
     return source, retained, result.document.id
+
+
+async def _embedding_in_progress(vault, tmp_path):  # noqa: F811
+    entered, release = asyncio.Event(), asyncio.Event()
+
+    async def held():
+        entered.set()
+        await release.wait()
+
+    vault.embedder.during_embed = held
+    _, _, document_id = await _ingest(vault, tmp_path, wait_for_pipeline=False)
+    await asyncio.wait_for(entered.wait(), 10)
+    return document_id, release
+
+
+async def _settled(vault, document_id):  # noqa: F811
+    await vault.ingestion._abstraction_queue.join()
+    await await_pipeline_idle(vault.graph_store, document_id, service=vault.ingestion)
+    doc = await vault.graph_store.get_document(document_id)
+    chunks = await vault.store.get_all_chunks(document_id)
+    async with vault.store._pool.connection() as conn:
+        row = await (
+            await conn.execute(
+                "SELECT count(embedding) FROM chunks WHERE document_id = %s", (document_id,)
+            )
+        ).fetchone()
+    return doc.pipeline_status, row[0] == len(chunks)
+
+
+async def test_bulk_reabstract_leaves_a_document_being_indexed(vault, tmp_path):  # noqa: F811
+    document_id, release = await _embedding_in_progress(vault, tmp_path)
+    job = _second_process(vault)
+    code = await bulk.reabstract_bulk(
+        graph_store=vault.graph_store,
+        ingestion_service=job,
+        vault_id="t",
+        statuses=frozenset({"indexing_in_progress", "projection_complete"}),
+        limit=None,
+        reason="r",
+        apply=True,
+    )
+    release.set()
+    settled = await _settled(vault, document_id)
+    await job.stop_worker()
+    assert (code, settled) == (1, ("abstraction_complete", True))
+
+
+async def test_bulk_reabstract_leaves_a_running_abstract(vault, tmp_path):  # noqa: F811
+    entered, release = asyncio.Event(), asyncio.Event()
+    generate = vault.abstraction.generate_abstract
+
+    async def held(*args, **kwargs):
+        entered.set()
+        await release.wait()
+        return await generate(*args, **kwargs)
+
+    vault.abstraction.generate_abstract = held
+    _, _, document_id = await _ingest(vault, tmp_path, wait_for_pipeline=False)
+    await asyncio.wait_for(entered.wait(), 10)
+    before = (await vault.graph_store.get_document(document_id)).processing_coverage.attempt
+    job = _second_process(vault)
+    code = await bulk.reabstract_bulk(
+        graph_store=vault.graph_store,
+        ingestion_service=job,
+        vault_id="t",
+        statuses=frozenset({"abstraction_in_progress"}),
+        limit=None,
+        reason="r",
+        apply=True,
+    )
+    release.set()
+    settled = await _settled(vault, document_id)
+    after = (await vault.graph_store.get_document(document_id)).processing_coverage.attempt
+    await job.stop_worker()
+    assert (code, settled, after) == (1, ("abstraction_complete", True), before)
+
+
+async def test_bulk_reabstract_stops_waiting(vault, tmp_path, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(bulk, "_WAIT_TIMEOUT_SECONDS", 0.2)
+    _, _, document_id = await _ingest(vault, tmp_path)
+
+    async def never_settles(_document_id, *, reprocessing_decision=None):
+        await vault.graph_store.update_document(
+            document_id, {"pipeline_status": "abstraction_in_progress"}
+        )
+
+    job = bulk.reabstract_bulk(
+        graph_store=vault.graph_store,
+        ingestion_service=SimpleNamespace(
+            reabstract=never_settles, is_processing=lambda _document_id: False
+        ),
+        vault_id="t",
+        statuses=frozenset({"abstraction_complete"}),
+        limit=None,
+        reason="r",
+        apply=True,
+    )
+    # The outer bound only keeps a job that never stops from hanging the test.
+    assert await asyncio.wait_for(job, 20) == 1
+
+
+def _script_run(vault, service):  # noqa: F811
+    services = SimpleNamespace(
+        graph_store=vault.graph_store,
+        ingestion_service=service,
+        content_store=vault.store,
+        config=vault.config,
+    )
+    return reproject_vault_with_services(
+        "t", services, execute=True, allow_hash_drift=False, source_types=frozenset({"markdown"})
+    )
+
+
+async def test_reproject_leaves_a_document_being_indexed(vault, tmp_path, capfd):  # noqa: F811
+    document_id, release = await _embedding_in_progress(vault, tmp_path)
+    script = _second_process(vault)
+    done, skipped, failed = await _script_run(vault, script)
+    release.set()
+    settled = await _settled(vault, document_id)
+    await script.stop_worker()
+    assert (done, skipped, failed) == (0, 0, 1)
+    assert "still being processed: indexing_in_progress" in capfd.readouterr().err
+    assert settled == ("abstraction_complete", True)
+
+
+async def test_reproject_keeps_the_status_reached_meanwhile(vault, tmp_path, monkeypatch):  # noqa: F811
+    _, _, document_id = await _ingest(vault, tmp_path)
+    store = vault.graph_store
+    await store.update_document(document_id, {"pipeline_status": "failed", "pipeline_error": "x"})
+    script = _second_process(vault)
+    seam = Seam(monkeypatch, store, "list_all_documents", after=True)
+    async with seam.holding(_script_run(vault, script)):
+        await store.update_document(
+            document_id, {"pipeline_status": "abstraction_complete", "pipeline_error": None}
+        )
+    await script.stop_worker()
+    assert (await store.get_document(document_id)).pipeline_status == "abstraction_complete"
 
 
 async def test_restore_waits_for_a_migration(vault, tmp_path, monkeypatch):  # noqa: F811
@@ -255,3 +426,140 @@ def test_the_restore_refusal_is_published():
     for i, spec in enumerate(specs):
         [places[f"list {i}"]] = lists(spec)
     assert [name for name, text in places.items() if code not in text] == []
+
+
+@pytest.mark.parametrize("store_that_fails", ["graph", "content"])
+async def test_an_interrupted_purge_is_finished_by_running_it_again(
+    postgres_graph_store, monkeypatch, store_that_fails
+):
+    graph, content = postgres_graph_store, PostgresContentStore(postgres_graph_store._pool)
+    document_id = _did("secret")
+    await graph.insert_document(_doc("secret"))
+    await content.index_chunks(
+        document_id,
+        [
+            Chunk(
+                document_id=document_id,
+                chunk_index=0,
+                heading_path="H",
+                content="confidential zebra text",
+                embedding=[0.1] * 768,
+            )
+        ],
+    )
+
+    def purge():
+        return purge_document(
+            graph_store=graph,
+            content_store=content,
+            audit_sink=StubAuditSink(),
+            document_id=document_id,
+            reason="r",
+            apply=True,
+            input_fn=lambda _prompt: document_id,
+        )
+
+    async def lost(_document_id):
+        raise OSError("connection lost")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(graph if store_that_fails == "graph" else content, "remove_document", lost)
+        assert await purge() == 4
+    assert await purge() == 0
+    assert await content.get_all_chunks(document_id) == []
+    assert await graph.get_document(document_id) is None
+
+
+async def test_passages_published_between_the_removals_do_not_stay(
+    postgres_graph_store, monkeypatch
+):
+    """A running server may still publish while a purge removes a document."""
+    graph, content = postgres_graph_store, PostgresContentStore(postgres_graph_store._pool)
+    document_id = _did("secret")
+    await graph.insert_document(_doc("secret"))
+    unknown = CoverageDimension(limitations=["producer_evidence_unavailable"])
+    removed = []
+
+    async def publish():
+        """As a server would; refused once the document's row is gone."""
+        with contextlib.suppress(Exception):
+            attempt = await content.begin_processing_attempt(document_id)
+            await content.publish_processing(
+                document_id,
+                attempt,
+                dict.fromkeys(("projection", "keyword_indexing", "passage_embeddings"), unknown),
+                chunks=[
+                    Chunk(document_id=document_id, heading_path="H", content="zebra", chunk_index=0)
+                ],
+                surface=DocumentSurface(document_id=document_id, matchable="t", orienting=""),
+            )
+
+    def followed_by_a_publication(store):
+        remove = store.remove_document
+
+        async def removing(document_id):
+            await remove(document_id)
+            removed.append(store)
+            if len(removed) <= 2:
+                await publish()
+
+        monkeypatch.setattr(store, "remove_document", removing)
+
+    followed_by_a_publication(graph)
+    followed_by_a_publication(content)
+    code = await purge_document(
+        graph_store=graph,
+        content_store=content,
+        audit_sink=StubAuditSink(),
+        document_id=document_id,
+        reason="r",
+        apply=True,
+        input_fn=lambda _prompt: document_id,
+    )
+    async with content._pool.connection() as conn:
+        left = await (
+            await conn.execute(
+                "SELECT (SELECT count(*) FROM chunks WHERE document_id = %(id)s),"
+                " (SELECT count(*) FROM document_surface WHERE document_id = %(id)s)",
+                {"id": document_id},
+            )
+        ).fetchone()
+    assert (code, left) == (0, (0, 0))
+
+
+@pytest.mark.parametrize("snapshot", ["true", "false"])
+def test_a_cloud_deletion_archives_its_audit_record_and_receipt(monkeypatch, snapshot):
+    _clear_env(monkeypatch)
+    provisioner = _FakeProvisioner()
+    _patch_resolvers(monkeypatch, source_store=_FakeSourceStore(), provisioner=provisioner)
+    archived = {}
+
+    class Client:
+        def list_sources(self, _vault_id):
+            return []
+
+        def write_archive(self, path, _data):
+            archived[path.rsplit("/", 1)[-1]] = list(provisioner.dropped)
+
+        def close(self):
+            pass
+
+    async def password():
+        return "t"
+
+    monkeypatch.setattr(
+        "sage.vault_source_document_store.build_sharepoint_graph_client", lambda *a, **k: Client()
+    )
+    monkeypatch.setattr(cloud, "_cloud_dump_password", password)
+    monkeypatch.setattr(cloud, "_build_dump_runner", lambda _password: lambda _argv: None)
+    for name, value in {
+        "VAULT_ID": "cas_smoke",
+        "CONFIRM": "cas_smoke",
+        "APPLY": "1",
+        "SNAPSHOT": snapshot,
+        "REASON": "why",
+    }.items():
+        monkeypatch.setenv(f"SAGE_DELETE_{name}", value)
+    assert cloud.main() == 0
+    assert archived["deletion_audit.jsonl"] == [], "archived before anything is destroyed"
+    assert archived["receipt.json"] == ["cas_smoke"]

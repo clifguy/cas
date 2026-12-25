@@ -159,6 +159,13 @@ async def test_audit_append_precedes_graph_removal(stub_content, make_doc):
     graph = _CallOrderGraph(calls)
     doc = make_doc("d")
     await graph.insert_document(doc)
+    remove = stub_content.remove_document
+
+    async def recorded(document_id):
+        calls.append(("remove_content", document_id))
+        await remove(document_id)
+
+    stub_content.remove_document = recorded
 
     result = await _purge_one(
         document_id=doc.id,
@@ -171,7 +178,7 @@ async def test_audit_append_precedes_graph_removal(stub_content, make_doc):
 
     assert result.succeeded
     kinds = [kind for kind, _ in calls]
-    assert kinds == ["append", "remove_document"]
+    assert kinds == ["append", "remove_content", "remove_document", "remove_content"]
     (_, record) = calls[0]
     assert record["document_id"] == doc.id
     assert record["operation"] == "purge_document"
@@ -220,19 +227,18 @@ async def test_audit_written_before_graph_delete(
     assert result.succeeded is False
     assert result.audit_written is True
     assert result.graph_committed is False
-    assert result.content_removed is False
+    assert result.content_removed is True
     (record,) = audit_records()
     assert record["document_id"] == doc.id
     # The document row survives the failed cascade.
     assert await graph.get_document(doc.id) is not None
 
 
-async def test_content_failure_after_graph_success_is_traceable(
+async def test_content_failure_leaves_the_document_to_find(
     stub_graph, stub_audit_sink, make_doc, audit_records
 ):
-    """Graph removed, content removal fails: the result distinguishes this from a
-    total failure (graph_committed=True, content_removed=False) so an operator can
-    see the chunks are orphaned. No cross-store atomicity is assumed."""
+    """Content removal comes first, so when it fails the row is still there and the
+    same command finds the document again."""
     content = _ContentRemoveFails()
     doc = make_doc("d")
     await stub_graph.insert_document(doc)
@@ -247,11 +253,46 @@ async def test_content_failure_after_graph_success_is_traceable(
     )
 
     assert result.succeeded is False
-    assert result.graph_committed is True
+    assert result.graph_committed is False
     assert result.content_removed is False
     assert result.audit_written is True
-    assert await stub_graph.get_document(doc.id) is None
+    assert await stub_graph.get_document(doc.id) is not None
     assert len(audit_records()) == 1
+
+
+async def test_a_failed_second_removal_names_what_may_be_left(
+    stub_graph, stub_content, stub_audit_sink, make_doc
+):
+    """The row is gone by then, so nothing finds the document again: the message is all there is."""
+    doc = make_doc("d")
+    await stub_graph.insert_document(doc)
+    remove, removals = stub_content.remove_document, []
+
+    async def lost_the_second_time(document_id):
+        removals.append(document_id)
+        if len(removals) == 2:
+            raise OSError("connection lost")
+        await remove(document_id)
+
+    stub_content.remove_document = lost_the_second_time
+
+    result = await _purge_one(
+        document_id=doc.id,
+        graph_store=stub_graph,
+        content_store=stub_content,
+        audit_sink=stub_audit_sink,
+        reason="r",
+        operation="purge_document",
+    )
+
+    assert (result.succeeded, result.graph_committed, result.content_removed) == (
+        False,
+        True,
+        False,
+    )
+    assert await stub_graph.get_document(doc.id) is None
+    for words in ("connection lost", doc.id, "passages", "may remain", "will not find"):
+        assert words in result.error
 
 
 # ---------------------------------------------------------------------------
@@ -282,6 +323,18 @@ def test_chain_is_linear_true_for_linear():
 
 def test_chain_is_linear_false_for_branched():
     assert _chain_is_linear(_BRANCHED_DOCS, _BRANCHED_EDGES) is False
+
+
+@pytest.mark.parametrize("rows", [["a", "b", "c", "h"], ["h", "a", "b", "c"]])
+def test_removing_members_from_the_end_never_cuts_one_off_from_the_head(rows):
+    """The store returns members in no promised order; ``b`` heads another branch."""
+    edges = [
+        {"source_id": "h", "target_id": "c"},
+        {"source_id": "b", "target_id": "c"},
+        {"source_id": "b", "target_id": "a"},
+    ]
+    ordered = _order_chain_from_head([{"doc_id": r} for r in rows], edges, "h")
+    assert ordered == ["h", "c", "b", "a"]
 
 
 def test_order_chain_from_head_is_head_first():
