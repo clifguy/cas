@@ -22,11 +22,13 @@ async def test_a_cancelled_caller_waits_for_its_thread():
 
     task = asyncio.create_task(run_source_work(work))
     await asyncio.to_thread(started.wait, LIMIT)
-    for _ in range(3):
-        task.cancel()
-        await asyncio.sleep(0.01)
-    assert not task.done()
-    release.set()
+    try:
+        for _ in range(3):
+            task.cancel()
+            await asyncio.sleep(0.01)
+        assert not task.done()
+    finally:
+        release.set()
     with pytest.raises(asyncio.CancelledError):
         await task
     assert ended == [True]
