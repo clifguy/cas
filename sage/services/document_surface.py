@@ -151,7 +151,8 @@ async def refresh_derived_retrieval_text(
 
     The structure is re-derived through the same function ingest and the
     migration use, so every writer agrees. Only the keyword halves move;
-    nothing is re-embedded.
+    nothing is re-embedded, and a title or tags that changed are recorded in the
+    document's coverage as having no vector.
     """
     surface = compose_document_surface(document_id, doc)
     await content_store.update_document_surface_text(

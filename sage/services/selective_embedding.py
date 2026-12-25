@@ -12,7 +12,7 @@ from sage.adapters.interfaces import (
     EmbeddingScopeChangedError,
     ProcessingOvertakenError,
 )
-from sage.models.coverage import CoverageDimension, ProcessingIdentity
+from sage.models.coverage import TITLE_NOT_EMBEDDED, CoverageDimension, ProcessingIdentity
 from sage.models.discovery import AuthoredExcerpt, EvidencePackage, SelectionConfig
 from sage.models.schemas import Document
 from sage.services.discovery_selection import select_discovery
@@ -53,9 +53,6 @@ class PassageWork(list[Chunk]):
         #: Vectors this attempt already has, by the text they were made from.
         self.embedded = embedded or {}
 
-
-# Coverage's report that a document's title and tags have no vector.
-TITLE_NOT_EMBEDDED = "document_title_not_embedded"
 
 # Passages leave one part in this many of the embedding allowance unused, so a
 # title or tag edited later can still be embedded.

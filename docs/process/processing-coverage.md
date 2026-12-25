@@ -83,7 +83,10 @@ still active, the same transaction records `abstraction_interrupted` and its cau
 The superseded worker publishes nothing under the old attempt. If the source is
 unchanged and nothing newer owns the document, it admits the document again and
 continues from the stored checkpoint, keeping its claim; otherwise it releases the
-claim, and startup recovery takes up whatever is still interrupted. Metadata changes preserve source and selected passage scope. Rewriting derived
+claim, and startup recovery takes up whatever is still interrupted. Metadata changes preserve source and selected passage scope. A changed title or tags
+are reported on `passage_embeddings` as `document_title_not_embedded`, because no vector
+was made from the new text; when the edit lands while an ingest or a recompute writes the
+abstract, the resumed run embeds it within the document's existing budget. Rewriting derived
 keyword text invalidates published keyword evidence; rewriting a document surface
 invalidates its published abstraction evidence. Unsupported producer facts stay unknown.
 

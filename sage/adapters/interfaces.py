@@ -530,6 +530,9 @@ class ContentStore(ABC):
         re-embedding a corpus. The stored vector therefore keeps describing the
         text as it read when the document was last indexed -- the same posture
         passages already have, where a metadata edit never re-embeds either.
+        A matchable text that changed has no vector made from it, so the same
+        write records ``document_title_not_embedded`` in the document's
+        ``passage_embeddings`` coverage, until processing embeds the new text.
 
         Returns whether a row was updated; false when the document has no
         document-level row.

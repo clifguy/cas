@@ -55,6 +55,7 @@ from sage.instrumentation.timing import NULL_QUERY_TIMER, NullQueryTimer, QueryT
 from sage.models.abstraction_evidence import embedded_from_source, reserve_embedding
 from sage.models.coverage import (
     DIMENSIONS,
+    TITLE_NOT_EMBEDDED,
     AbstractionQuality,
     CoverageDimension,
     ProcessingCoverage,
@@ -623,6 +624,27 @@ class PostgresContentStore(ContentStore):
                 datetime.now(timezone.utc).isoformat(),
                 document_id,
             ),
+        )
+
+    @staticmethod
+    async def _report_title_not_embedded(conn: AsyncConnection, document_id: str) -> None:
+        """Say in the document's embedding coverage that its title has no vector."""
+        present = await conn.execute("SELECT to_regclass('documents')")
+        if (await present.fetchone())[0] is None:
+            return
+        cur = await conn.execute(
+            "SELECT processing_coverage FROM documents WHERE id = %s FOR UPDATE", (document_id,)
+        )
+        row = await cur.fetchone()
+        if row is None or row[0] is None:
+            return
+        coverage = ProcessingCoverage.model_validate(row[0])
+        recorded = coverage.passage_embeddings
+        limitations = [TITLE_NOT_EMBEDDED, *recorded.limitations]
+        recorded.limitations = list(dict.fromkeys(limitations))[:16]
+        await conn.execute(
+            "UPDATE documents SET processing_coverage = %s WHERE id = %s",
+            (Jsonb(coverage.storage_dump()), document_id),
         )
 
     async def read_processing_artifacts(
@@ -1320,12 +1342,23 @@ class PostgresContentStore(ContentStore):
     async def update_document_surface_text(
         self, document_id: str, matchable: str, orienting: str
     ) -> bool:
-        """Retain vectors, quarantining admission when their authored input changes."""
+        """Retain vectors, quarantining admission when their authored input changes.
+
+        The document's row is locked before its surface row, as every writer of
+        the two locks them.
+        """
         with self._query_timer.measure("update_document_surface_text"):
             async with self._pool.connection() as conn, conn.transaction():
                 await self._invalidate_processing(
                     conn, document_id, ("keyword_indexing", "abstraction_evidence")
                 )
+                stored = await conn.execute(
+                    "SELECT matchable FROM document_surface WHERE document_id = %s FOR UPDATE",
+                    (document_id,),
+                )
+                row = await stored.fetchone()
+                if row is not None and matchable and row[0] != matchable:
+                    await self._report_title_not_embedded(conn, document_id)
                 cur = await conn.execute(
                     "UPDATE document_surface SET authored_embedding = "
                     "authored_embedding AND matchable = %s, matchable = %s, orienting = %s"

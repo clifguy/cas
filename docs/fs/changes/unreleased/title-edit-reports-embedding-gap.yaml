@@ -1,0 +1,6 @@
+classification: patch
+summary: >-
+  A title or tag edit that changes a document's embedded text now lists document_title_not_embedded
+  in its passage_embeddings coverage until a run embeds the new text. An ingest or a recompute that
+  the edit interrupts embeds it when it resumes; otherwise recompute_pipeline does. The
+  update_metadata operation and tool say so. No field, parameter, status or error code is added.

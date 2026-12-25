@@ -1281,6 +1281,10 @@ def register_sage_tools(
         Scalars use set-or-omit semantics: pass to set, omit to leave
         unchanged.
 
+        A changed title or tags match by keyword at once, but not by meaning
+        until ``recompute_pipeline`` runs; until then ``passage_embeddings``
+        coverage lists ``document_title_not_embedded``.
+
         Each successful per-item patch sets ``metadata_confirmed=true``; an
         item carrying only ``document_id`` is a pure-confirmation flip, not a
         no-op. The ``doc_type`` value must be one this vault declares. Call

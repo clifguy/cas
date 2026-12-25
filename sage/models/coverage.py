@@ -543,6 +543,10 @@ EMPTY_READABLE_PROJECTION = "empty_readable_projection"
 # media recording, whose derived facts are its intrinsic properties (CAS-ADR-061).
 MEDIA_RECORDING = "media_recording"
 
+# The limitation recorded on passage embeddings when a document's title and tags
+# have no vector made from their present text.
+TITLE_NOT_EMBEDDED = "document_title_not_embedded"
+
 
 def has_empty_readable_projection(coverage: ProcessingCoverage) -> bool:
     """Whether recorded coverage says the projection holds no readable text."""
