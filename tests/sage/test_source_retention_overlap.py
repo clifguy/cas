@@ -10,6 +10,7 @@ from urllib.parse import unquote
 import httpx
 import pytest
 
+import sage.mcp_init as mcp_init
 import sage.vault_source_binding as binding_module
 import sage.vault_source_document_store as graph_module
 from sage.config import StackDocumentStoreConfig
@@ -224,6 +225,43 @@ def test_overlapping_uploads_of_one_name_both_stay(condition, size, root, tmp_pa
     assert library.items == dict(zip(paths, [first, second], strict=True))
 
 
+def test_a_new_source_does_not_overlap_a_restore_of_that_name(size, root, tmp_path):
+    """The restore replaces what has the name, so nothing may arrive under it meanwhile."""
+    library = Library("ignored")
+    restored, later = b"1" * size, deliver(tmp_path, b"2" * size)
+
+    with ThreadPoolExecutor(1) as pool:
+        started = []
+
+        def overlap():
+            if not started:
+                started.append(
+                    pool.submit(lambda: library.binding().retain_source("v", root, later))
+                )
+                wait(started, timeout=0.3)
+
+        library.before_put = overlap
+        library.binding().write_source("v", root, "imports/x.md", deliver(tmp_path, restored))
+        path = started[0].result(LIMIT)
+    assert library.items == {"imports/x.md": restored, path: b"2" * size}
+
+
+def test_names_that_differ_only_in_case_wait_for_each_other():
+    """A document library takes them for one name."""
+    entered = threading.Event()
+
+    def other():
+        with binding_module._holding_name("v", "imports/x.md"):
+            entered.set()
+
+    thread = threading.Thread(target=other)
+    with binding_module._holding_name("v", "imports/X.md"):
+        thread.start()
+        assert not entered.wait(0.2)
+    thread.join(LIMIT)
+    assert entered.is_set()
+
+
 def test_a_condition_the_store_does_not_know_does_not_stop_an_upload(size, root, tmp_path):
     library = Library("unknown")
     path = library.binding().retain_source("v", root, deliver(tmp_path, b"o" * size))
@@ -301,3 +339,22 @@ async def test_a_source_rewritten_while_it_is_ingested_is_refused(
     assert "changed while" in result.message
     assert await ingestion_service._store.list_all_documents() == []
     assert kept(sources) == before
+
+
+async def test_a_copy_the_library_rewrites_is_not_taken_for_a_changed_source(
+    ingestion_service, tmp_vault_dir, monkeypatch
+):
+    """The source has the path of its copy, but the copy that is read is the library's."""
+    library = Library()
+    library.rewrite = lambda body: body + b" stamp"
+    monkeypatch.setattr(
+        mcp_init, "resolve_stack_vault_source_store", lambda config: library.binding()
+    )
+    source = tmp_vault_dir / "sources/imports/x.md"
+    source.parent.mkdir(parents=True, exist_ok=True)
+    source.write_text("# old")
+    result = await ingestion_service.ingest(
+        IngestRequest(source=str(source), source_type=SourceType.MARKDOWN)
+    )
+    assert result.document.source_path == "imports/x.md"
+    assert result.document.source_content_hash == hash_file(source)
