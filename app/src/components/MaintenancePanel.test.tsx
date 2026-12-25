@@ -621,6 +621,24 @@ describe('MaintenancePanel — a run that ended without a result', () => {
     expect(screen.getByTestId('reabstract-error')).toHaveTextContent(STILL_FINISHING);
   });
 
+  it('B11b: a connection that breaks after the summary leaves the run finished', async () => {
+    getDeferredCountMock.mockResolvedValueOnce(5).mockResolvedValue(3);
+    startReabstractMock.mockImplementation(async (_vault, onEvent) => {
+      onEvent({
+        event_type: 'summary', vault_id: 'v1', reabstracted_count: 2, skipped_pdf_count: 0,
+        no_readable_text_count: 0, failed_count: 0, entries: [],
+      });
+      throw new TypeError('network error');
+    });
+    render(<MaintenancePanel />);
+    await waitFor(() => expect(screen.getByTestId('reabstract-count')).toHaveTextContent('5'));
+    await userEvent.click(screen.getByTestId('reabstract-button'));
+    await userEvent.click(screen.getByTestId('reabstract-confirm-apply'));
+    await waitFor(() => expect(screen.getByTestId('reabstract-count')).toHaveTextContent('3'));
+    expect(screen.queryByTestId('reabstract-error')).not.toBeInTheDocument();
+    expect(screen.getByTestId('reabstract-summary')).toBeInTheDocument();
+  });
+
   it('B12: a stream that ends without a summary says so', async () => {
     await run(() => Promise.resolve());
     expect(await screen.findByTestId('reabstract-error')).toHaveTextContent('before the result arrived');

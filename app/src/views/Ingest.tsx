@@ -1,7 +1,7 @@
 import { useState, useEffect, useRef } from 'react';
 import { Link, useOutletContext } from 'react-router';
 import type { VaultContext } from '../App';
-import { ApiError } from '../api/client';
+import { ApiError, refusedBeforeStream } from '../api/client';
 import type {
   ScanResultItem,
   IngestProgressEvent,
@@ -23,6 +23,18 @@ type StreamEvent =
   | IngestSummaryEvent
   | BatchProgressEvent
   | BatchSummaryEvent;
+
+// How the run ended. Only a received summary completes one: a response that ends
+// without it, or fails, says nothing about the files it had not reported on. A
+// refused request started none.
+type Outcome = 'running' | 'completed' | 'cancelled' | 'interrupted' | 'refused';
+
+const OUTCOME_HEADING: Record<Exclude<Outcome, 'running'>, string> = {
+  completed: 'Ingestion complete',
+  cancelled: 'Ingestion cancelled',
+  interrupted: 'Ingestion interrupted',
+  refused: 'Ingestion refused',
+};
 
 interface UploadCandidate {
   file: File;
@@ -55,10 +67,17 @@ export default function Ingest() {
 
   // Step 3 state
   const [progress, setProgress] = useState({ current: 0, total: 0, filename: '', stage: '', status: '' });
-  const [log, setLog] = useState<{ filename: string; status: string; error?: string }[]>([]);
+  const [sent, setSent] = useState<string[]>([]);
+  const [log, setLog] = useState<{ index: number; filename: string; status: string; error?: string }[]>([]);
   const [runningCounts, setRunningCounts] = useState({ completed: 0, failed: 0 });
   const [summary, setSummary] = useState<IngestSummaryEvent | BatchSummaryEvent | null>(null);
-  const [ingestionDone, setIngestionDone] = useState(false);
+  const [outcome, setOutcome] = useState<Outcome>('running');
+  const [reason, setReason] = useState('');
+  const ingestionDone = outcome !== 'running';
+  // Without a summary the errors received are only the ones known of.
+  const errorCount = summary?.error_count
+    ?? (!ingestionDone ? runningCounts.failed
+      : runningCounts.failed > 0 ? `At least ${runningCounts.failed}` : 'Not known');
   const abortRef = useRef<AbortController | null>(null);
 
   useEffect(() => {
@@ -101,6 +120,7 @@ export default function Ingest() {
           status: pe.status,
         }));
         setLog(prev => [...prev, {
+          index: pe.file_index,
           filename: pe.filename,
           status: pe.status,
           error: pe.error,
@@ -119,16 +139,39 @@ export default function Ingest() {
       }
     } else if (event.event_type === 'summary') {
       setSummary(event);
-      setIngestionDone(true);
+      setOutcome('completed');
     }
   }
 
-  function resetStreamState(total: number) {
-    setProgress({ current: 0, total, filename: '', stage: '', status: '' });
+  // Drive one run to its outcome. `names` are the files sent, in request order,
+  // which is what a progress event's file_index counts.
+  async function runStream(names: string[], start: (signal: AbortSignal) => Promise<void>) {
+    resetStreamState(names);
+    const controller = new AbortController();
+    abortRef.current = controller;
+
+    let ending: Outcome = 'interrupted';
+    try {
+      await start(controller.signal);
+    } catch (err) {
+      if (!controller.signal.aborted) {
+        if (refusedBeforeStream(err)) ending = 'refused';
+        setReason(err instanceof Error ? err.message : String(err));
+      }
+    }
+    if (controller.signal.aborted) ending = 'cancelled';
+    // A summary that arrived first has already completed the run.
+    setOutcome(prev => (prev === 'running' ? ending : prev));
+  }
+
+  function resetStreamState(names: string[]) {
+    setProgress({ current: 0, total: names.length, filename: '', stage: '', status: '' });
+    setSent(names);
+    setReason('');
     setLog([]);
     setRunningCounts({ completed: 0, failed: 0 });
     setSummary(null);
-    setIngestionDone(false);
+    setOutcome('running');
     setStep(3);
   }
 
@@ -155,34 +198,18 @@ export default function Ingest() {
   }
 
   async function handleIngest() {
-    const selected = files.filter(f => f.selected);
-    resetStreamState(selected.length);
-
-    const controller = new AbortController();
-    abortRef.current = controller;
-
-    const ingestFiles = selected
-      .filter(f => f.source_type != null)
+    const ingestFiles = files
+      .filter(f => f.selected && f.source_type != null)
       .map(f => ({
         file_path: f.file_path,
         source_type: f.source_type!,
         parsed_metadata: f.parsed_metadata,
       }));
 
-    try {
-      await startIngestion(vaultId, ingestFiles, onStreamEvent, controller.signal, inferEdges);
-      // Stream ended normally. If the summary event already set ingestionDone,
-      // this is a no-op. If the stream closed without emitting a summary
-      // (unexpected), mark done so the user isn't stuck without action buttons.
-      setIngestionDone(true);
-    } catch (err) {
-      if (controller.signal.aborted) {
-        setIngestionDone(true);
-      } else {
-        setLog(prev => [...prev, { filename: 'ERROR', status: 'failed', error: String(err) }]);
-        setIngestionDone(true);
-      }
-    }
+    await runStream(
+      ingestFiles.map(f => f.file_path.split('/').pop() ?? f.file_path),
+      signal => startIngestion(vaultId, ingestFiles, onStreamEvent, signal, inferEdges),
+    );
   }
 
   function handleFilesSelected(fileList: FileList | File[]) {
@@ -199,24 +226,13 @@ export default function Ingest() {
   async function handleUpload() {
     const selected = uploadFiles.filter(f => f.selected && f.source_type !== null);
     if (selected.length === 0) return;
-    resetStreamState(selected.length);
-
-    const controller = new AbortController();
-    abortRef.current = controller;
 
     const items = selected.map(f => ({ file: f.file, source_type: f.source_type! }));
 
-    try {
-      await uploadBatchIngest(vaultId, items, onStreamEvent, controller.signal, { inferEdges });
-      setIngestionDone(true);
-    } catch (err) {
-      if (controller.signal.aborted) {
-        setIngestionDone(true);
-      } else {
-        setLog(prev => [...prev, { filename: 'ERROR', status: 'failed', error: String(err) }]);
-        setIngestionDone(true);
-      }
-    }
+    await runStream(
+      items.map(i => i.file.name),
+      signal => uploadBatchIngest(vaultId, items, onStreamEvent, signal, { inferEdges }),
+    );
   }
 
   function handleCancel() {
@@ -234,7 +250,7 @@ export default function Ingest() {
     setLog([]);
     setRunningCounts({ completed: 0, failed: 0 });
     setSummary(null);
-    setIngestionDone(false);
+    setOutcome('running');
   }
 
   const stepLabels = profile === 'hosted'
@@ -474,8 +490,8 @@ export default function Ingest() {
         <div>
           <div style={{ marginBottom: 12 }}>
             <strong>
-              {ingestionDone
-                ? 'Ingestion complete'
+              {outcome !== 'running'
+                ? OUTCOME_HEADING[outcome]
                 : (progress.current > 0
                     ? (progress.filename || 'Working...')
                     : (profile === 'hosted' ? 'Uploading & ingesting…' : 'Starting...'))}
@@ -486,8 +502,8 @@ export default function Ingest() {
             {progress.current} of {progress.total} files
           </div>
           <div style={{ background: '#eee', borderRadius: 4, height: 8, marginBottom: 16 }}>
-            <div style={{
-              background: ingestionDone ? '#2e7d32' : '#333',
+            <div data-testid="ingest-progress-bar" style={{
+              background: outcome === 'completed' ? '#2e7d32' : ingestionDone ? '#f57f17' : '#333',
               borderRadius: 4,
               height: 8,
               width: `${progress.total > 0 ? (progress.current / progress.total) * 100 : 0}%`,
@@ -517,11 +533,25 @@ export default function Ingest() {
             </button>
           )}
 
+          {(outcome === 'cancelled' || outcome === 'interrupted') && (
+            <UnknownOutcomes
+              reason={reason}
+              names={sent.filter((_, i) => !log.some(entry => entry.index === i))}
+            />
+          )}
+
+          {outcome === 'refused' && (
+            <div role="alert" style={alertStyle}>
+              <div>{reason}</div>
+              <div>No file was started.</div>
+            </div>
+          )}
+
           {/* Running / Final Summary */}
           {(progress.current > 0 || summary) && (
             <div style={{ marginTop: 20 }}>
               <h3 style={{ fontSize: 14, marginBottom: 8, color: ingestionDone ? '#333' : '#666' }}>
-                {ingestionDone ? 'Results Summary' : 'Running Summary'}
+                {outcome === 'completed' ? 'Results Summary' : ingestionDone ? 'Partial Results' : 'Running Summary'}
               </h3>
               <table style={{ borderCollapse: 'collapse' }}>
                 <tbody>
@@ -568,10 +598,23 @@ export default function Ingest() {
                   </tr>
                   <tr>
                     <td style={tdStyle}>Errors</td>
-                    <td style={tdStyle}>{summary ? summary.error_count : runningCounts.failed}</td>
+                    <td style={tdStyle} data-testid="error-count">{errorCount}</td>
                   </tr>
                 </tbody>
               </table>
+              {summary?.pipeline_failures && summary.pipeline_failures.length > 0 && (
+                <div data-testid="pipeline-failures" style={{ marginTop: 8, padding: 8, border: '1px solid #c62828', borderRadius: 4, fontSize: 12 }}>
+                  <strong style={{ color: '#c62828' }}>
+                    Stored, but processing failed ({summary.pipeline_failures.length})
+                  </strong>
+                  <div>These files are in the vault. Recompute them; do not send them again.</div>
+                  {summary.pipeline_failures.map(f => (
+                    <div key={f.document_id} style={{ marginTop: 4 }}>
+                      {f.filename}: {f.pipeline_error ?? 'no reason recorded'}
+                    </div>
+                  ))}
+                </div>
+              )}
               {summary?.edge_warnings && summary.edge_warnings.length > 0 && (
                 <div style={{ marginTop: 8, padding: 8, border: '1px solid #f57f17', borderRadius: 4, fontSize: 12 }}>
                   <strong style={{ color: '#f57f17' }}>Edge warnings ({summary.edge_warnings.length})</strong>
@@ -608,6 +651,26 @@ export default function Ingest() {
 }
 
 // -- Sub-components --
+
+function UnknownOutcomes({ reason, names }: { reason: string; names: string[] }) {
+  return (
+    <div role="alert" data-testid="unknown-outcomes" style={alertStyle}>
+      {reason && <div>{reason}</div>}
+      {names.length > 0 && (
+        <>
+          <strong style={{ color: '#f57f17' }}>No result was received for {names.length} {names.length === 1 ? 'file' : 'files'}</strong>
+          <ul style={{ margin: '4px 0', paddingLeft: 18 }}>
+            {names.map((name, i) => <li key={i}>{name}</li>)}
+          </ul>
+        </>
+      )}
+      <div>
+        If the server had begun a file, it finishes that one. Send the files again:
+        one already stored is recognized and not stored twice.
+      </div>
+    </div>
+  );
+}
 
 function ScanSummaryBar({ files }: { files: { sage_status: string }[] }) {
   const total = files.length;
@@ -663,6 +726,10 @@ function UploadStatusBadge({ unsupported }: { unsupported: boolean }) {
     </span>
   );
 }
+
+const alertStyle: React.CSSProperties = {
+  marginTop: 12, padding: 8, border: '1px solid #f57f17', borderRadius: 4, fontSize: 12,
+};
 
 const btnStyle: React.CSSProperties = {
   padding: '6px 16px',

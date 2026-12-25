@@ -22,7 +22,7 @@ import {
   getDeferredCount,
   startOptimizeContentStore,
 } from '../api/maintenance';
-import { ApiError } from '../api/client';
+import { ApiError, refusedBeforeStream } from '../api/client';
 
 export default function MaintenancePanel() {
   const { vaultId } = useOutletContext<VaultContext>();
@@ -50,6 +50,10 @@ interface OpError {
   kind: 'conflict' | 'generic';
   message: string;
 }
+
+// The server finishes the document a lost run was on, after the page reads the count.
+const STILL_FINISHING =
+  'The document in progress may still be finishing, so the count can include it.';
 
 function ReabstractOperation({ vaultId }: { vaultId: string }) {
   const [count, setCount] = useState<number | null>(null);
@@ -82,17 +86,6 @@ function ReabstractOperation({ vaultId }: { vaultId: string }) {
     run();
   }, [refreshCount]);
 
-  // Refresh count when the operation completes. Decoupled from the
-  // success handler so the same refresh applies whether the summary
-  // arrives via the SSE summary event or via a stream-end fallback.
-  useEffect(() => {
-    if (phase !== 'done') return;
-    async function run() {
-      await refreshCount();
-    }
-    run();
-  }, [phase, refreshCount]);
-
   // Abort an in-flight stream on unmount (prevents setState-after-unmount).
   useEffect(() => {
     return () => {
@@ -117,6 +110,7 @@ function ReabstractOperation({ vaultId }: { vaultId: string }) {
 
     const controller = new AbortController();
     abortRef.current = controller;
+    let summarized = false;
 
     try {
       await startReabstract(
@@ -130,6 +124,7 @@ function ReabstractOperation({ vaultId }: { vaultId: string }) {
               current_title: pe.current_title,
             });
           } else if (event.event_type === 'summary') {
+            summarized = true;
             setSummary(event);
             setPhase('done');
           }
@@ -137,23 +132,36 @@ function ReabstractOperation({ vaultId }: { vaultId: string }) {
         controller.signal,
         false,
       );
-      // Stream ended. If a summary event arrived, phase is already 'done';
-      // if not (degenerate case), fall through to 'done' so the user isn't
-      // stuck staring at a running spinner.
-      setPhase((prev) => (prev === 'running' ? 'done' : prev));
+      if (!summarized) {
+        setOpError({
+          kind: 'generic',
+          message: `the connection ended before the result arrived. ${STILL_FINISHING}`,
+        });
+        setPhase('idle');
+      }
     } catch (err) {
       if (controller.signal.aborted) {
         // Caller cancelled (e.g., component unmount): swallow without surfacing.
         return;
       }
-      if (err instanceof ApiError && err.code === 'reabstract_already_in_flight') {
-        setOpError({ kind: 'conflict', message: err.message });
-      } else {
-        const msg = err instanceof Error ? err.message : 'Reabstract failed';
-        setOpError({ kind: 'generic', message: msg });
+      // A summary that arrived first has already completed the run.
+      if (!summarized) {
+        if (err instanceof ApiError && err.code === 'reabstract_already_in_flight') {
+          setOpError({ kind: 'conflict', message: err.message });
+        } else {
+          const msg = err instanceof Error ? err.message : 'Reabstract failed';
+          setOpError({
+            kind: 'generic',
+            message: refusedBeforeStream(err)
+              ? msg
+              : `${msg.replace(/\.$/, '')}. ${STILL_FINISHING}`,
+          });
+        }
+        setPhase('idle');
       }
-      setPhase('idle');
     }
+    // However the run ended, it may have changed what is left to do.
+    if (!controller.signal.aborted) await refreshCount();
   };
 
   const handleDismissSummary = () => {
