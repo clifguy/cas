@@ -27,10 +27,10 @@ Per-document flow:
    since original ingest; skip with a warning (override via
    ``--allow-hash-drift``).
 5. Take the document over and snapshot its ``pipeline_status``. A document
-   whose abstract is pending or running (``indexing_complete``,
-   ``abstraction_in_progress``) is left alone and counted as failed, because
-   replacing its passages would discard that work. So is one that other
-   processing took after the script listed it.
+   still being processed, at any status that is not terminal, is reported with
+   that status, left alone and counted as failed, because replacing its
+   passages would discard that work. So is one that other processing took after
+   the script listed it.
 6. Call ``IngestionService._stage2_indexing`` to re-chunk (now with the
    heading fix), re-embed, and atomically replace stored chunks. The
    synthetic header chunk is rebuilt as part of Stage 2.
@@ -85,9 +85,10 @@ Postgres serializes concurrent writes to the same rows. There is no
 DocumentLockManager coordination between this script and the MCP server,
 so avoid running
 this script in parallel with an MCP-initiated re-ingest of the same
-document. A document that other processing takes after this script lists
-it is left alone and counted as failed; processing already under way when
-the script lists a document is still taken over.
+document. A document being processed at its turn, or taken by other
+processing after this script lists it, is left alone and counted as failed.
+A document stranded at an unfinished status is therefore not finished here:
+``recompute_pipeline`` or a server restart finishes it.
 """
 
 from __future__ import annotations
@@ -240,6 +241,17 @@ async def reproject_vault_with_services(
             f"[{i:4d}/{len(plan)}]  {doc.id}  {doc.source_type:9s}  {_truncate(doc.title, 40):40s}"
         )
         try:
+            # Read again only to decide whether to leave the document alone. The
+            # source path and the attempt below stay those of the listing.
+            current = await graph.get_document(doc.id)
+            if current is not None and current.pipeline_status not in TERMINAL_PIPELINE_STATUSES:
+                n_failed += 1
+                print(
+                    f"  {label}  LEFT ALONE (still being processed: {current.pipeline_status})",
+                    file=sys.stderr,
+                )
+                continue
+
             # Stage-1-equivalent: project the source fresh, with the adapter
             # config ingest used -- the vault's defaults merged under the
             # request config the document recorded -- so the rebuilt passages

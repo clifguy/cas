@@ -158,6 +158,10 @@ _CONFORMANCE_STREAMS: Final[str] = (
 )
 
 KNOWN_TEST_REMOVALS: Final[dict[str, str]] = {
+    "tests/sage/maintenance/test_internal.py::"
+    "test_content_failure_after_graph_success_is_traceable": (
+        "The content goes first now; test_content_failure_leaves_the_document_to_find holds it"
+    ),
     "tests/sage/test_adapters.py::TestDocxUntitledHeadings::"
     "test_ad_156_a_numbered_heading_without_text_keeps_its_number[empty]": (
         "The outcome changed; test_ad_156_a_numbered_heading_without_text_is_not_a_heading holds it"

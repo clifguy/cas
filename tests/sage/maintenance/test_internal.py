@@ -292,7 +292,7 @@ async def test_a_failed_second_removal_names_what_may_be_left(
     )
     assert await stub_graph.get_document(doc.id) is None
     for words in ("connection lost", doc.id, "passages", "may remain", "will not find"):
-        assert words in result.error
+        assert words in result.error.lower()
 
 
 # ---------------------------------------------------------------------------

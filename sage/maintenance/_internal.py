@@ -40,9 +40,12 @@ if TYPE_CHECKING:
 class _PurgeOneResult:
     """Outcome of a single per-document purge.
 
-    ``audit_written`` / ``graph_committed`` / ``content_removed`` let the caller
-    distinguish "audit-only" partial failure from "audit + graph removed, content
-    chunks orphaned" partial failure when surfacing error messages.
+    ``audit_written`` / ``graph_committed`` / ``content_removed`` say how far a
+    failed purge got. With ``graph_committed`` false the document's row is still
+    there, with its content chunks or without, and running the same purge again
+    finishes it. With ``graph_committed`` true and ``content_removed`` false only
+    the last step failed: the row is gone, so a rerun does not find the document,
+    and passages a server wrote during the purge may remain.
     """
 
     document_id: str
@@ -95,15 +98,24 @@ async def _purge_one(
     batch_id: str | None = None,
     chain_id: str | None = None,
 ) -> _PurgeOneResult:
-    """Audit-first per-document cascade: graph footprint, then content chunks.
+    """Audit-first per-document cascade: content chunks, graph footprint, content again.
 
     The caller owns all precondition checks (existence, staging edges, pipeline
     status, typed confirmation). This helper does not validate; it executes:
     fetch the document, append its audit record through the sink, remove its
-    graph footprint in one transaction, then remove its content chunks. Each
-    store removal is a separate coordinated operation (no cross-store
-    atomicity, CAS-ADR-042). A failed audit append propagates before any store
-    mutation -- no audit, no destruction.
+    content chunks, remove its graph footprint in one transaction, then remove
+    its content chunks once more. Each store removal is a separate coordinated
+    operation (no cross-store atomicity, CAS-ADR-042).
+
+    The content goes before the row because every purge finds its targets by the
+    row: when the first content removal or the graph removal fails, the same
+    purge run again finds the document and removes what is left. The second
+    content removal takes what a running server published between the first two;
+    without the row nothing more can be published. When only that one fails, a
+    rerun does not find the document, and the error says what may remain.
+
+    A failed audit append propagates before any store mutation -- no audit, no
+    destruction.
     """
     doc = await graph_store.get_document(document_id)
     if doc is None:
@@ -121,6 +133,18 @@ async def _purge_one(
     )
 
     try:
+        await content_store.remove_document(document_id)
+    except Exception as exc:  # noqa: BLE001 -- operator tool surfaces any store error
+        return _PurgeOneResult(
+            document_id=document_id,
+            succeeded=False,
+            error=f"content delete failed: {exc}",
+            audit_written=True,
+            graph_committed=False,
+            content_removed=False,
+        )
+
+    try:
         await graph_store.remove_document(document_id)
     except Exception as exc:  # noqa: BLE001 -- operator tool surfaces any store error
         return _PurgeOneResult(
@@ -129,7 +153,7 @@ async def _purge_one(
             error=f"graph cascade failed: {exc}",
             audit_written=True,
             graph_committed=False,
-            content_removed=False,
+            content_removed=True,
         )
 
     try:
@@ -138,7 +162,11 @@ async def _purge_one(
         return _PurgeOneResult(
             document_id=document_id,
             succeeded=False,
-            error=f"content delete failed: {exc}",
+            error=(
+                f"last content delete failed: {exc}. The document's row is gone. Passages a "
+                f"server wrote during the purge may remain under document id {document_id}; "
+                "running the purge again will not find them"
+            ),
             audit_written=True,
             graph_committed=True,
             content_removed=False,
@@ -213,11 +241,13 @@ def _order_chain_from_head(
 ) -> list[str]:
     """Head-first ordering of chain member ids via a depth-first successor walk.
 
-    Branches are visited in sorted-id order for deterministic output. Members not
-    reachable from ``head_id`` are appended in sorted order so the dry-run still
-    lists them.
+    Branches are visited in sorted-id order for deterministic output. Members the
+    walk does not reach, such as another head, follow in the order a walk along
+    the edges in either direction finds them. Every member after the first is
+    therefore joined to one listed before it, so removing members from the end
+    never cuts one off from ``head_id``.
     """
-    successors, _ = _build_adjacency(documents, edges)
+    successors, predecessors = _build_adjacency(documents, edges)
     ordered: list[str] = []
     visited: set[str] = set()
     stack: list[str] = [head_id]
@@ -231,10 +261,11 @@ def _order_chain_from_head(
         for succ in sorted(successors.get(node, set()), reverse=True):
             if succ not in visited:
                 stack.append(succ)
-    for d in documents:
-        if d["doc_id"] not in visited:
-            ordered.append(d["doc_id"])
-            visited.add(d["doc_id"])
+    for node in ordered:  # grows as it is walked
+        for neighbour in sorted(successors[node] | predecessors[node]):
+            if neighbour not in visited:
+                visited.add(neighbour)
+                ordered.append(neighbour)
     return ordered
 
 
