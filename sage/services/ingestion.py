@@ -13,7 +13,6 @@ import asyncio
 import contextlib
 import contextvars
 import dataclasses
-import errno
 import functools
 import hashlib
 import hmac
@@ -200,6 +199,7 @@ from sage.services.source_io import run_source_work
 from sage.services.transfer import DeliveryDeclaration, caller_local_delivery
 from sage.services.vault_source_errors import report_refusal_as
 from sage.source_adapters.base import (
+    UNREADABLE_SOURCE_ERRNOS,
     AdapterConfigError,
     ProjectionResult,
     SourceAdapter,
@@ -772,21 +772,6 @@ _PATH_BOUND_READ_FAULTS: tuple[type[OSError], ...] = (
 )
 
 
-#: The file errors that say the named source is missing, is a directory, may not
-#: be read, or has a path no file can have.
-_UNREADABLE_SOURCE_ERRNOS: frozenset[int] = frozenset(
-    {
-        errno.ENOENT,
-        errno.ENOTDIR,
-        errno.EISDIR,
-        errno.EACCES,
-        errno.EPERM,
-        errno.ELOOP,
-        errno.ENAMETOOLONG,
-    }
-)
-
-
 def _is_present(path: Path) -> bool:
     """Whether ``path`` names something, raising where the disk cannot say.
 
@@ -796,7 +781,7 @@ def _is_present(path: Path) -> bool:
     try:
         path.stat()
     except OSError as exc:
-        if exc.errno in _UNREADABLE_SOURCE_ERRNOS:
+        if exc.errno in UNREADABLE_SOURCE_ERRNOS:
             return False
         raise
     except ValueError:
@@ -817,7 +802,7 @@ def _hash_delivered_source(source_path: Path, reported_source: str) -> str:
     try:
         return hash_file(source_path)
     except OSError as exc:
-        if exc.errno in _UNREADABLE_SOURCE_ERRNOS:
+        if exc.errno in UNREADABLE_SOURCE_ERRNOS:
             raise SourceFileNotFoundError(reported_source) from exc
         raise
 
@@ -5421,6 +5406,9 @@ class IngestionService:
 
         if not store.has_local_tree:
             normalize_vault_relative(source)
+            return None
+        if "\0" in source:
+            # No file can have such a path, and resolving it raises.
             return None
         resolved = resolve_and_assert_within_root(
             storage_root / source, storage_root, display=reported_source

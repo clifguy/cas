@@ -122,18 +122,34 @@ class SourceReadError(ValueError):
     """
 
 
+#: The file errors that say the named source is missing, is a directory, may not
+#: be read, or has a path no file can have.
+UNREADABLE_SOURCE_ERRNOS: frozenset[int] = frozenset(
+    {
+        errno.ENOENT,
+        errno.ENOTDIR,
+        errno.EISDIR,
+        errno.EACCES,
+        errno.EPERM,
+        errno.ELOOP,
+        errno.ENAMETOOLONG,
+    }
+)
+
+
 def is_disk_fault(exc: BaseException) -> bool:
     """Whether a failed read is the system's error rather than the source's.
 
     An error from the system carries its number; a library's own ``OSError``
-    about malformed content does not. Two numbers are not the system's fault:
-    ``EINVAL`` answers a seek to a position the file itself gave, and a file
-    that may not be read is refused as unreadable. The package check reports a
-    system error as the cause of a plain ``ValueError``.
+    about malformed content does not. Some numbers are the source's all the
+    same: those in :data:`UNREADABLE_SOURCE_ERRNOS`, and ``EINVAL``, which
+    answers a seek to a position the file itself gave. The package check reports
+    a system error as the cause of a plain ``ValueError``.
     """
     return any(
         isinstance(error, OSError)
-        and error.errno not in (None, errno.EINVAL, errno.EACCES, errno.EPERM)
+        and error.errno not in (None, errno.EINVAL)
+        and error.errno not in UNREADABLE_SOURCE_ERRNOS
         for error in (exc, exc.__cause__)
     )
 
@@ -371,7 +387,12 @@ def check_zip_package(path: Path) -> None:
     try:
         with zipfile.ZipFile(path) as archive:
             members = archive.infolist()
-    except zipfile.BadZipFile:
+    except zipfile.BadZipFile as exc:
+        # The standard library answers a failed read of the directory with this
+        # too, and leaves the failure only as the context.
+        fault = exc.__context__
+        if fault is not None and is_disk_fault(fault):
+            raise ValueError(f"Failed to read package {path}: {fault}") from fault
         return
     except OSError as exc:
         # This process failing to reach the file, not the file: a plain

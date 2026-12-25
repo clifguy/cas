@@ -1,5 +1,7 @@
 """A Word document's authored text is read, or its absence is reported."""
 
+import unicodedata
+
 import docx
 import pytest
 from docx.opc.constants import RELATIONSHIP_TYPE as RT
@@ -7,7 +9,9 @@ from docx.opc.packuri import PackURI
 from docx.opc.part import Part
 from docx.oxml import parse_xml
 from docx.oxml.ns import nsdecls
+from pypdf._codecs.symbol import _symbol_encoding
 
+from sage.source_adapters import docx_adapter
 from sage.source_adapters.docx_adapter import DocxAdapter
 
 W = nsdecls("w")
@@ -511,6 +515,10 @@ async def test_ad_333_a_symbol_is_read_as_the_character_it_shows(tmp_path, font,
         ("Wingdings 2", "0050"),
         ("Webdings", "F061"),
         ("ZapfDingbats", "0034"),
+        ("SymbolMT", "006D"),
+        ("Euclid Symbol", "006D"),
+        ("Monotype Sorts", "006E"),
+        ("", "0041"),
         ("MT Extra", "006C"),
         ("House Icons", "F041"),
         ("Arial", "0007"),
@@ -527,6 +535,53 @@ async def test_ad_334_a_symbol_with_no_known_character_is_reported(tmp_path, fon
     result = await _project(tmp_path, f"<w:p>{_text('a')}{_symbol(font, char)}{_text('b')}</w:p>")
     assert result.text == "ab"
     assert result.projection_limitations == ("symbols_not_extracted",)
+
+
+def test_ad_333_the_symbol_font_agrees_with_adobes_encoding():
+    """AD-333: Every code, against another library's table.
+
+    That table gives Adobe's private codes for the pieces of tall brackets and
+    the second set of marks, which Unicode has since named, and its older
+    choices for Delta, Omega and the angle brackets.
+    """
+    named = {0x44: "\u0394", 0x57: "\u03a9", 0xE1: "\u27e8", 0xF1: "\u27e9"}
+    named |= {0xBD: "\u23d0", 0xBE: "\u23af", 0xF4: "\u23ae"}
+    named |= dict(zip((0xD2, 0xD3, 0xD4, 0xE2, 0xE3, 0xE4), "\u00ae\u00a9\u2122" * 2, strict=True))
+    named |= {code: chr(0x239B + code - 0xE6) for code in range(0xE6, 0xE9)}
+    named |= {code: chr(0x239E + code - 0xF6) for code in range(0xF6, 0xF9)}
+    named |= {code: chr(0x23A1 + code - 0xE9) for code in range(0xE9, 0xEC)}
+    named |= {code: chr(0x23A4 + code - 0xF9) for code in range(0xF9, 0xFC)}
+    named |= {code: chr(0x23A7 + code - 0xEC) for code in range(0xEC, 0xF0)}
+    named |= {code: chr(0x23AB + code - 0xFC) for code in range(0xFC, 0xFF)}
+    unused = {0x60, 0xF0, 0xFF, *range(0x7F, 0xA0)}
+    expected = {
+        code: named.get(code, _symbol_encoding[code])
+        for code in range(0x20, 0x100)
+        if code not in unused
+    }
+    assert expected == docx_adapter._SYMBOL_FONT
+
+
+def test_ad_333_the_wingdings_marks_are_the_ones_named():
+    """AD-333: Every mark, by its Unicode name."""
+    assert {
+        code: unicodedata.name(mark) for code, mark in docx_adapter._WINGDINGS_FONT.items()
+    } == {
+        0x20: "SPACE",
+        0x6C: "BLACK CIRCLE",
+        0x6E: "BLACK SQUARE",
+        0x6F: "WHITE SQUARE",
+        0xA7: "BLACK SMALL SQUARE",
+        0xA8: "WHITE MEDIUM SQUARE",
+        0xDF: "LEFTWARDS ARROW",
+        0xE0: "RIGHTWARDS ARROW",
+        0xE1: "UPWARDS ARROW",
+        0xE2: "DOWNWARDS ARROW",
+        0xFB: "BALLOT X",
+        0xFC: "CHECK MARK",
+        0xFD: "BALLOT BOX WITH X",
+        0xFE: "BALLOT BOX WITH CHECK",
+    }
 
 
 async def test_ad_334_a_deleted_symbol_is_not_reported(tmp_path):

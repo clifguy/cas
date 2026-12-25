@@ -198,17 +198,60 @@ async def test_a_disk_fault_looking_for_the_retained_copy_is_not_a_missing_file(
 
 
 @pytest.mark.parametrize("dry_run", [True, False])
-@pytest.mark.parametrize("name", ["absent.md", "a.md/b.md", "loop.md", "n" * 300 + ".md"])
+@pytest.mark.parametrize("relative", [True, False])
+@pytest.mark.parametrize(
+    "name",
+    ["absent.md", "a.md/b.md", "loop.md", "n" * 300 + ".md", "a\x00.md"],
+    ids=["absent", "under-a-file", "loop", "long", "null"],
+)
 async def test_a_path_that_names_no_file_is_a_missing_file(
-    vault_id, client, tmp_path, name, dry_run
+    vault_id, client, tmp_path, name, dry_run, relative
 ):
+    if relative:
+        tmp_path = Path(_vaults[vault_id].config.vault.storage_root).expanduser()
+        tmp_path.mkdir(parents=True, exist_ok=True)
     (tmp_path / "a.md").write_text("# a")
     (tmp_path / "loop.md").symlink_to(tmp_path / "loop.md")
     response = await client.post(
         f"/sage_vaults/{vault_id}/documents",
-        json={"source": str(tmp_path / name), "dry_run": dry_run},
+        json={"source": name if relative else str(tmp_path / name), "dry_run": dry_run},
     )
     assert (response.status_code, response.json()["code"]) == (404, "source_file_not_found")
+
+
+@pytest.mark.parametrize("name", ["a.docx", "a.pptx", "a.xlsx"])
+@pytest.mark.parametrize("fault", [True, False], ids=["disk", "file"])
+async def test_a_disk_fault_reading_a_package_directory_is_not_an_unreadable_file(
+    vault_id, client, tmp_path, monkeypatch, name, fault
+):
+    """The standard library answers a failed read here as "not a zip file"."""
+
+    class Broken(io.FileIO):
+        def read(self, size=-1):
+            raise OSError(errno.EIO, "Input/output error")
+
+    if fault:
+        _structured(tmp_path / name)
+        monkeypatch.setattr(zipfile, "io", _Io(Broken))
+    else:
+        (tmp_path / name).write_bytes(b"not a package" * 10)
+    response = await client.post(
+        f"/sage_vaults/{vault_id}/documents", json={"source": str(tmp_path / name)}
+    )
+    assert response.status_code == (500 if fault else 400)
+    assert ("source_unreadable" in response.text) is not fault
+
+
+@pytest.mark.parametrize("number", [errno.EACCES, errno.EPERM, errno.ENOENT, errno.EISDIR])
+async def test_a_file_that_cannot_be_opened_is_an_unreadable_file(tmp_path, monkeypatch, number):
+    """Such as one removed after the ingest found it."""
+
+    def broken(*args, **kwargs):
+        raise OSError(number, os.strerror(number))
+
+    monkeypatch.setattr("sage.source_adapters.image_adapter.Path.read_bytes", broken)
+    with pytest.raises(SourceReadError):
+        await ImageAdapter().project(tmp_path / "a.png")
 
 
 @pytest.mark.parametrize("name", ["a.json", "a.csv", "a.xlsx"])
@@ -275,15 +318,31 @@ def _break_stat(monkeypatch, name: str) -> None:
     monkeypatch.setattr(os, "stat", broken)
 
 
+class _Io:
+    """The ``io`` module with another ``open``."""
+
+    def __init__(self, opened):
+        self.open = lambda file, mode="r", *args, **kwargs: opened(file, "r")
+
+    def __getattr__(self, name):
+        return getattr(io, name)
+
+
 def _broken_disk(*args, **kwargs):
     raise OSError(errno.EIO, "Input/output error")
 
 
 def _structured(path: Path) -> None:
+    import docx
     import openpyxl
+    import pptx
 
     if path.suffix == ".xlsx":
         openpyxl.Workbook().save(path)
+    elif path.suffix == ".docx":
+        docx.Document().save(path)
+    elif path.suffix == ".pptx":
+        pptx.Presentation().save(path)
     else:
         path.write_text('{"a": 1}' if path.suffix == ".json" else "a,b\n1,2\n")
 

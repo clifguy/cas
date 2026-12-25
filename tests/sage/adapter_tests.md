@@ -4846,7 +4846,7 @@ the reports: a document in which nothing was left unread stays complete.
 
 **Artifact:** `_symbol_character`, `_unread`
 **Category:** coverage
-**Precondition:** A symbol from a picture font that is not mapped, whose code is that of a letter or in the private use area; a code its font does not use; a control, a surrogate, an unassigned code, one past the last character, one that is not hexadecimal, and none; and a symbol in a tracked deletion.
+**Precondition:** A symbol from a picture font that is not mapped, whose code is that of a letter or in the private use area; the code of a letter in a font not known to show one, and with no font named; a code its font does not use; a control, a surrogate, an unassigned code, one past the last character, one that is not hexadecimal, and none; and a symbol in a tracked deletion.
 
 **Expected:** The text around the symbol is kept and `symbols_not_extracted` is reported, alone. The deleted symbol is not reported.
 

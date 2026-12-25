@@ -101,9 +101,9 @@ async def test_ad_318_a_word_document_with_every_unread_kind_is_ingested(vault):
 
 
 class _EarlierWord(DocxAdapter):
-    """The adapter as it was before content controls were read."""
+    """The adapter one version back, with less of the document read."""
 
-    VERSION = "0.7.0"
+    VERSION = "0.8.0"
 
     async def project(self, source_path, config=None):
         projection = await super().project(source_path, config)
@@ -138,7 +138,7 @@ async def test_ad_319_an_earlier_document_keeps_its_text_until_a_reason_is_given
         assert (detail["allowance"], detail["reason"]) == ("embedding", "changed")
         document = await vault.settled(stored.id)
         assert (document.adapter_version, document.pipeline_status) == (
-            "0.7.0",
+            "0.8.0",
             "abstraction_complete",
         )
         assert await vault.words(stored.id) == "Body"

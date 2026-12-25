@@ -446,6 +446,29 @@ _WINGDINGS_FONT = {
 _PICTURE_FONT_CHARACTERS = {"symbol": _SYMBOL_FONT, "wingdings": _WINGDINGS_FONT}
 # Other fonts that show pictures for the codes of letters.
 _PICTURE_FONTS = re.compile(r"wingdings|webdings|(itc )?zapf ?dingbats|mt extra|marlett", re.I)
+# Fonts known to show a letter for the code of a letter. A symbol is seldom taken
+# from one of these, so in any other font such a code is not read as a letter.
+_TEXT_FONTS = frozenset(
+    {
+        "aptos",
+        "arial",
+        "arial unicode ms",
+        "calibri",
+        "cambria",
+        "cambria math",
+        "consolas",
+        "courier new",
+        "garamond",
+        "georgia",
+        "helvetica",
+        "segoe ui",
+        "segoe ui symbol",
+        "tahoma",
+        "times",
+        "times new roman",
+        "verdana",
+    }
+)
 
 
 def _symbol_character(symbol) -> str | None:
@@ -463,6 +486,8 @@ def _symbol_character(symbol) -> str | None:
         shown = value - 0xF000 if 0xF000 <= value <= 0xF0FF else value
         return _PICTURE_FONT_CHARACTERS[font].get(shown)
     if value > sys.maxunicode or _PICTURE_FONTS.match(font):
+        return None
+    if value < 0x100 and font not in _TEXT_FONTS:
         return None
     character = chr(value)
     # Controls, surrogates, private use and unassigned codes name no character.
