@@ -1418,7 +1418,7 @@ async def test_vsbb_073_projection_failure_that_is_not_a_valueerror_is_respelled
     assert str(tmp_vault_dir / "sources") not in message, message
 
 
-def test_source_lookup_and_projection_follow_has_local_tree(
+async def test_source_lookup_and_projection_follow_has_local_tree(
     ingestion_service, tmp_path, monkeypatch
 ):
     from sage.config import StackDocumentStoreConfig
@@ -1450,7 +1450,7 @@ def test_source_lookup_and_projection_follow_has_local_tree(
         assert (
             ingestion_service._contained_local_source(remote, storage_root, source, source) is None
         )
-        with ingestion_service._project_source(remote, storage_root, source) as projected:
+        async with ingestion_service._project_source(remote, storage_root, source) as projected:
             assert projected != local_file
             assert projected.name == source
             assert projected.read_bytes() == b"# Store copy"
@@ -1459,6 +1459,6 @@ def test_source_lookup_and_projection_follow_has_local_tree(
     assert ingestion_service._contained_local_source(local, storage_root, source, source) == (
         local_file.resolve()
     )
-    with ingestion_service._project_source(local, storage_root, source) as projected:
+    async with ingestion_service._project_source(local, storage_root, source) as projected:
         assert projected == local_file
         assert projected.read_bytes() == b"# Local copy"
