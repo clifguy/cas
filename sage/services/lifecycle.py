@@ -57,8 +57,12 @@ from sage.models.schemas import (
 from sage.request_identity import asserted_agent, current_actor, edge_attribution, modifier_fields
 from sage.services._bulk_envelope import resolve_item_document_id, sage_error_to_envelope
 from sage.services._dry_run import DRY_RUN_SENTINEL_EDGE_ID as _DRY_RUN_SENTINEL_EDGE_ID
+from sage.services.cancellation import cancelled_once
 from sage.services.deprecations import with_item_coverage_warnings
-from sage.services.document_surface import settle_search_index
+from sage.services.document_surface import (
+    index_follows_a_cancelled_change,
+    settle_search_index,
+)
 from sage.storage.locks import DocumentLockManager
 
 
@@ -142,7 +146,11 @@ class LifecycleService:
             ReservedTransitionError: the table breaks the relocation reservation.
             SupersedesEdgeExistsError: the supersede would duplicate an edge.
         """
-        async with self._locks.lock(document_id):
+        written = None if request.dry_run else self._content
+        async with (
+            self._locks.lock(document_id),
+            index_follows_a_cancelled_change(self._store, written, document_id),
+        ):
             doc = await self._store.get_document(document_id)
             if doc is None:
                 raise DocumentNotFoundError(document_id)
@@ -419,6 +427,7 @@ class LifecycleService:
                 changes=changes,
             )
 
+    @cancelled_once
     async def bulk_set_lifecycle(self, request: BulkLifecycleRequest) -> BulkLifecycleResponse:
         """Apply one lifecycle transition per item; per-item lock and
         per-item transaction.

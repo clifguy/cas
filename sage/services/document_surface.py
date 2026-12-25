@@ -7,10 +7,12 @@ Keeping the composition in one place is what stops a migrated vault and a
 freshly ingested one from carrying different text under the same contract.
 """
 
+import asyncio
+import contextlib
 import logging
-from collections.abc import Awaitable
+from collections.abc import AsyncIterator, Awaitable
 
-from sage.adapters.interfaces import ContentStore, DocumentSurface
+from sage.adapters.interfaces import ContentStore, DocumentSurface, GraphStore
 from sage.models.schemas import Document
 from sage.services.passage_structure import indexed_structure
 from sage.utils.text_normalization import expand_for_index
@@ -104,6 +106,35 @@ async def settle_search_index(write: Awaitable[object], document_id: str) -> lis
             "if that is refused without a reprocessing_decision, send one."
         ]
     return []
+
+
+@contextlib.asynccontextmanager
+async def index_follows_a_cancelled_change(
+    store: GraphStore, content: ContentStore | None, document_id: str
+) -> AsyncIterator[None]:
+    """Keep a document's passages in its lifecycle state if the change to it is cancelled.
+
+    The state is stored first and copied to the passages after, so a cancellation
+    can fall between the two. The stored record then says which state holds, whether
+    or not the change landed, and the passages are given it before the cancellation
+    goes on. Enter it under the document's lock, which keeps a later change out until
+    the copy is made, and in an operation that a cancellation reaches once: a second
+    one would stop the copy. ``content`` is None when nothing is to be written.
+    """
+
+    async def copy_stored_state() -> None:
+        doc = await store.get_document(document_id)
+        if doc is not None:
+            await content.update_chunk_metadata(
+                document_id, {"lifecycle_status": doc.lifecycle_status}
+            )
+
+    try:
+        yield
+    except asyncio.CancelledError:
+        if content is not None:
+            await settle_search_index(copy_stored_state(), document_id)
+        raise
 
 
 async def refresh_derived_retrieval_text(

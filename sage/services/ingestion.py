@@ -160,12 +160,14 @@ from sage.services.bounded_abstraction import (
     abstraction_request,
 )
 from sage.services.caller_paths import caller_basename
+from sage.services.cancellation import cancelled_once
 from sage.services.deprecations import coverage_warnings, warnings_for
 from sage.services.discovery_inspection import InspectionAttempt, publish_inspection
 from sage.services.discovery_selection import select_discovery, selection_identity
 from sage.services.document_surface import (
     compose_document_surface,
     embedding_text,
+    index_follows_a_cancelled_change,
     settle_search_index,
 )
 from sage.services.filename_parser import FilenameParser, ParsedMetadata
@@ -746,38 +748,6 @@ async def _finish_despite_cancellation(work: Coroutine[None, None, None]) -> Non
             await asyncio.wait({task})
     if not task.cancelled() and (error := task.exception()) is not None:
         logger.error("work that outlived its cancelled caller failed", exc_info=error)
-
-
-def _cancelled_once[**P, R](
-    operation: Callable[P, Coroutine[None, None, R]],
-) -> Callable[P, Coroutine[None, None, R]]:
-    """Pass a caller's cancellation on to ``operation`` once, and wait for it to end.
-
-    A request's cancel scope delivers its cancellation again on every pass of the
-    event loop. The database driver answers the first by waiting to learn whether
-    its statement took effect; a second makes it drop the connection, and a commit
-    under way then lands after the operation has looked. There is no time limit:
-    the caller waits as long as the operation takes to stop.
-    """
-
-    @functools.wraps(operation)
-    async def run(*args: P.args, **kwargs: P.kwargs) -> R:
-        task = asyncio.create_task(operation(*args, **kwargs))
-        cancelled = None
-        while not task.done():
-            try:
-                await asyncio.wait({task})
-            except asyncio.CancelledError as exc:
-                if cancelled is None:
-                    cancelled = exc
-                    task.cancel()
-        if cancelled is None:
-            return task.result()
-        if not task.cancelled() and (error := task.exception()) is not None:
-            logger.error("an operation failed after its caller was cancelled", exc_info=error)
-        raise cancelled
-
-    return run
 
 
 #: The metadata spellings that map straight to a document field of the same
@@ -1906,7 +1876,7 @@ class IngestionService:
         discovery_configuration(merged)
         return merged
 
-    @_cancelled_once
+    @cancelled_once
     @observe_operation("ingest")
     async def ingest(
         self,
@@ -2953,7 +2923,12 @@ class IngestionService:
                 # still-active predecessor, forking the supersedes chain
                 # into a tree and violating CAS-ADR-023's linear-chain
                 # invariant.
-                async with self._locks.lock(predecessor.id):
+                async with (
+                    self._locks.lock(predecessor.id),
+                    index_follows_a_cancelled_change(
+                        self._store, self._content_store, predecessor.id
+                    ),
+                ):
                     # Re-read the predecessor inside the lock to catch a
                     # concurrent archive (or version bump) that happened
                     # after pre-validation. prepare_supersede consults
@@ -4415,7 +4390,7 @@ class IngestionService:
         )
         await self._abstract_package(document_id, doc_type, attempt, projection.discovery_evidence)
 
-    @_cancelled_once
+    @cancelled_once
     async def reabstract(
         self, document_id: str, *, reprocessing_decision: str | None = None
     ) -> dict:
@@ -4966,7 +4941,7 @@ class IngestionService:
             document_id, PipelineStatus.ABSTRACTION_COMPLETE, expected_attempt=attempt
         )
 
-    @_cancelled_once
+    @cancelled_once
     async def recompute_pipeline(
         self, document_id: str, *, reprocessing_decision: str | None = None
     ) -> dict:

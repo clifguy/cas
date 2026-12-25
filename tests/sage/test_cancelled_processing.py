@@ -14,7 +14,8 @@ from sage.api.errors import (
 )
 from sage.models.enums import SourceType
 from sage.models.schemas import IngestRequest, UpdateMetadataRequest
-from sage.services.ingestion import _AbstractionJob, _cancelled_once
+from sage.services.cancellation import cancelled_once
+from sage.services.ingestion import _AbstractionJob
 from sage.services.metadata import MetadataService
 from sage.storage.locks import DocumentLockManager
 from tests.helpers.pipeline_wait import TERMINAL_PIPELINE_STATES, await_pipeline_idle
@@ -961,12 +962,12 @@ async def test_a_repeated_cancellation_reaches_an_operation_once():
             seen.append("ended")
             raise
 
-    await _cancel_in_a_scope(_cancelled_once(operation)(), started.wait)
+    await _cancel_in_a_scope(cancelled_once(operation)(), started.wait)
     assert seen == ["cancelled", "ended"]
 
 
 async def test_an_operation_left_alone_returns_or_raises_as_itself():
-    @_cancelled_once
+    @cancelled_once
     async def divide(a, *, by):
         return a / by
 
@@ -978,7 +979,7 @@ async def test_an_operation_left_alone_returns_or_raises_as_itself():
 async def test_an_operation_that_fails_while_stopping_is_logged_and_stays_cancelled(caplog):
     started = asyncio.Event()
 
-    @_cancelled_once
+    @cancelled_once
     async def operation():
         try:
             started.set()
