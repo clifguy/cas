@@ -3,5 +3,6 @@ summary: >-
   The descriptions of the two streamed operations, the batch ingest (documents:batch and the web
   application's ingest) and reabstract-deferred, say what happens when the client goes away before
   the summary: the file or document in progress finishes and no other is started, and a batch links
-  the files it stored if the request asked for links. They also describe the comment line a quiet stream carries about every 15
-  seconds, which readers of event streams ignore. No event, field, status or error code changes.
+  the files it stored if the request asked for links. A quiet stream now carries a comment line about
+  every 15 seconds, which readers of event streams ignore, and the descriptions say so. No event,
+  field, status or error code changes.

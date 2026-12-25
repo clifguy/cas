@@ -17,6 +17,7 @@ from sage.app import create_app
 from sage.config import VaultConfig
 from sage.services import batch_ingest, batch_ingest_stream
 from sage.services.batch_ingest_stream import UploadedFile, stream_uploaded_batch_ingest
+from tests.deploy._stub_server import serve_uvicorn_on_this_loop
 from tests.helpers.writer_schedules import LIMIT
 from tests.sage.test_batch_ingest_endpoint import batch_app  # noqa: F401
 from tests.sage.test_cancelled_streams import _post
@@ -245,13 +246,43 @@ async def test_a_run_holds_the_vault_and_its_files_from_its_streams_first_step(
 
 
 async def test_a_stream_closed_between_events_stops_the_batch(services):
-    """A server that learns of the loss from a failed write closes the stream."""
+    """A response cancelled while it writes a line leaves its stream to be closed."""
     stream = stream_uploaded_batch_ingest(_uploads(1, 2, 3), services)
     await anext(stream)
     await stream.aclose()
     async with asyncio.timeout(LIMIT):
         await _run_of(services)
     assert set(await _stored(services)) == {"v1"}
+
+
+async def test_the_server_reports_a_lost_client_as_a_disconnect():
+    """From 2.4 on, a loss raises from the write, and the response's background task is skipped."""
+    announced = []
+
+    async def app(scope, receive, send):
+        announced.append(scope["asgi"]["spec_version"])
+        await send({"type": "http.response.start", "status": 204, "headers": []})
+        await send({"type": "http.response.body"})
+
+    async with serve_uvicorn_on_this_loop(app) as url, httpx.AsyncClient() as client:
+        await client.get(url)
+    assert [tuple(map(int, version.split("."))) < (2, 4) for version in announced] == [True]
+
+
+async def test_an_upload_that_cannot_be_staged_leaves_no_folder(services, monkeypatch, tmp_path):
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
+    real, staged = Path.write_bytes, []
+
+    def write_bytes(path, data):
+        if staged:
+            raise OSError("no space left")
+        staged.append(path)
+        return real(path, data)
+
+    monkeypatch.setattr(Path, "write_bytes", write_bytes)
+    with pytest.raises(OSError, match="no space left"):
+        await anext(stream_uploaded_batch_ingest(_uploads(1, 2), services))
+    assert staged and not list(tmp_path.glob("sage-batch-ingest-*"))
 
 
 async def test_a_failure_after_the_client_has_gone_is_logged_once(

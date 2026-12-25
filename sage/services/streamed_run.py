@@ -13,8 +13,7 @@ from collections.abc import AsyncGenerator, Callable, Coroutine
 from typing import Any
 
 #: How long a stream may say nothing. Shorter than any idle limit between the
-#: server and a browser, and the longest a client's loss can go unseen by a
-#: server that learns of it only from a failed write.
+#: server and a browser.
 KEEPALIVE_SECONDS = 15.0
 
 #: A comment line, which a reader of an event stream ignores.
@@ -73,7 +72,9 @@ async def close_stream(stream: AsyncGenerator[str, None]) -> None:
     For the response's background task. A response cancelled while it reads the
     stream has ended it; one cancelled while it writes a line has not, and the
     stream would stay open until it is collected. A stream that has ended is
-    left as it is.
+    left as it is. The task runs because the server reports a lost client as a
+    disconnect, which cancels the response; a response whose write raised would
+    skip it.
     """
     await stream.aclose()
 

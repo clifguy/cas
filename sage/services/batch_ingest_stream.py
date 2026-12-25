@@ -114,10 +114,11 @@ async def batch_ingest_sse_stream(
     The pipeline runs as a task the vault's services hold (``stream_run``), so
     progress streams to the client as each file lands. When the client goes
     away first the run is not cancelled: it is asked to stop, and finishes the
-    file in progress and links the files it stored, starting no other. The two
-    ways a client is lost, by cancelling and by dropping the connection, look
-    the same here. ``release`` is called once when the run ends, however it
-    ends, for what the run reads and the response must not take away.
+    file in progress, starting no other, and links the files it stored if
+    ``infer_edges`` asks for links. The two ways a client is lost, by cancelling
+    and by dropping the connection, look the same here. ``release`` is called
+    once when the run ends, however it ends, for what the run reads and the
+    response must not take away.
 
     A per-file failure does not end the stream -- it is collected into the
     summary's ``errors``. A failure of the batch itself does, and by
