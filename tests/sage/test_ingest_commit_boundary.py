@@ -239,6 +239,29 @@ async def test_an_original_waits_for_its_rewritten_copy(vault, monkeypatch):  # 
     assert refusal.matched_hash_field == "stored_content_hash"
 
 
+async def test_two_deliveries_of_one_file_wait_though_their_copies_differ(vault, monkeypatch):  # noqa: F811
+    """A store that rewrites what it keeps gives each delivery a copy of its own."""
+    seed = await vault.store.get_document(vault.new)
+    first, second = (
+        seed.model_copy(
+            update={
+                "id": f"0000000{n}_delivery",
+                "source_content_hash": "sha256:" + "a" * 64,
+                "stored_content_hash": "sha256:" + str(n) * 64,
+            }
+        )
+        for n in (1, 2)
+    )
+    seam = Seam(monkeypatch, vault.store, "_exec_insert_document", after=True)
+    async with seam.holding(vault.store.insert_document(first, refuse_duplicate=True)):
+        waiting = asyncio.create_task(vault.store.insert_document(second, refuse_duplicate=True))
+        await blocked_on(vault.store, seam.backend_pid, waiting)
+    refusal = await outcome(waiting)
+    assert isinstance(refusal, ContentAlreadyHeld)
+    assert refusal.existing_document_id == first.id
+    assert refusal.matched_hash_field == "source_content_hash"
+
+
 async def test_an_insert_that_rolls_back_lets_the_waiting_one_in(vault, monkeypatch):  # noqa: F811
     _seed_file(vault.root, "same.md", BODY)
     before = await _ids(vault)
@@ -365,6 +388,24 @@ async def test_a_stale_head_is_refused_before_the_file_is_kept(vault, tmp_path):
     )
     assert_refused(refused, "stale_chain_head", 409)
     assert _retained(vault) == before
+
+
+async def test_typed_metadata_is_refused_ahead_of_a_stale_head(vault, tmp_path):  # noqa: F811
+    """The answer is the one the later checks give when both are wrong."""
+    source = tmp_path / "outside.md"
+    source.write_text("# outside\n\nNew bytes.")
+    refused = await outcome(
+        vault.ingestion.ingest(
+            _plain(
+                str(source),
+                predecessor_id=vault.old,
+                expected_head_version="stale",
+                metadata={"doc_type": "record"},
+                tier3_metadata={"unknown": "x"},
+            )
+        )
+    )
+    assert_refused(refused, "tier3_schema_violation", 400)
 
 
 async def test_an_accepted_file_is_kept(vault, tmp_path):  # noqa: F811

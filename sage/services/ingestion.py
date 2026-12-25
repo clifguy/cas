@@ -2626,8 +2626,8 @@ class IngestionService:
             # retained, for the reason given above. The later checks stay the
             # authority: this one cannot see metadata the adapter extracts or a
             # write that lands while the source is projected. A forced
-            # re-ingest that reuses a document copies nothing in and is judged
-            # against that document, once, further down.
+            # re-ingest that reuses a document normally reuses its copy too, and
+            # is judged against that document, once, further down.
             if not request.force or (delivered_hash is not None and force_target is None):
                 if request.tier3_metadata is not None:
                     resolved_dt = self._resolve_ingest_doc_type(
