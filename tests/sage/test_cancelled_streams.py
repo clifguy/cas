@@ -6,6 +6,7 @@ import json
 import httpx
 import pytest
 
+from sage.api.routers import ingestion
 from sage.models.schemas import IngestRequest
 from tests.helpers.pipeline_wait import TERMINAL_PIPELINE_STATES, await_pipeline_idle
 from tests.helpers.writer_schedules import LIMIT, Seam
@@ -103,6 +104,14 @@ async def test_a_disconnected_batch_upload_finishes_its_file_and_starts_no_other
     request = httpx.Request(
         "POST", f"http://test{_BATCH}", files=files, data={"metadata": metadata}
     )
+    # Held here: an unreferenced stream is closed by being collected.
+    streams, start = [], ingestion.stream_uploaded_batch_ingest
+
+    def held(*args, **kwargs):
+        streams.append(start(*args, **kwargs))
+        return streams[-1]
+
+    monkeypatch.setattr(ingestion, "stream_uploaded_batch_ingest", held)
     write = Seam(monkeypatch, services.graph_store, "insert_document", after=True)
     await _disconnected_at(app, services, request, write, lost_in)
     [document] = await services.graph_store.list_all_documents()
