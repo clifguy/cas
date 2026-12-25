@@ -856,7 +856,9 @@ async def test_t10_http_post_stale_expected_head_version_returns_409_envelope(ht
 
 
 @pytest.mark.parametrize("surface", ["mcp", "rest"])
-@pytest.mark.parametrize("code", ["stale_chain_head", "supersedes_edge_exists"])
+@pytest.mark.parametrize(
+    "code", ["stale_chain_head", "supersedes_edge_exists", "supersession_cycle"]
+)
 async def test_forced_refusals_on_both_surfaces(http_app, surface, code):
     from tests.sage.test_retracts import _seed_supersedes_chain
 
@@ -873,8 +875,10 @@ async def test_forced_refusals_on_both_surfaces(http_app, surface, code):
     }
     if code == "stale_chain_head":
         body["expected_head_version"] = "999"
-    else:
+    elif code == "supersedes_edge_exists":
         await _seed_supersedes_chain(store, [old["id"], new["id"]])
+    else:
+        await _seed_supersedes_chain(store, [new["id"], old["id"]])
     before = (await store.get_document(new["id"])).model_dump()
     if surface == "mcp":
         response = await _mcp.mcp.call_tool("ingest_document", {"vault_id": vault_id, **body})

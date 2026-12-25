@@ -2,6 +2,8 @@
 
 import asyncio
 
+import pytest
+
 from tests.helpers.writer_schedules import Seam, assert_refused, outcome
 from tests.sage.test_writer_reuse import _force, _processed, vault  # noqa: F401
 
@@ -46,3 +48,26 @@ async def test_crossing_forced_reingests_one_is_refused_late_and_says_so(
     assert (await vault.store.get_document(vault.new)).lifecycle_status == "active"
     await vault.ingestion.recompute_pipeline(vault.old)
     await _processed(vault.store, vault.ingestion, vault.old)
+
+
+async def _state(vault, document_id):  # noqa: F811
+    document = await vault.store.get_document(document_id)
+    passages = await vault.content.get_all_chunks(document_id)
+    edges = [await vault.store.get_edges_by_source(d) for d in (vault.old, vault.new)]
+    return document.model_dump(), passages, edges
+
+
+@pytest.mark.parametrize("dry_run", [True, False], ids=["preview", "real call"])
+async def test_forced_reingest_closing_a_loop_is_refused_before_any_change(vault, dry_run):  # noqa: F811
+    await vault.ingestion.ingest(_force("new.md", predecessor_id=vault.old))
+    await _processed(vault.store, vault.ingestion, vault.new)
+    await _processed(vault.store, vault.ingestion, vault.old)
+    before = await _state(vault, vault.old)
+    request = _force("old.md", predecessor_id=vault.new, dry_run=dry_run)
+    result = await outcome(vault.ingestion.ingest(request))
+    assert_refused(
+        result, "supersession_cycle", 409, predecessor_id=vault.new, successor_id=vault.old
+    )
+    assert "was updated before this refusal" not in result.message
+    assert "recompute_pipeline" not in result.message
+    assert await _state(vault, vault.old) == before

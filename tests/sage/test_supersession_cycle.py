@@ -141,6 +141,63 @@ async def test_bulk_refusal_is_one_items_error(
     assert result.results[1].error["error"] == CODE
 
 
+# --- Dry runs ---------------------------------------------------------------
+
+
+@pytest.fixture
+def preview(graph_ops_service, lifecycle_service):
+    async def ask(route, pairs, dry_run=True):
+        if route == "lifecycle":
+            items = [{"document_id": t, "action": "supersede", "successor_id": s} for s, t in pairs]
+            request = BulkLifecycleRequest(items=items, dry_run=dry_run)
+            return (await lifecycle_service.bulk_set_lifecycle(request)).results
+        items = [{"source_id": s, "target_id": t, "edge_type": "supersedes"} for s, t in pairs]
+        request = BulkLinkRequest(items=items, dry_run=dry_run)
+        return (await graph_ops_service.create_edges(request)).results
+
+    return ask
+
+
+@pytest.mark.parametrize("length", [2, 3])
+@pytest.mark.parametrize("route", ROUTES)
+async def test_dry_run_refuses_what_the_real_call_refuses(
+    graph_store, documents, supersede, preview, route, length
+):
+    chain = documents[:length]
+    for newer, older in zip(chain, chain[1:]):
+        await supersede("lifecycle", newer, older)
+    before = await _snapshot(graph_store, documents)
+    pairs = [(chain[-1].id, chain[0].id), (documents[3].id, documents[4].id)]
+    dry = await preview(route, pairs)
+    assert await _snapshot(graph_store, documents) == before
+    real = await preview(route, pairs, dry_run=False)
+    assert [r.status for r in dry] == [r.status for r in real] == ["error", "success"]
+    assert dry[0].error == real[0].error
+    assert dry[0].error["error"] == CODE
+
+
+async def test_dry_run_link_of_a_stored_edge_inside_a_loop_previews_it(
+    graph_store, documents, preview
+):
+    a, b = (doc.id for doc in documents[:2])
+    await store_unchecked_supersession(graph_store, a, b)
+    await store_unchecked_supersession(graph_store, b, a)
+    stored = await graph_store.find_edge_by_natural_key(b, a, "supersedes")
+    [result] = await preview("link", [(b, a)])
+    assert result.status == "success", result
+    assert stored.id in result.model_dump_json()
+
+
+@pytest.mark.parametrize("route", ROUTES)
+async def test_dry_run_of_a_new_version_onto_a_chain_still_previews(
+    documents, supersede, preview, route
+):
+    a, b, c, *_ = documents
+    await supersede("lifecycle", a, b)
+    [result] = await preview(route, [(c.id, a.id)])
+    assert result.status == "success", result
+
+
 # --- Overlapping requests --------------------------------------------------
 
 
