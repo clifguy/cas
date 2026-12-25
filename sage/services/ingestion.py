@@ -3208,7 +3208,7 @@ class IngestionService:
         writer: str | None,
         now: datetime,
     ) -> tuple[Document, ProcessingIdentity] | None:
-        """Write a forced re-ingest onto the document it reuses (BH-019, BH-067).
+        """Write a forced re-ingest onto the document it reuses.
 
         The request is checked against the row it replaces, under the document's
         lock, and the write lands only if the attempt and the status are those

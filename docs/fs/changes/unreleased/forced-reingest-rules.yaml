@@ -37,7 +37,9 @@ for_callers: >-
   document removed just after it was stored gets the same answer. The pipeline_status of a returned
   document can show work that another call queued. On a forced re-ingest
   lifecycle_state_not_applicable and processing_allowance_unavailable are judged when the call
-  writes, so a call that was valid when it was sent can still get them. There
+  writes, so a call that was valid when it was sent can still get them. Neither changes the
+  document's content or metadata, and a call refused because other work had just taken the document
+  under another configuration can succeed when it is sent again. There
   vault_source_store_unavailable can also mean that other work kept changing the document: the call
   did not change the document's content or metadata, and the same call may be sent again. These
   refusals ship without a deprecation period under the data-integrity exemption.
