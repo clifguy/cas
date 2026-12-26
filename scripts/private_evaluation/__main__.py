@@ -190,7 +190,10 @@ def _approve(source_path: Path, reviewer: str) -> str:
     parse_settings(inputs["settings.json"])
     parse_queries(inputs["queries.json"])
     record = new_approval(reviewer, *inputs.values(), _now())
-    custody.write_new(source_path / "approval.json", record)
+    try:
+        custody.write_new(source_path / "approval.json", record)
+    except FileExistsError as exc:
+        raise Refused(Reason.APPROVAL_EXISTS) from exc
     return "Approval recorded for the current settings and queries."
 
 

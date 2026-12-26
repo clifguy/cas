@@ -5,19 +5,22 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import platform
 import signal
 import subprocess
 import sys
 import time
 from collections.abc import Iterator
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
 
 import pytest
 import yaml
 
 from scripts.private_evaluation import __main__ as cli
-from scripts.private_evaluation import storage
+from scripts.private_evaluation import interruption, storage
+from scripts.private_evaluation.custody import digest
 from scripts.private_evaluation.refusals import Reason
 from scripts.private_evaluation.settings import parse_settings
 from tests.helpers.private_evaluation import (
@@ -121,7 +124,21 @@ def test_full_run_is_verifiable_and_contained(work: Workspace) -> None:
     assert manifest["source"]["documents"][0]["source_content_hash"] == "sha256:00000001_alpha"
     assert manifest["source"]["vault_config_sha256"]
     assert manifest["software"]["commit"] and "psycopg" in manifest["software"]["packages"]
-    assert manifest["software"]["uncommitted_changes"] in (True, False)
+    software = manifest["software"]
+    assert software["uncommitted_changes"] in (True, False)
+    assert software["harness"] == {
+        p.name: digest(p.read_bytes()) for p in (ROOT / "scripts/private_evaluation").glob("*.py")
+    }
+    assert software["lock_sha256"] == digest((ROOT / "uv.lock").read_bytes())
+    assert software["python"] == platform.python_version() and software["platform"]
+    assert manifest["source"]["snapshot"]["isolation"] == "repeatable read"
+    assert manifest["source"]["snapshot"]["read_only"] == "on"
+    assert manifest["source"]["server_version"] and manifest["disposable_server_version"]
+    started, finished = (datetime.fromisoformat(manifest[k]) for k in ("started_at", "finished_at"))
+    assert started < finished
+    for name, value in manifest["inputs"].items():
+        assert (folder / name).read_bytes() == before[name]
+        assert value == digest(before[name])
     assert set(manifest["inputs"]) == {"settings.json", "queries.json", "approval.json"}
     assert SENTINELS["password"] not in "".join(
         p.read_text(errors="replace") for p in work.output.rglob("*") if p.is_file()
@@ -227,8 +244,26 @@ def test_password_file_reaches_the_source_connection(
 def test_approval_is_never_replaced(work: Workspace) -> None:
     before = (work.source / "approval.json").read_bytes()
     done = work.call("approve", work.source, "Second")
-    assert done.returncode == 1
+    assert (done.returncode, done.stderr) == (1, f"Refused: {Reason.APPROVAL_EXISTS.value}\n")
     assert (work.source / "approval.json").read_bytes() == before
+
+
+@pytest.mark.parametrize(
+    ("name", "reason"),
+    [("settings.json", Reason.SETTINGS_FIELDS), ("queries.json", Reason.QUERIES)],
+)
+def test_invalid_inputs_cannot_be_approved(work: Workspace, name: str, reason: Reason) -> None:
+    (work.source / "approval.json").unlink()
+    put(work.source / name, {})
+    done = work.call("approve", work.source, "Reviewer")
+    assert (done.returncode, done.stderr) == (1, f"Refused: {reason.value}\n")
+    assert not (work.source / "approval.json").exists()
+
+
+def test_unexpected_error_outside_a_run_discloses_nothing(work: Workspace) -> None:
+    (work.source / "queries.json").chmod(0)
+    done = work.call("approve", work.source, "Reviewer")
+    assert (done.returncode, done.stdout, done.stderr) == (1, "", "Private evaluation failed.\n")
 
 
 @pytest.mark.parametrize("args", [["run"], ["run", "x", "y", "zz-path-willow"], ["zz-path-willow"]])
@@ -245,7 +280,14 @@ def test_hosted_runners_are_refused(work: Workspace, name: str) -> None:
     assert not list(work.output.iterdir())
 
 
-def _start(work: Workspace, marker: str = "waiting") -> tuple[subprocess.Popen[str], Path]:
+def _start(
+    work: Workspace, marker: str = "waiting", ignored: tuple[int, ...] = ()
+) -> tuple[subprocess.Popen[str], Path]:
+    def dispositions() -> None:
+        # Stated in full, since the suite may itself run with some ignored.
+        for each in interruption.SIGNALS:
+            signal.signal(each, signal.SIG_IGN if each in ignored else signal.SIG_DFL)
+
     work.approve(experiment="wait")
     process = subprocess.Popen(
         [
@@ -261,6 +303,7 @@ def _start(work: Workspace, marker: str = "waiting") -> tuple[subprocess.Popen[s
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         text=True,
+        preexec_fn=dispositions,
     )
     deadline = time.monotonic() + 60
     while time.monotonic() < deadline and process.poll() is None:
@@ -285,6 +328,25 @@ def test_interruption_stops_the_server_and_is_recorded(work: Workspace, sent: in
     assert not (folder / "pg").exists() and not (folder / "tmp").exists()
     assert json.loads((folder / "failed.json").read_text())["outcome"] == "interrupted"
     work.assert_contained(subprocess.CompletedProcess([], 1, out, err))
+
+
+def test_signal_the_caller_ignores_does_not_stop_the_run(work: Workspace) -> None:
+    process, folder = _start(work, ignored=(signal.SIGHUP,))
+    process.send_signal(signal.SIGHUP)
+    with pytest.raises(subprocess.TimeoutExpired):
+        process.wait(timeout=2)
+    process.send_signal(signal.SIGTERM)
+    process.communicate(timeout=60)
+    assert json.loads((folder / "failed.json").read_text())["outcome"] == "interrupted"
+
+
+def test_recovery_keeps_the_original_failure(work: Workspace) -> None:
+    work.approve(experiment="crash")
+    work.run()
+    folder = work.only_run()
+    before = (folder / "failed.json").read_bytes()
+    assert work.call("recover", work.output, folder.name).returncode == 0
+    assert (folder / "failed.json").read_bytes() == before
 
 
 @pytest.mark.parametrize("experiment", ["steady", "stubborn"])

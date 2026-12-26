@@ -374,6 +374,24 @@ async def test_recovery_stops_only_the_server_of_that_run(run_directory: Path) -
         assert storage.server_pid(run_directory / "kept") == kept
 
 
+def test_recovery_removes_data_only_after_the_server_has_gone(
+    run_directory: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    folder = run_directory / "pg"
+    folder.mkdir()
+    seen = iter([7, 7, 7, None])
+    present = []
+
+    def server_pid(path: Path) -> int | None:
+        present.append(path.exists())
+        return next(seen)
+
+    monkeypatch.setattr(storage, "server_pid", server_pid)
+    monkeypatch.setattr(storage.os, "kill", lambda pid, sent: None)
+    storage.stop_abandoned(folder)
+    assert present == [True] * 4 and not folder.exists()
+
+
 def test_recovery_stops_an_orphaned_server(run_directory: Path) -> None:
     binaries, folder = postgres_bin(), run_directory / "pg"
     folder.mkdir(mode=0o700)

@@ -216,6 +216,10 @@ def test_approval_names_a_reviewer(approved: tuple, name: object) -> None:
     assert refusal(lambda: check(approved, approved_by=name)) is Reason.APPROVAL_REVIEWER
 
 
+def test_approval_is_not_created_without_a_reviewer() -> None:
+    assert refusal(lambda: parsing.new_approval(" ", b"", b"", NOW)) is Reason.APPROVAL_REVIEWER
+
+
 def test_approval_covers_both_exact_files(approved: tuple) -> None:
     config, rows, record = approved
     for changed in ((config + b"\n", rows), (config, rows + b"\n")):

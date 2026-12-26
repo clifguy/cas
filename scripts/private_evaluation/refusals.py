@@ -24,6 +24,7 @@ class Reason(Enum):
     VAULT_NAME = "the vault name is invalid or reserved"
     SOURCE_CONNECTION = "the source needs one explicit host, port, user, database and sslmode"
     QUERIES = "queries need unique nonempty string ids"
+    APPROVAL_EXISTS = "an approval already exists; move it away to approve again"
     APPROVAL_FIELDS = "the approval has missing or unexpected fields"
     APPROVAL_REVIEWER = "the approval names no reviewer"
     APPROVAL_TIME = "the approval time is not a timestamp"

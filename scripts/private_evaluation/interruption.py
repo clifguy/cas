@@ -43,8 +43,10 @@ def _cancel(task: asyncio.Task) -> None:
 
 
 def install() -> None:
+    """Handle each signal, unless the caller chose to ignore it, as ``nohup`` does."""
     for each in SIGNALS:
-        signal.signal(each, _receive)
+        if signal.getsignal(each) is not signal.SIG_IGN:
+            signal.signal(each, _receive)
 
 
 def check() -> None:

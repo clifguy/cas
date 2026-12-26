@@ -2,18 +2,22 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import os
+import signal
 from collections.abc import Callable, Iterator
 from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
 
-from scripts.private_evaluation import evidence
+from scripts.private_evaluation import evidence, interruption
+from scripts.private_evaluation.experiments import RunContext, check_population
 from scripts.private_evaluation.refusals import Reason, Refused
-from tests.helpers.private_evaluation import private_directory, put, short_directory
+from scripts.private_evaluation.settings import parse_settings
+from tests.helpers.private_evaluation import private_directory, put, settings, short_directory
 
 NOW = datetime(2026, 6, 1, 12, tzinfo=UTC)
 
@@ -57,7 +61,9 @@ def test_missing_repeated_and_unapproved_queries_are_refused(base: Path) -> None
         assert refusal(lambda: log.excluded("2", " ", {})) is Reason.EVIDENCE_FORMAT
 
 
-@pytest.mark.parametrize("value", [{1: "x"}, {"x": (1,)}, {"x": float("nan")}, {"x": object()}])
+@pytest.mark.parametrize(
+    "value", [{1: "x"}, {"x": (1,)}, {"x": float("nan")}, {"x": float("inf")}, {"x": object()}]
+)
 def test_evidence_json_cannot_represent_is_refused(base: Path, value: dict) -> None:
     with evidence.QueryLog(base / "log", ["1"]) as log:
         assert refusal(lambda: log.scored("1", value)) is Reason.EVIDENCE_FORMAT
@@ -118,3 +124,53 @@ def test_altered_missing_and_added_evidence_fail_verification(run: Path) -> None
 def test_run_without_completion_is_never_valid(run: Path) -> None:
     (run / "complete.json").unlink()
     assert refusal(lambda: evidence.verify(run)) is Reason.INCOMPLETE
+
+
+def test_nested_evidence_is_covered(run: Path) -> None:
+    (run / "complete.json").unlink()
+    nested = private_directory(run / "details") / "ranks.json"
+    put(nested, [1])
+    evidence.complete(run, NOW)
+    evidence.verify(run)
+    put(nested, [2])
+    assert refusal(lambda: evidence.verify(run)) is Reason.EVIDENCE_CHANGED
+
+
+def test_completion_record_must_be_a_private_file(run: Path) -> None:
+    (run / "complete.json").chmod(0o644)
+    assert refusal(lambda: evidence.verify(run)) is Reason.INPUT_FILE
+
+
+@pytest.mark.parametrize(
+    ("targets", "changes"),
+    [
+        (None, {}),
+        ("00000001_alpha", {}),
+        ([], {}),
+        ([""], {}),
+        ([1], {}),
+        (["00000001_alpha"], {"parameters": {"unused": 1}}),
+        (["00000001_alpha"], {"model": {"name": "m", "revision": "r"}}),
+    ],
+)
+async def test_population_check_refuses_input_it_would_not_use(
+    targets: object, changes: dict
+) -> None:
+    chosen = parse_settings(json.dumps(settings(**changes)).encode())
+    # Refused before anything else in the context is touched.
+    context = RunContext(chosen, [{"id": "q1", "targets": targets}], None, None, None, None)
+    with pytest.raises(Refused) as caught:
+        await check_population(context)
+    assert caught.value.reason is Reason.EXPERIMENT_INPUT
+
+
+async def test_signal_at_the_end_of_a_window_waits_for_the_next_check(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(interruption, "_received", False)
+    with interruption.allowed():
+        interruption._receive(signal.SIGTERM, None)
+    for _ in range(3):
+        await asyncio.sleep(0)
+    with pytest.raises(interruption.Interrupted):
+        interruption.check()
