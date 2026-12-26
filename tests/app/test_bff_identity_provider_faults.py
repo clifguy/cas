@@ -53,9 +53,11 @@ class _Provider:
         return None
 
 
+def _part(value):
+    return base64.urlsafe_b64encode(json.dumps(value).encode()).decode().rstrip("=")
+
+
 def _expired_cache():
-    def part(value):
-        return base64.urlsafe_b64encode(json.dumps(value).encode()).decode().rstrip("=")
 
     claims = {"oid": "u", "sub": "u", "iss": "i", "aud": "c", "exp": 9999999999}
     scope = bff_settings().sage_scope
@@ -71,8 +73,8 @@ def _expired_cache():
                 "expires_in": 1,
                 "scope": scope,
                 "refresh_token": "refresh",
-                "client_info": part({"uid": "u", "utid": "t"}),
-                "id_token": f"x.{part(claims)}.y",
+                "client_info": _part({"uid": "u", "utid": "t"}),
+                "id_token": f"x.{_part(claims)}.y",
             },
         }
     )
@@ -196,12 +198,27 @@ def test_a_valid_renewal_uses_and_closes_the_default_session(monkeypatch):
 
 @pytest.mark.parametrize("bad_token", [None, "", " ", 7, [], {}])
 async def test_rejected_rotation_preserves_the_session_for_recovery(bad_token):
+    await _check_recovery({"refresh_token": bad_token})
+
+
+@pytest.mark.parametrize("interval", [1800.0, 1800.1, True, -1])
+async def test_invalid_refresh_interval_does_not_break_the_next_cache_lookup(interval):
+    await _check_recovery({"refresh_in": interval})
+
+
+async def _check_recovery(invalid_fields):
     app = await auth_app(with_session=True)
     store = app.state.bff_auth.store
     original = _expired_cache()
     await store.update_token_cache(SESSION_ID, original)
-    success = {"access_token": "renewed", "expires_in": 3600, "token_type": "Bearer"}
-    provider = _Provider(_Reply(200, {**success, "refresh_token": bad_token}))
+    success = {
+        "access_token": "renewed",
+        "expires_in": 3600,
+        "token_type": "Bearer",
+        # Match the cached account so the next request selects this token.
+        "client_info": _part({"uid": "u", "utid": "t"}),
+    }
+    provider = _Provider(_Reply(200, {**success, **invalid_fields}))
     oidc = MsalOidcService(bff_settings(), http_client=provider)
     sent = []
     async with (
@@ -224,9 +241,14 @@ async def test_rejected_rotation_preserves_the_session_for_recovery(bad_token):
         assert not sent
         assert (await store.get_session(SESSION_ID)).token_cache == original
 
-        provider._token_reply = _Reply(200, {**success, "refresh_token": "rotated"})
+        provider._token_reply = _Reply(
+            200, {**success, "refresh_token": "rotated", "refresh_in": 1800}
+        )
         recovered = await client.get("/sage_vaults")
         assert recovered.status_code == 200
         assert len(sent) == 1 and provider.posts == 2
         saved = json.loads((await store.get_session(SESSION_ID)).token_cache)
         assert [item["secret"] for item in saved["RefreshToken"].values()] == ["rotated"]
+        cached = await client.post("/sage_vaults/v/documents:batch", content=b"body")
+        assert cached.status_code == 200
+        assert len(sent) == 2 and provider.posts == 2

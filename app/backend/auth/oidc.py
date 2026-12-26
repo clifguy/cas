@@ -119,10 +119,15 @@ class _RenewalHttpClient:
             payload = None
         if isinstance(payload, dict):
             if response.status_code == 200:
+                # Unlike expires_in, MSAL adds refresh_in directly to the current
+                # second, then reads the stored timestamp as an integer string.
+                interval = payload.get("refresh_in", 0)
                 # MSAL replaces the cached refresh token whenever the key is
                 # present. Omission keeps the existing token for the next renewal.
                 if (
                     "error" not in payload
+                    and type(interval) is int
+                    and interval >= 0
                     and _usable_token(payload.get("access_token"))
                     and ("refresh_token" not in payload or _usable_token(payload["refresh_token"]))
                 ):
