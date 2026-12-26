@@ -129,5 +129,6 @@ async def test_a_failed_renewal_is_classified_by_whose_fault_it_is(provider, ans
         cookies={bff_settings().session_cookie_name: SESSION_ID},
     ) as client:
         response = await client.get("/sage_vaults")
-    assert sent == []
-    assert (response.status_code, response.json()["code"]) == answer
+    status, code = answer
+    assert (response.status_code, sent) == (status, [])
+    assert response.json()["code"] == code

@@ -20,7 +20,7 @@ registered against the generic profile registry in :mod:`sage.profiles`.
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
-from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
+from collections.abc import AsyncIterable, AsyncIterator, Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, cast
 
@@ -46,6 +46,11 @@ _ASGI_BASE_URL = "http://bff-inprocess.invalid"
 #: Query parameters for a SAGE call: a mapping, or name/value pairs in request
 #: order, which is how a name given more than once keeps every value.
 QueryParams = Mapping[str, Any] | Sequence[tuple[str, str]]
+
+#: The body of a SAGE call: bytes, or pieces that are pulled as they are sent.
+#: Pieces are not pulled until the call is authorized, so a refused call reads
+#: nothing.
+RequestContent = bytes | AsyncIterable[bytes] | None
 
 
 @dataclass(frozen=True)
@@ -90,7 +95,7 @@ class SageTransport(ABC):
         session: Session | None = None,
         params: QueryParams | None = None,
         headers: Mapping[str, str] | None = None,
-        content: bytes | None = None,
+        content: RequestContent = None,
     ) -> SageResponse:
         """Issue ``method`` against SAGE ``path`` and return the response.
 
@@ -110,7 +115,7 @@ class SageTransport(ABC):
         session: Session | None = None,
         params: QueryParams | None = None,
         headers: Mapping[str, str] | None = None,
-        content: bytes | None = None,
+        content: RequestContent = None,
         read_timeout: float | None = None,
     ) -> SageStreamingResponse:
         """Issue ``method`` against SAGE ``path``, leaving the response body unread.
@@ -146,7 +151,7 @@ class HttpSageTransport(SageTransport):
         session: Session | None = None,
         params: QueryParams | None = None,
         headers: Mapping[str, str] | None = None,
-        content: bytes | None = None,
+        content: RequestContent = None,
     ) -> SageResponse:
         if session is None:
             from sage.api.errors import SAGEError
@@ -178,7 +183,7 @@ class HttpSageTransport(SageTransport):
         session: Session | None = None,
         params: QueryParams | None = None,
         headers: Mapping[str, str] | None = None,
-        content: bytes | None = None,
+        content: RequestContent = None,
         read_timeout: float | None = None,
     ) -> SageStreamingResponse:
         if session is None:
@@ -230,7 +235,7 @@ class InProcessSageTransport(SageTransport):
         session: Session | None = None,
         params: QueryParams | None = None,
         headers: Mapping[str, str] | None = None,
-        content: bytes | None = None,
+        content: RequestContent = None,
     ) -> SageResponse:
         transport = httpx.ASGITransport(app=self._app)
         async with httpx.AsyncClient(transport=transport, base_url=_ASGI_BASE_URL) as client:
@@ -255,7 +260,7 @@ class InProcessSageTransport(SageTransport):
         session: Session | None = None,
         params: QueryParams | None = None,
         headers: Mapping[str, str] | None = None,
-        content: bytes | None = None,
+        content: RequestContent = None,
         read_timeout: float | None = None,
     ) -> SageStreamingResponse:
         # Unlike ``request``'s per-call ``async with``, the client is released

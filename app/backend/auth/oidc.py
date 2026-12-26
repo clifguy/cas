@@ -21,10 +21,21 @@ process rather than once per call.
 
 from __future__ import annotations
 
+import logging
 from dataclasses import dataclass
 from typing import Any, Protocol
 
 from app.backend.auth.config import BffAuthSettings
+
+logger = logging.getLogger(__name__)
+
+#: Token-endpoint errors that only a new interactive sign-in can clear: the
+#: refresh token was revoked or expired, the account was disabled, or the
+#: tenant now asks the user for something. Any other error is a fault of the
+#: provider or of this deployment, and signing in again would not help.
+_SIGN_IN_REQUIRED = frozenset(
+    {"invalid_grant", "interaction_required", "login_required", "consent_required"}
+)
 
 
 @dataclass
@@ -59,6 +70,14 @@ class TokenGrant:
 
 class AuthError(Exception):
     """An OIDC or token operation failed (no code, token-endpoint error, ...)."""
+
+
+class IdentityProviderUnavailableError(Exception):
+    """The identity provider gave no answer about the user's session.
+
+    Not an :class:`AuthError`: the session may still be good, so a caller must
+    not report the sign-in as lapsed.
+    """
 
 
 class OidcService(Protocol):
@@ -119,18 +138,39 @@ class MsalOidcService:
         return LoginResult(subject=subject, claims=claims, token_cache=cache.serialize())
 
     def acquire_sage_token(self, token_cache: str) -> TokenGrant:
+        """Return a delegated SAGE token, refreshing it when it has expired.
+
+        Raises :class:`AuthError` when only a new sign-in can produce a token,
+        and :class:`IdentityProviderUnavailableError` when the provider could
+        not be reached or failed for a reason that is not the user's.
+        """
         import msal
+        from msal.exceptions import MsalError
+        from requests import RequestException
 
         cache = msal.SerializableTokenCache()
         if token_cache:
             cache.deserialize(token_cache)
-        application = self._application(cache=cache)
-        accounts = application.get_accounts()
-        result = None
-        if accounts:
-            result = application.acquire_token_silent(
-                [self._settings.sage_scope], account=accounts[0]
-            )
+        try:
+            application = self._application(cache=cache)
+            accounts = application.get_accounts()
+            result = None
+            if accounts:
+                result = application.acquire_token_silent_with_error(
+                    [self._settings.sage_scope], account=accounts[0]
+                )
+        except (RequestException, MsalError, ValueError, RuntimeError) as exc:
+            # The library raises for a failed connection, a 5xx, an answer that is
+            # not JSON and a discovery that did not succeed; an error the token
+            # endpoint reports is returned.
+            logger.warning("Identity provider unavailable: %s", type(exc).__name__)
+            raise IdentityProviderUnavailableError(
+                "the identity provider could not be reached"
+            ) from exc
+        error = (result or {}).get("error")
+        if error is not None and error not in _SIGN_IN_REQUIRED:
+            logger.warning("Identity provider refused a token refresh: %s", error)
+            raise IdentityProviderUnavailableError(f"the identity provider answered {error}")
         if not result or "access_token" not in result:
             raise AuthError("could not acquire a delegated SAGE token from the session")
         changed = cache.serialize() if cache.has_state_changed else None

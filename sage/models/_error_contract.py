@@ -1208,6 +1208,7 @@ SCHEMAS = json.loads(
         "heading_not_found": "#/components/schemas/HeadingNotFoundError",
         "http_error": "#/components/schemas/HttpErrorError",
         "identical_content_supersede": "#/components/schemas/IdenticalContentSupersedeError",
+        "identity_provider_unavailable": "#/components/schemas/IdentityProviderUnavailableError",
         "internal_error": "#/components/schemas/InternalErrorError",
         "invalid_action": "#/components/schemas/InvalidActionError",
         "invalid_batch_metadata": "#/components/schemas/InvalidBatchMetadataError",
@@ -1412,6 +1413,9 @@ SCHEMAS = json.loads(
       },
       {
         "$ref": "#/components/schemas/IdenticalContentSupersedeError"
+      },
+      {
+        "$ref": "#/components/schemas/IdentityProviderUnavailableError"
       },
       {
         "$ref": "#/components/schemas/InternalErrorError"
@@ -2519,6 +2523,7 @@ SCHEMAS = json.loads(
             "heading_not_found",
             "http_error",
             "identical_content_supersede",
+            "identity_provider_unavailable",
             "internal_error",
             "invalid_action",
             "invalid_batch_metadata",
@@ -3012,6 +3017,37 @@ SCHEMAS = json.loads(
     "required": [
       "predecessor_id",
       "source_content_hash"
+    ],
+    "type": "object"
+  },
+  "IdentityProviderUnavailableError": {
+    "additionalProperties": false,
+    "description": "The refusal envelope for this error code.",
+    "properties": {
+      "code": {
+        "const": "identity_provider_unavailable",
+        "description": "Machine-readable error code selecting this envelope.",
+        "type": "string"
+      },
+      "detail": {
+        "description": "No additional context is emitted for this error.",
+        "maxProperties": 0,
+        "type": [
+          "object",
+          "null"
+        ]
+      },
+      "message": {
+        "description": "Human-readable error description.",
+        "type": "string"
+      },
+      "read_meta": {
+        "$ref": "#/components/schemas/ReadMeta"
+      }
+    },
+    "required": [
+      "code",
+      "message"
     ],
     "type": "object"
   },

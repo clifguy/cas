@@ -601,7 +601,7 @@ class _FakeMsalApplication:
     def get_accounts(self) -> list[dict[str, str]]:
         return [{"home_account_id": "user-1"}]
 
-    def acquire_token_silent(self, scopes: list[str], account: Any) -> dict[str, str]:
+    def acquire_token_silent_with_error(self, scopes: list[str], account: Any) -> dict[str, str]:
         if self._changes_cache:
             # What a refresh does: it rewrites the tokens the cache holds.
             self._cache.has_state_changed = True
