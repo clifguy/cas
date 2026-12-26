@@ -1,0 +1,362 @@
+"""The source stays read-only and only a run's own server accepts writes."""
+
+from __future__ import annotations
+
+import json
+import os
+import signal
+import subprocess
+import time
+from collections.abc import Iterator
+from pathlib import Path
+from typing import Any
+
+import psycopg
+import pytest
+
+from scripts.private_evaluation import storage
+from scripts.private_evaluation.refusals import Reason, Refused
+from scripts.private_evaluation.settings import Settings, parse_settings
+from tests.helpers.private_evaluation import (
+    SENTINELS,
+    InventedSource,
+    invented_source,
+    postgres_bin,
+    settings,
+    short_directory,
+)
+
+
+@pytest.fixture
+def source(pg_dsn: str) -> Iterator[InventedSource]:
+    with invented_source(pg_dsn) as made:
+        yield made
+
+
+def configured(source: InventedSource, **changes: Any) -> Settings:
+    value = settings(vault=source.vault, source=source.source, **changes)
+    return parse_settings(json.dumps(value).encode())
+
+
+async def refusal(config: Settings) -> Reason:
+    with pytest.raises(Refused) as caught:
+        async with storage.open_source(config, SENTINELS["password"]) as reader:
+            await storage.resolve_population(reader, config)
+    return caught.value.reason
+
+
+async def test_reads_one_snapshot_despite_a_later_commit(source: InventedSource) -> None:
+    config = configured(source)
+    async with storage.open_source(config, SENTINELS["password"]) as reader:
+        before = await storage.resolve_population(reader, config)
+        source.admin("DELETE FROM {}.documents", source.vault)
+        after = await storage.resolve_population(reader, config)
+        assert reader.identity.isolation == "repeatable read"
+        assert reader.identity.read_only == "on"
+    assert [row["id"] for row in before.documents] == ["00000001_alpha", "00000002_beta"]
+    assert before == after
+    with psycopg.connect(source.dsn) as conn:
+        found = conn.execute(f'SELECT count(*) FROM "{source.vault}".documents')  # noqa: S608
+        assert found.fetchone() == (0,)
+
+
+async def test_explicit_population_and_states_are_resolved_exactly(source: InventedSource) -> None:
+    config = configured(
+        source, population=["00000003_gamma"], lifecycle_states=["retired", "current"]
+    )
+    async with storage.open_source(config, SENTINELS["password"]) as reader:
+        found = await storage.resolve_population(reader, config)
+    assert [(r["id"], r["source_content_hash"]) for r in found.documents] == [
+        ("00000003_gamma", "sha256:00000003_gamma")
+    ]
+
+
+@pytest.mark.parametrize(
+    ("changes", "reason"),
+    [
+        ({"lifecycle_states": ["current", "imagined"]}, Reason.UNKNOWN_STATE),
+        ({"lifecycle_states": ["unused"]}, Reason.EMPTY_POPULATION),
+        ({"population": ["00000001_alpha", "00000009_absent"]}, Reason.UNKNOWN_DOCUMENT),
+        ({"population": ["00000001_alpha", "00000003_gamma"]}, Reason.UNKNOWN_DOCUMENT),
+    ],
+)
+async def test_population_never_shrinks_silently(
+    source: InventedSource, changes: dict[str, Any], reason: Reason
+) -> None:
+    assert await refusal(configured(source, **changes)) is reason
+
+
+async def test_unknown_vault_is_refused(source: InventedSource) -> None:
+    value = settings(vault="sage_test_absent", source=source.source)
+    assert await refusal(parse_settings(json.dumps(value).encode())) is Reason.UNKNOWN_VAULT
+
+
+async def test_source_transaction_refuses_writes(source: InventedSource) -> None:
+    config = configured(source)
+    source.admin("CREATE SEQUENCE {}.counter", source.vault)
+    with pytest.raises(psycopg.errors.ReadOnlySqlTransaction):
+        async with storage.open_source(config, SENTINELS["password"]) as reader:
+            # Granted only now, because a login that already had it would be refused.
+            source.admin("GRANT USAGE ON SEQUENCE {}.counter TO {}", source.vault, source.role)
+            await reader.fetch("SELECT nextval(%s)", (f"{source.vault}.counter",))
+
+
+@pytest.mark.parametrize(
+    "statement",
+    [
+        "COMMIT",
+        "ROLLBACK",
+        "SET ROLE NONE",
+        "SET TRANSACTION READ WRITE",
+        "VACUUM",
+        "CREATE TEMP TABLE copied (x int)",
+        "SELECT 1 AS x INTO TEMP copied",
+        "INSERT INTO documents DEFAULT VALUES",
+        "WITH gone AS (DELETE FROM {vault}.documents RETURNING id) SELECT * FROM gone",
+        "SELECT lo_create(0)",
+        "COMMIT; SELECT 1",
+        "SELECT 1; COMMIT",
+    ],
+)
+async def test_reader_accepts_one_query_and_nothing_else(
+    source: InventedSource, statement: str
+) -> None:
+    config = configured(source)
+    async with storage.open_source(config, SENTINELS["password"]) as reader:
+        assert await reader.fetch("SELECT 1 AS x") == [{"x": 1}]
+    with pytest.raises(psycopg.errors.Error):
+        async with storage.open_source(config, SENTINELS["password"]) as reader:
+            await reader.fetch(statement.format(vault=f'"{source.vault}"'))
+    async with storage.open_source(config, SENTINELS["password"]) as reader:
+        assert len((await storage.resolve_population(reader, config)).documents) == 2
+
+
+async def test_source_session_defaults_to_reading(source: InventedSource) -> None:
+    """These settings outlive the transaction, unlike the checks made inside it."""
+    async with storage.open_source(configured(source), SENTINELS["password"]) as reader:
+        found = await reader.fetch(
+            "SELECT current_setting('default_transaction_read_only') AS a,"
+            " current_setting('row_security') AS b"
+        )
+    assert found == [{"a": "on", "b": "off"}]
+
+
+async def test_leaving_the_snapshot_is_detected(source: InventedSource) -> None:
+    config = configured(source)
+    with pytest.raises(Refused) as caught:
+        async with storage.open_source(config, SENTINELS["password"]) as reader:
+            # Only by reaching past the reader, which itself refuses to do this.
+            conn = reader._SourceReader__conn
+            await conn.execute("COMMIT")
+            await conn.execute("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY")
+    assert caught.value.reason is Reason.SNAPSHOT_LOST
+
+
+@pytest.mark.parametrize(
+    ("grant", "reason"),
+    [
+        ("GRANT INSERT ON {vault}.documents TO {role}", Reason.SOURCE_CAN_WRITE),
+        ("GRANT UPDATE (title) ON {vault}.documents TO {role}", Reason.SOURCE_CAN_WRITE),
+        *[
+            (f"GRANT {right} ON {{vault}}.edges TO {{role}}", Reason.SOURCE_CAN_WRITE)
+            for right in ("INSERT", "UPDATE", "DELETE", "TRUNCATE", "TRIGGER", "MAINTAIN")
+        ],
+        *[
+            (
+                f"CREATE {relation}; GRANT DELETE ON {{vault}}.extra TO {{role}}",
+                Reason.SOURCE_CAN_WRITE,
+            )
+            for relation in (
+                "VIEW {vault}.extra AS SELECT 1 AS x",
+                "MATERIALIZED VIEW {vault}.extra AS SELECT 1 AS x",
+                "TABLE {vault}.extra (x int) PARTITION BY LIST (x)",
+            )
+        ],
+        *[
+            (
+                f"CREATE SEQUENCE {{vault}}.extra; GRANT {right} ON SEQUENCE {{vault}}.extra"
+                " TO {role}",
+                Reason.SOURCE_CAN_WRITE,
+            )
+            for right in ("USAGE", "UPDATE")
+        ],
+        ("GRANT pg_maintain TO {role}", Reason.SOURCE_CAN_WRITE),
+        ("ALTER ROLE {role} CREATEDB", Reason.SOURCE_ADMINISTERS),
+        ("ALTER ROLE {role} REPLICATION", Reason.SOURCE_ADMINISTERS),
+        ("GRANT pg_execute_server_program TO {role}", Reason.SOURCE_ADMINISTERS),
+        ("ALTER TABLE {vault}.edges OWNER TO {role}", Reason.SOURCE_CAN_WRITE),
+        ("GRANT CREATE ON SCHEMA {vault} TO {role}", Reason.SOURCE_CAN_CREATE),
+        ("GRANT CREATE ON DATABASE {database} TO {role}", Reason.SOURCE_CAN_CREATE),
+        ("ALTER ROLE {role} SUPERUSER", Reason.SOURCE_ADMINISTERS),
+        ("ALTER ROLE {role} CREATEROLE", Reason.SOURCE_ADMINISTERS),
+        ("GRANT pg_write_all_data TO {role}", Reason.SOURCE_CAN_WRITE),
+        ("GRANT pg_write_server_files TO {role}", Reason.SOURCE_ADMINISTERS),
+    ],
+)
+async def test_role_able_to_change_the_source_is_refused(
+    source: InventedSource, grant: str, reason: Reason
+) -> None:
+    config = configured(source)
+    async with storage.open_source(config, SENTINELS["password"]):
+        pass
+    names = {"vault": source.vault, "role": source.role, "database": source.source["database"]}
+    quoted = {k: f'"{v}"' for k, v in names.items()}
+    source.admin(grant.format(**quoted))
+    assert await refusal(config) is reason
+
+
+async def test_write_access_through_an_uninherited_role_is_refused(source: InventedSource) -> None:
+    other = "sage_test_writer_" + os.urandom(4).hex()
+    source.admin("CREATE ROLE {}", other)
+    try:
+        source.admin("GRANT INSERT ON {}.documents TO {}", source.vault, other)
+        source.admin("ALTER ROLE {} NOINHERIT", source.role)
+        source.admin("GRANT {} TO {}", other, source.role)
+        assert await refusal(configured(source)) is Reason.SOURCE_CAN_WRITE
+    finally:
+        source.admin("DROP OWNED BY {}", other)
+        source.admin("DROP ROLE {}", other)
+
+
+async def test_role_setting_cannot_hide_the_logins_own_rights(source: InventedSource) -> None:
+    other = "sage_test_plain_" + os.urandom(4).hex()
+    source.admin("CREATE ROLE {}", other)
+    try:
+        source.admin("GRANT USAGE ON SCHEMA {} TO {}", source.vault, other)
+        source.admin("GRANT SELECT ON ALL TABLES IN SCHEMA {} TO {}", source.vault, other)
+        source.admin("GRANT {} TO {}", other, source.role)
+        source.admin("ALTER ROLE {} SET role = {}", source.role, other)
+        config = configured(source)
+        async with storage.open_source(config, SENTINELS["password"]) as reader:
+            assert await reader.fetch("SELECT current_user::text AS u") == [{"u": other}]
+        source.admin("GRANT INSERT ON {}.documents TO {}", source.vault, source.role)
+        assert await refusal(config) is Reason.SOURCE_CAN_WRITE
+    finally:
+        source.admin("DROP OWNED BY {}", other)
+        source.admin("DROP ROLE {}", other)
+
+
+# The disposable server
+
+
+@pytest.fixture
+def run_directory() -> Iterator[Path]:
+    with short_directory() as folder:
+        yield folder
+
+
+async def test_server_lives_only_inside_the_run(run_directory: Path) -> None:
+    folder = run_directory / "pg"
+    async with storage.disposable_server(postgres_bin(), folder) as server:
+        async with await server.connect() as conn:
+            await conn.execute("CREATE TABLE written (x int)")
+            await conn.execute("INSERT INTO written VALUES (1)")
+            shown = await (
+                await conn.execute(
+                    "SELECT current_setting('listen_addresses'), current_setting('data_directory')"
+                )
+            ).fetchone()
+        assert shown == ("", str(folder / "data"))
+        pid = storage.server_pid(folder)
+        assert pid is not None and server.version
+        # Its own session, so a terminal interrupt does not reach it directly.
+        assert os.getsid(pid) == pid
+        spelled = folder / ".." / folder.name
+        assert storage.server_pid(spelled) == pid
+        assert folder.stat().st_mode & 0o077 == 0
+    assert not folder.exists()
+    with pytest.raises(ProcessLookupError):
+        os.kill(pid, 0)
+
+
+async def test_server_is_removed_when_the_run_fails(run_directory: Path) -> None:
+    folder = run_directory / "pg"
+    with pytest.raises(RuntimeError, match="invented"):
+        async with storage.disposable_server(postgres_bin(), folder):
+            pid = storage.server_pid(folder)
+            raise RuntimeError("invented")
+    assert not folder.exists()
+    with pytest.raises(ProcessLookupError):
+        os.kill(pid, 0)
+
+
+async def test_another_server_is_never_handed_out(
+    run_directory: Path, monkeypatch: pytest.MonkeyPatch, pg_dsn: str
+) -> None:
+    binaries = postgres_bin()
+    monkeypatch.setattr(storage, "_server_conninfo", lambda folder: pg_dsn)
+    with pytest.raises(Refused) as caught:
+        async with storage.disposable_server(binaries, run_directory / "pg"):
+            pytest.fail("handed out another server")
+    assert caught.value.reason is Reason.WRONG_SERVER
+    assert not (run_directory / "pg").exists()
+
+
+async def test_socket_path_too_long_is_refused_before_starting(run_directory: Path) -> None:
+    folder = run_directory / ("x" * 100)
+    with pytest.raises(Refused) as caught:
+        async with storage.disposable_server(Path("/absent"), folder):
+            pytest.fail("started")
+    assert caught.value.reason is Reason.SOCKET_PATH and not folder.exists()
+
+
+async def test_vault_schema_uses_the_production_definition(
+    run_directory: Path, pg_dsn: str
+) -> None:
+    async with storage.disposable_server(postgres_bin(), run_directory / "pg") as server:
+        async with await server.connect() as conn:
+            found = await conn.execute(
+                "SELECT count(*) FROM pg_available_extensions"
+                " WHERE name IN ('vector', 'pgstattuple')"
+            )
+            if (await found.fetchone())[0] != 2:
+                pytest.skip("these server programs have no vector extension")
+        await server.create_vault("sample_vault")
+        async with server.pool("sample_vault") as pool, pool.connection() as conn:
+            found = await conn.execute("SELECT count(*) FROM chunks")
+            assert await found.fetchone() == (0,)
+
+
+async def test_recovery_stops_only_the_server_of_that_run(run_directory: Path) -> None:
+    binaries = postgres_bin()
+    async with storage.disposable_server(binaries, run_directory / "kept"):
+        kept = storage.server_pid(run_directory / "kept")
+        abandoned = run_directory / "gone"
+        (abandoned / "data").mkdir(parents=True)
+        (abandoned / "data" / "postmaster.pid").write_text(f"{kept}\n")
+        assert storage.server_pid(abandoned) is None
+        storage.stop_abandoned(abandoned)
+        assert not abandoned.exists()
+        os.kill(kept, 0)
+        assert storage.server_pid(run_directory / "kept") == kept
+
+
+def test_recovery_stops_an_orphaned_server(run_directory: Path) -> None:
+    binaries, folder = postgres_bin(), run_directory / "pg"
+    folder.mkdir(mode=0o700)
+    data = folder / "data"
+    subprocess.run(
+        [binaries / "initdb", "-D", data, "-U", "evaluation", "--auth=trust", "--no-sync"],
+        check=True,
+        capture_output=True,
+        env=os.environ | {"LC_ALL": "C"},
+    )
+    server = subprocess.Popen(
+        [binaries / "postgres", "-D", data, "-k", folder, "-h", ""],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        env=os.environ | {"LC_ALL": "C"},
+    )
+    try:
+        for _ in range(200):
+            if storage.server_pid(folder) == server.pid:
+                break
+            time.sleep(0.05)
+        assert storage.server_pid(folder) == server.pid
+        storage.stop_abandoned(folder)
+        assert server.wait(timeout=10) == 0 and not folder.exists()
+    finally:
+        if server.poll() is None:
+            # Killing it outright would leak its shared memory segment.
+            server.send_signal(signal.SIGQUIT)
+            server.wait()
