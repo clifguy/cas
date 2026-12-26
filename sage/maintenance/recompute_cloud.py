@@ -51,6 +51,9 @@ def main() -> int:
     def read(name: str) -> str:
         return os.environ.get("SAGE_RECOMPUTE_" + name, "").strip()
 
+    if not os.environ.get("ABSTRACTION_MODEL", "").strip():
+        print("ABSTRACTION_MODEL is required.", file=sys.stderr)
+        return 2
     vault_id = read("VAULT_ID")
     if not vault_id or read("CONFIRM") != vault_id:
         print("Retype the vault id to confirm.", file=sys.stderr)

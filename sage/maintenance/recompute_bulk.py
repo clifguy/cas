@@ -94,10 +94,12 @@ def _preview(service, docs, limit) -> None:
         print("Abstraction disabled. No abstracts will be generated. Upper bounds abstracts=0.")
         return
     bounds = service._abstract_limits()
-    print(
-        f"Upper bounds abstracts={n} input={n * bounds['max_input']} "
-        f"output={n * bounds['max_output']} calls={n * bounds['max_calls']}"
-    )
+    print("Upper bounds for this selection")
+    for label, count in (("Per attempt", n), ("Hosted with retry", 2 * n)):
+        print(
+            f"{label}: abstracts={count} input={count * bounds['max_input']} "
+            f"output={count * bounds['max_output']} calls={count * bounds['max_calls']}"
+        )
     summaries = [doc.processing_coverage.inspection.selection_summary for doc in planned]
     estimate = sum(s.selected_tokens for s in summaries if s)
     print(f"Input token estimate={estimate} unknown={summaries.count(None)}")
@@ -136,6 +138,11 @@ async def recompute_bulk(
     service = ingestion_service
     docs = await select_documents(graph_store, service, source_types, read_before)
     _preview(service, docs, limit)
+    if read_before:
+        print(
+            "A failed run may advance the reading date. Keep the failure list and "
+            "preview without the cutoff to find outstanding work."
+        )
     if not apply:
         return 0
     totals = Counter()

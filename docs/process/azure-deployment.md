@@ -934,4 +934,14 @@ with stated causes remain. Resolve missing files and inspect failed coverage.
 A spent allowance or consumed embedding requires a new reason to authorize
 fresh work. A failed call alone does not establish exhaustion. The report
 counts generated abstracts separately from provider calls, including retries.
-A revised reading can change section links. The job allows one automatic retry.
+A revised reading can change section links.
+
+The cap applies separately to each attempt. A failure can trigger one automatic
+retry, which selects again and can reach another batch even with the same reason.
+Budget for the hosted bound across both attempts. The figures assume the
+population at preview time. Preview again if the vault changes.
+
+A reading can advance the projection date before generation fails. A clean
+rerun with the same cutoff covers only documents still matching it. Retain the
+earlier failure list and preview without the cutoff to locate outstanding
+work. Review the wider selection before authorizing another run.

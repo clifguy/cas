@@ -102,6 +102,9 @@ async def test_local_preview_uses_no_model(monkeypatch):
 @pytest.mark.parametrize("model", [None, "   "])
 def test_missing_model_precedes_vault_lookup(monkeypatch, model):
     entry, fakes = configure(monkeypatch)
+    from unittest.mock import AsyncMock
+
+    monkeypatch.setattr(entry, "recompute_bulk", AsyncMock(return_value=0))
     if model is None:
         monkeypatch.delenv("ABSTRACTION_MODEL")
     else:
