@@ -280,3 +280,28 @@ async def test_overlapping_authorizations_keep_winners_decision(
         ]
     finally:
         await competitor.stop_worker()
+
+
+@pytest.mark.parametrize("point", ["after opening", "after checks", "after update"])
+async def test_recompute_rollback_preserves_served_attempt(
+    vault, shipped, pg_pool, monkeypatch, point
+):
+    d = await seed(vault)
+    await vault.graph_store.update_document(d, {"pipeline_status": "failed"})
+    before = await _state(vault, d), await _ledgers(pg_pool, d)
+    obj, method = {
+        "after opening": (vault.ingestion, "_open_allowances"),
+        "after checks": (vault.ingestion, "_refuse_uncovered_indexing"),
+        "after update": (vault.graph_store, "update_document"),
+    }[point]
+    original = getattr(obj, method)
+
+    async def interrupt(*args, **kwargs):
+        await original(*args, **kwargs)
+        raise OSError("disconnected")
+
+    monkeypatch.setattr(obj, method, interrupt)
+    with pytest.raises(OSError, match="disconnected"):
+        await run(vault, d)
+    assert (await _state(vault, d), await _ledgers(pg_pool, d)) == before
+    assert not vault.ingestion.is_processing(d)
