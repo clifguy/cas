@@ -225,6 +225,20 @@ def _register() -> None:
         Path("waiting").touch()
         await asyncio.sleep(120)
 
+    async def steady(context: RunContext) -> None:
+        """Receive a signal between two statements that must not be separated."""
+        os.kill(os.getpid(), signal.SIGTERM)
+        Path("undivided").touch()
+        await asyncio.sleep(120)
+
+    async def stubborn(context: RunContext) -> None:
+        """Lose the first request to stop, then finish normally."""
+        os.kill(os.getpid(), signal.SIGTERM)
+        try:
+            await asyncio.sleep(120)
+        except asyncio.CancelledError:
+            await finish(context)
+
     async def forget(context: RunContext) -> None:
         context.log.scored(context.queries[0]["id"], {})
 
@@ -321,6 +335,8 @@ def _register() -> None:
         teardown,
         closing,
         repeated,
+        steady,
+        stubborn,
     ):
         experiments.REGISTRY[run.__name__] = Experiment(
             name=run.__name__, description="Test only.", metrics=(), run=run

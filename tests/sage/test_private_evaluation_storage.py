@@ -6,6 +6,7 @@ import json
 import os
 import signal
 import subprocess
+import sys
 import time
 from collections.abc import Iterator
 from pathlib import Path
@@ -91,6 +92,12 @@ async def test_unknown_vault_is_refused(source: InventedSource) -> None:
     assert await refusal(parse_settings(json.dumps(value).encode())) is Reason.UNKNOWN_VAULT
 
 
+async def test_vault_needs_exactly_one_configuration(source: InventedSource) -> None:
+    config = configured(source)
+    source.admin("DELETE FROM {}.vault_config", source.vault)
+    assert await refusal(config) is Reason.UNKNOWN_VAULT
+
+
 async def test_source_transaction_refuses_writes(source: InventedSource) -> None:
     config = configured(source)
     source.admin("CREATE SEQUENCE {}.counter", source.vault)
@@ -170,6 +177,8 @@ async def test_leaving_the_snapshot_is_detected(source: InventedSource) -> None:
                 "VIEW {vault}.extra AS SELECT 1 AS x",
                 "MATERIALIZED VIEW {vault}.extra AS SELECT 1 AS x",
                 "TABLE {vault}.extra (x int) PARTITION BY LIST (x)",
+                "FOREIGN DATA WRAPPER {vault}; CREATE SERVER {vault} FOREIGN DATA WRAPPER {vault};"
+                " CREATE FOREIGN TABLE {vault}.extra (x int) SERVER {vault}",
             )
         ],
         *[
@@ -203,6 +212,25 @@ async def test_role_able_to_change_the_source_is_refused(
     quoted = {k: f'"{v}"' for k, v in names.items()}
     source.admin(grant.format(**quoted))
     assert await refusal(config) is reason
+
+
+@pytest.mark.parametrize("grantee", ["the login", "everyone"])
+async def test_write_access_in_another_schema_is_refused(
+    source: InventedSource, grantee: str
+) -> None:
+    config, other = configured(source), source.vault + "_other"
+    source.admin("CREATE SCHEMA {}", other)
+    try:
+        source.admin("CREATE TABLE {}.notes (x int)", other)
+        async with storage.open_source(config, SENTINELS["password"]):
+            pass
+        if grantee == "everyone":
+            source.admin("GRANT INSERT ON {}.notes TO PUBLIC", other)
+        else:
+            source.admin("GRANT INSERT ON {}.notes TO {}", other, source.role)
+        assert await refusal(config) is Reason.SOURCE_CAN_WRITE
+    finally:
+        source.admin("DROP SCHEMA {} CASCADE", other)
 
 
 async def test_write_access_through_an_uninherited_role_is_refused(source: InventedSource) -> None:
@@ -290,6 +318,21 @@ async def test_another_server_is_never_handed_out(
             pytest.fail("handed out another server")
     assert caught.value.reason is Reason.WRONG_SERVER
     assert not (run_directory / "pg").exists()
+
+
+async def test_server_creation_has_its_own_session(run_directory: Path) -> None:
+    """A terminal interrupt must not reach ``initdb`` directly."""
+    seen = run_directory / "seen"
+    program = run_directory / "initdb"
+    program.write_text(
+        f"#!{sys.executable}\nimport os\n"
+        f"open({str(seen)!r}, 'w').write(str(os.getsid(0) == os.getpid()))\nraise SystemExit(1)\n"
+    )
+    program.chmod(0o700)
+    with pytest.raises(subprocess.CalledProcessError):
+        async with storage.disposable_server(run_directory, run_directory / "pg"):
+            pytest.fail("started")
+    assert seen.read_text() == "True"
 
 
 async def test_socket_path_too_long_is_refused_before_starting(run_directory: Path) -> None:

@@ -179,6 +179,9 @@ can be public.
 records the run as interrupted. A signal that arrives while the server is being
 created or removed takes effect when that step ends. No action is needed.
 
+An experiment stops at its next `await`. One that computes for a long time without
+awaiting delays the stop until it does.
+
 If the process was killed outright, or the machine stopped, run:
 
 ```sh

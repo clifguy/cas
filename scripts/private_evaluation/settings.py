@@ -128,7 +128,7 @@ def _source(value: object) -> Source:
     if not isinstance(value, dict) or set(value) != _SOURCE_FIELDS:
         raise Refused(Reason.SETTINGS_FIELDS)
     host, port, sslmode = value["host"], value["port"], value["sslmode"]
-    local = host in _LOCAL_HOSTS or (isinstance(host, str) and host.startswith("/"))
+    local = isinstance(host, str) and (host in _LOCAL_HOSTS or host.startswith("/"))
     modes = ("disable", "require", "verify-full") if local else ("require", "verify-full")
     if (
         not isinstance(host, str)

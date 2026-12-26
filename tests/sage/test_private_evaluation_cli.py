@@ -292,6 +292,17 @@ def test_interruption_stops_the_server_and_is_recorded(work: Workspace, sent: in
     work.assert_contained(subprocess.CompletedProcess([], 1, out, err))
 
 
+@pytest.mark.parametrize("experiment", ["steady", "stubborn"])
+def test_signal_stops_an_experiment_only_where_it_awaits(work: Workspace, experiment: str) -> None:
+    work.approve(experiment=experiment)
+    done = work.run()
+    assert (done.returncode, done.stderr) == (1, "Private evaluation interrupted.\n")
+    folder = work.only_run()
+    assert (folder / "undivided").exists() == (experiment == "steady")
+    assert json.loads((folder / "failed.json").read_text())["outcome"] == "interrupted"
+    assert not (folder / "manifest.json").exists() and not (folder / "pg").exists()
+
+
 @pytest.mark.parametrize("crash", [False, True])
 def test_signal_during_teardown_still_removes_the_server(work: Workspace, crash: bool) -> None:
     work.approve(experiment="teardown", parameters={"crash": crash})
@@ -421,6 +432,33 @@ def test_run_names_cannot_leave_the_output(work: Workspace, name: str) -> None:
     assert done.stderr == f"Refused: {Reason.UNKNOWN_RUN.value}\n"
 
 
+def test_history_accepts_only_a_private_archive_outside_the_output(work: Workspace) -> None:
+    assert work.run().returncode == 0
+    fresh = work.only_run()
+    archive = private_directory(work.base / "archive")
+    put(archive / "results.json", {})
+    link = work.base / "link"
+    link.symlink_to(archive)
+    inside = private_directory(work.output / "input")
+    for path in work.source.iterdir():
+        put(inside / path.name, path.read_bytes())
+    for source, chosen, reason in (
+        (work.source, fresh, Reason.ROOTS_OVERLAP),
+        (work.source, work.output, Reason.ROOTS_OVERLAP),
+        (work.source, work.base, Reason.ROOTS_OVERLAP),
+        (work.source, link, Reason.ROOT_PATH),
+        (inside, archive, Reason.ROOTS_OVERLAP),
+    ):
+        done = work.call("import-history", source, chosen, work.output)
+        assert done.stderr == f"Refused: {reason.value}\n"
+    archive.chmod(0o750)
+    done = work.call("import-history", work.source, archive, work.output)
+    assert done.stderr == f"Refused: {Reason.ROOT_ACCESS.value}\n"
+    assert not (work.output / "history").exists()
+    archive.chmod(0o700)
+    assert work.call("import-history", work.source, archive, work.output).returncode == 0
+
+
 def test_history_and_export_commands(work: Workspace) -> None:
     archive = private_directory(work.base / "archive")
     put(archive / "results.json", {"note": SENTINELS["query"]})
@@ -452,6 +490,12 @@ def test_history_and_export_commands(work: Workspace) -> None:
     nested = private_directory(work.output / "nested") / "public.json"
     deeper = work.call("export-release", work.output, folder.name, nested)
     assert deeper.stderr == f"Refused: {Reason.EXPORT_DESTINATION.value}\n"
+    relative = work.call("export-release", work.output, folder.name, "../public.json")
+    assert relative.stderr == f"Refused: {Reason.EXPORT_DESTINATION.value}\n"
+    respelled = work.base / work.output.name.upper()
+    if respelled.exists():  # Only where names ignore case.
+        same = work.call("export-release", work.output, folder.name, respelled / "public.json")
+        assert same.stderr == f"Refused: {Reason.EXPORT_DESTINATION.value}\n"
     folder.chmod(0o755)
     exposed = work.call("export-release", work.output, folder.name, public)
     assert exposed.stderr == f"Refused: {Reason.ROOT_ACCESS.value}\n"

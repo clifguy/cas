@@ -159,6 +159,19 @@ def test_history_is_copied_unchanged_and_never_reads_as_fresh(base: Path, archiv
     assert refusal(lambda: evidence.verify(target)) is Reason.EVIDENCE_CHANGED
 
 
+def test_record_that_misstates_its_own_mode_is_refused(
+    base: Path, run: Path, archive: Path
+) -> None:
+    evidence.import_history(archive, base / "history", NOW)
+    for path, other in (
+        (run / "complete.json", "historical_reuse"),
+        (base / "history" / "record.json", "fresh"),
+    ):
+        evidence.verify(path.parent)
+        put(path, json.loads(path.read_text()) | {"mode": other})
+        assert refusal(lambda path=path: evidence.verify(path.parent)) is Reason.EVIDENCE_CHANGED
+
+
 def test_history_never_overwrites_and_refuses_links(base: Path, archive: Path) -> None:
     evidence.import_history(archive, base / "history", NOW)
     with pytest.raises(FileExistsError):

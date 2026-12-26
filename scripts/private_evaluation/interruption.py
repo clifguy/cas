@@ -1,12 +1,18 @@
 """Termination signals that take effect only where stopping is safe.
 
-A signal is always noted. It raises :class:`Interrupted` at once inside
-:func:`allowed`, at the next :func:`check` otherwise. Creating and removing the
-disposable server is therefore never cut short.
+The signal handler never raises. An exception raised from a handler can surface
+between any two instructions, including inside the event loop or while the
+database client holds a lock, and either can then wait forever.
+
+A signal is only noted. Inside :func:`allowed` the event loop then cancels the
+task, so the work stops at an ``await``. Anywhere else the signal waits for the
+next :func:`check`. Creating and removing the disposable server is therefore
+never cut short.
 """
 
 from __future__ import annotations
 
+import asyncio
 import signal
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -15,20 +21,25 @@ from types import FrameType
 SIGNALS = (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)
 
 
-class Interrupted(KeyboardInterrupt):
+class Interrupted(BaseException):
     """Not an ``Exception``, so an experiment cannot swallow it by accident."""
 
 
 _received = False
-_raised = False
-_allowed = False
+_stoppable: asyncio.Task | None = None
 
 
 def _receive(number: int, frame: FrameType | None) -> None:
     global _received
     _received = True
-    if _allowed:
-        check()
+    if _stoppable is not None:
+        _stoppable.get_loop().call_soon_threadsafe(_cancel, _stoppable)
+
+
+def _cancel(task: asyncio.Task) -> None:
+    # The loop runs this later, when the task may no longer be stoppable.
+    if task is _stoppable:
+        task.cancel()
 
 
 def install() -> None:
@@ -37,20 +48,23 @@ def install() -> None:
 
 
 def check() -> None:
-    """Raise for a signal received earlier. Later signals only get noted."""
-    global _raised, _allowed
-    if _received and not _raised:
-        _raised, _allowed = True, False
+    """Raise if a signal has been received."""
+    if _received:
         raise Interrupted
 
 
 @contextmanager
 def allowed() -> Iterator[None]:
-    """Let a signal stop the enclosed work immediately. Do not nest."""
-    global _allowed
-    _allowed = True
+    """Let a signal stop the enclosed work at its next ``await``. Do not nest."""
+    global _stoppable
+    _stoppable = task = asyncio.current_task()
     try:
         check()
         yield
+    except asyncio.CancelledError:
+        if not _received:
+            raise
+        task.uncancel()
+        raise Interrupted from None
     finally:
-        _allowed = False
+        _stoppable = None

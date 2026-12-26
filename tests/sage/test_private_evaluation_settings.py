@@ -100,6 +100,9 @@ def test_invalid_setting_is_refused(field: str, bad: object, reason: Reason) -> 
         ("host", "one,two"),
         ("host", "relative/socket"),
         ("host", "host=other"),
+        ("host", ["localhost"]),
+        ("host", {}),
+        ("host", 1),
         ("port", 0),
         ("port", 65536),
         ("port", "5432"),
@@ -125,7 +128,10 @@ def test_remote_source_requires_encryption() -> None:
     value["source"]["host"] = "db.invalid"
     assert refusal(lambda: parsing.parse_settings(encode(value))) is Reason.SOURCE_CONNECTION
     value["source"]["sslmode"] = "verify-full"
-    assert parsing.parse_settings(encode(value)).source.host == "db.invalid"
+    source = parsing.parse_settings(encode(value)).source
+    assert source.host == "db.invalid"
+    # Without this the client looks for a certificate file in the home directory.
+    assert source.connection_arguments(None)["sslrootcert"] == "system"
 
 
 def test_connection_arguments_are_complete_and_ignore_password_files() -> None:
@@ -139,6 +145,8 @@ def test_connection_arguments_are_complete_and_ignore_password_files() -> None:
         "password": "secret",
     }
     assert arguments["passfile"] == "/dev/null"
+    assert arguments["connect_timeout"] == 10
+    assert "sslrootcert" not in arguments
     assert "password" not in source.connection_arguments(None)
 
 
