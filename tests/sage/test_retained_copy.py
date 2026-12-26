@@ -250,9 +250,18 @@ async def test_a_change_to_an_authors_part_is_still_reported_and_refused(mpi_vau
 @remote
 async def test_the_recorded_hashes_do_not_move(mpi_vault, tmp_path):
     s, m, doc, path, raw, write = await stored(mpi_vault, tmp_path, "xlsx")
-    await m.verify_vault_source_files(True)
+    assert doc.source_content_hash != doc.stored_content_hash
+    write(alter(raw))
+    assert (await m.verify_vault_source_files(True)).summary["rewritten_by_store"] == 1
     await s.ingestion_service._inspect_retained_source(doc)
-    await s.ingestion_service._reproject_retained_source(doc, m._vault_source_store())
+    await s.graph_store.update_document(doc.id, {"adapter_version": "0.1.0"})
+    _, errors = await s.ingestion_service.store_text_before_first_heading()
+    migrated = await s.graph_store.get_document(doc.id)
+    assert not errors and migrated.adapter_version == doc.adapter_version
+    assert (migrated.source_content_hash, migrated.stored_content_hash) == (
+        doc.source_content_hash,
+        doc.stored_content_hash,
+    )
     await s.ingestion_service.recompute_pipeline(doc.id)
     current = await settle(s, doc)
     assert (current.source_content_hash, current.stored_content_hash) == (
@@ -378,3 +387,115 @@ def test_zip_comments_and_repacking(tmp_path, changes):
     changed = package_fingerprint(path)
     assert original and changed
     assert (original == changed) == ("repack" in changes)
+
+
+@remote
+@pytest.mark.parametrize("fault", ["compute", "read", "record", "cancel", "force"])
+async def test_replacement_retires_old_evidence(mpi_vault, tmp_path, monkeypatch, fault):
+    import asyncio
+
+    from sage.services import retained_copy as rc
+    from sage.source_adapters.base import SourceBytes
+
+    s, m, doc, path, raw, write = await stored(mpi_vault, tmp_path)
+    graph = s.graph_store
+    modified = alter(raw, "customXml/data.xml")
+    write(modified)
+    assert await graph.record_retained_package(
+        doc.id,
+        {
+            "stored_hash": doc.stored_content_hash,
+            "fingerprint": rc.package_fingerprint(SourceBytes(modified, path)),
+        },
+    )
+    monkeypatch.setattr(mpi_vault[2].fake_client, "_store_form", lambda *args: raw)
+
+    async def fail(*args):
+        raise OSError()
+
+    if fault == "record":
+        monkeypatch.setattr(graph, "record_retained_package", fail)
+    if fault == "read":
+
+        def broken(*args):
+            raise OSError()
+
+        monkeypatch.setattr(type(m._vault_source_store()), "read_source", broken)
+    if fault in ("compute", "force"):
+        monkeypatch.setattr(rc, "compute", lambda *args: None)
+    if fault == "force":
+        del mpi_vault[2].fake_client.sources[doc.source_path]
+        result = _parse(
+            await ingest_document(
+                "test_vault",
+                str(path),
+                "docx",
+                config={"heading_style_map": {"Office Heading": 2}},
+                force=True,
+            )
+        )
+        assert result.get("id") == doc.id
+        await await_pipeline_idle(graph, doc.id, service=s.ingestion_service)
+    elif fault == "cancel":
+
+        async def cancel(*args):
+            raise asyncio.CancelledError()
+
+        monkeypatch.setattr(rc, "refresh", cancel)
+        with pytest.raises(asyncio.CancelledError):
+            await m._write_back(doc, path, doc.source_content_hash, provenance_verified=True)
+    else:
+        assert (
+            await m._write_back(doc, path, doc.source_content_hash, provenance_verified=True)
+        ).status == "restored"
+    assert not await graph.retained_package(doc.id)
+
+
+@remote
+@pytest.mark.parametrize("changed", [True, False])
+async def test_migration_evidence_outage(mpi_vault, tmp_path, monkeypatch, changed):
+    import psycopg
+
+    s, m, doc, path, raw, write = await stored(mpi_vault, tmp_path)
+    if changed:
+        write(alter(raw))
+    graph = s.graph_store
+    await graph.update_document(doc.id, {"adapter_version": "0.1.0"})
+
+    async def unavailable(*args):
+        raise psycopg.OperationalError()
+
+    with monkeypatch.context() as patch:
+        patch.setattr(graph, "retained_package", unavailable)
+        await s.ingestion_service.store_text_before_first_heading()
+        assert doc.id not in await graph.reprojection_skips()
+        if not changed:
+            assert (await graph.get_document(doc.id)).adapter_version == doc.adapter_version
+    await s.ingestion_service.store_text_before_first_heading()
+    assert (await graph.get_document(doc.id)).adapter_version == doc.adapter_version
+
+
+@remote
+@pytest.mark.parametrize("damage", [True, False])
+async def test_audit_uses_latest_bytes(mpi_vault, tmp_path, monkeypatch, damage):
+    import hashlib
+
+    s, m, doc, path, raw, write = await stored(mpi_vault, tmp_path)
+    write(alter(raw))
+    last = alter(raw, "customXml/data.xml" if damage else "customXml/itemProps42.xml")
+    monkeypatch.setattr(type(m._vault_source_store()), "read_source", lambda *args: last)
+    audit = await m.verify_vault_source_files(True)
+    if damage:
+        assert (
+            audit.entries[0].observed_content_hash == "sha256:" + hashlib.sha256(last).hexdigest()
+        )
+    else:
+        assert audit.summary["rewritten_by_store"] == 1
+
+
+def test_long_suffix_cause(tmp_path):
+    from sage.services.retained_copy import inspect_package
+
+    p = tmp_path / "sample.docx"
+    p.write_bytes(_commented_zip() + b"x" * 65536)
+    assert "after ZIP" in inspect_package(p)[1]
