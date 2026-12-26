@@ -24,6 +24,7 @@ from __future__ import annotations
 import json
 import logging
 from dataclasses import dataclass
+from types import SimpleNamespace
 from typing import Any, Protocol
 
 from app.backend.auth.config import BffAuthSettings
@@ -112,19 +113,29 @@ class _RenewalHttpClient:
 
     def post(self, *args: Any, **kwargs: Any) -> Any:
         response = self._client.post(*args, **kwargs)
-        payload = json.loads(response.text)
-        if not isinstance(payload, dict):
-            raise ValueError("Expected a token response object")
-        if response.status_code == 200:
-            if "error" in payload or not _usable_token(payload.get("access_token")):
-                raise ValueError("Invalid token response")
-        elif (
-            "access_token" in payload
-            or not isinstance(payload.get("error"), str)
-            or not payload["error"]
-        ):
-            raise ValueError("Invalid token error response")
-        return response
+        try:
+            payload = json.loads(response.text)
+        except ValueError:
+            payload = None
+        if isinstance(payload, dict):
+            if response.status_code == 200:
+                if "error" not in payload and _usable_token(payload.get("access_token")):
+                    return response
+            elif (
+                "access_token" not in payload
+                and isinstance(payload.get("error"), str)
+                and payload["error"]
+            ):
+                return response
+
+        # MSAL remembers provider backoff only after it receives a response.
+        # Keep the throttle inputs even when the body cannot be passed on.
+        logger.warning("Invalid identity provider reply (HTTP %s)", response.status_code)
+        return SimpleNamespace(
+            status_code=response.status_code,
+            headers=response.headers,
+            text='{"error":"temporarily_unavailable"}',
+        )
 
     def close(self) -> None:
         self._client.close()
@@ -207,6 +218,7 @@ class MsalOidcService:
             MsalError,
             ValueError,
             KeyError,
+            IndexError,
             RuntimeError,
             TypeError,
             AttributeError,

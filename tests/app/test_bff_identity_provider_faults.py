@@ -36,6 +36,7 @@ class _Provider:
     """The identity provider: both of its endpoints do as told."""
 
     def __init__(self, token_reply, discovery_reply=None):
+        self.posts = 0
         self._token_reply = token_reply
         self._discovery_reply = discovery_reply
 
@@ -43,6 +44,7 @@ class _Provider:
         return self._discovery_reply or _Reply(200, _DISCOVERED | {"metadata": []})
 
     def post(self, url, **kwargs):
+        self.posts += 1
         if isinstance(self._token_reply, Exception):
             raise self._token_reply
         return self._token_reply
@@ -91,6 +93,9 @@ def _expired_cache():
         (_Provider(_Reply(200, {"access_token": None})), _UNAVAILABLE),
         (_Provider(_Reply(200, {"access_token": ""})), _UNAVAILABLE),
         (_Provider(_Reply(200, {"access_token": 123})), _UNAVAILABLE),
+        (_Provider(_Reply(200, {"access_token": "new", "id_token": "incomplete"})), _UNAVAILABLE),
+        (_Provider(_Reply(503, "<html>busy</html>")), _UNAVAILABLE),
+        (_Provider(_Reply(403, "<html>busy</html>")), _UNAVAILABLE),
         (_Provider(requests.ConnectionError("no route")), _UNAVAILABLE),
         (_Provider(requests.Timeout("slow")), _UNAVAILABLE),
         (_Provider(_Reply(503, {"error": "temporarily_unavailable"})), _UNAVAILABLE),
@@ -118,6 +123,9 @@ def _expired_cache():
         "null-token",
         "empty-token",
         "numeric-token",
+        "incomplete-id-token",
+        "503-html",
+        "403-retry-after",
         "connect",
         "timeout",
         "5xx",
@@ -140,6 +148,13 @@ async def test_a_failed_renewal_is_classified_by_whose_fault_it_is(provider, ans
         transport=httpx.MockTransport(lambda r: sent.append(r) or httpx.Response(200)),
         base_url="http://sage.test",
     )
+    retry = (
+        provider
+        and isinstance(provider._token_reply, _Reply)
+        and provider._token_reply.status_code in {429, 503, 403}
+    )
+    if retry:
+        provider._token_reply.headers = {"Retry-After": "60"}
     oidc = MsalOidcService(bff_settings(), http_client=provider or _Provider(None))
     app.state.sage_transport = HttpSageTransport(
         DelegatedSageClient("http://sage.test", oidc, client=sage)
@@ -163,6 +178,8 @@ async def test_a_failed_renewal_is_classified_by_whose_fault_it_is(provider, ans
     assert (buffered.status_code, buffered.json()["code"]) == answer
     assert (response.status_code, sent) == (status, [])
     assert response.json()["code"] == code
+    if retry:
+        assert provider.posts == 1
 
 
 def test_a_valid_renewal_uses_and_closes_the_default_session(monkeypatch):
