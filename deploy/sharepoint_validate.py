@@ -610,7 +610,7 @@ def _check_source_audit(ctx: _Context) -> tuple[str, str]:
     The *work* is scoped the same way. The request names the probes as the
     audit's ``document_ids``, and the server consults the store for those alone,
     so with hash checking on each phase costs two metadata reads and two streamed
-    downloads however much residue the vault holds. The verdict is still read from
+    downloads plus a reread for each eligible Office mismatch. The verdict is still read from
     ``entries`` membership rather than trusted to the scope, so a server that
     ignored it would cost more but could not red this check over another document.
     """

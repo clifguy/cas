@@ -5,8 +5,9 @@ import json
 import logging
 import re
 from collections.abc import Callable
+from contextlib import nullcontext
 from pathlib import Path
-from zipfile import ZipFile
+from zipfile import BadZipFile, ZipFile
 
 from defusedxml.ElementTree import iterparse
 
@@ -36,6 +37,31 @@ def _maintained(archive: ZipFile, name: str) -> bool:
 
 def package_fingerprint(path: Path | SourceBytes) -> str | None:
     return inspect_package(path)[0]
+
+
+def _has_trailing_bytes(path: Path | SourceBytes) -> bool:
+    """Look beyond the ZIP reader's search window only on malformed archives."""
+    with path.open("rb") if isinstance(path, Path) else nullcontext(path) as stream:
+        size = stream.seek(0, 2)
+        pos = size
+        while pos:
+            start = max(0, pos - 65536)
+            stream.seek(start)
+            block = stream.read(pos - start + 21)
+            pos = start
+            for match in re.finditer(rb"PK\x05\x06", block):
+                end = block[match.start() : match.start() + 22]
+                if (
+                    len(end) != 22
+                    or start + match.start() + 22 + int.from_bytes(end[20:], "little") >= size
+                ):
+                    continue
+                offset = start + match.start() - int.from_bytes(end[12:16], "little")
+                if offset >= 0:
+                    stream.seek(offset)
+                    if stream.read(4) == b"PK\x01\x02":
+                        return True
+    return False
 
 
 def inspect_package(path: Path | SourceBytes) -> tuple[str | None, str | None]:
@@ -78,6 +104,13 @@ def inspect_package(path: Path | SourceBytes) -> tuple[str | None, str | None]:
                         items.append(digest)
                 else:
                     named.append((name, digest))
+    except BadZipFile:
+        try:
+            if _has_trailing_bytes(path):
+                return None, "bytes after ZIP end record"
+        except OSError:
+            pass
+        return None, "unreadable package"
     except Exception:
         log.warning("Office fingerprint unavailable", exc_info=True)
         return None, "unreadable package"

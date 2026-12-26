@@ -388,7 +388,7 @@ async def _run_inspected_projection(
     *,
     source_hash: str | None = None,
     retained_doc: Document | None = None,
-    retained_entry: dict | None = None,
+    evidence_store: GraphStore | None = None,
     on_mismatch: Callable[[], None] | None = None,
 ) -> ProjectionResult:
     """Capture actual projection settings and settle bounded inspection off-loop.
@@ -416,6 +416,14 @@ async def _run_inspected_projection(
     projection = await _run_projection(
         adapter, project_path, settings.effective, fact_limits=fact_limits
     )
+
+    retained_entry = None
+    if (
+        evidence_store is not None
+        and retained_doc is not None
+        and canonicalize_sha256(projection.content_hash) != copies.expected(retained_doc)
+    ):
+        retained_entry = await copies.evidence(evidence_store, False, retained_doc)
 
     def inspect() -> None:
         inspected = projection.content_hash
@@ -2782,9 +2790,7 @@ class IngestionService:
                     merged_config,
                     source_hash=delivered_hash,
                     retained_doc=reused_doc,
-                    retained_entry=await copies.evidence(
-                        self._store, vault_source_store.has_local_tree, reused_doc
-                    ),
+                    evidence_store=None if vault_source_store.has_local_tree else self._store,
                 )
                 retained_source_size = project_path.stat().st_size
         projected_hash = canonicalize_sha256(projection.content_hash)
@@ -3424,6 +3430,8 @@ class IngestionService:
                     # as the expected state -- exactly the drift the integrity audit
                     # exists to report.
                     updates["stored_content_hash"] = stored_hash
+                    if request.source_type in copies.OFFICE:
+                        updates["retained_package"] = None
                 updates.update(field_updates)
                 # System-populated from the bytes just projected (CAS-ADR-061), and
                 # written even when null, so a re-ingest never keeps a record that
@@ -4806,15 +4814,22 @@ class IngestionService:
         effective = self._merge_adapter_config(doc.source_type, doc.adapter_config) or {}
         settings = _InspectionSettings.resolve(adapter, effective)
         selection = settings.selection
-        entry = await copies.evidence(self._store, vault_source_store.has_local_tree, doc)
         async with self._project_source(
             vault_source_store, storage_root, doc.source_path
         ) as source:
 
-            def inspect() -> EvidencePackage:
-                # Streaming integrity validation is independent of tokenization.
+            def digest() -> str:
                 with source.open("rb") as stream:
-                    observed_hash = "sha256:" + hashlib.file_digest(stream, "sha256").hexdigest()
+                    return "sha256:" + hashlib.file_digest(stream, "sha256").hexdigest()
+
+            observed_hash = await run_source_work(digest)
+            entry = (
+                None
+                if observed_hash == copies.expected(doc)
+                else await copies.evidence(self._store, vault_source_store.has_local_tree, doc)
+            )
+
+            def inspect() -> EvidencePackage:
                 if not copies.holds_retained_copy(
                     doc, observed_hash, entry, lambda: copies.compute(source)
                 ):
@@ -5182,7 +5197,6 @@ class IngestionService:
                     document_id, "embedding", "source_changed"
                 )
 
-            entry = await copies.evidence(self._store, vault_source_store.has_local_tree, doc)
             async with self._project_source(
                 vault_source_store, storage_root, doc.source_path
             ) as project_path:
@@ -5200,7 +5214,7 @@ class IngestionService:
                         merged_config,
                         source_hash=doc.source_content_hash,
                         retained_doc=doc,
-                        retained_entry=entry,
+                        evidence_store=None if vault_source_store.has_local_tree else self._store,
                         on_mismatch=refuse_changed_source,
                     )
             if reprocessing_decision is not None:
@@ -5303,9 +5317,7 @@ class IngestionService:
                     merged_config,
                     source_hash=doc.source_content_hash,
                     retained_doc=doc,
-                    retained_entry=await copies.evidence(
-                        self._store, vault_source_store.has_local_tree, doc
-                    ),
+                    evidence_store=None if vault_source_store.has_local_tree else self._store,
                 )
         if not await self._embedding_scope_covers(doc, projection):
             # Before the stamp: the served passages stay, and so does the
@@ -5451,6 +5463,14 @@ class IngestionService:
                 lambda: reusable(existing.source_path)
             ):
                 return existing.source_path, False
+            if (
+                force_target is not None
+                and not store.has_local_tree
+                and force_target.source_type in copies.OFFICE
+            ):
+                await self._store.update_document(
+                    force_target.id, {"retained_package": None}, advance_version=False
+                )
         return await run_source_work(
             lambda: store.retain_source(vault_id, storage_root, source_path, delivered_hash)
         ), True
@@ -6618,7 +6638,18 @@ class IngestionService:
                 vault_source_store, storage_root, doc.source_path
             ) as project_path:
                 projection = await _run_projection(adapter, project_path, merged_config)
-                entry = await copies.evidence(self._store, vault_source_store.has_local_tree, doc)
+                if canonicalize_sha256(projection.content_hash) == copies.expected(doc):
+                    return adapter, projection
+                try:
+                    entry = await copies.evidence(
+                        self._store, vault_source_store.has_local_tree, doc
+                    )
+                except Exception as exc:
+                    return _ReprojectionRefused(
+                        adapter.VERSION,
+                        f"package evidence unavailable: {type(exc).__name__}",
+                        record=False,
+                    )
                 accepted = await run_source_work(
                     lambda: copies.holds_retained_copy(
                         doc,

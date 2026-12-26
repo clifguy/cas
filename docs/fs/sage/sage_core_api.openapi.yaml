@@ -4236,7 +4236,7 @@ paths:
 
 
         With ``check_hashes``, a digest mismatch is ``hash_mismatch`` unless an Office
-        package matches its stored fingerprint. Such rewrites count as healthy.
+        package matches its stored fingerprint. ``rewritten_by_store`` counts this subset of healthy files.
         This checks stored copy integrity, not provenance.
 
 
@@ -10479,8 +10479,8 @@ components:
             against the digest recorded for the retained copy
             (stored_content_hash, or source_content_hash when that is null),
             surfacing
-            `hash_mismatch` rows. Adds a full file read per document;
-            default false performs an existence check only.
+            `hash_mismatch` rows. Reads each file and rereads eligible Office mismatches for fingerprinting.
+            Default false performs an existence check only.
         document_ids:
           type: [array, "null"]
           minItems: 1
@@ -10505,8 +10505,8 @@ components:
         root (`missing`), when the recorded path is a link rather than the
         retained copy (`symlinked`), when it resolves outside the vault's
         source tree (`out_of_root`), or, when hash verification is enabled,
-        present but no longer hashing to the digest recorded for the
-        retained copy (`hash_mismatch`).
+        present but matching neither the retained digest nor a recorded
+        Office fingerprint (`hash_mismatch`).
       properties:
         document_id:
           type: string
@@ -10530,7 +10530,7 @@ components:
           description: >-
             `missing` — the source file does not exist under the storage
             root. `hash_mismatch` — the file exists but its content hash
-            differs from the digest recorded for the retained copy (only emitted
+            matches neither the recorded digest nor an Office fingerprint (only emitted
             when check_hashes=True). `symlinked` — the recorded path is a
             link rather than the retained copy itself. `out_of_root` — the
             recorded path resolves outside the vault's source tree. The
@@ -10563,8 +10563,8 @@ components:
         every document's backing source file is present under the vault
         storage root, is the copy itself rather than a link to one, and
         names a path inside the vault's source tree, and — when
-        check_hashes is set — that each present file still hashes to the
-        digest recorded for its retained copy. Documents with an intact source
+        check_hashes is set — that each present file matches the retained
+        digest or recorded Office fingerprint. Documents with an intact source
         file are absent from the report.
       properties:
         vault_id:
@@ -10585,6 +10585,10 @@ components:
             only existence was checked (false).
         summary:
           type: object
+          properties:
+            rewritten_by_store:
+              type: integer
+              description: Healthy Office files accepted by fingerprint after a byte mismatch.
           additionalProperties:
             type: integer
           description: >-

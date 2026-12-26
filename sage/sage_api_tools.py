@@ -2803,7 +2803,8 @@ def register_sage_tools(
         is refused until the link is removed or the path re-pointed.
 
         With ``check_hashes``, a digest mismatch is ``hash_mismatch`` unless an Office
-        package matches its stored fingerprint. Such rewrites count as healthy.
+        package matches its stored fingerprint. ``rewritten_by_store`` counts this subset
+        of healthy files.
         This checks stored copy integrity, not provenance.
 
         This audits the vault-local source files (the ``imports/`` copies

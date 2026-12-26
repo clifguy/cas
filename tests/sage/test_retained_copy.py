@@ -248,16 +248,24 @@ async def test_a_change_to_an_authors_part_is_still_reported_and_refused(mpi_vau
 
 
 @remote
-async def test_the_recorded_hashes_do_not_move(mpi_vault, tmp_path):
-    s, m, doc, path, raw, write = await stored(mpi_vault, tmp_path, "xlsx")
+@pytest.mark.parametrize("kind", ["docx", "xlsx"])
+async def test_the_recorded_hashes_do_not_move(mpi_vault, tmp_path, kind):
+    s, m, doc, path, raw, write = await stored(mpi_vault, tmp_path, kind)
     assert doc.source_content_hash != doc.stored_content_hash
     write(alter(raw))
     assert (await m.verify_vault_source_files(True)).summary["rewritten_by_store"] == 1
-    await s.ingestion_service._inspect_retained_source(doc)
-    await s.graph_store.update_document(doc.id, {"adapter_version": "0.1.0"})
-    _, errors = await s.ingestion_service.store_text_before_first_heading()
-    migrated = await s.graph_store.get_document(doc.id)
-    assert not errors and migrated.adapter_version == doc.adapter_version
+    if kind == "xlsx":
+        await s.ingestion_service._inspect_retained_source(doc)
+        assert isinstance(
+            await s.ingestion_service._reproject_retained_source(doc, m._vault_source_store()),
+            tuple,
+        )
+        migrated = await s.graph_store.get_document(doc.id)
+    else:
+        await s.graph_store.update_document(doc.id, {"adapter_version": "0.1.0"})
+        _, errors = await s.ingestion_service.store_text_before_first_heading()
+        migrated = await s.graph_store.get_document(doc.id)
+        assert not errors and migrated.adapter_version == doc.adapter_version
     assert (migrated.source_content_hash, migrated.stored_content_hash) == (
         doc.source_content_hash,
         doc.stored_content_hash,

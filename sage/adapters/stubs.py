@@ -1310,6 +1310,9 @@ class StubGraphStore(GraphStore):
             raise ValueError("invalid processing stage")
         if "processing_resume_stage" in updates:
             raise ValueError("processing stage uses the internal admission seam")
+        if "retained_package" in updates and updates["retained_package"] is None:
+            self._retained_packages.pop(doc_id, None)
+            updates = {key: value for key, value in updates.items() if key != "retained_package"}
         invalidate_quality = bool(
             {"semantic_abstract", "source_content_hash"} & updates.keys()
             and "processing_coverage" not in updates

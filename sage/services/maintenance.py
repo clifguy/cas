@@ -921,27 +921,25 @@ class MaintenanceService:
         current: Document | None = doc
         while current is not None:
             judged = current
-            package = (
-                await copies.evidence(self._graph_store, store.has_local_tree, judged)
-                if check_hashes
-                else None
-            )
             entry = await run_source_work(
                 partial(self._check_document_source_file, judged, storage_root, check_hashes, store)
             )
             if entry is None:
                 return None, False
+            package = (
+                await copies.evidence(self._graph_store, store.has_local_tree, judged)
+                if check_hashes
+                else None
+            )
             accepted = False
-            if entry.integrity_status == "hash_mismatch" and package:
-                accepted = await run_source_work(
-                    partial(
-                        self._matches_package,
-                        judged,
-                        storage_root,
-                        store,
-                        package,
-                        entry.observed_content_hash,
-                    )
+            if (
+                entry.integrity_status == "hash_mismatch"
+                and package
+                and package.get("stored_hash") == _expected_stored_hash(judged)
+                and package.get("fingerprint")
+            ):
+                entry, accepted = await run_source_work(
+                    partial(self._matches_package, judged, storage_root, store, package)
                 )
             current = await self._graph_store.get_document(doc.id)
             if current is not None and (
@@ -955,15 +953,15 @@ class MaintenanceService:
         return None, False
 
     def _matches_package(
-        self, doc: Document, root: Path, store: VaultSourceStore, entry: dict, observed: str
-    ) -> bool:
-        def fingerprint() -> str | None:
-            data = store.read_source(self._vault_id, root, doc.source_path)
-            if "sha256:" + hashlib.sha256(data).hexdigest() != observed:
-                return None
-            return copies.compute(SourceBytes(data, Path(doc.source_path)))
-
-        return copies.holds_retained_copy(doc, observed, entry, fingerprint)
+        self, doc: Document, root: Path, store: VaultSourceStore, entry: dict
+    ) -> tuple[SourceFileIntegrityEntry | None, bool]:
+        data = store.read_source(self._vault_id, root, doc.source_path)
+        observed = "sha256:" + hashlib.sha256(data).hexdigest()
+        if copies.holds_retained_copy(
+            doc, observed, entry, lambda: copies.compute(SourceBytes(data, Path(doc.source_path)))
+        ):
+            return None, observed != _expected_stored_hash(doc)
+        return self._integrity_entry(doc, "hash_mismatch", observed=observed), False
 
     def _check_document_source_file(
         self,
@@ -1278,6 +1276,13 @@ class MaintenanceService:
 
         storage_root = self._storage_root()
         store = self._vault_source_store()
+
+        # Retire the old acceptance before the write can outlive this task.
+        # A failed best-effort refresh must leave only the recorded byte hash.
+        if not store.has_local_tree and doc.source_type in copies.OFFICE:
+            await self._graph_store.update_document(
+                doc.id, {"retained_package": None}, advance_version=False
+            )
 
         # A restore reads the retained copy before it decides whether to write
         # at all, and a refusal on that read is the same upstream fact to the
