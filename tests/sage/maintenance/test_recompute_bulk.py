@@ -1,0 +1,234 @@
+"""Selection, reporting and retry behavior for conditional recomputation."""
+
+from datetime import date, datetime, timezone
+from types import SimpleNamespace as NS
+from unittest.mock import AsyncMock
+
+import pytest
+
+from sage.api.errors import (
+    ProcessingAllowanceUnavailableError,
+    RecomputePipelineAlreadyInFlightError,
+    SourceFileNotFoundError,
+)
+from sage.models.enums import SourceType
+from sage.services.ingestion import _LOST_VECTOR_LIMITATIONS
+from tests.sage.test_embedding_resend import _fail_on
+from tests.sage.test_mcp_profile_invariance import _write_office_file
+from tests.sage.test_mcp_profile_invariance import mpi_vault as mpi_vault
+from tests.sage.test_processing_allowance import shipped as shipped
+from tests.sage.test_processing_allowance import vault as vault
+from tests.sage.test_retained_copy import alter, remote, stored
+
+SPENT = "abstract_not_regenerated_allowance_spent"
+
+
+def row(
+    name,
+    version="0.9.0",
+    status="abstraction_complete",
+    kind="pdf",
+    life="active",
+    when=None,
+    issue=None,
+):
+    return NS(
+        id=name,
+        adapter_version=version,
+        pipeline_status=status,
+        source_type=kind,
+        lifecycle_status=life,
+        projected_at=when,
+        processing_coverage=NS(
+            inspection=NS(selection_summary=NS(selected_tokens=41)),
+            abstraction_evidence=NS(limitations=[issue] if issue == SPENT else []),
+            passage_embeddings=NS(limitations=[issue] if issue and issue != SPENT else []),
+        ),
+    )
+
+
+def fake(*rows):
+    docs = {d.id: d for d in rows}
+
+    async def page(*, offset, default_exclude_failed, **kwargs):
+        assert not default_exclude_failed
+        return list(docs.values())[offset : offset + 2], len(docs)
+
+    g = NS(query_documents=page, get_document=AsyncMock(side_effect=docs.get))
+    svc = NS(
+        _config=NS(
+            lifecycle=NS(terminal_states=lambda: {"archived"}), abstraction=NS(enabled=True)
+        ),
+        registered_adapters={"pdf": NS(VERSION="0.10.0")},
+        _abstract_limits=lambda: dict(max_input=123, max_output=19, max_calls=3),
+        is_processing=lambda d: False,
+    )
+
+    async def dispatch(d, *, only_if_changed, reprocessing_decision):
+        assert only_if_changed and reprocessing_decision
+        docs[d].adapter_version = "0.10.0"
+        return {"status": "unchanged"}
+
+    svc.recompute_pipeline = AsyncMock(side_effect=dispatch)
+    return g, svc
+
+
+async def run(pair, apply=True, **kwargs):
+    from sage.maintenance.recompute_bulk import recompute_bulk
+
+    return await recompute_bulk(
+        graph_store=pair[0],
+        ingestion_service=pair[1],
+        source_types={"pdf"},
+        reason="upgrade",
+        apply=apply,
+        **kwargs,
+    )
+
+
+async def test_the_selection():
+    from sage.maintenance.recompute_bulk import select_documents
+
+    g, svc = fake(
+        row("failed", "0.10.0", "failed"),
+        row("current", "0.10.0"),
+        row("past"),
+        row("other", kind="docx"),
+        row("gone", life="archived"),
+        row("today", when=datetime(2026, 12, 24, tzinfo=timezone.utc)),
+        row("interrupted", "0.10.0", "abstraction_interrupted"),
+    )
+    docs = await select_documents(g, svc, {"pdf"}, date(2026, 12, 24))
+    assert [d.id for d in docs] == ["interrupted", "past", "failed"]
+
+
+async def test_a_preview_writes_nothing_and_states_the_cost(capsys):
+    pair = fake(row("a"), row("b"))
+    pair[0].get_document.side_effect("b").processing_coverage.inspection.selection_summary = None
+    assert await run(pair, False) == 0
+    out = capsys.readouterr().out
+    assert all(v in out for v in ["246", "38", "6", "estimate", "41", "unknown=1"])
+    pair[1].recompute_pipeline.assert_not_called()
+    pair[1]._config.abstraction.enabled = False
+    await run(pair, False)
+    assert "disabled" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("cause", [SPENT, *sorted(_LOST_VECTOR_LIMITATIONS)])
+async def test_settled_problem_remains_eligible(capsys, cause):
+    pair = fake(row("target", "0.10.0", issue=cause))
+    pair[1].recompute_pipeline = AsyncMock(return_value={"status": "recompute_pipeline_started"})
+    assert await run(pair) == 1
+    out = capsys.readouterr().out
+    assert cause in out and "failed=1" in out and "changed=0" in out
+    assert ("new reason" in out) == (cause in {SPENT, "embedding_consumed"})
+    assert await run(pair) == 1
+
+
+@pytest.mark.parametrize("mode", ["busy", "status", "race", "spent"])
+async def test_other_hands_and_spent(mode, capsys):
+    g, s = fake(row("target"))
+    if mode == "busy":
+        s.is_processing = lambda d: True
+    elif mode == "status":
+        g.get_document = AsyncMock(return_value=row("target", status="indexing"))
+    elif mode == "race":
+        s.recompute_pipeline.side_effect = RecomputePipelineAlreadyInFlightError(
+            "target", datetime.now(timezone.utc)
+        )
+    else:
+        s.recompute_pipeline.side_effect = ProcessingAllowanceUnavailableError(
+            "target", "abstract", "spent"
+        )
+    assert await run((g, s)) == int(mode == "spent")
+    out = capsys.readouterr().out
+    assert ("new reason" if mode == "spent" else "skipped=1") in out
+    if mode in ("busy", "status"):
+        s.recompute_pipeline.assert_not_called()
+
+
+async def test_failure_limit_and_resume(capsys):
+    g, s = fake(row("a", status="failed"), row("b"), row("c"), row("d"))
+    original = s.recompute_pipeline.side_effect
+    seen = []
+
+    async def dispatch(d, **kwargs):
+        seen.append(d)
+        if d == "b" and seen.count(d) == 1:
+            raise SourceFileNotFoundError("b")
+        return await original(d, **kwargs)
+
+    s.recompute_pipeline.side_effect = dispatch
+    assert await run((g, s), limit=1) == 1
+    assert seen == ["b", "c"]
+    out = capsys.readouterr().out
+    assert "b failed" in out and out.count("c unchanged") == 1
+    assert await run((g, s), limit=2) == 0
+    assert seen == ["b", "c", "b", "d"]
+
+
+async def test_report_counts_generations_and_calls(capsys):
+    from sage.maintenance.recompute_bulk import CountingProvider
+
+    g, s = fake(row("a"), row("b", status="abstraction_skipped"))
+    provider = NS(generate_abstract=AsyncMock(side_effect=[ConnectionError(), "ok"]))
+    counter = CountingProvider(provider)
+
+    async def dispatch(d, **kwargs):
+        if d == "a":
+            with pytest.raises(ConnectionError):
+                await counter.generate_abstract("body", 20, None)
+            await counter.generate_abstract("body", 20, None)
+        return {"status": "recompute_pipeline_started"}
+
+    s.recompute_pipeline.side_effect = dispatch
+    assert await run((g, s), counter=counter) == 0
+    out = capsys.readouterr().out
+    assert "generated=1" in out and "calls=2" in out and "changed=2" in out
+
+
+@remote
+async def test_it_works_without_a_local_tree(mpi_vault, tmp_path, capsys):
+    from sage.maintenance.recompute_bulk import recompute_bulk
+
+    s, m, d, path, raw, write = await stored(mpi_vault, tmp_path)
+    write(alter(raw))
+    await s.graph_store.update_document(d.id, {"adapter_version": "0.0.1"})
+    assert (
+        await recompute_bulk(
+            graph_store=s.graph_store,
+            ingestion_service=s.ingestion_service,
+            source_types={"docx"},
+            apply=True,
+            reason="reader",
+        )
+        == 0
+    )
+    assert "unchanged=1" in capsys.readouterr().out
+
+
+async def test_failed_embedding_then_consumed(vault, shipped, tmp_path, capsys, pg_pool):
+    from sage.maintenance.recompute_bulk import recompute_bulk
+
+    path = _write_office_file(tmp_path, "sample.docx", "Office")
+    d = await vault.ingest("a.docx", path.read_bytes(), SourceType.DOCX)
+    async with pg_pool.connection() as conn:
+        await conn.execute("UPDATE chunks SET embedding=NULL WHERE document_id=%s", (d,))
+    await vault.graph_store.update_document(d, {"pipeline_status": "failed"})
+    vault.embedder.embedded.clear()
+    _fail_on(vault, "Body of the office probe")
+
+    async def sweep(reason):
+        return await recompute_bulk(
+            graph_store=vault.graph_store,
+            ingestion_service=vault.ingestion,
+            source_types={"docx"},
+            apply=True,
+            reason=reason,
+        )
+
+    assert await sweep("upgrade") == 1
+    out = capsys.readouterr().out
+    assert "embedding_consumed" in out and "new reason" in out and "changed=0" in out
+    assert await sweep("recover") == 0
+    assert "changed=1" in capsys.readouterr().out
