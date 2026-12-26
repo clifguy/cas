@@ -404,19 +404,32 @@ reabstract, restart and recompute; changing the selection identity or allowances
 refuses further consumption instead of resetting the ledger. A new delivered-source
 `identity.source_hash` establishes a new attributable source scope. Changing only
 the inspected retained-byte digest changes selection identity and is refused as
-`scope_changed`; it does not reset prior consumption. Ordinary reabstract is
-not permission to expand consumed work. Hosted SDK generation retries are disabled.
-Bounded local work validates the actual first generation instead of issuing an
-additional startup probe; direct legacy adapter calls retain their probe behavior.
+`scope_changed`, without resetting prior consumption, unless SAGE wrote the copy
+itself. Ordinary reabstract is not permission to expand consumed work. Hosted SDK
+generation retries are disabled. Bounded local work validates the actual first
+generation instead of issuing an additional startup probe; direct legacy adapter
+calls retain their probe behavior.
 
 The same rules are asked, without reserving anything, before a call is admitted.
 `recompute_abstract` refuses a spent or changed abstract allowance, and
 `recompute_pipeline` and a forced re-ingest refuse either allowance's changed scope, with
 `processing_allowance_unavailable` and no change to the document. The atomic
-reservation stays the authority. A pipeline run whose abstract allowance is spent
-rebuilds passages, keeps the served abstract, ends at `abstraction_complete`, and
-records `abstract_not_regenerated_allowance_spent` in `abstraction_evidence`. With no abstract to keep it ends at `failed`. A provider
-failure earlier in the same run is reported in place of the refusal its retry met.
+reservation stays the authority.
+
+A document store that stamps its uploads gives each copy a different digest, so SAGE
+changes the inspected digest whenever it writes an unchanged source again: a forced
+re-ingest whose stored copy was missing, or a restore. `recompute_pipeline` and a
+forced re-ingest then open one fresh abstract allowance, recording both digests as the
+reason, when the inspected digest is the one recorded for SAGE's own write and nothing
+else in the abstract scope differs. The embedding allowance is scoped to the delivered
+bytes and is not reopened. A copy changed by anything else, another adapter version,
+configuration or limit is still refused.
+
+A pipeline run whose abstract allowance is spent rebuilds passages, keeps the served
+abstract, ends at `abstraction_complete`, and records
+`abstract_not_regenerated_allowance_spent` in `abstraction_evidence`. With no abstract
+to keep it ends at `failed`. A provider failure earlier in the same run is reported in
+place of the refusal its retry met.
 
 The bounded package is persisted separately from passages in
 `documents.abstraction_state`. Reabstract and startup recovery read that package

@@ -3390,7 +3390,7 @@ class IngestionService:
                 # another spelling of the configuration it already has.
                 await self._open_allowances(document_id, reason)
             try:
-                await self._refuse_uncovered_indexing(checked, projection)
+                await self._refuse_uncovered_indexing(checked, projection, written_hash=stored_hash)
             except ProcessingAllowanceUnavailableError:
                 # A row that is gone reads as an allowance for another scope.
                 if await self._store.get_document(document_id) is None:
@@ -4978,18 +4978,25 @@ class IngestionService:
             **self._abstract_limits(),
         )
 
-    async def _refuse_uncovered_indexing(self, doc: Document, projection: ProjectionResult) -> None:
+    async def _refuse_uncovered_indexing(
+        self, doc: Document, projection: ProjectionResult, *, written_hash: str | None = None
+    ) -> None:
         """Refuse to process a projection the document's allowances were not opened for.
 
         Only the scopes are compared. A spent embedding allowance does not
         refuse: passages keep the vectors they have, and coverage records the
         rest. Nor does a spent abstract one: the served abstract is kept. One
         opened for another scope does, because the abstract it would keep was
-        made from something else.
+        made from something else. The one difference let through is a retained copy
+        SAGE wrote again, which ``_continue_over_rewritten_copy`` recognizes.
+
+        ``written_hash`` is the digest of the copy this call retained, or None
+        when it retained none and the recorded copy is the one that was read.
 
         Raises:
             ProcessingAllowanceUnavailableError: an allowance was opened for
-                another adapter version, configuration, limit or embedder.
+                another adapter version, configuration, limit or embedder, or
+                for a retained copy that something other than SAGE replaced.
         """
         if not await self._embedding_scope_covers(doc, projection):
             raise ProcessingAllowanceUnavailableError(doc.id, "embedding", "changed")
@@ -4997,8 +5004,62 @@ class IngestionService:
             self._config.abstraction.enabled
             and projection.text.strip()
             and await self._abstract_decision(doc, projection.discovery_evidence) == "scope_changed"
+            and not await self._continue_over_rewritten_copy(
+                doc, projection.discovery_evidence, written_hash or copies.expected(doc)
+            )
         ):
             raise ProcessingAllowanceUnavailableError(doc.id, "abstract", "changed")
+
+    async def _continue_over_rewritten_copy(
+        self, doc: Document, package: EvidencePackage | None, written_hash: str
+    ) -> bool:
+        """Open one abstract allowance when only SAGE's own new copy differs.
+
+        A store that stamps its uploads gives every copy other bytes, so writing
+        an unchanged source again changes the digest the abstract allowance is
+        scoped to. That is no reason to refuse the document. It holds only for
+        the copy SAGE recorded writing, and only when the allowance covers this
+        run once the digest it was opened for is put back: a copy something else
+        changed, another adapter version, configuration or limit still refuses.
+
+        The embedding allowance is scoped to the delivered bytes alone, so it
+        still covers the run and is left as it is.
+
+        Returns:
+            Whether the difference was only that, and the allowance is now open.
+        """
+        if package is None:
+            return False
+        configuration = json.loads(package.identity.configuration_json)
+        inspected = configuration["inspected_source_hash"]
+        if inspected != written_hash:
+            return False
+        earlier = await self._content_store.read_abstraction_evidence(doc.id)
+        if earlier is None:
+            return False
+        replaced = json.loads(earlier.identity.configuration_json).get("inspected_source_hash")
+        if replaced is None or replaced == inspected:
+            return False
+        configuration["inspected_source_hash"] = replaced
+        as_opened = dataclasses.replace(
+            package,
+            identity=dataclasses.replace(
+                package.identity,
+                configuration_json=json.dumps(
+                    configuration, sort_keys=True, separators=(",", ":"), allow_nan=False
+                ),
+            ),
+        )
+        if await self._abstract_decision(doc, as_opened) == "scope_changed":
+            return False
+        # The attempt tells the same two copies met again later from a retry.
+        await self._open_allowances(
+            doc.id,
+            f"retained copy {replaced} written again as {inspected} after attempt "
+            f"{doc.processing_coverage.attempt}",
+            embedding=False,
+        )
+        return True
 
     async def _embedding_scope_covers(self, doc: Document, projection: ProjectionResult) -> bool:
         """Whether the document's embedding allowance was opened for this projection."""

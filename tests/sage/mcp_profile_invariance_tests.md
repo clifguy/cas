@@ -374,7 +374,10 @@ raises nothing at all.
 **Artifact:** `sage/services/ingestion.py` (`_retain_or_reuse`'s presence check)
 **Category:** mcp_tool, profile_invariance, import
 
-**Precondition:** MPI-009's state; the retained copy then deleted from the store.
+**Precondition:** MPI-009's state with the first ingest's background work
+finished; the retained copy then deleted from the store. The wait matters: until
+that work has recorded its abstract allowance there is nothing for the second
+call to be refused against, and the test would pass or fail by timing.
 
 **Input:** `ingest_document` again with the original bytes, `force=true`.
 

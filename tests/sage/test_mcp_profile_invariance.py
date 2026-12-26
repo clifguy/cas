@@ -690,6 +690,11 @@ async def test_mpi_016_reuse_falls_through_when_the_stored_copy_is_gone(mpi_vaul
     first = _parse(await ingest_document(_VAULT_ID, str(src), "docx"))
     assert "error" not in first, first
     retained_path = first["source_path"]
+    # The refusal this call must not meet is asked against what the first ingest
+    # recorded, so all of that has to be there before the second one starts.
+    await await_pipeline_idle(
+        _services.graph_store, first["id"], service=_services.ingestion_service
+    )
 
     if handle.fake_client is not None:
         del handle.fake_client.sources[retained_path]
