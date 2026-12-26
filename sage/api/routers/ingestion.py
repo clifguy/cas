@@ -5,14 +5,17 @@ surface that accepts uploaded file content (no shared filesystem) and
 runs the three-phase batch pipeline server-side, streaming SSE progress.
 """
 
+import logging
 from collections.abc import Awaitable, Callable
 
 from fastapi import APIRouter, Depends, File, Form, Request, UploadFile
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 from pydantic import ValidationError
 from starlette.background import BackgroundTask
+from starlette.datastructures import FormData
+from starlette.datastructures import UploadFile as ReceivedFile
 from starlette.exceptions import HTTPException
-from starlette.formparsers import MultiPartException, MultiPartParser
+from starlette.formparsers import MultiPartException, MultiPartParser, parse_options_header
 from starlette.types import Message
 
 from sage.api.dependencies import get_ingestion_service, get_vault_id, get_vault_services
@@ -46,6 +49,53 @@ from sage.services.ingestion import IngestionService
 from sage.services.streamed_run import UNCOMPRESSED_HEADERS, close_stream
 from sage.services.transfer import max_batch_upload_bytes
 
+logger = logging.getLogger(__name__)
+
+
+class _ClosingMultiPartParser(MultiPartParser):
+    """Closes every file it received that the form it returns does not hold.
+
+    The framework closes the files of a returned form, and its parser closes
+    them for two kinds of error. For any other error or a cancellation, and for
+    a file whose part never ended, nothing closes them before a garbage
+    collection.
+    """
+
+    async def parse(self) -> FormData:
+        kept: list[object] = []
+        try:
+            form = await super().parse()
+            kept = [item.file for _, item in form.multi_items() if isinstance(item, ReceivedFile)]
+            return form
+        finally:
+            for file in self._files_to_close_on_error:
+                if file.closed or any(file is other for other in kept):
+                    continue
+                try:
+                    file.close()
+                except Exception:
+                    # The others still have to be closed, and the caller is
+                    # owed the answer to what went wrong first.
+                    logger.warning("A received upload file did not close", exc_info=True)
+
+
+class _BatchUploadRequest(Request):
+    """A request whose multipart form is read by ``_ClosingMultiPartParser``.
+
+    The framework offers no way to choose the parser for one request, so this
+    replaces the method that does. Any other content type is left to it.
+    """
+
+    async def _get_form(self, **limits: int | float) -> FormData:
+        content_type, _ = parse_options_header(self.headers.get("content-type"))
+        if self._form is None and content_type == b"multipart/form-data":
+            parser = _ClosingMultiPartParser(self.headers, self.stream(), **limits)
+            try:
+                self._form = await parser.parse()
+            except MultiPartException as exc:
+                raise HTTPException(status_code=400, detail=exc.message) from exc
+        return await super()._get_form(**limits)
+
 
 class _IngestionWireRoute(WireRoute):
     """Refuses a batch upload whose request body is over the ceiling.
@@ -70,18 +120,16 @@ class _IngestionWireRoute(WireRoute):
             async def counted() -> Message:
                 nonlocal received
                 message = await request.receive()
+                # An error of the parser's own kind is answered as a malformed body.
                 if message["type"] == "http.disconnect":
-                    # Let the multipart parser close unfinished files as it unwinds.
                     raise MultiPartException("The upload was interrupted.")
                 received += len(message.get("body", b""))
                 if received > ceiling:
-                    # The parser closes the files it has received for an error of
-                    # its own kind, and leaves them open for any other.
                     raise MultiPartException("The upload is over the ceiling.")
                 return message
 
             try:
-                return await handle(Request(request.scope, counted))
+                return await handle(_BatchUploadRequest(request.scope, counted))
             except HTTPException:
                 # The framework reports any failure while it reads a form as a
                 # malformed body.
