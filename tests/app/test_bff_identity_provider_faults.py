@@ -192,3 +192,41 @@ def test_a_valid_renewal_uses_and_closes_the_default_session(monkeypatch):
     grant = MsalOidcService(bff_settings()).acquire_sage_token(_expired_cache())
     assert grant.access_token == "renewed"
     assert closed == [True]
+
+
+@pytest.mark.parametrize("bad_token", [None, "", " ", 7, [], {}])
+async def test_rejected_rotation_preserves_the_session_for_recovery(bad_token):
+    app = await auth_app(with_session=True)
+    store = app.state.bff_auth.store
+    original = _expired_cache()
+    await store.update_token_cache(SESSION_ID, original)
+    success = {"access_token": "renewed", "expires_in": 3600, "token_type": "Bearer"}
+    provider = _Provider(_Reply(200, {**success, "refresh_token": bad_token}))
+    oidc = MsalOidcService(bff_settings(), http_client=provider)
+    sent = []
+    async with (
+        httpx.AsyncClient(
+            transport=httpx.MockTransport(lambda r: sent.append(r) or httpx.Response(200, json={})),
+            base_url="http://sage.test",
+        ) as sage,
+        httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app, raise_app_exceptions=False),
+            base_url="http://bff.test",
+            cookies={bff_settings().session_cookie_name: SESSION_ID},
+        ) as client,
+    ):
+        app.state.sage_transport = HttpSageTransport(
+            DelegatedSageClient("http://sage.test", oidc, client=sage, store=store)
+        )
+        refused = await client.get("/sage_vaults")
+        assert refused.status_code == 503
+        assert refused.json()["code"] == "identity_provider_unavailable"
+        assert not sent
+        assert (await store.get_session(SESSION_ID)).token_cache == original
+
+        provider._token_reply = _Reply(200, {**success, "refresh_token": "rotated"})
+        recovered = await client.get("/sage_vaults")
+        assert recovered.status_code == 200
+        assert len(sent) == 1 and provider.posts == 2
+        saved = json.loads((await store.get_session(SESSION_ID)).token_cache)
+        assert [item["secret"] for item in saved["RefreshToken"].values()] == ["rotated"]

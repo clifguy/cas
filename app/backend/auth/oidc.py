@@ -119,10 +119,17 @@ class _RenewalHttpClient:
             payload = None
         if isinstance(payload, dict):
             if response.status_code == 200:
-                if "error" not in payload and _usable_token(payload.get("access_token")):
+                # MSAL replaces the cached refresh token whenever the key is
+                # present. Omission keeps the existing token for the next renewal.
+                if (
+                    "error" not in payload
+                    and _usable_token(payload.get("access_token"))
+                    and ("refresh_token" not in payload or _usable_token(payload["refresh_token"]))
+                ):
                     return response
             elif (
                 "access_token" not in payload
+                and "refresh_token" not in payload
                 and isinstance(payload.get("error"), str)
                 and payload["error"]
             ):
