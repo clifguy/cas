@@ -33,9 +33,7 @@ logger = logging.getLogger(__name__)
 #: refresh token was revoked or expired, the account was disabled, or the
 #: tenant now asks the user for something. Any other error is a fault of the
 #: provider or of this deployment, and signing in again would not help.
-_SIGN_IN_REQUIRED = frozenset(
-    {"invalid_grant", "interaction_required", "login_required", "consent_required"}
-)
+_SIGN_IN_REQUIRED = ("invalid_grant", "interaction_required", "login_required", "consent_required")
 
 
 @dataclass
@@ -159,19 +157,23 @@ class MsalOidcService:
                 result = application.acquire_token_silent_with_error(
                     [self._settings.sage_scope], account=accounts[0]
                 )
-        except (RequestException, MsalError, ValueError, RuntimeError) as exc:
+        except (RequestException, MsalError, ValueError, KeyError, RuntimeError) as exc:
             # The library raises for a failed connection, a 5xx, an answer that is
-            # not JSON and a discovery that did not succeed; an error the token
-            # endpoint reports is returned.
+            # not JSON and a discovery that did not succeed or is incomplete; an
+            # error the token endpoint reports is returned.
             logger.warning("Identity provider unavailable: %s", type(exc).__name__)
             raise IdentityProviderUnavailableError(
                 "the identity provider could not be reached"
             ) from exc
-        error = (result or {}).get("error")
-        if error is not None and error not in _SIGN_IN_REQUIRED:
-            logger.warning("Identity provider refused a token refresh: %s", error)
-            raise IdentityProviderUnavailableError(f"the identity provider answered {error}")
-        if not result or "access_token" not in result:
+        if result is None:
             raise AuthError("could not acquire a delegated SAGE token from the session")
+        if "access_token" not in result:
+            error = result.get("error")
+            if error in _SIGN_IN_REQUIRED:
+                raise AuthError("could not acquire a delegated SAGE token from the session")
+            # An answer in no form the protocol defines says nothing about the user.
+            reason = error if isinstance(error, str) else "an answer without an error code"
+            logger.warning("Identity provider refused a token refresh: %s", reason)
+            raise IdentityProviderUnavailableError(f"the identity provider answered {reason}")
         changed = cache.serialize() if cache.has_state_changed else None
         return TokenGrant(access_token=result["access_token"], token_cache=changed)
