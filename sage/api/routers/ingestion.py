@@ -12,7 +12,7 @@ from fastapi.responses import JSONResponse, Response, StreamingResponse
 from pydantic import ValidationError
 from starlette.background import BackgroundTask
 from starlette.exceptions import HTTPException
-from starlette.formparsers import MultiPartParser
+from starlette.formparsers import MultiPartException, MultiPartParser
 from starlette.types import Message
 
 from sage.api.dependencies import get_ingestion_service, get_vault_id, get_vault_services
@@ -72,16 +72,18 @@ class _IngestionWireRoute(WireRoute):
                 message = await request.receive()
                 received += len(message.get("body", b""))
                 if received > ceiling:
-                    raise BatchUploadTooLargeError(ceiling)
+                    # The parser closes the files it has received for an error of
+                    # its own kind, and leaves them open for any other.
+                    raise MultiPartException("The upload is over the ceiling.")
                 return message
 
             try:
                 return await handle(Request(request.scope, counted))
-            except HTTPException as exc:
+            except HTTPException:
                 # The framework reports any failure while it reads a form as a
-                # malformed body, and records the failure as the cause.
-                if isinstance(exc.__cause__, BatchUploadTooLargeError):
-                    raise exc.__cause__ from None
+                # malformed body.
+                if received > ceiling:
+                    raise BatchUploadTooLargeError(ceiling) from None
                 raise
 
         return bounded

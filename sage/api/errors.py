@@ -2677,7 +2677,7 @@ class BatchUploadTooLargeError(SAGEError):
     """413: a batch upload's request body is over its byte ceiling.
 
     Refused before any file is staged or ingested. The ceiling is
-    ``SAGE_MAX_BATCH_UPLOAD_BYTES`` (default 500 MB) and covers the whole body.
+    ``SAGE_MAX_BATCH_UPLOAD_BYTES`` (default 500 MiB) and covers the whole body.
     """
 
     def __init__(self, max_bytes: int) -> None:

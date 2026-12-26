@@ -527,7 +527,10 @@ size probed, up to 256 MiB. The binding ceiling is the application's own
 transfer ceiling, `SAGE_MAX_TRANSFER_BYTES`, which defaults to 100 MiB. Each
 upload recipe advertises it as `max_bytes`. A caller-local file larger than
 that is refused on the transfer channel, though the multipart batch route
-accepts it.
+accepts it. Recordings reach that size quickly: two or three minutes of
+1080p phone video exceed it. Raise the setting on the deployment before large
+recordings are ingested through the transfer channel. Re-measure after a
+change to APIM policy or ingress configuration.
 
 The multipart batch route has a ceiling of its own on the whole request body,
 `SAGE_MAX_BATCH_UPLOAD_BYTES`, which defaults to 500 MiB, and
@@ -538,11 +541,6 @@ container apps. The Ingest page checks a selection against the default before it
 sends: with a lower setting the page still shows the server's refusal, and with a
 higher one it still stops at the default. The measurements above were taken
 before this ceiling existed.
-
-Recordings reach that size quickly: two or three minutes of
-1080p phone video exceed it. Raise the setting on the deployment before large
-recordings are ingested through the transfer channel. Re-measure after a
-change to APIM policy or ingress configuration.
 
 `list_directory` remains server-local: directory discovery only means
 something on the machine that can see the files, so a cloud deployment
