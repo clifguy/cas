@@ -87,24 +87,12 @@ def _expired_cache():
 @pytest.mark.parametrize(
     ("provider", "answer"),
     [
-        (
-            _Provider(_Reply(400, {"error": "invalid_grant", "suberror": "bad_token"})),
-            401,
-            "auth_required",
-        ),
+        (_Provider(_Reply(400, {"error": "invalid_grant", "suberror": "bad_token"})), _LAPSED),
         (_Provider(_Reply(400, {"error": "interaction_required"})), _LAPSED),
         (_Provider(requests.ConnectionError("no route")), _UNAVAILABLE),
         (_Provider(requests.Timeout("slow")), _UNAVAILABLE),
-        (
-            _Provider(_Reply(503, {"error": "temporarily_unavailable"})),
-            503,
-            "identity_provider_unavailable",
-        ),
-        (
-            _Provider(_Reply(429, {"error": "temporarily_unavailable"})),
-            503,
-            "identity_provider_unavailable",
-        ),
+        (_Provider(_Reply(503, {"error": "temporarily_unavailable"})), _UNAVAILABLE),
+        (_Provider(_Reply(429, {"error": "temporarily_unavailable"})), _UNAVAILABLE),
         (_Provider(_Reply(429, "<html>busy</html>")), _UNAVAILABLE),
         (_Provider(_Reply(401, {"error": "invalid_client"})), _UNAVAILABLE),
         (_Provider(None, _Reply(304, "")), _UNAVAILABLE),
