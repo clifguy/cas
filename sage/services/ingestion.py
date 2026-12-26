@@ -5275,58 +5275,66 @@ class IngestionService:
                     )
                     return {"status": "unchanged", "document_id": document_id}
                 guard["expected_pipeline_status"] = doc.pipeline_status
-            if reprocessing_decision is not None:
-                if only_if_changed:
-                    try:
-                        await self._open_allowances(
-                            document_id,
-                            reprocessing_decision,
-                            expected_attempt=doc.processing_coverage.attempt,
-                        )
-                    except DocumentNotFoundError:
-                        if await self._store.get_document(document_id) is None:
-                            raise
-                        raise RecomputePipelineAlreadyInFlightError(
-                            document_id, start_time, overtaken=True
-                        ) from None
-                else:
-                    await self._open_allowances(document_id, reprocessing_decision)
-            try:
-                await self._refuse_uncovered_indexing(doc, projection)
-                if only_if_changed and requires_abstract:
-                    await self._refuse_uncovered_abstract(doc, projection.discovery_evidence)
-            except ProcessingAllowanceUnavailableError as refusal:
-                # A row that is gone reads as an allowance for another scope.
-                try:
-                    current = await self._store.get_document(document_id)
-                except Exception:
-                    raise refusal from None
-                if current is None:
-                    raise DocumentNotFoundError(document_id) from None
-                raise
-            # Against the row this call read: work accepted since keeps the document.
-            held.before, held.admitting = doc.processing_coverage.attempt, True
-            admitted = await self._store.update_document(
-                document_id,
-                {
-                    "pipeline_status": PipelineStatus.PROJECTION_COMPLETE.value,
-                    "pipeline_error": None,
-                    "adapter_version": projection.adapter_version,
-                    "projected_at": start_time.isoformat(),
-                    "updated_at": start_time.isoformat(),
-                    # Written even when null, so none outlives its projection.
-                    "media_properties": projection.media_properties,
-                },
-                advance_version=False,
-                processing_stage="indexing",
-                expected_processing_attempt=held.before,
-                **guard,
+            admission = (
+                self._content_store.recompute_admission(self._store, document_id)
+                if only_if_changed and reprocessing_decision is not None
+                else contextlib.nullcontext()
             )
-            if admitted is None:
-                held.admitting = False
-                if await self._store.get_document(document_id) is None:
-                    raise DocumentNotFoundError(document_id)
-                raise RecomputePipelineAlreadyInFlightError(document_id, start_time, overtaken=True)
+            async with admission:
+                if reprocessing_decision is not None:
+                    if only_if_changed:
+                        try:
+                            await self._open_allowances(
+                                document_id,
+                                reprocessing_decision,
+                                expected_attempt=doc.processing_coverage.attempt,
+                            )
+                        except DocumentNotFoundError:
+                            if await self._store.get_document(document_id) is None:
+                                raise
+                            raise RecomputePipelineAlreadyInFlightError(
+                                document_id, start_time, overtaken=True
+                            ) from None
+                    else:
+                        await self._open_allowances(document_id, reprocessing_decision)
+                try:
+                    await self._refuse_uncovered_indexing(doc, projection)
+                    if only_if_changed and requires_abstract:
+                        await self._refuse_uncovered_abstract(doc, projection.discovery_evidence)
+                except ProcessingAllowanceUnavailableError as refusal:
+                    # A row that is gone reads as an allowance for another scope.
+                    try:
+                        current = await self._store.get_document(document_id)
+                    except Exception:
+                        raise refusal from None
+                    if current is None:
+                        raise DocumentNotFoundError(document_id) from None
+                    raise
+                # Against the row this call read: work accepted since keeps the document.
+                held.before, held.admitting = doc.processing_coverage.attempt, True
+                admitted = await self._store.update_document(
+                    document_id,
+                    {
+                        "pipeline_status": PipelineStatus.PROJECTION_COMPLETE.value,
+                        "pipeline_error": None,
+                        "adapter_version": projection.adapter_version,
+                        "projected_at": start_time.isoformat(),
+                        "updated_at": start_time.isoformat(),
+                        # Written even when null, so none outlives its projection.
+                        "media_properties": projection.media_properties,
+                    },
+                    advance_version=False,
+                    processing_stage="indexing",
+                    expected_processing_attempt=held.before,
+                    **guard,
+                )
+                if admitted is None:
+                    held.admitting = False
+                    if await self._store.get_document(document_id) is None:
+                        raise DocumentNotFoundError(document_id)
+                    raise RecomputePipelineAlreadyInFlightError(
+                        document_id, start_time, overtaken=True
+                    )
             self._record_admission(held, admitted.processing_coverage.attempt)
             # Keep the served generation during replacement work.
             self._hand_over(

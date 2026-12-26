@@ -24,6 +24,7 @@ plain Python lists.
 
 from __future__ import annotations
 
+import asyncio
 import re
 from collections.abc import AsyncIterator, Sequence
 from contextlib import asynccontextmanager
@@ -46,6 +47,7 @@ from sage.adapters.interfaces import (
     ContentStoreOptimizeSnapshot,
     DocumentSurface,
     EmbeddingScopeChangedError,
+    GraphStore,
     KeywordQueryParse,
     ProcessingOvertakenError,
     SearchResult,
@@ -69,6 +71,11 @@ from sage.models.enums import (
     PipelineStatus,
 )
 from sage.models.schemas import Document
+from sage.storage.postgres.graph_store import (
+    RECOMPUTE_ADMISSION,
+    RecomputeAdmission,
+    pending_admission,
+)
 from sage.storage.postgres.schema import (
     CHUNKS_TSV_CURRENT_MARKERS,
     CHUNKS_TSV_GENERATION_EXPRESSION_PROBE,
@@ -548,6 +555,20 @@ class PostgresContentStore(ContentStore):
         )
 
     @asynccontextmanager
+    async def recompute_admission(
+        self, graph_store: GraphStore, document_id: str
+    ) -> AsyncIterator[None]:
+        async with self._pool.connection() as conn, conn.transaction():
+            pending = RecomputeAdmission(
+                graph_store, self, document_id, conn, asyncio.current_task()
+            )
+            token = RECOMPUTE_ADMISSION.set(pending)
+            try:
+                yield
+            finally:
+                RECOMPUTE_ADMISSION.reset(token)
+
+    @asynccontextmanager
     async def processing_snapshot(self) -> AsyncIterator[None]:
         active = _PROCESSING_READ.get()
         if active is not None and active[0] is self:
@@ -798,11 +819,15 @@ class PostgresContentStore(ContentStore):
     ) -> str:
         from sage.models.abstraction_evidence import reserve_generation
 
-        rows = await self._fetchall(
-            "SELECT abstraction_state->'accounting', source_content_hash "
-            "FROM documents WHERE id = %s",
-            (document_id,),
-        )
+        pending = pending_admission(self, document_id)
+        if pending and pending.proposed is not None:
+            rows = [((pending.proposed[1] or {}).get("accounting"), pending.source_hash)]
+        else:
+            rows = await self._fetchall(
+                "SELECT abstraction_state->'accounting', source_content_hash "
+                "FROM documents WHERE id = %s",
+                (document_id,),
+            )
         if not rows:
             return "stale"
         if rows[0][1] != identity.source_hash:
@@ -960,9 +985,13 @@ class PostgresContentStore(ContentStore):
     async def embedding_scope_is_compatible(
         self, document_id: str, identity: ProcessingIdentity
     ) -> bool:
-        rows = await self._fetchall(
-            "SELECT embedding_accounting FROM documents WHERE id = %s", (document_id,)
-        )
+        pending = pending_admission(self, document_id)
+        if pending and pending.proposed is not None:
+            rows = [(pending.proposed[0],)]
+        else:
+            rows = await self._fetchall(
+                "SELECT embedding_accounting FROM documents WHERE id = %s", (document_id,)
+            )
         if not rows:
             return False
         ledger = rows[0][0] or {}
@@ -984,6 +1013,34 @@ class PostgresContentStore(ContentStore):
         from sage.models.abstraction_evidence import authorize_allowances, reprocessing_reason
 
         reason = reprocessing_reason(decision)
+        pending = pending_admission(self, document_id)
+        # Read optimistically. Another service can win while checks run, in which
+        # case the final attempt, status and accounting predicates reject this proposal.
+        if pending:
+            cur = await pending.connection.execute(
+                "SELECT embedding_accounting, abstraction_state, source_content_hash "
+                "FROM documents WHERE id = %s AND "
+                "COALESCE((processing_coverage->>'attempt')::bigint,0)=%s",
+                (document_id, attempt),
+            )
+            row = await cur.fetchone()
+            if row is None:
+                return False
+            accounting, state, pending.source_hash = row
+            pending.original = (accounting, state)
+            accounting, spent = authorize_allowances(
+                accounting,
+                (state or {}).get("accounting"),
+                reason,
+                attempt,
+                embedding=embedding,
+                abstract=abstract,
+            )
+            pending.proposed = (
+                accounting,
+                {**(state or {}), "accounting": spent} if spent is not None else state,
+            )
+            return True
         async with self._pool.connection() as conn, conn.transaction():
             cur = await conn.execute(
                 "SELECT embedding_accounting, abstraction_state, "

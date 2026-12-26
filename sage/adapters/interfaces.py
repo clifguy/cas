@@ -299,6 +299,14 @@ class ContentStore(ABC):
     """Interface for vector/full-text content store (Postgres in production)."""
 
     @asynccontextmanager
+    async def recompute_admission(
+        self, graph_store: "GraphStore", document_id: str
+    ) -> AsyncIterator[None]:
+        """Publish a conditional allowance only with the matching indexing admission."""
+        raise NotImplementedError
+        yield
+
+    @asynccontextmanager
     async def processing_snapshot(self) -> AsyncIterator[None]:
         """Keep retrieval arms on one serving snapshot where the binding supports it."""
         yield

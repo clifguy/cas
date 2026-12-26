@@ -23,8 +23,12 @@ covering both directions while satisfying the one-reference rule.
 
 from __future__ import annotations
 
+import asyncio
 import re
 from collections.abc import Collection, Sequence
+from contextlib import nullcontext
+from contextvars import ContextVar
+from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Final
 
@@ -599,6 +603,37 @@ def is_edge_type_use_violation(exc: pg_errors.ForeignKeyViolation) -> bool:
     return exc.diag.constraint_name in _EDGE_TYPE_FOREIGN_KEYS
 
 
+@dataclass
+class RecomputeAdmission:
+    """A proposal private to one task until the guarded document update."""
+
+    graph: GraphStore
+    content: object
+    document_id: str
+    connection: AsyncConnection
+    task: asyncio.Task
+    original: tuple | None = None
+    proposed: tuple | None = None
+    source_hash: str | None = None
+
+
+RECOMPUTE_ADMISSION: ContextVar[RecomputeAdmission | None] = ContextVar(
+    "recompute_admission", default=None
+)
+
+
+def pending_admission(store: object, document_id: str) -> RecomputeAdmission | None:
+    pending = RECOMPUTE_ADMISSION.get()
+    if (
+        pending
+        and pending.document_id == document_id
+        and pending.task is asyncio.current_task()
+        and (pending.graph is store or pending.content is store)
+    ):
+        return pending
+    return None
+
+
 class PostgresGraphStore(GraphStore):
     """Async psycopg3 + connection-pool implementation of the GraphStore port.
 
@@ -908,7 +943,13 @@ class PostgresGraphStore(GraphStore):
 
     async def get_document(self, doc_id: str) -> Document | None:
         with self._query_timer.measure("get_document"):
-            row = await self._fetch_one("SELECT * FROM documents WHERE id = %s", (doc_id,))
+            pending = pending_admission(self, doc_id)
+            if pending:
+                async with pending.connection.cursor(row_factory=dict_row) as cur:
+                    await cur.execute("SELECT * FROM documents WHERE id = %s", (doc_id,))
+                    row = await cur.fetchone()
+            else:
+                row = await self._fetch_one("SELECT * FROM documents WHERE id = %s", (doc_id,))
             return self._row_to_document(row) if row is not None else None
 
     async def update_document(
@@ -959,8 +1000,16 @@ class PostgresGraphStore(GraphStore):
         expected_pipeline_status: str | None,
     ) -> Document | None:
         """The body of ``update_document``, run in one transaction."""
+        pending = (
+            pending_admission(self, doc_id)
+            if processing_stage == "indexing" and expected_pipeline_status is not None
+            else None
+        )
         async with observed_context(
-            self._pool.connection(), "graph.pool", "graph.return", "graph.return_failed"
+            nullcontext(pending.connection) if pending else self._pool.connection(),
+            "graph.pool",
+            "graph.return",
+            "graph.return_failed",
         ) as conn:
             async with observed_context(
                 conn.transaction(), "graph.begin", "graph.commit", "graph.rollback"
@@ -1067,8 +1116,24 @@ class PostgresGraphStore(GraphStore):
         if advance_version:
             set_clause += ", version_token = version_token + 1"
         values = list(updates.values())
+        pending = pending_admission(self, doc_id)
+        publishing = pending is not None and conn is pending.connection
+        if publishing:
+            if pending.proposed is None or pending.original is None:
+                raise RuntimeError("missing recompute authorization")
+            # Never expose a reason on its own, even between two SQL statements.
+            set_clause += ", embedding_accounting = %s, abstraction_state = %s"
+            values.extend(Jsonb(v) if v is not None else None for v in pending.proposed)
         values.append(doc_id)
         predicate = "id = %s"
+        if publishing:
+            predicate += (
+                " AND embedding_accounting IS NOT DISTINCT FROM %s::jsonb"
+                " AND abstraction_state IS NOT DISTINCT FROM %s::jsonb"
+                " AND source_content_hash = %s"
+            )
+            values.extend(Jsonb(v) if v is not None else None for v in pending.original)
+            values.append(pending.source_hash)
         if expected_processing_attempt is not None:
             predicate += " AND COALESCE((processing_coverage->>'attempt')::bigint, 0) = %s"
             values.append(expected_processing_attempt)

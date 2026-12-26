@@ -3,9 +3,14 @@
 These return predictable results and require no external services.
 """
 
+import asyncio
 import math
 import re
-from collections.abc import Collection, Sequence
+from collections.abc import AsyncIterator, Collection, Sequence
+from contextlib import asynccontextmanager
+from contextvars import ContextVar
+from copy import deepcopy
+from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 
 from sage.adapters.interfaces import (
@@ -47,6 +52,33 @@ from sage.models.schemas import Document, Edge, EdgeDefinition, LinkRequest, Sta
 from sage.temporal import TemporalFormat
 
 
+@dataclass
+class _StubAdmission:
+    content: "StubContentStore"
+    graph: GraphStore
+    document_id: str
+    task: asyncio.Task
+    original: tuple
+    embedding: dict
+    abstraction: dict
+    updated: Document | None = None
+
+
+_ADMISSION: ContextVar[_StubAdmission | None] = ContextVar("stub_admission", default=None)
+
+
+def _pending(store: object, document_id: str) -> _StubAdmission | None:
+    pending = _ADMISSION.get()
+    if (
+        pending
+        and pending.document_id == document_id
+        and pending.task is asyncio.current_task()
+        and (pending.graph is store or pending.content is store)
+    ):
+        return pending
+    return None
+
+
 class StubContentStore(ContentStore):
     """In-memory content store for testing.
 
@@ -74,6 +106,45 @@ class StubContentStore(ContentStore):
         self._surfaces: dict[str, DocumentSurface] = {}
         self._embedding_accounting: dict[str, dict] = {}
         self._abstraction_state: dict[str, dict] = {}
+
+    @asynccontextmanager
+    async def recompute_admission(
+        self, graph_store: "GraphStore", document_id: str
+    ) -> AsyncIterator[None]:
+        if self._processing_delegate is not None:
+            async with self._processing_delegate.recompute_admission(graph_store, document_id):
+                yield
+            return
+        original = deepcopy(self._ledgers(document_id))
+        embedding, abstraction = original
+        pending = _StubAdmission(
+            self,
+            graph_store,
+            document_id,
+            asyncio.current_task(),
+            original,
+            {} if embedding is None else {document_id: deepcopy(embedding)},
+            {} if abstraction is None else {document_id: deepcopy(abstraction)},
+        )
+        token = _ADMISSION.set(pending)
+        try:
+            yield
+            if pending.updated is not None:
+                self._embedding_accounting.update(pending.embedding)
+                self._abstraction_state.update(pending.abstraction)
+                graph_store._docs[document_id] = pending.updated
+                graph_store._processing_stages[document_id] = "indexing"
+        finally:
+            _ADMISSION.reset(token)
+
+    def _ledgers(self, document_id: str) -> tuple[dict | None, dict | None]:
+        return self._embedding_accounting.get(document_id), self._abstraction_state.get(document_id)
+
+    def _allowances(self, document_id: str) -> tuple[dict, dict]:
+        pending = _pending(self, document_id)
+        if pending:
+            return pending.embedding, pending.abstraction
+        return self._embedding_accounting, self._abstraction_state
 
     def bind_processing_store(self, graph_store: GraphStore) -> None:
         self._processing_store = graph_store
@@ -343,7 +414,7 @@ class StubContentStore(ContentStore):
         if doc.source_content_hash != identity.source_hash:
             return "scope_changed"
         result, _ = reserve_generation(
-            self._abstraction_state.get(document_id, {}).get("accounting"),
+            self._allowances(document_id)[1].get(document_id, {}).get("accounting"),
             identity,
             input_tokens,
             output_tokens,
@@ -490,7 +561,7 @@ class StubContentStore(ContentStore):
             return await self._processing_delegate.embedding_scope_is_compatible(
                 document_id, identity
             )
-        ledger = self._embedding_accounting.get(document_id)
+        ledger = self._allowances(document_id)[0].get(document_id)
         return (
             not ledger
             or ledger.get("source") != identity.source_hash
@@ -516,9 +587,9 @@ class StubContentStore(ContentStore):
         doc = await self._processing_store.get_document(document_id)
         if doc is None or attempt not in (None, doc.processing_coverage.attempt):
             return False
-        state = self._abstraction_state.setdefault(document_id, {})
+        state = self._allowances(document_id)[1].setdefault(document_id, {})
         ledger, spent = authorize_allowances(
-            self._embedding_accounting.get(document_id),
+            self._allowances(document_id)[0].get(document_id),
             state.get("accounting"),
             reason,
             doc.processing_coverage.attempt,
@@ -526,7 +597,7 @@ class StubContentStore(ContentStore):
             abstract=abstract,
         )
         if ledger is not None:
-            self._embedding_accounting[document_id] = ledger
+            self._allowances(document_id)[0][document_id] = ledger
         if spent is not None:
             state["accounting"] = spent
         return True
@@ -1317,8 +1388,16 @@ class StubGraphStore(GraphStore):
             {"semantic_abstract", "source_content_hash"} & updates.keys()
             and "processing_coverage" not in updates
         )
+        pending = (
+            _pending(self, doc_id)
+            if processing_stage == "indexing" and expected_pipeline_status is not None
+            else None
+        )
+        if pending and pending.original != pending.content._ledgers(doc_id):
+            return None
         if processing_stage is not None:
-            self._processing_stages[doc_id] = processing_stage
+            if not pending:
+                self._processing_stages[doc_id] = processing_stage
             if advance_processing_attempt:
                 updates = {
                     **updates,
@@ -1341,7 +1420,10 @@ class StubGraphStore(GraphStore):
         if advance_version:
             updates = {**updates, "version_token": str(int(doc.version_token) + 1)}
         updated = doc.model_copy(update=updates)
-        self._docs[doc_id] = updated
+        if pending:
+            pending.updated = updated
+        else:
+            self._docs[doc_id] = updated
         return updated
 
     async def get_processing_stage(self, doc_id: str) -> str | None:
