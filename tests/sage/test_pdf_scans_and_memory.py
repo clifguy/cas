@@ -199,6 +199,8 @@ async def test_each_page_is_released_before_the_next_is_read(
     pages = [["page zero"], ["page one"], ["page two"]]
     if path_taken == "native":
         source = _text_pdf(tmp_path / "text.pdf", pages)
+        if failing_page is not None:
+            fake_ocr(pages)
     else:
         source = _scan(tmp_path / "scan.pdf", pages=3)
         fake_ocr(pages)
@@ -224,7 +226,8 @@ async def test_each_page_is_released_before_the_next_is_read(
 
     expected = [line for number, [line] in enumerate(pages) if number != failing_page]
     assert result.text == "\n\n".join(expected)
-    assert held == [0] * (3 if path_taken == "native" else 6)
+    passes = 2 if path_taken == "ocr" or failing_page is not None else 1
+    assert held == [0] * (3 * passes)
     assert not any(holds_layout(page) for page in seen)
 
 

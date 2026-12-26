@@ -114,6 +114,7 @@ from sage.models.abstraction_evidence import reserve_generation
 from sage.models.coverage import (
     EMPTY_READABLE_PROJECTION,
     MEDIA_RECORDING,
+    TEXT_RECOGNITION_FAILED,
     CoverageDimension,
     ProcessingIdentity,
     canonical_configuration_hash,
@@ -146,6 +147,7 @@ from sage.request_identity import (
     provenance_fields,
     writer_name,
 )
+from sage.services import retained_copy as copies
 from sage.services._dry_run import doc_type_requirements
 from sage.services._tier3_uniqueness import (
     active_unique_fields,
@@ -386,6 +388,9 @@ async def _run_inspected_projection(
     config: dict | None,
     *,
     source_hash: str | None = None,
+    retained_doc: Document | None = None,
+    evidence_store: GraphStore | None = None,
+    on_mismatch: Callable[[], None] | None = None,
 ) -> ProjectionResult:
     """Capture actual projection settings and settle bounded inspection off-loop.
 
@@ -413,7 +418,26 @@ async def _run_inspected_projection(
         adapter, project_path, settings.effective, fact_limits=fact_limits
     )
 
+    retained_entry = None
+    if (
+        evidence_store is not None
+        and retained_doc is not None
+        and canonicalize_sha256(projection.content_hash) != copies.expected(retained_doc)
+    ):
+        retained_entry = await copies.evidence(evidence_store, False, retained_doc)
+
     def inspect() -> None:
+        inspected = projection.content_hash
+        if retained_doc is not None:
+            if copies.holds_retained_copy(
+                retained_doc,
+                canonicalize_sha256(inspected),
+                retained_entry,
+                lambda: copies.compute(project_path),
+            ):
+                inspected = copies.expected(retained_doc)
+            elif on_mismatch is not None:
+                on_mismatch()
         projection.discovery_evidence = select_discovery(
             adapter.discover_facts(
                 project_path,
@@ -422,7 +446,7 @@ async def _run_inspected_projection(
                 narrative_input_bytes=settings.selection.max_tokens,
             ),
             source_hash=source_hash if source_hash is not None else projection.content_hash,
-            inspected_source_hash=projection.content_hash,
+            inspected_source_hash=inspected,
             tokenizer=lambda text: len(text.encode("utf-8")),
             **settings.identity_arguments(projection.adapter_version),
         )
@@ -2750,8 +2774,24 @@ class IngestionService:
                 _translate_projection_failure(project_path, reported_source),
                 _refuse_adapter_config(request.source_type),
             ):
+                record_package = (
+                    retained
+                    and not vault_source_store.has_local_tree
+                    and request.source_type in copies.OFFICE
+                )
+                package = (
+                    await run_source_work(lambda: copies.compute(project_path))
+                    if record_package
+                    else None
+                )
+                reused_doc = force_target if request.force and not retained else None
                 projection = await _run_inspected_projection(
-                    adapter, project_path, merged_config, source_hash=delivered_hash
+                    adapter,
+                    project_path,
+                    merged_config,
+                    source_hash=delivered_hash,
+                    retained_doc=reused_doc,
+                    evidence_store=None if vault_source_store.has_local_tree else self._store,
                 )
                 retained_source_size = project_path.stat().st_size
         projected_hash = canonicalize_sha256(projection.content_hash)
@@ -3107,6 +3147,8 @@ class IngestionService:
                 self._record_admission(held, doc.processing_coverage.attempt)
             is_new = True
 
+        if record_package:
+            await copies.record(self._store, doc.id, stored_hash, package)
         admitted_attempt = doc.processing_coverage.attempt
         retention_warnings: list[str] = []
         if retained or is_new:
@@ -3389,6 +3431,8 @@ class IngestionService:
                     # as the expected state -- exactly the drift the integrity audit
                     # exists to report.
                     updates["stored_content_hash"] = stored_hash
+                    if request.source_type in copies.OFFICE:
+                        updates["retained_package"] = None
                 updates.update(field_updates)
                 # System-populated from the bytes just projected (CAS-ADR-061), and
                 # written even when null, so a re-ingest never keeps a record that
@@ -4610,7 +4654,12 @@ class IngestionService:
         )
 
     async def _open_allowances(
-        self, document_id: str, decision: str, *, embedding: bool = True
+        self,
+        document_id: str,
+        decision: str,
+        *,
+        embedding: bool = True,
+        expected_attempt: int | None = None,
     ) -> None:
         """Record why a document is processed again, before anything else is written.
 
@@ -4619,7 +4668,7 @@ class IngestionService:
         this, the document is as it was and the same reason still continues it.
         """
         if not await self._content_store.authorize_reprocessing(
-            document_id, None, decision, embedding=embedding
+            document_id, expected_attempt, decision, embedding=embedding
         ):
             raise DocumentNotFoundError(document_id)
 
@@ -4775,18 +4824,28 @@ class IngestionService:
             vault_source_store, storage_root, doc.source_path
         ) as source:
 
-            def inspect() -> EvidencePackage:
-                # Streaming integrity validation is independent of tokenization.
+            def digest() -> str:
                 with source.open("rb") as stream:
-                    observed_hash = "sha256:" + hashlib.file_digest(stream, "sha256").hexdigest()
-                if observed_hash != (doc.stored_content_hash or doc.source_content_hash):
+                    return "sha256:" + hashlib.file_digest(stream, "sha256").hexdigest()
+
+            observed_hash = await run_source_work(digest)
+            entry = (
+                None
+                if observed_hash == copies.expected(doc)
+                else await copies.evidence(self._store, vault_source_store.has_local_tree, doc)
+            )
+
+            def inspect() -> EvidencePackage:
+                if not copies.holds_retained_copy(
+                    doc, observed_hash, entry, lambda: copies.compute(source)
+                ):
                     raise AbstractionAllowanceExhausted("retained source identity changed")
                 if adapter.NATIVE_FACTS:
                     facts = adapter.discover_facts(source, None, settings.fact_limits)
                     package = select_discovery(
                         facts,
                         source_hash=doc.source_content_hash,
-                        inspected_source_hash=observed_hash,
+                        inspected_source_hash=copies.expected(doc),
                         tokenizer=lambda s: len(s.encode()),
                         **settings.identity_arguments(adapter.VERSION),
                     )
@@ -4798,7 +4857,7 @@ class IngestionService:
                     package = select_discovery(
                         [SourceFact("retained source", "$text", "byte:0", 0, "text", text, text)],
                         source_hash=doc.source_content_hash,
-                        inspected_source_hash=observed_hash,
+                        inspected_source_hash=copies.expected(doc),
                         tokenizer=lambda s: len(s.encode()),
                         **settings.identity_arguments(adapter.VERSION),
                     )
@@ -5068,7 +5127,11 @@ class IngestionService:
 
     @cancelled_once
     async def recompute_pipeline(
-        self, document_id: str, *, reprocessing_decision: str | None = None
+        self,
+        document_id: str,
+        *,
+        reprocessing_decision: str | None = None,
+        only_if_changed: bool = False,
     ) -> dict:
         """Re-run Stages 1-3 against an existing document via the abstraction queue.
 
@@ -5114,6 +5177,11 @@ class IngestionService:
         if doc is None:
             raise DocumentNotFoundError(document_id)
 
+        if only_if_changed and doc.pipeline_status not in TERMINAL_PIPELINE_STATUS_VALUES:
+            raise RecomputePipelineAlreadyInFlightError(
+                document_id, datetime.now(timezone.utc), overtaken=True
+            )
+
         adapter = self._adapters.get(doc.source_type)
         if adapter is None:
             raise AdapterNotFoundError(doc.source_type)
@@ -5138,6 +5206,12 @@ class IngestionService:
             # store after a restart (CAS-ADR-043).
             start_time = datetime.now(timezone.utc)
             merged_config = self._merge_adapter_config(doc.source_type, doc.adapter_config)
+
+            def refuse_changed_source() -> None:
+                raise ProcessingAllowanceUnavailableError(
+                    document_id, "embedding", "source_changed"
+                )
+
             async with self._project_source(
                 vault_source_store, storage_root, doc.source_path
             ) as project_path:
@@ -5150,49 +5224,124 @@ class IngestionService:
                     _refuse_adapter_config(doc.source_type),
                 ):
                     projection = await _run_inspected_projection(
-                        adapter, project_path, merged_config, source_hash=doc.source_content_hash
+                        adapter,
+                        project_path,
+                        merged_config,
+                        source_hash=doc.source_content_hash,
+                        retained_doc=doc,
+                        evidence_store=None if vault_source_store.has_local_tree else self._store,
+                        on_mismatch=refuse_changed_source,
                     )
-            if canonicalize_sha256(projection.content_hash) != (
-                doc.stored_content_hash or doc.source_content_hash
-            ):
-                raise ProcessingAllowanceUnavailableError(
-                    document_id, "embedding", "source_changed"
+            guard = {}
+            if only_if_changed:
+                if TEXT_RECOGNITION_FAILED in projection.projection_limitations:
+                    # Recording this reader's version would end the search for
+                    # documents whose pages it has yet to read.
+                    return {"status": "recognition_failed", "document_id": document_id}
+                requires_abstract = self._config.abstraction.enabled and bool(
+                    projection.text.strip()
                 )
-            if reprocessing_decision is not None:
-                await self._open_allowances(document_id, reprocessing_decision)
-            try:
-                await self._refuse_uncovered_indexing(doc, projection)
-            except ProcessingAllowanceUnavailableError as refusal:
-                # A row that is gone reads as an allowance for another scope.
-                try:
-                    current = await self._store.get_document(document_id)
-                except Exception:
-                    raise refusal from None
+                coverage = doc.processing_coverage
+                comparison = await self.compare_passages(document_id, projection)
+                gaps = set(projection.projection_limitations)
+                if (
+                    projection.projection_complete is False
+                    or (doc.source_type == "xlsx" and projection.projection_complete is None)
+                    or any(
+                        str(t).endswith(":truncated")
+                        for t in projection.metadata.get("adapter_tags", [])
+                    )
+                ):
+                    gaps.add("adapter_projection_limited")
+                settled = doc.pipeline_status == PipelineStatus.ABSTRACTION_COMPLETE or (
+                    doc.pipeline_status == PipelineStatus.ABSTRACTION_SKIPPED
+                    and not requires_abstract
+                )
+                current = await self._store.get_document(document_id)
                 if current is None:
-                    raise DocumentNotFoundError(document_id) from None
-                raise
-            # Against the row this call read: work accepted since keeps the document.
-            held.before, held.admitting = doc.processing_coverage.attempt, True
-            admitted = await self._store.update_document(
-                document_id,
-                {
-                    "pipeline_status": PipelineStatus.PROJECTION_COMPLETE.value,
-                    "pipeline_error": None,
-                    "adapter_version": projection.adapter_version,
-                    "projected_at": start_time.isoformat(),
-                    "updated_at": start_time.isoformat(),
-                    # Written even when null, so none outlives its projection.
-                    "media_properties": projection.media_properties,
-                },
-                advance_version=False,
-                processing_stage="indexing",
-                expected_processing_attempt=held.before,
-            )
-            if admitted is None:
-                held.admitting = False
-                if await self._store.get_document(document_id) is None:
                     raise DocumentNotFoundError(document_id)
-                raise RecomputePipelineAlreadyInFlightError(document_id, start_time, overtaken=True)
+                if (
+                    current.processing_coverage.attempt != coverage.attempt
+                    or current.pipeline_status != doc.pipeline_status
+                ):
+                    raise RecomputePipelineAlreadyInFlightError(
+                        document_id, start_time, overtaken=True
+                    )
+                if (
+                    settled
+                    and comparison == "same"
+                    and gaps.issubset(coverage.projection.limitations)
+                    # Only a new publication clears it, even when no text was gained.
+                    and TEXT_RECOGNITION_FAILED not in coverage.projection.limitations
+                    and "abstract_not_regenerated_allowance_spent"
+                    not in coverage.abstraction_evidence.limitations
+                    and _LOST_VECTOR_LIMITATIONS.isdisjoint(coverage.passage_embeddings.limitations)
+                ):
+                    await self._stamp_examined(
+                        document_id, projection.adapter_version, expected=doc
+                    )
+                    return {"status": "unchanged", "document_id": document_id}
+                guard["expected_pipeline_status"] = doc.pipeline_status
+            admission = (
+                self._content_store.recompute_admission(self._store, document_id)
+                if only_if_changed and reprocessing_decision is not None
+                else contextlib.nullcontext()
+            )
+            async with admission:
+                if reprocessing_decision is not None:
+                    if only_if_changed:
+                        try:
+                            await self._open_allowances(
+                                document_id,
+                                reprocessing_decision,
+                                expected_attempt=doc.processing_coverage.attempt,
+                            )
+                        except DocumentNotFoundError:
+                            if await self._store.get_document(document_id) is None:
+                                raise
+                            raise RecomputePipelineAlreadyInFlightError(
+                                document_id, start_time, overtaken=True
+                            ) from None
+                    else:
+                        await self._open_allowances(document_id, reprocessing_decision)
+                try:
+                    await self._refuse_uncovered_indexing(doc, projection)
+                    if only_if_changed and requires_abstract:
+                        await self._refuse_uncovered_abstract(doc, projection.discovery_evidence)
+                except ProcessingAllowanceUnavailableError as refusal:
+                    # A row that is gone reads as an allowance for another scope.
+                    try:
+                        current = await self._store.get_document(document_id)
+                    except Exception:
+                        raise refusal from None
+                    if current is None:
+                        raise DocumentNotFoundError(document_id) from None
+                    raise
+                # Against the row this call read: work accepted since keeps the document.
+                held.before, held.admitting = doc.processing_coverage.attempt, True
+                admitted = await self._store.update_document(
+                    document_id,
+                    {
+                        "pipeline_status": PipelineStatus.PROJECTION_COMPLETE.value,
+                        "pipeline_error": None,
+                        "adapter_version": projection.adapter_version,
+                        "projected_at": start_time.isoformat(),
+                        "updated_at": start_time.isoformat(),
+                        # Written even when null, so none outlives its projection.
+                        "media_properties": projection.media_properties,
+                    },
+                    advance_version=False,
+                    processing_stage="indexing",
+                    expected_processing_attempt=held.before,
+                    **guard,
+                )
+                if admitted is None:
+                    held.admitting = False
+                    if await self._store.get_document(document_id) is None:
+                        raise DocumentNotFoundError(document_id)
+                    raise RecomputePipelineAlreadyInFlightError(
+                        document_id, start_time, overtaken=True
+                    )
             self._record_admission(held, admitted.processing_coverage.attempt)
             # Keep the served generation during replacement work.
             self._hand_over(
@@ -5253,7 +5402,12 @@ class IngestionService:
             # less: a stamped message outlives the call that produced it.
             with _translate_projection_failure(project_path, doc.source_path):
                 projection = await _run_inspected_projection(
-                    adapter, project_path, merged_config, source_hash=doc.source_content_hash
+                    adapter,
+                    project_path,
+                    merged_config,
+                    source_hash=doc.source_content_hash,
+                    retained_doc=doc,
+                    evidence_store=None if vault_source_store.has_local_tree else self._store,
                 )
         if not await self._embedding_scope_covers(doc, projection):
             # Before the stamp: the served passages stay, and so does the
@@ -5399,6 +5553,14 @@ class IngestionService:
                 lambda: reusable(existing.source_path)
             ):
                 return existing.source_path, False
+            if (
+                force_target is not None
+                and not store.has_local_tree
+                and force_target.source_type in copies.OFFICE
+            ):
+                await self._store.update_document(
+                    force_target.id, {"retained_package": None}, advance_version=False
+                )
         return await run_source_work(
             lambda: store.retain_source(vault_id, storage_root, source_path, delivered_hash)
         ), True
@@ -6450,6 +6612,18 @@ class IngestionService:
             for opening in section_openings.values()
         )
 
+    async def compare_passages(self, document_id: str, projection: ProjectionResult) -> str:
+        """Compare the ordered passage fields used by text and keyword retrieval."""
+        fresh = await _run_passage_work(lambda: self._chunk_projection(document_id, projection))
+        stored = await self._content_store.get_all_chunks(document_id)
+        if fresh and not stored:
+            return "none stored"
+
+        def fields(chunks: list[Chunk]) -> list[tuple]:
+            return [(chunk.heading_path, chunk.content, chunk.keyword_content) for chunk in chunks]
+
+        return "same" if fields(fresh) == fields(stored) else "different"
+
     @observe_operation("projection.rebuild")
     async def _bring_passages_current(
         self,
@@ -6479,8 +6653,11 @@ class IngestionService:
         was, since its passages are still not what the adapter writes. It is
         recorded as well, so a later run does not examine it again with the
         same adapter -- except where the read failed for a reason of the moment
-        rather than of the recorded path (see ``_is_momentary_read_fault``),
-        which a later run may not meet.
+        rather than of the recorded path (see ``_is_momentary_read_fault``), or
+        text recognition failed, which a later run may not meet.
+
+        A PDF whose scanned pages recognition now reads beside its typed ones is
+        skipped too: the abstract kept here would not describe the added text.
 
         The migration excludes pipeline work, so only a metadata stamp can reach
         the document meanwhile; the passages are read and rewritten under the
@@ -6505,6 +6682,12 @@ class IngestionService:
                 record=reprojected.record,
             )
         adapter, projection = reprojected
+        if projection.metadata.get("recognized_beside_text"):
+            return await self._preamble_skipped(
+                document_id,
+                adapter.VERSION,
+                "recognition now reads more of its pages; recompute_pipeline indexes them",
+            )
         fresh = await _run_passage_work(lambda: self._chunk_projection(document_id, projection))
 
         async with self._locks.lock(document_id):
@@ -6566,27 +6749,67 @@ class IngestionService:
                 vault_source_store, storage_root, doc.source_path
             ) as project_path:
                 projection = await _run_projection(adapter, project_path, merged_config)
+                if TEXT_RECOGNITION_FAILED in projection.projection_limitations:
+                    # A later run may find recognition working.
+                    return _ReprojectionRefused(
+                        adapter.VERSION, "text recognition failed", record=False
+                    )
+                if canonicalize_sha256(projection.content_hash) == copies.expected(doc):
+                    return adapter, projection
+                try:
+                    entry = await copies.evidence(
+                        self._store, vault_source_store.has_local_tree, doc
+                    )
+                except Exception as exc:
+                    return _ReprojectionRefused(
+                        adapter.VERSION,
+                        f"package evidence unavailable: {type(exc).__name__}",
+                        record=False,
+                    )
+                accepted = await run_source_work(
+                    lambda: copies.holds_retained_copy(
+                        doc,
+                        canonicalize_sha256(projection.content_hash),
+                        entry,
+                        lambda: copies.compute(project_path),
+                    )
+                )
         except Exception as exc:
             return _ReprojectionRefused(
                 adapter.VERSION,
                 f"source not projected: {type(exc).__name__}",
                 record=not _is_momentary_read_fault(exc),
             )
-        expected_hash = doc.stored_content_hash or doc.source_content_hash
-        if canonicalize_sha256(projection.content_hash) != expected_hash:
+        if not accepted:
             return _ReprojectionRefused(
                 adapter.VERSION, "source differs from the one it was indexed from"
             )
         return adapter, projection
 
-    async def _stamp_examined(self, document_id: str, adapter_version: str) -> None:
+    async def _stamp_examined(
+        self, document_id: str, adapter_version: str, *, expected: Document | None = None
+    ) -> None:
         """Record that the stored passages are what ``adapter_version`` writes.
 
         The candidate filter reads this, so a document it records is not read again.
         """
-        await self._store.update_document(
-            document_id, {"adapter_version": adapter_version}, advance_version=False
+        guard = (
+            {}
+            if expected is None
+            else dict(
+                expected_processing_attempt=expected.processing_coverage.attempt,
+                expected_pipeline_status=expected.pipeline_status,
+            )
         )
+        updated = await self._store.update_document(
+            document_id, {"adapter_version": adapter_version}, advance_version=False, **guard
+        )
+        if expected is not None and updated is None:
+            if await self._store.get_document(document_id) is None:
+                raise DocumentNotFoundError(document_id)
+            raise RecomputePipelineAlreadyInFlightError(
+                document_id, datetime.now(timezone.utc), overtaken=True
+            )
 
     async def _preamble_skipped(
         self,

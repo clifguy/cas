@@ -393,14 +393,28 @@ SharePoint manages some of them itself. Files stored in September 2026 matched t
 digests that month and no longer did in December; the column parts were the only parts
 of theirs that had changed, and what their authors wrote was byte-identical.
 
-The audit reports such a file `hash_mismatch`, and it does not clear: a later re-read
-returns the same new bytes. Recomputing the document from its retained copy is refused
-for the same reason. To tell the case from damage, compare the package parts with a copy
-downloaded earlier (not with the original, which SharePoint already rewrote once when it
-stored the file): differences confined to `customXml/` and to unused `[trash]/` entries
-are this rewrite, and a difference in any other part is not. The probes in this section
-are stored minutes before they are audited, so a mismatch on one of them is not
-explained by this and is worth investigating.
+A hash audit accepts a later rewrite when the recorded Office package fingerprint
+still matches. The summary counts it in both `healthy` and `rewritten_by_store`.
+The latter is a subset, zero without hash checking. The recorded hashes stay
+unchanged. The fingerprint omits discarded parts, SharePoint metadata items and
+the numbered custom XML properties and relationships. It checks author items
+by content even if their numbers change. Archive and member comments count.
+Compression, order, timestamps, local header padding and gaps between entries
+do not. Bytes before the first entry or after the declared archive comment
+leave the file subject to the recorded hash alone. A mismatch elsewhere, or a byte mismatch
+without a matching fingerprint, remains `hash_mismatch`. Restoring the original
+is still possible even when the audit accepts the rewrite.
+
+For Office documents stored before fingerprinting, preview `source_baseline`
+in the maintenance workflow, confirming the vault id. The workflow run does not show
+the full list; [Recompute older document readings](azure-deployment.md#recompute-older-document-readings)
+says where to read it. Apply with a blank target
+to record verified copies. Review changed files before setting the target to
+`accept-changed` and supplying a reason. This trusts today's copy, including
+when text cannot be compared. A same-reader text difference is refused.
+Leading or trailing bytes leave a file protected only by its hash. A matching
+hash is healthy. Restore the original instead if you distrust a change.
+Restoration remains available after acceptance.
 
 The same library may state a size of zero, or an old size, in an Office file's
 metadata until the file's content is read. No delivery uses that figure: each is

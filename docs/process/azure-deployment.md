@@ -919,3 +919,49 @@ present. Repeated runs are safe. Afterwards, send an authenticated request
 through the gateway and confirm both that it succeeds and that it appears in the
 gateway's Application Insights resource (its `requests` table) a few minutes
 later. The logger still authenticates through its referenced value.
+
+### Recompute older document readings
+
+Choose `recompute` in the hosted maintenance workflow. Name the vault twice,
+select one or more of `pdf,docx,pptx,xlsx` in the target and optionally add a
+cutoff, for example `pdf,docx before=2026-12-24`. The cutoff excludes that
+date. Documents with no reading date qualify. Preview with apply off. Read the
+selected count, estimate and upper bounds before authorizing costs.
+
+The workflow run never shows what `recompute` or `source_baseline` printed,
+because its log can be public. A preview of `source_baseline` ends as a failed run
+while any changed copy is refused. Read the output in the tenant's Log Analytics
+workspace. Take the execution name from the workflow's `Started maintenance job
+execution` line and allow a few minutes for the lines to arrive. The workspace
+id is the `logAnalyticsCustomerId` output of the tenant's deployment:
+
+```bash
+az monitor log-analytics query --workspace "$LOG_CUSTOMER_ID" --analytics-query "ContainerAppConsoleLogs_CL | where TimeGenerated > ago(1d) | where ContainerGroupName_s startswith '$EXECUTION-' | order by TimeGenerated asc | project TimeGenerated, Log_s" --output table
+```
+
+Set a small positive cap in target_extra for the first run. Supply a reason
+and enable apply. Repeat with the same reason to continue until only failures
+with stated causes remain. Resolve missing files and inspect failed coverage.
+A PDF reported as `text recognition failed` keeps its earlier reading, does not
+count toward the cap and is selected again by the next run. So is a PDF ingested or
+recomputed while recognition failed, which its coverage names as
+`text_recognition_failed`. A file that recognition can never read fails every run.
+
+Run `recompute` before `migrate_vault`. The migration marks each document it examines
+as read by the current reader without refreshing its coverage, so `recompute` no longer
+selects that document. Use `recompute_pipeline` on one that was migrated first.
+
+A spent allowance or consumed embedding requires a new reason to authorize
+fresh work. A failed call alone does not establish exhaustion. The report
+counts generated abstracts separately from provider calls, including retries.
+A revised reading can change section links.
+
+The cap applies separately to each attempt. A failure can trigger one automatic
+retry, which selects again and can reach another batch even with the same reason.
+Budget for the hosted bound across both attempts. The figures assume the
+population at preview time. Preview again if the vault changes.
+
+A reading can advance the projection date before generation fails. A clean
+rerun with the same cutoff covers only documents still matching it. Retain the
+earlier failure list and preview without the cutoff to locate outstanding
+work. Review the wider selection before authorizing another run.

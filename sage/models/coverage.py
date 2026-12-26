@@ -547,6 +547,10 @@ MEDIA_RECORDING = "media_recording"
 # have no vector made from their present text.
 TITLE_NOT_EMBEDDED = "document_title_not_embedded"
 
+# The limitation recorded on a projection when recognizing its unread pages failed.
+# Unlike a page that recognition read and found no text on, another attempt may help.
+TEXT_RECOGNITION_FAILED = "text_recognition_failed"
+
 
 def has_empty_readable_projection(coverage: ProcessingCoverage) -> bool:
     """Whether recorded coverage says the projection holds no readable text."""

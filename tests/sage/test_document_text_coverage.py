@@ -200,8 +200,14 @@ async def test_ad_325_an_earlier_deck_needs_a_reason(vault):
     await _assert_a_reason_is_needed(vault, SourceType.PPTX, PptxAdapter, "0.2.0")
 
 
-async def test_ad_329_a_pdf_with_every_unread_kind_and_many_pages_is_ingested(vault):
+async def test_ad_329_a_pdf_with_every_unread_kind_and_many_pages_is_ingested(vault, monkeypatch):
     """AD-329: Hundreds of separate pages without text do not fail the document."""
+    from sage.source_adapters import pdf_adapter
+
+    def no_text(*args):
+        return pdf_adapter._Extraction([], [], None, 0, [], set())
+
+    monkeypatch.setattr(pdf_adapter, "_ocr_and_extract", no_text)
 
     def change(writer):
         pdfs.form("/Tx", TextStringObject("Smith"))(writer)

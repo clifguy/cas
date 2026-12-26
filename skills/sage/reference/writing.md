@@ -51,13 +51,15 @@ refusal as a skip signal, not as a failure.
 
 A file downloaded from a vault is not always the file that was ingested. Where
 the source binding rewrites its copy at rest (SharePoint does this to DOCX,
-PPTX and XLSX), the download hashes to the document's `stored_content_hash`,
-not its `source_content_hash`. Rely on the hash refusal for such a file only
+PPTX and XLSX), compare with the as-stored `stored_content_hash`. A later
+rewrite of Office metadata can differ from both hashes. Verify via the
+source audit with hashes enabled and check identity before ingesting again.
+Rely on hash refusal only for an exact as-stored download and only
 where the served `ingest_document` description says the duplicate check
 matches the retained copy; the refusal's `matched_hash_field` then says which
 digest matched. Otherwise, and whenever you hold bytes of unknown origin, find
 the existing document by identity (title, typed metadata, the predecessor
-search above) before ingesting. A `force` re-ingest of such a download is
+search above) before ingesting. A `force` re-ingest of an exact retained download is
 refused as `force_reingest_retained_copy` when pinned to the document, and
 unpinned unless some document was delivered those exact bytes; to re-run the
 document's pipeline, use `recompute_pipeline` on it instead.

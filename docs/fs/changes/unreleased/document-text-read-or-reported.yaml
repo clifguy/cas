@@ -19,7 +19,9 @@ for_callers: >-
   The projection coverage of a Word, PowerPoint or PDF document can now be limited: its limitations
   name content that was not read, such as equations_not_extracted, headers_and_footers_not_extracted,
   chart_data_not_extracted or form_values_not_extracted. In pages_without_text the page numbers follow
-  the name, as in "pages_without_text: 2, 5-7", so match its start. A document of these formats
+  the name, as in "pages_without_text: 2, 5-7", so match its start. When recognizing those pages
+  failed, text_recognition_failed is there too, and processing the document again may read them.
+  A document of these formats
   ingested earlier keeps its text, passages, coverage and abstract until it is processed again. Until
   then recompute_pipeline without a reason is refused as processing_allowance_unavailable, allowance
   embedding, reason changed, and so is a forced ingest, unless it names a config with another effect,

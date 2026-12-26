@@ -591,8 +591,8 @@ def _check_provenance(ctx: _Context) -> tuple[str, str]:
 def _check_source_audit(ctx: _Context) -> tuple[str, str]:
     """Run the source-file integrity audit and confirm both probes are healthy --
     their retained bytes are present, are the retained copy itself rather than a
-    link to it, sit inside the vault's source tree, and hash to what the record
-    expects.
+    link to it, sit inside the vault's source tree, and pass the integrity
+    check, including the Office fingerprint where applicable.
 
     Scoped to this run's probes, and deliberately so. The audit covers the whole
     vault by default, but the vault this driver runs against is a disposable
@@ -610,7 +610,7 @@ def _check_source_audit(ctx: _Context) -> tuple[str, str]:
     The *work* is scoped the same way. The request names the probes as the
     audit's ``document_ids``, and the server consults the store for those alone,
     so with hash checking on each phase costs two metadata reads and two streamed
-    downloads however much residue the vault holds. The verdict is still read from
+    downloads plus a reread for each eligible Office mismatch. The verdict is still read from
     ``entries`` membership rather than trusted to the scope, so a server that
     ignored it would cost more but could not red this check over another document.
     """

@@ -516,6 +516,7 @@ async def test_bootstrap_is_idempotent(pg_dsn):
         ("stored_content_hash", "text"),
         ("adapter_config", "jsonb"),
         ("reprojection_skipped", "jsonb"),
+        ("retained_package", "jsonb"),
         ("passage_division_examined", "text"),
         ("created_by_name", "text"),
         ("last_modified_by_name", "text"),
@@ -975,3 +976,17 @@ async def test_document_surface_match_vector_excludes_derived_text(pg_pool):
     assert authored_ranks is True and derived_ranks is True, (
         "both kinds of text must remain available to ranking"
     )
+
+
+async def test_existing_documents_gain_retained_package(pg_pool):
+    async with pg_pool.connection() as conn, conn.transaction():
+        await conn.execute("ALTER TABLE documents DROP COLUMN IF EXISTS retained_package")
+        for statement in pgschema.ADDITIVE_COLUMNS:
+            if "retained_package" in statement:
+                await conn.execute(statement)
+        cur = await conn.execute(
+            "SELECT data_type, is_nullable FROM information_schema.columns "
+            "WHERE table_schema=current_schema() AND table_name='documents' "
+            "AND column_name='retained_package'"
+        )
+        assert await cur.fetchone() == ("jsonb", "YES")

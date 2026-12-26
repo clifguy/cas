@@ -1313,6 +1313,7 @@ async def test_verify_source_files_clean_vault_returns_empty(
         "hash_mismatch": 0,
         "symlinked": 0,
         "out_of_root": 0,
+        "rewritten_by_store": 0,
     }
 
 
@@ -1347,6 +1348,7 @@ async def test_verify_source_files_flags_missing_file(
         "hash_mismatch": 0,
         "symlinked": 0,
         "out_of_root": 0,
+        "rewritten_by_store": 0,
     }
     assert [e.document_id for e in report.entries] == ["bbbbbbbb_b"]
     entry = report.entries[0]
@@ -1407,6 +1409,7 @@ async def test_verify_source_files_existence_mode_ignores_hash_drift(
         "hash_mismatch": 0,
         "symlinked": 0,
         "out_of_root": 0,
+        "rewritten_by_store": 0,
     }
 
 
@@ -1432,6 +1435,7 @@ async def test_verify_source_files_hash_mode_flags_mismatch(
         "hash_mismatch": 1,
         "symlinked": 0,
         "out_of_root": 0,
+        "rewritten_by_store": 0,
     }
     entry = report.entries[0]
     assert entry.integrity_status == "hash_mismatch"
@@ -1462,6 +1466,7 @@ async def test_verify_source_files_hash_mode_clean_when_matching(
         "hash_mismatch": 0,
         "symlinked": 0,
         "out_of_root": 0,
+        "rewritten_by_store": 0,
     }
 
 
@@ -1505,6 +1510,7 @@ async def test_verify_source_files_healthy_when_stored_copy_diverges_from_proven
         "hash_mismatch": 0,
         "symlinked": 0,
         "out_of_root": 0,
+        "rewritten_by_store": 0,
     }
 
 
@@ -1545,6 +1551,7 @@ async def test_verify_source_files_detects_corruption_of_a_diverged_stored_copy(
         "hash_mismatch": 1,
         "symlinked": 0,
         "out_of_root": 0,
+        "rewritten_by_store": 0,
     }
     entry = report.entries[0]
     assert entry.integrity_status == "hash_mismatch"
@@ -1590,6 +1597,7 @@ async def test_verify_source_files_falls_back_for_a_document_with_no_stored_hash
         "hash_mismatch": 1,
         "symlinked": 0,
         "out_of_root": 0,
+        "rewritten_by_store": 0,
     }
     entry = report.entries[0]
     assert entry.document_id == "bbbbbbbb_bad"
@@ -1617,6 +1625,7 @@ async def test_verify_source_files_hash_mode_missing_stays_missing(
         "hash_mismatch": 0,
         "symlinked": 0,
         "out_of_root": 0,
+        "rewritten_by_store": 0,
     }
     entry = report.entries[0]
     assert entry.integrity_status == "missing"
@@ -1789,6 +1798,7 @@ async def test_verify_source_files_reports_an_out_of_root_path_holding_correct_b
         "hash_mismatch": 0,
         "symlinked": 0,
         "out_of_root": 1,
+        "rewritten_by_store": 0,
     }
     entry = report.entries[0]
     assert entry.document_id == "deadbeef_oor"
@@ -1828,6 +1838,7 @@ async def test_verify_source_files_reports_an_out_of_root_path_in_existence_mode
         "hash_mismatch": 0,
         "symlinked": 0,
         "out_of_root": 1,
+        "rewritten_by_store": 0,
     }
     assert report.entries[0].integrity_status == "out_of_root"
 
@@ -1864,6 +1875,7 @@ async def test_verify_source_files_reports_an_absent_out_of_root_path_as_out_of_
         "hash_mismatch": 0,
         "symlinked": 0,
         "out_of_root": 1,
+        "rewritten_by_store": 0,
     }
     assert report.entries[0].integrity_status == "out_of_root"
 
@@ -1940,6 +1952,7 @@ async def test_verify_source_files_reports_a_symlinked_path_holding_correct_byte
         "hash_mismatch": 0,
         "symlinked": 1,
         "out_of_root": 0,
+        "rewritten_by_store": 0,
     }
     entry = report.entries[0]
     assert entry.document_id == "deadbeef_link"
@@ -1983,6 +1996,7 @@ async def test_verify_source_files_reports_a_symlinked_path_in_existence_mode(
         "hash_mismatch": 0,
         "symlinked": 1,
         "out_of_root": 0,
+        "rewritten_by_store": 0,
     }
     assert report.entries[0].integrity_status == "symlinked"
     assert report.entries[0].observed_content_hash is None
@@ -2019,6 +2033,7 @@ async def test_verify_source_files_reports_a_dangling_link_as_symlinked_not_miss
         "hash_mismatch": 0,
         "symlinked": 1,
         "out_of_root": 0,
+        "rewritten_by_store": 0,
     }
     assert report.entries[0].integrity_status == "symlinked"
 
@@ -2077,7 +2092,9 @@ async def test_verify_source_files_summary_counts_all_five_states(
         "hash_mismatch": 0,
         "symlinked": 1,
         "out_of_root": 1,
+        "rewritten_by_store": 0,
     }
+    assert report.summary["rewritten_by_store"] == 0
     assert sum(report.summary.values()) == report.total_documents_checked
     statuses = {e.document_id: e.integrity_status for e in report.entries}
     assert statuses == {
@@ -2191,6 +2208,7 @@ async def test_verify_source_files_scope_report_describes_scoped_set(
         "hash_mismatch": 0,
         "symlinked": 0,
         "out_of_root": 0,
+        "rewritten_by_store": 0,
     }
 
 
@@ -2536,6 +2554,7 @@ async def test_restore_source_file_replaces_a_missing_copy(
         "hash_mismatch": 0,
         "symlinked": 0,
         "out_of_root": 0,
+        "rewritten_by_store": 0,
     }
 
 
@@ -2570,6 +2589,7 @@ async def test_restore_source_file_refuses_bytes_no_document_claims(
         "hash_mismatch": 0,
         "symlinked": 0,
         "out_of_root": 0,
+        "rewritten_by_store": 0,
     }
 
 
@@ -3166,6 +3186,7 @@ async def test_audit_and_restore_agree_on_out_of_root_through_one_observation(
         "hash_mismatch": 0,
         "symlinked": 0,
         "out_of_root": 0,
+        "rewritten_by_store": 0,
     }
     assert restore.status == "already_intact"
     # Content cannot carry the "not rewritten" claim here: the delivered bytes
@@ -3230,6 +3251,7 @@ async def test_audit_and_restore_agree_on_symlinked_through_one_observation(
         "hash_mismatch": 0,
         "symlinked": 0,
         "out_of_root": 0,
+        "rewritten_by_store": 0,
     }
     assert restore.status == "already_intact"
     # Content cannot carry the "not rewritten" claim here: the delivered bytes
@@ -3296,6 +3318,7 @@ async def test_audit_and_restore_agree_on_intact_through_one_observation(
         "hash_mismatch": 0,
         "symlinked": 0,
         "out_of_root": 0,
+        "rewritten_by_store": 0,
     }
     assert restore.status == "already_intact"
     assert on_disk.read_bytes() == b"drifted", (
@@ -3334,6 +3357,7 @@ async def test_audit_and_restore_agree_on_drift_through_one_observation(
         "hash_mismatch": 0,
         "symlinked": 0,
         "out_of_root": 0,
+        "rewritten_by_store": 0,
     }, "the copy must be genuinely intact before the observation is faked"
 
     expected = _sha256_of(original)
