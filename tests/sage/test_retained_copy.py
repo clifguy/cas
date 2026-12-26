@@ -89,13 +89,21 @@ async def stored(vault, root, kind="docx"):
         path = root / "book.xlsx"
         book = openpyxl.Workbook()
         book.active["A1"] = "Original cells"
+        book.active["A2"] = "Second row of authored content"
         book.save(path)
+        # The spreadsheet reader validates every XML part. Use a well-formed stamp.
+        if handle.fake_client is not None:
+            handle.fake_client._store_form = lambda name, data: alter(
+                data, "customXml/itemProps8.xml", b"<stamp/>"
+            )
     else:
         from pptx import Presentation
 
         path = root / "show.pptx"
         show = Presentation()
-        show.slides.add_slide(show.slide_layouts[0]).shapes.title.text = "Original slide"
+        slide = show.slides.add_slide(show.slide_layouts[1])
+        slide.shapes.title.text = "Original slide"
+        slide.placeholders[1].text = "Read these words in the body of the slide."
         show.save(path)
     result = _parse(await ingest_document("test_vault", str(path), kind))
     assert "error" not in result, result
