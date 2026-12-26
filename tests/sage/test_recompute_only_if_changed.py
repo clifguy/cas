@@ -305,3 +305,51 @@ async def test_recompute_rollback_preserves_served_attempt(
         await run(vault, d)
     assert (await _state(vault, d), await _ledgers(pg_pool, d)) == before
     assert not vault.ingestion.is_processing(d)
+
+
+async def test_accounting_change_alone_overtakes_admission(vault, shipped, pg_pool, monkeypatch):
+    from sage.adapters.content_store_postgres import PostgresContentStore
+
+    d = await seed(vault)
+    before = await vault.graph_store.update_document(d, {"pipeline_status": "failed"})
+    check = vault.ingestion._refuse_uncovered_indexing
+
+    async def compete(*args, **kwargs):
+        await check(*args, **kwargs)
+        assert await PostgresContentStore(pg_pool).authorize_reprocessing(d, None, "contender")
+
+    monkeypatch.setattr(vault.ingestion, "_refuse_uncovered_indexing", compete)
+    with pytest.raises(RecomputePipelineAlreadyInFlightError):
+        await run(vault, d)
+    assert await vault.graph_store.get_document(d) == before
+    assert all(x["authorization"]["decision"] == "contender" for x in await _ledgers(pg_pool, d))
+    assert not vault.ingestion.is_processing(d)
+
+
+async def test_stub_admission_is_private_until_success(vault, shipped):
+    import asyncio
+
+    from sage.adapters.stubs import StubContentStore, StubGraphStore
+
+    d = await seed(vault)
+    doc = await vault.graph_store.get_document(d)
+    graph = StubGraphStore()
+    graph._docs[d] = doc
+    store = StubContentStore()
+    store.bind_processing_store(graph)
+    attempt = doc.processing_coverage.attempt
+    with pytest.raises(asyncio.CancelledError):
+        async with store.recompute_admission(graph, d):
+            assert await store.authorize_reprocessing(d, attempt, "temporary")
+            assert d not in store._embedding_accounting and d not in store._abstraction_state
+            assert await graph.update_document(
+                d,
+                {"pipeline_status": "projection_complete"},
+                processing_stage="indexing",
+                expected_processing_attempt=attempt,
+                expected_pipeline_status=doc.pipeline_status,
+            )
+            raise asyncio.CancelledError
+    assert await graph.get_document(d) == doc
+    assert await graph.get_processing_stage(d) is None
+    assert d not in store._embedding_accounting and d not in store._abstraction_state
