@@ -66,10 +66,7 @@ First line: `## Review disposition — pass <N>`. The first body item is:
 ```
 
 Outcomes are exactly `resolved as recommended`, `resolved differently`, `declined`,
-or `ticketed as T-NNNN`. A review inside a cohort's run has one more outcome, `carried`:
-the finding goes to that cohort's repair slice, or from the repair slice's own review to
-the land phase, and is settled by the outcome it gets there. It never stands in the
-record of the landing pull request. Record every finding, additional fix-pass findings, corrected
+or `ticketed as T-NNNN`. Record every finding, additional fix-pass findings, corrected
 claims, authorized record/ticket identities, reviewed revision, resulting revision,
 fix commit and post-fix checks. A ticketed CONFIRMED row's Note starts with D1–D4.
 An unadjudicated PLAUSIBLE finding may be ticketed without a condition. Default to

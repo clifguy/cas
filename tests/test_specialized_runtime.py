@@ -235,15 +235,13 @@ COHORT_FINDING_RULES = [
     (
         "cohort.md",
         "Run phase",
-        "a defect this cohort introduced that the repair slice cannot repair",
+        "Its fence is every non-test file the cohort has changed",
     ),
-    ("cohort.md", "Run phase", "Its fence is every non-test file the cohort has changed"),
     (
         "cohort.md",
         "Run phase",
         "A finding that a review disposition declined, or that a ticket already defers, is settled",
     ),
-    ("cohort.md", "Run phase", "record `carried`, never `declined`"),
     ("cohort.md", "Run phase", "**Repaired.** The default."),
     ("cohort.md", "Run phase", "Effort and size are not reasons."),
     (
@@ -265,10 +263,12 @@ COHORT_FINDING_RULES = [
     ("cohort.md", "Run phase", "is a stop, not a ticket"),
     ("cohort.md", "Run phase", "There is one repair slice and one pass"),
     ("cohort.md", "Run phase", "The worker opens no ticket."),
-    ("cohort.md", "Land phase", "The repair slice is not cut"),
-    ("cohort.md", "Land phase", "sorted here by the repair-slice rules"),
     ("cohort.md", "Land phase", "The disposition repairs a finding by default."),
-    ("cohort.md", "Land phase", "sorted by the [run phase](#run-phase)'s repair-slice rules"),
+    (
+        "cohort.md",
+        "Land phase",
+        "sorted by the [run phase](#run-phase)'s repair-slice rules",
+    ),
     ("cohort.md", "Land phase", "Record an accepted finding as `declined`."),
     ("cohort.md", "Land phase", "put the undecided ones to the owner as one batch"),
     (
@@ -277,6 +277,40 @@ COHORT_FINDING_RULES = [
         "authorizes the land session to open exactly the tickets it names",
     ),
     ("cohort.md", "Land phase", "With neither a candidate nor a stop there is no halt."),
+    (
+        "cohort.md",
+        "Invocation",
+        "phases follow this procedure as it stood at the cohort's base commit",
+    ),
+    ("cohort.md", "Run phase", "enter it on the ledger's carried line"),
+    ("cohort.md", "Run phase", "with a Note that starts `Carried:`"),
+    ("cohort.md", "Run phase", "Never record it as `declined`"),
+    (
+        "cohort.md",
+        "Run phase",
+        "in the repair slice, a defect this cohort introduced that the slice cannot repair",
+    ),
+    ("cohort.md", "Run phase", "An earlier slice carries such a defect."),
+    ("cohort.md", "Run phase", "the owner decides it before the change can land"),
+    ("cohort.md", "Run phase", "Put every such defect in one halt"),
+    (
+        "cohort.md",
+        "Run phase",
+        "A finding of the slice's own review gets an outcome the same way",
+    ),
+    ("cohort.md", "Land phase", "its finished repairs are kept, not reverted"),
+    (
+        "cohort.md",
+        "Land phase",
+        "treats every carried finding still without an outcome as a finding of that review",
+    ),
+    (
+        "cohort.md",
+        "Land phase",
+        "the fence is every file the landing pull request changes",
+    ),
+    ("cohort.md", "Land phase", "a candidate the owner does not ticket is accepted"),
+    ("cohort.md", "Land phase", "list its ticket or its acceptance below the table"),
     (
         "references/cohort-templates.md",
         "decisions.md",
@@ -293,18 +327,51 @@ COHORT_FINDING_RULES = [
         "No carried finding is left without an outcome",
     ),
     ("references/cohort-templates.md", "briefs/repair.md", "New searches for defects."),
-    (
-        "references/cohort-templates.md",
-        "worker.md",
-        "The repair slice records it as unrepaired instead",
-    ),
     ("references/cohort-templates.md", "worker.md", "Carry a defect outside the fence"),
     ("references/cohort-templates.md", "worker.md", "Open no ticket."),
-    ("references/cohort-templates.md", "ledger.md", "Carried to the repair slice: <finding"),
     ("references/cohort-templates.md", "ledger.md", "Outcomes (repair slice only):"),
     ("references/cohort-templates.md", "report.md", "Ticket candidates: <finding"),
     ("references/cohort-templates.md", "report.md", "Accepted without a ticket"),
-    ("references/cohort-templates.md", "report.md", "Ticket candidates decided: <finding"),
+    (
+        "references/cohort-templates.md",
+        "briefs/repair.md",
+        "Every non-test file the cohort has changed.",
+    ),
+    (
+        "references/cohort-templates.md",
+        "briefs/repair.md",
+        "that fails at the head before that repair",
+    ),
+    (
+        "references/cohort-templates.md",
+        "worker.md",
+        "leave that finding unrepaired and give it an outcome instead",
+    ),
+    (
+        "references/cohort-templates.md",
+        "worker.md",
+        "in the repair slice only, a defect this cohort introduced that the slice cannot repair",
+    ),
+    (
+        "references/cohort-templates.md",
+        "launch.json",
+        "a defect this cohort introduced that the repair slice cannot repair",
+    ),
+    (
+        "references/cohort-templates.md",
+        "landing.md",
+        "undecided ticket candidates go to the owner as one batch",
+    ),
+    (
+        "references/cohort-templates.md",
+        "ledger.md",
+        "Carried to the repair slice: <finding, from the work or its review",
+    ),
+    (
+        "references/cohort-templates.md",
+        "report.md",
+        "Ticket candidates decided: <finding, from run or land",
+    ),
 ]
 
 
@@ -378,12 +445,6 @@ def test_cohort_merge_and_closure_stay_with_the_launch_grant_and_the_owner() -> 
     assert "`merge` is `true` in the verified launch file and the owner started land" in landing
     worker = _section(templates, "worker.md")
     assert "run deployment workflows, merge, or answer for the owner." in worker
-
-
-def test_review_records_define_the_carried_outcome() -> None:
-    records = " ".join((ROOT / "docs/development/review-records.md").read_text().split())
-    assert "A review inside a cohort's run has one more outcome, `carried`" in records
-    assert "It never stands in the record of the landing pull request." in records
 
 
 def test_deploy_uses_selected_wait_mechanics() -> None:

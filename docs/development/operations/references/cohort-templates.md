@@ -201,15 +201,16 @@ approved plan; the worker does not present a plan or wait for approval.
    brief's stated reason and each control passes. An import or collection error does not count.
 3. Fence. Non-test source changes stay inside the slice's fence.
 4. Add nothing the brief or a decision does not name: a new lock, flag, retry, error code,
-   table or column is a design mismatch (rule 6). The repair slice records it as unrepaired
-   instead.
+   table or column is a design mismatch (rule 6). In the repair slice, leave that finding
+   unrepaired and give it an outcome instead.
 5. Allowed without asking: modify an existing test (keep what it asserts; declare a removal);
    proceed past a minor brief-to-code mismatch and record it; fix a defect inside the fence and
    record it. Carry a defect outside the fence to the repair slice, which follows its own brief.
    Open no ticket.
 6. Stop only for: a design mismatch with the plan; a decision reserved to the owner that
-   decisions.md does not answer; an action outside the grants; a defect this cohort introduced
-   that the repair slice cannot repair, when it would otherwise be a ticket candidate.
+   decisions.md does not answer; an action outside the grants; in the repair slice only,
+   a defect this cohort introduced that the slice cannot repair, when it would otherwise be a
+   ticket candidate. Put all of those in one halt, after the other findings have outcomes.
 7. Not stops: cache or temp-file denial (use the cache root); a stale local tracking ref (fetch);
    a review that cannot be dispatched with the requested settings when the review grant names
    a fallback (use it and record it). CI does not run on `cohort/<slug>`; the gates below are
@@ -304,7 +305,8 @@ governs where this plan differs from it.
 3. Preflight: every slice in `cohort.md` is settled or cut; integration head equals the last
    settled slice or descends from it only by
    recorded land commits; `main` contains the base.
-4. Cut: <none | revert commits for cut slices>; the repair slice is not cut.
+4. Cut: <none | revert commits for cut slices>; finished repairs of a cut repair slice stay, and its
+   open findings go to step 7.
 5. Draft landing pull request `cohort/<slug>` -> `main`; its body lists tickets, slices and the
    release classification.
 6. Full CI on the landing head, passing: rerun a failed job once, then test it at the base;
@@ -361,7 +363,7 @@ Tests red at start: <test — reason seen>
 Gates: <each gate — result>
 Mutations: <test — mutation — failure seen — restored>
 Mismatches and in-fence fixes: <or none>
-Carried to the repair slice: <finding — evidence — introduced by the cohort or older; or none>
+Carried to the repair slice: <finding, from the work or its review — evidence — introduced by the cohort or older; or none>
 Review: <host, model, effort requested/observed; outcome; record path> 
 Base defects: <or none>
 Outcomes (repair slice only):
@@ -451,6 +453,6 @@ Not verified: <or none>
 Landing pull request: <url> | Merge commit: <commit or not merged>
 Reviews: <whole-change, Azure, release>
 Release status: <status at the merged commit>
-Ticket candidates decided: <finding — ticket opened, or accepted by the owner; or none>
+Ticket candidates decided: <finding, from run or land — ticket opened, or accepted by the owner; or none>
 Tickets landed and awaiting a live smoke test: <ids>
 ```
