@@ -321,6 +321,8 @@ async def _until(condition):
 
 
 _MALFORMED_HEADER = f"--{BOUNDARY}\r\nno colon here\r\n\r\n".encode()
+_NAMELESS_PART = f"--{BOUNDARY}\r\nContent-Disposition: form-data\r\n\r\n".encode()
+_NAME_REQUIRED = 'The Content-Disposition header field "name" must be provided.'
 _OPEN_PART = _file_part(2, 2 * MIB)[:-MIB]
 
 
@@ -328,6 +330,7 @@ _OPEN_PART = _file_part(2, 2 * MIB)[:-MIB]
     ("tail", "files", "status", "code", "message"),
     [
         (_MALFORMED_HEADER, 2, 400, "http_error", "There was an error parsing the body"),
+        (_NAMELESS_PART, 2, 400, "http_error", _NAME_REQUIRED),
         (_OPEN_PART, 3, 422, "invalid_parameter", None),
         (b"", 2, 422, "invalid_parameter", None),
         (f"--{BOUNDARY}\r\n".encode(), 2, 422, "invalid_parameter", None),
@@ -335,6 +338,7 @@ _OPEN_PART = _file_part(2, 2 * MIB)[:-MIB]
     ],
     ids=[
         "malformed-header",
+        "nameless-part",
         "ends-inside-a-file",
         "ends-before-a-boundary",
         "ends-after-a-boundary",
