@@ -314,11 +314,7 @@ def test_update_always_pins_the_retry_limit() -> None:
     )
 
 
-@pytest.mark.parametrize(
-    "command,reads",
-    [("delete_vault", 1), ("reabstract", 1), ("recompute", 0), ("source_baseline", 0)],
-)
-def test_failure_log_fetch_names_the_container(command: str, reads: int) -> None:
+def test_failure_log_fetch_names_the_container() -> None:
     """The failure-path log fetch passes ``--container maintenance`` — the
     container name the maintenance-job module declares.
 
@@ -346,17 +342,23 @@ az() {
   fi
 }
 """
-    result = subprocess.run(
-        ["/bin/bash", "-ec", stub + failure_tail],
-        env={"PATH": "", "COMMAND": command, "MAINTENANCE_SUCCEEDED": "false"},
-        capture_output=True,
-        text=True,
-        timeout=10,
-        check=False,
-    )
-    assert result.returncode == 1, result
-    assert result.stdout.splitlines().count("console-read") == reads
-    assert ("azure-deployment.md" in result.stdout) is (reads == 0)
+    for command, reads in (
+        ("delete_vault", 1),
+        ("reabstract", 1),
+        ("recompute", 0),
+        ("source_baseline", 0),
+    ):
+        result = subprocess.run(
+            ["/bin/bash", "-ec", stub + failure_tail],
+            env={"PATH": "", "COMMAND": command, "MAINTENANCE_SUCCEEDED": "false"},
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
+        )
+        assert result.returncode == 1, (command, result)
+        assert result.stdout.splitlines().count("console-read") == reads, command
+        assert ("azure-deployment.md" in result.stdout) is (reads == 0), command
 
 
 def test_failure_path_dumps_the_execution_detail() -> None:

@@ -946,6 +946,11 @@ A PDF reported as `text recognition failed` keeps its earlier reading, does not
 count toward the cap and is selected again by the next run. So is a PDF ingested or
 recomputed while recognition failed, which its coverage names as
 `text_recognition_failed`. A file that recognition can never read fails every run.
+
+Run `recompute` before `migrate_vault`. The migration marks each document it examines
+as read by the current reader without refreshing its coverage, so `recompute` no longer
+selects that document. Use `recompute_pipeline` on one that was migrated first.
+
 A spent allowance or consumed embedding requires a new reason to authorize
 fresh work. A failed call alone does not establish exhaustion. The report
 counts generated abstracts separately from provider calls, including retries.
