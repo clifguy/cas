@@ -13,6 +13,7 @@ from sage.api.errors import (
 )
 from sage.models.enums import SourceType
 from sage.services.ingestion import _LOST_VECTOR_LIMITATIONS
+from tests.helpers.pipeline_wait import await_pipeline_idle
 from tests.sage.test_embedding_resend import _fail_on
 from tests.sage.test_mcp_profile_invariance import _write_office_file
 from tests.sage.test_mcp_profile_invariance import mpi_vault as mpi_vault
@@ -22,6 +23,7 @@ from tests.sage.test_processing_allowance import vault as vault
 from tests.sage.test_retained_copy import alter, remote, stored
 
 SPENT = "abstract_not_regenerated_allowance_spent"
+UNRECOGNIZED = "text_recognition_failed"
 
 
 def row(
@@ -42,8 +44,11 @@ def row(
         projected_at=when,
         processing_coverage=NS(
             inspection=NS(selection_summary=NS(selected_tokens=41)),
+            projection=NS(limitations=[issue] if issue == UNRECOGNIZED else []),
             abstraction_evidence=NS(limitations=[issue] if issue == SPENT else []),
-            passage_embeddings=NS(limitations=[issue] if issue and issue != SPENT else []),
+            passage_embeddings=NS(
+                limitations=[issue] if issue and issue not in (SPENT, UNRECOGNIZED) else []
+            ),
         ),
     )
 
@@ -98,9 +103,10 @@ async def test_the_selection():
         row("gone", life="archived"),
         row("today", when=datetime(2026, 12, 24, tzinfo=timezone.utc)),
         row("interrupted", "0.10.0", "abstraction_interrupted"),
+        row("unrecognized", "0.10.0", issue=UNRECOGNIZED),
     )
     docs = await select_documents(g, svc, {"pdf"}, date(2026, 12, 24))
-    assert [d.id for d in docs] == ["interrupted", "past", "failed"]
+    assert [d.id for d in docs] == ["interrupted", "past", "failed", "unrecognized"]
 
 
 async def test_a_preview_writes_nothing_and_states_the_cost(capsys):
@@ -408,3 +414,71 @@ async def test_a_kept_abstract_is_not_counted_as_generated(capsys):
     pair[1].recompute_pipeline = AsyncMock(return_value={"status": "recompute_pipeline_started"})
     assert await run(pair) == 1
     assert "generated=0" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("path", ["ingest", "recompute", "recovery"])
+@pytest.mark.parametrize("finds", [True, False])
+async def test_a_reading_stored_without_recognition_is_selected_until_it_works(
+    vault, shipped, tmp_path, capsys, monkeypatch, path, finds
+):
+    """The stored version is current, so only coverage says the pages can be tried again."""
+    from sage.maintenance.recompute_bulk import recompute_bulk
+    from sage.source_adapters import pdf_adapter as pdf
+    from tests.sage.test_pdf_mixed_pages import mixed
+
+    def fail(*args):
+        raise ValueError("recognizer refused")
+
+    def works(path, limit, pages=None):
+        read = pdf._extract_from_bytes(path.read_bytes(), path, limit)
+        if finds:
+            read.page_texts = [t or "recognized words" for t in read.page_texts]
+        return read
+
+    g, service = vault.graph_store, vault.ingestion
+
+    async def limitations(d):
+        doc = await g.get_document(d)
+        assert doc.adapter_version == pdf.PdfAdapter.VERSION
+        return doc.processing_coverage.projection.limitations
+
+    async def sweep():
+        code = await recompute_bulk(
+            graph_store=g,
+            ingestion_service=service,
+            source_types={"pdf"},
+            apply=True,
+            reason="reader",
+        )
+        return code, capsys.readouterr().out
+
+    monkeypatch.setattr(pdf, "_ocr_and_extract", fail if path == "ingest" else works)
+    d = await vault.ingest("mixed.pdf", mixed(tmp_path).read_bytes(), SourceType.PDF)
+    if path != "ingest":
+        assert UNRECOGNIZED not in await limitations(d)
+        monkeypatch.setattr(pdf, "_ocr_and_extract", fail)
+    if path == "recompute":
+        await service.recompute_pipeline(d, reprocessing_decision="again")
+        await await_pipeline_idle(g, d, service=service)
+    elif path == "recovery":
+        await service._open_allowances(d, "again")
+        await g.update_document(
+            d, {"pipeline_status": "projection_complete"}, processing_stage="indexing"
+        )
+        assert await service.recover_incomplete_documents() == 1
+        await await_pipeline_idle(g, d, service=service)
+    assert UNRECOGNIZED in await limitations(d)
+
+    code, out = await sweep()
+    assert code == 1 and "Selected=1" in out
+    assert f"{d} failed text recognition failed" in out
+
+    monkeypatch.setattr(pdf, "_ocr_and_extract", works)
+    code, out = await sweep()
+    assert code == 0 and "Selected=1" in out and "changed=1" in out
+    assert UNRECOGNIZED not in await limitations(d)
+    text = "\n".join(c.content for c in await vault.store.get_all_chunks(d))
+    assert ("recognized words" in text) is finds and "typed one" in text
+
+    code, out = await sweep()
+    assert code == 0 and "Selected=0" in out

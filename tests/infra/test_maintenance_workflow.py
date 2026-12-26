@@ -314,7 +314,11 @@ def test_update_always_pins_the_retry_limit() -> None:
     )
 
 
-def test_failure_log_fetch_names_the_container() -> None:
+@pytest.mark.parametrize(
+    "command,reads",
+    [("delete_vault", 1), ("reabstract", 1), ("recompute", 0), ("source_baseline", 0)],
+)
+def test_failure_log_fetch_names_the_container(command: str, reads: int) -> None:
     """The failure-path log fetch passes ``--container maintenance`` — the
     container name the maintenance-job module declares.
 
@@ -322,6 +326,9 @@ def test_failure_log_fetch_names_the_container() -> None:
     logs show`` invocation via ``_invocation``, so a comment elsewhere naming
     the container cannot satisfy it. Without the flag the fetch errors instead
     of resolving logs, hiding the diagnostics of a failed destructive run.
+
+    ``recompute`` and ``source_baseline`` list documents by id and end failed in
+    ordinary use, so their output is pointed to and never copied into this log.
     """
     run = _job_run_text(_maintenance_job(_load()))
     assert "az containerapp job logs show" in run, "a failed run must fetch recent logs"
@@ -341,14 +348,15 @@ az() {
 """
     result = subprocess.run(
         ["/bin/bash", "-ec", stub + failure_tail],
-        env={"PATH": "", "COMMAND": "delete_vault", "MAINTENANCE_SUCCEEDED": "false"},
+        env={"PATH": "", "COMMAND": command, "MAINTENANCE_SUCCEEDED": "false"},
         capture_output=True,
         text=True,
         timeout=10,
         check=False,
     )
     assert result.returncode == 1, result
-    assert result.stdout.splitlines().count("console-read") == 1
+    assert result.stdout.splitlines().count("console-read") == reads
+    assert ("azure-deployment.md" in result.stdout) is (reads == 0)
 
 
 def test_failure_path_dumps_the_execution_detail() -> None:

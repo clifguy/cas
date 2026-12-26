@@ -120,7 +120,10 @@ async def test_a_failed_recognition_keeps_the_typed_text(tmp_path, monkeypatch, 
         monkeypatch.setattr(pdf, "_ocr_and_extract", fail)
     result = await pdf.PdfAdapter().project(path)
     assert result.text == "typed one\n\ntyped three"
-    assert result.projection_limitations == ("pages_without_text: 2, 4",)
+    assert result.projection_limitations == (
+        "text_recognition_failed",
+        "pages_without_text: 2, 4",
+    )
     assert not any(t.startswith("pdf:ocr_") for t in result.metadata.get("adapter_tags", []))
     assert ("ocrmypdf" if missing else "recognizer refused") in caplog.text
 
@@ -154,18 +157,61 @@ async def test_a_recovered_page_forgets_where_its_headings_were(tmp_path):
     assert read.lines == {}
 
 
-async def test_startup_repair_does_not_record_a_failed_recognition(
+def recognizer(monkeypatch, gives):
+    """Make recognition fail, find nothing, or give the unread pages ``gives``."""
+
+    def recognize(path, limit, pages=None):
+        if gives is None:
+            raise ValueError("recognizer refused")
+        read = pdf._extract_from_bytes(path.read_bytes(), path, limit)
+        read.page_texts = [t or gives for t in read.page_texts]
+        return read
+
+    monkeypatch.setattr(pdf, "_ocr_and_extract", recognize)
+
+
+async def test_the_migration_tries_a_failed_recognition_again(
     vault, shipped, tmp_path, monkeypatch
 ):
-    """The older version is what keeps the document selected for a new reading."""
-
-    def fail(*args):
-        raise ValueError("recognizer refused")
-
-    monkeypatch.setattr(pdf, "_ocr_and_extract", fail)
+    """A failure of the moment is reported on every run and never settles the document."""
+    recognizer(monkeypatch, None)
     d = await vault.ingest("mixed.pdf", mixed(tmp_path).read_bytes(), SourceType.PDF)
-    g = vault.graph_store
+    g, service = vault.graph_store, vault.ingestion
     await g.update_document(d, {"adapter_version": "0.5.0"})
-    await vault.ingestion.store_text_before_first_heading()
+    for _ in range(2):
+        assert await service.store_text_before_first_heading() == (
+            0,
+            [(d, "text recognition failed")],
+        )
+    assert (await g.get_document(d)).adapter_version == "0.5.0"
+    assert d not in await g.reprojection_skips()
+    recognizer(monkeypatch, "")
+    assert (await service.store_text_before_first_heading())[1] == []
+    assert (await g.get_document(d)).adapter_version == pdf.PdfAdapter.VERSION
+
+
+async def test_the_migration_leaves_newly_recognized_text_to_a_recompute(
+    vault, shipped, tmp_path, monkeypatch
+):
+    """It keeps the abstract, which must not go on describing the typed pages alone."""
+    recognizer(monkeypatch, None)
+    d = await vault.ingest("mixed.pdf", mixed(tmp_path).read_bytes(), SourceType.PDF)
+    g, service = vault.graph_store, vault.ingestion
+    await g.update_document(d, {"adapter_version": "0.5.0"})
+    before = await vault.store.get_all_chunks(d)
+    recognizer(monkeypatch, "recognized words")
+    rewritten, left = await service.store_text_before_first_heading()
+    assert rewritten == 0 and [i for i, _ in left] == [d] and "recompute_pipeline" in left[0][1]
+    assert await vault.store.get_all_chunks(d) == before
     assert (await g.get_document(d)).adapter_version == "0.5.0"
     assert (await g.reprojection_skips())[d] == pdf.PdfAdapter.VERSION
+
+
+async def test_only_text_added_beside_typed_pages_is_marked_as_added(tmp_path, monkeypatch):
+    """A scan's whole text always came from recognition, so an old reading has it already."""
+    recognizer(monkeypatch, "recognized words")
+    added = await pdf.PdfAdapter().project(mixed(tmp_path))
+    whole = await pdf.PdfAdapter().project(_scan(tmp_path / "whole.pdf"))
+    assert "recognized words" in added.text and "recognized words" in whole.text
+    assert added.metadata["recognized_beside_text"] is True
+    assert whole.metadata["recognized_beside_text"] is False
