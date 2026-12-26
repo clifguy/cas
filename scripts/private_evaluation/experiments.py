@@ -4,10 +4,8 @@ from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
-from pathlib import Path
 from typing import Any
 
-from .cache import CacheIdentity, VectorCache
 from .evidence import QueryLog
 from .refusals import Reason, Refused
 from .settings import Settings
@@ -22,34 +20,6 @@ class RunContext:
     source: SourceReader
     server: DisposableServer
     log: QueryLog
-    cache_directory: Path
-
-    def open_cache(self, dimension: int) -> VectorCache:
-        """Open this owner's cache for the configured model."""
-        if self.settings.model is None:
-            raise Refused(Reason.EXPERIMENT_INPUT)
-        identity = CacheIdentity(
-            self.settings.owner,
-            self.settings.deployment,
-            self.settings.vault,
-            self.settings.model.name,
-            self.settings.model.revision,
-            dimension,
-        )
-        return VectorCache(self.cache_directory / identity.filename, identity)
-
-
-@dataclass(frozen=True)
-class Experiment:
-    """``name``, ``description`` and ``metrics`` are public and exportable.
-
-    They must be literal text in the source. Never build them from a run.
-    """
-
-    name: str
-    description: str
-    metrics: tuple[str, ...]
-    run: Callable[[RunContext], Awaitable[None]]
 
 
 async def check_population(context: RunContext) -> None:
@@ -86,11 +56,7 @@ async def check_population(context: RunContext) -> None:
                 context.log.scored(query["id"], found)
 
 
-REGISTRY: dict[str, Experiment] = {
-    "population-check": Experiment(
-        name="population-check",
-        description="Checks that every judged target belongs to the selected population.",
-        metrics=("target_present",),
-        run=check_population,
-    )
+#: The names a run's settings may use.
+REGISTRY: dict[str, Callable[[RunContext], Awaitable[None]]] = {
+    "population-check": check_population,
 }

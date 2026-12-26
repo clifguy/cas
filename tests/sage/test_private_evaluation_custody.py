@@ -1,4 +1,4 @@
-"""Private directories, owner binding and exclusive files."""
+"""Private directories and exclusive files."""
 
 from __future__ import annotations
 
@@ -135,8 +135,8 @@ def test_folders_inside_an_output_cannot_be_redirected(base: Path, pair: tuple[P
     output = pair[1]
     made = custody.private_folder(output, "runs")
     assert custody.private_folder(output, "runs") == made == output / "runs"
-    (output / "cache").symlink_to(private_directory(base / "elsewhere"))
-    assert refusal(lambda: custody.private_folder(output, "cache")) is Reason.ROOT_PATH
+    (output / "other").symlink_to(private_directory(base / "elsewhere"))
+    assert refusal(lambda: custody.private_folder(output, "other")) is Reason.ROOT_PATH
     made.chmod(0o755)
     assert refusal(lambda: custody.private_folder(output, "runs")) is Reason.ROOT_ACCESS
 
@@ -199,25 +199,6 @@ def test_new_files_are_private_and_never_replaced(base: Path) -> None:
     with pytest.raises(FileExistsError):
         custody.write_new(path, b"second")
     assert path.read_bytes() == b"first"
-
-
-def test_output_belongs_to_one_owner_and_deployment(pair: tuple[Path, Path]) -> None:
-    output = pair[1]
-    custody.bind_owner(output, "one", "here")
-    marker = (output / "owner.json").read_bytes()
-    custody.bind_owner(output, "one", "here")
-    for other in (("two", "here"), ("one", "there")):
-        assert refusal(lambda other=other: custody.bind_owner(output, *other)) is (
-            Reason.OWNER_MISMATCH
-        )
-    assert (output / "owner.json").read_bytes() == marker
-
-
-def test_first_use_requires_an_empty_output(pair: tuple[Path, Path]) -> None:
-    output = pair[1]
-    (output / "leftover").symlink_to(output / "missing")
-    assert refusal(lambda: custody.bind_owner(output, "one", "here")) is Reason.OUTPUT_OCCUPIED
-    assert not (output / "owner.json").exists()
 
 
 def test_only_one_command_uses_an_output_at_a_time(pair: tuple[Path, Path]) -> None:

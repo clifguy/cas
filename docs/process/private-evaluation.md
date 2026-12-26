@@ -1,8 +1,9 @@
 # Private evaluation runs
 
-Use this to run an evaluation on your own SAGE vault while your documents,
-settings, credentials and results stay in directories only you control. Several
-owners can run the same software without sharing any of them.
+Use this to run a retrieval experiment on a real SAGE vault and be able to trust the
+result. Every query sees the same unchanging data, the settings are fixed before the
+run, and the evidence records what ran and on what. A run cannot change the vault, and
+your documents, settings and results stay in directories only you can read.
 
 The software supplies the boundary. The measurement is an *experiment* registered
 in `scripts/private_evaluation/experiments.py`. The built-in `population-check`
@@ -31,18 +32,8 @@ Keep both out of folders that a cloud service synchronizes. The software cannot
 detect those. Keep the output path short: a database socket is created below it,
 and operating systems limit the length of a socket's path.
 
-The output belongs to one owner and one deployment, recorded in `owner.json` by the
-first approved command that uses it. Reuse the same output for later runs. Use a
-different one for another owner or deployment. If you approved the wrong name and
-the output holds no evidence yet, start again with a new output directory.
-
-| Output entry | Contents |
-|---|---|
-| `owner.json` | The owner and deployment this directory belongs to |
-| `runs/<name>/` | One run: copied inputs, evidence, manifest, diagnostics |
-| `history/<name>/` | Earlier evidence, copied unchanged |
-| `cache/` | Vector caches, one for each vault, model, revision and size |
-| `exports/<name>/` | Export candidates and their authorizations |
+Reuse the same output for later runs. Each run gets its own directory in `runs/`.
+Nothing else is written there, and no command publishes a result.
 
 ## 2. Create a login that can only read
 
@@ -83,8 +74,6 @@ Every file in the input directory needs mode `0600`.
 ```json
 {
   "format": 1,
-  "owner": "Example Owner",
-  "deployment": "example-workstation",
   "source": {
     "host": "localhost",
     "port": 5432,
@@ -128,7 +117,7 @@ hashed.
 Read both files, then record your approval:
 
 ```sh
-python -m scripts.private_evaluation approve "$HOME/evaluation-input" --reviewer "Example Owner"
+python -m scripts.private_evaluation approve "$HOME/evaluation-input" "Example Reviewer"
 ```
 
 This writes `approval.json` with the reviewer, the time, and a digest of each file.
@@ -166,9 +155,8 @@ The run's name is its directory under `runs/`. A finished run contains:
 | `diagnostics.log` | Everything the run printed. Not covered by a digest |
 
 A run without a valid `complete.json` is not evidence. `verify` recomputes the
-digests and says whether the evidence is a fresh run or a historical copy. It
-detects damage and accidental edits. It does not detect someone who rewrites both
-the evidence and its record.
+digests. It detects damage and accidental edits. It does not detect someone who
+rewrites both the evidence and its record.
 
 Private evaluation refuses to run on a hosted CI runner, where logs and artifacts
 can be public.
@@ -196,60 +184,11 @@ If a new server reports that it cannot create shared memory, earlier servers wer
 probably killed and left segments behind. `ipcs -m` lists them. Restarting the
 computer clears them.
 
-## 7. Bring in earlier evidence
+## 7. Add an experiment
 
-Put the earlier files in a private directory of their own (§1), then run:
-
-```sh
-python -m scripts.private_evaluation import-history "$HOME/evaluation-input" "$HOME/old-evidence" "$HOME/evaluation-output"
-```
-
-The input directory needs its current approval (§4), because the copy is stored under
-the owner it names. The files are copied byte for byte, original approvals included, and the originals
-are left alone. The copy is always labelled historical. It cannot become a fresh run
-or be exported.
-
-Caches are not converted or imported. A run builds its own for each owner, vault,
-model, revision and size. If one is refused as damaged, delete that file and the next
-run builds it again.
-
-## 8. Export
-
-Nothing leaves the output directory unless you release it, and only text fixed in
-the source code can be released: an experiment's name, description and metric names.
-Scores, counts, queries and document details cannot be exported.
-
-1. Prepare a candidate from a verified fresh run:
-
-   ```sh
-   python -m scripts.private_evaluation export-candidate "$HOME/evaluation-output" <run name>
-   ```
-
-2. Read `exports/<name>/candidate.json`. To release it, write
-   `authorization.json` beside it with mode `0600`:
-
-   ```json
-   {
-     "authorized_by": "Example Owner",
-     "authorized_at": "2026-01-01T12:00:00Z",
-     "candidate_sha256": "<output of shasum -a 256 candidate.json>"
-   }
-   ```
-
-3. Release it to a new file:
-
-   ```sh
-   python -m scripts.private_evaluation export-release "$HOME/evaluation-output" <export name> "$HOME/example-export.json"
-   ```
-
-The command writes that one file and uploads nothing.
-
-## 9. Add an experiment
-
-Register an `Experiment` with literal text for its name, description and metrics,
-because those are exportable. Its function receives a `RunContext`, reads through
-`context.source`, writes through `context.server`, and records exactly one outcome
-for each query in `context.log`. Use `context.open_cache` for vectors.
+Write an asynchronous function and add it to `REGISTRY` under the name that settings
+will use. It receives a `RunContext`, reads through `context.source`, writes through
+`context.server`, and records exactly one outcome for each query in `context.log`.
 
 A vault configuration read from the source can name the live vault's directories.
 Replace those paths before using it with SAGE code in a run.
@@ -257,13 +196,13 @@ Replace those paths before using it with SAGE code in a run.
 Experiments are trusted code. The boundary prevents mistakes, such as writing to the
 source or printing a query. It is not a sandbox against hostile code.
 
-## 10. What this does not protect
+## 8. What this does not protect
 
 - Other programs running under your account, and administrators of the machine, can
   read everything here.
 - Backups and file-system snapshots can keep copies of private files, including the
   disposable server's data after it is deleted.
-- Nothing is deleted on a schedule. Remove old runs and caches yourself.
+- Nothing is deleted on a schedule. Remove old runs yourself.
 - The source's own logs may record the queries an experiment sends.
 - A model provider receives whatever an experiment sends to it. Model downloads are
   switched off during a run, but other network access is not blocked.

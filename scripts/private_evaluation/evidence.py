@@ -102,25 +102,21 @@ def software() -> dict[str, Any]:
     }
 
 
-def _inventory(folder: Path) -> dict[str, str]:
-    """Digest every file below a folder, refusing anything but ordinary files."""
+def _recorded(folder: Path) -> dict[str, str]:
+    """Digest every evidence file, refusing anything but ordinary files."""
     found = {}
     for path in sorted(folder.rglob("*")):
         if path.is_symlink() or not (path.is_dir() or path.is_file()):
             raise Refused(Reason.EVIDENCE_CHANGED)
-        if path.is_file():
-            found[path.relative_to(folder).as_posix()] = digest(path.read_bytes())
+        name = path.relative_to(folder).as_posix()
+        if path.is_file() and name not in _UNRECORDED:
+            found[name] = digest(path.read_bytes())
     return found
 
 
-def _recorded(folder: Path) -> dict[str, str]:
-    return {k: v for k, v in _inventory(folder).items() if k not in _UNRECORDED}
-
-
 def complete(folder: Path, now: datetime) -> None:
-    """Mark a fresh run finished. Written last, so its absence means unfinished."""
+    """Mark a run finished. Written last, so its absence means unfinished."""
     record = {
-        "mode": "fresh",
         "finished_at": now.isoformat(),
         "files": _recorded(folder),
         "not_recorded": sorted(_UNRECORDED),
@@ -128,48 +124,14 @@ def complete(folder: Path, now: datetime) -> None:
     write_new(folder / "complete.json", encode(record))
 
 
-def verify(folder: Path) -> str:
-    """Return ``fresh`` or ``historical_reuse`` once the stored files still match."""
+def verify(folder: Path) -> None:
+    """Refuse a run that did not complete or whose files no longer match."""
+    if not os.path.lexists(folder / "complete.json"):
+        raise Refused(Reason.INCOMPLETE)
     root = open_root(folder)
     try:
-        if os.path.lexists(folder / "record.json"):
-            record, mode = strict_json(read_private(root, "record.json")), "historical_reuse"
-            found = _inventory(folder / "files")
-        elif os.path.lexists(folder / "complete.json"):
-            record, mode = strict_json(read_private(root, "complete.json")), "fresh"
-            found = _recorded(folder)
-        else:
-            raise Refused(Reason.INCOMPLETE)
+        record = strict_json(read_private(root, "complete.json"))
     finally:
         os.close(root)
-    if record.get("mode") != mode or record.get("files") != found:
+    if record.get("files") != _recorded(folder):
         raise Refused(Reason.EVIDENCE_CHANGED)
-    return mode
-
-
-def import_history(archive: Path, target: Path, now: datetime) -> None:
-    """Copy earlier evidence byte for byte, labelled as reuse and nothing more."""
-    os.close(open_root(archive))
-    paths = sorted(archive.rglob("*"))
-    if any(p.is_symlink() or not (p.is_dir() or p.is_file()) for p in paths):
-        raise Refused(Reason.INPUT_FILE)
-    target.mkdir(mode=0o700)
-    copy = target / "files"
-    copy.mkdir(mode=0o700)
-    files = {}
-    for path in paths:
-        relative = path.relative_to(archive)
-        if path.is_dir():
-            (copy / relative).mkdir(mode=0o700)
-            continue
-        data = path.read_bytes()
-        files[relative.as_posix()] = digest(data)
-        write_new(copy / relative, data, 0o400)
-    if not files:
-        raise Refused(Reason.INPUT_MISSING)
-    if _inventory(archive) != files or _inventory(copy) != files:
-        raise Refused(Reason.INPUT_CHANGED)
-    write_new(
-        target / "record.json",
-        encode({"mode": "historical_reuse", "imported_at": now.isoformat(), "files": files}),
-    )

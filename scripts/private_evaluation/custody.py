@@ -114,9 +114,9 @@ def read_private(root: int, name: str) -> bytes:
         return handle.read()
 
 
-def write_new(path: Path, data: bytes, mode: int = 0o600) -> None:
+def write_new(path: Path, data: bytes) -> None:
     """Create a file. An existing one, or a link in its place, is an error."""
-    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, mode)
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
     with os.fdopen(fd, "wb") as handle:
         handle.write(data)
         handle.flush()
@@ -129,22 +129,6 @@ def lock(root: int) -> None:
         fcntl.flock(root, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except BlockingIOError as exc:
         raise Refused(Reason.OUTPUT_BUSY) from exc
-
-
-def bind_owner(output: Path, owner: str, deployment: str) -> None:
-    """Give an empty output to one owner and deployment, then hold it to them."""
-    marker = encode({"format": 1, "owner": owner, "deployment": deployment})
-    path = output / "owner.json"
-    if not os.path.lexists(path):
-        if any(output.iterdir()):
-            raise Refused(Reason.OUTPUT_OCCUPIED)
-        write_new(path, marker)
-    root = os.open(output, os.O_RDONLY | os.O_DIRECTORY)
-    try:
-        if read_private(root, "owner.json") != marker:
-            raise Refused(Reason.OWNER_MISMATCH)
-    finally:
-        os.close(root)
 
 
 def private_environment(before: Mapping[str, str], run: Path) -> dict[str, str]:
@@ -163,7 +147,6 @@ def private_environment(before: Mapping[str, str], run: Path) -> dict[str, str]:
         "HOME": scratch,
         "SAGE_VAULT_ROOT": f"{scratch}/vaults",
         "TMPDIR": scratch,
-        "SQLITE_TMPDIR": scratch,
         "PGHOST": str(run / "pg"),
         "SAGE_CONFIG_PATH": str(run / "stack-config.yaml"),
         "HF_HUB_OFFLINE": "1",

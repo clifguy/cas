@@ -14,9 +14,7 @@ class Reason(Enum):
     ROOT_CHANGED = "a private directory changed while it was being opened"
     ROOTS_OVERLAP = "the private directories must be separate and not nested"
     CHECKOUT = "a private directory must be outside every Git repository"
-    OUTPUT_OCCUPIED = "a new output directory must be empty"
     OUTPUT_BUSY = "another command is using this output directory"
-    OWNER_MISMATCH = "this output directory belongs to another owner or deployment"
     INPUT_MISSING = "a required private file is missing"
     INPUT_FILE = "a private file must be an ordinary file of yours with mode 0600"
     INPUT_CHANGED = "a private input changed during the command"
@@ -51,12 +49,7 @@ class Reason(Enum):
     EVIDENCE_CHANGED = "stored evidence does not match its record"
     INCOMPLETE = "the run did not complete"
     ALREADY_FINISHED = "the run has already finished"
-    UNKNOWN_RUN = "there is no such run or record"
-    CACHE_MISMATCH = "the cache belongs to another owner, source or model"
-    CACHE_VECTOR = "a vector has the wrong size or a value that is not finite"
-    EXPORT_UNAUTHORIZED = "the export is not authorized"
-    EXPORT_VOCABULARY = "the export contains something outside the fixed vocabulary"
-    EXPORT_DESTINATION = "the export destination must be an absolute path outside the output"
+    UNKNOWN_RUN = "there is no such run"
     HOSTED_RUNNER = "private evaluation does not run on a hosted CI runner"
 
 

@@ -19,7 +19,7 @@ from typing import Any, NoReturn
 
 import yaml
 
-from . import custody, evidence, export, interruption, storage
+from . import custody, evidence, interruption, storage
 from .experiments import REGISTRY, RunContext
 from .interruption import Interrupted
 from .refusals import Reason, Refused
@@ -54,18 +54,12 @@ def _output(path: Path) -> Iterator[Path]:
         os.close(root)
 
 
-def _existing(output: Path, kinds: tuple[str, ...], name: str) -> Path:
-    if _NAME.fullmatch(name):
-        for kind in kinds:
-            found = output / kind / name
-            if found.is_dir():
-                custody.check_root(found)
-                return found
-    raise Refused(Reason.UNKNOWN_RUN)
-
-
-def _new_folder(output: Path, kind: str) -> Path:
-    return custody.private_folder(output, kind) / _new_name()
+def _existing(output: Path, name: str) -> Path:
+    folder = output / "runs" / name
+    if not _NAME.fullmatch(name) or not folder.is_dir():
+        raise Refused(Reason.UNKNOWN_RUN)
+    custody.check_root(folder)
+    return folder
 
 
 def _read_inputs(root: int, names: tuple[str, ...]) -> dict[str, bytes]:
@@ -87,18 +81,17 @@ async def _evaluate(
     experiment = REGISTRY.get(settings.experiment)
     if experiment is None:
         raise Refused(Reason.UNKNOWN_EXPERIMENT)
-    cache = custody.private_folder(folder.parent.parent, "cache")
     async with storage.open_source(settings, password) as source:
         with interruption.allowed():
             population = await storage.resolve_population(source, settings)
         async with storage.disposable_server(settings.postgres_bin, folder / "pg") as server:
             with evidence.QueryLog(folder / "queries.jsonl", [q["id"] for q in queries]) as log:
-                context = RunContext(settings, queries, population, source, server, log, cache)
+                context = RunContext(settings, queries, population, source, server, log)
                 with interruption.allowed():
-                    await experiment.run(context)
+                    await experiment(context)
                 outcomes = log.finish()
     return {
-        "experiment": experiment.name,
+        "experiment": settings.experiment,
         "model": None if settings.model is None else asdict(settings.model),
         "outcomes": outcomes,
         "source": {
@@ -131,7 +124,6 @@ def _run_inside(folder: Path, source: int, inputs: dict[str, bytes]) -> None:
     shutil.rmtree(folder / "tmp")
     manifest = result | {
         "format": 1,
-        "mode": "fresh",
         "started_at": started.isoformat(),
         "finished_at": _now().isoformat(),
         "inputs": {name: custody.digest(data) for name, data in inputs.items()},
@@ -144,23 +136,16 @@ def _run_inside(folder: Path, source: int, inputs: dict[str, bytes]) -> None:
     evidence.complete(folder, _now())
 
 
-def _approved_inputs(source: int) -> dict[str, bytes]:
-    """Read the inputs and refuse them unless the approval covers them exactly."""
-    inputs = _read_inputs(source, _INPUTS)
-    check_approval(inputs["approval.json"], inputs["settings.json"], inputs["queries.json"], _now())
-    return inputs
-
-
 def _run(source_path: Path, output_path: Path) -> str:
     custody.check_roots(source_path, output_path)
     source = custody.open_root(source_path)
     with _output(output_path) as output:
-        # Approved first, so that a mistake nobody approved cannot claim the output.
-        inputs = _approved_inputs(source)
-        settings = parse_settings(inputs["settings.json"])
+        inputs = _read_inputs(source, _INPUTS)
+        check_approval(
+            inputs["approval.json"], inputs["settings.json"], inputs["queries.json"], _now()
+        )
         interruption.install()
-        custody.bind_owner(output, settings.owner, settings.deployment)
-        folder = _new_folder(output, "runs")
+        folder = custody.private_folder(output, "runs") / _new_name()
         folder.mkdir(mode=0o700)
         os.chdir(folder)
         terminal = custody.redirect_output(folder / "diagnostics.log")
@@ -211,17 +196,14 @@ def _approve(source_path: Path, reviewer: str) -> str:
 
 def _verify(path: Path, name: str) -> str:
     with _output(path) as output:
-        mode = evidence.verify(_existing(output, ("runs", "history"), name))
-    return {
-        "fresh": "Verified: fresh run.",
-        "historical_reuse": "Verified: historical reuse, not a fresh run.",
-    }[mode]
+        evidence.verify(_existing(output, name))
+    return "Verified: the run is complete and unchanged."
 
 
 def _recover(path: Path, name: str) -> str:
     # The lock is what proves the run's own process is gone.
     with _output(path) as output:
-        folder = _existing(output, ("runs",), name)
+        folder = _existing(output, name)
         if os.path.lexists(folder / "complete.json"):
             raise Refused(Reason.ALREADY_FINISHED)
         storage.stop_abandoned(folder / "pg")
@@ -232,37 +214,6 @@ def _recover(path: Path, name: str) -> str:
     return "Recovered: the run is abandoned."
 
 
-def _import_history(source_path: Path, archive: Path, path: Path) -> str:
-    for first, second in ((source_path, path), (archive, path)):
-        custody.check_roots(first, second)
-    source = custody.open_root(source_path)
-    settings = parse_settings(_approved_inputs(source)["settings.json"])
-    with _output(path) as output:
-        custody.bind_owner(output, settings.owner, settings.deployment)
-        evidence.import_history(archive, _new_folder(output, "history"), _now())
-    return "Imported as historical evidence."
-
-
-def _export_candidate(path: Path, name: str) -> str:
-    with _output(path) as output:
-        run = _existing(output, ("runs",), name)
-        evidence.verify(run)
-        export.prepare(run, _new_folder(output, "exports"))
-    return "Export candidate ready for the owner's review."
-
-
-def _export_release(path: Path, name: str, destination: Path) -> str:
-    with _output(path) as output:
-        folder = _existing(output, ("exports",), name)
-        parent = destination.parent.resolve()
-        if not destination.is_absolute() or any(
-            output.samefile(each) for each in (parent, *parent.parents)
-        ):
-            raise Refused(Reason.EXPORT_DESTINATION)
-        export.release(folder, destination, _now())
-    return "Export written. Nothing was uploaded."
-
-
 _ENVIRONMENT = dict(os.environ)
 
 
@@ -270,36 +221,16 @@ def _parser() -> argparse.ArgumentParser:
     parser = _Parser(prog="python -m scripts.private_evaluation", description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
 
-    def add(name: str, action: Callable[..., str], text: str, /, **arguments: type) -> None:
+    def add(name: str, action: Callable[..., str], text: str, **arguments: type) -> None:
         command = commands.add_parser(name, help=text, description=text)
         for argument, kind in arguments.items():
             command.add_argument(argument, type=kind)
         command.set_defaults(action=action, names=tuple(arguments))
 
+    add("approve", _approve, "Approve the settings and queries.", input=Path, reviewer=str)
     add("run", _run, "Run the approved experiment.", input=Path, output=Path)
-    add("verify", _verify, "Check that stored evidence is intact.", output=Path, name=str)
-    add("recover", _recover, "Clean up after a killed run.", output=Path, name=str)
-    add(
-        "import-history",
-        _import_history,
-        "Copy earlier evidence, labelled as reuse.",
-        input=Path,
-        archive=Path,
-        output=Path,
-    )
-    add("export-candidate", _export_candidate, "Prepare an export.", output=Path, name=str)
-    add(
-        "export-release",
-        _export_release,
-        "Write an authorized export.",
-        output=Path,
-        name=str,
-        destination=Path,
-    )
-    approve = commands.add_parser("approve", help="Approve the current settings and queries.")
-    approve.add_argument("input", type=Path)
-    approve.add_argument("--reviewer", required=True)
-    approve.set_defaults(action=_approve, names=("input", "reviewer"))
+    add("verify", _verify, "Check that a run is intact.", output=Path, run=str)
+    add("recover", _recover, "Clean up after a killed run.", output=Path, run=str)
     return parser
 
 

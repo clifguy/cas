@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import json
 import re
-from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -17,8 +16,6 @@ from .refusals import Reason, Refused
 
 _FIELDS = {
     "format",
-    "owner",
-    "deployment",
     "source",
     "vault",
     "lifecycle_states",
@@ -74,8 +71,6 @@ class Model:
 
 @dataclass(frozen=True)
 class Settings:
-    owner: str
-    deployment: str
     source: Source
     vault: str
     lifecycle_states: tuple[str, ...]
@@ -157,7 +152,7 @@ def parse_settings(raw: bytes) -> Settings:
     if (
         type(value["format"]) is not int
         or value["format"] != 1
-        or not all(_text(value[k]) for k in ("owner", "deployment", "experiment"))
+        or not _text(value["experiment"])
         or not _names(value["lifecycle_states"])
         or not (population == "all" or _names(population))
         or not isinstance(value["parameters"], dict)
@@ -174,8 +169,6 @@ def parse_settings(raw: bytes) -> Settings:
     ):
         raise Refused(Reason.SETTINGS_VALUE)
     return Settings(
-        owner=value["owner"],
-        deployment=value["deployment"],
         source=source,
         vault=value["vault"],
         lifecycle_states=tuple(value["lifecycle_states"]),
@@ -215,25 +208,20 @@ def new_approval(reviewer: str, settings: bytes, queries: bytes, now: datetime) 
     )
 
 
-def check_signature(record: Mapping[str, Any], who: str, when: str, now: datetime) -> None:
-    """Check a named person and a UTC time that has already passed."""
-    if not _text(record[who]):
+def check_approval(raw: bytes, settings: bytes, queries: bytes, now: datetime) -> None:
+    record = strict_json(raw)
+    if set(record) != _APPROVAL_FIELDS:
+        raise Refused(Reason.APPROVAL_FIELDS)
+    if not _text(record["approved_by"]):
         raise Refused(Reason.APPROVAL_REVIEWER)
     try:
-        moment = datetime.fromisoformat(record[when])
+        moment = datetime.fromisoformat(record["approved_at"])
     except (TypeError, ValueError) as exc:
         raise Refused(Reason.APPROVAL_TIME) from exc
     if moment.utcoffset() != timedelta(0):
         raise Refused(Reason.APPROVAL_TIMEZONE)
     if moment > now:
         raise Refused(Reason.APPROVAL_FUTURE)
-
-
-def check_approval(raw: bytes, settings: bytes, queries: bytes, now: datetime) -> None:
-    record = strict_json(raw)
-    if set(record) != _APPROVAL_FIELDS:
-        raise Refused(Reason.APPROVAL_FIELDS)
-    check_signature(record, "approved_by", "approved_at", now)
     if (record["settings_sha256"], record["queries_sha256"]) != (
         digest(settings),
         digest(queries),

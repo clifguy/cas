@@ -31,8 +31,7 @@ ROOT = Path(__file__).resolve().parents[2]
 
 #: Planted in every private input. None may appear outside the output root.
 SENTINELS = {
-    "owner": "zz-owner-heron",
-    "deployment": "zz-deployment-marsh",
+    "reviewer": "zz-reviewer-heron",
     "query": "zz-query-lantern",
     "title": "zz-title-harbor",
     "password": "zz-password-granite",
@@ -73,8 +72,6 @@ def short_directory() -> Iterator[Path]:
 def settings(**changes: Any) -> dict[str, Any]:
     value: dict[str, Any] = {
         "format": 1,
-        "owner": SENTINELS["owner"],
-        "deployment": SENTINELS["deployment"],
         "source": {
             "host": "localhost",
             "port": 5432,
@@ -214,7 +211,7 @@ def invented_source(dsn: str) -> Iterator[InventedSource]:
 
 def _register() -> None:
     from scripts.private_evaluation import experiments
-    from scripts.private_evaluation.experiments import Experiment, RunContext
+    from scripts.private_evaluation.experiments import RunContext
 
     async def crash(context: RunContext) -> None:
         os.write(2, SENTINELS["crash"].encode())
@@ -338,9 +335,7 @@ def _register() -> None:
         steady,
         stubborn,
     ):
-        experiments.REGISTRY[run.__name__] = Experiment(
-            name=run.__name__, description="Test only.", metrics=(), run=run
-        )
+        experiments.REGISTRY[run.__name__] = run
 
 
 if __name__ == "__main__":

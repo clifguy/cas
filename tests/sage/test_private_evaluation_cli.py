@@ -53,7 +53,7 @@ class Workspace:
         self.config.update(changes)
         put(self.source / "settings.json", self.config)
         (self.source / "approval.json").unlink(missing_ok=True)
-        done = self.call("approve", self.source, "--reviewer", "Reviewer")
+        done = self.call("approve", self.source, SENTINELS["reviewer"])
         assert done.returncode == 0, done.stderr
 
     def run(self) -> subprocess.CompletedProcess[str]:
@@ -101,7 +101,10 @@ def test_full_run_is_verifiable_and_contained(work: Workspace) -> None:
     assert done.returncode == 0, (folder / "diagnostics.log").read_text()
     assert (done.stdout, done.stderr) == ("", "Private evaluation completed.\n")
     checked = work.call("verify", work.output, folder.name)
-    assert (checked.returncode, checked.stdout) == (0, "Verified: fresh run.\n")
+    assert (checked.returncode, checked.stdout) == (
+        0,
+        "Verified: the run is complete and unchanged.\n",
+    )
     work.assert_contained(done, checked)
 
     rows = [json.loads(line) for line in (folder / "queries.jsonl").read_text().splitlines()]
@@ -110,7 +113,7 @@ def test_full_run_is_verifiable_and_contained(work: Workspace) -> None:
         ("q2", "excluded", "target_outside_population"),
     ]
     manifest = json.loads((folder / "manifest.json").read_text())
-    assert manifest["mode"] == "fresh"
+    assert manifest["experiment"] == "population-check"
     assert [d["id"] for d in manifest["source"]["documents"]] == [
         "00000001_alpha",
         "00000002_beta",
@@ -180,6 +183,7 @@ def test_stale_approval_is_refused_before_connecting(work: Workspace) -> None:
     put(work.source / "settings.json", work.config)
     done = work.run()
     assert done.stderr == f"Refused: {Reason.APPROVAL_STALE.value}\n"
+    assert not list(work.output.iterdir())
     work.assert_contained(done)
 
 
@@ -220,18 +224,9 @@ def test_password_file_reaches_the_source_connection(
         assert seen.pop() == expected
 
 
-def test_another_owner_cannot_use_the_output(work: Workspace) -> None:
-    assert work.run().returncode == 0
-    before = sorted(work.output.rglob("*"))
-    work.approve(owner="zz-another")
-    done = work.run()
-    assert done.stderr == f"Refused: {Reason.OWNER_MISMATCH.value}\n"
-    assert sorted(work.output.rglob("*")) == before
-
-
 def test_approval_is_never_replaced(work: Workspace) -> None:
     before = (work.source / "approval.json").read_bytes()
-    done = work.call("approve", work.source, "--reviewer", "Second")
+    done = work.call("approve", work.source, "Second")
     assert done.returncode == 1
     assert (work.source / "approval.json").read_bytes() == before
 
@@ -328,17 +323,6 @@ def test_run_requires_separate_directories(work: Workspace) -> None:
     assert done.stderr == f"Refused: {Reason.ROOTS_OVERLAP.value}\n"
 
 
-def test_unapproved_settings_cannot_claim_an_output(work: Workspace) -> None:
-    archive = private_directory(work.base / "archive")
-    put(archive / "results.json", {})
-    put(work.source / "settings.json", work.config | {"owner": "zz-mistake"})
-    for done in (work.run(), work.call("import-history", work.source, archive, work.output)):
-        assert done.stderr == f"Refused: {Reason.APPROVAL_STALE.value}\n"
-    assert not list(work.output.iterdir())
-    work.approve()
-    assert work.run().returncode == 0
-
-
 def test_model_identity_is_in_the_manifest(work: Workspace) -> None:
     model = {"name": "invented-model", "revision": "abc123"}
     work.approve(experiment="finish", model=model)
@@ -430,80 +414,6 @@ def test_run_names_cannot_leave_the_output(work: Workspace, name: str) -> None:
     assert work.run().returncode == 0
     done = work.call("verify", work.output, name)
     assert done.stderr == f"Refused: {Reason.UNKNOWN_RUN.value}\n"
-
-
-def test_history_accepts_only_a_private_archive_outside_the_output(work: Workspace) -> None:
-    assert work.run().returncode == 0
-    fresh = work.only_run()
-    archive = private_directory(work.base / "archive")
-    put(archive / "results.json", {})
-    link = work.base / "link"
-    link.symlink_to(archive)
-    inside = private_directory(work.output / "input")
-    for path in work.source.iterdir():
-        put(inside / path.name, path.read_bytes())
-    for source, chosen, reason in (
-        (work.source, fresh, Reason.ROOTS_OVERLAP),
-        (work.source, work.output, Reason.ROOTS_OVERLAP),
-        (work.source, work.base, Reason.ROOTS_OVERLAP),
-        (work.source, link, Reason.ROOT_PATH),
-        (inside, archive, Reason.ROOTS_OVERLAP),
-    ):
-        done = work.call("import-history", source, chosen, work.output)
-        assert done.stderr == f"Refused: {reason.value}\n"
-    archive.chmod(0o750)
-    done = work.call("import-history", work.source, archive, work.output)
-    assert done.stderr == f"Refused: {Reason.ROOT_ACCESS.value}\n"
-    assert not (work.output / "history").exists()
-    archive.chmod(0o700)
-    assert work.call("import-history", work.source, archive, work.output).returncode == 0
-
-
-def test_history_and_export_commands(work: Workspace) -> None:
-    archive = private_directory(work.base / "archive")
-    put(archive / "results.json", {"note": SENTINELS["query"]})
-    moved = work.call("import-history", work.source, archive, work.output)
-    assert moved.returncode == 0, moved.stderr
-    (history,) = (work.output / "history").iterdir()
-    seen = work.call("verify", work.output, history.name)
-    assert seen.stdout == "Verified: historical reuse, not a fresh run.\n"
-
-    assert work.run().returncode == 0
-    prepared = work.call("export-candidate", work.output, work.only_run().name)
-    assert prepared.returncode == 0, prepared.stderr
-    (folder,) = (work.output / "exports").iterdir()
-    public = work.base / "public.json"
-    early = work.call("export-release", work.output, folder.name, public)
-    assert early.returncode == 1 and not public.exists()
-    from scripts.private_evaluation.custody import digest
-
-    put(
-        folder / "authorization.json",
-        {
-            "authorized_by": "Owner",
-            "authorized_at": "2026-01-01T00:00:00Z",
-            "candidate_sha256": digest((folder / "candidate.json").read_bytes()),
-        },
-    )
-    inside = work.call("export-release", work.output, folder.name, work.output / "public.json")
-    assert inside.stderr == f"Refused: {Reason.EXPORT_DESTINATION.value}\n"
-    nested = private_directory(work.output / "nested") / "public.json"
-    deeper = work.call("export-release", work.output, folder.name, nested)
-    assert deeper.stderr == f"Refused: {Reason.EXPORT_DESTINATION.value}\n"
-    relative = work.call("export-release", work.output, folder.name, "../public.json")
-    assert relative.stderr == f"Refused: {Reason.EXPORT_DESTINATION.value}\n"
-    respelled = work.base / work.output.name.upper()
-    if respelled.exists():  # Only where names ignore case.
-        same = work.call("export-release", work.output, folder.name, respelled / "public.json")
-        assert same.stderr == f"Refused: {Reason.EXPORT_DESTINATION.value}\n"
-    folder.chmod(0o755)
-    exposed = work.call("export-release", work.output, folder.name, public)
-    assert exposed.stderr == f"Refused: {Reason.ROOT_ACCESS.value}\n"
-    folder.chmod(0o700)
-    final = work.call("export-release", work.output, folder.name, public)
-    assert final.returncode == 0, final.stderr
-    assert not any(word in public.read_text() for word in SENTINELS.values())
-    work.assert_contained(moved, seen, prepared, early, inside, final)
 
 
 def test_no_workflow_runs_or_uploads_private_evaluation() -> None:

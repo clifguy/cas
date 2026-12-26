@@ -69,8 +69,6 @@ def test_unknown_settings_are_refused(extra: str) -> None:
     [
         ("format", 2, Reason.SETTINGS_VALUE),
         ("format", True, Reason.SETTINGS_VALUE),
-        ("owner", " ", Reason.SETTINGS_VALUE),
-        ("deployment", "", Reason.SETTINGS_VALUE),
         ("vault", "", Reason.VAULT_NAME),
         ("vault", "public", Reason.VAULT_NAME),
         ("vault", "pg_catalog", Reason.VAULT_NAME),
@@ -82,7 +80,7 @@ def test_unknown_settings_are_refused(extra: str) -> None:
         ("population", "some", Reason.SETTINGS_VALUE),
         ("population", None, Reason.SETTINGS_VALUE),
         ("population", ["a", 1], Reason.SETTINGS_VALUE),
-        ("experiment", "", Reason.SETTINGS_VALUE),
+        ("experiment", " ", Reason.SETTINGS_VALUE),
         ("parameters", None, Reason.SETTINGS_VALUE),
         ("model", {"name": "m"}, Reason.SETTINGS_VALUE),
         ("model", {"name": "m", "revision": ""}, Reason.SETTINGS_VALUE),
