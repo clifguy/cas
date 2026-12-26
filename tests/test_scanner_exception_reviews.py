@@ -294,7 +294,7 @@ def test_required_ci_and_scheduled_security_invoke_the_gate() -> None:
         return yaml.safe_load((REPO / ".github" / "workflows" / name).read_text(encoding="utf-8"))
 
     module = "-m scripts.check_scanner_exception_reviews"
-    ci_job = workflow("ci.yml")["jobs"]["test"]
+    ci_job = workflow("ci.yml")["jobs"]["test-shard"]
     assert "if" not in ci_job and "continue-on-error" not in ci_job
     ci_step = next(
         step for step in ci_job["steps"] if step.get("run") == f".venv/bin/python {module}"

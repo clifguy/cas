@@ -49,7 +49,7 @@ CI_WORKFLOW: Final[Path] = REPO_ROOT / ".github" / "workflows" / "ci.yml"
 
 # The job that runs the suite, and the job that measures which tests that run
 # would have included.
-TEST_JOB: Final[str] = "test"
+TEST_JOB: Final[str] = "test-shard"
 SURFACE_JOB: Final[str] = "test-surface"
 
 # Prefix of every variable the suite reads to decide which tests run at all --
@@ -138,7 +138,7 @@ def divergence(
     that is the direction an opt-in tier switched on for the measurement takes.
     """
     return {
-        name: {"test job": running.get(name), "measured": measured.get(name)}
+        name: {"test-shard job": running.get(name), "measured": measured.get(name)}
         for name in sorted(set(running) | set(measured))
         if running.get(name) != measured.get(name)
     }
@@ -240,7 +240,7 @@ def test_the_environment_comparison_is_not_vacuous() -> None:
     """
     running = _running_environment()
     assert len(running) >= MIN_COMPARED_ENV, (
-        f"the test job carries no {SKIP_GATING_PREFIX}* variables; the agreement "
+        f"the test-shard job carries no {SKIP_GATING_PREFIX}* variables; the agreement "
         "assertion would pass against any workflow"
     )
     for label, measured in _measuring_environments():
