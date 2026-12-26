@@ -186,6 +186,11 @@ async def collect_worklist(
     return worklist, total
 
 
+def consecutive_stalls(previous: int, status: str) -> int:
+    """Reset the run of timeouts on any settled document."""
+    return previous + 1 if status == _WAIT_TIMEOUT else 0
+
+
 async def _wait_for_terminal(
     graph_store: GraphStore, ingestion_service, document_id: str, poll_interval: float
 ) -> str:
@@ -282,7 +287,7 @@ async def run_sweep(
 
         status = await _wait_for_terminal(graph_store, ingestion_service, doc.id, poll_interval)
         elapsed = (datetime.now(timezone.utc) - started).total_seconds()
-        timeouts_in_a_row = timeouts_in_a_row + 1 if status == _WAIT_TIMEOUT else 0
+        timeouts_in_a_row = consecutive_stalls(timeouts_in_a_row, status)
         if status == PipelineStatus.ABSTRACTION_COMPLETE.value:
             entries.append(
                 ReabstractReportEntry(

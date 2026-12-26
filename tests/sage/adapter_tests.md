@@ -4857,3 +4857,11 @@ the reports: a document in which nothing was left unread stays complete.
 **Precondition:** A header that holds a symbol, over a body that repeats the header's words with the symbol, or without it; and a header whose symbol has no known character.
 
 **Expected:** The first is not reported. The second is reported as `headers_and_footers_not_extracted`, the third as `symbols_not_extracted`.
+
+### TEST-SAGE-AD-336: Recognition on mixed PDF pages
+
+**Artifact:** `PdfAdapter.project`
+**Category:** coverage
+**Precondition:** Native text, scanned pages, curves and blanks, with and without outline positions, signatures, tagging and a page limit.
+
+**Expected:** Recognition requests every unread page within the limit. Native text stays intact. Recovered text appears once in page order and in its section. Coverage names only pages still unread. Recognition failure preserves native text, logs a warning and adds `text_recognition_failed`.

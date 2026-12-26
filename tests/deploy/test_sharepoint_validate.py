@@ -292,7 +292,7 @@ def _sha(data: bytes) -> str:
 #: retained bytes are not the delivered bytes.
 _STAMP = b"<stub-rewrite-at-rest/>"
 
-#: The five keys ``verify_vault_source_files`` reports, so the stub cannot drift
+# The five disjoint outcomes in ``verify_vault_source_files``, so the stub cannot drift
 #: from the report shape it stands in for. On the real service they sum to
 #: ``total_documents_checked`` by construction.
 _SUMMARY_KEYS: Final[tuple[str, ...]] = (
@@ -313,6 +313,7 @@ def _audit_report(entries: list[dict[str, Any]], checked: int) -> dict[str, Any]
     for entry in entries:
         summary[entry["integrity_status"]] += 1
     summary["healthy"] = checked - len(entries)
+    summary["rewritten_by_store"] = 0
     return {
         "vault_id": "test",
         "total_documents_checked": checked,
@@ -590,7 +591,7 @@ def test_stub_audit_report_matches_the_real_response_model(
     from sage.models.schemas import SourceFileIntegrityEntry, SourceFileIntegrityReport
 
     statuses = get_args(SourceFileIntegrityEntry.model_fields["integrity_status"].annotation)
-    expected_keys = {"healthy", *statuses}
+    expected_keys = {"healthy", "rewritten_by_store", *statuses}
 
     # Drive one full phase first, so the report under test is the one the stub
     # emits with probes ingested rather than the empty-vault special case. The
@@ -610,7 +611,8 @@ def test_stub_audit_report_matches_the_real_response_model(
         f"stub summary {sorted(report.summary)} does not partition the report the way the "
         f"service does ({sorted(expected_keys)})"
     )
-    assert sum(report.summary.values()) == report.total_documents_checked, (
+    assert report.summary["rewritten_by_store"] == 0
+    assert sum(report.summary[k] for k in _SUMMARY_KEYS) == report.total_documents_checked, (
         "the five counts must sum to the documents checked, as the service computes them"
     )
 

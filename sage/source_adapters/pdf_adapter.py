@@ -4,10 +4,9 @@ Extracts text from PDFs that carry a real text layer via `pdfplumber`.
 Reads the document outline and `/Info` dictionary via `pypdf` (its API
 for those is more direct than pdfplumber's).
 
-PDFs with no usable text layer (image-only "scanned" PDFs) are
-detected via the scanned-text threshold and run through an inline
-`ocrmypdf` OCR pre-pass; the OCR'd output is then re-extracted on the
-same code path as a native-text PDF. The OCR dependency lives in the
+Recognition runs on unread pages with content in a mixed PDF, or on
+all pages within the limit if none gave text. The original text layer
+and outline take precedence when merging the readings. The OCR dependency lives in the
 optional `[ocr]` extra (`pip install -e ".[ocr]"`) and requires the
 `tesseract` and `ghostscript` system binaries.
 
@@ -41,6 +40,7 @@ from pdfminer.pdftypes import int_value, stream_value
 from pypdf.generic import ArrayObject
 
 from sage.adapters.interfaces import HEADING_PATH_SEPARATOR
+from sage.models.coverage import TEXT_RECOGNITION_FAILED
 from sage.source_adapters._ocr import get_ocr_executor, ocr_tempdir_off_tmp
 from sage.source_adapters.base import (
     HeadingNode,
@@ -340,7 +340,7 @@ def _has_annotation_text(reader: pypdf.PdfReader, pages: int) -> bool:
     return False
 
 
-def _page_ranges(pages: list[int], limit: int = 460) -> str:
+def _page_ranges(pages: list[int], limit: int | None = 460) -> str:
     """Page numbers as compact ranges, cut off, and saying so, past ``limit``."""
     ranges: list[tuple[int, int]] = []
     for page in pages:
@@ -351,7 +351,7 @@ def _page_ranges(pages: list[int], limit: int = 460) -> str:
     text = ""
     for position, (first, last) in enumerate(ranges):
         item = str(first) if first == last else f"{first}-{last}"
-        if len(text) + len(item) + 2 > limit:
+        if limit is not None and len(text) + len(item) + 2 > limit:
             left = sum(b - a + 1 for a, b in ranges[position:])
             return f"{text} and {left} more"
         text = f"{text}, {item}" if text else item
@@ -477,8 +477,8 @@ def _extract_from_bytes(raw: bytes, path: Path, max_pages: int) -> _Extraction:
     return read
 
 
-def _ocr_to_tempfile(source_path: Path, page_limit: int) -> Path:
-    """OCR the first ``page_limit`` pages of ``source_path`` to a new tempfile.
+def _ocr_to_tempfile(source_path: Path, page_limit: int, pages: str | None = None) -> Path:
+    """OCR selected pages to a tempfile, defaulting to the first ``page_limit``.
 
     Returns the tempfile path; pages past the limit are copied without OCR.
     The tool refuses a tagged PDF, and one whose text layer holds only blanks,
@@ -519,7 +519,7 @@ def _ocr_to_tempfile(source_path: Path, page_limit: int) -> Path:
             quiet=True,
             jobs=_OCR_JOBS,
             tesseract_timeout=_OCR_TESSERACT_TIMEOUT_SECONDS,
-            pages=f"1-{page_limit}",
+            pages=pages or f"1-{page_limit}",
             invalidate_digital_signatures=True,
         )
         try:
@@ -546,7 +546,7 @@ def _ocr_to_tempfile(source_path: Path, page_limit: int) -> Path:
     return Path(out.name)
 
 
-def _ocr_and_extract(source_path: Path, page_limit: int) -> _Extraction:
+def _ocr_and_extract(source_path: Path, page_limit: int, pages: str | None = None) -> _Extraction:
     """OCR ``source_path`` and re-extract from the OCR output, in one call.
 
     Runs the whole blocking scanned-branch sequence -- OCR to a tempfile, then
@@ -554,7 +554,10 @@ def _ocr_and_extract(source_path: Path, page_limit: int) -> _Extraction:
     dispatch it to the OCR executor as a single unit, with the tempfile's
     lifecycle contained here (unlinked whether extraction succeeds or raises).
     """
-    ocr_path = _ocr_to_tempfile(source_path, page_limit)
+    if pages is None:
+        ocr_path = _ocr_to_tempfile(source_path, page_limit)
+    else:
+        ocr_path = _ocr_to_tempfile(source_path, page_limit, pages)
     try:
         try:
             return _extract_from_bytes(ocr_path.read_bytes(), ocr_path, page_limit)
@@ -583,6 +586,27 @@ def _ocr_and_extract(source_path: Path, page_limit: int) -> _Extraction:
         ocr_path.unlink(missing_ok=True)
 
 
+def _merge_recognized_pages(read: _Extraction, recognized: _Extraction) -> None:
+    """Only borrow line positions when both outlines identify the same entries."""
+    recovered = {
+        n
+        for n in read.unread_pages
+        if n <= len(recognized.page_texts) and recognized.page_texts[n - 1].strip()
+    }
+    for n in recovered:
+        read.page_texts[n - 1] = recognized.page_texts[n - 1]
+    read.unread_pages = [n for n in read.unread_pages if n not in recovered]
+    same_outline = len(read.outline) == len(recognized.outline) and all(
+        (a.title, a.level, a.page) == (b.title, b.level, b.page)
+        for a, b in zip(read.outline, recognized.outline, strict=True)
+    )
+    for i, entry in enumerate(read.outline):
+        if entry.page + 1 in recovered:
+            read.lines.pop(i, None)
+            if same_outline and i in recognized.lines:
+                read.lines[i] = recognized.lines[i]
+
+
 class PdfAdapter(SourceAdapter):
     # 0.2.0: chunks indexed with heading-context (heading_path embedded with
     # content, plus FTS index on heading_path).
@@ -600,7 +624,8 @@ class PdfAdapter(SourceAdapter):
     # deriving persisted projections and discovery evidence.
     # 0.9.0: pages, form values and annotations that gave no text are reported; an
     # outline entry's text runs from its own position to the next one's.
-    VERSION = "0.9.0"
+    # 0.10.0: recognize unread pages alongside native text.
+    VERSION = "0.10.0"
     EXTENSIONS = [".pdf"]
 
     def check_config(self, config: dict | None) -> None:
@@ -631,6 +656,7 @@ class PdfAdapter(SourceAdapter):
             return "\n\n".join(p.strip() for p in extraction.page_texts if p.strip())
 
         adapter_tags: list[str] = []
+        recognized_beside_text = False
         full_text = text_of(read)
         if pages_extracted > 0 and not full_text:
             # OCR is blocking; dispatch it (and the post-OCR re-extraction) to
@@ -645,6 +671,26 @@ class PdfAdapter(SourceAdapter):
             # which pages held content.
             recovered = {n for n, p in enumerate(read.page_texts, start=1) if p.strip()}
             unread_pages = [n for n in unread_pages if n not in recovered]
+
+        elif unread_pages and full_text:
+            pages = _page_ranges(unread_pages, limit=None).replace(", ", ",")
+            try:
+                recognized = await asyncio.get_running_loop().run_in_executor(
+                    get_ocr_executor(), _ocr_and_extract, source_path, pages_extracted, pages
+                )
+            except Exception as exc:
+                limitations.append(TEXT_RECOGNITION_FAILED)
+                logging.getLogger(__name__).warning(
+                    "ocrmypdf could not read pages of %s: %s", source_path, exc
+                )
+            else:
+                _merge_recognized_pages(read, recognized)
+                recognized_beside_text = len(read.unread_pages) < len(unread_pages)
+                adapter_tags.append(
+                    "pdf:ocr_applied" if recognized_beside_text else "pdf:ocr_no_text"
+                )
+                unread_pages = read.unread_pages
+                full_text = text_of(read)
 
         title = _resolve_title(read.info_title, read.outline, read.page_texts, source_path)
         headings: list[HeadingNode] = []
@@ -666,6 +712,8 @@ class PdfAdapter(SourceAdapter):
             "page_count": page_count,
             "pages_extracted": pages_extracted,
             "has_outline": bool(read.outline),
+            # Text a reading older than 0.10.0 does not hold; a full scan's always did.
+            "recognized_beside_text": recognized_beside_text,
         }
         if adapter_tags:
             metadata["adapter_tags"] = adapter_tags

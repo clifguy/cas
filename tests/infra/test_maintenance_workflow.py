@@ -47,6 +47,8 @@ _COMMANDS: Final[tuple[str, ...]] = (
     "purge_chain",
     "purge_batch",
     "reabstract",
+    "source_baseline",
+    "recompute",
 )
 
 MODULE: Final[Path] = REPO_ROOT / "infra" / "modules" / "maintenance-job.bicep"
@@ -202,6 +204,17 @@ def test_request_applied_via_update_then_plain_start() -> None:
         "SAGE_REABSTRACT_CONFIRM",
         "SAGE_REABSTRACT_APPLY",
         "SAGE_REABSTRACT_REASON",
+        "SAGE_RECOMPUTE_VAULT_ID",
+        "SAGE_RECOMPUTE_TYPES",
+        "SAGE_RECOMPUTE_LIMIT",
+        "SAGE_RECOMPUTE_CONFIRM",
+        "SAGE_RECOMPUTE_APPLY",
+        "SAGE_RECOMPUTE_REASON",
+        "SAGE_BASELINE_VAULT_ID",
+        "SAGE_BASELINE_ACCEPT_CHANGED",
+        "SAGE_BASELINE_CONFIRM",
+        "SAGE_BASELINE_APPLY",
+        "SAGE_BASELINE_REASON",
     ):
         assert var in run, f"the update must thread {var}"
     assert "az containerapp job execution show" in run, "the job must poll for a terminal status"
@@ -225,32 +238,55 @@ def test_retry_limit_initialized_to_zero_before_the_command_case() -> None:
 
 
 def test_only_the_reabstract_arm_raises_the_retry_limit() -> None:
-    """Retry tolerance is scoped to the non-destructive sweep: only the
-    ``reabstract`` arm may raise the replica-retry limit. Re-execution of a
-    destructive command stays a deliberate operator dispatch, never a silent
-    platform retry (CAS-ADR-029).
-
-    Anti-coincidental-pass: exactly two assignments are allowed — the zero
-    default and the reabstract raise, located inside that arm via ``_case_arm``
-    — and each destructive arm is asserted not to touch the variable at all, so
-    neither a stray third assignment nor a raise that migrated into a
-    destructive arm can pass.
-    """
+    """Retain the original sweep check across the addition of a second resumable arm."""
     run = _job_run_text(_maintenance_job(_load()))
-    assignments = re.findall(r"RETRY_LIMIT=(\d+)", run)
-    assert assignments, "the run script must assign RETRY_LIMIT"
-    assert assignments[0] == "0", "the first assignment must be the zero default"
-    assert len(assignments) == 2, (
-        f"exactly the zero default and the single reabstract raise are allowed; found {assignments}"
-    )
-    assert int(assignments[1]) >= 1, "the reabstract arm must raise the limit"
-    assert f"RETRY_LIMIT={assignments[1]}" in _case_arm(run, "reabstract"), (
-        "the raise must live inside the reabstract arm"
-    )
-    for arm in ("delete_vault", "purge_document", "purge_chain", "purge_batch"):
+    assert "RETRY_LIMIT=1" in _case_arm(run, "reabstract")
+    for arm in ("delete_vault", "purge_document", "purge_chain", "purge_batch", "source_baseline"):
+        assert "RETRY_LIMIT" not in _case_arm(run, arm)
+
+
+def test_only_resumable_arms_raise_the_retry_limit() -> None:
+    """A destructive command or baseline must always start with zero retries."""
+    run = _job_run_text(_maintenance_job(_load()))
+    assert re.findall(r"RETRY_LIMIT=(\d+)", run) == ["0", "1", "1"]
+    for arm in ("reabstract", "recompute"):
+        assert "RETRY_LIMIT=1" in _case_arm(run, arm)
+    for arm in ("delete_vault", "purge_document", "purge_chain", "purge_batch", "source_baseline"):
         assert "RETRY_LIMIT" not in _case_arm(run, arm), (
             f"the {arm} arm must not touch the retry limit"
         )
+
+
+@pytest.mark.parametrize(
+    "arm,values",
+    [
+        (
+            "recompute",
+            {
+                "SAGE_RECOMPUTE_VAULT_ID": "$VAULT_ID",
+                "SAGE_RECOMPUTE_TYPES": "$TARGET",
+                "SAGE_RECOMPUTE_LIMIT": "$TARGET_EXTRA",
+                "SAGE_RECOMPUTE_CONFIRM": "$CONFIRM",
+                "SAGE_RECOMPUTE_APPLY": "$APPLY",
+                "SAGE_RECOMPUTE_REASON": "$REASON",
+            },
+        ),
+        (
+            "source_baseline",
+            {
+                "SAGE_BASELINE_VAULT_ID": "$VAULT_ID",
+                "SAGE_BASELINE_ACCEPT_CHANGED": "$TARGET",
+                "SAGE_BASELINE_CONFIRM": "$CONFIRM",
+                "SAGE_BASELINE_APPLY": "$APPLY",
+                "SAGE_BASELINE_REASON": "$REASON",
+            },
+        ),
+    ],
+)
+def test_each_request_value_comes_from_its_own_input(arm: str, values: dict[str, str]) -> None:
+    """A cap read from the wrong input would run the whole selection."""
+    body = _case_arm(_job_run_text(_maintenance_job(_load())), arm)
+    assert dict(re.findall(r'"(SAGE_\w+)=([^"]*)"', body)) == values
 
 
 def test_update_always_pins_the_retry_limit() -> None:
@@ -286,6 +322,9 @@ def test_failure_log_fetch_names_the_container() -> None:
     logs show`` invocation via ``_invocation``, so a comment elsewhere naming
     the container cannot satisfy it. Without the flag the fetch errors instead
     of resolving logs, hiding the diagnostics of a failed destructive run.
+
+    ``recompute`` and ``source_baseline`` list documents by id and end failed in
+    ordinary use, so their output is pointed to and never copied into this log.
     """
     run = _job_run_text(_maintenance_job(_load()))
     assert "az containerapp job logs show" in run, "a failed run must fetch recent logs"
@@ -303,16 +342,23 @@ az() {
   fi
 }
 """
-    result = subprocess.run(
-        ["/bin/bash", "-ec", stub + failure_tail],
-        env={"PATH": "", "COMMAND": "delete_vault", "MAINTENANCE_SUCCEEDED": "false"},
-        capture_output=True,
-        text=True,
-        timeout=10,
-        check=False,
-    )
-    assert result.returncode == 1, result
-    assert result.stdout.splitlines().count("console-read") == 1
+    for command, reads in (
+        ("delete_vault", 1),
+        ("reabstract", 1),
+        ("recompute", 0),
+        ("source_baseline", 0),
+    ):
+        result = subprocess.run(
+            ["/bin/bash", "-ec", stub + failure_tail],
+            env={"PATH": "", "COMMAND": command, "MAINTENANCE_SUCCEEDED": "false"},
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
+        )
+        assert result.returncode == 1, (command, result)
+        assert result.stdout.splitlines().count("console-read") == reads, command
+        assert ("azure-deployment.md" in result.stdout) is (reads == 0), command
 
 
 def test_failure_path_dumps_the_execution_detail() -> None:

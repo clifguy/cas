@@ -53,6 +53,16 @@ def pdf(path, *pages, change=None):
     return path
 
 
+@pytest.fixture
+def no_recognized_text(monkeypatch):
+    """Recognition runs and finds nothing, whether or not the tool is installed."""
+
+    def no_text(*args):
+        return pdf_adapter._Extraction([], [], None, 0, [], set())
+
+    monkeypatch.setattr(pdf_adapter, "_ocr_and_extract", no_text)
+
+
 async def _limitations(path, config=None):
     result = await PdfAdapter().project(path, config)
     assert (result.projection_complete is False) is bool(result.projection_limitations)
@@ -68,12 +78,17 @@ async def _limitations(path, config=None):
         (("typed", "blank", "rules", "typed"), []),
     ],
 )
-async def test_ad_326_a_page_that_gave_no_text_is_named(tmp_path, pages, limitations):
+async def test_ad_326_a_page_that_gave_no_text_is_named(
+    tmp_path, pages, limitations, no_recognized_text
+):
     """AD-326: A page with an image or curves and no text is named; a blank one is not."""
+
     assert await _limitations(pdf(tmp_path / "a.pdf", *pages)) == limitations
 
 
-async def test_ad_326_a_page_whose_reading_fails_is_named(tmp_path, monkeypatch):
+async def test_ad_326_a_page_whose_reading_fails_is_named(
+    tmp_path, monkeypatch, no_recognized_text
+):
     """AD-326: A page that cannot be read is named, and the others are read."""
     read = pdfplumber.page.Page.extract_text
 
@@ -88,7 +103,7 @@ async def test_ad_326_a_page_whose_reading_fails_is_named(tmp_path, monkeypatch)
     assert result.projection_limitations == ("pages_without_text: 2",)
 
 
-async def test_ad_326_a_page_whose_stream_is_damaged_is_named(tmp_path):
+async def test_ad_326_a_page_whose_stream_is_damaged_is_named(tmp_path, no_recognized_text):
     """AD-326: A page whose content does not decode is not taken for a blank one."""
 
     def damage(writer):

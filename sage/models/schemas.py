@@ -790,7 +790,8 @@ class Document(BaseModel):
             "`source_content_hash` when it is null. Null identifies a document "
             "ingested before the two hashes were recorded separately; for those "
             "the provenance hash is the as-stored hash and the delivered-byte "
-            "hash is unrecoverable."
+            "hash is unrecoverable. Later Office metadata rewrites can differ "
+            "from this digest. The audit also checks the package fingerprint."
         ),
     )
     adapter_version: str = Field(
@@ -2074,7 +2075,8 @@ class DocumentWithContent(Document):
         description=(
             "SHA-256 of the delivered bytes, which are the retained copy: "
             "compare it with `stored_content_hash` (if null, "
-            "`source_content_hash`). Populated only when the request specified "
+            "`source_content_hash`). Audit later Office rewrites with "
+            "hash checking enabled. Populated only when the request specified "
             "`write_to_path`, for caller-side verification of the written file."
         ),
     )
@@ -5969,8 +5971,8 @@ class SourceFileIntegrityEntry(BaseModel):
     vault storage root (`missing`), when the recorded path is a link
     rather than the retained copy (`symlinked`), when it resolves outside
     the vault's source tree (`out_of_root`), or, when hash verification
-    is enabled, present but no longer hashing to the recorded
-    `source_content_hash` (`hash_mismatch`). Documents whose source file
+    is enabled, present but matching neither the stored digest nor an
+    Office fingerprint (`hash_mismatch`). Documents whose source file
     is intact are absent from the report.
     """
 
@@ -5990,7 +5992,7 @@ class SourceFileIntegrityEntry(BaseModel):
         description=(
             "`missing` — the source file does not exist under the storage "
             "root. `hash_mismatch` — the file exists but its content hash "
-            "differs from the digest recorded for the retained copy (only emitted "
+            "matches neither the recorded digest nor an Office fingerprint (only emitted "
             "when check_hashes=True). `symlinked` — the recorded path is a "
             "link rather than the retained copy itself. `out_of_root` — the "
             "recorded path resolves outside the vault's source tree. The "
@@ -6029,8 +6031,8 @@ class SourceFileIntegrityRequest(BaseModel):
             "against the digest recorded for the retained copy "
             "(stored_content_hash, or source_content_hash when that is null), "
             "surfacing "
-            "`hash_mismatch` rows. Adds a full file read per document; "
-            "default false performs an existence check only."
+            "`hash_mismatch` rows. Reads each file and rereads eligible Office mismatches "
+            "for fingerprinting. Default false performs an existence check only."
         ),
     )
     document_ids: list[DocumentIdStr] | None = Field(
@@ -6052,7 +6054,7 @@ class SourceFileIntegrityReport(BaseModel):
 
     Per-vault audit that every document's backing source file is present
     under the vault storage root, and — when check_hashes is set — that
-    each present file still hashes to the digest recorded for its retained copy.
+    each file matches its retained digest or recorded Office fingerprint.
     `entries` carries one row per document whose source file is missing,
     symlinked, out of root, or mismatched; documents with an intact
     source file are absent.
@@ -6079,7 +6081,9 @@ class SourceFileIntegrityReport(BaseModel):
         description=(
             "Counts keyed by `healthy`, `missing`, `hash_mismatch`, "
             "`symlinked`, and `out_of_root`, over the documents inspected. The "
-            "five values sum to total_documents_checked."
+            "five values sum to total_documents_checked. An additional count, "
+            "`rewritten_by_store`, is the subset of healthy files matched by "
+            "package fingerprint, zero without hash checks."
         )
     )
     entries: list[SourceFileIntegrityEntry] = Field(

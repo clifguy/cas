@@ -299,6 +299,14 @@ class ContentStore(ABC):
     """Interface for vector/full-text content store (Postgres in production)."""
 
     @asynccontextmanager
+    async def recompute_admission(
+        self, graph_store: "GraphStore", document_id: str
+    ) -> AsyncIterator[None]:
+        """Publish a conditional allowance only with the matching indexing admission."""
+        raise NotImplementedError
+        yield
+
+    @asynccontextmanager
     async def processing_snapshot(self) -> AsyncIterator[None]:
         """Keep retrieval arms on one serving snapshot where the binding supports it."""
         yield
@@ -1806,6 +1814,14 @@ class GraphStore(ABC):
         a path is already the only spelling of itself and there is nothing here
         to reduce. No lifecycle filtering is applied.
         """
+
+    @abstractmethod
+    async def record_retained_package(self, document_id: str, entry: dict) -> bool:
+        """Save evidence only if the stored digest still matches."""
+
+    @abstractmethod
+    async def retained_package(self, document_id: str) -> dict | None:
+        """Read the retained Office package evidence, if any."""
 
     @abstractmethod
     async def record_reprojection_skip(

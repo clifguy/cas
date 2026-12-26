@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import hashlib
 import hmac
 import json
 from collections.abc import AsyncGenerator, Sequence
@@ -61,6 +62,7 @@ from sage.models.schemas import (
     UploadRecipe,
     canonicalize_sha256,
 )
+from sage.services import retained_copy as copies
 from sage.services._tier3_uniqueness import (
     activate_unique_pairs,
     declared_unique_pairs,
@@ -71,6 +73,7 @@ from sage.services.maintenance_log import MAINTENANCE_LOG_FILENAME
 from sage.services.passage_structure import indexed_structure
 from sage.services.source_io import run_source_work
 from sage.services.transfer import DeliveryDeclaration, caller_local_delivery
+from sage.source_adapters.base import SourceBytes
 from sage.vault_management import vault_dir_for_vault
 
 # Union type for events yielded by reabstract_deferred_events.
@@ -268,13 +271,8 @@ def _expected_stored_hash(doc: Document) -> str:
 class _RetainedCopyObservation:
     """What one look at a document's retained source copy established.
 
-    The source-file integrity audit and the source-file restore both turn on
-    the same question -- does the retained copy still hash to what the record
-    expects? -- and the restore exists to repair what the audit reports. Both
-    read their answer from this one observation so that "intact" cannot mean
-    one thing to the audit and another to the repair: an operator is never sent
-    to fix a copy the restore then declares fine, and the restore never rewrites
-    a copy the audit calls healthy.
+    Restore uses exact byte identity. The audit can also accept an Office
+    package whose only changes are to store-maintained parts.
 
     ``observed_hash`` is null when the copy is absent, and also when the caller
     asked only about presence; :attr:`intact` is false in both cases, and it is
@@ -828,7 +826,8 @@ class MaintenanceService:
         present file's SHA-256 is recomputed and compared against the
         digest recorded for the retained copy -- ``stored_content_hash``,
         or ``source_content_hash`` when that is null (see
-        :func:`_expected_stored_hash`). Read-only; mutates nothing.
+        :func:`_expected_stored_hash`). Later Office rewrites matching a recorded
+        package fingerprint count as healthy. Read-only; mutates nothing.
 
         Audits the vault-local source files (the ``imports/`` copies that
         ``get_document`` delivers), distinct from the content store
@@ -876,6 +875,7 @@ class MaintenanceService:
         storage_root = self._storage_root()
         store = self._vault_source_store()
 
+        rewritten = 0
         entries: list[SourceFileIntegrityEntry] = []
         for doc in docs:
             # A refusal aborts the walk rather than becoming a per-document
@@ -884,12 +884,14 @@ class MaintenanceService:
             # whichever operation asked. The error names the document the store
             # declined on, that document's path being what the refused call was
             # made with, rather than the walk as a whole.
-            entry = await self._audit_document(doc, storage_root, check_hashes, store)
+            entry, accepted = await self._audit_document(doc, storage_root, check_hashes, store)
+            rewritten += int(accepted)
             if entry is not None:
                 entries.append(entry)
 
         summary = {
             "healthy": len(docs) - len(entries),
+            "rewritten_by_store": rewritten,
             "missing": sum(1 for e in entries if e.integrity_status == "missing"),
             "hash_mismatch": sum(1 for e in entries if e.integrity_status == "hash_mismatch"),
             "symlinked": sum(1 for e in entries if e.integrity_status == "symlinked"),
@@ -910,7 +912,7 @@ class MaintenanceService:
         storage_root: Path,
         check_hashes: bool,
         store: VaultSourceStore,
-    ) -> SourceFileIntegrityEntry | None:
+    ) -> tuple[SourceFileIntegrityEntry | None, bool]:
         """Check one document's file, against its record as it stands by then.
 
         Other writes run while a file is read, so a finding counts only when the
@@ -923,14 +925,43 @@ class MaintenanceService:
                 partial(self._check_document_source_file, judged, storage_root, check_hashes, store)
             )
             if entry is None:
-                return None
+                return None, False
+            package = (
+                await copies.evidence(self._graph_store, store.has_local_tree, judged)
+                if check_hashes
+                else None
+            )
+            accepted = False
+            if (
+                entry.integrity_status == "hash_mismatch"
+                and package
+                and package.get("stored_hash") == _expected_stored_hash(judged)
+                and package.get("fingerprint")
+            ):
+                entry, accepted = await run_source_work(
+                    partial(self._matches_package, judged, storage_root, store, package)
+                )
             current = await self._graph_store.get_document(doc.id)
             if current is not None and (
                 current.source_path,
                 _expected_stored_hash(current),
-            ) == (judged.source_path, _expected_stored_hash(judged)):
-                return entry
-        return None
+                await copies.evidence(self._graph_store, store.has_local_tree, current)
+                if check_hashes
+                else None,
+            ) == (judged.source_path, _expected_stored_hash(judged), package):
+                return (None, True) if accepted else (entry, False)
+        return None, False
+
+    def _matches_package(
+        self, doc: Document, root: Path, store: VaultSourceStore, entry: dict
+    ) -> tuple[SourceFileIntegrityEntry | None, bool]:
+        data = store.read_source(self._vault_id, root, doc.source_path)
+        observed = "sha256:" + hashlib.sha256(data).hexdigest()
+        if copies.holds_retained_copy(
+            doc, observed, entry, lambda: copies.compute(SourceBytes(data, Path(doc.source_path)))
+        ):
+            return None, observed != _expected_stored_hash(doc)
+        return self._integrity_entry(doc, "hash_mismatch", observed=observed), False
 
     def _check_document_source_file(
         self,
@@ -942,9 +973,8 @@ class MaintenanceService:
         """Return an integrity entry for ``doc`` if its source file is
         symlinked, out of root, missing, or hash-mismatched, else None.
 
-        Classifies the shared :class:`_RetainedCopyObservation` -- the same
-        one the restore judges "already intact" by -- so the audit and the
-        repair agree by construction. When ``check_hashes`` is set, a present
+        Report a byte mismatch here. The audit then checks whether the
+        package fingerprint accounts for it. When ``check_hashes`` is set, a present
         source is additionally hashed and compared against the digest recorded
         for the *stored* copy (see :func:`_expected_stored_hash`). A missing
         source is always classified ``missing`` regardless of ``check_hashes``
@@ -1247,14 +1277,20 @@ class MaintenanceService:
         storage_root = self._storage_root()
         store = self._vault_source_store()
 
+        # Retire the old acceptance before the write can outlive this task.
+        # A failed best-effort refresh must leave only the recorded byte hash.
+        if not store.has_local_tree and doc.source_type in copies.OFFICE:
+            await self._graph_store.update_document(
+                doc.id, {"retained_package": None}, advance_version=False
+            )
+
         # A restore reads the retained copy before it decides whether to write
         # at all, and a refusal on that read is the same upstream fact to the
         # caller as a refusal on the write: which of the two the store declined
         # is a detail of how the repair is sequenced, and a caller cannot act
         # differently on it. Both are typed at the binding, so neither depends
         # on the repair remembering to cover it.
-        # The same observation the integrity audit classifies, so the copy the
-        # audit reports drifted is the copy this repairs, and no other. Judged
+        # A rewrite accepted by the audit can still be restored. Judged
         # and written in one piece of work, so a cancelled call does both or neither.
         def repair() -> tuple[_RetainedCopyObservation, str | None]:
             seen = self._observe_retained_copy(doc, storage_root, store)
@@ -1277,7 +1313,17 @@ class MaintenanceService:
         expected = observation.expected_hash
         observed = observation.observed_hash
 
+        async def refresh(digest: str) -> None:
+            if not store.has_local_tree and doc.source_type in copies.OFFICE:
+                await copies.refresh(
+                    self._graph_store,
+                    doc,
+                    digest,
+                    lambda: store.read_source(self._vault_id, storage_root, doc.source_path),
+                )
+
         if restored_hash is None:
+            await refresh(expected)
             # The retained bytes are the ones the passages were built from, so a
             # re-projection that failed against them failed for a reason outside
             # the file; the record of that failure no longer settles anything.
@@ -1318,6 +1364,9 @@ class MaintenanceService:
             await self._graph_store.update_document(
                 doc.id, {"stored_content_hash": restored_hash}, advance_version=False
             )
+
+        if record_refreshed or restored_hash == expected:
+            await refresh(restored_hash)
 
         return SourceFileRestoreReport(
             vault_id=self._vault_id,
