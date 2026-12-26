@@ -94,8 +94,13 @@ async def test_ad_326_a_page_whose_reading_fails_is_named(tmp_path, monkeypatch)
     assert result.projection_limitations == ("pages_without_text: 2",)
 
 
-async def test_ad_326_a_page_whose_stream_is_damaged_is_named(tmp_path):
+async def test_ad_326_a_page_whose_stream_is_damaged_is_named(tmp_path, monkeypatch):
     """AD-326: A page whose content does not decode is not taken for a blank one."""
+
+    def no_text(*args):
+        return pdf_adapter._Extraction([], [], None, 0, [], set())
+
+    monkeypatch.setattr(pdf_adapter, "_ocr_and_extract", no_text)
 
     def damage(writer):
         stream = StreamObject()
