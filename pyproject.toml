@@ -71,6 +71,10 @@ dependencies = [
     # (cloud profile, CAS-ADR-042). Microsoft first-party; cross-platform pure
     # Python, so it stays in the base set like the hosted abstraction SDK.
     "msal>=1.28",
+    # HTTP session the backend-for-frontend hands to msal for a token renewal.
+    # Already present through msal; named here because the sign-in module
+    # imports it directly.
+    "requests>=2.32",
     # Outbound HTTP client the backend-for-frontend uses to reach SAGE with a
     # forwarded delegated token. Already an indirect dependency (the hosted
     # abstraction SDK and the Starlette test client both use it); pinned

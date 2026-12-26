@@ -171,6 +171,22 @@ class _RenewalHttpClient:
         self._client.close()
 
 
+class _NoNetworkClient:
+    """Fail every call as an unreachable provider would."""
+
+    def __init__(self, error: Exception) -> None:
+        self._error = error
+
+    def get(self, *args: Any, **kwargs: Any) -> Any:
+        raise self._error
+
+    def post(self, *args: Any, **kwargs: Any) -> Any:
+        raise self._error
+
+    def close(self) -> None:
+        return None
+
+
 class MsalOidcService:
     """MSAL-backed :class:`OidcService` for a Microsoft Entra confidential client."""
 
@@ -216,6 +232,21 @@ class MsalOidcService:
         subject = claims.get("oid") or claims.get("sub") or ""
         return LoginResult(subject=subject, claims=claims, token_cache=cache.serialize())
 
+    def _silent_result(self, token_cache: str, client: Any) -> tuple[Any, Any]:
+        """Return the library's silent answer, with the cache it was given from."""
+        import msal
+
+        cache = msal.SerializableTokenCache()
+        if token_cache:
+            cache.deserialize(token_cache)
+        application = self._application(cache=cache, renewal_client=client)
+        accounts = application.get_accounts()
+        if not accounts:
+            return cache, None
+        return cache, application.acquire_token_silent_with_error(
+            [self._settings.sage_scope], account=accounts[0]
+        )
+
     def acquire_sage_token(self, token_cache: str) -> TokenGrant:
         """Return a delegated SAGE token, refreshing it when it has expired.
 
@@ -223,27 +254,11 @@ class MsalOidcService:
         and :class:`IdentityProviderUnavailableError` when the provider could
         not be reached or failed for a reason that is not the user's.
         """
-        import msal
         from msal.exceptions import MsalError
         from requests import RequestException, Session, adapters
 
-        cache = msal.SerializableTokenCache()
-        if token_cache:
-            cache.deserialize(token_cache)
-        client = self._http_client
-        if client is None:
-            client = Session()
-            # Preserve the connection retry used by MSAL's default requests session.
-            client.mount("https://", adapters.HTTPAdapter(max_retries=1))
-        try:
-            application = self._application(cache=cache, renewal_client=_RenewalHttpClient(client))
-            accounts = application.get_accounts()
-            result = None
-            if accounts:
-                result = application.acquire_token_silent_with_error(
-                    [self._settings.sage_scope], account=accounts[0]
-                )
-        except (
+        # Discovery and token parsing can fail before MSAL returns a result.
+        faults = (
             RequestException,
             MsalError,
             ValueError,
@@ -253,12 +268,29 @@ class MsalOidcService:
             OverflowError,
             TypeError,
             AttributeError,
-        ) as exc:
-            # Discovery and token parsing can fail before MSAL returns a result.
+        )
+        client = self._http_client
+        if client is None:
+            client = Session()
+            # Preserve the connection retry used by MSAL's default requests session.
+            client.mount("https://", adapters.HTTPAdapter(max_retries=1))
+        try:
+            cache, result = self._silent_result(token_cache, _RenewalHttpClient(client))
+        except faults as exc:
             logger.warning("Identity provider unavailable: %s", type(exc).__name__)
-            raise IdentityProviderUnavailableError(
-                "the identity provider could not be reached"
-            ) from exc
+            # MSAL returns to the token it was renewing early after a transport
+            # error, but not after a reply it fails to store. Ask again from the
+            # saved cache, which holds nothing of that reply.
+            try:
+                cache, result = self._silent_result(
+                    token_cache, _NoNetworkClient(RequestException("renewal already failed"))
+                )
+            except faults:
+                result = None
+            if not isinstance(result, dict) or "access_token" not in result:
+                raise IdentityProviderUnavailableError(
+                    "the identity provider could not be reached"
+                ) from exc
         finally:
             if self._http_client is None:
                 client.close()
