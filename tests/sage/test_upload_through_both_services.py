@@ -579,6 +579,101 @@ async def test_a_paced_upload_outlasts_the_limit_that_ends_a_silent_one(monkeypa
     assert took > 3 * limit
 
 
+async def test_a_paced_batch_reports_each_file_while_the_next_step_is_still_to_come(
+    batch_app,  # noqa: F811
+    monkeypatch,
+):
+    """The limit on a silent browser ends with its last byte, however long SAGE then works."""
+    limit = 0.5
+    _let_the_browser_be_silent(monkeypatch, limit)
+    sage_app, vault_id, _ = batch_app
+    services = sage_app.state.vault_registry[vault_id]
+    index, working, go_on = services.ingestion_service._stage2_indexing, asyncio.Event(), []
+
+    async def held(*args, **kwargs):
+        go_on.append(asyncio.Event())
+        working.set()
+        await go_on[-1].wait()
+        return await index(*args, **kwargs)
+
+    monkeypatch.setattr(services.ingestion_service, "_stage2_indexing", held)
+    contents = {"one.md": b"# One\n\nFirst file.\n", "two.md": b"# Two\n\nSecond file.\n"}
+    meta = json.dumps({"infer_edges": False, "files": [{"source_type": "markdown"}] * 2})
+    body = b"".join(
+        f'--{BOUNDARY}\r\nContent-Disposition: form-data; name="files"; filename="{name}"\r\n'
+        "Content-Type: text/markdown\r\n\r\n".encode()
+        + content
+        + b"\r\n"
+        for name, content in contents.items()
+    )
+    body += (
+        f'--{BOUNDARY}\r\nContent-Disposition: form-data; name="metadata"\r\n\r\n'
+        f"{meta}\r\n--{BOUNDARY}--\r\n"
+    ).encode()
+
+    async def paced():
+        step = len(body) // 8 + 1
+        for start in range(0, len(body), step):
+            await asyncio.sleep(0.4 * limit)
+            yield body[start : start + step]
+
+    received, whole = "", []
+
+    async def next_event(text):
+        """The next event, once the blank line that ends it is here."""
+        nonlocal received
+        while "\n\n" not in received:
+            received += await anext(text)
+        event, received = received.split("\n\n", 1)
+        whole.append(json.loads(event.removeprefix("data: ")))
+        return whole[-1]
+
+    cookies = {bff_settings().session_cookie_name: SESSION_ID}
+    headers = {"content-type": f"multipart/form-data; boundary={BOUNDARY}"}
+    async with (
+        asyncio.timeout(3 * LIMIT),
+        serve_uvicorn_on_this_loop(sage_app) as sage_url,
+        _web_backend(sage_url, connections=1) as (url, _),
+        httpx.AsyncClient(base_url=url, timeout=LIMIT, cookies=cookies) as browser,
+    ):
+        try:
+            async with browser.stream(
+                "POST",
+                f"/sage_vaults/{vault_id}/documents:batch",
+                content=paced(),
+                headers=headers,
+            ) as answer:
+                assert answer.status_code == 200, await answer.aread()
+                text = answer.aiter_text()
+                for n, name in enumerate(contents):
+                    started = await next_event(text)
+                    assert (started["filename"], started["status"]) == (name, "started")
+                    await working.wait()
+                    working.clear()
+                    # The event is here whole, and the file is still being worked on.
+                    assert (received, len(go_on)) == ("", n + 1)
+                    await asyncio.sleep(1.5 * limit)
+                    go_on[n].set()
+                    completed = await next_event(text)
+                    assert (completed["filename"], completed["status"]) == (name, "completed")
+                summary = await next_event(text)
+                assert [piece async for piece in text] == [] and received == ""
+        finally:
+            for event in go_on:
+                event.set()
+        assert summary["event_type"] == "summary"
+        assert (summary["documents_created"], summary["error_count"]) == (
+            {"new": 2, "new_version": 0},
+            0,
+        )
+        # The one connection is free again, and gives back what was sent.
+        for event, content in zip(whole[1:4:2], contents.values(), strict=True):
+            stored = await browser.get(
+                f"/sage_vaults/{vault_id}/documents/{event['document_id']}/content"
+            )
+            assert (stored.status_code, stored.content) == (200, content)
+
+
 @pytest.mark.parametrize("declare", [True, False])
 @pytest.mark.parametrize("whole", [False, True], ids=["part of a file", "a whole form"])
 async def test_a_form_that_stops_ingests_nothing_and_leaves_no_file_open(
