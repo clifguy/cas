@@ -181,3 +181,40 @@ async def test_the_comparison_gives_three_answers(mpi_vault, tmp_path, monkeypat
     get.return_value = []
     assert await compare(d.id, [row]) == "none stored"
     assert await compare(d.id, []) == "same"
+
+
+@pytest.mark.parametrize("check", ["source_is_symlink", "source_is_out_of_root"])
+async def test_an_unsafe_path_is_never_read(mpi_vault, tmp_path, monkeypatch, capsys, check):
+    s, m, d, raw, write, run = await setup(mpi_vault, tmp_path)
+    store = type(m._vault_source_store())
+    monkeypatch.setattr(store, check, lambda *args: True)
+    monkeypatch.setattr(store, "read_source", lambda *args: pytest.fail("read"))
+    assert await run() == 1
+    assert "unsafe" in capsys.readouterr().out
+    assert not await s.graph_store.retained_package(d.id)
+
+
+async def test_an_unavailable_store_stops_the_run(mpi_vault, tmp_path, monkeypatch, capsys):
+    from sage.api.errors import VaultSourceStoreUnavailableError
+    from sage.maintenance import source_baseline
+
+    s, m, d, raw, write, run = await setup(mpi_vault, tmp_path)
+    other = d.model_copy(update={"id": "zzzz"})
+    monkeypatch.setattr(s.graph_store, "list_all_documents", AsyncMock(return_value=[d, other]))
+    seen = []
+
+    async def unavailable(doc, *args):
+        seen.append(doc.id)
+        raise VaultSourceStoreUnavailableError.__new__(VaultSourceStoreUnavailableError)
+
+    monkeypatch.setattr(source_baseline, "_baseline", unavailable)
+    assert await run() == 1
+    assert seen == [d.id] and "stopping" in capsys.readouterr().out
+
+
+async def test_a_local_store_is_refused(mpi_vault, tmp_path, monkeypatch, capsys):
+    s, m, d, raw, write, run = await setup(mpi_vault, tmp_path)
+    monkeypatch.setattr(type(m._vault_source_store()), "has_local_tree", True)
+    assert await run() == 2
+    assert "remote document store" in capsys.readouterr().out
+    assert not await s.graph_store.retained_package(d.id)

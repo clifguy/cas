@@ -34,6 +34,7 @@ def configure(monkeypatch, **values):
         {"TYPES": "pdf,zip"},
         {"TYPES": ""},
         {"TYPES": "pdf before=bad"},
+        {"TYPES": "pdf before= "},
         {"APPLY": "true", "REASON": ""},
         {"LIMIT": "0"},
     ],
@@ -110,3 +111,27 @@ def test_missing_model_precedes_vault_lookup(monkeypatch, model):
     else:
         monkeypatch.setenv("ABSTRACTION_MODEL", model)
     assert entry.main() == 2 and not fakes.opened
+
+
+def test_provider_calls_reach_the_counter(monkeypatch):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    entry, fakes = configure(monkeypatch)
+    provider = SimpleNamespace(generate_abstract=AsyncMock(return_value="ok"))
+    monkeypatch.setattr("sage.mcp_init.resolve_stack_abstraction_provider", lambda stack: provider)
+    given = []
+
+    async def init(config, *, abstraction_provider, **kwargs):
+        given.append(abstraction_provider)
+        return SimpleNamespace(graph_store=None, ingestion_service=None)
+
+    monkeypatch.setattr("sage.mcp_init.initialize_services", init)
+    monkeypatch.setattr("sage.mcp_init.close_vault_services", AsyncMock())
+
+    async def work(*, counter, **kwargs):
+        await given[0].generate_abstract("body", 20, None)
+        return counter.calls
+
+    monkeypatch.setattr(entry, "recompute_bulk", work)
+    assert entry.main() == 1

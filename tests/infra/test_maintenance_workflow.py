@@ -257,6 +257,38 @@ def test_only_resumable_arms_raise_the_retry_limit() -> None:
         )
 
 
+@pytest.mark.parametrize(
+    "arm,values",
+    [
+        (
+            "recompute",
+            {
+                "SAGE_RECOMPUTE_VAULT_ID": "$VAULT_ID",
+                "SAGE_RECOMPUTE_TYPES": "$TARGET",
+                "SAGE_RECOMPUTE_LIMIT": "$TARGET_EXTRA",
+                "SAGE_RECOMPUTE_CONFIRM": "$CONFIRM",
+                "SAGE_RECOMPUTE_APPLY": "$APPLY",
+                "SAGE_RECOMPUTE_REASON": "$REASON",
+            },
+        ),
+        (
+            "source_baseline",
+            {
+                "SAGE_BASELINE_VAULT_ID": "$VAULT_ID",
+                "SAGE_BASELINE_ACCEPT_CHANGED": "$TARGET",
+                "SAGE_BASELINE_CONFIRM": "$CONFIRM",
+                "SAGE_BASELINE_APPLY": "$APPLY",
+                "SAGE_BASELINE_REASON": "$REASON",
+            },
+        ),
+    ],
+)
+def test_each_request_value_comes_from_its_own_input(arm: str, values: dict[str, str]) -> None:
+    """A cap read from the wrong input would run the whole selection."""
+    body = _case_arm(_job_run_text(_maintenance_job(_load())), arm)
+    assert dict(re.findall(r'"(SAGE_\w+)=([^"]*)"', body)) == values
+
+
 def test_update_always_pins_the_retry_limit() -> None:
     """The job update carries ``--replica-retry-limit "$RETRY_LIMIT"`` on every
     dispatch. ``az containerapp job update`` mutates the standing job spec, so a

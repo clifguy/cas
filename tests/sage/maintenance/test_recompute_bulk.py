@@ -16,6 +16,7 @@ from sage.services.ingestion import _LOST_VECTOR_LIMITATIONS
 from tests.sage.test_embedding_resend import _fail_on
 from tests.sage.test_mcp_profile_invariance import _write_office_file
 from tests.sage.test_mcp_profile_invariance import mpi_vault as mpi_vault
+from tests.sage.test_processing_allowance import _state
 from tests.sage.test_processing_allowance import shipped as shipped
 from tests.sage.test_processing_allowance import vault as vault
 from tests.sage.test_retained_copy import alter, remote, stored
@@ -319,3 +320,91 @@ async def test_dated_retry_explains_scope(capsys):
     out = capsys.readouterr().out
     assert "Selected=0" in out and "preview without the cutoff" in out
     assert await run(pair, False) == 0 and "Selected=1" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("new_text", [False, True])
+async def test_a_failed_recognition_stays_selected(
+    vault, shipped, tmp_path, capsys, monkeypatch, new_text
+):
+    """A PDF whose unread pages could not be recognized has not had its new reading."""
+    from sage.maintenance.recompute_bulk import recompute_bulk
+    from sage.source_adapters import pdf_adapter as pdf
+    from tests.sage.test_pdf_mixed_pages import mixed
+
+    def fail(*args):
+        raise ValueError("recognizer refused")
+
+    monkeypatch.setattr(pdf, "_ocr_and_extract", fail)
+    d = await vault.ingest("mixed.pdf", mixed(tmp_path).read_bytes(), SourceType.PDF)
+    g = vault.graph_store
+    await g.update_document(d, {"adapter_version": "0.9.0"})
+    if new_text:
+        async with vault.store._pool.connection() as conn:
+            await conn.execute("UPDATE chunks SET content='earlier' WHERE document_id=%s", (d,))
+    before = await _state(vault, d)
+
+    async def sweep():
+        code = await recompute_bulk(
+            graph_store=g,
+            ingestion_service=vault.ingestion,
+            source_types={"pdf"},
+            apply=True,
+            reason="reader",
+            limit=1,
+        )
+        return code, capsys.readouterr().out
+
+    code, out = await sweep()
+    assert code == 1 and "failed=1" in out and "unchanged=0" in out
+    assert f"{d} failed text recognition failed" in out
+    assert await _state(vault, d) == before
+    assert not vault.ingestion.is_processing(d)
+
+    def works(path, limit, pages=None):
+        read = pdf._extract_from_bytes(path.read_bytes(), path, limit)
+        read.page_texts = [t or "recognized words" for t in read.page_texts]
+        return read
+
+    monkeypatch.setattr(pdf, "_ocr_and_extract", works)
+    code, out = await sweep()
+    assert code == 0 and "Selected=1" in out and "changed=1" in out
+    text = "\n".join(c.content for c in await vault.store.get_all_chunks(d))
+    assert "recognized words" in text and "typed one" in text
+
+
+async def test_a_failed_recognition_does_not_use_up_the_cap(capsys):
+    g, s = fake(row("a"), row("b"), row("c"))
+    original = s.recompute_pipeline.side_effect
+
+    async def dispatch(d, **kwargs):
+        if d == "a":
+            return {"status": "recognition_failed"}
+        return await original(d, **kwargs)
+
+    s.recompute_pipeline.side_effect = dispatch
+    assert await run((g, s), limit=1) == 1
+    out = capsys.readouterr().out
+    assert "a failed text recognition failed" in out and "b unchanged" in out
+    assert "Beginning c" not in out
+
+
+async def test_archived_after_selection_is_left_alone(capsys):
+    g, s = fake(row("a"))
+    g.get_document = AsyncMock(return_value=row("a", life="archived"))
+    assert await run((g, s)) == 0
+    s.recompute_pipeline.assert_not_called()
+    assert "a skipped terminal lifecycle" in capsys.readouterr().out
+
+
+async def test_a_type_with_no_reader_is_selected():
+    from sage.maintenance.recompute_bulk import select_documents
+
+    g, s = fake(row("a", "9.9.9", kind="docx"))
+    assert [d.id for d in await select_documents(g, s, {"docx"})] == ["a"]
+
+
+async def test_a_kept_abstract_is_not_counted_as_generated(capsys):
+    pair = fake(row("a", "0.10.0", issue=SPENT))
+    pair[1].recompute_pipeline = AsyncMock(return_value={"status": "recompute_pipeline_started"})
+    assert await run(pair) == 1
+    assert "generated=0" in capsys.readouterr().out

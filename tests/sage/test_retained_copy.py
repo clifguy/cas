@@ -507,3 +507,46 @@ def test_long_suffix_cause(tmp_path):
     p = tmp_path / "sample.docx"
     p.write_bytes(_commented_zip() + b"x" * 65536)
     assert "after ZIP" in inspect_package(p)[1]
+
+
+@remote
+async def test_a_copy_that_changed_after_the_write_is_not_recorded(mpi_vault, tmp_path):
+    from sage.services import retained_copy as rc
+
+    s, m, doc, path, raw, write = await stored(mpi_vault, tmp_path)
+    await s.graph_store.update_document(doc.id, {"retained_package": None}, advance_version=False)
+    await rc.refresh(s.graph_store, doc, doc.stored_content_hash, lambda: alter(raw))
+    assert not await s.graph_store.retained_package(doc.id)
+    await rc.refresh(s.graph_store, doc, doc.stored_content_hash, lambda: raw)
+    assert await s.graph_store.retained_package(doc.id)
+
+
+@remote
+async def test_restoring_an_intact_copy_records_its_fingerprint(mpi_vault, tmp_path):
+    s, m, doc, path, raw, write = await stored(mpi_vault, tmp_path)
+    await s.graph_store.update_document(doc.id, {"retained_package": None}, advance_version=False)
+    report = await m._write_back(doc, path, doc.source_content_hash, provenance_verified=True)
+    assert report.status == "already_intact"
+    entry = await s.graph_store.retained_package(doc.id)
+    assert entry["stored_hash"] == doc.stored_content_hash and entry["fingerprint"]
+
+
+@remote
+async def test_audit_judges_again_when_the_entry_changes(mpi_vault, tmp_path, monkeypatch):
+    s, m, doc, path, raw, write = await stored(mpi_vault, tmp_path)
+    graph = s.graph_store
+    write(alter(raw))
+    entry = await graph.retained_package(doc.id)
+    match = m._matches_package
+
+    def retire(*args):
+        found = match(*args)
+        monkeypatch.setattr(graph, "retained_package", latest)
+        return found
+
+    async def latest(document_id):
+        return {**entry, "fingerprint": "sha256:replaced"}
+
+    monkeypatch.setattr(m, "_matches_package", retire)
+    audit = await m.verify_vault_source_files(True)
+    assert audit.summary["hash_mismatch"] == 1 and audit.summary["rewritten_by_store"] == 0

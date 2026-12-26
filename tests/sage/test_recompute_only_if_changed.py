@@ -353,3 +353,28 @@ async def test_stub_admission_is_private_until_success(vault, shipped):
     assert await graph.get_document(d) == doc
     assert await graph.get_processing_stage(d) is None
     assert d not in store._embedding_accounting and d not in store._abstraction_state
+
+
+@pytest.mark.parametrize("cause", ["spent", "lost"])
+async def test_same_text_with_unfinished_work_is_not_unchanged(vault, shipped, cause):
+    d = await seed(vault)
+    dimension, limitation = {
+        "spent": ("abstraction_evidence", "abstract_not_regenerated_allowance_spent"),
+        "lost": ("passage_embeddings", "embedding_failed"),
+    }[cause]
+    async with vault.store._pool.connection() as conn:
+        await conn.execute(
+            "UPDATE documents SET processing_coverage=jsonb_set(processing_coverage,"
+            "ARRAY[%s,'limitations'],%s::jsonb) WHERE id=%s",
+            (dimension, f'["{limitation}"]', d),
+        )
+    assert (await run(vault, d))["status"] == "recompute_pipeline_started"
+    await idle(vault, d)
+
+
+async def test_a_document_with_no_attempt_can_be_admitted(vault, shipped, pg_pool):
+    d = await seed(vault)
+    await _forget_allowance(pg_pool, d)
+    async with vault.store.recompute_admission(vault.graph_store, d):
+        assert not await vault.store.authorize_reprocessing(d, 1, "stale")
+        assert await vault.store.authorize_reprocessing(d, 0, "first")

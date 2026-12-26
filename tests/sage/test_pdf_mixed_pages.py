@@ -133,3 +133,19 @@ async def test_a_blank_page_is_not_sent_to_recognition(tmp_path, fake_ocr):
     calls = fake_ocr([[], []])
     await pdf.PdfAdapter().project(draw(tmp_path / "a.pdf", "typed", "blank"))
     assert not calls
+
+
+async def test_a_recovered_page_forgets_where_its_headings_were(tmp_path):
+    path = draw(
+        tmp_path / "a.pdf",
+        "typed",
+        "scan",
+        change=lambda w: w.add_outline_item(title="Second", page_number=1),
+    )
+    read = pdf._extract_from_bytes(path.read_bytes(), path, 2)
+    found = pdf._extract_from_bytes(path.read_bytes(), path, 2)
+    assert read.outline
+    read.lines, read.unread_pages = {0: 7}, [2]
+    found.page_texts, found.outline, found.lines = ["", "top\nbottom"], [], {}
+    pdf._merge_recognized_pages(read, found)
+    assert read.lines == {}
