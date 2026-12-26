@@ -302,20 +302,50 @@ COHORT_FINDING_RULES = [
     (
         "cohort.md",
         "Land phase",
-        "treats every carried finding still without an outcome as a finding of that review",
-    ),
-    (
-        "cohort.md",
-        "Land phase",
         "the fence is every file the landing pull request changes",
     ),
     ("cohort.md", "Land phase", "a candidate the owner does not ticket is accepted"),
     ("cohort.md", "Land phase", "list its ticket or its acceptance below the table"),
+    ("cohort.md", "Run phase", "The repair slice adds the final outcome to that Note."),
+    ("cohort.md", "Run phase", "in the disposition an accepted one is `declined`"),
+    ("cohort.md", "Run phase", "commits each repair separately after its test"),
     (
-        "references/cohort-templates.md",
-        "decisions.md",
-        "those outside every fence are also carried to the repair slice",
+        "cohort.md",
+        "Run phase",
+        "A defect found while repairing is given an outcome in the same slice.",
     ),
+    (
+        "cohort.md",
+        "Run phase",
+        "With nothing carried, the slice settles without a commit.",
+    ),
+    (
+        "cohort.md",
+        "Run phase",
+        "whole files included where an earlier fence allowed only a region",
+    ),
+    (
+        "cohort.md",
+        "Land phase",
+        "repairs or sorts every carried finding still without an outcome",
+    ),
+    (
+        "cohort.md",
+        "Land phase",
+        "except one that concerned only reverted work, which is closed",
+    ),
+    ("cohort.md", "Land phase", "the land section records their commits"),
+    ("cohort.md", "Land phase", "D3 means what land cannot reach"),
+    ("cohort.md", "Land phase", "including one that predates the change"),
+    ("cohort.md", "Land phase", "Before publishing each round's disposition"),
+    ("cohort.md", "Land phase", "combine those that share a cause"),
+    ("cohort.md", "Land phase", "and nothing more"),
+    (
+        "cohort.md",
+        "Land phase",
+        "Record each ticket in the land section as soon as it is opened",
+    ),
+    ("cohort.md", "Land phase", "give the ticket the deferral line"),
     (
         "references/cohort-templates.md",
         "briefs/repair.md",
@@ -372,6 +402,13 @@ COHORT_FINDING_RULES = [
         "report.md",
         "Ticket candidates decided: <finding, from run or land",
     ),
+    (
+        "references/cohort-templates.md",
+        "decisions.md",
+        "whose fix lies outside the slice's fence are also carried to the repair slice",
+    ),
+    ("references/cohort-templates.md", "ledger.md", "Tickets opened: <candidate"),
+    ("references/cohort-templates.md", "worker.md", "Put all of those in one halt"),
 ]
 
 

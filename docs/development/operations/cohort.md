@@ -210,7 +210,7 @@ not caches and stay where they are.
    The stopping rule is the one [review records](../review-records.md) state. A finding whose
    repair the slice cannot make is carried: enter it on the ledger's carried line, and record it
    as `resolved differently` with a Note that starts `Carried:`. Never record it as `declined`,
-   which closes a finding.
+   which closes a finding. The repair slice adds the final outcome to that Note.
 6. Record the slice in the ledger: heads, gates, mutations, mismatches, findings carried, review
    outcome, and the reviewed head separately from the final head. Mark it settled.
 
@@ -261,10 +261,10 @@ ticket: the owner decides it before the change can land. Put every such defect i
 the other findings are settled.
 
 There is one repair slice and one pass. A defect found while repairing is given an outcome in the
-same slice. With nothing carried, the slice settles without a commit. The worker opens no ticket.
-A finding of the slice's own review gets an outcome the same way; a ticket candidate among them is
-recorded in the disposition as a carried finding is. Ticket candidates go into the completion
-report, and the land phase puts them to the owner.
+same slice. With nothing carried, the slice settles without a commit. The worker opens no ticket. A
+finding of the slice's own review gets an outcome the same way: in the disposition an accepted one
+is `declined`, and a ticket candidate is recorded as a carried finding is. Ticket candidates go
+into the completion report, and the land phase puts them to the owner.
 
 **Not stops.** Repair these and record them: a cache or temporary-file write denied by the
 sandbox; a local tracking ref that failed to update after a successful push (fetch to repair);
@@ -309,8 +309,9 @@ the other host from the run is how the whole-change review becomes a cross-host 
    `decisions.md`. Commits of a cut slice already on the integration branch are reverted there
    with one revert commit per cut slice, recorded in the land section; the branch is never
    rewound. An unsettled repair slice is cut with the rest, but its finished repairs are kept, not
-   reverted, and the land section records their commits. Step 7 then treats every carried finding still without an outcome as a finding of
-   that review, except one that concerned only reverted work, which is closed.
+   reverted, and the land section records their commits. Step 7 then repairs or sorts every carried
+   finding still without an outcome and lists the result below the disposition's table, except one
+   that concerned only reverted work, which is closed.
 5. **Open the landing pull request** from the integration branch to `main` as a draft, through
    the commit procedure. Its body lists the tickets, the slices and the release classification.
 6. **Checks.** Wait for the full CI run on the landing head; it must pass. A failed job is
@@ -327,12 +328,13 @@ the other host from the run is how the whole-change review becomes a cross-host 
    [review records](../review-records.md) also applies. Record an accepted finding as `declined`.
    Before publishing each round's disposition, whose record needs each ticket's identity, gather
    the ticket candidates from the run and from this review, combine those that share a cause, and
-   put the undecided ones to the owner as one batch. The owner's answer authorizes the land
-   session to open exactly the tickets it names, through the
-   [ticket procedures](../ticket-procedures.md) and with their deferral line, and nothing more; a
-   candidate the owner does not ticket is accepted. A run candidate has no row in the
-   disposition's table: list its ticket or its acceptance below the table. With neither a
-   candidate nor a stop there is no halt.
+   put the undecided ones to the owner as one batch. The owner's answer authorizes the land session
+   to open exactly the tickets it names, through the [ticket procedures](../ticket-procedures.md),
+   and nothing more; a candidate the owner does not ticket is accepted. Record each ticket in the
+   land section as soon as it is opened, and on a resume check there and in the ticket store before
+   opening another. A run candidate has no row in the disposition's table: list its ticket or its
+   acceptance below the table, and give the ticket the deferral line. A review finding's condition
+   goes in its row's Note instead. With neither a candidate nor a stop there is no halt.
 8. **Deployment review.** When the change touches deployment, infrastructure or a migration, by
    the path or semantic triggers of the [checks procedure](../checks.md), run the Azure deploy
    review on the landing head. It cannot be waived.

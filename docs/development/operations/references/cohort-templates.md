@@ -73,8 +73,8 @@ Put to the owner on <date>, before launch. Briefs are written for the recommende
 
 ## Residuals accepted in advance
 
-<or none; base defects are recorded in the ledger, not ticketed during the run, and those outside
-every fence are also carried to the repair slice>
+<or none; base defects are recorded in the ledger, not ticketed during the run, and those
+whose fix lies outside the slice's fence are also carried to the repair slice>
 
 ## Answers
 
@@ -381,6 +381,7 @@ Run stopped: <evidence> | Land worktree: <path>
 Differences between landing.md and the launch authority: <or none>
 Cut reverts: <commit per cut slice, or none> | Land commits: <commit — reason, or none>
 Steps done: <step numbers>
+Tickets opened: <candidate — ticket, as each is opened; or none>
 Landing pull request: <url> | Head: <commit>
 CI: <run ids and result> | Whole-change review: <passes, outcome>
 Azure review: <result or not required> | Merge: <commit or halted at ready_for_merge>
