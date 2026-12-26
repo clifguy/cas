@@ -99,8 +99,8 @@ class SourceReader:
         """Run one query.
 
         The server declares a cursor for it, and a cursor accepts a single
-        query only. Statements that end the transaction, change a setting or
-        write are syntax errors, so the snapshot cannot be left from here.
+        query only. Ending the transaction or writing is an error, so the
+        snapshot cannot be left from here.
         """
         async with self.__conn.cursor("evaluation", row_factory=dict_row) as cursor:
             await cursor.execute(query, parameters)
