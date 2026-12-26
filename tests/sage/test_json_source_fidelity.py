@@ -109,7 +109,8 @@ async def test_json_storage_reads_search_and_sparse_inference(
     raw = ("[" + ",".join(records) + "]").encode()
     path = tmp_vault_dir / "source.json"
     path.write_bytes(raw)
-    limits = {"max_excerpts": 2, "max_tokens": 2000, "max_in_flight": 1}
+    # The title takes one of the three inputs, which leaves two for passages.
+    limits = {"max_excerpts": 3, "max_tokens": 2000, "max_in_flight": 1}
     if keyword_limit is not None:
         limits["max_keyword_characters"] = keyword_limit
     result = await service.ingest(

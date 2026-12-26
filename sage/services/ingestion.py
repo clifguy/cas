@@ -194,6 +194,7 @@ from sage.services.selective_embedding import (
     reindex_passages,
     restore_selected_vectors,
     select_passages,
+    title_tokens,
 )
 from sage.services.source_io import run_source_work
 from sage.services.transfer import DeliveryDeclaration, caller_local_delivery
@@ -3956,7 +3957,13 @@ class IngestionService:
         if doc is None:
             raise _SupersededProcessing("processing document disappeared")
         selection = await _run_passage_work(
-            lambda: select_passages(chunks, projection, self._embedding, doc.source_content_hash)
+            lambda: select_passages(
+                chunks,
+                projection,
+                self._embedding,
+                doc.source_content_hash,
+                title=compose_document_surface(document_id, doc).matchable,
+            )
         )
         if reprocessing_decision is not None:
             if not await self._content_store.authorize_reprocessing(
@@ -4181,10 +4188,8 @@ class IngestionService:
         self, document_id: str, attempt: int, text: str, selection: PassageSelection
     ) -> bool:
         """Charge the title's embedding input, unless it is too long to embed."""
-        if len(text) > 32768:
-            return False
-        tokens = await _run_passage_work(lambda: self._embedding.count_tokens(text))
-        if tokens > self._embedding.max_input_tokens:
+        tokens = await _run_passage_work(lambda: title_tokens(self._embedding, text))
+        if tokens is None:
             return False
         admission = await self._content_store.admit_embedding(
             document_id,

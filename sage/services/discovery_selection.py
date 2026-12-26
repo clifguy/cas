@@ -140,13 +140,25 @@ def select_discovery(
     adapter_configuration: dict | None = None,
     fact_configuration: dict | None = None,
     inspected_source_hash: str | None = None,
+    excerpt_limit: int | None = None,
+    token_limit: int | None = None,
 ) -> EvidencePackage:
     """Inspect bounded facts, deduplicate full inputs, then fairly select authored text.
 
     ``tokenizer`` returns a nonnegative integer count and has no inference role.
     A reached inspection ceiling leaves the remainder unknown without another read.
     Exceptions propagate as failed inspection, never completed evidence.
+
+    ``excerpt_limit`` and ``token_limit`` select within less than ``config``
+    allows, for a caller that spends part of the allowance elsewhere. The recorded
+    identity names ``config`` alone, so they do not change the scope.
     """
+    max_excerpts = config.max_excerpts
+    if excerpt_limit is not None:
+        max_excerpts = max(0, min(max_excerpts, excerpt_limit))
+    max_tokens = config.max_tokens
+    if token_limit is not None:
+        max_tokens = max(0, min(max_tokens, token_limit))
     actual_limits = getattr(facts, "limits", None)
     narrative_input_bytes = getattr(facts, "narrative_input_bytes", None)
     if actual_limits is not None:
@@ -348,15 +360,15 @@ def select_discovery(
             candidates.values(), key=lambda c: (c.fact.order, c.fact.location, c.text)
         )
         if (
-            len(all_candidates) <= config.max_excerpts
-            and sum(c.tokens for c in all_candidates) <= config.max_tokens
+            len(all_candidates) <= max_excerpts
+            and sum(c.tokens for c in all_candidates) <= max_tokens
         ):
             selected_candidates = all_candidates
         else:
             limitations.add("selection_budget")
             keys = sorted(groups)
             allocations = dict.fromkeys(keys, 0)
-            slots = min(config.max_excerpts, len(all_candidates))
+            slots = min(max_excerpts, len(all_candidates))
             while slots:
                 progressed = False
                 for key in keys:
@@ -367,13 +379,13 @@ def select_discovery(
                 if not progressed:
                     break
             selected_candidates = []
-            remaining_tokens = config.max_tokens
+            remaining_tokens = max_tokens
             # Equal group token shares prevent an early large field spending all
             # tokens. An unused share is redistributed in a second bounded pass.
             queues = {
                 k: [groups[k][i] for i in _spread(len(groups[k]), allocations[k])] for k in keys
             }
-            quota = config.max_tokens // max(len(keys), 1)
+            quota = max_tokens // max(len(keys), 1)
             pending = []
             for key in keys:
                 spent = 0

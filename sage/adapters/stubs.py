@@ -439,6 +439,39 @@ class StubContentStore(ContentStore):
             self._embedding_accounting[document_id] = ledger
         return decision
 
+    async def embedding_admission(
+        self,
+        document_id: str,
+        identity: ProcessingIdentity,
+        inputs: list[tuple[str, int]],
+        *,
+        max_inputs: int,
+        max_tokens: int,
+        reserved_inputs: int = 0,
+        reserved_tokens: int = 0,
+    ) -> list[str]:
+        limits = {
+            "max_inputs": max_inputs,
+            "max_tokens": max_tokens,
+            "reserved_inputs": reserved_inputs,
+            "reserved_tokens": reserved_tokens,
+        }
+        if self._processing_delegate is not None:
+            return await self._processing_delegate.embedding_admission(
+                document_id, identity, inputs, **limits
+            )
+        doc = await self._processing_store.get_document(document_id)
+        if doc is None:
+            return ["stale"] * len(inputs)
+        if doc.source_content_hash != identity.source_hash:
+            return ["scope_changed"] * len(inputs)
+        ledger = self._embedding_accounting.get(document_id)
+        attempt = doc.processing_coverage.attempt + 1
+        return [
+            reserve_embedding(ledger, identity, text, tokens, attempt, **limits)[0]
+            for text, tokens in inputs
+        ]
+
     async def read_embedding_vectors(
         self, document_id: str, indices: list[int]
     ) -> dict[int, list[float]]:

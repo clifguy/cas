@@ -8,16 +8,26 @@ is charged for it from the same allowance (CAS-ADR-059).
 from __future__ import annotations
 
 import asyncio
+import contextlib
+import copy
+import dataclasses
 import hashlib
+import re
 
 import pytest
 
 from sage.adapters.stubs import StubContentStore
 from sage.models.enums import PipelineStatus, SourceType
 from sage.models.schemas import IngestRequest, UpdateMetadataRequest
+from sage.services import selective_embedding
+from sage.services.discovery_selection import select_discovery
 from sage.services.metadata import MetadataService
+from sage.services.passage_split import embedding_input
 from sage.services.selective_embedding import reindex_passages
 from sage.source_adapters.audio_video_adapter import AudioAdapter
+from sage.source_adapters.base import ProjectionResult
+from sage.utils.text_normalization import expand_for_index
+from scripts.reindex_chunks_with_heading_context import reindex_with_services
 from tests.helpers.pipeline_wait import TERMINAL_PIPELINE_STATES, await_pipeline_idle
 from tests.sage.test_text_before_first_heading_migration import vault as _shared_vault
 
@@ -148,6 +158,13 @@ async def ledger(request, vault):
                 document_id, attempt or self.attempt, identity, text, tokens, **limits
             )
 
+        async def foresee(self, *inputs, **limits):
+            """What the next run would be told for each input, on its own."""
+            limits = {"max_inputs": 4, "max_tokens": 10, **limits}
+            scope = identity.model_copy(update=limits.pop("scope", {}))
+            target = limits.pop("document", document_id)
+            return await store.embedding_admission(target, scope, list(inputs), **limits)
+
         async def legacy(self, inputs, tokens):
             """Replace the ledger by one written before sends were recorded."""
             from sage.models.coverage import canonical_configuration_hash
@@ -230,6 +247,44 @@ async def test_a_ledger_from_before_sends_were_recorded_counts_each_input_once(l
     stored = await ledger.read()
     assert stored["tokens"] == sum(stored["inputs"].values()) == 8
     assert len(stored["inputs"]) == 3
+
+
+async def test_the_foreseen_answer_is_the_admission_without_the_charge(ledger):
+    kept = {"reserved_inputs": 1, "reserved_tokens": 2}
+    steps = [("a", 5, {}), ("a", 3, {}), ("b", 1, kept), ("b", 1, {}), ("c", 9, {}), ("c", 0, {})]
+    answers = []
+    for text, tokens, limits in steps:
+        before = await _stored_ledger(ledger)
+        foreseen = await ledger.foresee((text, tokens), **limits)
+        assert foreseen == await ledger.foresee((text, tokens), **limits), "asking must not spend"
+        assert await _stored_ledger(ledger) == before
+        await ledger.run()
+        answers.append(await ledger.admit(text, tokens, **limits))
+        assert foreseen == answers[-1:]
+    assert answers == ["admitted", "admitted", "limited", "admitted", "limited", "admitted"]
+
+
+async def test_inputs_are_foreseen_each_on_its_own(ledger):
+    assert await ledger.admit("a", 4) == "admitted"
+    asked = await ledger.foresee(("a", 6), ("b", 6), ("c", 7))
+    assert asked == ["admitted", "admitted", "limited"], "one answer does not use up another's room"
+    assert await ledger.foresee() == []
+    assert await ledger.foresee(("a", 1), max_inputs=5) == ["scope_changed"]
+
+
+async def test_nothing_is_foreseen_for_another_source_or_a_missing_document(ledger):
+    asked = [("a", 1), ("b", 99)]
+    assert await ledger.foresee(*asked) == ["admitted", "limited"], "control"
+    other = {"source_hash": "sha256:" + "0" * 64}
+    assert await ledger.foresee(*asked, scope=other) == ["scope_changed"] * 2
+    assert await ledger.foresee(*asked, document="missing") == ["stale"] * 2
+
+
+async def _stored_ledger(ledger):
+    try:
+        return copy.deepcopy(await ledger.read())
+    except KeyError:
+        return None
 
 
 # --- Healing -----------------------------------------------------------------
@@ -320,6 +375,368 @@ async def test_control_an_unchanged_recompute_embeds_nothing(vault):
     assert await _recompute(vault, document_id, "a reason sends nothing that is present") == []
 
 
+# --- Documents that fill the allowance ----------------------------------------
+
+ALLOWANCE = 8192
+RESERVE = ALLOWANCE // 32
+
+
+def _sections(**tokens):
+    """A Markdown body whose passages cost what is asked for, in this order."""
+    parts = []
+    for heading, cost in tokens.items():
+        # The input is the heading path, a blank line and the passage, which
+        # opens with its heading line. The test embedder counts bytes.
+        fixed = len(f"{heading}\n\n# {heading}\n\n")
+        words = f"{heading} body " * 900
+        parts.append(f"# {heading}\n\n{words[: cost - fixed - 1]}.\n\n")
+    return "".join(parts).encode()
+
+
+async def _costs(vault, document_id):
+    chunks = await vault.store.get_all_chunks(document_id)
+    return {
+        c.heading_path: vault.embedder.count_tokens(
+            embedding_input(c.heading_path, c.authored_content)
+        )
+        for c in chunks
+    }
+
+
+async def _embedded_headings(vault, document_id):
+    chunks = await vault.store.get_all_chunks(document_id)
+    stored = await vault.store.read_embedding_vectors(document_id, list(range(len(chunks))))
+    return [chunks[i].heading_path for i in sorted(stored)]
+
+
+async def _reindex(vault, capfd):
+    """Run the command; return how its one document ended and what was embedded."""
+    vault.embedder.embedded.clear()
+    capfd.readouterr()
+    status = await reindex_with_services(
+        graph=vault.graph_store,
+        store=vault.store,
+        embedder=vault.embedder,
+        configuration_for=vault.ingestion.passage_configuration,
+        execute=True,
+        batch_size=8,
+    )
+    out = capfd.readouterr().out
+    assert status == 0, out
+    counts = re.search(
+        r"Done\. (\d+) document\(s\) re-indexed, (\d+) unchanged, (\d+) skipped", out
+    )
+    ended = {("1", "0", "0"): "updated", ("0", "1", "0"): "unchanged"}[counts.groups()]
+    return ended, list(vault.embedder.embedded)
+
+
+async def _state(vault, document_id):
+    """Everything a run that changes nothing must leave alone."""
+    row = await _row(
+        vault,
+        "SELECT to_jsonb(d) - 'embedding_accounting', embedding_accounting "
+        "FROM documents d WHERE id = %s",
+        document_id,
+    )
+    return row, vault.store.writes, await _embedded_headings(vault, document_id)
+
+
+async def _assert_settled(vault, document_id, capfd):
+    before = await _state(vault, document_id)
+    assert await _reindex(vault, capfd) == ("unchanged", [])
+    assert await _state(vault, document_id) == before
+
+
+@pytest.fixture
+def earlier_rules(monkeypatch):
+    """Index as before passages were chosen within the share they are embedded in."""
+
+    def apply(patch, *, reserve):
+        def choose(*args, token_limit=None, excerpt_limit=None, **kwargs):
+            return select_discovery(*args, **kwargs)
+
+        patch.setattr(selective_embedding, "select_discovery", choose)
+        if not reserve:
+            patch.setattr(selective_embedding, "TITLE_SHARE", 10**9)
+
+    @contextlib.contextmanager
+    def rules(*, reserve=True):
+        with monkeypatch.context() as patch:
+            apply(patch, reserve=reserve)
+            yield
+
+    return rules
+
+
+FULL = {"A": 2020, "B": 2020, "C": 2020, "D": 2020}
+
+
+async def test_a_document_between_the_two_limits_is_left_alone(vault, capfd):
+    document_id = await _queue(vault, _sections(**FULL))
+    await _idle(vault, document_id)
+    costs = await _costs(vault, document_id)
+    assert costs == FULL
+    assert ALLOWANCE - RESERVE < sum(costs.values()) <= ALLOWANCE, "control: between the limits"
+    assert await _vectors(vault, document_id) == (3, 4)
+    assert await _gaps(vault, document_id) == ["selection_budget"]
+    for _ in range(2):
+        await _assert_settled(vault, document_id, capfd)
+
+
+async def test_a_document_at_the_input_limit_is_left_alone(vault, capfd):
+    _limit(vault, max_excerpts=64)
+    body = b"".join(b"# S%d\n\nBody %d.\n\n" % (i, i) for i in range(63))
+    document_id = await _queue(vault, body)
+    await _idle(vault, document_id)
+    assert await _vectors(vault, document_id) == (61, 63)
+    assert await _gaps(vault, document_id) == ["selection_budget"]
+    for _ in range(2):
+        await _assert_settled(vault, document_id, capfd)
+
+
+@pytest.mark.parametrize("spare", [0, -1])
+async def test_the_title_is_paid_for_out_of_the_passages_share(vault, spare):
+    """The title is charged first, so the last passage fits only beside it."""
+    title = "Larkspur saffron harbour quarterly archive ledger meridian copper lantern willow"
+    room = ALLOWANCE - RESERVE
+    cost = vault.embedder.count_tokens(expand_for_index(title))
+    body = _sections(**{title: 1950, "B": 1950, "C": 1950, "D": room - cost - 3 * 1950 - spare})
+    document_id = await _queue(vault, body)
+    assert (await _idle(vault, document_id)).title == title
+    spent = sum((await _costs(vault, document_id)).values()) + cost
+    assert spent == room - spare, "control: exactly at the limit, or one token past it"
+    assert await _title_embedded(vault, document_id)
+    if spare == 0:
+        assert await _vectors(vault, document_id) == (4, 4)
+        assert await _gaps(vault, document_id) == []
+    else:
+        assert await _vectors(vault, document_id) == (3, 4)
+        assert await _gaps(vault, document_id) == ["selection_budget"]
+
+
+async def test_a_title_that_is_not_embedded_costs_the_passages_nothing():
+    counted = []
+
+    class Provider:
+        max_input_tokens = 10
+
+        def count_tokens(self, text):
+            counted.append(len(text))
+            return len(text) if len(text) < 100 else 1
+
+    texts = ["", "x" * 10, "x" * 11, "x" * 32768, "x" * 32769]
+    costs = [selective_embedding.title_tokens(Provider(), text) for text in texts]
+    assert costs == [None, 10, None, 1, None]
+    assert counted == [10, 11, 32768], "text refused for its length is not counted"
+
+
+async def test_room_a_passage_cannot_use_goes_to_a_shorter_one(vault):
+    document_id = await _queue(vault, _sections(**FULL, E=1800))
+    await _idle(vault, document_id)
+    assert await _embedded_headings(vault, document_id) == ["A", "B", "C", "E"]
+
+
+@pytest.mark.parametrize("order", ["ABCD", "ZMBA"])
+async def test_an_earlier_document_with_a_refused_passage_settles(
+    vault, capfd, earlier_rules, order
+):
+    """In the second order the passage now chosen is not one of those embedded."""
+    with earlier_rules():
+        document_id = await _queue(vault, _sections(**dict.fromkeys(order, 2020)))
+        await _idle(vault, document_id)
+    assert await _embedded_headings(vault, document_id) == list(order[:3])
+    assert "embedding_limited" in await _gaps(vault, document_id), "control: one was refused"
+    _, sent = await _reindex(vault, capfd)
+    assert sent == []
+    for _ in range(2):
+        await _assert_settled(vault, document_id, capfd)
+    assert await _recompute(vault, document_id) == []
+    assert await _embedded_headings(vault, document_id) == list(order[:3])
+
+
+async def test_a_document_embedded_before_the_reserve_keeps_every_vector(
+    vault, capfd, earlier_rules
+):
+    with earlier_rules(reserve=False):
+        document_id = await _queue(vault, _sections(**FULL))
+        await _idle(vault, document_id)
+    assert await _vectors(vault, document_id) == (4, 4), "control: embedded in full"
+    await _assert_settled(vault, document_id, capfd)
+    assert await _recompute(vault, document_id) == []
+    assert await _vectors(vault, document_id) == (4, 4)
+    coverage = (await vault.graph_store.get_document(document_id)).processing_coverage
+    assert coverage.passage_embeddings.scope == "complete"
+    assert coverage.passage_embeddings.limitations == [], "nothing is left out"
+    await _assert_settled(vault, document_id, capfd)
+
+
+async def test_kept_vectors_are_read_back_in_bounded_windows(vault, monkeypatch):
+    document_id = await _queue(vault, _sections(**dict.fromkeys("ABCDEFG", 60)))
+    doc = await _idle(vault, document_id)
+    chunks = await vault.store.get_all_chunks(document_id)
+    for chunk in chunks:
+        chunk.embedding = None
+    selection = selective_embedding.select_passages(
+        chunks,
+        ProjectionResult("", {}, SourceType.MARKDOWN, doc.adapter_version, ""),
+        vault.embedder,
+        doc.source_content_hash,
+        configuration=await vault.ingestion.passage_configuration(doc),
+    )
+    unchosen = dataclasses.replace(selection.package, selected=())
+    selection = dataclasses.replace(selection, package=unchosen)
+    asked = []
+    read = vault.store.read_embedding_vectors
+
+    async def counted(document_id, indices):
+        asked.append(len(indices))
+        return await read(document_id, indices)
+
+    await read(document_id, list(range(selective_embedding._VECTOR_READ_WINDOW)))
+    with pytest.raises(ValueError, match="bound"):
+        await read(document_id, list(range(selective_embedding._VECTOR_READ_WINDOW + 1)))
+    monkeypatch.setattr(vault.store, "read_embedding_vectors", counted)
+    monkeypatch.setattr(selective_embedding, "_VECTOR_READ_WINDOW", 3)
+    await selective_embedding.restore_selected_vectors(vault.store, document_id, selection, chunks)
+    assert asked == [0, 3, 3, 1]
+    assert all(chunk.embedding is not None for chunk in chunks)
+
+
+@pytest.mark.parametrize("changed", ["text", "heading"])
+async def test_a_vector_is_not_kept_for_an_input_that_changed(vault, earlier_rules, changed):
+    with earlier_rules(reserve=False):
+        document_id = await _queue(vault, _sections(**FULL))
+        doc = await _idle(vault, document_id)
+    chunks = await vault.store.get_all_chunks(document_id)
+    if changed == "text":
+        chunks[3].content = chunks[3].content.replace("D body", "D text")
+    else:
+        chunks[3].heading_path = "E"
+    assert await reindex_passages(
+        vault.store,
+        vault.embedder,
+        doc,
+        chunks,
+        configuration=await vault.ingestion.passage_configuration(doc),
+    ), "changed passages are written"
+    assert await _embedded_headings(vault, document_id) == ["A", "B", "C"]
+
+
+async def test_a_failed_call_is_completed_by_the_command(vault, capfd):
+    _fail_on(vault, "Part saffron")
+    document_id = await _queue(vault)
+    await _idle(vault, document_id)
+    assert await _vectors(vault, document_id) == (0, 2), "control: the failure lost the vectors"
+    ended, sent = await _reindex(vault, capfd)
+    assert (ended, len(sent)) == ("updated", 2)
+    assert await _vectors(vault, document_id) == (2, 2)
+    await _assert_settled(vault, document_id, capfd)
+
+
+async def _lose_the_last_vector(vault, document_id, limitations, *, spent):
+    from psycopg.types.json import Jsonb
+
+    async with vault.store._pool.connection() as conn:
+        await conn.execute(
+            "UPDATE chunks SET embedding = NULL WHERE document_id = %s AND chunk_index = 1",
+            (document_id,),
+        )
+        await conn.execute(
+            "UPDATE documents SET processing_coverage = jsonb_set(processing_coverage, "
+            "'{passage_embeddings,limitations}', %s) WHERE id = %s",
+            (Jsonb(limitations), document_id),
+        )
+        if spent:
+            await conn.execute(
+                "UPDATE documents SET embedding_accounting = jsonb_set(embedding_accounting, "
+                "'{tokens}', embedding_accounting->'max_tokens') WHERE id = %s",
+                (document_id,),
+            )
+
+
+@pytest.mark.parametrize(
+    "recorded",
+    [
+        [],
+        ["embedding_pending"],
+        ["embedding_interrupted"],
+        ["embedding_limited", "embedding_pending"],
+        ["embedding_limited", "embedding_interrupted"],
+        ["embedding_limited", "embedding_failed"],
+    ],
+)
+async def test_a_loss_the_allowance_cannot_repair_is_recorded_once(vault, capfd, recorded):
+    document_id = await _queue(vault)
+    await _idle(vault, document_id)
+    await _lose_the_last_vector(vault, document_id, recorded, spent=True)
+    assert await _reindex(vault, capfd) == ("updated", [])
+    assert await _gaps(vault, document_id) == ["embedding_limited"]
+    assert await _vectors(vault, document_id) == (1, 2)
+    for _ in range(2):
+        await _assert_settled(vault, document_id, capfd)
+
+
+async def test_a_recorded_limit_is_not_believed_when_there_is_room(vault, capfd):
+    document_id = await _queue(vault)
+    await _idle(vault, document_id)
+    await _lose_the_last_vector(vault, document_id, ["embedding_limited"], spent=False)
+    ended, sent = await _reindex(vault, capfd)
+    assert (ended, len(sent)) == ("updated", 1)
+    assert await _vectors(vault, document_id) == (2, 2)
+    assert await _gaps(vault, document_id) == []
+
+
+@pytest.mark.parametrize("answer", ["stale", "scope_changed"])
+async def test_only_a_refusal_for_want_of_room_settles_a_document(
+    vault, capfd, monkeypatch, answer
+):
+    document_id = await _queue(vault)
+    await _idle(vault, document_id)
+    await _lose_the_last_vector(vault, document_id, ["embedding_limited"], spent=False)
+
+    async def answered(_document_id, _identity, inputs, **_limits):
+        return [answer] * len(inputs)
+
+    monkeypatch.setattr(vault.store, "embedding_admission", answered)
+    ended, sent = await _reindex(vault, capfd)
+    assert (ended, len(sent)) == ("updated", 1)
+
+
+async def test_a_refused_passage_does_not_hold_back_one_that_fits(vault, capfd):
+    document_id = await _queue(vault, _sections(A=2020, B=200))
+    await _idle(vault, document_id)
+    await _lose_the_last_vector(vault, document_id, ["embedding_limited"], spent=False)
+    async with vault.store._pool.connection() as conn:
+        await conn.execute(
+            "UPDATE chunks SET embedding = NULL WHERE document_id = %s", (document_id,)
+        )
+        await conn.execute(
+            "UPDATE documents SET embedding_accounting = jsonb_set(embedding_accounting, "
+            "'{tokens}', to_jsonb(%s::int)) WHERE id = %s",
+            (ALLOWANCE - RESERVE - 500, document_id),
+        )
+    ended, sent = await _reindex(vault, capfd)
+    assert (ended, len(sent)) == ("updated", 1)
+    assert await _embedded_headings(vault, document_id) == ["B"]
+    assert await _gaps(vault, document_id) == ["embedding_limited"]
+    await _assert_settled(vault, document_id, capfd)
+
+
+async def test_a_migration_leaves_a_full_document_alone(vault, monkeypatch, earlier_rules):
+    """Its passages are long enough to be measured again, and are found to fit."""
+    monkeypatch.setattr(vault.embedder, "count_tokens", lambda text: len(text.encode()) // 2)
+    with earlier_rules():
+        document_id = await _queue(vault, _sections(**dict.fromkeys("ABCD", 4040)))
+        await _idle(vault, document_id)
+    assert await _costs(vault, document_id) == FULL
+    assert await _vectors(vault, document_id) == (3, 4)
+    before = await _state(vault, document_id)
+    for _ in range(2):
+        await vault.migrate()
+        assert (await _state(vault, document_id))[1:] == before[1:]
+    assert await vault.graph_store.passage_division_examined(), "control: it was examined"
+
+
 # --- The title ---------------------------------------------------------------
 
 
@@ -339,8 +756,7 @@ async def test_passages_cannot_take_the_whole_allowance_from_the_title(vault):
     await _idle(vault, document_id)
     assert await _title_embedded(vault, document_id)
     assert await _vectors(vault, document_id) == (0, 2)
-    gaps = await _gaps(vault, document_id)
-    assert "embedding_limited" in gaps and TITLE_GAP not in gaps
+    assert await _gaps(vault, document_id) == ["selection_budget"]
 
 
 async def test_passages_leave_room_for_a_later_title(vault):
