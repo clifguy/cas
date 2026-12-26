@@ -1261,6 +1261,15 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
+        "413":
+          description: >-
+            `batch_upload_too_large`: the request body is over the batch
+            upload ceiling, `detail.max_bytes`. A declared length over it is
+            refused unread. No file is staged or ingested.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
         "422":
           description: >-
             `invalid_parameter`: an entry of `metadata.files` supplies both
@@ -11994,6 +12003,36 @@ components:
           description: No additional context is emitted for this error.
       additionalProperties: false
       description: The refusal envelope for this error code.
+    BatchUploadTooLargeErrorDetail:
+      type: object
+      additionalProperties: false
+      required:
+      - max_bytes
+      properties:
+        max_bytes:
+          type: integer
+          description: Byte ceiling that was passed.
+      description: Additional context for this refusal.
+    BatchUploadTooLargeError:
+      type: object
+      required:
+      - code
+      - message
+      - detail
+      properties:
+        code:
+          type: string
+          const: batch_upload_too_large
+          description: Machine-readable error code selecting this envelope.
+        message:
+          type: string
+          description: Human-readable error description.
+        read_meta:
+          $ref: '#/components/schemas/ReadMeta'
+        detail:
+          $ref: '#/components/schemas/BatchUploadTooLargeErrorDetail'
+      additionalProperties: false
+      description: The refusal envelope for this error code.
     BinaryContentRefusedErrorDetail:
       type: object
       additionalProperties: false
@@ -16633,6 +16672,7 @@ components:
             - auth_failed
             - auth_not_configured
             - auth_required
+            - batch_upload_too_large
             - binary_content_refused
             - caller_filesystem_unavailable
             - content_delivery_conflict
@@ -17423,6 +17463,7 @@ components:
       - $ref: '#/components/schemas/AuthFailedError'
       - $ref: '#/components/schemas/AuthNotConfiguredError'
       - $ref: '#/components/schemas/AuthRequiredError'
+      - $ref: '#/components/schemas/BatchUploadTooLargeError'
       - $ref: '#/components/schemas/BinaryContentRefusedError'
       - $ref: '#/components/schemas/CallerFilesystemUnavailableError'
       - $ref: '#/components/schemas/ContentDeliveryConflictError'
@@ -17570,6 +17611,7 @@ components:
           auth_failed: '#/components/schemas/AuthFailedError'
           auth_not_configured: '#/components/schemas/AuthNotConfiguredError'
           auth_required: '#/components/schemas/AuthRequiredError'
+          batch_upload_too_large: '#/components/schemas/BatchUploadTooLargeError'
           binary_content_refused: '#/components/schemas/BinaryContentRefusedError'
           caller_filesystem_unavailable: '#/components/schemas/CallerFilesystemUnavailableError'
           content_delivery_conflict: '#/components/schemas/ContentDeliveryConflictError'

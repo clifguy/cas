@@ -116,6 +116,33 @@ export function sourceTypeForFilename(name: string): string | null {
   }
 }
 
+// The server's default byte ceiling for one batch upload, restated so that a
+// selection can be checked before it is sent. The server decides: a deployment
+// may set another, and the upload's own framing counts there too. The Python
+// suite holds this to the server's default.
+export const MAX_BATCH_UPLOAD_BYTES = 524288000;
+
+const MEGABYTE = 1024 * 1024;
+
+function uploadLimit(bytes: number): string {
+  return `One upload can hold ${Math.floor(bytes / MEGABYTE)} MB. Send the files in smaller groups.`;
+}
+
+/** Why a selection is too large to upload, in words for the page, or null. */
+export function oversizeSelection(files: File[]): string | null {
+  const total = files.reduce((sum, file) => sum + file.size, 0);
+  if (total <= MAX_BATCH_UPLOAD_BYTES) return null;
+  // Rounded up, and the limit down, so that the two never read as equal.
+  return `These files are ${Math.ceil(total / MEGABYTE)} MB together. ${uploadLimit(MAX_BATCH_UPLOAD_BYTES)}`;
+}
+
+/** The server's refusal of an upload's size in the page's words; any other error as it is. */
+export function inPlainWords(err: unknown): unknown {
+  if (!(err instanceof ApiError) || err.code !== 'batch_upload_too_large') return err;
+  const { max_bytes } = err.detail as { max_bytes: number };
+  return new ApiError(err.code, `The upload is too large. ${uploadLimit(max_bytes)}`, err.detail);
+}
+
 export interface UploadFileItem {
   file: File;
   source_type: string;

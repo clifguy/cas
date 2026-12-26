@@ -5,14 +5,19 @@ surface that accepts uploaded file content (no shared filesystem) and
 runs the three-phase batch pipeline server-side, streaming SSE progress.
 """
 
-from fastapi import APIRouter, Depends, File, Form, UploadFile
-from fastapi.responses import JSONResponse, StreamingResponse
+from collections.abc import Awaitable, Callable
+
+from fastapi import APIRouter, Depends, File, Form, Request, UploadFile
+from fastapi.responses import JSONResponse, Response, StreamingResponse
 from pydantic import ValidationError
 from starlette.background import BackgroundTask
+from starlette.exceptions import HTTPException
 from starlette.formparsers import MultiPartParser
+from starlette.types import Message
 
 from sage.api.dependencies import get_ingestion_service, get_vault_id, get_vault_services
 from sage.api.errors import (
+    BatchUploadTooLargeError,
     InvalidParameterError,
     SAGEError,
     UndeclaredKeyError,
@@ -39,8 +44,50 @@ from sage.models.wire import to_wire
 from sage.services.batch_ingest_stream import UploadedFile, stream_uploaded_batch_ingest
 from sage.services.ingestion import IngestionService
 from sage.services.streamed_run import UNCOMPRESSED_HEADERS, close_stream
+from sage.services.transfer import max_batch_upload_bytes
 
-router = APIRouter(route_class=WireRoute, tags=["Ingestion"])
+
+class _IngestionWireRoute(WireRoute):
+    """Refuses a batch upload whose request body is over the ceiling.
+
+    The framework reads the whole form before it resolves a dependency or calls
+    the endpoint, so neither can refuse a declared length unread, and neither can
+    stop a body that declared none.
+    """
+
+    def get_route_handler(self) -> Callable[[Request], Awaitable[Response]]:
+        handle = super().get_route_handler()
+        if self.name != "bulk_ingest_document_upload":
+            return handle
+
+        async def bounded(request: Request) -> Response:
+            ceiling = max_batch_upload_bytes()
+            declared = request.headers.get("content-length", "")
+            if declared.isdecimal() and int(declared) > ceiling:
+                raise BatchUploadTooLargeError(ceiling)
+            received = 0
+
+            async def counted() -> Message:
+                nonlocal received
+                message = await request.receive()
+                received += len(message.get("body", b""))
+                if received > ceiling:
+                    raise BatchUploadTooLargeError(ceiling)
+                return message
+
+            try:
+                return await handle(Request(request.scope, counted))
+            except HTTPException as exc:
+                # The framework reports any failure while it reads a form as a
+                # malformed body, and records the failure as the cause.
+                if isinstance(exc.__cause__, BatchUploadTooLargeError):
+                    raise exc.__cause__ from None
+                raise
+
+        return bounded
+
+
+router = APIRouter(route_class=_IngestionWireRoute, tags=["Ingestion"])
 
 # The framework keeps each uploaded file in memory until it passes this size, so
 # at its default of 1 MiB a batch of many small files is held whole. The parser
@@ -468,6 +515,14 @@ async def ingest(
             "description": (
                 "`vault_not_found`: no vault registered with that id; "
                 "`detail.available_vaults` lists the registered vaults."
+            ),
+        },
+        413: {
+            "model": ErrorResponse,
+            "description": (
+                "`batch_upload_too_large`: the request body is over the batch "
+                "upload ceiling, `detail.max_bytes`. A declared length over it is "
+                "refused unread. No file is staged or ingested."
             ),
         },
         422: invalid_parameter_422(

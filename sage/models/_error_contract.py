@@ -377,6 +377,47 @@ SCHEMAS = json.loads(
     ],
     "type": "object"
   },
+  "BatchUploadTooLargeError": {
+    "additionalProperties": false,
+    "description": "The refusal envelope for this error code.",
+    "properties": {
+      "code": {
+        "const": "batch_upload_too_large",
+        "description": "Machine-readable error code selecting this envelope.",
+        "type": "string"
+      },
+      "detail": {
+        "$ref": "#/components/schemas/BatchUploadTooLargeErrorDetail"
+      },
+      "message": {
+        "description": "Human-readable error description.",
+        "type": "string"
+      },
+      "read_meta": {
+        "$ref": "#/components/schemas/ReadMeta"
+      }
+    },
+    "required": [
+      "code",
+      "message",
+      "detail"
+    ],
+    "type": "object"
+  },
+  "BatchUploadTooLargeErrorDetail": {
+    "additionalProperties": false,
+    "description": "Additional context for this refusal.",
+    "properties": {
+      "max_bytes": {
+        "description": "Byte ceiling that was passed.",
+        "type": "integer"
+      }
+    },
+    "required": [
+      "max_bytes"
+    ],
+    "type": "object"
+  },
   "BinaryContentRefusedError": {
     "additionalProperties": false,
     "description": "The refusal envelope for this error code.",
@@ -1184,6 +1225,7 @@ SCHEMAS = json.loads(
         "auth_failed": "#/components/schemas/AuthFailedError",
         "auth_not_configured": "#/components/schemas/AuthNotConfiguredError",
         "auth_required": "#/components/schemas/AuthRequiredError",
+        "batch_upload_too_large": "#/components/schemas/BatchUploadTooLargeError",
         "binary_content_refused": "#/components/schemas/BinaryContentRefusedError",
         "caller_filesystem_unavailable": "#/components/schemas/CallerFilesystemUnavailableError",
         "content_delivery_conflict": "#/components/schemas/ContentDeliveryConflictError",
@@ -1350,6 +1392,9 @@ SCHEMAS = json.loads(
       },
       {
         "$ref": "#/components/schemas/AuthRequiredError"
+      },
+      {
+        "$ref": "#/components/schemas/BatchUploadTooLargeError"
       },
       {
         "$ref": "#/components/schemas/BinaryContentRefusedError"
@@ -2501,6 +2546,7 @@ SCHEMAS = json.loads(
             "auth_failed",
             "auth_not_configured",
             "auth_required",
+            "batch_upload_too_large",
             "binary_content_refused",
             "caller_filesystem_unavailable",
             "content_delivery_conflict",

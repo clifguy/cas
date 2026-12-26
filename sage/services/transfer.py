@@ -82,6 +82,19 @@ def max_transfer_bytes() -> int:
     return int(raw)
 
 
+#: Ceiling on one batch upload's whole request body, its multipart framing
+#: included. Overridable via ``SAGE_MAX_BATCH_UPLOAD_BYTES``.
+DEFAULT_MAX_BATCH_UPLOAD_BYTES = 500 * 1024 * 1024
+
+
+def max_batch_upload_bytes() -> int:
+    """Return the batch upload byte ceiling, honoring the env override."""
+    raw = os.environ.get("SAGE_MAX_BATCH_UPLOAD_BYTES")
+    if raw is None:
+        return DEFAULT_MAX_BATCH_UPLOAD_BYTES
+    return int(raw)
+
+
 def staging_name(filename: str | None, fallback: str) -> str:
     """Reduce a server-owned name to a safe basename for temp staging.
 

@@ -1,0 +1,10 @@
+classification: minor
+category: [caller-adaptation]
+summary: >-
+  bulk_ingest_document_upload (POST documents:batch) refuses a request body over a configurable
+  ceiling, 500 MiB by default, with the new 413 batch_upload_too_large. A batch upload had no limit
+  before. Both specifications gain the new code's envelope.
+for_callers: >-
+  A batch upload whose whole request body is over the ceiling is refused with 413
+  batch_upload_too_large, and detail.max_bytes names the ceiling. Nothing is staged or ingested.
+  Send the files in smaller batches, or raise SAGE_MAX_BATCH_UPLOAD_BYTES on the deployment.

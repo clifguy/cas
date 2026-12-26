@@ -26,9 +26,13 @@ from app.backend.auth.oidc import AuthError, IdentityProviderUnavailableError
 from app.backend.auth.sage_client import EVENT_STREAM_READ_SECONDS
 from app.backend.auth.session_store import Session
 from app.backend.transport import RequestContent, SageTransport
-from sage.api.errors import SAGEError
+from sage.api.errors import BatchUploadTooLargeError, SAGEError
+from sage.services.transfer import max_batch_upload_bytes
 
 router = APIRouter(tags=["proxy"])
+
+# The batch upload, whose request body SAGE holds to a ceiling.
+_BATCH_UPLOAD_PATH = re.compile(r"^/sage_vaults/[^/]+/documents:batch$")
 
 # The proxied routes whose response is relayed as a stream, each a method, a
 # full-path match and how long the response may be silent (None for the client's
@@ -40,11 +44,7 @@ router = APIRouter(tags=["proxy"])
 # merely resembles one of these must opt in deliberately.
 _STREAMED_ROUTES: tuple[tuple[str, re.Pattern[str], float | None], ...] = (
     ("GET", re.compile(r"^/sage_vaults/[^/]+/documents/[^/]+/content$"), None),
-    (
-        "POST",
-        re.compile(r"^/sage_vaults/[^/]+/documents:batch$"),
-        EVENT_STREAM_READ_SECONDS,
-    ),
+    ("POST", _BATCH_UPLOAD_PATH, EVENT_STREAM_READ_SECONDS),
     (
         "POST",
         re.compile(r"^/sage_vaults/[^/]+/maintenance/reabstract-deferred$"),
@@ -158,6 +158,22 @@ def _forwarded_headers(request: Request) -> dict[str, str]:
     return {key: value for key, value in request.headers.items() if key.lower() in allowed}
 
 
+def _refuse_oversize_upload(request: Request, upstream_path: str) -> None:
+    """Refuse a batch upload that declares a length over the ceiling.
+
+    SAGE holds an upload to the same ceiling, and counts one that declares no
+    length. Refusing here as well spares sending on a body SAGE would discard.
+    """
+    declared = request.headers.get("content-length", "")
+    if (
+        request.method == "POST"
+        and _BATCH_UPLOAD_PATH.fullmatch(upstream_path)
+        and declared.isdecimal()
+        and int(declared) > (ceiling := max_batch_upload_bytes())
+    ):
+        raise BatchUploadTooLargeError(ceiling)
+
+
 def _request_body(request: Request) -> RequestContent:
     """The request's body as pieces still to be received, or None without one."""
     declared = request.headers.get("content-length")
@@ -220,6 +236,7 @@ async def _forward_to_sage(
     and no upload is held here.
     """
     transport = _get_transport(request)
+    _refuse_oversize_upload(request, upstream_path)
     forwarded_headers = _forwarded_headers(request)
     body = _request_body(request)
     for method, pattern, read_timeout in _STREAMED_ROUTES:
