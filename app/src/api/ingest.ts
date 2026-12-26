@@ -139,9 +139,15 @@ export function oversizeSelection(files: File[]): string | null {
   return `These files are ${Math.ceil(total / MEGABYTE)} MB together. ${uploadLimit(MAX_BATCH_UPLOAD_BYTES)}`;
 }
 
-/** The server's refusal of an upload's size in the page's words; any other error as it is. */
+// The seconds are the server's own limit; the Python suite holds the two equal.
+const PAUSED_UPLOAD =
+  'The upload paused for 30 seconds, so it was ended and nothing was added. You can send the files again.';
+
+/** The server's refusal of an upload itself in the page's words; any other error as it is. */
 export function inPlainWords(err: unknown): unknown {
-  if (!(err instanceof ApiError) || err.code !== 'batch_upload_too_large') return err;
+  if (!(err instanceof ApiError)) return err;
+  if (err.code === 'request_body_timeout') return new ApiError(err.code, PAUSED_UPLOAD, err.detail);
+  if (err.code !== 'batch_upload_too_large') return err;
   const { max_bytes } = err.detail as { max_bytes: number };
   return new ApiError(err.code, `The upload is too large. ${uploadLimit(max_bytes)}`, err.detail);
 }

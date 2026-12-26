@@ -1300,6 +1300,7 @@ SCHEMAS = json.loads(
         "relocated_from_provenance_mismatch": "#/components/schemas/RelocatedFromProvenanceMismatchError",
         "relocated_to_provenance_mismatch": "#/components/schemas/RelocatedToProvenanceMismatchError",
         "relocation_source_undelivered": "#/components/schemas/RelocationSourceUndeliveredError",
+        "request_body_timeout": "#/components/schemas/RequestBodyTimeoutError",
         "reserved_transition": "#/components/schemas/ReservedTransitionError",
         "restore_provenance_mismatch": "#/components/schemas/RestoreProvenanceMismatchError",
         "restore_source_not_absolute": "#/components/schemas/RestoreSourceNotAbsoluteError",
@@ -1461,6 +1462,9 @@ SCHEMAS = json.loads(
       },
       {
         "$ref": "#/components/schemas/IdentityProviderUnavailableError"
+      },
+      {
+        "$ref": "#/components/schemas/RequestBodyTimeoutError"
       },
       {
         "$ref": "#/components/schemas/InternalErrorError"
@@ -2570,6 +2574,7 @@ SCHEMAS = json.loads(
             "http_error",
             "identical_content_supersede",
             "identity_provider_unavailable",
+            "request_body_timeout",
             "internal_error",
             "invalid_action",
             "invalid_batch_metadata",
@@ -5343,6 +5348,37 @@ SCHEMAS = json.loads(
     },
     "required": [
       "source"
+    ],
+    "type": "object"
+  },
+  "RequestBodyTimeoutError": {
+    "additionalProperties": false,
+    "description": "The refusal envelope for this error code. The hosted web backend answers it with status 408 when no part of a request body has arrived for 30 seconds. SAGE itself does not emit it.",
+    "properties": {
+      "code": {
+        "const": "request_body_timeout",
+        "description": "Machine-readable error code selecting this envelope.",
+        "type": "string"
+      },
+      "detail": {
+        "description": "No additional context is emitted for this error.",
+        "maxProperties": 0,
+        "type": [
+          "object",
+          "null"
+        ]
+      },
+      "message": {
+        "description": "Human-readable error description.",
+        "type": "string"
+      },
+      "read_meta": {
+        "$ref": "#/components/schemas/ReadMeta"
+      }
+    },
+    "required": [
+      "code",
+      "message"
     ],
     "type": "object"
   },

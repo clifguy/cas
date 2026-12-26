@@ -19,8 +19,18 @@ registered against the generic profile registry in :mod:`sage.profiles`.
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
 from abc import ABC, abstractmethod
-from collections.abc import AsyncIterable, AsyncIterator, Awaitable, Callable, Mapping, Sequence
+from collections.abc import (
+    AsyncGenerator,
+    AsyncIterable,
+    AsyncIterator,
+    Awaitable,
+    Callable,
+    Mapping,
+    Sequence,
+)
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, cast
 
@@ -51,6 +61,11 @@ QueryParams = Mapping[str, Any] | Sequence[tuple[str, str]]
 #: Pieces are not pulled until the call is authorized, so a refused call reads
 #: nothing.
 RequestContent = bytes | AsyncIterable[bytes] | None
+
+#: How long the hosted binding waits for the next piece of a request body. The
+#: call holds a connection to SAGE meanwhile, and there are only so many. A body
+#: that keeps arriving may take as long as it likes.
+BODY_SILENCE_SECONDS = 30.0
 
 
 @dataclass(frozen=True)
@@ -131,13 +146,53 @@ class SageTransport(ABC):
         ...
 
 
+async def _unless_silent(content: AsyncIterable[bytes]) -> AsyncGenerator[bytes]:
+    """Pass a body on, refusing one whose next piece does not come in time.
+
+    Only the wait for a piece is timed, not what is done with it.
+    """
+    from sage.api.errors import SAGEError
+
+    pieces = aiter(content)
+    try:
+        while True:
+            try:
+                async with asyncio.timeout(BODY_SILENCE_SECONDS) as wait:
+                    piece = await anext(pieces, None)
+            except TimeoutError as exc:
+                if not wait.expired():
+                    raise
+                raise SAGEError(
+                    "request_body_timeout",
+                    f"No part of the request body arrived for {BODY_SILENCE_SECONDS:g} seconds.",
+                    408,
+                ) from exc
+            if piece is None:
+                return
+            yield piece
+    finally:
+        if isinstance(pieces, AsyncGenerator):
+            await pieces.aclose()
+
+
+@contextlib.asynccontextmanager
+async def _outgoing(content: RequestContent) -> AsyncGenerator[RequestContent]:
+    """The body to send, closed with the call. One already in hand is left as it is."""
+    if content is None or isinstance(content, bytes):
+        yield content
+        return
+    async with contextlib.aclosing(_unless_silent(content)) as pieces:
+        yield pieces
+
+
 class HttpSageTransport(SageTransport):
     """Hosted binding: reach SAGE over HTTP with the user's delegated token.
 
     Every call carries the user's delegated, SAGE-audienced bearer (acquired
     by :class:`~app.backend.auth.sage_client.DelegatedSageClient` from the session),
     so SAGE is never reached as a service principal. A request with no session
-    is refused before any HTTP call is made.
+    is refused before any HTTP call is made. A body that stops arriving ends the
+    call with 408 ``request_body_timeout``.
     """
 
     def __init__(self, client: DelegatedSageClient) -> None:
@@ -161,14 +216,15 @@ class HttpSageTransport(SageTransport):
                 "A signed-in session is required to reach SAGE.",
                 401,
             )
-        response = await self._client.request(
-            method,
-            path,
-            session,
-            params=params or None,
-            headers=dict(headers) if headers else None,
-            content=content,
-        )
+        async with _outgoing(content) as body:
+            response = await self._client.request(
+                method,
+                path,
+                session,
+                params=params or None,
+                headers=dict(headers) if headers else None,
+                content=body,
+            )
         return SageResponse(
             status_code=response.status_code,
             headers=dict(response.headers),
@@ -194,15 +250,16 @@ class HttpSageTransport(SageTransport):
                 "A signed-in session is required to reach SAGE.",
                 401,
             )
-        response = await self._client.stream(
-            method,
-            path,
-            session,
-            params=params or None,
-            headers=dict(headers) if headers else None,
-            content=content,
-            read_timeout=read_timeout,
-        )
+        async with _outgoing(content) as body:
+            response = await self._client.stream(
+                method,
+                path,
+                session,
+                params=params or None,
+                headers=dict(headers) if headers else None,
+                content=body,
+                read_timeout=read_timeout,
+            )
         return SageStreamingResponse(
             status_code=response.status_code,
             headers=dict(response.headers),

@@ -1,0 +1,10 @@
+classification: minor
+category: [caller-adaptation]
+summary: >-
+  The hosted web backend ends a request whose body stops arriving for 30 seconds with the new 408
+  request_body_timeout. It waited without a limit before. Both specifications gain the new code's
+  envelope.
+for_callers: >-
+  Through the hosted web backend, 408 request_body_timeout means that no part of the request body
+  arrived for 30 seconds. Nothing from the body is ingested, and the request may be sent again.
+  A body that keeps arriving is not limited in total time. SAGE itself does not answer this code.
