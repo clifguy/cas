@@ -1,6 +1,7 @@
 """Office retention through a rewriting store and a local store."""
 
 import io
+import json
 import zipfile
 
 import pytest
@@ -157,7 +158,10 @@ async def test_a_rewritten_file_can_be_recovered(mpi_vault, tmp_path):
     s, m, doc, path, raw, write = await stored(mpi_vault, tmp_path, "xlsx")
     write(alter(raw))
     evidence = await s.ingestion_service._inspect_retained_source(doc)
-    assert evidence.identity.configuration["inspected_source_hash"] == doc.stored_content_hash
+    assert (
+        json.loads(evidence.identity.configuration_json)["inspected_source_hash"]
+        == doc.stored_content_hash
+    )
 
 
 @remote
@@ -258,11 +262,27 @@ async def test_the_recorded_hashes_do_not_move(mpi_vault, tmp_path):
 
 
 @remote
-async def test_an_entry_for_an_earlier_copy_does_not_count(mpi_vault, tmp_path):
+@pytest.mark.parametrize("force", [False, True])
+async def test_an_entry_for_an_earlier_copy_does_not_count(mpi_vault, tmp_path, force):
     s, m, doc, path, raw, write = await stored(mpi_vault, tmp_path)
     old = await s.graph_store.retained_package(doc.id)
-    write(alter(raw, "customXml/data.xml"))
-    report = await m._write_back(doc, path, doc.source_content_hash, provenance_verified=True)
+    if force:
+        del mpi_vault[2].fake_client.sources[doc.source_path]
+        result = _parse(
+            await ingest_document(
+                "test_vault",
+                str(path),
+                "docx",
+                config={"heading_style_map": {"Office Heading": 2}},
+                force=True,
+            )
+        )
+        assert result.get("id") == doc.id, result
+        report = await await_pipeline_idle(s.graph_store, doc.id, service=s.ingestion_service)
+        assert report.pipeline_status == PipelineStatus.ABSTRACTION_COMPLETE
+    else:
+        write(alter(raw, "customXml/data.xml"))
+        report = await m._write_back(doc, path, doc.source_content_hash, provenance_verified=True)
     assert report.stored_content_hash != old["stored_hash"]
     assert not await s.graph_store.record_retained_package(doc.id, old)
     assert (await s.graph_store.retained_package(doc.id))[
@@ -281,8 +301,7 @@ async def test_a_store_with_a_local_tree_records_nothing(mpi_vault, tmp_path):
     s, m, doc, path, raw, write = await stored(mpi_vault, tmp_path)
     write(alter(raw))
     assert (await m.verify_vault_source_files(True)).summary["hash_mismatch"] == 1
-    if hasattr(s.graph_store, "retained_package"):
-        assert await s.graph_store.retained_package(doc.id) is None
+    assert await s.graph_store.retained_package(doc.id) is None
 
 
 @remote
@@ -320,3 +339,42 @@ async def test_a_failed_fingerprint_does_not_fail_the_ingest(
     s, m, doc, path, raw, write = await stored(mpi_vault, tmp_path)
     assert await s.graph_store.retained_package(doc.id) is None
     assert "fingerprint" in caplog.text.lower()
+    write(alter(raw))
+    assert (await m.verify_vault_source_files(True)).summary["hash_mismatch"] == 1
+
+
+def _commented_zip(comment=b"archive", member=b"note", repack=False):
+    output = io.BytesIO()
+    with zipfile.ZipFile(output, "w") as archive:
+        archive.comment = comment
+        names = ["word/document.xml", "[trash]/file.dat"]
+        for name in reversed(names) if repack else names:
+            info = zipfile.ZipInfo(name, (2022 if repack else 2021, 1, 1, 0, 0, 0))
+            info.comment = member if name.startswith("[trash]") else b"body"
+            archive.writestr(info, b"value", compress_type=zipfile.ZIP_DEFLATED if repack else 0)
+    return output.getvalue()
+
+
+@pytest.mark.parametrize("prefix,suffix", [(b"before", b""), (b"", b"after")])
+def test_zip_boundaries(tmp_path, prefix, suffix):
+    from sage.services.retained_copy import package_fingerprint
+    from sage.source_adapters.base import SourceBytes
+
+    path = tmp_path / "test.docx"
+    data = prefix + _commented_zip() + suffix
+    path.write_bytes(data)
+    assert package_fingerprint(path) is None
+    assert package_fingerprint(SourceBytes(data, path)) is None
+
+
+@pytest.mark.parametrize("changes", [{"comment": b"\xff"}, {"member": b"\xfe"}, {"repack": True}])
+def test_zip_comments_and_repacking(tmp_path, changes):
+    from sage.services.retained_copy import package_fingerprint
+
+    path = tmp_path / "test.docx"
+    path.write_bytes(_commented_zip())
+    original = package_fingerprint(path)
+    path.write_bytes(_commented_zip(**changes))
+    changed = package_fingerprint(path)
+    assert original and changed
+    assert (original == changed) == ("repack" in changes)
