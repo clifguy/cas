@@ -928,9 +928,22 @@ cutoff, for example `pdf,docx before=2026-12-24`. The cutoff excludes that
 date. Documents with no reading date qualify. Preview with apply off. Read the
 selected count, estimate and upper bounds before authorizing costs.
 
+The workflow run does not show what a successful job printed, and shows only the
+last 100 lines of a failed one, because its log can be public. Read the whole
+output of `recompute` and `source_baseline` in the tenant's Log Analytics
+workspace. Take the execution name from the workflow's `Started maintenance job
+execution` line and allow a few minutes for the lines to arrive. The workspace
+id is the `logAnalyticsCustomerId` output of the tenant's deployment:
+
+```bash
+az monitor log-analytics query --workspace "$LOG_CUSTOMER_ID" --analytics-query "ContainerAppConsoleLogs_CL | where TimeGenerated > ago(1d) | where ContainerGroupName_s startswith '$EXECUTION-' | order by TimeGenerated asc | project TimeGenerated, Log_s" --output table
+```
+
 Set a small positive cap in target_extra for the first run. Supply a reason
 and enable apply. Repeat with the same reason to continue until only failures
 with stated causes remain. Resolve missing files and inspect failed coverage.
+A PDF reported as `text recognition failed` keeps its earlier reading, does not
+count toward the cap and is selected again by the next run.
 A spent allowance or consumed embedding requires a new reason to authorize
 fresh work. A failed call alone does not establish exhaustion. The report
 counts generated abstracts separately from provider calls, including retries.

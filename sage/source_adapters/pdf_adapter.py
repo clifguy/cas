@@ -655,6 +655,7 @@ class PdfAdapter(SourceAdapter):
             return "\n\n".join(p.strip() for p in extraction.page_texts if p.strip())
 
         adapter_tags: list[str] = []
+        recognition_failed = False
         full_text = text_of(read)
         if pages_extracted > 0 and not full_text:
             # OCR is blocking; dispatch it (and the post-OCR re-extraction) to
@@ -677,6 +678,7 @@ class PdfAdapter(SourceAdapter):
                     get_ocr_executor(), _ocr_and_extract, source_path, pages_extracted, pages
                 )
             except Exception as exc:
+                recognition_failed = True
                 logging.getLogger(__name__).warning(
                     "ocrmypdf could not read pages of %s: %s", source_path, exc
                 )
@@ -707,6 +709,9 @@ class PdfAdapter(SourceAdapter):
             "page_count": page_count,
             "pages_extracted": pages_extracted,
             "has_outline": bool(read.outline),
+            # The limitations name the unread pages either way. This says that
+            # reading the file again could still give their text.
+            "recognition_failed": recognition_failed,
         }
         if adapter_tags:
             metadata["adapter_tags"] = adapter_tags

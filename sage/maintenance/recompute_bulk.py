@@ -166,11 +166,14 @@ async def recompute_bulk(
                 response = await service.recompute_pipeline(
                     doc.id, reprocessing_decision=reason, only_if_changed=True
                 )
-                used += 1
-                if response["status"] == "unchanged":
+                if response["status"] == "recognition_failed":
+                    outcome, detail = "failed", "text recognition failed"
+                elif response["status"] == "unchanged":
+                    used += 1
                     outcome, detail = "unchanged", ""
                     stalls = 0
                 else:
+                    used += 1
                     status = await sweep._wait_for_terminal(
                         graph_store, service, doc.id, sweep._POLL_INTERVAL_SECONDS
                     )

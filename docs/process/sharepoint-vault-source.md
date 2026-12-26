@@ -406,7 +406,9 @@ without a matching fingerprint, remains `hash_mismatch`. Restoring the original
 is still possible even when the audit accepts the rewrite.
 
 For Office documents stored before fingerprinting, preview `source_baseline`
-in the maintenance workflow, confirming the vault id. Apply with a blank target
+in the maintenance workflow, confirming the vault id. The workflow run does not show
+the full list; [Recompute older document readings](azure-deployment.md#recompute-older-document-readings)
+says where to read it. Apply with a blank target
 to record verified copies. Review changed files before setting the target to
 `accept-changed` and supplying a reason. This trusts today's copy, including
 when text cannot be compared. A same-reader text difference is refused.

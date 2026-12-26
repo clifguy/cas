@@ -615,8 +615,12 @@ ADDITIVE_COLUMNS: tuple[str, ...] = (
     # which is every document until a re-projection is refused, so an existing
     # vault needs no backfill. Kept apart from ``adapter_version``, which states
     # whose output the passages are and so cannot record a failed attempt.
-    "ALTER TABLE documents ADD COLUMN IF NOT EXISTS retained_package jsonb;",
     "ALTER TABLE documents ADD COLUMN IF NOT EXISTS reprojection_skipped jsonb;",
+    # The fingerprint of an Office document's retained copy and the stored hash
+    # it was taken for, so a copy the document store rewrote can be told from a
+    # damaged one. Nullable with no default: null is what "no fingerprint
+    # recorded" means, and such a copy is judged by its hash alone.
+    "ALTER TABLE documents ADD COLUMN IF NOT EXISTS retained_package jsonb;",
     # The embedder identity, division rule and content hash under which a
     # document's stored passages were last examined for division under the
     # embedder's input bound.

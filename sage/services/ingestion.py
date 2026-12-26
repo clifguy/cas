@@ -5233,6 +5233,10 @@ class IngestionService:
                     )
             guard = {}
             if only_if_changed:
+                if projection.metadata.get("recognition_failed"):
+                    # Recording this reader's version would end the search for
+                    # documents whose pages it has yet to read.
+                    return {"status": "recognition_failed", "document_id": document_id}
                 requires_abstract = self._config.abstraction.enabled and bool(
                     projection.text.strip()
                 )
