@@ -216,6 +216,31 @@ COHORT_AUTHORITY_RULES = [
 ]
 
 
+# Removal guards for the rules that keep a cohort from turning its findings into tickets.
+COHORT_FINDING_RULES = [
+    ("cohort.md", "Plan phase", "The last slice is always the repair slice."),
+    ("cohort.md", "Run phase", "carry it to the repair slice"),
+    ("cohort.md", "Run phase", "Its fence is every non-test file the cohort has changed"),
+    ("cohort.md", "Run phase", "There is one repair slice and one pass"),
+    ("cohort.md", "Run phase", "**Repaired.** The default."),
+    ("cohort.md", "Run phase", "Effort and size are not reasons."),
+    ("cohort.md", "Run phase", "is a stop, not a ticket"),
+    ("cohort.md", "Run phase", "The worker opens no ticket."),
+    ("cohort.md", "Land phase", "sorted by the [run phase](#run-phase)'s repair-slice rules"),
+    ("cohort.md", "Land phase", "put them to the owner once"),
+    ("cohort.md", "Land phase", "With no candidate there is no halt."),
+    ("references/cohort-templates.md", "worker.md", "Carry a defect outside the fence"),
+    ("references/cohort-templates.md", "report.md", "Ticket candidates: <finding"),
+    ("references/cohort-templates.md", "report.md", "Ticket candidates decided: <finding"),
+    ("references/cohort-templates.md", "report.md", "Accepted without a ticket"),
+]
+
+
+@pytest.mark.parametrize(("name", "heading", "rule"), COHORT_FINDING_RULES)
+def test_cohort_finding_rules_stay_stated(name: str, heading: str, rule: str) -> None:
+    assert rule in _section((OPS / name).read_text(), heading)
+
+
 @pytest.mark.parametrize(("name", "heading", "rule"), COHORT_AUTHORITY_RULES)
 def test_cohort_authority_rules_stay_stated(name: str, heading: str, rule: str) -> None:
     assert rule in _section((OPS / name).read_text(), heading)

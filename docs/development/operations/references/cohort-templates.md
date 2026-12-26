@@ -23,11 +23,13 @@ Integration branch: `cohort/<slug>`
 
 | Order | Slice | Tickets | Depends on | Brief | Promise (one line) |
 |---|---|---|---|---|---|
+| last | repair | <all> | every other slice | `briefs/repair.md` | Every carried finding is repaired, a ticket candidate or accepted. |
 
 ## File fences
 
 | Slice | Non-test files it may change | Shared with |
 |---|---|---|
+| repair | every non-test file the cohort has changed | all |
 
 ## Run settings
 
@@ -143,6 +145,47 @@ file may change; generated files and pins move freely>
 <what the plan could not confirm at the base, or none>
 ```
 
+## briefs/repair.md
+
+The standing brief for the last slice. Copy it as it stands and fill in the placeholders.
+
+```markdown
+# Slice repair: settle every finding the cohort carried
+
+Tickets: <all of the cohort's tickets>
+Depends on: every other slice
+
+## Goal
+
+Give each finding listed as carried in `ledger.md` one outcome, by the repair-slice rules of the
+cohort procedure's run phase. Start by listing them all, merging those with one cause.
+
+## Promise
+
+No carried finding is left without an outcome, and every repair has a test that fails without it.
+
+## File fence
+
+Every non-test file the cohort has changed. Generated files and pins move freely.
+
+## Non-goals
+
+Findings that a review disposition declined. New searches for defects.
+
+## Tests, written first
+
+For each repair, one test that fails at the slice's start head for the defect's own reason. For a
+repair to text alone, no test.
+
+## Gates before the slice is settled
+
+<the full suite, and every gate a file in the fence selects>
+
+## Acceptance
+
+The outcome table in the slice's ledger section covers every carried finding.
+```
+
 ## worker.md
 
 ```markdown
@@ -159,7 +202,8 @@ approved plan; the worker does not present a plan or wait for approval.
    table or column is a design mismatch (rule 6).
 5. Allowed without asking: modify an existing test (keep what it asserts; declare a removal);
    proceed past a minor brief-to-code mismatch and record it; fix a defect inside the fence and
-   record it.
+   record it. Carry a defect outside the fence to the repair slice, which follows its own brief.
+   Open no ticket.
 6. Stop only for: a design mismatch with the plan; a decision reserved to the owner that
    decisions.md does not answer; an action outside the grants.
 7. Not stops: cache or temp-file denial (use the cache root); a stale local tracking ref (fetch);
@@ -311,8 +355,13 @@ Tests red at start: <test — reason seen>
 Gates: <each gate — result>
 Mutations: <test — mutation — failure seen — restored>
 Mismatches and in-fence fixes: <or none>
+Carried to the repair slice: <finding — evidence — introduced by the cohort or older; or none>
 Review: <host, model, effort requested/observed; outcome; record path> 
 Base defects: <or none>
+Outcomes (repair slice only):
+
+| Finding | From | Introduced or older | Outcome | Commit, or condition and reason |
+|---|---|---|---|---|
 
 ## Land phase
 
@@ -383,7 +432,10 @@ Checked by: <...> | Findings: <table as above, or none> | Result: <...>
 | Slice | Final head | Tests added | Review | Notes |
 |---|---|---|---|---|
 
-Findings carried: <or none>
+Carried findings repaired: <finding — commit; or none>
+Ticket candidates: <finding — D1, D2 or D3 — how ordinary use reaches it and what then happens; or
+none>
+Accepted without a ticket: <finding — reason; or none>
 Mismatches recorded: <or none>
 Base defects: <or none>
 Not verified: <or none>
@@ -393,5 +445,6 @@ Not verified: <or none>
 Landing pull request: <url> | Merge commit: <commit or not merged>
 Reviews: <whole-change, Azure, release>
 Release status: <status at the merged commit>
+Ticket candidates decided: <finding — ticket opened, or accepted by the owner; or none>
 Tickets landed and awaiting a live smoke test: <ids>
 ```
