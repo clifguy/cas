@@ -68,8 +68,14 @@ async def _limitations(path, config=None):
         (("typed", "blank", "rules", "typed"), []),
     ],
 )
-async def test_ad_326_a_page_that_gave_no_text_is_named(tmp_path, pages, limitations):
+async def test_ad_326_a_page_that_gave_no_text_is_named(tmp_path, pages, limitations, monkeypatch):
     """AD-326: A page with an image or curves and no text is named; a blank one is not."""
+
+    def no_text(*args):
+        return pdf_adapter._Extraction([], [], None, 0, [], set())
+
+    monkeypatch.setattr(pdf_adapter, "_ocr_and_extract", no_text)
+
     assert await _limitations(pdf(tmp_path / "a.pdf", *pages)) == limitations
 
 
