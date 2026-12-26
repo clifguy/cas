@@ -97,3 +97,13 @@ async def test_local_preview_uses_no_model(monkeypatch):
     monkeypatch.setattr(script, "close_vault_services", AsyncMock())
     monkeypatch.setattr(script, "recompute_bulk", AsyncMock(return_value=0))
     assert await script.run(args) == 0
+
+
+@pytest.mark.parametrize("model", [None, "   "])
+def test_missing_model_precedes_vault_lookup(monkeypatch, model):
+    entry, fakes = configure(monkeypatch)
+    if model is None:
+        monkeypatch.delenv("ABSTRACTION_MODEL")
+    else:
+        monkeypatch.setenv("ABSTRACTION_MODEL", model)
+    assert entry.main() == 2 and not fakes.opened

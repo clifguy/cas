@@ -108,7 +108,8 @@ async def test_a_preview_writes_nothing_and_states_the_cost(capsys):
     assert await run(pair, False) == 0
     out = capsys.readouterr().out
     assert "pdf reader=0.9.0 count=2" in out and "abstracts=2" in out
-    assert all(v in out for v in ["246", "38", "6", "estimate", "41", "unknown=1"])
+    assert "Per attempt: abstracts=2 input=246 output=38 calls=6" in out
+    assert "Input token estimate=41 unknown=1" in out
     pair[1].recompute_pipeline.assert_not_called()
     pair[1]._config.abstraction.enabled = False
     await run(pair, False)
@@ -274,3 +275,47 @@ async def test_stalls_stop_after_two(monkeypatch):
     monkeypatch.setattr(sweep, "_wait_for_terminal", AsyncMock(return_value=sweep._WAIT_TIMEOUT))
     assert await run(pair) == 1
     assert pair[1].recompute_pipeline.await_count == 2
+
+
+async def test_hosted_retry_cap_includes_second_worklist(capsys):
+    from sage.maintenance.recompute_bulk import CountingProvider
+
+    g, s = fake(row("a"), row("b"), row("c"))
+    counter = CountingProvider(NS(generate_abstract=AsyncMock(return_value="ok")))
+    seen = []
+
+    async def dispatch(d, **kwargs):
+        if d == "a":
+            raise SourceFileNotFoundError("missing")
+        seen.append(d)
+        g.get_document.side_effect(d).adapter_version = "0.10.0"
+        for _ in range(3):
+            await counter.generate_abstract("text", 19, None)
+        return {"status": "recompute_pipeline_started"}
+
+    s.recompute_pipeline.side_effect = dispatch
+    assert await run((g, s), False, limit=1) == 0
+    preview = capsys.readouterr().out
+    for _ in range(2):
+        assert await run((g, s), limit=1, counter=counter) == 1
+    assert seen == ["b", "c"] and counter.calls == 6
+    assert "Per attempt: abstracts=1 input=123 output=19 calls=3" in preview
+    assert "Hosted with retry: abstracts=2 input=246 output=38 calls=6" in preview
+
+
+async def test_dated_retry_explains_scope(capsys):
+    pair = fake(row("old", when=datetime(2020, 1, 1, tzinfo=timezone.utc)))
+    d = pair[0].get_document.side_effect("old")
+
+    async def dispatch(*args, **kwargs):
+        d.projected_at = datetime(2026, 1, 1, tzinfo=timezone.utc)
+        d.pipeline_status = "failed"
+        return {"status": "recompute_pipeline_started"}
+
+    pair[1].recompute_pipeline.side_effect = dispatch
+    assert await run(pair, read_before=date(2025, 1, 1)) == 1
+    capsys.readouterr()
+    assert await run(pair, read_before=date(2025, 1, 1)) == 0
+    out = capsys.readouterr().out
+    assert "Selected=0" in out and "preview without the cutoff" in out
+    assert await run(pair, False) == 0 and "Selected=1" in capsys.readouterr().out
