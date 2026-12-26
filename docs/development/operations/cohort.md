@@ -40,6 +40,9 @@ land phase, and the live *CAS Invocation Authority* permits a cohort merge on th
 otherwise it halts at `ready_for_merge` and the owner runs merge. Ticket closure, restarting the
 local SAGE server, deployment and live smoke tests are never granted to a cohort.
 
+A cohort planned before the repair slice existed has none in its `cohort.md`. Its run and land
+phases follow this procedure as it stood at the cohort's base commit.
+
 ## Launch authority
 
 The shared bundle's `project-policy/references/cohort-launch.md` is the phase contract: the
@@ -135,6 +138,8 @@ repository and changes nothing in any vault.
    file where only that region may change), the tests it writes first and their controls,
    its promise (the behavior a reader can check afterwards), and its dependencies. A finding a
    ticket defers stays deferred. Two slices whose fences overlap must be ordered.
+   The last slice is always the repair slice. It depends on every other slice, and its brief is
+   the standing one in the templates, because the run finds its work.
 4. **Write the briefs** from the brief template, one per slice. A brief is the whole scope of
    its slice. Every path a brief cites must exist at the base or be created by an earlier slice.
 5. **Collect owner decisions.** Every interface, convention or tradeoff a brief depends on that
@@ -202,9 +207,12 @@ not caches and stay where they are.
 4. Commit with the slice id in each subject line. Push the integration branch.
 5. If the plan asks for per-slice review, dispatch a fresh reviewer on
    `<previous slice head>..<slice head>`; the author dispositions it. Records go in `reviews/`.
-   The stopping rule is the one [review records](../review-records.md) state.
-6. Record the slice in the ledger: heads, gates, mutations, mismatches, review outcome, and the
-   reviewed head separately from the final head. Mark it settled.
+   The stopping rule is the one [review records](../review-records.md) state. A finding whose
+   repair the slice cannot make is carried: enter it on the ledger's carried line, and record it
+   as `resolved differently` with a Note that starts `Carried:`. Never record it as `declined`,
+   which closes a finding. The repair slice adds the final outcome to that Note.
+6. Record the slice in the ledger: heads, gates, mutations, mismatches, findings carried, review
+   outcome, and the reviewed head separately from the final head. Mark it settled.
 
 **Allowed without asking.** These are the worker's defaults; the grants may narrow them.
 
@@ -213,19 +221,50 @@ not caches and stay where they are.
 - Proceed past a minor mismatch between a brief and the code, such as a moved line, a renamed
   helper or a consequential edit the brief did not foresee, and record it in the ledger.
 - Fix a defect the slice uncovers when the fix stays inside that slice's fence. Record it.
+  When the fix falls outside the fence, record the defect as carried and carry it to the repair
+  slice, whether this cohort introduced it or it is older.
 
 **Stops.** The worker stops only for:
 
 - a design mismatch with the plan: the brief or design cannot deliver its promise, or doing so
   needs a new mechanism the plan did not name;
 - a decision reserved to the owner that `decisions.md` does not answer;
-- an action outside the granted authority.
+- an action outside the granted authority;
+- in the repair slice, a defect this cohort introduced that the slice cannot repair, when it would
+  otherwise be a ticket candidate. An earlier slice carries such a defect.
 
 A stop writes the halt report from its template into the ledger and leaves the run resumable.
 The worker never answers for the owner.
 
 A change that needs a mechanism no brief or decision names, such as a new lock, flag, retry,
 error code, table or column, is a design mismatch.
+
+**Repair slice.** The run's last slice settles every finding the other slices carried, so that a
+cohort does not leave its small repairs behind as tickets. Its fence is every non-test file the
+cohort has changed, whole files included where an earlier fence allowed only a region. It
+follows the per-slice steps, and commits each repair separately after its test. A finding that a
+review disposition declined, or that a ticket already defers, is settled and is not reopened. Give
+each carried finding one outcome:
+
+- **Repaired.** The default. Effort and size are not reasons. A finding is left unrepaired only
+  when its repair needs an owner decision or a mechanism the plan did not name (D1), a file
+  outside this fence (D2), or a gate or deployment the run cannot reach (D3). The conditions are
+  those of the [ticket procedures](../ticket-procedures.md).
+  Neither D1 case is a stop here, unless the cohort introduced the defect as described below.
+- **Ticket candidate.** An unrepaired finding that ordinary use can reach, and that then gives a
+  wrong answer, loses or damages data, leaves work stuck, exposes something it should not, or
+  harms other users. Record its condition, its evidence, and how it is reached.
+- **Accepted.** Any other unrepaired finding. Record it with the reason. It gets no ticket.
+
+A defect that the cohort itself introduced, and that would be a ticket candidate, is a stop, not a
+ticket: the owner decides it before the change can land. Put every such defect in one halt, after
+the other findings are settled.
+
+There is one repair slice and one pass. A defect found while repairing is given an outcome in the
+same slice. With nothing carried, the slice settles without a commit. The worker opens no ticket. A
+finding of the slice's own review gets an outcome the same way: in the disposition an accepted one
+is `declined`, and a ticket candidate is recorded as a carried finding is. Ticket candidates go
+into the completion report, and the land phase puts them to the owner.
 
 **Not stops.** Repair these and record them: a cache or temporary-file write denied by the
 sandbox; a local tracking ref that failed to update after a successful push (fetch to repair);
@@ -241,8 +280,8 @@ the slice from its first step not yet evidenced in the ledger or the commits. An
 a stop. Never rebuild a settled slice.
 
 The run ends when every slice is settled, or at a stop. The worker writes the completion report
-from its template: the stack, findings carried, mismatches recorded, base defects, and what was
-not verified.
+from its template: the stack, the outcome of each carried finding, mismatches recorded, base
+defects, and what was not verified.
 
 ## Land phase
 
@@ -269,7 +308,10 @@ the other host from the run is how the whole-change review becomes a cross-host 
    that answer verbatim, with its date and the halt it answers, into the Cuts section of
    `decisions.md`. Commits of a cut slice already on the integration branch are reverted there
    with one revert commit per cut slice, recorded in the land section; the branch is never
-   rewound.
+   rewound. An unsettled repair slice is cut with the rest, but its finished repairs are kept, not
+   reverted, and the land section records their commits. Step 7 then repairs or sorts every carried
+   finding still without an outcome and lists the result below the disposition's table, except one
+   that concerned only reverted work, which is closed.
 5. **Open the landing pull request** from the integration branch to `main` as a draft, through
    the commit procedure. Its body lists the tickets, the slices and the release classification.
 6. **Checks.** Wait for the full CI run on the landing head; it must pass. A failed job is
@@ -279,6 +321,20 @@ the other host from the run is how the whole-change review becomes a cross-host 
    defect and write a halt report.
 7. **Whole-change review.** Run converge-review on the landing pull request: a fresh reviewer
    over the entire change, in addition to any per-slice review. This review cannot be waived.
+   The disposition repairs a finding by default. A finding left unrepaired, including one that
+   predates the change, is sorted by the [run phase](#run-phase)'s repair-slice rules into a
+   ticket candidate, an accepted finding or a stop. Here the fence is every file the landing pull
+   request changes, D3 means what land cannot reach, and D4 of the
+   [review records](../review-records.md) also applies. Record an accepted finding as `declined`.
+   Before publishing each round's disposition, whose record needs each ticket's identity, gather
+   the ticket candidates from the run and from this review, combine those that share a cause, and
+   put the undecided ones to the owner as one batch. The owner's answer authorizes the land session
+   to open exactly the tickets it names, through the [ticket procedures](../ticket-procedures.md),
+   and nothing more; a candidate the owner does not ticket is accepted. Record each ticket in the
+   land section as soon as it is opened, and on a resume check there and in the ticket store before
+   opening another. A run candidate has no row in the disposition's table: list its ticket or its
+   acceptance below the table, and give the ticket the deferral line. A review finding's condition
+   goes in its row's Note instead. With neither a candidate nor a stop there is no halt.
 8. **Deployment review.** When the change touches deployment, infrastructure or a migration, by
    the path or semantic triggers of the [checks procedure](../checks.md), run the Azure deploy
    review on the landing head. It cannot be waived.
@@ -289,10 +345,11 @@ the other host from the run is how the whole-change review becomes a cross-host 
 10. **Release.** Record the release status of the merged `main`. A release is tagged only by a
     separately authorized owner action, and only after a review of the release change; that
     review cannot be waived.
-11. **Report.** Append the landing report to `report.md` and end by listing the tickets that
-    are landed and awaiting a live smoke test.
+11. **Report.** Append the landing report to `report.md`, with what the owner decided on each
+    ticket candidate, and end by listing the tickets that are landed and awaiting a live smoke
+    test.
 
-Land stops for the same three conditions as the run, and for the stops named in its steps. On
+Land stops for the same conditions as the run, and for the stops named in its steps. On
 compaction, restart or a new session it repeats the launch check, re-reads the ledger, and resumes
 at the first step the land section does not record as done.
 
@@ -321,6 +378,9 @@ decision for the owner, starts a phase for the owner, or closes a ticket. A gran
 the launch authority does not exist.
 
 ## Provenance
+
+The repair slice was added in December 2026. Cohorts had been closing their tickets while the
+findings they carried became new ones.
 
 This procedure replaced the batch procedure in December 2026. Batch ran independent tickets of
 one shape in parallel and had not been used since May 2026. The cohort shape was proven twice
