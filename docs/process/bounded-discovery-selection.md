@@ -423,7 +423,9 @@ forced re-ingest then open one fresh abstract allowance, recording both digests 
 reason, when the inspected digest is the one recorded for SAGE's own write and nothing
 else in the abstract scope differs. The embedding allowance is scoped to the delivered
 bytes and is not reopened. A copy changed by anything else, another adapter version,
-configuration or limit is still refused.
+configuration or limit is still refused. As with any opened allowance, the next
+generation decides the scope it is spent on, so a call that fails after opening one
+leaves it open for whatever the retry reads.
 
 A pipeline run whose abstract allowance is spent rebuilds passages, keeps the served
 abstract, ends at `abstraction_complete`, and records

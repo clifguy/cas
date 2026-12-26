@@ -5021,6 +5021,8 @@ class IngestionService:
         the copy SAGE recorded writing, and only when the allowance covers this
         run once the digest it was opened for is put back: a copy something else
         changed, another adapter version, configuration or limit still refuses.
+        Whether SAGE wrote the right source is not asked here: a restore that
+        could not verify what it was given says so in its own report.
 
         The embedding allowance is scoped to the delivered bytes alone, so it
         still covers the run and is left as it is.

@@ -1018,21 +1018,22 @@ class PostgresContentStore(ContentStore):
         # case the final attempt, status and accounting predicates reject this proposal.
         if pending:
             cur = await pending.connection.execute(
-                "SELECT embedding_accounting, abstraction_state, source_content_hash "
-                "FROM documents WHERE id = %s AND "
-                "COALESCE((processing_coverage->>'attempt')::bigint,0)=%s",
-                (document_id, attempt),
+                "SELECT embedding_accounting, abstraction_state, source_content_hash, "
+                "COALESCE((processing_coverage->>'attempt')::bigint, 0) "
+                "FROM documents WHERE id = %s AND (%s::bigint IS NULL "
+                "OR COALESCE((processing_coverage->>'attempt')::bigint, 0) = %s)",
+                (document_id, attempt, attempt),
             )
             row = await cur.fetchone()
             if row is None:
                 return False
-            accounting, state, pending.source_hash = row
+            accounting, state, pending.source_hash, current = row
             pending.original = (accounting, state)
             accounting, spent = authorize_allowances(
                 accounting,
                 (state or {}).get("accounting"),
                 reason,
-                attempt,
+                current,
                 embedding=embedding,
                 abstract=abstract,
             )

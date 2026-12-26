@@ -683,3 +683,67 @@ async def test_a_copy_changed_by_something_else_opens_no_allowance(
     assert result["detail"]["reason"] == "changed"
     assert await _opened(pg_pool, doc) == (None, None)
     assert (await m.verify_vault_source_files(True)).summary["hash_mismatch"] == 1
+
+
+async def _restore(m, doc, path, raw, write):
+    """Put the source back over a copy something else changed."""
+    write(alter(raw, "customXml/data.xml"))
+    report = await m._write_back(doc, path, doc.source_content_hash, provenance_verified=True)
+    assert report.status == "restored"
+
+
+@remote
+@pytest.mark.parametrize("abstract_between", [False, True])
+async def test_a_failed_write_leaves_the_document_processable(
+    durable_vault, pg_pool, tmp_path, monkeypatch, abstract_between
+):
+    """The allowance opens before the write, so a retry must not need another reason."""
+    s, m, doc, path, raw, write = await stored(durable_vault, tmp_path)
+    await _restore(m, doc, path, raw, write)
+    restored = await s.graph_store.get_document(doc.id)
+    update = s.graph_store.update_document
+
+    async def failing(document_id, fields, **kwargs):
+        if fields.get("pipeline_status") == PipelineStatus.PROJECTION_COMPLETE.value:
+            raise OSError("write failed")
+        return await update(document_id, fields, **kwargs)
+
+    with monkeypatch.context() as patched:
+        patched.setattr(s.graph_store, "update_document", failing)
+        with pytest.raises(OSError, match="write failed"):
+            await s.ingestion_service.recompute_pipeline(doc.id)
+    _, opened = await _opened(pg_pool, doc)
+    assert restored.stored_content_hash in opened
+
+    if abstract_between:
+        # Generates from the stored evidence, so it takes the allowance for the earlier copy.
+        await s.ingestion_service.reabstract(doc.id)
+        await await_pipeline_idle(s.graph_store, doc.id, service=s.ingestion_service)
+    await s.ingestion_service.recompute_pipeline(doc.id)
+
+    current = await await_pipeline_idle(s.graph_store, doc.id, service=s.ingestion_service)
+    assert current.pipeline_status == PipelineStatus.ABSTRACTION_COMPLETE, current.pipeline_error
+    assert ((await _opened(pg_pool, doc))[1] != opened) is abstract_between
+
+
+@remote
+async def test_a_reason_given_before_does_not_hide_a_restored_document(
+    durable_vault, pg_pool, tmp_path
+):
+    """A repeated reason opens nothing, so the rewritten copy is met during admission."""
+    s, m, doc, path, raw, write = await stored(durable_vault, tmp_path)
+    recompute = s.ingestion_service.recompute_pipeline
+    await recompute(doc.id, reprocessing_decision="read again")
+    doc = await await_pipeline_idle(s.graph_store, doc.id, service=s.ingestion_service)
+    await _restore(m, doc, path, raw, write)
+    restored = await s.graph_store.update_document(
+        doc.id, {"pipeline_status": PipelineStatus.FAILED.value}
+    )
+
+    await recompute(doc.id, reprocessing_decision="read again", only_if_changed=True)
+
+    current = await await_pipeline_idle(s.graph_store, doc.id, service=s.ingestion_service)
+    assert current.pipeline_status == PipelineStatus.ABSTRACTION_COMPLETE, current.pipeline_error
+    embedding, abstract = await _opened(pg_pool, doc)
+    assert embedding == "read again"
+    assert restored.stored_content_hash in abstract
