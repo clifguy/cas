@@ -43,7 +43,7 @@ from sage.models.schemas import (
 )
 from sage.models.wire import to_wire
 from sage.services.maintenance import MaintenanceService, ReabstractEvent
-from sage.services.streamed_run import Report, close_stream, stream_run
+from sage.services.streamed_run import UNCOMPRESSED_HEADERS, Report, close_stream, stream_run
 from sage.services.vault_registry import VaultRegistryService
 
 router = APIRouter(route_class=WireRoute, tags=["Maintenance"])
@@ -241,6 +241,7 @@ async def reabstract_deferred(
     return StreamingResponse(
         stream,
         media_type="text/event-stream",
+        headers=UNCOMPRESSED_HEADERS,
         background=BackgroundTask(close_stream, stream),
     )
 

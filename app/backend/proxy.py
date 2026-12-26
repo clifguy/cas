@@ -267,7 +267,13 @@ async def _stream_from_sage(
     decoded bytes need not match the upstream one. The upstream response (and
     the binding's per-stream resources) are released by the background task,
     which runs after the last byte or on client disconnect.
+
+    A route with its own ``read_timeout`` answers with progress events, and is
+    asked for uncompressed: whatever compresses such a stream on the way holds
+    the end of each event until SAGE writes again.
     """
+    if read_timeout is not None:
+        forwarded_headers = forwarded_headers | {"accept-encoding": "identity"}
     with _upstream_faults():
         sage_stream = await transport.stream(
             request.method,

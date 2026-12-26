@@ -38,7 +38,7 @@ from sage.models.schemas import (
 from sage.models.wire import to_wire
 from sage.services.batch_ingest_stream import UploadedFile, stream_uploaded_batch_ingest
 from sage.services.ingestion import IngestionService
-from sage.services.streamed_run import close_stream
+from sage.services.streamed_run import UNCOMPRESSED_HEADERS, close_stream
 
 router = APIRouter(route_class=WireRoute, tags=["Ingestion"])
 
@@ -579,5 +579,6 @@ async def bulk_ingest_document_upload(
     return StreamingResponse(
         stream,
         media_type="text/event-stream",
+        headers=UNCOMPRESSED_HEADERS,
         background=BackgroundTask(close_stream, stream),
     )
