@@ -200,3 +200,83 @@ async def test_exhausted_reason_never_queues(vault, shipped, pg_pool, served):
     assert exc.value.detail["reason"] == "spent"
     assert (await vault.graph_store.get_document(d)).pipeline_status == "failed"
     assert not vault.ingestion.is_processing(d)
+
+
+@pytest.mark.parametrize("conditional_winner", [False, True])
+async def test_overlapping_authorizations_keep_winners_decision(
+    vault, shipped, monkeypatch, pg_pool, conditional_winner
+):
+    """Both services see the same attempt before either completes admission."""
+    import asyncio
+
+    from sage.adapters.content_store_postgres import PostgresContentStore
+    from sage.services.ingestion import IngestionService
+    from sage.storage.locks import DocumentLockManager
+
+    d = await seed(vault)
+    winner = vault.ingestion
+    before = await vault.graph_store.update_document(
+        d, {"pipeline_status": "failed", "adapter_version": "0.1.0"}
+    )
+    competitor = IngestionService(
+        graph_store=vault.graph_store,
+        lock_manager=DocumentLockManager(),
+        content_store=PostgresContentStore(pg_pool),
+        embedding_provider=vault.embedder,
+        abstraction_provider=vault.abstraction,
+        config=vault.config,
+        source_adapters=winner.registered_adapters,
+    )
+    first_ready = asyncio.Event()
+    second_ready = asyncio.Event()
+    admitted = asyncio.Event()
+    first_open = winner._open_allowances
+    second_open = competitor._open_allowances
+
+    async def first(*args, **kwargs):
+        await first_open(*args, **kwargs)
+        first_ready.set()
+        await second_ready.wait()
+
+    async def second(*args, **kwargs):
+        try:
+            await second_open(*args, **kwargs)
+        finally:
+            second_ready.set()
+        await admitted.wait()
+
+    monkeypatch.setattr(winner, "_open_allowances", first)
+    monkeypatch.setattr(competitor, "_open_allowances", second)
+
+    async def competing():
+        await first_ready.wait()
+        try:
+            with pytest.raises(RecomputePipelineAlreadyInFlightError):
+                await competitor.recompute_pipeline(
+                    d, only_if_changed=True, reprocessing_decision="loser"
+                )
+        finally:
+            second_ready.set()
+
+    calls = vault.abstraction.calls
+    try:
+        async with asyncio.timeout(15), asyncio.TaskGroup() as tasks:
+            tasks.create_task(competing())
+            try:
+                await winner.recompute_pipeline(
+                    d, only_if_changed=conditional_winner, reprocessing_decision="winner"
+                )
+            finally:
+                admitted.set()
+        doc = await idle(vault, d)
+        assert doc.pipeline_status == "abstraction_complete"
+        assert doc.adapter_version == winner.registered_adapters[SourceType.MARKDOWN].VERSION
+        assert doc.processing_coverage.attempt == before.processing_coverage.attempt + 1
+        abstract, embedding = await _ledgers(pg_pool, d)
+        assert abstract["calls"] == 1 and vault.abstraction.calls == calls + 1
+        assert [ledger["authorization"]["decision"] for ledger in (abstract, embedding)] == [
+            "winner",
+            "winner",
+        ]
+    finally:
+        await competitor.stop_worker()
