@@ -102,6 +102,20 @@ def _usable_token(value: Any) -> bool:
     )
 
 
+def _usable_lifetime(payload: dict[str, Any]) -> bool:
+    """Whether the lifetime MSAL will store can be compared with a clock later.
+
+    MSAL stores any integer, and every later lookup in that cache converts it
+    to a float.
+    """
+    lifetime = payload.get("expires_in", payload.get("expires_on") or 0)
+    try:
+        float(int(lifetime))
+    except TypeError, ValueError, OverflowError:
+        return False
+    return True
+
+
 class _RenewalHttpClient:
     """Check token replies before MSAL can discard an empty object or log a body."""
 
@@ -117,7 +131,10 @@ class _RenewalHttpClient:
             payload = json.loads(response.text)
         except ValueError:
             payload = None
-        if isinstance(payload, dict):
+        # MSAL raises on a 5xx, even while the token it was renewing early is
+        # still good. It throttles a 429 alike, and falls back to that token.
+        status = 429 if response.status_code >= 500 else response.status_code
+        if isinstance(payload, dict) and status == response.status_code:
             if response.status_code == 200:
                 # Unlike expires_in, MSAL adds refresh_in directly to the current
                 # second, then reads the stored timestamp as an integer string.
@@ -128,6 +145,7 @@ class _RenewalHttpClient:
                     "error" not in payload
                     and type(interval) is int
                     and interval >= 0
+                    and _usable_lifetime(payload)
                     and _usable_token(payload.get("access_token"))
                     and ("refresh_token" not in payload or _usable_token(payload["refresh_token"]))
                 ):
@@ -144,7 +162,7 @@ class _RenewalHttpClient:
         # Keep the throttle inputs even when the body cannot be passed on.
         logger.warning("Invalid identity provider reply (HTTP %s)", response.status_code)
         return SimpleNamespace(
-            status_code=response.status_code,
+            status_code=status,
             headers=response.headers,
             text='{"error":"temporarily_unavailable"}',
         )
@@ -232,6 +250,7 @@ class MsalOidcService:
             KeyError,
             IndexError,
             RuntimeError,
+            OverflowError,
             TypeError,
             AttributeError,
         ) as exc:
