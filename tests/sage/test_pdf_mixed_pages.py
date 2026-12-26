@@ -5,6 +5,7 @@ import sys
 import pypdf
 import pytest
 
+from sage.models.enums import SourceType
 from sage.source_adapters import pdf_adapter as pdf
 from tests.sage.test_pdf_authored_text import pdf as draw
 from tests.sage.test_pdf_scans_and_memory import (
@@ -17,6 +18,8 @@ from tests.sage.test_pdf_scans_and_memory import (
 from tests.sage.test_pdf_scans_and_memory import (
     fake_ocr as fake_ocr,
 )
+from tests.sage.test_processing_allowance import shipped as shipped
+from tests.sage.test_processing_allowance import vault as vault
 
 
 def mixed(root, kind="plain"):
@@ -149,3 +152,20 @@ async def test_a_recovered_page_forgets_where_its_headings_were(tmp_path):
     found.page_texts, found.outline, found.lines = ["", "top\nbottom"], [], {}
     pdf._merge_recognized_pages(read, found)
     assert read.lines == {}
+
+
+async def test_startup_repair_does_not_record_a_failed_recognition(
+    vault, shipped, tmp_path, monkeypatch
+):
+    """The older version is what keeps the document selected for a new reading."""
+
+    def fail(*args):
+        raise ValueError("recognizer refused")
+
+    monkeypatch.setattr(pdf, "_ocr_and_extract", fail)
+    d = await vault.ingest("mixed.pdf", mixed(tmp_path).read_bytes(), SourceType.PDF)
+    g = vault.graph_store
+    await g.update_document(d, {"adapter_version": "0.5.0"})
+    await vault.ingestion.store_text_before_first_heading()
+    assert (await g.get_document(d)).adapter_version == "0.5.0"
+    assert (await g.reprojection_skips())[d] == pdf.PdfAdapter.VERSION

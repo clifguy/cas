@@ -6737,6 +6737,8 @@ class IngestionService:
                 vault_source_store, storage_root, doc.source_path
             ) as project_path:
                 projection = await _run_projection(adapter, project_path, merged_config)
+                if projection.metadata.get("recognition_failed"):
+                    return _ReprojectionRefused(adapter.VERSION, "text recognition failed")
                 if canonicalize_sha256(projection.content_hash) == copies.expected(doc):
                     return adapter, projection
                 try:
