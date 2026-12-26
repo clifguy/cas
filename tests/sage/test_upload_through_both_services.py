@@ -11,6 +11,7 @@ from pathlib import Path
 
 import httpx
 import pytest
+from starlette import formparsers
 
 from app.backend.auth.sage_client import DelegatedSageClient
 from app.backend.transport import HttpSageTransport
@@ -233,6 +234,59 @@ async def test_a_batch_over_the_ceiling_is_refused(
     assert response.json()["code"] == "batch_upload_too_large"
     assert response.json()["detail"] == {"max_bytes": MIB}
     assert (digests, staged) == ([], [])
+
+
+async def test_a_refused_upload_leaves_no_received_file_open(
+    batch_app,  # noqa: F811
+    monkeypatch,
+):
+    """A refusal part way closes what had arrived, without waiting for a collection.
+
+    Anti-coincidental-pass: the files are held here, so that only an explicit
+    close can close them.
+    """
+    monkeypatch.setenv("SAGE_MAX_BATCH_UPLOAD_BYTES", str(MIB))
+    opened = []
+    make = formparsers.SpooledTemporaryFile
+
+    def kept(*args, **kwargs):
+        opened.append(make(*args, **kwargs))
+        return opened[-1]
+
+    monkeypatch.setattr(formparsers, "SpooledTemporaryFile", kept)
+    sage_app, vault_id, _ = batch_app
+    async with serve_uvicorn_on_this_loop(sage_app) as sage_url:
+        response = await _post(sage_url, [600 * 1024] * 2, vault_id=vault_id, declare=False)
+    assert response.status_code == 413, response.text
+    assert [file.closed for file in opened] == [True, True]
+
+
+@pytest.mark.parametrize(("service", "status"), [("web backend", 200), ("SAGE", 400)])
+async def test_the_ceiling_is_for_batch_uploads_alone(
+    batch_app,  # noqa: F811
+    monkeypatch,
+    service,
+    status,
+):
+    """Another call's body may be larger: it is passed on, or judged on its content."""
+    monkeypatch.setenv("SAGE_MAX_BATCH_UPLOAD_BYTES", "1")
+    app, vault_id, _ = batch_app
+    if service == "web backend":
+        app = await auth_app(with_session=True)
+        sage = httpx.AsyncClient(
+            transport=httpx.MockTransport(lambda r: httpx.Response(200)),
+            base_url="http://sage.test",
+        )
+        app.state.sage_transport = HttpSageTransport(
+            DelegatedSageClient("http://sage.test", StubOidc(), client=sage)
+        )
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app),
+        base_url="http://test",
+        cookies={bff_settings().session_cookie_name: SESSION_ID},
+    ) as client:
+        response = await client.post(f"/sage_vaults/{vault_id}/documents", json={})
+    assert response.status_code == status, response.text
 
 
 async def test_an_upload_at_the_ceiling_is_admitted(batch_app, digests, monkeypatch):  # noqa: F811
