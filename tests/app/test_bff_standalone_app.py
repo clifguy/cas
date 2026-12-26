@@ -1100,6 +1100,12 @@ async def test_a_length_beside_a_transfer_encoding_is_not_forwarded():
     assert headers.get("content-length") != "3"
 
 
+async def test_a_body_of_undeclared_length_is_forwarded():
+    """A transfer encoding alone says that there is a body."""
+    _, body = await _received_by_sage("POST", [(b"transfer-encoding", b"chunked")], b'{"a": 1}')
+    assert body == b'{"a": 1}'
+
+
 @pytest.mark.parametrize(
     ("method", "headers"), [("GET", []), ("DELETE", [(b"content-length", b"0")])]
 )
@@ -1107,7 +1113,9 @@ async def test_a_request_without_a_body_is_forwarded_without_one(method, headers
     """A request that has no body does not gain an empty chunked one on the way.
 
     Anti-coincidental-pass: handing SAGE the request's stream whatever the
-    request says adds a transfer encoding that the body assertion cannot see.
+    request says adds a transfer encoding to the GET, which the body assertion
+    cannot see. A declared length of 0 frames the DELETE either way, so that case
+    holds the outcome and tells no two ways of reaching it apart.
     """
     forwarded, body = await _received_by_sage(method, headers, b"")
     assert body == b""

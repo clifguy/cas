@@ -16,6 +16,12 @@ from tests.helpers.bff_session import SESSION_ID, auth_app, bff_settings
 AUTHORITY = "https://login.microsoftonline.com/t"
 _LAPSED = (401, "auth_required")
 _UNAVAILABLE = (503, "identity_provider_unavailable")
+_DISCOVERED = {
+    "tenant_discovery_endpoint": f"{AUTHORITY}/v2.0/.well-known/openid-configuration",
+    "issuer": f"{AUTHORITY}/v2.0",
+    "authorization_endpoint": f"{AUTHORITY}/oauth2/v2.0/authorize",
+    "token_endpoint": f"{AUTHORITY}/oauth2/v2.0/token",
+}
 
 
 class _Reply:
@@ -24,10 +30,6 @@ class _Reply:
     def __init__(self, status, body):
         self.status_code = status
         self.text = body if isinstance(body, str) else json.dumps(body)
-
-    def raise_for_status(self):
-        if self.status_code >= 400:
-            raise requests.HTTPError(str(self.status_code))
 
 
 class _Provider:
@@ -38,16 +40,7 @@ class _Provider:
         self._discovery_reply = discovery_reply
 
     def get(self, url, **kwargs):
-        return self._discovery_reply or _Reply(
-            200,
-            {
-                "tenant_discovery_endpoint": f"{AUTHORITY}/v2.0/.well-known/openid-configuration",
-                "issuer": f"{AUTHORITY}/v2.0",
-                "authorization_endpoint": f"{AUTHORITY}/oauth2/v2.0/authorize",
-                "token_endpoint": f"{AUTHORITY}/oauth2/v2.0/token",
-                "metadata": [],
-            },
-        )
+        return self._discovery_reply or _Reply(200, _DISCOVERED | {"metadata": []})
 
     def post(self, url, **kwargs):
         if isinstance(self._token_reply, Exception):
@@ -89,24 +82,36 @@ def _expired_cache():
     [
         (_Provider(_Reply(400, {"error": "invalid_grant", "suberror": "bad_token"})), _LAPSED),
         (_Provider(_Reply(400, {"error": "interaction_required"})), _LAPSED),
+        (_Provider(_Reply(400, {"error": "login_required"})), _LAPSED),
+        (_Provider(_Reply(400, {"error": "consent_required"})), _LAPSED),
         (_Provider(requests.ConnectionError("no route")), _UNAVAILABLE),
         (_Provider(requests.Timeout("slow")), _UNAVAILABLE),
         (_Provider(_Reply(503, {"error": "temporarily_unavailable"})), _UNAVAILABLE),
         (_Provider(_Reply(429, {"error": "temporarily_unavailable"})), _UNAVAILABLE),
         (_Provider(_Reply(429, "<html>busy</html>")), _UNAVAILABLE),
+        (_Provider(_Reply(429, {"message": "Too many requests"})), _UNAVAILABLE),
+        (_Provider(_Reply(400, {"error": {"code": "busy"}})), _UNAVAILABLE),
+        (_Provider(_Reply(200, {})), _UNAVAILABLE),
         (_Provider(_Reply(401, {"error": "invalid_client"})), _UNAVAILABLE),
         (_Provider(None, _Reply(304, "")), _UNAVAILABLE),
+        (_Provider(None, _Reply(200, _DISCOVERED)), _UNAVAILABLE),
     ],
     ids=[
         "revoked",
         "interaction",
+        "login",
+        "consent",
         "connect",
         "timeout",
         "5xx",
         "429",
         "429-html",
+        "429-no-error",
+        "error-object",
+        "empty",
         "secret",
         "discovery",
+        "discovery-incomplete",
     ],
 )
 async def test_a_failed_renewal_is_classified_by_whose_fault_it_is(provider, answer):
