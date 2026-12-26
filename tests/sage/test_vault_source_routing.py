@@ -34,7 +34,7 @@ from sage.models.enums import SourceType
 from sage.models.schemas import IngestRequest
 from sage.services.documents import DocumentsService
 from sage.services.maintenance import MaintenanceService
-from sage.vault_source_binding import FilesystemVaultSourceStore, hash_file
+from sage.vault_source_binding import FilesystemVaultSourceStore, OpenedSource, hash_file
 
 _UNUSED_ROOT = Path("/unused/vault_root")
 
@@ -637,11 +637,8 @@ class _SentinelReadStore(FilesystemVaultSourceStore):
     def source_exists(self, vault_id, storage_root, source_path):
         return True
 
-    def source_size(self, vault_id, storage_root, source_path):
-        return len(self.SENTINEL_BYTES)
-
-    def read_source(self, vault_id, storage_root, source_path):
-        return self.SENTINEL_BYTES
+    def open_source(self, vault_id, storage_root, source_path):
+        return OpenedSource(len(self.SENTINEL_BYTES), iter([self.SENTINEL_BYTES]), lambda: None)
 
 
 class _MissingStore(FilesystemVaultSourceStore):
@@ -652,7 +649,7 @@ class _MissingStore(FilesystemVaultSourceStore):
 async def test_vsbb_014_delivery_reads_via_port(
     ingestion_service, graph_store, minimal_config, tmp_vault_dir, monkeypatch
 ):
-    """Inline delivery returns the bytes ``read_source`` produced, not the real
+    """Inline delivery returns the bytes ``open_source`` produced, not the real
     file's. Anti-coincidental: the real file holds ``# Real…``, so a direct read
     would not base64-encode the sentinel bytes."""
     doc = await _ingest_internal(
@@ -700,11 +697,9 @@ class _SentinelStreamStore(FilesystemVaultSourceStore):
     def source_exists(self, vault_id, storage_root, source_path):
         return True
 
-    def source_size(self, vault_id, storage_root, source_path):
-        return sum(len(c) for c in self.SENTINEL_CHUNKS)
-
-    def iter_source(self, vault_id, storage_root, source_path):
-        yield from self.SENTINEL_CHUNKS
+    def open_source(self, vault_id, storage_root, source_path):
+        size = sum(len(c) for c in self.SENTINEL_CHUNKS)
+        return OpenedSource(size, iter(self.SENTINEL_CHUNKS), lambda: None)
 
     def read_source(self, vault_id, storage_root, source_path):
         raise AssertionError("buffered read on the streaming path")
@@ -713,7 +708,7 @@ class _SentinelStreamStore(FilesystemVaultSourceStore):
 async def test_vsbb_024_content_delivery_via_port(
     ingestion_service, graph_store, minimal_config, tmp_vault_dir, monkeypatch
 ):
-    """Streaming content delivery yields exactly the chunks ``iter_source``
+    """Streaming content delivery yields exactly the chunks ``open_source``
     produced, and never touches the buffered ``read_source``. Anti-coincidental:
     the real file holds ``# Real…`` (a direct read would surface it), and the
     sentinel store's ``read_source`` raises, so any whole-bytes fallback fails
@@ -727,8 +722,8 @@ async def test_vsbb_024_content_delivery_via_port(
 
     delivery = await documents.get_document_content(doc.id)
 
-    assert list(delivery.chunks) == _SentinelStreamStore.SENTINEL_CHUNKS
-    assert delivery.size == sum(len(c) for c in _SentinelStreamStore.SENTINEL_CHUNKS)
+    assert list(delivery.source) == _SentinelStreamStore.SENTINEL_CHUNKS
+    assert delivery.source.size == sum(len(c) for c in _SentinelStreamStore.SENTINEL_CHUNKS)
     assert delivery.filename == "stream.md"
     assert delivery.media_type == "text/markdown"
 

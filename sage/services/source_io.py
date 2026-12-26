@@ -7,6 +7,7 @@ from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 
 from sage.instrumentation.performance import offload
+from sage.vault_source_binding import OpenedSource
 
 # Its own threads, so that slow transfers do not hold up projections.
 _WORKERS = 4
@@ -41,3 +42,15 @@ async def run_source_work[T](work: Callable[[], T]) -> T:
                 with contextlib.suppress(asyncio.CancelledError):
                     await ended.wait()
         raise
+
+
+async def open_source_work(work: Callable[[], OpenedSource]) -> OpenedSource:
+    """Return the source ``work()`` opens, or close it if the caller is cancelled first."""
+    opened: list[OpenedSource] = []
+    try:
+        await run_source_work(lambda: opened.append(work()))
+    except BaseException:
+        for source in opened:
+            source.close()
+        raise
+    return opened[0]

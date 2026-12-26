@@ -1,7 +1,12 @@
-"""The headers a delivered source or projection file is sent with."""
+"""How a delivered source or projection file is sent."""
 
 import re
 from urllib.parse import quote
+
+from starlette.responses import StreamingResponse
+from starlette.types import Receive, Scope, Send
+
+from sage.vault_source_binding import OpenedSource
 
 _CONTROL = re.compile(r"[\x00-\x1f\x7f]")
 
@@ -37,3 +42,26 @@ def delivery_headers(filename: str, size: int) -> dict[str, str]:
         "X-Content-Type-Options": "nosniff",
         "Content-Security-Policy": "sandbox",
     }
+
+
+class SourceResponse(StreamingResponse):
+    """Sends an opened source under its size, and closes it however sending ends."""
+
+    def __init__(self, source: OpenedSource, *, filename: str, media_type: str) -> None:
+        self._source = source
+        try:
+            super().__init__(
+                iter(source),
+                media_type=media_type,
+                headers=delivery_headers(filename, source.size),
+            )
+        except BaseException:
+            source.close()
+            raise
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        try:
+            await super().__call__(scope, receive, send)
+        finally:
+            # Not awaited: a cancelled request would be cancelled again at the await.
+            self._source.close()

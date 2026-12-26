@@ -3686,11 +3686,12 @@ paths:
         Binary-container sources are served raw with their correct media
         type -- the refusal that guards text-scanning of container bytes
         inlined into JSON does not apply to this raw byte channel. The
-        source's presence and size are resolved before the stream opens, so
-        those failures arrive as structured JSON envelopes; a vault-source
-        store refusal raised once the bytes are already flowing ends the body
-        short of the promised `Content-Length` instead, which is what a
-        caller checks the delivery against. The response carries a derived
+        source is opened before the response starts, and `Content-Length` is
+        the size of the content opened, so a source that is absent or refused
+        arrives as a structured JSON envelope; a vault-source store refusal
+        raised once the bytes are already flowing ends the body short of the
+        promised `Content-Length` instead, which is what a caller checks the
+        delivery against. The response carries a derived
         `Content-Type`, an `attachment` `Content-Disposition`,
         `X-Content-Type-Options: nosniff` and `Content-Security-Policy:
         sandbox`, so a browser saves the bytes rather than rendering them as

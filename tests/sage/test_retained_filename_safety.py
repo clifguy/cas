@@ -117,8 +117,9 @@ def test_disposition_keeps_an_ordinary_name():
 @pytest.mark.parametrize("module", ["sage.api.routers.documents", "sage.api.routers.transfer"])
 def test_every_content_route_builds_its_disposition_through_the_helper(module):
     """TEST-SAGE-BH-180: no content route assembles a disposition header by
-    hand; each builds its delivery headers through the shared helper, which
-    takes its disposition from the one that strips control characters.
+    hand; each builds its delivery headers through the shared helper, itself or
+    in the shared response, which takes its disposition from the one that strips
+    control characters.
     """
     import importlib
 
@@ -132,7 +133,8 @@ def test_every_content_route_builds_its_disposition_through_the_helper(module):
         ]
 
     source = inspect.getsource(importlib.import_module(module))
-    assert calls(source, "delivery_headers")
+    assert calls(source, "delivery_headers") or calls(source, "SourceResponse")
+    assert calls(inspect.getsource(helpers.SourceResponse), "delivery_headers")
     assert "attachment; filename=" not in source
     assert calls(inspect.getsource(helpers.delivery_headers), "attachment_disposition")
 

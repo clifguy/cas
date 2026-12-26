@@ -25,7 +25,7 @@ from sage.api.errors import (
 from sage.models.enums import PipelineStatus, SourceType
 from sage.models.schemas import Document, IngestRequest
 from sage.services.documents import DocumentsService
-from tests.helpers.store_refusal import STORE_BODY, refuse_after, store_refusal
+from tests.helpers.store_refusal import STORE_BODY, store_refusal
 
 
 def _sha256_of(content: bytes) -> str:
@@ -71,7 +71,9 @@ async def test_inline_content_read_refusal_is_typed(
     probe alone -- which would report the stat, or nothing -- fails here.
     """
     doc = await _delivered_doc(graph_store, refusing_source_store, "deadbeef_b1")
-    refusing_source_store.refuse_read = store_refusal(403, retryable=False, operation="read source")
+    refusing_source_store.refuse_stream = store_refusal(
+        403, retryable=False, operation="stream source"
+    )
     documents = DocumentsService(graph_store, minimal_config)
 
     with pytest.raises(VaultSourceStoreRefusedError) as excinfo:
@@ -81,7 +83,7 @@ async def test_inline_content_read_refusal_is_typed(
     assert exc.code == "vault_source_store_refused"
     assert exc.status_code == 502
     assert exc.detail["source_path"] == doc.source_path
-    assert exc.detail["operation"] == "read source"
+    assert exc.detail["operation"] == "stream source"
     assert exc.detail["store_status"] == 403
 
 
@@ -147,16 +149,14 @@ async def test_get_document_content_refusal_is_typed_before_the_stream_opens(
     delivery, so a refusal on those reads is typed rather than surfacing as a
     truncated stream.
 
-    Anti-coincidental-pass: the refusal is armed to fire on the *second* store
-    read of the region -- the size -- rather than the existence probe that
-    comes first. A wrap covering only the probe passes when the probe is the
-    one refused, so refusing the probe proves nothing about the region's
-    extent; refusing past it does. The size read is also what the response's
-    Content-Length promises, so leaving it untyped is not cosmetic.
+    Anti-coincidental-pass: the refusal is armed on the content, which is opened
+    after the existence probe, so a wrap covering only the probe fails here. It
+    must also be raised by this call and not by a later pull: the size comes
+    from the opened content, and the response's Content-Length promises it.
     """
     doc = await _delivered_doc(graph_store, refusing_source_store, "deadbeef_b4")
-    refusing_source_store.refuse_stat = refuse_after(
-        1, store_refusal(403, retryable=False, operation="stat source")
+    refusing_source_store.refuse_stream = store_refusal(
+        403, retryable=False, operation="stream source"
     )
     documents = DocumentsService(graph_store, minimal_config)
 
@@ -195,40 +195,29 @@ async def test_get_download_url_refusal_is_typed_not_unavailable(
     assert excinfo.value.status_code == 503
 
 
-async def test_download_recipe_hash_refusal_is_typed(
+async def test_download_recipe_content_refusal_is_typed(
     graph_store, minimal_config, refusing_source_store, monkeypatch
 ):
-    """The recipe branch reads a digest and a size from the store before it
-    promises them to the caller, and a refusal on that read is typed.
+    """The recipe branch takes a digest and a size from one read of the content
+    before it promises them to the caller, and a refusal on that read is typed.
 
     Anti-coincidental-pass: this branch is reached only when the caller's own
-    filesystem is out of the server's reach, and it is the one delivery site
-    that hashes. A translation covering the ordinary delivery region alone
-    passes every other test in this module and fails here. The second arm aims
-    past the hash at the region's last store read, so a wrap that stopped after
-    the hash -- the call this test would otherwise be built around -- fails on
-    it; both the digest and the size are promises the caller verifies the
-    fetched bytes against, so neither may reach it as an untyped error.
+    filesystem is out of the server's reach, so a translation covering the
+    ordinary delivery region alone passes every other test in this module and
+    fails here.
     """
     doc = await _delivered_doc(graph_store, refusing_source_store, "deadbeef_b6")
     monkeypatch.setattr("sage.mcp_init.caller_local_filesystem_reachable", lambda: False)
-    refusing_source_store.refuse_hash = store_refusal(403, retryable=False, operation="hash source")
+    refusing_source_store.refuse_stream = store_refusal(
+        403, retryable=False, operation="stream source"
+    )
     documents = DocumentsService(graph_store, minimal_config)
 
     with pytest.raises(VaultSourceStoreRefusedError) as excinfo:
         await documents.get_document_with_content(doc.id, False, "/caller/local/copy.md")
 
-    assert excinfo.value.detail["operation"] == "hash source"
+    assert excinfo.value.detail["operation"] == "stream source"
     assert excinfo.value.status_code == 502
-
-    # The size read follows the hash in the same region; refuse past the stat
-    # the branch opens with, so this arm lands on it rather than on the probe.
-    refusing_source_store.refuse_hash = None
-    refusing_source_store.refuse_stat = refuse_after(
-        1, store_refusal(503, retryable=True, operation="stat source")
-    )
-    with pytest.raises(VaultSourceStoreUnavailableError):
-        await documents.get_document_with_content(doc.id, False, "/caller/local/copy2.md")
 
 
 async def test_delivery_refusal_message_omits_the_store_body(
@@ -243,9 +232,9 @@ async def test_delivery_refusal_message_omits_the_store_body(
     drops -- fails on that assertion instead.
     """
     doc = await _delivered_doc(graph_store, refusing_source_store, "deadbeef_b7")
-    refusal = store_refusal(507, retryable=False, operation="read source")
+    refusal = store_refusal(507, retryable=False, operation="stream source")
     assert STORE_BODY in str(refusal), "the binding must carry the body for the log"
-    refusing_source_store.refuse_read = refusal
+    refusing_source_store.refuse_stream = refusal
     documents = DocumentsService(graph_store, minimal_config)
 
     with pytest.raises(VaultSourceStoreRefusedError) as excinfo:
@@ -270,8 +259,8 @@ async def test_delivery_transience_follows_the_binding_not_the_status(
     the status code satisfies at most one arm.
     """
     doc = await _delivered_doc(graph_store, refusing_source_store, "deadbeef_b8")
-    refusing_source_store.refuse_read = store_refusal(
-        404, retryable=retryable, operation="read source"
+    refusing_source_store.refuse_stream = store_refusal(
+        404, retryable=retryable, operation="stream source"
     )
     documents = DocumentsService(graph_store, minimal_config)
 

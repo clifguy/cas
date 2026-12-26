@@ -10,9 +10,12 @@ per-call store constructions the stack resolver performs.
 
 import hashlib
 import io
+import itertools
 import zipfile
 from collections.abc import Callable, Iterator
 from pathlib import Path
+
+from sage.vault_source_binding import OpenedSource
 
 # Chunk size for the fake's streamed reads. Small enough that modest test
 # payloads exercise multi-chunk delivery.
@@ -175,6 +178,15 @@ class FakeGraphClient:
         data = self.sources[source_path]
         for offset in range(0, len(data), STREAM_CHUNK_BYTES):
             yield data[offset : offset + STREAM_CHUNK_BYTES]
+
+    def open_source_bytes(self, vault_id: str, source_path: str) -> OpenedSource:
+        # Reaches the store at the call, unlike the streaming read, so a refusal
+        # installed on the content is raised before a size is known.
+        chunks = self.stream_source_bytes(vault_id, source_path)
+        first = next(chunks, b"")
+        return OpenedSource(
+            len(self.sources[source_path]), itertools.chain([first], chunks), chunks.close
+        )
 
     def source_download_url(self, vault_id: str, source_path: str) -> str | None:
         # A URL mint is a store read like any other and can be declined; a fake

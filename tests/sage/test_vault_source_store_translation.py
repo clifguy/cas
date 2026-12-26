@@ -32,6 +32,7 @@ from sage.services.vault_source_errors import (
 from sage.vault_source_binding import (
     DocumentStoreVaultSourceStore,
     FilesystemVaultSourceStore,
+    OpenedSource,
     SupportsSourceDownloadUrl,
     VaultSourceStore,
 )
@@ -58,7 +59,7 @@ CALL_ARGS: dict[str, tuple] = {
     "source_exists": ("v", _STORAGE_ROOT, _RETAINED),
     "source_is_symlink": ("v", _STORAGE_ROOT, _RETAINED),
     "source_is_out_of_root": ("v", _STORAGE_ROOT, _RETAINED),
-    "source_size": ("v", _STORAGE_ROOT, _RETAINED),
+    "open_source": ("v", _STORAGE_ROOT, _RETAINED),
     "read_source": ("v", _STORAGE_ROOT, _RETAINED),
     "iter_source": ("v", _STORAGE_ROOT, _RETAINED),
     "hash_source": ("v", _STORAGE_ROOT, _RETAINED),
@@ -77,7 +78,7 @@ EXPECTED_REPORTED_PATH: dict[str, str] = {
     "source_exists": _RETAINED,
     "source_is_symlink": _RETAINED,
     "source_is_out_of_root": _RETAINED,
-    "source_size": _RETAINED,
+    "open_source": _RETAINED,
     "read_source": _RETAINED,
     "iter_source": _RETAINED,
     "hash_source": _RETAINED,
@@ -256,6 +257,27 @@ def test_vsst_006_a_streaming_refusal_is_typed_mid_iteration():
     assert next(chunks) == b"first chunk"
     with pytest.raises(VaultSourceStoreUnavailableError):
         next(chunks)
+
+
+def test_an_opened_source_refused_mid_read_is_typed_and_still_released():
+    """An opened source keeps its size, types a later refusal, and closes its own."""
+    released = []
+
+    def chunks():
+        yield b"first chunk"
+        raise store_refusal(503, retryable=True, operation="stream source")
+
+    class _RefusingAfterOpening(FilesystemVaultSourceStore):
+        def open_source(self, vault_id, storage_root, source_path):
+            return OpenedSource(99, chunks(), lambda: released.append(True))
+
+    store = wrap_vault_source_store(_RefusingAfterOpening(Path("/unused")))
+    with store.open_source("v", _STORAGE_ROOT, _RETAINED) as source:
+        pulled = iter(source)
+        assert (source.size, next(pulled)) == (99, b"first chunk")
+        with pytest.raises(VaultSourceStoreUnavailableError):
+            next(pulled)
+    assert released == [True]
 
 
 # --------------------------------------------------------------------------- #

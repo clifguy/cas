@@ -1,0 +1,8 @@
+classification: patch
+summary: >-
+  Downloads, inline reads and download recipes now take a file's size from its content instead of
+  the document library's metadata, which can be zero or out of date until the file is read. The
+  content route's description says what its Content-Length measures; its behaviour now matches.
+for_callers: >-
+  The first download of an Office file from a hosted vault no longer comes back empty or cut off
+  with a 200. No change is needed.

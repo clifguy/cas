@@ -159,6 +159,46 @@ _CONFORMANCE_STREAMS: Final[str] = (
 
 KNOWN_TEST_REMOVALS: Final[dict[str, str]] = {
     "tests/sage/test_vault_source_binding_bytes.py::"
+    "test_vsbb_008_source_size_matches_byte_length": (
+        "A source is sized by opening it now; "
+        "test_vsbb_008_open_source_states_the_size_it_yields holds it"
+    ),
+    "tests/sage/test_vault_source_document_store.py::test_vsb_ds_034_source_size_is_a_cheap_stat": (
+        "Item metadata no longer sizes a source; "
+        "test_vsb_ds_034_open_source_does_not_ask_for_metadata holds that"
+    ),
+    **{
+        "tests/sage/test_source_store_failures.py::"
+        f"test_an_item_without_a_size_is_retryable[item{item}]": (
+            "No size is read from item metadata; "
+            "test_a_reply_that_does_not_say_its_size_is_counted_first covers a reply without one"
+        )
+        for item in range(4)
+    },
+    **{
+        f"tests/sage/{case}": (
+            "source_size left the port for open_source, which the same test covers as a case"
+        )
+        for case in (
+            "test_vault_source_store_seam.py::test_vss_t5_binding_signature_matches_port"
+            "[source_size-DocumentStoreVaultSourceStore]",
+            "test_vault_source_store_seam.py::test_vss_t5_binding_signature_matches_port"
+            "[source_size-FilesystemVaultSourceStore]",
+            "test_vault_source_store_seam.py::test_vss_t5_binding_signature_matches_port"
+            "[source_size-_TranslatingVaultSourceStore]",
+            "test_vault_source_store_translation.py::"
+            "test_vsst_001_every_source_byte_call_is_typed[source_size]",
+            "test_vault_source_store_translation.py::"
+            "test_vsst_002_a_transient_refusal_picks_the_other_code[source_size]",
+        )
+    },
+    "tests/sage/test_document_delivery_store_refusal.py::"
+    "test_download_recipe_hash_refusal_is_typed": (
+        "The recipe takes its digest and size from one read; "
+        "test_a_recipe_takes_its_digest_and_size_from_one_read and "
+        "test_download_recipe_content_refusal_is_typed hold it"
+    ),
+    "tests/sage/test_vault_source_binding_bytes.py::"
     "test_vsbb_029_retain_consumes_the_supplied_digest_rather_than_recomputing": (
         "A wrong digest is refused now instead of naming the copy; "
         "test_vsbb_029_retain_holds_the_copy_to_the_supplied_digest holds it"

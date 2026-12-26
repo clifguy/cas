@@ -36,6 +36,7 @@ from typing import Any
 
 from sage.api.errors import VaultSourceStoreRefusedError, VaultSourceStoreUnavailableError
 from sage.vault_source_binding import (
+    OpenedSource,
     SupportsSourceDownloadUrl,
     VaultSourceStore,
 )
@@ -49,6 +50,9 @@ SOURCE_BYTE_METHOD_NAMES = frozenset(VaultSourceStore.__abstractmethods__)
 #: call happens on the first pull, not at the call, so wrapping the call
 #: catches nothing and the delegate has to wrap the iteration instead.
 _STREAMING_METHOD_NAMES = frozenset({"iter_source"})
+
+#: Source-byte methods that reach the store at the call and again on each pull.
+_OPENING_METHOD_NAMES = frozenset({"open_source"})
 
 
 @contextlib.contextmanager
@@ -171,6 +175,27 @@ def _make_streaming_delegate(name: str) -> Callable[..., Any]:
     return delegate
 
 
+def _make_opening_delegate(name: str) -> Callable[..., Any]:
+    """A delegate that translates a refusal at the call and on each pull after it."""
+    port_method = getattr(VaultSourceStore, name)
+    signature = inspect.signature(port_method)
+
+    @functools.wraps(port_method)
+    def delegate(self, *args: Any, **kwargs: Any) -> OpenedSource:
+        source_path = _reported_path(signature, args, kwargs)
+        with translate_store_refusal(source_path):
+            opened = getattr(self.binding, name)(*args, **kwargs)
+
+        def stream() -> Iterator[bytes]:
+            with translate_store_refusal(source_path):
+                yield from opened
+
+        return OpenedSource(opened.size, stream(), opened.close)
+
+    delegate.__isabstractmethod__ = False
+    return delegate
+
+
 def _install_source_byte_delegates(cls: type) -> type:
     """Install a translating delegate for every source-byte method of the port.
 
@@ -193,7 +218,12 @@ def _install_source_byte_delegates(cls: type) -> type:
     subtraction and take the class back to uninstantiable.
     """
     for name in sorted(SOURCE_BYTE_METHOD_NAMES):
-        factory = _make_streaming_delegate if name in _STREAMING_METHOD_NAMES else _make_delegate
+        if name in _STREAMING_METHOD_NAMES:
+            factory = _make_streaming_delegate
+        elif name in _OPENING_METHOD_NAMES:
+            factory = _make_opening_delegate
+        else:
+            factory = _make_delegate
         setattr(cls, name, factory(name))
     abc.update_abstractmethods(cls)
     return cls

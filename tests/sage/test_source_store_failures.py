@@ -40,18 +40,24 @@ def _upload(client, tmp_path, size):
     client.upload_source("v", "imports/x.md", source)
 
 
+def _drain(source):
+    with source:
+        return b"".join(source)
+
+
 READS = {
     "metadata": lambda c, t: c.source_item("v", "imports/x.md"),
     "whole file": lambda c, t: c.read_source_bytes("v", "imports/x.md"),
     "hash": lambda c, t: c.hash_source_bytes("v", "imports/x.md"),
     "stream": lambda c, t: list(c.stream_source_bytes("v", "imports/x.md")),
+    "open": lambda c, t: _drain(c.open_source_bytes("v", "imports/x.md")),
     "download url": lambda c, t: c.source_download_url("v", "imports/x.md"),
 }
 UPLOADS = {
     "single upload": lambda c, t: _upload(c, t, 1),
     "session upload": lambda c, t: _upload(c, t, 2 * _UPLOAD_FRAGMENT_QUANTUM),
 }
-CONTENT = ["whole file", "hash", "stream"]
+CONTENT = ["whole file", "hash", "stream", "open"]
 OPERATIONS = READS | UPLOADS
 
 
@@ -163,17 +169,6 @@ def test_a_failed_credential_request_is_retryable(name, monkeypatch, tmp_path):
 @pytest.mark.parametrize("body", [b"[]", b"null", b'"x"', b"", b"\xff\xfe<html>"])
 def test_metadata_that_is_not_an_object_is_retryable(name, body, tmp_path):
     retryable(READS[name], graph(lambda r: httpx.Response(200, content=body)), tmp_path)
-
-
-@pytest.mark.parametrize("item", [{}, {"size": None}, {"size": "7"}, {"size": True}])
-def test_an_item_without_a_size_is_retryable(item, tmp_path):
-    binding = DocumentStoreVaultSourceStore(
-        StackDocumentStoreConfig(site_id="s", drive_id="d"),
-        client=graph(lambda r: httpx.Response(200, json=item)),
-    )
-    with pytest.raises(SourceStoreRefusalError) as failure:
-        binding.source_size("v", tmp_path, "imports/x.md")
-    assert failure.value.retryable
 
 
 @pytest.mark.parametrize("name", OPERATIONS)
