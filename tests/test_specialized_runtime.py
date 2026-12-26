@@ -63,8 +63,19 @@ COHORT_ENTRY_POINTS = [
 
 
 def _section(text: str, heading: str) -> str:
-    """The body of one second-level section, with line breaks folded to spaces."""
-    return " ".join(text.split(f"## {heading}\n", 1)[1].split("\n## ", 1)[0].split())
+    """The body of one second-level section, with line breaks folded to spaces.
+
+    A heading inside a fenced block belongs to that block and does not end the section.
+    """
+    body: list[str] = []
+    fenced = False
+    for line in text.split(f"## {heading}\n", 1)[1].splitlines():
+        if line.startswith("```"):
+            fenced = not fenced
+        elif line.startswith("## ") and not fenced:
+            break
+        body.append(line)
+    return " ".join(" ".join(body).split())
 
 
 def test_cohort_phases_start_with_an_owner_command() -> None:
@@ -220,19 +231,80 @@ COHORT_AUTHORITY_RULES = [
 COHORT_FINDING_RULES = [
     ("cohort.md", "Plan phase", "The last slice is always the repair slice."),
     ("cohort.md", "Run phase", "carry it to the repair slice"),
+    ("cohort.md", "Run phase", "whether this cohort introduced it or it is older"),
+    (
+        "cohort.md",
+        "Run phase",
+        "a defect this cohort introduced that the repair slice cannot repair",
+    ),
     ("cohort.md", "Run phase", "Its fence is every non-test file the cohort has changed"),
-    ("cohort.md", "Run phase", "There is one repair slice and one pass"),
+    (
+        "cohort.md",
+        "Run phase",
+        "A finding that a review disposition declined, or that a ticket already defers, is settled",
+    ),
+    ("cohort.md", "Run phase", "record `carried`, never `declined`"),
     ("cohort.md", "Run phase", "**Repaired.** The default."),
     ("cohort.md", "Run phase", "Effort and size are not reasons."),
+    (
+        "cohort.md",
+        "Run phase",
+        "needs an owner decision or a mechanism the plan did not name (D1), a file"
+        " outside this fence (D2), or a gate or deployment the run cannot reach (D3)",
+    ),
+    ("cohort.md", "Run phase", "Neither D1 case is a stop here"),
+    (
+        "cohort.md",
+        "Run phase",
+        "**Ticket candidate.** An unrepaired finding that ordinary use can reach, and"
+        " that then gives a wrong answer, loses or damages data, leaves work stuck,"
+        " exposes something it should not, or harms other users.",
+    ),
+    ("cohort.md", "Run phase", "**Accepted.** Any other unrepaired finding."),
+    ("cohort.md", "Run phase", "It gets no ticket."),
     ("cohort.md", "Run phase", "is a stop, not a ticket"),
+    ("cohort.md", "Run phase", "There is one repair slice and one pass"),
     ("cohort.md", "Run phase", "The worker opens no ticket."),
+    ("cohort.md", "Land phase", "The repair slice is not cut"),
+    ("cohort.md", "Land phase", "sorted here by the repair-slice rules"),
+    ("cohort.md", "Land phase", "The disposition repairs a finding by default."),
     ("cohort.md", "Land phase", "sorted by the [run phase](#run-phase)'s repair-slice rules"),
-    ("cohort.md", "Land phase", "put them to the owner once"),
-    ("cohort.md", "Land phase", "With no candidate there is no halt."),
+    ("cohort.md", "Land phase", "Record an accepted finding as `declined`."),
+    ("cohort.md", "Land phase", "put the undecided ones to the owner as one batch"),
+    (
+        "cohort.md",
+        "Land phase",
+        "authorizes the land session to open exactly the tickets it names",
+    ),
+    ("cohort.md", "Land phase", "With neither a candidate nor a stop there is no halt."),
+    (
+        "references/cohort-templates.md",
+        "decisions.md",
+        "those outside every fence are also carried to the repair slice",
+    ),
+    (
+        "references/cohort-templates.md",
+        "briefs/repair.md",
+        "Give each finding listed as carried in `ledger.md` one outcome",
+    ),
+    (
+        "references/cohort-templates.md",
+        "briefs/repair.md",
+        "No carried finding is left without an outcome",
+    ),
+    ("references/cohort-templates.md", "briefs/repair.md", "New searches for defects."),
+    (
+        "references/cohort-templates.md",
+        "worker.md",
+        "The repair slice records it as unrepaired instead",
+    ),
     ("references/cohort-templates.md", "worker.md", "Carry a defect outside the fence"),
+    ("references/cohort-templates.md", "worker.md", "Open no ticket."),
+    ("references/cohort-templates.md", "ledger.md", "Carried to the repair slice: <finding"),
+    ("references/cohort-templates.md", "ledger.md", "Outcomes (repair slice only):"),
     ("references/cohort-templates.md", "report.md", "Ticket candidates: <finding"),
-    ("references/cohort-templates.md", "report.md", "Ticket candidates decided: <finding"),
     ("references/cohort-templates.md", "report.md", "Accepted without a ticket"),
+    ("references/cohort-templates.md", "report.md", "Ticket candidates decided: <finding"),
 ]
 
 
@@ -306,6 +378,12 @@ def test_cohort_merge_and_closure_stay_with_the_launch_grant_and_the_owner() -> 
     assert "`merge` is `true` in the verified launch file and the owner started land" in landing
     worker = _section(templates, "worker.md")
     assert "run deployment workflows, merge, or answer for the owner." in worker
+
+
+def test_review_records_define_the_carried_outcome() -> None:
+    records = " ".join((ROOT / "docs/development/review-records.md").read_text().split())
+    assert "A review inside a cohort's run has one more outcome, `carried`" in records
+    assert "It never stands in the record of the landing pull request." in records
 
 
 def test_deploy_uses_selected_wait_mechanics() -> None:

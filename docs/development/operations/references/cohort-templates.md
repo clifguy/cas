@@ -73,7 +73,8 @@ Put to the owner on <date>, before launch. Briefs are written for the recommende
 
 ## Residuals accepted in advance
 
-<or none; base defects are recorded in the ledger, not ticketed during the run>
+<or none; base defects are recorded in the ledger, not ticketed during the run, and those outside
+every fence are also carried to the repair slice>
 
 ## Answers
 
@@ -162,7 +163,8 @@ cohort procedure's run phase. Start by listing them all, merging those with one 
 
 ## Promise
 
-No carried finding is left without an outcome, and every repair has a test that fails without it.
+No carried finding is left without an outcome, and every repair to code has a test that fails
+without it.
 
 ## File fence
 
@@ -170,12 +172,12 @@ Every non-test file the cohort has changed. Generated files and pins move freely
 
 ## Non-goals
 
-Findings that a review disposition declined. New searches for defects.
+Findings that a review disposition declined or a ticket already defers. New searches for defects.
 
 ## Tests, written first
 
-For each repair, one test that fails at the slice's start head for the defect's own reason. For a
-repair to text alone, no test.
+For each repair, one test, committed first, that fails at the head before that repair for the
+defect's own reason. For a repair to text alone, no test.
 
 ## Gates before the slice is settled
 
@@ -199,13 +201,15 @@ approved plan; the worker does not present a plan or wait for approval.
    brief's stated reason and each control passes. An import or collection error does not count.
 3. Fence. Non-test source changes stay inside the slice's fence.
 4. Add nothing the brief or a decision does not name: a new lock, flag, retry, error code,
-   table or column is a design mismatch (rule 6).
+   table or column is a design mismatch (rule 6). The repair slice records it as unrepaired
+   instead.
 5. Allowed without asking: modify an existing test (keep what it asserts; declare a removal);
    proceed past a minor brief-to-code mismatch and record it; fix a defect inside the fence and
    record it. Carry a defect outside the fence to the repair slice, which follows its own brief.
    Open no ticket.
 6. Stop only for: a design mismatch with the plan; a decision reserved to the owner that
-   decisions.md does not answer; an action outside the grants.
+   decisions.md does not answer; an action outside the grants; a defect this cohort introduced
+   that the repair slice cannot repair, when it would otherwise be a ticket candidate.
 7. Not stops: cache or temp-file denial (use the cache root); a stale local tracking ref (fetch);
    a review that cannot be dispatched with the requested settings when the review grant names
    a fallback (use it and record it). CI does not run on `cohort/<slug>`; the gates below are
@@ -251,7 +255,8 @@ choose.
     "halts": [
       "a design mismatch with the plan",
       "a decision reserved to the owner that decisions.md does not answer",
-      "an action outside these grants"
+      "an action outside these grants",
+      "a defect this cohort introduced that the repair slice cannot repair and ordinary use can reach with real harm"
     ],
     "worktrees": [
       "<run worktree on Claude Code, absolute path ending in cohort-<slug>>",
@@ -299,19 +304,20 @@ governs where this plan differs from it.
 3. Preflight: every slice in `cohort.md` is settled or cut; integration head equals the last
    settled slice or descends from it only by
    recorded land commits; `main` contains the base.
-4. Cut: <none | revert commits for cut slices>.
+4. Cut: <none | revert commits for cut slices>; the repair slice is not cut.
 5. Draft landing pull request `cohort/<slug>` -> `main`; its body lists tickets, slices and the
    release classification.
 6. Full CI on the landing head, passing: rerun a failed job once, then test it at the base;
    repair a defect in the change on `cohort/<slug>` and re-run; a base failure is a stop.
-7. Whole-change review through converge-review, from land's host (<host>). Not waivable.
+7. Whole-change review through converge-review, from land's host (<host>). Not waivable. Before
+   each disposition is published, undecided ticket candidates go to the owner as one batch.
 8. Azure deploy review: <required — trigger | not required — why>. Not waivable when required.
 9. Merge: only when `merge` is `true` in the verified launch file and the owner started land, and
    the live CAS Invocation Authority permits a cohort merge on that grant —
    <granted: merge procedure at ready_for_merge | not granted: halt>.
 10. Release status of the merged `main`; tagging is a separate owner action after a release
    review.
-11. Landing report, ending with the tickets awaiting a live smoke test.
+11. Landing report: the decided ticket candidates, then the tickets awaiting a live smoke test.
 
 ## Owner actions after landing
 
@@ -383,7 +389,7 @@ Azure review: <result or not required> | Merge: <commit or halted at ready_for_m
 ```markdown
 ### Halt <n> — <slice id | land step n> — <date>
 
-Condition: <design mismatch | owner decision | outside authority>
+Condition: <design mismatch | owner decision | outside authority | introduced defect>
 Evidence: <what was observed, with paths and commits>
 Question: <one sentence the owner can answer>
 Settled so far: <slices>
