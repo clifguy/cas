@@ -8,21 +8,21 @@ import os
 import re
 import secrets
 import shutil
-import signal
 import sys
 import traceback
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
+from dataclasses import asdict
 from datetime import UTC, datetime
 from pathlib import Path
-from types import FrameType
 from typing import Any, NoReturn
 
 import yaml
 
-from . import custody, evidence, export, storage
+from . import custody, evidence, export, interruption, storage
 from .experiments import REGISTRY, RunContext
-from .refusals import Interrupted, Reason, Refused
+from .interruption import Interrupted
+from .refusals import Reason, Refused
 from .settings import Settings, check_approval, new_approval, parse_queries, parse_settings
 
 _NAME = re.compile(r"[0-9]{8}T[0-9]{6}-[0-9a-f]{6}")
@@ -89,15 +89,17 @@ async def _evaluate(
         raise Refused(Reason.UNKNOWN_EXPERIMENT)
     cache = custody.private_folder(folder.parent.parent, "cache")
     async with storage.open_source(settings, password) as source:
-        population = await storage.resolve_population(source, settings)
+        with interruption.allowed():
+            population = await storage.resolve_population(source, settings)
         async with storage.disposable_server(settings.postgres_bin, folder / "pg") as server:
             with evidence.QueryLog(folder / "queries.jsonl", [q["id"] for q in queries]) as log:
-                await experiment.run(
-                    RunContext(settings, queries, population, source, server, log, cache)
-                )
+                context = RunContext(settings, queries, population, source, server, log, cache)
+                with interruption.allowed():
+                    await experiment.run(context)
                 outcomes = log.finish()
     return {
         "experiment": experiment.name,
+        "model": None if settings.model is None else asdict(settings.model),
         "outcomes": outcomes,
         "source": {
             "snapshot": source.identity._asdict(),
@@ -119,12 +121,8 @@ def _run_inside(folder: Path, source: int, inputs: dict[str, bytes]) -> None:
         folder / "stack-config.yaml",
         yaml.safe_dump(storage.stack_configuration(folder / "pg")).encode(),
     )
-    inputs |= _read_inputs(source, ("queries.json", "approval.json"))
     for name in _INPUTS:
         custody.write_new(folder / name, inputs[name])
-    check_approval(
-        inputs["approval.json"], inputs["settings.json"], inputs["queries.json"], started
-    )
     settings = parse_settings(inputs["settings.json"])
     queries = parse_queries(inputs["queries.json"])
     result = asyncio.run(_evaluate(folder, settings, queries, _password(source)))
@@ -140,28 +138,27 @@ def _run_inside(folder: Path, source: int, inputs: dict[str, bytes]) -> None:
         "software": evidence.software(),
     }
     custody.write_new(folder / "manifest.json", custody.encode(manifest))
-    # From here a signal could only leave a run both finished and interrupted.
-    _handle_signals(signal.SIG_IGN)
+    # The last chance to stop. A later signal is noted but cannot leave a run
+    # both finished and interrupted.
+    interruption.check()
     evidence.complete(folder, _now())
 
 
-def _handle_signals(handler: Callable[[int, FrameType | None], Any] | signal.Handlers) -> None:
-    for each in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
-        signal.signal(each, handler)
-
-
-def _interrupt(number: int, frame: FrameType | None) -> NoReturn:
-    # A second signal must not cut short the cleanup the first one starts.
-    _handle_signals(signal.SIG_IGN)
-    raise Interrupted
+def _approved_inputs(source: int) -> dict[str, bytes]:
+    """Read the inputs and refuse them unless the approval covers them exactly."""
+    inputs = _read_inputs(source, _INPUTS)
+    check_approval(inputs["approval.json"], inputs["settings.json"], inputs["queries.json"], _now())
+    return inputs
 
 
 def _run(source_path: Path, output_path: Path) -> str:
     custody.check_roots(source_path, output_path)
     source = custody.open_root(source_path)
     with _output(output_path) as output:
-        inputs = _read_inputs(source, ("settings.json",))
+        # Approved first, so that a mistake nobody approved cannot claim the output.
+        inputs = _approved_inputs(source)
         settings = parse_settings(inputs["settings.json"])
+        interruption.install()
         custody.bind_owner(output, settings.owner, settings.deployment)
         folder = _new_folder(output, "runs")
         folder.mkdir(mode=0o700)
@@ -170,7 +167,6 @@ def _run(source_path: Path, output_path: Path) -> str:
         outcome, message = "failed", "Private evaluation failed.\n"
         reason = None
         try:
-            _handle_signals(_interrupt)
             _run_inside(folder, source, inputs)
             outcome, message = "completed", "Private evaluation completed.\n"
         except Refused as refused:
@@ -240,7 +236,7 @@ def _import_history(source_path: Path, archive: Path, path: Path) -> str:
     for first, second in ((source_path, path), (archive, path)):
         custody.check_roots(first, second)
     source = custody.open_root(source_path)
-    settings = parse_settings(custody.read_private(source, "settings.json"))
+    settings = parse_settings(_approved_inputs(source)["settings.json"])
     with _output(path) as output:
         custody.bind_owner(output, settings.owner, settings.deployment)
         evidence.import_history(archive, _new_folder(output, "history"), _now())
@@ -259,7 +255,9 @@ def _export_release(path: Path, name: str, destination: Path) -> str:
     with _output(path) as output:
         folder = _existing(output, ("exports",), name)
         parent = destination.parent.resolve()
-        if not destination.is_absolute() or output in (parent, *parent.parents):
+        if not destination.is_absolute() or any(
+            output.samefile(each) for each in (parent, *parent.parents)
+        ):
             raise Refused(Reason.EXPORT_DESTINATION)
         export.release(folder, destination, _now())
     return "Export written. Nothing was uploaded."

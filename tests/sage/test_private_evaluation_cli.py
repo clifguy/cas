@@ -160,11 +160,19 @@ def test_invalid_run_never_completes(work: Workspace, experiment: str, reason: R
 
 def test_sage_defaults_resolve_to_the_disposable_server(work: Workspace) -> None:
     work.approve(experiment="configuration")
-    done = work.run()
+    done = command(
+        "run", work.source, work.output, env=work.env() | {"SAGE_PG_PASSWORD": "inherited"}
+    )
     folder = work.only_run()
     assert done.returncode == 0, (folder / "diagnostics.log").read_text()
     row = json.loads((folder / "queries.jsonl").read_text().splitlines()[0])
-    assert row["evidence"] == dict.fromkeys(("host", "pghost", "scratch"), str(folder / "pg"))
+    assert row["evidence"] == dict.fromkeys(("host", "pghost", "scratch"), str(folder / "pg")) | {
+        "vaults": str(folder / "tmp" / "vaults"),
+        "home": str(folder / "tmp"),
+        "inherited": None,
+        "mode": 0o600,
+        "core": [0, 0],
+    }
 
 
 def test_stale_approval_is_refused_before_connecting(work: Workspace) -> None:
@@ -242,7 +250,7 @@ def test_hosted_runners_are_refused(work: Workspace, name: str) -> None:
     assert not list(work.output.iterdir())
 
 
-def _start(work: Workspace) -> tuple[subprocess.Popen[str], Path]:
+def _start(work: Workspace, marker: str = "waiting") -> tuple[subprocess.Popen[str], Path]:
     work.approve(experiment="wait")
     process = subprocess.Popen(
         [
@@ -261,9 +269,9 @@ def _start(work: Workspace) -> tuple[subprocess.Popen[str], Path]:
     )
     deadline = time.monotonic() + 60
     while time.monotonic() < deadline and process.poll() is None:
-        found = list(work.output.glob("runs/*/waiting"))
+        found = list(work.output.glob("runs/*/" + marker))
         if found:
-            return process, found[0].parent
+            return process, next((work.output / "runs").iterdir())
         time.sleep(0.05)
     process.kill()
     pytest.fail(f"the run never started: {process.communicate()}")
@@ -284,6 +292,49 @@ def test_interruption_stops_the_server_and_is_recorded(work: Workspace, sent: in
     work.assert_contained(subprocess.CompletedProcess([], 1, out, err))
 
 
+@pytest.mark.parametrize("crash", [False, True])
+def test_signal_during_teardown_still_removes_the_server(work: Workspace, crash: bool) -> None:
+    work.approve(experiment="teardown", parameters={"crash": crash})
+    done = work.run()
+    assert (done.returncode, done.stderr) == (
+        (1, "Private evaluation failed.\n") if crash else (1, "Private evaluation interrupted.\n")
+    )
+    folder = work.only_run()
+    assert not (folder / "pg").exists() and not (folder / "tmp").exists()
+
+
+def test_signal_while_the_server_is_created_is_honoured_cleanly(work: Workspace) -> None:
+    process, folder = _start(work, "pg/data/global")
+    process.send_signal(signal.SIGTERM)
+    out, err = process.communicate(timeout=60)
+    assert (process.returncode, out, err) == (1, "", "Private evaluation interrupted.\n")
+    assert json.loads((folder / "failed.json").read_text())["outcome"] == "interrupted"
+    assert not (folder / "pg").exists() and not (folder / "waiting").exists()
+
+
+def test_run_requires_separate_directories(work: Workspace) -> None:
+    done = work.call("run", work.source, work.source)
+    assert done.stderr == f"Refused: {Reason.ROOTS_OVERLAP.value}\n"
+
+
+def test_unapproved_settings_cannot_claim_an_output(work: Workspace) -> None:
+    archive = private_directory(work.base / "archive")
+    put(archive / "results.json", {})
+    put(work.source / "settings.json", work.config | {"owner": "zz-mistake"})
+    for done in (work.run(), work.call("import-history", work.source, archive, work.output)):
+        assert done.stderr == f"Refused: {Reason.APPROVAL_STALE.value}\n"
+    assert not list(work.output.iterdir())
+    work.approve()
+    assert work.run().returncode == 0
+
+
+def test_model_identity_is_in_the_manifest(work: Workspace) -> None:
+    model = {"name": "invented-model", "revision": "abc123"}
+    work.approve(experiment="finish", model=model)
+    assert work.run().returncode == 0
+    assert json.loads((work.only_run() / "manifest.json").read_text())["model"] == model
+
+
 def test_second_signal_does_not_cut_cleanup_short(work: Workspace) -> None:
     work.approve(experiment="repeated")
     done = work.run()
@@ -299,6 +350,25 @@ def test_signal_after_completion_leaves_a_valid_run(work: Workspace) -> None:
     folder = work.only_run()
     assert not (folder / "failed.json").exists()
     assert work.call("verify", work.output, folder.name).returncode == 0
+
+
+def test_signal_before_completion_stops_the_run(work: Workspace) -> None:
+    work.approve(experiment="closing")
+    done = work.run()
+    assert (done.returncode, done.stderr) == (1, "Private evaluation interrupted.\n")
+    assert not (work.only_run() / "complete.json").exists()
+
+
+def test_recovery_never_follows_a_redirected_run(work: Workspace) -> None:
+    work.approve(experiment="crash")
+    work.run()
+    kept = work.only_run().rename(work.base / "kept")
+    private_directory(kept / "tmp")
+    name = "20260101T000000-abcdef"
+    (work.output / "runs" / name).symlink_to(kept)
+    done = work.call("recover", work.output, name)
+    assert done.stderr == f"Refused: {Reason.ROOT_PATH.value}\n"
+    assert (kept / "tmp").exists()
 
 
 def test_input_changed_during_a_run_is_refused(work: Workspace) -> None:
@@ -379,6 +449,13 @@ def test_history_and_export_commands(work: Workspace) -> None:
     )
     inside = work.call("export-release", work.output, folder.name, work.output / "public.json")
     assert inside.stderr == f"Refused: {Reason.EXPORT_DESTINATION.value}\n"
+    nested = private_directory(work.output / "nested") / "public.json"
+    deeper = work.call("export-release", work.output, folder.name, nested)
+    assert deeper.stderr == f"Refused: {Reason.EXPORT_DESTINATION.value}\n"
+    folder.chmod(0o755)
+    exposed = work.call("export-release", work.output, folder.name, public)
+    assert exposed.stderr == f"Refused: {Reason.ROOT_ACCESS.value}\n"
+    folder.chmod(0o700)
     final = work.call("export-release", work.output, folder.name, public)
     assert final.returncode == 0, final.stderr
     assert not any(word in public.read_text() for word in SENTINELS.values())

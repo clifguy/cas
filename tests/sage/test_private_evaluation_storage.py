@@ -93,25 +93,63 @@ async def test_unknown_vault_is_refused(source: InventedSource) -> None:
 
 async def test_source_transaction_refuses_writes(source: InventedSource) -> None:
     config = configured(source)
+    source.admin("CREATE SEQUENCE {}.counter", source.vault)
     with pytest.raises(psycopg.errors.ReadOnlySqlTransaction):
         async with storage.open_source(config, SENTINELS["password"]) as reader:
-            await reader.fetch("CREATE TEMP TABLE copied (x int)")
+            # Granted only now, because a login that already had it would be refused.
+            source.admin("GRANT USAGE ON SEQUENCE {}.counter TO {}", source.vault, source.role)
+            await reader.fetch("SELECT nextval(%s)", (f"{source.vault}.counter",))
+
+
+@pytest.mark.parametrize(
+    "statement",
+    [
+        "COMMIT",
+        "ROLLBACK",
+        "SET ROLE NONE",
+        "SET TRANSACTION READ WRITE",
+        "VACUUM",
+        "CREATE TEMP TABLE copied (x int)",
+        "SELECT 1 AS x INTO TEMP copied",
+        "INSERT INTO documents DEFAULT VALUES",
+        "WITH gone AS (DELETE FROM {vault}.documents RETURNING id) SELECT * FROM gone",
+        "SELECT lo_create(0)",
+        "COMMIT; SELECT 1",
+        "SELECT 1; COMMIT",
+    ],
+)
+async def test_reader_accepts_one_query_and_nothing_else(
+    source: InventedSource, statement: str
+) -> None:
+    config = configured(source)
+    async with storage.open_source(config, SENTINELS["password"]) as reader:
+        assert await reader.fetch("SELECT 1 AS x") == [{"x": 1}]
+    with pytest.raises(psycopg.errors.Error):
+        async with storage.open_source(config, SENTINELS["password"]) as reader:
+            await reader.fetch(statement.format(vault=f'"{source.vault}"'))
+    async with storage.open_source(config, SENTINELS["password"]) as reader:
+        assert len((await storage.resolve_population(reader, config)).documents) == 2
+
+
+async def test_source_session_defaults_to_reading(source: InventedSource) -> None:
+    """These settings outlive the transaction, unlike the checks made inside it."""
+    async with storage.open_source(configured(source), SENTINELS["password"]) as reader:
+        found = await reader.fetch(
+            "SELECT current_setting('default_transaction_read_only') AS a,"
+            " current_setting('row_security') AS b"
+        )
+    assert found == [{"a": "on", "b": "off"}]
 
 
 async def test_leaving_the_snapshot_is_detected(source: InventedSource) -> None:
     config = configured(source)
     with pytest.raises(Refused) as caught:
         async with storage.open_source(config, SENTINELS["password"]) as reader:
-            await reader.fetch("COMMIT")
-            await reader.fetch("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY")
+            # Only by reaching past the reader, which itself refuses to do this.
+            conn = reader._SourceReader__conn
+            await conn.execute("COMMIT")
+            await conn.execute("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY")
     assert caught.value.reason is Reason.SNAPSHOT_LOST
-
-
-async def test_several_statements_cannot_share_one_read(source: InventedSource) -> None:
-    config = configured(source)
-    with pytest.raises(psycopg.errors.SyntaxError):
-        async with storage.open_source(config, SENTINELS["password"]) as reader:
-            await reader.fetch("COMMIT; SELECT 1")
 
 
 @pytest.mark.parametrize(
@@ -119,7 +157,33 @@ async def test_several_statements_cannot_share_one_read(source: InventedSource) 
     [
         ("GRANT INSERT ON {vault}.documents TO {role}", Reason.SOURCE_CAN_WRITE),
         ("GRANT UPDATE (title) ON {vault}.documents TO {role}", Reason.SOURCE_CAN_WRITE),
-        ("GRANT TRUNCATE ON {vault}.edges TO {role}", Reason.SOURCE_CAN_WRITE),
+        *[
+            (f"GRANT {right} ON {{vault}}.edges TO {{role}}", Reason.SOURCE_CAN_WRITE)
+            for right in ("INSERT", "UPDATE", "DELETE", "TRUNCATE", "TRIGGER", "MAINTAIN")
+        ],
+        *[
+            (
+                f"CREATE {relation}; GRANT DELETE ON {{vault}}.extra TO {{role}}",
+                Reason.SOURCE_CAN_WRITE,
+            )
+            for relation in (
+                "VIEW {vault}.extra AS SELECT 1 AS x",
+                "MATERIALIZED VIEW {vault}.extra AS SELECT 1 AS x",
+                "TABLE {vault}.extra (x int) PARTITION BY LIST (x)",
+            )
+        ],
+        *[
+            (
+                f"CREATE SEQUENCE {{vault}}.extra; GRANT {right} ON SEQUENCE {{vault}}.extra"
+                " TO {role}",
+                Reason.SOURCE_CAN_WRITE,
+            )
+            for right in ("USAGE", "UPDATE")
+        ],
+        ("GRANT pg_maintain TO {role}", Reason.SOURCE_CAN_WRITE),
+        ("ALTER ROLE {role} CREATEDB", Reason.SOURCE_ADMINISTERS),
+        ("ALTER ROLE {role} REPLICATION", Reason.SOURCE_ADMINISTERS),
+        ("GRANT pg_execute_server_program TO {role}", Reason.SOURCE_ADMINISTERS),
         ("ALTER TABLE {vault}.edges OWNER TO {role}", Reason.SOURCE_CAN_WRITE),
         ("GRANT CREATE ON SCHEMA {vault} TO {role}", Reason.SOURCE_CAN_CREATE),
         ("GRANT CREATE ON DATABASE {database} TO {role}", Reason.SOURCE_CAN_CREATE),
@@ -154,6 +218,24 @@ async def test_write_access_through_an_uninherited_role_is_refused(source: Inven
         source.admin("DROP ROLE {}", other)
 
 
+async def test_role_setting_cannot_hide_the_logins_own_rights(source: InventedSource) -> None:
+    other = "sage_test_plain_" + os.urandom(4).hex()
+    source.admin("CREATE ROLE {}", other)
+    try:
+        source.admin("GRANT USAGE ON SCHEMA {} TO {}", source.vault, other)
+        source.admin("GRANT SELECT ON ALL TABLES IN SCHEMA {} TO {}", source.vault, other)
+        source.admin("GRANT {} TO {}", other, source.role)
+        source.admin("ALTER ROLE {} SET role = {}", source.role, other)
+        config = configured(source)
+        async with storage.open_source(config, SENTINELS["password"]) as reader:
+            assert await reader.fetch("SELECT current_user::text AS u") == [{"u": other}]
+        source.admin("GRANT INSERT ON {}.documents TO {}", source.vault, source.role)
+        assert await refusal(config) is Reason.SOURCE_CAN_WRITE
+    finally:
+        source.admin("DROP OWNED BY {}", other)
+        source.admin("DROP ROLE {}", other)
+
+
 # The disposable server
 
 
@@ -177,6 +259,10 @@ async def test_server_lives_only_inside_the_run(run_directory: Path) -> None:
         assert shown == ("", str(folder / "data"))
         pid = storage.server_pid(folder)
         assert pid is not None and server.version
+        # Its own session, so a terminal interrupt does not reach it directly.
+        assert os.getsid(pid) == pid
+        spelled = folder / ".." / folder.name
+        assert storage.server_pid(spelled) == pid
         assert folder.stat().st_mode & 0o077 == 0
     assert not folder.exists()
     with pytest.raises(ProcessLookupError):

@@ -37,21 +37,13 @@ class VectorCache:
     def __init__(self, path: Path, identity: CacheIdentity) -> None:
         self._layout = struct.Struct(f"<{identity.dimension}d")
         expected = encode(asdict(identity)).decode()
-        try:
-            os.close(os.open(path, os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600))
-            created = True
-        except FileExistsError:
-            created = False
+        if not os.path.lexists(path):
+            self._create(path, expected)
         found = path.lstat()
         if not stat.S_ISREG(found.st_mode) or found.st_uid != os.getuid() or found.st_mode & 0o077:
             raise Refused(Reason.CACHE_MISMATCH)
         self._db = sqlite3.connect(path)
         try:
-            if created:
-                with self._db:
-                    self._db.execute("CREATE TABLE identity (value TEXT NOT NULL)")
-                    self._db.execute("CREATE TABLE vectors (key BLOB PRIMARY KEY, value BLOB)")
-                    self._db.execute("INSERT INTO identity VALUES (?)", (expected,))
             stored = self._db.execute("SELECT value FROM identity").fetchall()
         except sqlite3.DatabaseError as exc:
             self._db.close()
@@ -59,6 +51,22 @@ class VectorCache:
         if stored != [(expected,)]:
             self._db.close()
             raise Refused(Reason.CACHE_MISMATCH)
+
+    @staticmethod
+    def _create(path: Path, identity: str) -> None:
+        """Build the file under another name, so a cache is whole or absent."""
+        partial = path.with_name(path.name + ".partial")
+        partial.unlink(missing_ok=True)
+        os.close(os.open(partial, os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600))
+        db = sqlite3.connect(partial)
+        try:
+            with db:
+                db.execute("CREATE TABLE identity (value TEXT NOT NULL)")
+                db.execute("CREATE TABLE vectors (key BLOB PRIMARY KEY, value BLOB)")
+                db.execute("INSERT INTO identity VALUES (?)", (identity,))
+        finally:
+            db.close()
+        partial.rename(path)
 
     def __enter__(self) -> Self:
         return self

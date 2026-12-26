@@ -240,15 +240,19 @@ def test_environment_keeps_only_what_a_run_needs(tmp_path: Path) -> None:
         "PGSERVICE": "x",
         "SAGE_PG_PASSWORD": "x",
         "SAGE_CONFIG_PATH": "/live",
+        "SAGE_VAULT_ROOT": "/live",
         "GIT_DIR": "/repo",
         "SOME_API_KEY": "x",
     }
     after = custody.private_environment(before, tmp_path)
-    assert {k: after[k] for k in ("PATH", "HOME", "LC_ALL")} == {
-        k: before[k] for k in ("PATH", "HOME", "LC_ALL")
-    }
+    assert {k: after[k] for k in ("PATH", "LC_ALL")} == {"PATH": "/bin", "LC_ALL": "C"}
+    assert after["HOME"] == str(tmp_path / "tmp")
+    assert after["SAGE_VAULT_ROOT"] == str(tmp_path / "tmp" / "vaults")
+    assert after["HF_HOME"] == "/home/user/.cache/huggingface"
+    chosen = custody.private_environment(before | {"HF_HOME": "/models"}, tmp_path)
+    assert chosen["HF_HOME"] == "/models"
     assert "x" not in after.values() and "GIT_DIR" not in after
     assert after["TMPDIR"] == str(tmp_path / "tmp")
     assert after["SAGE_CONFIG_PATH"] == str(tmp_path / "stack-config.yaml")
     assert after["PGHOST"] == str(tmp_path / "pg")
-    assert after["HF_HUB_OFFLINE"] == "1"
+    assert after["HF_HUB_OFFLINE"] == after["TRANSFORMERS_OFFLINE"] == "1"

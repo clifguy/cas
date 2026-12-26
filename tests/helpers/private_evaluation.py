@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import resource
 import shutil
 import signal
 import subprocess
@@ -228,15 +229,27 @@ def _register() -> None:
         context.log.scored(context.queries[0]["id"], {})
 
     async def escape(context: RunContext) -> None:
-        await context.source.fetch("COMMIT")
+        await context.source._SourceReader__conn.execute("COMMIT")
         for row in context.queries:
             context.log.scored(row["id"], {})
 
     async def configuration(context: RunContext) -> None:
         from sage.mcp_init import load_stack_config_or_default
+        from sage.vault_source_binding import build_stack_vault_source_store
 
         host = load_stack_config_or_default().postgres.host
-        found = {"host": host, "pghost": os.environ["PGHOST"], "scratch": context.server.host}
+        store = build_stack_vault_source_store(load_stack_config_or_default())
+        Path("unprotected").touch()
+        found = {
+            "host": host,
+            "pghost": os.environ["PGHOST"],
+            "scratch": context.server.host,
+            "vaults": str(store._vault_root),
+            "home": str(Path.home()),
+            "inherited": os.environ.get("SAGE_PG_PASSWORD"),
+            "mode": Path("unprotected").stat().st_mode & 0o777,
+            "core": list(resource.getrlimit(resource.RLIMIT_CORE)),
+        }
         for row in context.queries:
             context.log.scored(row["id"], found)
 
@@ -261,21 +274,54 @@ def _register() -> None:
         evidence.complete = complete
         await finish(context)
 
-    async def repeated(context: RunContext) -> None:
-        """Signal the run, and signal it again as it stops the server."""
+    async def closing(context: RunContext) -> None:
+        """Signal the run while it writes its manifest, before it is complete."""
+        from scripts.private_evaluation import evidence
+
+        original = evidence.software
+
+        def software() -> dict[str, Any]:
+            os.kill(os.getpid(), signal.SIGTERM)
+            return original()
+
+        evidence.software = software
+        await finish(context)
+
+    async def teardown(context: RunContext) -> None:
+        """Signal the run at each step of removing the server."""
         from scripts.private_evaluation import storage
 
-        original = storage._stop
+        for owner, name in ((storage, "_stop"), (storage.shutil, "rmtree")):
+            original = getattr(owner, name)
 
-        def stop(server: Any) -> None:
-            os.kill(os.getpid(), signal.SIGTERM)
-            original(server)
+            def step(*args: Any, original: Any = original, **options: Any) -> None:
+                os.kill(os.getpid(), signal.SIGTERM)
+                original(*args, **options)
 
-        storage._stop = stop
+            setattr(owner, name, step)
+        if context.settings.parameters.get("crash"):
+            raise RuntimeError(SENTINELS["crash"])
+        await finish(context)
+
+    async def repeated(context: RunContext) -> None:
+        """Signal the run, and signal it again as it stops the server."""
+        await teardown(context)
         os.kill(os.getpid(), signal.SIGTERM)
         await asyncio.sleep(120)
 
-    for run in (crash, wait, forget, escape, configuration, tamper, late, repeated):
+    for run in (
+        crash,
+        wait,
+        forget,
+        escape,
+        configuration,
+        finish,
+        tamper,
+        late,
+        teardown,
+        closing,
+        repeated,
+    ):
         experiments.REGISTRY[run.__name__] = Experiment(
             name=run.__name__, description="Test only.", metrics=(), run=run
         )

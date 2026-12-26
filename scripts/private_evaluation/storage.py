@@ -22,6 +22,7 @@ from psycopg.rows import dict_row
 from sage.storage.postgres.pool import pool_from_conninfo
 from sage.storage.postgres.schema import bootstrap_schema
 
+from . import interruption
 from .custody import digest, encode
 from .refusals import Reason, Refused
 from .settings import Settings
@@ -50,9 +51,11 @@ SELECT transaction_timestamp()::text, pg_current_snapshot()::text, pg_backend_pi
        current_setting('transaction_isolation'), current_setting('transaction_read_only')
 """
 
-# Each check covers every role the login could switch to, inherited or not, and
+# Each check covers every role the login could switch to, inherited or not. It
+# starts from the login itself, since a role setting can hide the login's own
+# rights behind another role. It also covers
 # every schema of the database rather than the selected vault alone.
-_ROLES = "SELECT * FROM pg_roles WHERE pg_has_role(current_user, oid, 'MEMBER')"
+_ROLES = "SELECT * FROM pg_roles WHERE pg_has_role(session_user, oid, 'MEMBER')"
 _ADMINISTERS = f"""
 SELECT EXISTS (SELECT 1 FROM ({_ROLES}) r
  WHERE rolsuper OR rolcreaterole OR rolcreatedb OR rolreplication
@@ -74,7 +77,10 @@ SELECT EXISTS (
      AND CASE
        WHEN c.relkind = 'S' THEN has_sequence_privilege(r.oid, c.oid, 'USAGE,UPDATE')
        WHEN c.relkind IN ('r', 'p', 'v', 'm', 'f') THEN
-         has_table_privilege(r.oid, c.oid, 'INSERT,UPDATE,DELETE,TRUNCATE,TRIGGER')
+         has_table_privilege(r.oid, c.oid, 'DELETE,TRUNCATE,TRIGGER'
+           || CASE WHEN current_setting('server_version_num')::int >= 170000
+                   THEN ',MAINTAIN' ELSE '' END)
+         -- A right on the whole table counts as one on each column.
          OR has_any_column_privilege(r.oid, c.oid, 'INSERT,UPDATE')
        ELSE false END)
 """  # noqa: S608 -- constant text
@@ -90,10 +96,15 @@ class SourceReader:
     async def fetch(
         self, query: str | sql.Composable, parameters: Sequence[Any] = ()
     ) -> list[dict[str, Any]]:
-        """Run one statement. A prepared statement cannot hold several."""
-        async with self.__conn.cursor(row_factory=dict_row) as cursor:
-            await cursor.execute(query, parameters, prepare=True)
-            return await cursor.fetchall() if cursor.description else []
+        """Run one query.
+
+        The server declares a cursor for it, and a cursor accepts a single
+        query only. Statements that end the transaction, change a setting or
+        write are syntax errors, so the snapshot cannot be left from here.
+        """
+        async with self.__conn.cursor("evaluation", row_factory=dict_row) as cursor:
+            await cursor.execute(query, parameters)
+            return await cursor.fetchall()
 
 
 async def _identify(conn: psycopg.AsyncConnection) -> SnapshotIdentity:
@@ -104,22 +115,26 @@ async def _identify(conn: psycopg.AsyncConnection) -> SnapshotIdentity:
 async def open_source(settings: Settings, password: str | None) -> AsyncIterator[SourceReader]:
     """Hold one snapshot for the whole run and prove it was never exchanged."""
     arguments = settings.source.connection_arguments(password)
-    async with await psycopg.AsyncConnection.connect(**arguments, autocommit=True) as conn:
-        await conn.execute("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY")
-        identity = await _identify(conn)
-        if (identity.isolation, identity.read_only) != ("repeatable read", "on"):
-            raise Refused(Reason.SNAPSHOT_LOST)
-        for check, reason in (
-            (_ADMINISTERS, Reason.SOURCE_ADMINISTERS),
-            (_CAN_CREATE, Reason.SOURCE_CAN_CREATE),
-            (_CAN_WRITE, Reason.SOURCE_CAN_WRITE),
-        ):
-            if (await (await conn.execute(check)).fetchone())[0]:
-                raise Refused(reason)
+    with interruption.allowed():
+        connection = await psycopg.AsyncConnection.connect(**arguments, autocommit=True)
+    async with connection as conn:
+        with interruption.allowed():
+            await conn.execute("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY")
+            identity = await _identify(conn)
+            if (identity.isolation, identity.read_only) != ("repeatable read", "on"):
+                raise Refused(Reason.SNAPSHOT_LOST)
+            for check, reason in (
+                (_ADMINISTERS, Reason.SOURCE_ADMINISTERS),
+                (_CAN_CREATE, Reason.SOURCE_CAN_CREATE),
+                (_CAN_WRITE, Reason.SOURCE_CAN_WRITE),
+            ):
+                if (await (await conn.execute(check)).fetchone())[0]:
+                    raise Refused(reason)
         yield SourceReader(conn, identity)
-        if await _identify(conn) != identity:
-            raise Refused(Reason.SNAPSHOT_LOST)
-        await conn.execute("ROLLBACK")
+        with interruption.allowed():
+            if await _identify(conn) != identity:
+                raise Refused(Reason.SNAPSHOT_LOST)
+            await conn.execute("ROLLBACK")
 
 
 @dataclass(frozen=True)
@@ -230,7 +245,13 @@ def server_pid(folder: Path) -> int | None:
         text=True,
         check=False,
     ).stdout
-    return pid if f" -D {data} " in shown else None
+    _, _, options = shown.partition(" -D ")
+    named, found, _ = options.partition(" -k ")
+    try:
+        # By identity: one directory can be spelled several ways.
+        return pid if found and os.path.samefile(named, data) else None
+    except OSError:
+        return None
 
 
 def stop_abandoned(folder: Path) -> None:
@@ -252,6 +273,7 @@ async def _identified(folder: Path, server: subprocess.Popen[bytes]) -> Disposab
     conninfo = _server_conninfo(folder)
     deadline = time.monotonic() + 30
     while True:
+        interruption.check()
         if server.poll() is not None or time.monotonic() > deadline:
             raise RuntimeError("the disposable server did not start")
         try:
@@ -307,8 +329,9 @@ async def disposable_server(binaries: Path, folder: Path) -> AsyncIterator[Dispo
             ],
             check=True,
             env=environment,
+            start_new_session=True,
         )
-        # Its own session, so a terminal interrupt reaches only this process,
+        # Their own sessions, so a terminal interrupt reaches only this process,
         # which then stops the server in order.
         server = subprocess.Popen(
             [binaries / "postgres", "-D", data, "-k", folder, "-h", "", "-p", str(_SERVER_PORT)],

@@ -18,7 +18,6 @@ from .refusals import Reason, Refused
 _KEEP = frozenset(
     {
         "PATH",
-        "HOME",
         "USER",
         "LOGNAME",
         "LANG",
@@ -154,10 +153,15 @@ def private_environment(before: Mapping[str, str], run: Path) -> dict[str, str]:
     Credentials, client defaults and Git overrides are dropped by omission.
     SAGE reads its stack configuration from the environment, so the default is
     replaced rather than removed: without it the code would find the live one.
+    The same holds for the vault tree. Downloaded models stay where they are.
     """
     kept = {k: v for k, v in before.items() if k in _KEEP or k.startswith("LC_")}
     scratch = str(run / "tmp")
+    models = Path(before.get("XDG_CACHE_HOME") or f"{before.get('HOME', '')}/.cache")
+    kept.setdefault("HF_HOME", str(models / "huggingface"))
     return kept | {
+        "HOME": scratch,
+        "SAGE_VAULT_ROOT": f"{scratch}/vaults",
         "TMPDIR": scratch,
         "SQLITE_TMPDIR": scratch,
         "PGHOST": str(run / "pg"),

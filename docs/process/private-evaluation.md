@@ -31,9 +31,10 @@ Keep both out of folders that a cloud service synchronizes. The software cannot
 detect those. Keep the output path short: a database socket is created below it,
 and operating systems limit the length of a socket's path.
 
-The output belongs to one owner and one deployment, recorded in `owner.json` on
-first use. Reuse the same output for later runs. Use a different one for another
-owner or deployment.
+The output belongs to one owner and one deployment, recorded in `owner.json` by the
+first approved command that uses it. Reuse the same output for later runs. Use a
+different one for another owner or deployment. If you approved the wrong name and
+the output holds no evidence yet, start again with a new output directory.
 
 | Output entry | Contents |
 |---|---|
@@ -61,10 +62,14 @@ password does not reach the statement log.
 
 The check covers every schema in the database and every role the login could switch
 to. It refuses administrative rights, the right to create objects, and the right to
-change any table, column or sequence. If a database was created before PostgreSQL 15,
+change or maintain any table, or to change any column or sequence. If a database was created before PostgreSQL 15,
 every login may be able to create objects in `public`. Run
 `REVOKE CREATE ON SCHEMA public FROM PUBLIC` only after confirming that nothing else
 relies on it.
+
+PostgreSQL lets every login create temporary tables and large objects, and the check
+does not refuse that. Experiments cannot use it: they read through a handle that
+accepts queries only, inside a transaction that refuses writes.
 
 The check does not inspect functions. Do not grant this login a function that
 changes data with its owner's rights.
@@ -145,8 +150,9 @@ python -m scripts.private_evaluation verify "$HOME/evaluation-output" <name>
 
 A run reads the source through one unchanging snapshot. Everything an experiment
 writes goes to a new PostgreSQL server created inside the run, reachable only
-through a private socket, and deleted at the end. SAGE's own configuration is
-pointed at that server for the duration, so SAGE code cannot find the live one.
+through a private socket, and deleted at the end. For the duration, SAGE's defaults
+for its database and its vault directory, and the home directory, point inside the
+run.
 
 The run's name is its directory under `runs/`. A finished run contains:
 
@@ -154,7 +160,8 @@ The run's name is its directory under `runs/`. A finished run contains:
 |---|---|
 | `settings.json`, `queries.json`, `approval.json` | Exact copies of the inputs |
 | `queries.jsonl` | One outcome for each query: scored, or excluded with a reason |
-| `manifest.json` | Source documents and hashes, software and model versions, digests, times |
+| `manifest.json` | Source documents and hashes, software versions, the model's name and revision, digests, times |
+| `stack-config.yaml` | The SAGE configuration used during the run |
 | `complete.json` | A digest of every evidence file, written last |
 | `diagnostics.log` | Everything the run printed. Not covered by a digest |
 
@@ -169,7 +176,8 @@ can be public.
 ## 6. Recover an interrupted run
 
 `Ctrl-C` or a termination signal stops the disposable server, removes its data and
-records the run as interrupted. No action is needed.
+records the run as interrupted. A signal that arrives while the server is being
+created or removed takes effect when that step ends. No action is needed.
 
 If the process was killed outright, or the machine stopped, run:
 
@@ -193,10 +201,14 @@ Put the earlier files in a private directory of their own (§1), then run:
 python -m scripts.private_evaluation import-history "$HOME/evaluation-input" "$HOME/old-evidence" "$HOME/evaluation-output"
 ```
 
-The files are copied byte for byte, original approvals included, and the originals
+The input directory needs its current approval (§4), because the copy is stored under
+the owner it names. The files are copied byte for byte, original approvals included, and the originals
 are left alone. The copy is always labelled historical. It cannot become a fresh run
-or be exported. Caches are not converted: one made for another owner, source, model
-or revision is refused, and is rebuilt by the next run that needs it.
+or be exported.
+
+Caches are not converted or imported. A run builds its own for each owner, vault,
+model, revision and size. If one is refused as damaged, delete that file and the next
+run builds it again.
 
 ## 8. Export
 
@@ -235,6 +247,9 @@ Register an `Experiment` with literal text for its name, description and metrics
 because those are exportable. Its function receives a `RunContext`, reads through
 `context.source`, writes through `context.server`, and records exactly one outcome
 for each query in `context.log`. Use `context.open_cache` for vectors.
+
+A vault configuration read from the source can name the live vault's directories.
+Replace those paths before using it with SAGE code in a run.
 
 Experiments are trusted code. The boundary prevents mistakes, such as writing to the
 source or printing a query. It is not a sandbox against hostile code.

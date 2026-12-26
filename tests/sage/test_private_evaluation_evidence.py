@@ -106,7 +106,15 @@ def test_altered_missing_and_added_evidence_fail_verification(run: Path) -> None
     (run / "added").unlink()
     log.unlink()
     assert refusal(lambda: evidence.verify(run)) is Reason.EVIDENCE_CHANGED
-    log.symlink_to(run / "diagnostics.log")
+    # A link to identical bytes elsewhere is still not the evidence.
+    same = run.parent / "same"
+    same.write_bytes(original)
+    log.symlink_to(same)
+    assert refusal(lambda: evidence.verify(run)) is Reason.EVIDENCE_CHANGED
+    log.unlink()
+    log.write_bytes(original)
+    assert evidence.verify(run) == "fresh"
+    os.mkfifo(run / "pipe")
     assert refusal(lambda: evidence.verify(run)) is Reason.EVIDENCE_CHANGED
 
 
@@ -203,12 +211,35 @@ def test_cache_of_another_identity_is_refused_and_kept(base: Path, field: str) -
     assert path.read_bytes() == before
 
 
-def test_cache_refuses_foreign_files_and_bad_vectors(base: Path) -> None:
+def test_cache_whose_creation_was_cut_short_is_built_again(
+    base: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = base / "vectors.sqlite"
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "rename", lambda *_: pytest.fail("stopped"))
+        with pytest.raises(pytest.fail.Exception):
+            VectorCache(path, IDENTITY)
+    assert not path.exists() and list(base.iterdir())
+    with VectorCache(path, IDENTITY) as cache:
+        cache.put({"one": [1.0, 0.5, 0.25]})
+    assert [p.name for p in base.iterdir()] == [path.name]
+
+
+def test_cache_refuses_foreign_files_and_bad_vectors(
+    base: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     (base / "other").write_bytes(b"not a cache")
     (base / "other").chmod(0o600)
     assert refusal(lambda: VectorCache(base / "other", IDENTITY)) is Reason.CACHE_MISMATCH
     (base / "link").symlink_to(base / "absent")
     assert refusal(lambda: VectorCache(base / "link", IDENTITY)) is Reason.CACHE_MISMATCH
+    with VectorCache(base / "open", IDENTITY):
+        (base / "open").chmod(0o640)
+    assert refusal(lambda: VectorCache(base / "open", IDENTITY)) is Reason.CACHE_MISMATCH
+    (base / "open").chmod(0o600)
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "getuid", lambda: base.stat().st_uid + 1)
+        assert refusal(lambda: VectorCache(base / "open", IDENTITY)) is Reason.CACHE_MISMATCH
     with VectorCache(base / "vectors", IDENTITY) as cache:
         for bad in ([1.0], [1.0, float("inf"), 0.0]):
             assert refusal(lambda bad=bad: cache.put({"x": bad})) is Reason.CACHE_VECTOR

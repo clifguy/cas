@@ -66,7 +66,3 @@ class Refused(Exception):
     def __init__(self, reason: Reason) -> None:
         super().__init__(reason.value)
         self.reason = reason
-
-
-class Interrupted(KeyboardInterrupt):
-    """A termination signal. Not an ``Exception``, so experiments cannot swallow it."""
