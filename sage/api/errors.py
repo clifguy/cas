@@ -2673,6 +2673,23 @@ class TransferContentTooLargeError(SAGEError):
         )
 
 
+class BatchUploadTooLargeError(SAGEError):
+    """413: a batch upload's request body is over its byte ceiling.
+
+    Refused before any file is staged or ingested. The ceiling is
+    ``SAGE_MAX_BATCH_UPLOAD_BYTES`` (default 500 MiB) and covers the whole body.
+    """
+
+    def __init__(self, max_bytes: int) -> None:
+        super().__init__(
+            "batch_upload_too_large",
+            f"The upload is over the limit of {max_bytes} bytes for one batch, and no file "
+            f"was ingested; send fewer files at a time or raise SAGE_MAX_BATCH_UPLOAD_BYTES.",
+            413,
+            {"max_bytes": max_bytes},
+        )
+
+
 class TransferRefusalLimitError(SAGEError):
     """410: a refused byte delivery exhausted its upload token.
 

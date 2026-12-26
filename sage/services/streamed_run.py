@@ -19,6 +19,14 @@ KEEPALIVE_SECONDS = 15.0
 #: A comment line, which a reader of an event stream ignores.
 KEEPALIVE = ": keepalive\n\n"
 
+#: Response headers that ask whatever passes the stream on not to compress it:
+#: a compressor holds the end of each event until more is written. Neither
+#: header binds an intermediary, and one may ignore both.
+UNCOMPRESSED_HEADERS = {
+    "Cache-Control": "no-cache, no-transform",
+    "Content-Encoding": "identity",
+}
+
 type Report = Callable[[str], None]
 
 

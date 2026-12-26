@@ -1,0 +1,11 @@
+classification: minor
+category: [caller-adaptation]
+summary: >-
+  The hosted web backend answers a request whose SAGE token cannot be renewed with 401
+  auth_required, and one it could not renew because the identity provider is unreachable or failing
+  with the new 503 identity_provider_unavailable. Both were an unstructured 500. Both
+  specifications gain the new code's envelope.
+for_callers: >-
+  Through the hosted web backend, 401 auth_required now also means that the sign-in has lapsed and
+  the user must sign in again. 503 identity_provider_unavailable means that the identity provider
+  could not be reached or failed; the sign-in may still be good, and the request may be retried.

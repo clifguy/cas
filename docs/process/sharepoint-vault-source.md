@@ -532,6 +532,16 @@ accepts it. Recordings reach that size quickly: two or three minutes of
 recordings are ingested through the transfer channel. Re-measure after a
 change to APIM policy or ingress configuration.
 
+The multipart batch route has a ceiling of its own on the whole request body,
+`SAGE_MAX_BATCH_UPLOAD_BYTES`, which defaults to 500 MiB, and
+`SAGE_MAX_TRANSFER_BYTES` does not apply to it. A larger body is refused with
+`413 batch_upload_too_large`, and `detail.max_bytes` names the ceiling. SAGE and
+the browser backend both read the variable, so set it to the same value on both
+container apps. The Ingest page checks a selection against the default before it
+sends: with a lower setting the page still shows the server's refusal, and with a
+higher one it still stops at the default. The measurements above were taken
+before this ceiling existed.
+
 `list_directory` remains server-local: directory discovery only means
 something on the machine that can see the files, so a cloud deployment
 refuses it and the caller enumerates its own filesystem locally. The inline

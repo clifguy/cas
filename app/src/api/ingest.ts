@@ -116,6 +116,42 @@ export function sourceTypeForFilename(name: string): string | null {
   }
 }
 
+// The server's default byte ceiling for one batch upload, restated so that a
+// selection can be checked before it is sent. The server decides: a deployment
+// may set another, and the upload's own framing counts there too. The Python
+// suite holds this to the server's default.
+export const MAX_BATCH_UPLOAD_BYTES = 524288000;
+
+const MEGABYTE = 1024 * 1024;
+
+function uploadLimit(bytes: number): string {
+  const amount = bytes % MEGABYTE === 0 ? `${bytes / MEGABYTE} MB`
+    : bytes % 1024 === 0 ? `${(bytes / 1024).toLocaleString('en-US')} KB`
+    : `${bytes.toLocaleString('en-US')} ${bytes === 1 ? 'byte' : 'bytes'}`;
+  return `One upload can hold ${amount}. Send the files in smaller groups.`;
+}
+
+/** Why a selection is too large to upload, in words for the page, or null. */
+export function oversizeSelection(files: File[]): string | null {
+  const total = files.reduce((sum, file) => sum + file.size, 0);
+  if (total <= MAX_BATCH_UPLOAD_BYTES) return null;
+  // Rounded up so that the two never read as equal.
+  return `These files are ${Math.ceil(total / MEGABYTE)} MB together. ${uploadLimit(MAX_BATCH_UPLOAD_BYTES)}`;
+}
+
+// The seconds are the server's own limit; the Python suite holds the two equal.
+const PAUSED_UPLOAD =
+  'The upload paused for 30 seconds, so it was ended and nothing was added. You can send the files again.';
+
+/** The server's refusal of an upload itself in the page's words; any other error as it is. */
+export function inPlainWords(err: unknown): unknown {
+  if (!(err instanceof ApiError)) return err;
+  if (err.code === 'request_body_timeout') return new ApiError(err.code, PAUSED_UPLOAD, err.detail);
+  if (err.code !== 'batch_upload_too_large') return err;
+  const { max_bytes } = err.detail as { max_bytes: number };
+  return new ApiError(err.code, `The upload is too large. ${uploadLimit(max_bytes)}`, err.detail);
+}
+
 export interface UploadFileItem {
   file: File;
   source_type: string;

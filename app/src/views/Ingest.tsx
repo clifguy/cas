@@ -15,6 +15,8 @@ import {
   detectIngestProfile,
   uploadBatchIngest,
   sourceTypeForFilename,
+  oversizeSelection,
+  inPlainWords,
   type IngestProfile,
 } from '../api/ingest';
 
@@ -231,7 +233,8 @@ export default function Ingest() {
 
     await runStream(
       items.map(i => i.file.name),
-      signal => uploadBatchIngest(vaultId, items, onStreamEvent, signal, { inferEdges }),
+      signal => uploadBatchIngest(vaultId, items, onStreamEvent, signal, { inferEdges })
+        .catch(err => { throw inPlainWords(err); }),
     );
   }
 
@@ -257,7 +260,9 @@ export default function Ingest() {
     ? ['Select Files', 'File Preview', 'Ingestion']
     : ['Directory Input', 'Scan Preview', 'Ingestion'];
 
-  const hostedSelectedCount = uploadFiles.filter(f => f.selected && f.source_type !== null).length;
+  const hostedSelected = uploadFiles.filter(f => f.selected && f.source_type !== null);
+  const hostedSelectedCount = hostedSelected.length;
+  const oversize = oversizeSelection(hostedSelected.map(f => f.file));
   const hostedUnsupportedCount = uploadFiles.filter(f => f.source_type === null).length;
 
   return (
@@ -407,9 +412,10 @@ export default function Ingest() {
               Compare files for inferred edges
             </label>
           </div>
+          {oversize !== null && <div role="alert" style={alertStyle}>{oversize}</div>}
           <div style={{ marginTop: 8, display: 'flex', gap: 8 }}>
             <button onClick={() => setStep(1)} style={{ ...btnStyle, background: '#eee', color: '#333' }}>Back</button>
-            <button onClick={handleUpload} style={btnStyle} disabled={hostedSelectedCount === 0}>
+            <button onClick={handleUpload} style={btnStyle} disabled={hostedSelectedCount === 0 || oversize !== null}>
               Upload Selected ({hostedSelectedCount})
             </button>
           </div>

@@ -601,7 +601,7 @@ class _FakeMsalApplication:
     def get_accounts(self) -> list[dict[str, str]]:
         return [{"home_account_id": "user-1"}]
 
-    def acquire_token_silent(self, scopes: list[str], account: Any) -> dict[str, str]:
+    def acquire_token_silent_with_error(self, scopes: list[str], account: Any) -> dict[str, str]:
         if self._changes_cache:
             # What a refresh does: it rewrites the tokens the cache holds.
             self._cache.has_state_changed = True
@@ -614,7 +614,9 @@ def test_ah_012d_token_grant_carries_the_cache_only_when_it_changed(monkeypatch,
     monkeypatch.setattr(
         service,
         "_application",
-        lambda cache=None: _FakeMsalApplication(cache, changes_cache=changes_cache),
+        lambda cache=None, *, renewal_client: _FakeMsalApplication(
+            cache, changes_cache=changes_cache
+        ),
     )
     grant = service.acquire_sage_token("")
     assert grant.access_token == "fresh-token"

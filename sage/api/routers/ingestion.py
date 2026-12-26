@@ -5,13 +5,22 @@ surface that accepts uploaded file content (no shared filesystem) and
 runs the three-phase batch pipeline server-side, streaming SSE progress.
 """
 
-from fastapi import APIRouter, Depends, File, Form, UploadFile
-from fastapi.responses import JSONResponse, StreamingResponse
+import logging
+from collections.abc import Awaitable, Callable
+
+from fastapi import APIRouter, Depends, File, Form, Request, UploadFile
+from fastapi.responses import JSONResponse, Response, StreamingResponse
 from pydantic import ValidationError
 from starlette.background import BackgroundTask
+from starlette.datastructures import FormData
+from starlette.datastructures import UploadFile as ReceivedFile
+from starlette.exceptions import HTTPException
+from starlette.formparsers import MultiPartException, MultiPartParser, parse_options_header
+from starlette.types import Message
 
 from sage.api.dependencies import get_ingestion_service, get_vault_id, get_vault_services
 from sage.api.errors import (
+    BatchUploadTooLargeError,
     InvalidParameterError,
     SAGEError,
     UndeclaredKeyError,
@@ -37,9 +46,107 @@ from sage.models.schemas import (
 from sage.models.wire import to_wire
 from sage.services.batch_ingest_stream import UploadedFile, stream_uploaded_batch_ingest
 from sage.services.ingestion import IngestionService
-from sage.services.streamed_run import close_stream
+from sage.services.streamed_run import UNCOMPRESSED_HEADERS, close_stream
+from sage.services.transfer import max_batch_upload_bytes
 
-router = APIRouter(route_class=WireRoute, tags=["Ingestion"])
+logger = logging.getLogger(__name__)
+
+
+class _ClosingMultiPartParser(MultiPartParser):
+    """Closes every file it received that the form it returns does not hold.
+
+    The framework closes the files of a returned form, and its parser closes
+    them for two kinds of error. For any other error or a cancellation, and for
+    a file whose part never ended, nothing closes them before a garbage
+    collection.
+    """
+
+    async def parse(self) -> FormData:
+        kept: list[object] = []
+        try:
+            form = await super().parse()
+            kept = [item.file for _, item in form.multi_items() if isinstance(item, ReceivedFile)]
+            return form
+        finally:
+            for file in self._files_to_close_on_error:
+                if file.closed or any(file is other for other in kept):
+                    continue
+                try:
+                    file.close()
+                except Exception:
+                    # The others still have to be closed, and the caller is
+                    # owed the answer to what went wrong first.
+                    logger.warning("A received upload file did not close", exc_info=True)
+
+
+class _BatchUploadRequest(Request):
+    """A request whose multipart form is read by ``_ClosingMultiPartParser``.
+
+    The framework offers no way to choose the parser for one request, so this
+    replaces the method that does. Any other content type is left to it.
+    """
+
+    async def _get_form(self, **limits: int | float) -> FormData:
+        content_type, _ = parse_options_header(self.headers.get("content-type"))
+        if self._form is None and content_type == b"multipart/form-data":
+            parser = _ClosingMultiPartParser(self.headers, self.stream(), **limits)
+            try:
+                self._form = await parser.parse()
+            except MultiPartException as exc:
+                raise HTTPException(status_code=400, detail=exc.message) from exc
+        return await super()._get_form(**limits)
+
+
+class _IngestionWireRoute(WireRoute):
+    """Refuses a batch upload whose request body is over the ceiling.
+
+    The framework reads the whole form before it resolves a dependency or calls
+    the endpoint, so neither can refuse a declared length unread, and neither can
+    stop a body that declared none.
+    """
+
+    def get_route_handler(self) -> Callable[[Request], Awaitable[Response]]:
+        handle = super().get_route_handler()
+        if self.name != "bulk_ingest_document_upload":
+            return handle
+
+        async def bounded(request: Request) -> Response:
+            ceiling = max_batch_upload_bytes()
+            declared = request.headers.get("content-length", "")
+            if declared.isdecimal() and int(declared) > ceiling:
+                raise BatchUploadTooLargeError(ceiling)
+            received = 0
+
+            async def counted() -> Message:
+                nonlocal received
+                message = await request.receive()
+                # An error of the parser's own kind is answered as a malformed body.
+                if message["type"] == "http.disconnect":
+                    raise MultiPartException("The upload was interrupted.")
+                received += len(message.get("body", b""))
+                if received > ceiling:
+                    raise MultiPartException("The upload is over the ceiling.")
+                return message
+
+            try:
+                return await handle(_BatchUploadRequest(request.scope, counted))
+            except HTTPException:
+                # The framework reports any failure while it reads a form as a
+                # malformed body.
+                if received > ceiling:
+                    raise BatchUploadTooLargeError(ceiling) from None
+                raise
+
+        return bounded
+
+
+router = APIRouter(route_class=_IngestionWireRoute, tags=["Ingestion"])
+
+# The framework keeps each uploaded file in memory until it passes this size, so
+# at its default of 1 MiB a batch of many small files is held whole. The parser
+# offers no setting for one route; the batch upload is the only one that takes
+# files.
+MultiPartParser.spool_max_size = 64 * 1024
 
 
 def _undeclared_file_entry_key(exc: ValidationError) -> UndeclaredKeyError | None:
@@ -463,6 +570,14 @@ async def ingest(
                 "`detail.available_vaults` lists the registered vaults."
             ),
         },
+        413: {
+            "model": ErrorResponse,
+            "description": (
+                "`batch_upload_too_large`: the request body is over the batch "
+                "upload ceiling, `detail.max_bytes`. A declared length over it is "
+                "refused unread. No file is staged or ingested."
+            ),
+        },
         422: invalid_parameter_422(
             extra=(
                 "`invalid_parameter`: an entry of `metadata.files` supplies "
@@ -549,7 +664,7 @@ async def bulk_ingest_document_upload(
     uploads = [
         UploadedFile(
             filename=upload.filename or f"upload_{index}",
-            content=await upload.read(),
+            file=upload.file,
             source_type=meta.source_type,
             parsed_metadata=(
                 None
@@ -572,5 +687,6 @@ async def bulk_ingest_document_upload(
     return StreamingResponse(
         stream,
         media_type="text/event-stream",
+        headers=UNCOMPRESSED_HEADERS,
         background=BackgroundTask(close_stream, stream),
     )

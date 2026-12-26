@@ -1261,6 +1261,15 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
+        "413":
+          description: >-
+            `batch_upload_too_large`: the request body is over the batch
+            upload ceiling, `detail.max_bytes`. A declared length over it is
+            refused unread. No file is staged or ingested.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
         "422":
           description: >-
             `invalid_parameter`: an entry of `metadata.files` supplies both
@@ -11994,6 +12003,36 @@ components:
           description: No additional context is emitted for this error.
       additionalProperties: false
       description: The refusal envelope for this error code.
+    BatchUploadTooLargeErrorDetail:
+      type: object
+      additionalProperties: false
+      required:
+      - max_bytes
+      properties:
+        max_bytes:
+          type: integer
+          description: Byte ceiling that was passed.
+      description: Additional context for this refusal.
+    BatchUploadTooLargeError:
+      type: object
+      required:
+      - code
+      - message
+      - detail
+      properties:
+        code:
+          type: string
+          const: batch_upload_too_large
+          description: Machine-readable error code selecting this envelope.
+        message:
+          type: string
+          description: Human-readable error description.
+        read_meta:
+          $ref: '#/components/schemas/ReadMeta'
+        detail:
+          $ref: '#/components/schemas/BatchUploadTooLargeErrorDetail'
+      additionalProperties: false
+      description: The refusal envelope for this error code.
     BinaryContentRefusedErrorDetail:
       type: object
       additionalProperties: false
@@ -12762,6 +12801,54 @@ components:
           $ref: '#/components/schemas/IdenticalContentSupersedeErrorDetail'
       additionalProperties: false
       description: The refusal envelope for this error code.
+    IdentityProviderUnavailableError:
+      type: object
+      required:
+      - code
+      - message
+      properties:
+        code:
+          type: string
+          const: identity_provider_unavailable
+          description: Machine-readable error code selecting this envelope.
+        message:
+          type: string
+          description: Human-readable error description.
+        read_meta:
+          $ref: '#/components/schemas/ReadMeta'
+        detail:
+          type:
+          - object
+          - 'null'
+          maxProperties: 0
+          description: No additional context is emitted for this error.
+      additionalProperties: false
+      description: The refusal envelope for this error code.
+    RequestBodyTimeoutError:
+      type: object
+      required:
+      - code
+      - message
+      properties:
+        code:
+          type: string
+          const: request_body_timeout
+          description: Machine-readable error code selecting this envelope.
+        message:
+          type: string
+          description: Human-readable error description.
+        read_meta:
+          $ref: '#/components/schemas/ReadMeta'
+        detail:
+          type:
+          - object
+          - 'null'
+          maxProperties: 0
+          description: No additional context is emitted for this error.
+      additionalProperties: false
+      description: >-
+        The refusal envelope for this error code. The hosted web backend answers it with status 408
+        when no part of a request body has arrived for 30 seconds. SAGE itself does not emit it.
     ProcessingAllowanceUnavailableErrorDetail:
       type: object
       additionalProperties: false
@@ -16610,6 +16697,7 @@ components:
             - auth_failed
             - auth_not_configured
             - auth_required
+            - batch_upload_too_large
             - binary_content_refused
             - caller_filesystem_unavailable
             - content_delivery_conflict
@@ -16632,6 +16720,8 @@ components:
             - heading_not_found
             - http_error
             - identical_content_supersede
+            - identity_provider_unavailable
+            - request_body_timeout
             - internal_error
             - invalid_action
             - invalid_batch_metadata
@@ -17399,6 +17489,7 @@ components:
       - $ref: '#/components/schemas/AuthFailedError'
       - $ref: '#/components/schemas/AuthNotConfiguredError'
       - $ref: '#/components/schemas/AuthRequiredError'
+      - $ref: '#/components/schemas/BatchUploadTooLargeError'
       - $ref: '#/components/schemas/BinaryContentRefusedError'
       - $ref: '#/components/schemas/CallerFilesystemUnavailableError'
       - $ref: '#/components/schemas/ContentDeliveryConflictError'
@@ -17420,6 +17511,8 @@ components:
       - $ref: '#/components/schemas/HeadingNotFoundError'
       - $ref: '#/components/schemas/HttpErrorError'
       - $ref: '#/components/schemas/IdenticalContentSupersedeError'
+      - $ref: '#/components/schemas/IdentityProviderUnavailableError'
+      - $ref: '#/components/schemas/RequestBodyTimeoutError'
       - $ref: '#/components/schemas/InternalErrorError'
       - $ref: '#/components/schemas/StatementTimeoutError'
       - $ref: '#/components/schemas/InvalidActionError'
@@ -17545,6 +17638,7 @@ components:
           auth_failed: '#/components/schemas/AuthFailedError'
           auth_not_configured: '#/components/schemas/AuthNotConfiguredError'
           auth_required: '#/components/schemas/AuthRequiredError'
+          batch_upload_too_large: '#/components/schemas/BatchUploadTooLargeError'
           binary_content_refused: '#/components/schemas/BinaryContentRefusedError'
           caller_filesystem_unavailable: '#/components/schemas/CallerFilesystemUnavailableError'
           content_delivery_conflict: '#/components/schemas/ContentDeliveryConflictError'
@@ -17567,6 +17661,8 @@ components:
           heading_not_found: '#/components/schemas/HeadingNotFoundError'
           http_error: '#/components/schemas/HttpErrorError'
           identical_content_supersede: '#/components/schemas/IdenticalContentSupersedeError'
+          identity_provider_unavailable: '#/components/schemas/IdentityProviderUnavailableError'
+          request_body_timeout: '#/components/schemas/RequestBodyTimeoutError'
           internal_error: '#/components/schemas/InternalErrorError'
           processing_allowance_unavailable: '#/components/schemas/ProcessingAllowanceUnavailableError'
           reabstract_requires_recompute: '#/components/schemas/ReabstractRequiresRecomputeError'

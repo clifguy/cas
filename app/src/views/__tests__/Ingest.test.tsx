@@ -1,4 +1,4 @@
-import { render, screen, waitFor, act } from '@testing-library/react';
+import { render, screen, waitFor, within, act } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { MemoryRouter, Route, Routes, Outlet } from 'react-router';
@@ -311,6 +311,83 @@ describe('Ingest view — hosted profile', () => {
 
     expect(screen.getByText('Results Summary')).toBeInTheDocument();
     expect(screen.queryByText(/Edge warnings/)).not.toBeInTheDocument();
+  });
+
+  const LIMIT = 500 * 1024 * 1024;
+
+  // A file that reports `bytes` as its size without holding them.
+  function sized(name: string, bytes: number): File {
+    const file = new File(['x'], name);
+    Object.defineProperty(file, 'size', { value: bytes });
+    return file;
+  }
+
+  it('E16: a selection over the limit is refused in plain words before anything is sent', async () => {
+    const user = userEvent.setup();
+    render(<TestWrapper vaultId="example_vault" vault={mockVault} />);
+    await user.upload(
+      await screen.findByTestId('upload-file-input'),
+      [sized('big.md', LIMIT + 1)],
+    );
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      'These files are 501 MB together. One upload can hold 500 MB.',
+    );
+    const button = screen.getByRole('button', { name: /Upload Selected/ });
+    expect(button).toBeDisabled();
+    await user.click(button);
+    expect(uploadBatchIngestMock).not.toHaveBeenCalled();
+  });
+
+  it('E17: files are counted together, and only the selected ones', async () => {
+    const user = userEvent.setup();
+    render(<TestWrapper vaultId="example_vault" vault={mockVault} />);
+    await user.upload(
+      await screen.findByTestId('upload-file-input'),
+      [0, 1, 2, 3, 4, 5].map(n => sized(`f${n}.md`, LIMIT / 5)),
+    );
+    expect(await screen.findByRole('alert')).toHaveTextContent('600 MB together');
+    // Taking one file out brings the selection to the limit exactly.
+    await user.click(within(screen.getByRole('row', { name: /f0\.md/ })).getByRole('checkbox'));
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Upload Selected/ })).toBeEnabled();
+  });
+
+  it.each([
+    [200 * 1024 * 1024, '200 MB'],
+    [524288, '512 KB'],
+    [1572864, '1,536 KB'],
+    [1025, '1,025 bytes'],
+  ] as const)('E18: a server refusal gives the limit of %i bytes in plain words', async (limit, label) => {
+    const user = userEvent.setup();
+    uploadBatchIngestMock.mockRejectedValue(
+      new ApiError('batch_upload_too_large', 'The upload is over the limit of 209715200 bytes.', {
+        max_bytes: limit,
+      }),
+    );
+    render(<TestWrapper vaultId="example_vault" vault={mockVault} />);
+    await user.upload(await screen.findByTestId('upload-file-input'), [new File(['x'], 'a.md')]);
+    await user.click(await screen.findByRole('button', { name: /Upload Selected/ }));
+    expect(await screen.findByText('Ingestion refused')).toBeInTheDocument();
+    expect(screen.getByRole('alert')).toHaveTextContent(
+      `The upload is too large. One upload can hold ${label}.`,
+    );
+    expect(screen.getByRole('alert')).not.toHaveTextContent('209715200');
+  });
+
+  it('E19: an upload ended because it paused says so, and that it can be sent again', async () => {
+    const user = userEvent.setup();
+    uploadBatchIngestMock.mockRejectedValue(
+      new ApiError('request_body_timeout', 'No part of the request body arrived for 30 seconds.', null),
+    );
+    render(<TestWrapper vaultId="example_vault" vault={mockVault} />);
+    await user.upload(await screen.findByTestId('upload-file-input'), [new File(['x'], 'a.md')]);
+    await user.click(await screen.findByRole('button', { name: /Upload Selected/ }));
+    expect(await screen.findByText('Ingestion refused')).toBeInTheDocument();
+    expect(screen.getByRole('alert')).toHaveTextContent(
+      'The upload paused for 30 seconds, so it was ended and nothing was added. You can send the files again.',
+    );
+    // It is sent again only when the user asks.
+    expect(uploadBatchIngestMock).toHaveBeenCalledTimes(1);
   });
 
   it('E5: an unsupported file is flagged and excluded from the upload payload', async () => {

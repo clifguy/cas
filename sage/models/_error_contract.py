@@ -377,6 +377,47 @@ SCHEMAS = json.loads(
     ],
     "type": "object"
   },
+  "BatchUploadTooLargeError": {
+    "additionalProperties": false,
+    "description": "The refusal envelope for this error code.",
+    "properties": {
+      "code": {
+        "const": "batch_upload_too_large",
+        "description": "Machine-readable error code selecting this envelope.",
+        "type": "string"
+      },
+      "detail": {
+        "$ref": "#/components/schemas/BatchUploadTooLargeErrorDetail"
+      },
+      "message": {
+        "description": "Human-readable error description.",
+        "type": "string"
+      },
+      "read_meta": {
+        "$ref": "#/components/schemas/ReadMeta"
+      }
+    },
+    "required": [
+      "code",
+      "message",
+      "detail"
+    ],
+    "type": "object"
+  },
+  "BatchUploadTooLargeErrorDetail": {
+    "additionalProperties": false,
+    "description": "Additional context for this refusal.",
+    "properties": {
+      "max_bytes": {
+        "description": "Byte ceiling that was passed.",
+        "type": "integer"
+      }
+    },
+    "required": [
+      "max_bytes"
+    ],
+    "type": "object"
+  },
   "BinaryContentRefusedError": {
     "additionalProperties": false,
     "description": "The refusal envelope for this error code.",
@@ -1184,6 +1225,7 @@ SCHEMAS = json.loads(
         "auth_failed": "#/components/schemas/AuthFailedError",
         "auth_not_configured": "#/components/schemas/AuthNotConfiguredError",
         "auth_required": "#/components/schemas/AuthRequiredError",
+        "batch_upload_too_large": "#/components/schemas/BatchUploadTooLargeError",
         "binary_content_refused": "#/components/schemas/BinaryContentRefusedError",
         "caller_filesystem_unavailable": "#/components/schemas/CallerFilesystemUnavailableError",
         "content_delivery_conflict": "#/components/schemas/ContentDeliveryConflictError",
@@ -1208,6 +1250,7 @@ SCHEMAS = json.loads(
         "heading_not_found": "#/components/schemas/HeadingNotFoundError",
         "http_error": "#/components/schemas/HttpErrorError",
         "identical_content_supersede": "#/components/schemas/IdenticalContentSupersedeError",
+        "identity_provider_unavailable": "#/components/schemas/IdentityProviderUnavailableError",
         "internal_error": "#/components/schemas/InternalErrorError",
         "invalid_action": "#/components/schemas/InvalidActionError",
         "invalid_batch_metadata": "#/components/schemas/InvalidBatchMetadataError",
@@ -1257,6 +1300,7 @@ SCHEMAS = json.loads(
         "relocated_from_provenance_mismatch": "#/components/schemas/RelocatedFromProvenanceMismatchError",
         "relocated_to_provenance_mismatch": "#/components/schemas/RelocatedToProvenanceMismatchError",
         "relocation_source_undelivered": "#/components/schemas/RelocationSourceUndeliveredError",
+        "request_body_timeout": "#/components/schemas/RequestBodyTimeoutError",
         "reserved_transition": "#/components/schemas/ReservedTransitionError",
         "restore_provenance_mismatch": "#/components/schemas/RestoreProvenanceMismatchError",
         "restore_source_not_absolute": "#/components/schemas/RestoreSourceNotAbsoluteError",
@@ -1351,6 +1395,9 @@ SCHEMAS = json.loads(
         "$ref": "#/components/schemas/AuthRequiredError"
       },
       {
+        "$ref": "#/components/schemas/BatchUploadTooLargeError"
+      },
+      {
         "$ref": "#/components/schemas/BinaryContentRefusedError"
       },
       {
@@ -1412,6 +1459,12 @@ SCHEMAS = json.loads(
       },
       {
         "$ref": "#/components/schemas/IdenticalContentSupersedeError"
+      },
+      {
+        "$ref": "#/components/schemas/IdentityProviderUnavailableError"
+      },
+      {
+        "$ref": "#/components/schemas/RequestBodyTimeoutError"
       },
       {
         "$ref": "#/components/schemas/InternalErrorError"
@@ -2497,6 +2550,7 @@ SCHEMAS = json.loads(
             "auth_failed",
             "auth_not_configured",
             "auth_required",
+            "batch_upload_too_large",
             "binary_content_refused",
             "caller_filesystem_unavailable",
             "content_delivery_conflict",
@@ -2519,6 +2573,8 @@ SCHEMAS = json.loads(
             "heading_not_found",
             "http_error",
             "identical_content_supersede",
+            "identity_provider_unavailable",
+            "request_body_timeout",
             "internal_error",
             "invalid_action",
             "invalid_batch_metadata",
@@ -3012,6 +3068,37 @@ SCHEMAS = json.loads(
     "required": [
       "predecessor_id",
       "source_content_hash"
+    ],
+    "type": "object"
+  },
+  "IdentityProviderUnavailableError": {
+    "additionalProperties": false,
+    "description": "The refusal envelope for this error code.",
+    "properties": {
+      "code": {
+        "const": "identity_provider_unavailable",
+        "description": "Machine-readable error code selecting this envelope.",
+        "type": "string"
+      },
+      "detail": {
+        "description": "No additional context is emitted for this error.",
+        "maxProperties": 0,
+        "type": [
+          "object",
+          "null"
+        ]
+      },
+      "message": {
+        "description": "Human-readable error description.",
+        "type": "string"
+      },
+      "read_meta": {
+        "$ref": "#/components/schemas/ReadMeta"
+      }
+    },
+    "required": [
+      "code",
+      "message"
     ],
     "type": "object"
   },
@@ -5261,6 +5348,37 @@ SCHEMAS = json.loads(
     },
     "required": [
       "source"
+    ],
+    "type": "object"
+  },
+  "RequestBodyTimeoutError": {
+    "additionalProperties": false,
+    "description": "The refusal envelope for this error code. The hosted web backend answers it with status 408 when no part of a request body has arrived for 30 seconds. SAGE itself does not emit it.",
+    "properties": {
+      "code": {
+        "const": "request_body_timeout",
+        "description": "Machine-readable error code selecting this envelope.",
+        "type": "string"
+      },
+      "detail": {
+        "description": "No additional context is emitted for this error.",
+        "maxProperties": 0,
+        "type": [
+          "object",
+          "null"
+        ]
+      },
+      "message": {
+        "description": "Human-readable error description.",
+        "type": "string"
+      },
+      "read_meta": {
+        "$ref": "#/components/schemas/ReadMeta"
+      }
+    },
+    "required": [
+      "code",
+      "message"
     ],
     "type": "object"
   },

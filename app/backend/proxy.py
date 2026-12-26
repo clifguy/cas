@@ -11,6 +11,8 @@ profile), SAGE answers these paths from its own routers and this proxy is unused
 from __future__ import annotations
 
 import re
+from collections.abc import Iterator
+from contextlib import contextmanager
 from urllib.parse import quote, unquote
 
 import httpx
@@ -20,12 +22,17 @@ from starlette.background import BackgroundTask
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from app.backend.auth.dependencies import require_session
+from app.backend.auth.oidc import AuthError, IdentityProviderUnavailableError
 from app.backend.auth.sage_client import EVENT_STREAM_READ_SECONDS
 from app.backend.auth.session_store import Session
-from app.backend.transport import SageTransport
-from sage.api.errors import SAGEError
+from app.backend.transport import RequestContent, SageTransport
+from sage.api.errors import BatchUploadTooLargeError, SAGEError
+from sage.services.transfer import max_batch_upload_bytes
 
 router = APIRouter(tags=["proxy"])
+
+# The batch upload, whose request body SAGE holds to a ceiling.
+_BATCH_UPLOAD_PATH = re.compile(r"^/sage_vaults/[^/]+/documents:batch$")
 
 # The proxied routes whose response is relayed as a stream, each a method, a
 # full-path match and how long the response may be silent (None for the client's
@@ -37,11 +44,7 @@ router = APIRouter(tags=["proxy"])
 # merely resembles one of these must opt in deliberately.
 _STREAMED_ROUTES: tuple[tuple[str, re.Pattern[str], float | None], ...] = (
     ("GET", re.compile(r"^/sage_vaults/[^/]+/documents/[^/]+/content$"), None),
-    (
-        "POST",
-        re.compile(r"^/sage_vaults/[^/]+/documents:batch$"),
-        EVENT_STREAM_READ_SECONDS,
-    ),
+    ("POST", _BATCH_UPLOAD_PATH, EVENT_STREAM_READ_SECONDS),
     (
         "POST",
         re.compile(r"^/sage_vaults/[^/]+/maintenance/reabstract-deferred$"),
@@ -50,10 +53,11 @@ _STREAMED_ROUTES: tuple[tuple[str, re.Pattern[str], float | None], ...] = (
 )
 
 # Request headers forwarded upstream; every other header stays here. The
-# transport supplies its own Authorization and httpx recomputes the body
-# framing. The SAGE routes reached here read only these from the SPA: the
-# body's media type (including a multipart boundary), the representation and
-# language the SPA accepts, and the user agent writes are attributed to.
+# transport supplies its own Authorization, and ``_forwarded_headers`` decides
+# whether the declared length goes too. The SAGE routes reached here read only
+# these from the SPA: the body's media type (including a multipart boundary),
+# the representation and language the SPA accepts, and the user agent writes are
+# attributed to.
 _FORWARDED_REQUEST_HEADERS = frozenset({"accept", "accept-language", "content-type", "user-agent"})
 
 # Response headers relayed back; every other header is dropped. httpx has
@@ -140,39 +144,61 @@ def _get_transport(request: Request) -> SageTransport:
     return transport
 
 
-async def _forward_to_sage(
-    upstream_path: str,
-    request: Request,
-    session: Session,
-) -> Response:
-    """Forward one request to SAGE ``upstream_path`` under the user's identity.
+def _forwarded_headers(request: Request) -> dict[str, str]:
+    """The request headers SAGE is sent.
 
-    The caller's signed-in session has already been resolved by the route's
-    ``require_session`` dependency. Attaches the delegated bearer through the
-    transport, and relays the upstream status, body, and
-    content-shape-independent headers back.
+    The declared length is among them because the body is passed on in pieces,
+    so nothing here can count it first; without one the forwarded body is
+    chunked. A length beside a transfer encoding need not describe the body,
+    and is left out.
     """
-    transport = _get_transport(request)
-    forwarded_headers = {
-        key: value
-        for key, value in request.headers.items()
-        if key.lower() in _FORWARDED_REQUEST_HEADERS
-    }
-    body = await request.body()
-    for method, pattern, read_timeout in _STREAMED_ROUTES:
-        if request.method == method and pattern.fullmatch(upstream_path):
-            return await _stream_from_sage(
-                upstream_path, request, transport, session, forwarded_headers, body, read_timeout
-            )
+    allowed = _FORWARDED_REQUEST_HEADERS
+    if "transfer-encoding" not in request.headers:
+        allowed |= {"content-length"}
+    return {key: value for key, value in request.headers.items() if key.lower() in allowed}
+
+
+def _refuse_oversize_upload(request: Request, upstream_path: str) -> None:
+    """Refuse a batch upload that declares a length over the ceiling.
+
+    SAGE holds an upload to the same ceiling, and counts one that declares no
+    length. Refusing here as well spares sending on a body SAGE would discard.
+    """
+    declared = request.headers.get("content-length", "")
+    if (
+        request.method == "POST"
+        and _BATCH_UPLOAD_PATH.fullmatch(upstream_path)
+        and declared.isdecimal()
+        and int(declared) > (ceiling := max_batch_upload_bytes())
+    ):
+        raise BatchUploadTooLargeError(ceiling)
+
+
+def _request_body(request: Request) -> RequestContent:
+    """The request's body as pieces still to be received, or None without one."""
+    declared = request.headers.get("content-length")
+    if "transfer-encoding" not in request.headers and declared in (None, "0"):
+        return None
+    return request.stream()
+
+
+@contextmanager
+def _upstream_faults() -> Iterator[None]:
+    """Answer a call that got no response from SAGE with a structured envelope."""
     try:
-        sage_response = await transport.request(
-            request.method,
-            upstream_path,
-            session=session,
-            params=request.query_params.multi_items(),
-            headers=forwarded_headers,
-            content=body or None,
-        )
+        yield
+    except AuthError as exc:
+        # The session is live here, but the identity provider will not renew
+        # its token. The answer is the one an absent session gets, so the web
+        # client returns to sign-in.
+        raise SAGEError("auth_required", "Your sign-in has expired. Sign in again.", 401) from exc
+    except IdentityProviderUnavailableError as exc:
+        # Not a lapse: signing in again would meet the same fault.
+        raise SAGEError(
+            "identity_provider_unavailable",
+            "The identity provider is unavailable. Try again shortly.",
+            503,
+        ) from exc
     except httpx.TimeoutException as exc:
         # A slow-or-unresponsive upstream is a gateway timeout, not a fault in
         # this proxy. Surfacing the raw httpx error would render as an opaque
@@ -193,6 +219,40 @@ async def _forward_to_sage(
             "The upstream SAGE service is unavailable.",
             502,
         ) from exc
+
+
+async def _forward_to_sage(
+    upstream_path: str,
+    request: Request,
+    session: Session,
+) -> Response:
+    """Forward one request to SAGE ``upstream_path`` under the user's identity.
+
+    The caller's signed-in session has already been resolved by the route's
+    ``require_session`` dependency. Attaches the delegated bearer through the
+    transport, and relays the upstream status, body, and
+    content-shape-independent headers back. The body is pulled from the browser
+    only as SAGE takes it, so a call refused before it is sent reads none of it
+    and no upload is held here.
+    """
+    transport = _get_transport(request)
+    _refuse_oversize_upload(request, upstream_path)
+    forwarded_headers = _forwarded_headers(request)
+    body = _request_body(request)
+    for method, pattern, read_timeout in _STREAMED_ROUTES:
+        if request.method == method and pattern.fullmatch(upstream_path):
+            return await _stream_from_sage(
+                upstream_path, request, transport, session, forwarded_headers, body, read_timeout
+            )
+    with _upstream_faults():
+        sage_response = await transport.request(
+            request.method,
+            upstream_path,
+            session=session,
+            params=request.query_params.multi_items(),
+            headers=forwarded_headers,
+            content=body,
+        )
     relayed_headers = {
         key: value
         for key, value in sage_response.headers.items()
@@ -211,42 +271,36 @@ async def _stream_from_sage(
     transport: SageTransport,
     session: Session,
     forwarded_headers: dict[str, str],
-    body: bytes,
+    body: RequestContent,
     read_timeout: float | None,
 ) -> StreamingResponse:
     """Relay one SAGE response chunk-by-chunk as it arrives, never buffering it.
 
     Opening the stream (connect + response headers) carries the same
-    504/502 mapping as the buffered forward. Once the headers have been sent
+    fault mapping as the buffered forward. Once the headers have been sent
     downstream, remapping is impossible by HTTP construction: a mid-stream
     upstream failure truncates the response body, and the client sees the body
     end abnormally rather than complete; no Content-Length is relayed, since the
     decoded bytes need not match the upstream one. The upstream response (and
     the binding's per-stream resources) are released by the background task,
     which runs after the last byte or on client disconnect.
+
+    A route with its own ``read_timeout`` answers with progress events, and is
+    asked for uncompressed: whatever compresses such a stream on the way holds
+    the end of each event until SAGE writes again.
     """
-    try:
+    if read_timeout is not None:
+        forwarded_headers = forwarded_headers | {"accept-encoding": "identity"}
+    with _upstream_faults():
         sage_stream = await transport.stream(
             request.method,
             upstream_path,
             session=session,
             params=request.query_params.multi_items(),
             headers=forwarded_headers,
-            content=body or None,
+            content=body,
             read_timeout=read_timeout,
         )
-    except httpx.TimeoutException as exc:
-        raise SAGEError(
-            "sage_upstream_timeout",
-            "The upstream SAGE service did not respond in time.",
-            504,
-        ) from exc
-    except httpx.TransportError as exc:
-        raise SAGEError(
-            "sage_upstream_unavailable",
-            "The upstream SAGE service is unavailable.",
-            502,
-        ) from exc
     relayed_headers = {
         key: value
         for key, value in sage_stream.headers.items()

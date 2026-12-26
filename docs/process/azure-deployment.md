@@ -754,7 +754,12 @@ minutes.
 
 An event can arrive up to 15 seconds late at a client that accepts a compressed
 response: the end of an event is then held until SAGE writes again. Without
-compression the same events arrived at once, under the same gateway policy.
+compression the same events arrived at once, under the same gateway policy. The
+browser backend therefore asks SAGE for these two streams uncompressed. For every
+other client SAGE marks them `Cache-Control: no-cache, no-transform` and
+`Content-Encoding: identity`, which ask an intermediary not to compress them. Whether
+the gateway honors either has to be measured on the deployment. Until it has been, a
+client that needs each event at once sends `Accept-Encoding: identity`.
 
 SAGE treats a dropped connection as a client that has left, and so does the browser
 backend, which stays connected through a silence longer than the gateway allows:

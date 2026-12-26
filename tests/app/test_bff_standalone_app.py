@@ -1038,3 +1038,85 @@ async def test_proxy_preserves_processing_coverage_and_generation():
     assert response.json() == payload
     assert recorder[0].headers["authorization"] == "Bearer coverage-token"
     assert recorder[0].url.path == "/sage_vaults/test/documents/00000001_document"
+
+
+async def _received_by_sage(method: str, headers: list[tuple[bytes, bytes]], body: bytes) -> tuple:
+    """What SAGE gets for one proxied request, given as a server would pass it on.
+
+    The request scope is built by hand because an HTTP client would correct the
+    framing headers under test.
+    """
+    received: list[tuple] = []
+
+    async def sage(request: httpx.Request) -> httpx.Response:
+        received.append((request.headers, await request.aread()))
+        return httpx.Response(200)
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(sage), base_url="http://sage.test")
+    app, settings = await _signed_in_app(
+        HttpSageTransport(DelegatedSageClient("http://sage.test", _StubOidc(), client=client))
+    )
+    cookie = f"{settings.session_cookie_name}=sid-1".encode()
+    path = "/sage_vaults/cas/documents/d1"
+    scope = {
+        "type": "http",
+        "asgi": {"version": "3.0"},
+        "http_version": "1.1",
+        "method": method,
+        "scheme": "http",
+        "path": path,
+        "raw_path": path.encode(),
+        "root_path": "",
+        "query_string": b"",
+        "headers": [(b"host", b"bff.test"), (b"cookie", cookie), *headers],
+        "server": ("bff.test", 80),
+        "client": ("127.0.0.1", 1),
+    }
+    sent: list[dict] = []
+
+    async def receive() -> dict:
+        return {"type": "http.request", "body": body, "more_body": False}
+
+    async def send(message: dict) -> None:
+        sent.append(message)
+
+    await app(scope, receive, send)
+    assert sent[0]["status"] == 200, sent
+    ((forwarded, content),) = received
+    return forwarded, content
+
+
+async def test_a_length_beside_a_transfer_encoding_is_not_forwarded():
+    """With a transfer encoding the length need not describe the body, so SAGE
+    must not be told it.
+
+    Anti-coincidental-pass: the length sent is wrong for the body, so it can
+    reach SAGE only by being copied.
+    """
+    headers, body = await _received_by_sage(
+        "POST", [(b"content-length", b"3"), (b"transfer-encoding", b"chunked")], b'{"a": 1}'
+    )
+    assert body == b'{"a": 1}'
+    assert headers.get("content-length") != "3"
+
+
+async def test_a_body_of_undeclared_length_is_forwarded():
+    """A transfer encoding alone says that there is a body."""
+    _, body = await _received_by_sage("POST", [(b"transfer-encoding", b"chunked")], b'{"a": 1}')
+    assert body == b'{"a": 1}'
+
+
+@pytest.mark.parametrize(
+    ("method", "headers"), [("GET", []), ("DELETE", [(b"content-length", b"0")])]
+)
+async def test_a_request_without_a_body_is_forwarded_without_one(method, headers):
+    """A request that has no body does not gain an empty chunked one on the way.
+
+    Anti-coincidental-pass: handing SAGE the request's stream whatever the
+    request says adds a transfer encoding to the GET, which the body assertion
+    cannot see. A declared length of 0 frames the DELETE either way, so that case
+    holds the outcome and tells no two ways of reaching it apart.
+    """
+    forwarded, body = await _received_by_sage(method, headers, b"")
+    assert body == b""
+    assert "transfer-encoding" not in forwarded

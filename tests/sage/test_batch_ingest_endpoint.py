@@ -15,12 +15,15 @@ ends.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import hashlib
+import io
 import json
 import os
 import re
 import tempfile
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import httpx
@@ -93,6 +96,10 @@ async def batch_app(minimal_vault_config_dict, monkeypatch):
 
 def _client(app) -> AsyncClient:
     return AsyncClient(transport=ASGITransport(app=app), base_url="http://test")
+
+
+#: Vault services with nothing but the hold that staging takes.
+_HOLDABLE = SimpleNamespace(ingestion_service=SimpleNamespace(hold_services=contextlib.nullcontext))
 
 
 # ---------------------------------------------------------------------------
@@ -720,12 +727,12 @@ async def test_b13_stage_writes_same_named_parts_to_distinct_paths(monkeypatch):
 
     monkeypatch.setattr(batch_ingest_stream, "batch_ingest_sse_stream", fake_stream)
     uploads = [
-        UploadedFile(filename="dup.md", content=b"zero", source_type="markdown"),
-        UploadedFile(filename="dup.md", content=b"one", source_type="markdown"),
+        UploadedFile(filename="dup.md", file=io.BytesIO(b"zero"), source_type="markdown"),
+        UploadedFile(filename="dup.md", file=io.BytesIO(b"one"), source_type="markdown"),
     ]
 
     chunks = [
-        chunk async for chunk in stream_uploaded_batch_ingest(uploads, vault_services=object())
+        chunk async for chunk in stream_uploaded_batch_ingest(uploads, vault_services=_HOLDABLE)
     ]
 
     assert chunks == ["data: {}\n\n"]
@@ -765,13 +772,13 @@ async def test_b14_degenerate_upload_names_stage_under_a_synthetic_basename(monk
 
     monkeypatch.setattr(batch_ingest_stream, "batch_ingest_sse_stream", fake_stream)
     uploads = [
-        UploadedFile(filename=".", content=b"dot", source_type="markdown"),
-        UploadedFile(filename="..", content=b"dotdot", source_type="markdown"),
-        UploadedFile(filename="", content=b"empty", source_type="markdown"),
+        UploadedFile(filename=".", file=io.BytesIO(b"dot"), source_type="markdown"),
+        UploadedFile(filename="..", file=io.BytesIO(b"dotdot"), source_type="markdown"),
+        UploadedFile(filename="", file=io.BytesIO(b"empty"), source_type="markdown"),
     ]
 
     chunks = [
-        chunk async for chunk in stream_uploaded_batch_ingest(uploads, vault_services=object())
+        chunk async for chunk in stream_uploaded_batch_ingest(uploads, vault_services=_HOLDABLE)
     ]
 
     assert chunks == ["data: {}\n\n"]
