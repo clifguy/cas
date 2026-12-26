@@ -504,12 +504,23 @@ class _Body:
             self.closed = True
 
 
+class _Sage(httpx.AsyncBaseTransport):
+    """SAGE played by a function that takes the body itself, piece by piece.
+
+    httpx's own mock transport reads the whole body before it calls the function.
+    """
+
+    def __init__(self, answer):
+        self._answer = answer
+
+    async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+        return await self._answer(request)
+
+
 @contextlib.asynccontextmanager
 async def _hosted(answer, oidc=None):
     """The hosted binding over a SAGE played by ``answer``."""
-    async with httpx.AsyncClient(
-        transport=httpx.MockTransport(answer), base_url="http://sage.test"
-    ) as client:
+    async with httpx.AsyncClient(transport=_Sage(answer), base_url="http://sage.test") as client:
         yield HttpSageTransport(
             DelegatedSageClient("http://sage.test", oidc or _StubOidc(), client=client)
         )
@@ -671,6 +682,7 @@ async def test_a_body_already_in_hand_is_sent_as_it_is(silence, port_method, con
     sent: list[httpx.Request] = []
 
     async def record(request: httpx.Request) -> httpx.Response:
+        await request.aread()
         sent.append(request)
         return httpx.Response(200)
 
