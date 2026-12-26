@@ -2,6 +2,8 @@
 
 import asyncio
 import contextlib
+import hashlib
+import io
 import json
 import tempfile
 import tracemalloc
@@ -13,9 +15,13 @@ import pytest
 from app.backend.auth.sage_client import DelegatedSageClient
 from app.backend.transport import HttpSageTransport
 from sage import mcp_server
+from sage.services.batch_ingest import BatchIngestService, IngestSummary
+from sage.services.batch_ingest_stream import UploadedFile, stream_uploaded_batch_ingest
 from tests.deploy._stub_server import serve_uvicorn_on_this_loop
 from tests.helpers.bff_session import SESSION_ID, StubOidc, auth_app, bff_settings
+from tests.helpers.writer_schedules import LIMIT
 from tests.sage.test_batch_ingest_endpoint import batch_app  # noqa: F401
+from tests.sage.test_lost_client_runs import HeldFile
 
 MIB = 1024 * 1024
 BOUNDARY = "pieces"
@@ -124,6 +130,51 @@ async def test_the_web_backend_holds_no_upload():
     assert peak < 16 * MIB, f"{peak / MIB:.1f} MiB held for a 64 MiB upload"
 
 
+@pytest.fixture
+def digests(monkeypatch):
+    """Stand in for the pipeline: record what was staged, ingest nothing."""
+    seen = []
+
+    async def run(self, files, **kwargs):
+        for entry in files:
+            with open(entry.file_path, "rb") as staged:
+                seen.append(hashlib.file_digest(staged, "sha256").hexdigest())
+        return IngestSummary()
+
+    monkeypatch.setattr(BatchIngestService, "run", run)
+    return seen
+
+
+@pytest.mark.parametrize(
+    ("count", "size", "allowance"),
+    [
+        pytest.param(4, 16 * MIB, 16 * MIB, id="a few large files"),
+        # The allowance is for the files' own upkeep, which their size does not change.
+        pytest.param(200, MIB // 2, 48 * MIB, id="many small files"),
+    ],
+)
+async def test_an_upload_larger_than_the_allowance_passes_through_both_services(
+    batch_app,  # noqa: F811
+    digests,
+    count,
+    size,
+    allowance,
+):
+    sage_app, vault_id, _ = batch_app
+    async with serve_uvicorn_on_this_loop(sage_app) as sage_url, _web_backend(sage_url) as (url, _):
+        assert (await _post(url, [1024], vault_id=vault_id)).status_code == 200
+        digests.clear()
+        tracemalloc.start()
+        try:
+            response = await _post(url, [size] * count, vault_id=vault_id)
+            peak = tracemalloc.get_traced_memory()[1]
+        finally:
+            tracemalloc.stop()
+    assert response.status_code == 200, response.text
+    assert digests == [hashlib.sha256(b"z" * size).hexdigest()] * count
+    assert peak < allowance, f"{peak / MIB:.1f} MiB held for {count * size / MIB:.0f} MiB"
+
+
 async def test_a_steady_upload_outlasts_the_write_timeout():
     """SAGE takes the body slowly but steadily, for longer than one write may take."""
     write_limit, size = 1.0, 16 * MIB
@@ -206,3 +257,48 @@ async def test_the_declared_length_travels_with_the_forwarded_body(operation):
     ) as browser:
         await browser.post(f"/sage_vaults/v/{operation}", content=b'{"a": 1}')
     assert received == [("8", b'{"a": 1}')]
+
+
+async def test_the_received_copy_is_given_up_before_the_batch_runs(batch_app, monkeypatch):  # noqa: F811
+    """A second copy of every upload would otherwise fill the disk through the batch."""
+    _, vault_id, _ = batch_app
+    received = [io.BytesIO(b"# one"), io.BytesIO(b"# two")]
+    closed = []
+
+    async def run(self, files, **kwargs):
+        closed.extend(copy.closed for copy in received)
+        return IngestSummary()
+
+    monkeypatch.setattr(BatchIngestService, "run", run)
+    uploads = [UploadedFile(f"f{n}.md", copy, "markdown") for n, copy in enumerate(received)]
+    async for _ in stream_uploaded_batch_ingest(uploads, mcp_server._vaults[vault_id]):
+        pass
+    assert closed == [True, True]
+
+
+async def test_a_cancelled_staging_leaves_nothing_behind(batch_app, monkeypatch, tmp_path):  # noqa: F811
+    """A copy cannot be stopped, so the call waits for it before it removes the folder."""
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
+    _, vault_id, _ = batch_app
+    held = HeldFile(b"# two")
+    uploads = [
+        UploadedFile("one.md", io.BytesIO(b"# one"), "markdown"),
+        UploadedFile("two.md", held, "markdown"),
+    ]
+    stream = stream_uploaded_batch_ingest(uploads, mcp_server._vaults[vault_id])
+    call = asyncio.create_task(anext(stream))
+    try:
+        async with asyncio.timeout(LIMIT):
+            await held.reading.wait()
+            call.cancel()
+            for _ in range(20):
+                await asyncio.sleep(0)
+            assert not call.done(), "the call ended while its copy was still running"
+            assert list(tmp_path.glob("sage-batch-ingest-*/0/one.md"))
+            held.release()
+            with pytest.raises(asyncio.CancelledError):
+                await call
+    finally:
+        held.release()
+        await asyncio.gather(call, return_exceptions=True)
+    assert not list(tmp_path.glob("sage-batch-ingest-*"))

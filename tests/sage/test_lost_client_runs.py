@@ -1,8 +1,10 @@
 """What a streamed run leaves behind when its client goes away."""
 
 import asyncio
+import io
 import json
 import tempfile
+import threading
 from pathlib import Path
 
 import httpx
@@ -85,7 +87,7 @@ def _uploads(*versions):
     return [
         UploadedFile(
             filename=f"v{n}.md",
-            content=f"body {n}".encode(),
+            file=io.BytesIO(f"body {n}".encode()),
             source_type="markdown",
             parsed_metadata={"title": "Report", "version": f"v{n}", "doc_type": "note"},
         )
@@ -226,16 +228,86 @@ async def test_the_vault_is_not_replaced_until_a_lost_batch_has_ended(
     assert vaults["test_vault"] is not old
 
 
+class HeldFile(io.BytesIO):
+    """A received file whose first read waits, on its own thread, to be released."""
+
+    def __init__(self, content):
+        super().__init__(content)
+        self.reading, self._released = asyncio.Event(), threading.Event()
+        self._loop = asyncio.get_running_loop()
+
+    def read(self, *args):
+        self._loop.call_soon_threadsafe(self.reading.set)
+        assert self._released.wait(LIMIT), "the copy was never released"
+        return super().read(*args)
+
+    def release(self):
+        self._released.set()
+
+
+@pytest.mark.parametrize("how", ["reload", "update"])
+async def test_the_vault_is_not_replaced_while_an_upload_is_staged(
+    registry,  # noqa: F811
+    how,
+):
+    service, vaults = registry
+    old = vaults["test_vault"]
+    uploads = _uploads(1, 2)
+    uploads[1].file = held = HeldFile(b"body 2")
+
+    async def read():
+        return [chunk async for chunk in stream_uploaded_batch_ingest(uploads, old)]
+
+    client = asyncio.create_task(read())
+    try:
+        async with asyncio.timeout(LIMIT):
+            await held.reading.wait()
+            with pytest.raises(PipelineWorkInFlightError) as refusal:
+                await _replace(how, service, old)
+            assert refusal.value.code == "pipeline_work_in_flight"
+            assert vaults["test_vault"] is old
+            held.release()
+            chunks = await client
+    finally:
+        held.release()
+        await asyncio.gather(client, return_exceptions=True)
+    summary = json.loads(chunks[-1].removeprefix("data: "))
+    assert (summary["event_type"], summary["error_count"]) == ("summary", 0)
+    assert set(await _stored(old)) == {"v1", "v2"}
+
+
+async def test_the_vault_is_held_on_every_pass_from_staging_to_the_run(services):
+    """A gap of one pass of the loop is enough for a replacement to begin."""
+    stream = stream_uploaded_batch_ingest(_uploads(1, 2, 3), services)
+    first = asyncio.create_task(anext(stream))
+    ended = False
+    async with asyncio.timeout(LIMIT):
+        while not ended:
+            await asyncio.sleep(0)
+            ended = first.done()
+            with pytest.raises(PipelineWorkInFlightError):
+                services.ingestion_service.refuse_replacement()
+    assert "started" in await first
+    await stream.aclose()
+    async with asyncio.timeout(LIMIT):
+        await _run_of(services)
+
+
 async def test_a_run_holds_the_vault_and_its_files_from_its_streams_first_step(
     services, monkeypatch, tmp_path
 ):
-    """No other work runs between the response's first step and the run's."""
+    """The vault is held throughout, from the response's first step to the run's end."""
     from sage.services.streamed_run import end_runs
 
     monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
     stream = stream_uploaded_batch_ingest(_uploads(1), services)
     client = asyncio.create_task(anext(stream))
     await asyncio.sleep(0)
+    with pytest.raises(PipelineWorkInFlightError):
+        services.ingestion_service.refuse_replacement()
+    async with asyncio.timeout(LIMIT):
+        while not services.streamed_runs:
+            await asyncio.sleep(0)
     with pytest.raises(PipelineWorkInFlightError):
         services.ingestion_service.refuse_replacement()
     await end_runs(services.streamed_runs)
@@ -271,17 +343,17 @@ async def test_the_server_reports_a_lost_client_as_a_disconnect():
 
 async def test_an_upload_that_cannot_be_staged_leaves_no_folder(services, monkeypatch, tmp_path):
     monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
-    real, staged = Path.write_bytes, []
+    staged = []
 
-    def write_bytes(path, data):
-        if staged:
+    class Uncopyable(io.BytesIO):
+        def read(self, *args):
+            staged.extend(tmp_path.glob("sage-batch-ingest-*/0/v1.md"))
             raise OSError("no space left")
-        staged.append(path)
-        return real(path, data)
 
-    monkeypatch.setattr(Path, "write_bytes", write_bytes)
+    uploads = _uploads(1, 2)
+    uploads[1].file = Uncopyable()
     with pytest.raises(OSError, match="no space left"):
-        await anext(stream_uploaded_batch_ingest(_uploads(1, 2), services))
+        await anext(stream_uploaded_batch_ingest(uploads, services))
     assert staged and not list(tmp_path.glob("sage-batch-ingest-*"))
 
 
