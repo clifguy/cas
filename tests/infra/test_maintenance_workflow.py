@@ -47,6 +47,7 @@ _COMMANDS: Final[tuple[str, ...]] = (
     "purge_chain",
     "purge_batch",
     "reabstract",
+    "source_baseline",
 )
 
 MODULE: Final[Path] = REPO_ROOT / "infra" / "modules" / "maintenance-job.bicep"
@@ -202,6 +203,11 @@ def test_request_applied_via_update_then_plain_start() -> None:
         "SAGE_REABSTRACT_CONFIRM",
         "SAGE_REABSTRACT_APPLY",
         "SAGE_REABSTRACT_REASON",
+        "SAGE_BASELINE_VAULT_ID",
+        "SAGE_BASELINE_ACCEPT_CHANGED",
+        "SAGE_BASELINE_CONFIRM",
+        "SAGE_BASELINE_APPLY",
+        "SAGE_BASELINE_REASON",
     ):
         assert var in run, f"the update must thread {var}"
     assert "az containerapp job execution show" in run, "the job must poll for a terminal status"
@@ -247,7 +253,7 @@ def test_only_the_reabstract_arm_raises_the_retry_limit() -> None:
     assert f"RETRY_LIMIT={assignments[1]}" in _case_arm(run, "reabstract"), (
         "the raise must live inside the reabstract arm"
     )
-    for arm in ("delete_vault", "purge_document", "purge_chain", "purge_batch"):
+    for arm in ("delete_vault", "purge_document", "purge_chain", "purge_batch", "source_baseline"):
         assert "RETRY_LIMIT" not in _case_arm(run, arm), (
             f"the {arm} arm must not touch the retry limit"
         )

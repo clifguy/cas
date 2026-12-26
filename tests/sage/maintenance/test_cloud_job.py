@@ -82,6 +82,7 @@ def test_the_refusal_names_every_known_command(monkeypatch, capsys):
         "purge_chain",
         "purge_batch",
         "reabstract",
+        "source_baseline",
     ):
         assert command in err
 
