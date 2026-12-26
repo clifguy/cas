@@ -1,4 +1,4 @@
-"""An upload crosses the web backend and SAGE in pieces."""
+"""An upload crosses the web backend and SAGE in pieces, held to a ceiling."""
 
 import asyncio
 import contextlib
@@ -202,6 +202,90 @@ async def test_a_steady_upload_outlasts_the_write_timeout():
         response = await _post(url, [size])
     assert response.status_code == 200, response.text
     assert received > size
+
+
+@pytest.mark.parametrize("through", ["web backend", "SAGE"])
+@pytest.mark.parametrize("declare", [True, False])
+async def test_a_batch_over_the_ceiling_is_refused(
+    batch_app,  # noqa: F811
+    digests,
+    monkeypatch,
+    tmp_path,
+    through,
+    declare,
+):
+    monkeypatch.setenv("SAGE_MAX_BATCH_UPLOAD_BYTES", str(MIB))
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
+    staged = []
+    make = tempfile.mkdtemp
+    monkeypatch.setattr(
+        tempfile, "mkdtemp", lambda *a, **k: staged.append(make(*a, **k)) or staged[-1]
+    )
+    sage_app, vault_id, _ = batch_app
+    async with serve_uvicorn_on_this_loop(sage_app) as sage_url, _web_backend(sage_url) as (url, _):
+        response = await _post(
+            url if through == "web backend" else sage_url,
+            [600 * 1024, 600 * 1024],
+            vault_id=vault_id,
+            declare=declare,
+        )
+    assert response.status_code == 413, response.text
+    assert response.json()["code"] == "batch_upload_too_large"
+    assert response.json()["detail"] == {"max_bytes": MIB}
+    assert (digests, staged) == ([], [])
+
+
+async def test_an_upload_at_the_ceiling_is_admitted(batch_app, digests, monkeypatch):  # noqa: F811
+    # The transfer channel has its own, smaller ceiling, which does not apply here.
+    monkeypatch.setenv("SAGE_MAX_TRANSFER_BYTES", "10")
+    monkeypatch.setenv("SAGE_MAX_BATCH_UPLOAD_BYTES", str(_parts([1000])[1]))
+    sage_app, vault_id, _ = batch_app
+    async with serve_uvicorn_on_this_loop(sage_app) as sage_url, _web_backend(sage_url) as (url, _):
+        response = await _post(url, [1000], vault_id=vault_id)
+    assert response.status_code == 200, response.text
+    assert len(digests) == 1
+
+
+@pytest.mark.parametrize("service", ["web backend", "SAGE"])
+async def test_a_declared_length_over_the_ceiling_is_refused_unread(
+    batch_app,  # noqa: F811
+    monkeypatch,
+    service,
+):
+    monkeypatch.setenv("SAGE_MAX_BATCH_UPLOAD_BYTES", str(MIB))
+    app, vault_id, _ = batch_app
+    sent, read = [], 0
+    if service == "web backend":
+        app = await auth_app(with_session=True)
+        sage = httpx.AsyncClient(
+            transport=httpx.MockTransport(lambda r: sent.append(r) or httpx.Response(200)),
+            base_url="http://sage.test",
+        )
+        app.state.sage_transport = HttpSageTransport(
+            DelegatedSageClient("http://sage.test", StubOidc(), client=sage)
+        )
+
+    async def body():
+        nonlocal read
+        for _ in range(17):
+            read += 1
+            yield b"x" * PIECE
+
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app),
+        base_url="http://test",
+        cookies={bff_settings().session_cookie_name: SESSION_ID},
+    ) as client:
+        response = await client.post(
+            f"/sage_vaults/{vault_id}/documents:batch",
+            content=body(),
+            headers={
+                "content-type": f"multipart/form-data; boundary={BOUNDARY}",
+                "content-length": str(17 * PIECE),
+            },
+        )
+    assert response.status_code == 413, response.text
+    assert (read, sent) == (0, [])
 
 
 @pytest.mark.parametrize("declare", [True, False])
