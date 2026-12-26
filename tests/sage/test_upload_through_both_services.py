@@ -1,0 +1,208 @@
+"""An upload crosses the web backend and SAGE in pieces."""
+
+import asyncio
+import contextlib
+import json
+import tempfile
+import tracemalloc
+from pathlib import Path
+
+import httpx
+import pytest
+
+from app.backend.auth.sage_client import DelegatedSageClient
+from app.backend.transport import HttpSageTransport
+from sage import mcp_server
+from tests.deploy._stub_server import serve_uvicorn_on_this_loop
+from tests.helpers.bff_session import SESSION_ID, StubOidc, auth_app, bff_settings
+from tests.sage.test_batch_ingest_endpoint import batch_app  # noqa: F401
+
+MIB = 1024 * 1024
+BOUNDARY = "pieces"
+PIECE = 65536
+
+
+class _Watched:
+    """An ASGI app that counts the body bytes it has received."""
+
+    def __init__(self, app):
+        self._app = app
+        self.received = 0
+
+    async def __call__(self, scope, receive, send):
+        async def counted():
+            message = await receive()
+            self.received += len(message.get("body", b""))
+            return message
+
+        await self._app(scope, counted, send)
+
+
+@contextlib.asynccontextmanager
+async def _web_backend(sage_url, *, timeout=None):
+    """The web backend on a socket, passing requests on to ``sage_url``."""
+    app = await auth_app(with_session=True)
+    sage = httpx.AsyncClient(base_url=sage_url, timeout=timeout or 30)
+    app.state.sage_transport = HttpSageTransport(
+        DelegatedSageClient(sage_url, StubOidc(), client=sage)
+    )
+    watched = _Watched(app)
+    async with sage, serve_uvicorn_on_this_loop(watched) as url:
+        yield url, watched
+
+
+async def _discard(scope, receive, send):
+    """A SAGE that reads an upload, keeps none of it, and answers."""
+    while (await receive()).get("more_body", False):
+        pass
+    await send({"type": "http.response.start", "status": 200, "headers": []})
+    await send({"type": "http.response.body", "body": b""})
+
+
+def _parts(sizes):
+    """The body's pieces and its length, for one markdown file per size."""
+    heads = [
+        (
+            f'--{BOUNDARY}\r\nContent-Disposition: form-data; name="files"; '
+            f'filename="f{n}.md"\r\nContent-Type: text/markdown\r\n\r\n'
+        ).encode()
+        for n in range(len(sizes))
+    ]
+    meta = json.dumps({"files": [{"source_type": "markdown"}] * len(sizes)})
+    tail = (
+        f'--{BOUNDARY}\r\nContent-Disposition: form-data; name="metadata"\r\n\r\n'
+        f"{meta}\r\n--{BOUNDARY}--\r\n"
+    ).encode()
+
+    def pieces():
+        for head, size in zip(heads, sizes, strict=True):
+            yield head
+            for start in range(0, size, PIECE):
+                yield b"z" * min(PIECE, size - start)
+            yield b"\r\n"
+        yield tail
+
+    return pieces, sum(map(len, heads)) + sum(sizes) + 2 * len(sizes) + len(tail)
+
+
+async def _post(url, sizes, *, vault_id="v", declare=True, between=None):
+    pieces, length = _parts(sizes)
+
+    async def body():
+        for piece in pieces():
+            if between is not None:
+                await between()
+            yield piece
+
+    headers = {"content-type": f"multipart/form-data; boundary={BOUNDARY}"}
+    if declare:
+        headers["content-length"] = str(length)
+    async with httpx.AsyncClient(
+        base_url=url, timeout=60, cookies={bff_settings().session_cookie_name: SESSION_ID}
+    ) as client:
+        return await client.post(
+            f"/sage_vaults/{vault_id}/documents:batch", content=body(), headers=headers
+        )
+
+
+async def test_the_web_backend_holds_no_upload():
+    async with (
+        serve_uvicorn_on_this_loop(_discard) as sage_url,
+        _web_backend(sage_url) as (url, watched),
+    ):
+        # What a first request loads is not what an upload costs.
+        assert (await _post(url, [1024])).status_code == 200
+        watched.received = 0
+        tracemalloc.start()
+        try:
+            response = await _post(url, [64 * MIB])
+            peak = tracemalloc.get_traced_memory()[1]
+        finally:
+            tracemalloc.stop()
+    assert response.status_code == 200, response.text
+    assert watched.received > 64 * MIB
+    assert peak < 16 * MIB, f"{peak / MIB:.1f} MiB held for a 64 MiB upload"
+
+
+async def test_a_steady_upload_outlasts_the_write_timeout():
+    """SAGE takes the body slowly but steadily, for longer than one write may take."""
+    write_limit, size = 1.0, 16 * MIB
+    received = 0
+
+    async def slow_sage(scope, receive, send):
+        nonlocal received
+        clock = asyncio.get_running_loop().time
+        started, more = clock(), True
+        while more:
+            message = await receive()
+            received += len(message.get("body", b""))
+            more = message.get("more_body", False)
+            # No piece is taken before its share of twice the limit has passed.
+            due = started + 2 * write_limit * received / size
+            await asyncio.sleep(max(0, due - clock()))
+        await send({"type": "http.response.start", "status": 200, "headers": []})
+        await send({"type": "http.response.body", "body": b""})
+
+    limits = httpx.Timeout(connect=5, read=30, write=write_limit, pool=5)
+    async with (
+        serve_uvicorn_on_this_loop(slow_sage) as sage_url,
+        _web_backend(sage_url, timeout=limits) as (url, _),
+    ):
+        response = await _post(url, [size])
+    assert response.status_code == 200, response.text
+    assert received > size
+
+
+@pytest.mark.parametrize("declare", [True, False])
+async def test_an_upload_cut_off_part_way_ingests_nothing(
+    batch_app,  # noqa: F811
+    monkeypatch,
+    tmp_path,
+    declare,
+):
+    """The browser goes away in the middle of an upload; a part must not count."""
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
+    sage_app, vault_id, _ = batch_app
+    sent = 0
+
+    async with serve_uvicorn_on_this_loop(sage_app) as sage_url:
+        async with _web_backend(sage_url) as (url, watched):
+
+            async def drop():
+                nonlocal sent
+                sent += 1
+                if sent == 40:
+                    async with asyncio.timeout(10):
+                        while watched.received < MIB:
+                            await asyncio.sleep(0.01)
+                    raise ConnectionResetError
+
+            with pytest.raises(ConnectionResetError):
+                await _post(url, [MIB, 2 * MIB], vault_id=vault_id, declare=declare, between=drop)
+    # Both servers have finished every request they began.
+    store = mcp_server._vaults[vault_id].graph_store
+    docs, _ = await store.query_documents(limit=5, default_exclude_failed=False)
+    assert docs == []
+    assert list(Path(tmp_path).glob("sage-batch-ingest-*")) == []
+
+
+@pytest.mark.parametrize("operation", ["documents:batch", "retrieval"])
+async def test_the_declared_length_travels_with_the_forwarded_body(operation):
+    received = []
+
+    async def sage(request):
+        received.append((request.headers.get("content-length"), await request.aread()))
+        return httpx.Response(200)
+
+    app = await auth_app(with_session=True)
+    client = httpx.AsyncClient(transport=httpx.MockTransport(sage), base_url="http://sage.test")
+    app.state.sage_transport = HttpSageTransport(
+        DelegatedSageClient("http://sage.test", StubOidc(), client=client)
+    )
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app),
+        base_url="http://bff.test",
+        cookies={bff_settings().session_cookie_name: SESSION_ID},
+    ) as browser:
+        await browser.post(f"/sage_vaults/v/{operation}", content=b'{"a": 1}')
+    assert received == [("8", b'{"a": 1}')]
