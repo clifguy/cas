@@ -40,6 +40,7 @@ from pdfminer.pdftypes import int_value, stream_value
 from pypdf.generic import ArrayObject
 
 from sage.adapters.interfaces import HEADING_PATH_SEPARATOR
+from sage.models.coverage import TEXT_RECOGNITION_FAILED
 from sage.source_adapters._ocr import get_ocr_executor, ocr_tempdir_off_tmp
 from sage.source_adapters.base import (
     HeadingNode,
@@ -655,7 +656,7 @@ class PdfAdapter(SourceAdapter):
             return "\n\n".join(p.strip() for p in extraction.page_texts if p.strip())
 
         adapter_tags: list[str] = []
-        recognition_failed = False
+        recognized_beside_text = False
         full_text = text_of(read)
         if pages_extracted > 0 and not full_text:
             # OCR is blocking; dispatch it (and the post-OCR re-extraction) to
@@ -678,14 +679,16 @@ class PdfAdapter(SourceAdapter):
                     get_ocr_executor(), _ocr_and_extract, source_path, pages_extracted, pages
                 )
             except Exception as exc:
-                recognition_failed = True
+                limitations.append(TEXT_RECOGNITION_FAILED)
                 logging.getLogger(__name__).warning(
                     "ocrmypdf could not read pages of %s: %s", source_path, exc
                 )
             else:
                 _merge_recognized_pages(read, recognized)
-                gained = len(read.unread_pages) < len(unread_pages)
-                adapter_tags.append("pdf:ocr_applied" if gained else "pdf:ocr_no_text")
+                recognized_beside_text = len(read.unread_pages) < len(unread_pages)
+                adapter_tags.append(
+                    "pdf:ocr_applied" if recognized_beside_text else "pdf:ocr_no_text"
+                )
                 unread_pages = read.unread_pages
                 full_text = text_of(read)
 
@@ -709,9 +712,8 @@ class PdfAdapter(SourceAdapter):
             "page_count": page_count,
             "pages_extracted": pages_extracted,
             "has_outline": bool(read.outline),
-            # The limitations name the unread pages either way. This says that
-            # reading the file again could still give their text.
-            "recognition_failed": recognition_failed,
+            # Text a reading older than 0.10.0 does not hold; a full scan's always did.
+            "recognized_beside_text": recognized_beside_text,
         }
         if adapter_tags:
             metadata["adapter_tags"] = adapter_tags

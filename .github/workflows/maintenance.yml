@@ -293,10 +293,17 @@ jobs:
             az containerapp job execution show \
               --name "$MAINTENANCE_JOB" --resource-group "$RESOURCE_GROUP_NAME" \
               --job-execution-name "$EXECUTION" --output json || true
-            echo "console logs (absent when no container started):"
-            az containerapp job logs show \
-              --name "$MAINTENANCE_JOB" --resource-group "$RESOURCE_GROUP_NAME" \
-              --execution "$EXECUTION" --container maintenance --tail 100 || true
+            case "$COMMAND" in
+              recompute|source_baseline)
+                # These name documents and end failed in ordinary use, and this
+                # log can be public.
+                echo "console output is not copied here; docs/process/azure-deployment.md says how to read it" ;;
+              *)
+                echo "console logs (absent when no container started):"
+                az containerapp job logs show \
+                  --name "$MAINTENANCE_JOB" --resource-group "$RESOURCE_GROUP_NAME" \
+                  --execution "$EXECUTION" --container maintenance --tail 100 || true ;;
+            esac
             az config set extension.use_dynamic_install=yes_without_prompt --only-show-errors || true
             LOG_CUSTOMER_ID="$(az deployment sub show --name "$ENVIRONMENT_NAME" \
               --query properties.outputs.logAnalyticsCustomerId.value -o tsv || true)"

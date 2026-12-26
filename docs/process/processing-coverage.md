@@ -30,7 +30,9 @@ for slides past the configured limit. A PDF has `form_values_not_extracted`,
 `annotations_not_extracted`, `max_pages`, for pages past the configured limit, and an
 entry that names by number the pages that hold content and gave no text, as in
 `pages_without_text: 2, 5-7`; a list that would not fit ends with how many more there
-are. What an adapter leaves out by rule, listed in its module, is not reported.
+are. `text_recognition_failed` beside it says that recognizing those pages failed, so
+another attempt may still read them; a bulk recompute selects such a document whatever
+its reader version. What an adapter leaves out by rule, listed in its module, is not reported.
 
 `begin_processing_attempt` increments a durable document fence without changing served
 artifacts or their dimension generations. `publish_processing` checks that fence under

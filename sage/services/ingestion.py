@@ -114,6 +114,7 @@ from sage.models.abstraction_evidence import reserve_generation
 from sage.models.coverage import (
     EMPTY_READABLE_PROJECTION,
     MEDIA_RECORDING,
+    TEXT_RECOGNITION_FAILED,
     CoverageDimension,
     ProcessingIdentity,
     canonical_configuration_hash,
@@ -5233,7 +5234,7 @@ class IngestionService:
                     )
             guard = {}
             if only_if_changed:
-                if projection.metadata.get("recognition_failed"):
+                if TEXT_RECOGNITION_FAILED in projection.projection_limitations:
                     # Recording this reader's version would end the search for
                     # documents whose pages it has yet to read.
                     return {"status": "recognition_failed", "document_id": document_id}
@@ -5270,6 +5271,8 @@ class IngestionService:
                     settled
                     and comparison == "same"
                     and gaps.issubset(coverage.projection.limitations)
+                    # Only a new publication clears it, even when no text was gained.
+                    and TEXT_RECOGNITION_FAILED not in coverage.projection.limitations
                     and "abstract_not_regenerated_allowance_spent"
                     not in coverage.abstraction_evidence.limitations
                     and _LOST_VECTOR_LIMITATIONS.isdisjoint(coverage.passage_embeddings.limitations)
@@ -6650,8 +6653,11 @@ class IngestionService:
         was, since its passages are still not what the adapter writes. It is
         recorded as well, so a later run does not examine it again with the
         same adapter -- except where the read failed for a reason of the moment
-        rather than of the recorded path (see ``_is_momentary_read_fault``),
-        which a later run may not meet.
+        rather than of the recorded path (see ``_is_momentary_read_fault``), or
+        text recognition failed, which a later run may not meet.
+
+        A PDF whose scanned pages recognition now reads beside its typed ones is
+        skipped too: the abstract kept here would not describe the added text.
 
         The migration excludes pipeline work, so only a metadata stamp can reach
         the document meanwhile; the passages are read and rewritten under the
@@ -6676,6 +6682,12 @@ class IngestionService:
                 record=reprojected.record,
             )
         adapter, projection = reprojected
+        if projection.metadata.get("recognized_beside_text"):
+            return await self._preamble_skipped(
+                document_id,
+                adapter.VERSION,
+                "recognition now reads more of its pages; recompute_pipeline indexes them",
+            )
         fresh = await _run_passage_work(lambda: self._chunk_projection(document_id, projection))
 
         async with self._locks.lock(document_id):
@@ -6737,8 +6749,11 @@ class IngestionService:
                 vault_source_store, storage_root, doc.source_path
             ) as project_path:
                 projection = await _run_projection(adapter, project_path, merged_config)
-                if projection.metadata.get("recognition_failed"):
-                    return _ReprojectionRefused(adapter.VERSION, "text recognition failed")
+                if TEXT_RECOGNITION_FAILED in projection.projection_limitations:
+                    # A later run may find recognition working.
+                    return _ReprojectionRefused(
+                        adapter.VERSION, "text recognition failed", record=False
+                    )
                 if canonicalize_sha256(projection.content_hash) == copies.expected(doc):
                     return adapter, projection
                 try:

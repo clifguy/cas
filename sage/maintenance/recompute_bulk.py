@@ -9,6 +9,7 @@ from sage.api.errors import (
 )
 from sage.maintenance import reabstract_bulk as sweep
 from sage.models.abstraction_evidence import reprocessing_reason
+from sage.models.coverage import TEXT_RECOGNITION_FAILED
 from sage.models.enums import TERMINAL_PIPELINE_STATUS_VALUES
 from sage.services.ingestion import _LOST_VECTOR_LIMITATIONS, _projected_before
 
@@ -44,6 +45,8 @@ def problems(doc) -> set[str]:
     issues = set(_LOST_VECTOR_LIMITATIONS.intersection(coverage.passage_embeddings.limitations))
     if SPENT in coverage.abstraction_evidence.limitations:
         issues.add(SPENT)
+    if TEXT_RECOGNITION_FAILED in coverage.projection.limitations:
+        issues.add(TEXT_RECOGNITION_FAILED)
     return issues
 
 
