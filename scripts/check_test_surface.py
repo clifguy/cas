@@ -195,7 +195,8 @@ KNOWN_TEST_REMOVALS: Final[dict[str, str]] = {
     "tests/sage/test_document_delivery_store_refusal.py::"
     "test_download_recipe_hash_refusal_is_typed": (
         "The recipe takes its digest and size from one read; "
-        "test_download_recipe_content_refusal_is_typed holds it"
+        "test_a_recipe_takes_its_digest_and_size_from_one_read and "
+        "test_download_recipe_content_refusal_is_typed hold it"
     ),
     "tests/sage/test_vault_source_binding_bytes.py::"
     "test_vsbb_029_retain_consumes_the_supplied_digest_rather_than_recomputing": (

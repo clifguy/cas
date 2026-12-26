@@ -14,12 +14,14 @@ import tempfile
 import threading
 from collections import namedtuple
 from datetime import datetime, timezone
+from pathlib import Path
 from types import SimpleNamespace
 
 import httpx
 import pytest
 
 import sage.mcp_init as mcp_init
+from sage.api._disposition import SourceResponse
 from sage.api.errors import (
     ContentTooLargeError,
     VaultSourceStoreRefusedError,
@@ -31,6 +33,7 @@ from sage.models.enums import PipelineStatus, SourceType
 from sage.models.schemas import Document
 from sage.services.documents import DocumentsService
 from sage.services.transfer import get_transfer_store, reset_transfer_store
+from sage.vault_source_binding import _SOURCE_CHUNK_BYTES, OpenedSource
 from tests.helpers.slow_library import HOLD, LIMIT, slow_library
 from tests.helpers.vault_source_selection import select_vault_source_binding
 
@@ -130,7 +133,21 @@ async def fetch(app, config, route):
 
 
 @pytest.fixture
-def deliver(app, documents, minimal_config, monkeypatch, tmp_path):
+def recipe(documents, monkeypatch):
+    async def mint():
+        config = mcp_init.get_stack_config().model_copy(
+            update={"transfer": StackTransferConfig(public_base_url="https://sage.example.org")}
+        )
+        with monkeypatch.context() as patch:
+            patch.setattr(mcp_init, "caller_local_filesystem_reachable", lambda: False)
+            patch.setattr(mcp_init, "get_stack_config", lambda: config)
+            return await documents.get_document_with_content(DOC, False, "/caller/out.md")
+
+    return mint
+
+
+@pytest.fixture
+def deliver(app, documents, minimal_config, recipe, tmp_path):
     async def run(how):
         if how in ROUTES:
             reply = await fetch(app, minimal_config, how)
@@ -144,15 +161,9 @@ def deliver(app, documents, minimal_config, monkeypatch, tmp_path):
             read = await documents.get_document_with_content(DOC, False, str(tmp_path / "out.md"))
             assert read.content_hash == digest(BODY)
             return got(read.content_size, (tmp_path / "out.md").read_bytes())
-        config = mcp_init.get_stack_config().model_copy(
-            update={"transfer": StackTransferConfig(public_base_url="https://sage.example.org")}
-        )
-        with monkeypatch.context() as patch:
-            patch.setattr(mcp_init, "caller_local_filesystem_reachable", lambda: False)
-            patch.setattr(mcp_init, "get_stack_config", lambda: config)
-            recipe = await documents.get_document_with_content(DOC, False, "/caller/out.md")
-        assert recipe.content_hash == digest(BODY)
-        return got(recipe.content_size, BODY)
+        minted = await recipe()
+        assert minted.content_hash == digest(BODY)
+        return got(minted.content_size, BODY)
 
     return run
 
@@ -166,6 +177,28 @@ async def test_the_size_is_that_of_the_bytes_delivered(how, stated, library, del
     library.stated = STATED[stated]
     assert await deliver(how) == WHOLE
     assert library.replies == 0
+
+
+async def test_a_recipe_takes_its_digest_and_size_from_one_read(library, recipe):
+    reads = []
+
+    def longer_each_time(body):
+        reads.append(body + b"x" * len(reads))
+        return library.whole(reads[-1])
+
+    library.reply = longer_each_time
+    minted = await recipe()
+    assert (minted.content_size, minted.content_hash) == (len(reads[0]), digest(reads[0]))
+
+
+@pytest.mark.parametrize("headers", [None, {}], ids=["sized", "counted"])
+def test_a_file_is_sent_in_bounded_chunks(headers, library, minimal_config):
+    library.reply = lambda body: library.whole(body, headers=headers)
+    store = mcp_init.resolve_stack_vault_source_store(None)
+    with store.open_source(minimal_config.vault.id, Path("unused"), PATH) as source:
+        chunks = list(source)
+    assert b"".join(chunks) == BODY
+    assert max(map(len, chunks)) <= _SOURCE_CHUNK_BYTES
 
 
 @pytest.mark.parametrize("how", DELIVERIES)
@@ -197,10 +230,20 @@ UNSIZED = {
 
 @pytest.mark.parametrize("how", [*ROUTES, "inline"])
 @pytest.mark.parametrize("unsized", UNSIZED)
-async def test_a_reply_that_does_not_say_its_size_is_counted_first(how, unsized, library, deliver):
+async def test_a_reply_that_does_not_say_its_size_is_counted_first(
+    how, unsized, library, deliver, monkeypatch
+):
+    copies, make = [], tempfile.TemporaryFile
+
+    def kept(*args, **kwargs):
+        copies.append(make(*args, **kwargs))
+        return copies[-1]
+
+    monkeypatch.setattr(tempfile, "TemporaryFile", kept)
     library.reply = lambda body: UNSIZED[unsized](library, body)
     assert await deliver(how) == WHOLE
     assert library.replies == 0
+    assert [copy.closed for copy in copies] == [True]
 
 
 def refuse_to_connect(library, body):
@@ -282,6 +325,8 @@ async def test_more_bytes_than_stated_are_held_to_the_inline_limit(library, docu
     with pytest.raises(ContentTooLargeError) as refused:
         await documents.get_document_with_content(DOC, True, None)
     assert refused.value.detail["size_bytes"] == 11
+    monkeypatch.setenv("SAGE_MAX_INLINE_CONTENT_BYTES", "11")
+    assert (await documents.get_document_with_content(DOC, True, None)).content_size == 11
 
 
 @pytest.mark.parametrize("route", ROUTES)
@@ -345,7 +390,10 @@ async def test_a_client_that_leaves_frees_the_connection(
     assert library.replies == 0
 
 
-async def test_a_caller_cancelled_while_the_file_opens_frees_the_connection(library, documents):
+@pytest.mark.parametrize("route", ROUTES)
+async def test_a_caller_cancelled_while_the_file_opens_frees_the_connection(
+    route, library, app, minimal_config
+):
     reached, release = threading.Event(), threading.Event()
 
     def held(body):
@@ -355,7 +403,7 @@ async def test_a_caller_cancelled_while_the_file_opens_frees_the_connection(libr
         return reply
 
     library.reply = held
-    read = asyncio.create_task(documents.get_document_content(DOC))
+    read = asyncio.create_task(fetch(app, minimal_config, route))
     try:
         assert await asyncio.to_thread(reached.wait, LIMIT)
         read.cancel()
@@ -366,6 +414,14 @@ async def test_a_caller_cancelled_while_the_file_opens_frees_the_connection(libr
     with pytest.raises(asyncio.CancelledError):
         await read
     assert library.replies == 0
+
+
+def test_a_response_that_cannot_be_built_closes_its_source():
+    closed = []
+    source = OpenedSource(1, iter([b"x"]), lambda: closed.append(True))
+    with pytest.raises(TypeError):
+        SourceResponse(source, filename=None, media_type="text/plain")
+    assert closed == [True]
 
 
 @pytest.mark.parametrize(

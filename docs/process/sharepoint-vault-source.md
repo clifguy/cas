@@ -403,8 +403,9 @@ are stored minutes before they are audited, so a mismatch on one of them is not
 explained by this and is worth investigating.
 
 The same library may state a size of zero, or an old size, in an Office file's
-metadata until the file's content is read. SAGE does not use that figure: every
-delivery is sized from the content it sends.
+metadata until the file's content is read. No delivery uses that figure: each is
+sized from the content it sends. The source manifest a hosted vault deletion archives
+does record it, so a size there can be wrong.
 
 `source_audit` runs `verify_vault_source_files` (`POST
 .../maintenance/verify-source-files`, `check_hashes=true`, `document_ids` set to the

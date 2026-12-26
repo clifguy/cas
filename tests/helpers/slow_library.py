@@ -29,8 +29,8 @@ class _Body(httpx.SyncByteStream):
         library.replies += 1
 
     def __iter__(self):
-        for start in range(0, len(self.content), 50_000):
-            yield self.content[start : start + 50_000]
+        for start in range(0, len(self.content), 100_000):
+            yield self.content[start : start + 100_000]
         if self.fault:
             raise self.fault
 
@@ -47,12 +47,13 @@ class SlowLibrary:
     what is stored, as a library that rewrites files does. ``stated`` replaces the size
     in a file's metadata, which such a library may not know until the file is read, and
     ``reply`` answers a content request in place of the whole file. ``replies`` counts
-    the content replies still open.
+    the content replies still open; ``opened`` keeps every opened source, so that one
+    nobody closes is not closed by being collected.
     """
 
     def __init__(self):
         self.stated = self.reply = None
-        self.replies = 0
+        self.replies, self.opened = 0, []
         self.items, self.delay = {}, 0.0
         self.begun, self.seen = Counter(), Counter()
         self.stamp = b""
@@ -105,6 +106,13 @@ def slow_library(monkeypatch):
         http_client=httpx.Client(transport=httpx.MockTransport(library)),
         sleep=lambda seconds: None,
     )
+    open_source = client.open_source_bytes
+
+    def kept(*args):
+        library.opened.append(open_source(*args))
+        return library.opened[-1]
+
+    client.open_source_bytes = kept
     store = wrap_vault_source_store(
         DocumentStoreVaultSourceStore(StackDocumentStoreConfig(), client=client)
     )
