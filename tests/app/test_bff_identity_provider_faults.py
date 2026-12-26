@@ -1,7 +1,10 @@
 """Only a refusal of the user's own sign-in is reported as a lapsed one."""
 
 import base64
+import contextlib
 import json
+import time
+from types import SimpleNamespace
 
 import httpx
 import msal
@@ -11,7 +14,7 @@ import requests
 from app.backend.auth.oidc import MsalOidcService
 from app.backend.auth.sage_client import DelegatedSageClient
 from app.backend.transport import HttpSageTransport
-from tests.helpers.bff_session import SESSION_ID, auth_app, bff_settings
+from tests.helpers.bff_session import SESSION_ID, auth_app, bff_settings, live_session
 
 AUTHORITY = "https://login.microsoftonline.com/t"
 _LAPSED = (401, "auth_required")
@@ -27,8 +30,9 @@ _DISCOVERED = {
 class _Reply:
     headers: dict = {}
 
-    def __init__(self, status, body):
+    def __init__(self, status, body, headers=None):
         self.status_code = status
+        self.headers = headers or {}
         self.text = body if isinstance(body, str) else json.dumps(body)
 
 
@@ -37,6 +41,7 @@ class _Provider:
 
     def __init__(self, token_reply, discovery_reply=None):
         self.posts = 0
+        self.redeemed = []
         self._token_reply = token_reply
         self._discovery_reply = discovery_reply
 
@@ -45,6 +50,7 @@ class _Provider:
 
     def post(self, url, **kwargs):
         self.posts += 1
+        self.redeemed.append(kwargs["data"]["refresh_token"])
         if isinstance(self._token_reply, Exception):
             raise self._token_reply
         return self._token_reply
@@ -57,9 +63,8 @@ def _part(value):
     return base64.urlsafe_b64encode(json.dumps(value).encode()).decode().rstrip("=")
 
 
-def _expired_cache():
-
-    claims = {"oid": "u", "sub": "u", "iss": "i", "aud": "c", "exp": 9999999999}
+def _expired_cache(user="u", refresh_token="refresh"):  # noqa: S107 -- synthetic token
+    claims = {"oid": user, "sub": user, "iss": "i", "aud": "c", "exp": 9999999999}
     scope = bff_settings().sage_scope
     cache = msal.SerializableTokenCache()
     cache.add(
@@ -72,8 +77,8 @@ def _expired_cache():
                 "access_token": "old",
                 "expires_in": 1,
                 "scope": scope,
-                "refresh_token": "refresh",
-                "client_info": _part({"uid": "u", "utid": "t"}),
+                "refresh_token": refresh_token,
+                "client_info": _part({"uid": user, "utid": "t"}),
                 "id_token": f"x.{_part(claims)}.y",
             },
         }
@@ -252,3 +257,237 @@ async def _check_recovery(invalid_fields):
         cached = await client.post("/sage_vaults/v/documents:batch", content=b"body")
         assert cached.status_code == 200
         assert len(sent) == 2 and provider.posts == 2
+
+
+class _Clock:
+    """The time the library sees; everything else keeps the real one."""
+
+    def __init__(self):
+        self.ahead = 0
+
+    def time(self):
+        return time.time() + self.ahead
+
+    def __getattr__(self, name):
+        return getattr(time, name)
+
+
+@pytest.fixture
+def clock(monkeypatch):
+    clock = _Clock()
+    for module in ("application", "token_cache", "individual_cache"):
+        monkeypatch.setattr(f"msal.{module}.time", clock)
+    return clock
+
+
+def _grant(access_token, *, user="u", **fields):
+    return _Reply(
+        200,
+        {
+            "access_token": access_token,
+            "expires_in": 3600,
+            "token_type": "Bearer",
+            "client_info": _part({"uid": user, "utid": "t"}),
+            **fields,
+        },
+    )
+
+
+@contextlib.asynccontextmanager
+async def _web(provider, caches=None):
+    """The web backend over real MSAL, with one signed-in session for each cache."""
+    app = await auth_app(with_session=False)
+    store = app.state.bff_auth.store
+    for session_id, cache in (caches or {SESSION_ID: _expired_cache()}).items():
+        session = live_session()
+        session.session_id, session.token_cache = session_id, cache
+        await store.create_session(session)
+    sent, reads = [], []
+
+    async def sage_app(request):
+        sent.append((request.headers["Authorization"], await request.aread()))
+        return httpx.Response(200, json={})
+
+    async def body():
+        reads.append(True)
+        yield b"payload"
+
+    async with (
+        httpx.AsyncClient(
+            transport=httpx.MockTransport(sage_app), base_url="http://sage.test"
+        ) as sage,
+        httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app, raise_app_exceptions=False),
+            base_url="http://bff.test",
+        ) as client,
+    ):
+        oidc = MsalOidcService(bff_settings(), http_client=provider)
+        app.state.sage_transport = HttpSageTransport(
+            DelegatedSageClient("http://sage.test", oidc, client=sage, store=store)
+        )
+
+        async def call(method="GET", session_id=SESSION_ID):
+            headers = {"Cookie": f"{bff_settings().session_cookie_name}={session_id}"}
+            if method == "GET":
+                return await client.get("/sage_vaults", headers=headers)
+            path = "/sage_vaults/v/documents:batch"
+            return await client.post(path, content=body(), headers=headers)
+
+        async def saved(session_id=SESSION_ID):
+            return (await store.get_session(session_id)).token_cache
+
+        yield SimpleNamespace(call=call, saved=saved, sent=sent, reads=reads)
+
+
+def _answer(response):
+    return response.status_code, response.json().get("code")
+
+
+@pytest.mark.parametrize(
+    ("fault", "remembered"),
+    [
+        (_Reply(429, {"error": "temporarily_unavailable"}, {"Retry-After": "60"}), True),
+        (_Reply(503, "<html>busy</html>", {"Retry-After": "60"}), True),
+        (_Reply(403, "<html>busy</html>", {"Retry-After": "60"}), True),
+        (_grant("renewed", refresh_token=None), False),
+        (requests.ConnectionError("no route"), False),
+    ],
+    ids=["429", "503-html", "403-html", "bad-rotation", "connect"],
+)
+async def test_a_session_recovers_from_a_fault_and_renews_again(clock, caplog, fault, remembered):
+    provider = _Provider(fault)
+    original = _expired_cache()
+    async with _web(provider, {SESSION_ID: original}) as web:
+        assert _answer(await web.call()) == _UNAVAILABLE
+        assert _answer(await web.call("POST")) == _UNAVAILABLE
+        assert provider.posts == (1 if remembered else 2)
+        assert (web.sent, web.reads) == ([], [])
+        assert await web.saved() == original
+
+        clock.ahead += 61
+        provider._token_reply = _grant("second", refresh_token="rotated-1")
+        assert (await web.call()).status_code == 200
+        posts = provider.posts
+        assert (await web.call("POST")).status_code == 200
+        assert provider.posts == posts
+        assert web.sent == [("Bearer second", b""), ("Bearer second", b"payload")]
+
+        clock.ahead += 3601
+        provider._token_reply = _grant("third", refresh_token="rotated-2")
+        assert (await web.call("POST")).status_code == 200
+        assert provider.posts == posts + 1
+        assert provider.redeemed[-2:] == ["refresh", "rotated-1"]
+        assert web.sent[-1] == ("Bearer third", b"payload")
+    assert "<html>busy</html>" not in caplog.text
+    assert not [t for t in ("second", "third", "rotated-1", "rotated-2") if t in caplog.text]
+
+
+async def test_a_renewal_without_rotation_keeps_the_refresh_token(clock):
+    provider = _Provider(_grant("second"))
+    async with _web(provider) as web:
+        assert (await web.call()).status_code == 200
+        clock.ahead += 3601
+        provider._token_reply = _grant("third")
+        assert (await web.call()).status_code == 200
+        assert provider.redeemed == ["refresh", "refresh"]
+        assert [bearer for bearer, _ in web.sent] == ["Bearer second", "Bearer third"]
+
+
+async def test_a_grant_too_short_to_cache_is_used_and_renewed(clock):
+    provider = _Provider(_grant("second", expires_in=60, refresh_token="rotated-1"))
+    async with _web(provider) as web:
+        assert (await web.call()).status_code == 200
+        provider._token_reply = _grant("third", expires_in="3600", refresh_token="rotated-2")
+        assert (await web.call()).status_code == 200
+        assert (await web.call()).status_code == 200
+        assert provider.redeemed == ["refresh", "rotated-1"]
+        assert [bearer for bearer, _ in web.sent] == ["Bearer second", *["Bearer third"] * 2]
+
+
+_BEYOND_A_CLOCK = 10**400
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [
+        {"expires_in": None},
+        {"expires_in": "3600.5"},
+        {"expires_in": float("inf")},
+        {"expires_in": _BEYOND_A_CLOCK},
+        {"expires_in": str(_BEYOND_A_CLOCK)},
+        {"expires_in": None, "expires_on": 1},
+        {"ext_expires_in": float("inf")},
+        {"refresh_in": _BEYOND_A_CLOCK},
+        {"client_info": "!"},
+        {"client_info": None},
+        {"scope": None},
+        {"id_token": f"x.{_part({'sub': 'u', 'aud': 'other', 'exp': 9999999999})}.y"},
+    ],
+    ids=lambda fields: "-".join(f"{k}={str(v)[:8]}" for k, v in fields.items()),
+)
+async def test_an_unreadable_optional_field_does_not_end_the_session(fields):
+    await _check_recovery(fields)
+
+
+async def test_an_unreadable_expiry_time_does_not_end_the_session(clock):
+    reply = _grant("renewed", expires_on=_BEYOND_A_CLOCK)
+    body = json.loads(reply.text)
+    del body["expires_in"]
+    provider = _Provider(_Reply(200, body))
+    async with _web(provider) as web:
+        assert _answer(await web.call()) == _UNAVAILABLE
+        provider._token_reply = _grant("second")
+        assert (await web.call()).status_code == 200
+
+
+@pytest.mark.parametrize(
+    "fault",
+    [
+        _Reply(503, "<html>busy</html>"),
+        _Reply(503, {"error": "temporarily_unavailable"}),
+        _Reply(500, {"error": "invalid_grant"}),
+        _Reply(429, {}),
+        _Reply(200, {}),
+        requests.Timeout("slow"),
+    ],
+    ids=["503-html", "503", "500-invalid-grant", "429", "empty", "timeout"],
+)
+async def test_an_early_renewal_that_fails_leaves_the_current_token_in_use(clock, fault):
+    provider = _Provider(_grant("second", refresh_in=1800, refresh_token="rotated-1"))
+    async with _web(provider) as web:
+        assert (await web.call()).status_code == 200
+        # Past the time to renew early, well before the token expires.
+        clock.ahead += 1900
+        provider._token_reply = fault
+        assert (await web.call()).status_code == 200
+        assert provider.posts == 2
+        assert (await web.call("POST")).status_code == 200
+        if getattr(fault, "status_code", 0) >= 429:
+            assert provider.posts == 2
+        assert {bearer for bearer, _ in web.sent} == {"Bearer second"}
+
+        clock.ahead += 1800
+        assert _answer(await web.call()) == _UNAVAILABLE
+        assert len(web.sent) == 3
+
+        clock.ahead += 61
+        provider._token_reply = _grant("third")
+        assert (await web.call()).status_code == 200
+        assert provider.redeemed[-1] == "rotated-1"
+
+
+async def test_one_session_s_fault_does_not_reach_another(clock):
+    provider = _Provider(_Reply(429, {}, {"Retry-After": "60"}))
+    other = "sid-2"
+    caches = {SESSION_ID: _expired_cache(), other: _expired_cache("v", "refresh-v")}
+    async with _web(provider, caches) as web:
+        assert _answer(await web.call()) == _UNAVAILABLE
+        provider._token_reply = _grant("second-v", user="v", refresh_token="rotated-v")
+        assert (await web.call(session_id=other)).status_code == 200
+        assert (await web.call(session_id=other)).status_code == 200
+        assert _answer(await web.call()) == _UNAVAILABLE
+        assert provider.redeemed == ["refresh", "refresh-v"]
+        assert {bearer for bearer, _ in web.sent} == {"Bearer second-v"}
+        assert await web.saved() == caches[SESSION_ID]
+        kept = json.loads(await web.saved(other))
+        assert [item["secret"] for item in kept["RefreshToken"].values()] == ["rotated-v"]
