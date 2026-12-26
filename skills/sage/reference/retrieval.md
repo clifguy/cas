@@ -118,11 +118,13 @@ vault route) or its supported download recipe. Do not decode a projection as DOC
 PDF, PPTX or XLSX. Verify actual binary bytes against `stored_content_hash`, or against
 `source_content_hash` where the stored hash is null; success on Markdown establishes
 nothing about binary retrieval. `source_content_hash` identifies the bytes delivered at
-ingest and `stored_content_hash` the retained copy. They differ where the source
-binding rewrites the copy at rest, as SharePoint does for DOCX, PPTX and XLSX, so a
-download that matches the stored hash but not the source hash is not an integrity
-failure. MCP and REST delivery shapes may differ. Discover the route from the served
-contract, not this example.
+ingest and `stored_content_hash` the retained copy. SharePoint may later rewrite Office
+metadata. If the download differs from the as-stored digest, use
+`verify_vault_source_files` with hashes enabled for that document. A healthy
+file counted in `rewritten_by_store` matched the package fingerprint. This
+does not establish byte identity. MCP and REST delivery shapes may differ.
+Discover the route from the served contract. Never invent a REST path or assume
+text delivery works for binary retrieval.
 
 Facet counts establish observed vocabulary, not schema or uniqueness. Free-form tags
 can exceed result limits: narrow the query and label the vocabulary slice. Under

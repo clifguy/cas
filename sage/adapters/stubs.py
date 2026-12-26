@@ -1226,6 +1226,7 @@ class StubGraphStore(GraphStore):
         self._processing_stages: dict[str, str | None] = {}
         # Held beside the documents, as the durable store holds it in a column
         # the Document model does not carry.
+        self._retained_packages: dict[str, dict] = {}
         self._reprojection_skips: dict[str, tuple[str | None, str]] = {}
         self._passage_division_examined: dict[str, str] = {}
         self._edges: dict[str, Edge] = {}
@@ -1596,6 +1597,17 @@ class StubGraphStore(GraphStore):
             and re.search(NON_CANONICAL_SOURCE_PATH_PATTERN, doc.source_path)
         }
 
+    async def record_retained_package(self, document_id: str, entry: dict) -> bool:
+        doc = self._docs.get(document_id)
+        if not doc or (doc.stored_content_hash or doc.source_content_hash) != entry["stored_hash"]:
+            return False
+        self._retained_packages[document_id] = entry.copy()
+        return True
+
+    async def retained_package(self, document_id: str) -> dict | None:
+        entry = self._retained_packages.get(document_id)
+        return entry.copy() if entry and document_id in self._docs else None
+
     async def record_reprojection_skip(
         self, document_id: str, adapter_version: str | None, reason: str
     ) -> None:
@@ -1624,6 +1636,7 @@ class StubGraphStore(GraphStore):
         self._reprojection_skips.pop(document_id, None)
 
     async def remove_document(self, document_id: str) -> None:
+        self._retained_packages.pop(document_id, None)
         self._docs.pop(document_id, None)
         self._processing_stages.pop(document_id, None)
         self._edges = {

@@ -1808,6 +1808,14 @@ class GraphStore(ABC):
         """
 
     @abstractmethod
+    async def record_retained_package(self, document_id: str, entry: dict) -> bool:
+        """Save evidence only if the stored digest still matches."""
+
+    @abstractmethod
+    async def retained_package(self, document_id: str) -> dict | None:
+        """Read the retained Office package evidence, if any."""
+
+    @abstractmethod
     async def record_reprojection_skip(
         self, document_id: str, adapter_version: str | None, reason: str
     ) -> None:

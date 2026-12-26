@@ -1306,12 +1306,10 @@ paths:
         mode) for targeted content extraction or export_projection for
         file-based inspection. Reports `pipeline_status` cheaply, so it is
         the endpoint a caller waits on for a terminal status after an async
-        ingest call. Its bytes are the retained copy: they match
-        `stored_content_hash` (if null, `source_content_hash`), which differs
-        from `source_content_hash` (the bytes ingested) where the source
-        binding rewrites the copy at rest, as a document store can for
-        Office formats; a copy kept verbatim, as text formats are, carries
-        equal hashes.
+        ingest call. When unchanged since storage, they match
+        `stored_content_hash` (if null, `source_content_hash`). This differs from
+        `source_content_hash` (the bytes ingested) where the binding rewrites the copy at rest.
+        Audit later Office rewrites with hashes enabled.
         `read_projection` is the cheaper, lossy text read.
 
 
@@ -3704,11 +3702,11 @@ paths:
         `Content-Type`, an `attachment` `Content-Disposition`,
         `X-Content-Type-Options: nosniff` and `Content-Security-Policy:
         sandbox`, so a browser saves the bytes rather than rendering them as
-        a page of the serving origin. The streamed bytes are the retained copy
-        and match `stored_content_hash` (if null, `source_content_hash`),
-        which differs from `source_content_hash` (the bytes ingested) where
-        the source binding rewrites the copy at rest; a copy kept verbatim,
-        as text formats are, carries equal hashes.
+        a page of the serving origin. The streamed bytes are the retained copy.
+        When unchanged since storage, they match `stored_content_hash` (if null,
+        `source_content_hash`), which differs from `source_content_hash` (the
+        bytes ingested) where the source binding rewrites the copy at rest.
+        Audit later Office metadata rewrites with hash checks enabled.
       tags: [Document Metadata]
       parameters:
         - $ref: "#/components/parameters/VaultId"
@@ -4225,18 +4223,8 @@ paths:
       operationId: verify_vault_source_files
       summary: Audit that every document's backing source file is present.
       description: >-
-        Walks every document in the vault and verifies that its
-        ``source_path`` resolves to an existing file under the vault
-        storage root. Returns a SourceFileIntegrityReport whose
-        ``entries`` enumerate documents whose source file is missing
-        (``missing``), whose recorded path is a link rather than the
-        retained copy (``symlinked``), whose recorded path resolves
-        outside the vault's source tree (``out_of_root``), or, when
-        ``check_hashes`` is set, present but no longer hashing to the
-        digest recorded for the retained copy -- ``stored_content_hash``,
-        or ``source_content_hash`` when that is null (``hash_mismatch``).
-        Documents with an intact source file are absent from the report.
-        Read-only.
+        Checks each ``source_path`` under the vault storage root. Returns a
+        SourceFileIntegrityReport with ``entries`` for problems only. Read-only.
 
 
         A recorded path that is a link rather than the retained copy surfaces
@@ -4247,8 +4235,9 @@ paths:
         link is removed or the path re-pointed.
 
 
-        This is an integrity check on the stored copy, not a provenance
-        check.
+        With ``check_hashes``, a digest mismatch is ``hash_mismatch`` unless an Office
+        package matches its stored fingerprint. Such rewrites count as healthy.
+        This checks stored copy integrity, not provenance.
 
 
         Audits the vault-local source files (the ``imports/`` copies that
@@ -5688,7 +5677,8 @@ components:
             `source_content_hash` when it is null. Null identifies a document
             ingested before the two hashes were recorded separately; for those
             the provenance hash is the as-stored hash and the delivered-byte
-            hash is unrecoverable.
+            hash is unrecoverable. Later Office metadata rewrites can differ
+            from this digest. The audit also checks the package fingerprint.
         adapter_version:
           type: string
           description: >-
@@ -8706,7 +8696,8 @@ components:
               description: >-
                 SHA-256 of the delivered bytes, which are the retained
                 copy: compare it with `stored_content_hash` (if null,
-                `source_content_hash`). Populated only when the request
+                `source_content_hash`). Audit later Office rewrites with
+                hash checking enabled. Populated only when the request
                 specified `write_to_path`, for caller-side verification of
                 the written file.
             written_to:
@@ -10599,7 +10590,9 @@ components:
           description: >-
             Counts keyed by `healthy`, `missing`, `hash_mismatch`,
             `symlinked`, and `out_of_root`, over the documents inspected. The
-            five values sum to total_documents_checked.
+            five values sum to total_documents_checked. An additional count,
+            `rewritten_by_store`, is the subset of healthy files matched by
+            package fingerprint, zero without hash checks.
         entries:
           type: array
           items:

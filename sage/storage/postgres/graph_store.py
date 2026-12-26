@@ -2200,6 +2200,21 @@ class PostgresGraphStore(GraphStore):
             )
             return {row["id"]: row["source_path"] for row in rows}
 
+    async def record_retained_package(self, document_id: str, entry: dict) -> bool:
+        return bool(
+            await self._execute(
+                "UPDATE documents SET retained_package = %s WHERE id = %s "
+                "AND COALESCE(stored_content_hash, source_content_hash) = %s",
+                (Jsonb(entry), document_id, entry["stored_hash"]),
+            )
+        )
+
+    async def retained_package(self, document_id: str) -> dict | None:
+        rows = await self._fetch_rows(
+            "SELECT retained_package FROM documents WHERE id = %s", (document_id,)
+        )
+        return rows[0]["retained_package"] if rows else None
+
     async def record_reprojection_skip(
         self, document_id: str, adapter_version: str | None, reason: str
     ) -> None:

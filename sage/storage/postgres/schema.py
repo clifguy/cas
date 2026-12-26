@@ -184,6 +184,7 @@ CREATE TABLE IF NOT EXISTS documents (
     pipeline_error text,
     tier3_metadata jsonb,
     adapter_config jsonb,
+    retained_package jsonb,
     reprojection_skipped jsonb,
     passage_division_examined text,
     metadata_confirmed boolean NOT NULL DEFAULT false,
@@ -614,6 +615,7 @@ ADDITIVE_COLUMNS: tuple[str, ...] = (
     # which is every document until a re-projection is refused, so an existing
     # vault needs no backfill. Kept apart from ``adapter_version``, which states
     # whose output the passages are and so cannot record a failed attempt.
+    "ALTER TABLE documents ADD COLUMN IF NOT EXISTS retained_package jsonb;",
     "ALTER TABLE documents ADD COLUMN IF NOT EXISTS reprojection_skipped jsonb;",
     # The embedder identity, division rule and content hash under which a
     # document's stored passages were last examined for division under the
