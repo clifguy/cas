@@ -352,11 +352,16 @@ describe('Ingest view — hosted profile', () => {
     expect(screen.getByRole('button', { name: /Upload Selected/ })).toBeEnabled();
   });
 
-  it('E18: a refusal of the size by the server is given in plain words', async () => {
+  it.each([
+    [200 * 1024 * 1024, '200 MB'],
+    [524288, '512 KB'],
+    [1572864, '1,536 KB'],
+    [1025, '1,025 bytes'],
+  ] as const)('E18: a server refusal gives the limit of %i bytes in plain words', async (limit, label) => {
     const user = userEvent.setup();
     uploadBatchIngestMock.mockRejectedValue(
       new ApiError('batch_upload_too_large', 'The upload is over the limit of 209715200 bytes.', {
-        max_bytes: 200 * 1024 * 1024,
+        max_bytes: limit,
       }),
     );
     render(<TestWrapper vaultId="example_vault" vault={mockVault} />);
@@ -364,7 +369,7 @@ describe('Ingest view — hosted profile', () => {
     await user.click(await screen.findByRole('button', { name: /Upload Selected/ }));
     expect(await screen.findByText('Ingestion refused')).toBeInTheDocument();
     expect(screen.getByRole('alert')).toHaveTextContent(
-      'The upload is too large. One upload can hold 200 MB.',
+      `The upload is too large. One upload can hold ${label}.`,
     );
     expect(screen.getByRole('alert')).not.toHaveTextContent('209715200');
   });

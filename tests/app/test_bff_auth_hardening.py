@@ -614,7 +614,9 @@ def test_ah_012d_token_grant_carries_the_cache_only_when_it_changed(monkeypatch,
     monkeypatch.setattr(
         service,
         "_application",
-        lambda cache=None: _FakeMsalApplication(cache, changes_cache=changes_cache),
+        lambda cache=None, *, renewal_client: _FakeMsalApplication(
+            cache, changes_cache=changes_cache
+        ),
     )
     grant = service.acquire_sage_token("")
     assert grant.access_token == "fresh-token"

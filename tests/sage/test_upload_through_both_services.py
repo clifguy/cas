@@ -236,6 +236,18 @@ async def test_a_batch_over_the_ceiling_is_refused(
     assert (digests, staged) == ([], [])
 
 
+def _track_received(monkeypatch):
+    opened = []
+    make = formparsers.SpooledTemporaryFile
+
+    def kept(*args, **kwargs):
+        opened.append(make(*args, **kwargs))
+        return opened[-1]
+
+    monkeypatch.setattr(formparsers, "SpooledTemporaryFile", kept)
+    return opened
+
+
 async def test_a_refused_upload_leaves_no_received_file_open(
     batch_app,  # noqa: F811
     monkeypatch,
@@ -246,14 +258,7 @@ async def test_a_refused_upload_leaves_no_received_file_open(
     close can close them.
     """
     monkeypatch.setenv("SAGE_MAX_BATCH_UPLOAD_BYTES", str(MIB))
-    opened = []
-    make = formparsers.SpooledTemporaryFile
-
-    def kept(*args, **kwargs):
-        opened.append(make(*args, **kwargs))
-        return opened[-1]
-
-    monkeypatch.setattr(formparsers, "SpooledTemporaryFile", kept)
+    opened = _track_received(monkeypatch)
     sage_app, vault_id, _ = batch_app
     async with serve_uvicorn_on_this_loop(sage_app) as sage_url:
         response = await _post(sage_url, [600 * 1024] * 2, vault_id=vault_id, declare=False)
@@ -352,6 +357,7 @@ async def test_an_upload_cut_off_part_way_ingests_nothing(
     """The browser goes away in the middle of an upload; a part must not count."""
     monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
     sage_app, vault_id, _ = batch_app
+    opened = _track_received(monkeypatch)
     sent = 0
 
     async with serve_uvicorn_on_this_loop(sage_app) as sage_url:
@@ -369,6 +375,7 @@ async def test_an_upload_cut_off_part_way_ingests_nothing(
             with pytest.raises(ConnectionResetError):
                 await _post(url, [MIB, 2 * MIB], vault_id=vault_id, declare=declare, between=drop)
     # Both servers have finished every request they began.
+    assert opened and all(file.closed for file in opened)
     store = mcp_server._vaults[vault_id].graph_store
     docs, _ = await store.query_documents(limit=5, default_exclude_failed=False)
     assert docs == []

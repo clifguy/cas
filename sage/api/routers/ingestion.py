@@ -70,6 +70,9 @@ class _IngestionWireRoute(WireRoute):
             async def counted() -> Message:
                 nonlocal received
                 message = await request.receive()
+                if message["type"] == "http.disconnect":
+                    # Let the multipart parser close unfinished files as it unwinds.
+                    raise MultiPartException("The upload was interrupted.")
                 received += len(message.get("body", b""))
                 if received > ceiling:
                     # The parser closes the files it has received for an error of

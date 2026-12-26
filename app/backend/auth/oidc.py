@@ -21,6 +21,7 @@ process rather than once per call.
 
 from __future__ import annotations
 
+import json
 import logging
 from dataclasses import dataclass
 from typing import Any, Protocol
@@ -90,6 +91,45 @@ class OidcService(Protocol):
     def acquire_sage_token(self, token_cache: str) -> TokenGrant: ...
 
 
+def _usable_token(value: Any) -> bool:
+    return (
+        isinstance(value, str)
+        and bool(value)
+        and value.isascii()
+        and value.isprintable()
+        and " " not in value
+    )
+
+
+class _RenewalHttpClient:
+    """Check token replies before MSAL can discard an empty object or log a body."""
+
+    def __init__(self, client: Any) -> None:
+        self._client = client
+
+    def get(self, *args: Any, **kwargs: Any) -> Any:
+        return self._client.get(*args, **kwargs)
+
+    def post(self, *args: Any, **kwargs: Any) -> Any:
+        response = self._client.post(*args, **kwargs)
+        payload = json.loads(response.text)
+        if not isinstance(payload, dict):
+            raise ValueError("Expected a token response object")
+        if response.status_code == 200:
+            if "error" in payload or not _usable_token(payload.get("access_token")):
+                raise ValueError("Invalid token response")
+        elif (
+            "access_token" in payload
+            or not isinstance(payload.get("error"), str)
+            or not payload["error"]
+        ):
+            raise ValueError("Invalid token error response")
+        return response
+
+    def close(self) -> None:
+        self._client.close()
+
+
 class MsalOidcService:
     """MSAL-backed :class:`OidcService` for a Microsoft Entra confidential client."""
 
@@ -100,7 +140,7 @@ class MsalOidcService:
         # discovery responses here, each entry expiring on its own schedule.
         self._http_cache: dict[str, Any] = {}
 
-    def _application(self, cache: Any = None) -> Any:
+    def _application(self, cache: Any = None, *, renewal_client: Any = None) -> Any:
         import msal
 
         return msal.ConfidentialClientApplication(
@@ -109,7 +149,7 @@ class MsalOidcService:
             client_credential=self._settings.client_secret,
             token_cache=cache,
             http_cache=self._http_cache,
-            http_client=self._http_client,
+            http_client=renewal_client if renewal_client is not None else self._http_client,
         )
 
     def begin_login(self, redirect_uri: str) -> LoginChallenge:
@@ -144,29 +184,47 @@ class MsalOidcService:
         """
         import msal
         from msal.exceptions import MsalError
-        from requests import RequestException
+        from requests import RequestException, Session, adapters
 
         cache = msal.SerializableTokenCache()
         if token_cache:
             cache.deserialize(token_cache)
+        client = self._http_client
+        if client is None:
+            client = Session()
+            # Preserve the connection retry used by MSAL's default requests session.
+            client.mount("https://", adapters.HTTPAdapter(max_retries=1))
         try:
-            application = self._application(cache=cache)
+            application = self._application(cache=cache, renewal_client=_RenewalHttpClient(client))
             accounts = application.get_accounts()
             result = None
             if accounts:
                 result = application.acquire_token_silent_with_error(
                     [self._settings.sage_scope], account=accounts[0]
                 )
-        except (RequestException, MsalError, ValueError, KeyError, RuntimeError) as exc:
-            # The library raises for a failed connection, a 5xx, an answer that is
-            # not JSON and a discovery that did not succeed or is incomplete; an
-            # error the token endpoint reports is returned.
+        except (
+            RequestException,
+            MsalError,
+            ValueError,
+            KeyError,
+            RuntimeError,
+            TypeError,
+            AttributeError,
+        ) as exc:
+            # Discovery and token parsing can fail before MSAL returns a result.
             logger.warning("Identity provider unavailable: %s", type(exc).__name__)
             raise IdentityProviderUnavailableError(
                 "the identity provider could not be reached"
             ) from exc
+        finally:
+            if self._http_client is None:
+                client.close()
         if result is None:
             raise AuthError("could not acquire a delegated SAGE token from the session")
+        if not isinstance(result, dict) or (
+            "access_token" in result and not _usable_token(result["access_token"])
+        ):
+            raise IdentityProviderUnavailableError("invalid delegated token response")
         if "access_token" not in result:
             error = result.get("error")
             if error in _SIGN_IN_REQUIRED:

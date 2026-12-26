@@ -84,6 +84,13 @@ def _expired_cache():
         (_Provider(_Reply(400, {"error": "interaction_required"})), _LAPSED),
         (_Provider(_Reply(400, {"error": "login_required"})), _LAPSED),
         (_Provider(_Reply(400, {"error": "consent_required"})), _LAPSED),
+        (None, _LAPSED),
+        (_Provider(_Reply(429, {})), _UNAVAILABLE),
+        (_Provider(_Reply(429, [])), _UNAVAILABLE),
+        (_Provider(_Reply(429, None)), _UNAVAILABLE),
+        (_Provider(_Reply(200, {"access_token": None})), _UNAVAILABLE),
+        (_Provider(_Reply(200, {"access_token": ""})), _UNAVAILABLE),
+        (_Provider(_Reply(200, {"access_token": 123})), _UNAVAILABLE),
         (_Provider(requests.ConnectionError("no route")), _UNAVAILABLE),
         (_Provider(requests.Timeout("slow")), _UNAVAILABLE),
         (_Provider(_Reply(503, {"error": "temporarily_unavailable"})), _UNAVAILABLE),
@@ -104,6 +111,13 @@ def _expired_cache():
         "interaction",
         "login",
         "consent",
+        "empty-cache",
+        "empty-object",
+        "array",
+        "null",
+        "null-token",
+        "empty-token",
+        "numeric-token",
         "connect",
         "timeout",
         "5xx",
@@ -116,17 +130,17 @@ def _expired_cache():
         "discovery-incomplete",
     ],
 )
-async def test_a_failed_renewal_is_classified_by_whose_fault_it_is(provider, answer):
+async def test_a_failed_renewal_is_classified_by_whose_fault_it_is(provider, answer, caplog):
     app = await auth_app(with_session=True)
     session = await app.state.bff_auth.store.get_session(SESSION_ID)
-    session.token_cache = _expired_cache()
+    session.token_cache = _expired_cache() if provider else ""
     await app.state.bff_auth.store.create_session(session)
     sent = []
     sage = httpx.AsyncClient(
         transport=httpx.MockTransport(lambda r: sent.append(r) or httpx.Response(200)),
         base_url="http://sage.test",
     )
-    oidc = MsalOidcService(bff_settings(), http_client=provider)
+    oidc = MsalOidcService(bff_settings(), http_client=provider or _Provider(None))
     app.state.sage_transport = HttpSageTransport(
         DelegatedSageClient("http://sage.test", oidc, client=sage)
     )
@@ -135,7 +149,29 @@ async def test_a_failed_renewal_is_classified_by_whose_fault_it_is(provider, ans
         base_url="http://bff.test",
         cookies={bff_settings().session_cookie_name: SESSION_ID},
     ) as client:
-        response = await client.get("/sage_vaults")
+        reads = []
+
+        async def body():
+            reads.append(True)
+            yield b"payload"
+
+        buffered = await client.get("/sage_vaults")
+        response = await client.post("/sage_vaults/v/documents:batch", content=body())
+    assert "<html>busy</html>" not in caplog.text
+    assert not reads
     status, code = answer
+    assert (buffered.status_code, buffered.json()["code"]) == answer
     assert (response.status_code, sent) == (status, [])
     assert response.json()["code"] == code
+
+
+def test_a_valid_renewal_uses_and_closes_the_default_session(monkeypatch):
+    closed = []
+    reply = _Reply(200, {"access_token": "renewed", "expires_in": 3600, "token_type": "Bearer"})
+    provider = _Provider(reply)
+    monkeypatch.setattr(requests.Session, "get", lambda self, *a, **kw: provider.get(*a, **kw))
+    monkeypatch.setattr(requests.Session, "post", lambda self, *a, **kw: provider.post(*a, **kw))
+    monkeypatch.setattr(requests.Session, "close", lambda self: closed.append(True))
+    grant = MsalOidcService(bff_settings()).acquire_sage_token(_expired_cache())
+    assert grant.access_token == "renewed"
+    assert closed == [True]

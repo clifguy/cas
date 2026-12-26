@@ -125,14 +125,17 @@ export const MAX_BATCH_UPLOAD_BYTES = 524288000;
 const MEGABYTE = 1024 * 1024;
 
 function uploadLimit(bytes: number): string {
-  return `One upload can hold ${Math.floor(bytes / MEGABYTE)} MB. Send the files in smaller groups.`;
+  const amount = bytes % MEGABYTE === 0 ? `${bytes / MEGABYTE} MB`
+    : bytes % 1024 === 0 ? `${(bytes / 1024).toLocaleString('en-US')} KB`
+    : `${bytes.toLocaleString('en-US')} ${bytes === 1 ? 'byte' : 'bytes'}`;
+  return `One upload can hold ${amount}. Send the files in smaller groups.`;
 }
 
 /** Why a selection is too large to upload, in words for the page, or null. */
 export function oversizeSelection(files: File[]): string | null {
   const total = files.reduce((sum, file) => sum + file.size, 0);
   if (total <= MAX_BATCH_UPLOAD_BYTES) return null;
-  // Rounded up, and the limit down, so that the two never read as equal.
+  // Rounded up so that the two never read as equal.
   return `These files are ${Math.ceil(total / MEGABYTE)} MB together. ${uploadLimit(MAX_BATCH_UPLOAD_BYTES)}`;
 }
 
