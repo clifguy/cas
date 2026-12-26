@@ -6522,6 +6522,18 @@ class IngestionService:
             for opening in section_openings.values()
         )
 
+    async def compare_passages(self, document_id: str, projection: ProjectionResult) -> str:
+        """Compare the ordered passage fields used by text and keyword retrieval."""
+        fresh = await _run_passage_work(lambda: self._chunk_projection(document_id, projection))
+        stored = await self._content_store.get_all_chunks(document_id)
+        if fresh and not stored:
+            return "none stored"
+
+        def fields(chunks: list[Chunk]) -> list[tuple]:
+            return [(chunk.heading_path, chunk.content, chunk.keyword_content) for chunk in chunks]
+
+        return "same" if fields(fresh) == fields(stored) else "different"
+
     @observe_operation("projection.rebuild")
     async def _bring_passages_current(
         self,

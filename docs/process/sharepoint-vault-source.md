@@ -405,6 +405,15 @@ leave the file subject to the recorded hash alone. A mismatch elsewhere, or a by
 without a matching fingerprint, remains `hash_mismatch`. Restoring the original
 is still possible even when the audit accepts the rewrite.
 
+For Office documents stored before fingerprinting, preview `source_baseline`
+in the maintenance workflow, confirming the vault id. Apply with a blank target
+to record verified copies. Review changed files before setting the target to
+`accept-changed` and supplying a reason. This trusts today's copy, including
+when text cannot be compared. A same-reader text difference is refused.
+Leading or trailing bytes leave a file protected only by its hash. A matching
+hash is healthy. Restore the original instead if you distrust a change.
+Restoration remains available after acceptance.
+
 The same library may state a size of zero, or an old size, in an Office file's
 metadata until the file's content is read. No delivery uses that figure: each is
 sized from the content it sends. The source manifest a hosted vault deletion archives

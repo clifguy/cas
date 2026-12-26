@@ -33,7 +33,11 @@ def main(argv: list[str] | None = None) -> int:
         from sage.maintenance import reabstract_cloud
 
         return reabstract_cloud.main()
-    known = ", ".join(("delete_vault", *_PURGE_COMMANDS, "reabstract"))
+    if command == "source_baseline":
+        from sage.maintenance import source_baseline_cloud
+
+        return source_baseline_cloud.main()
+    known = ", ".join(("delete_vault", *_PURGE_COMMANDS, "reabstract", "source_baseline"))
     print(f"refuse: {_ENV_COMMAND} must be one of {known}; got {command!r}.", file=sys.stderr)
     return 2
 
