@@ -1,0 +1,323 @@
+"""One read-only view of the source, and one server that exists to be written to."""
+
+from __future__ import annotations
+
+import asyncio
+import os
+import shutil
+import signal
+import subprocess
+import time
+from collections.abc import AsyncIterator, Sequence
+from contextlib import asynccontextmanager
+from dataclasses import dataclass
+from pathlib import Path
+from typing import TYPE_CHECKING, Any, NamedTuple
+
+import psycopg
+from psycopg import sql
+from psycopg.conninfo import make_conninfo
+from psycopg.rows import dict_row
+
+from sage.storage.postgres.pool import pool_from_conninfo
+from sage.storage.postgres.schema import bootstrap_schema
+
+from .custody import digest, encode
+from .refusals import Reason, Refused
+from .settings import Settings
+
+if TYPE_CHECKING:
+    from psycopg_pool import AsyncConnectionPool
+
+#: Shortest socket address limit among supported systems, including its final NUL.
+_SOCKET_LIMIT = 104
+_SERVER_USER = "evaluation"
+_SERVER_PORT = 5432
+
+
+class SnapshotIdentity(NamedTuple):
+    """What distinguishes one source transaction from any that might replace it."""
+
+    started: str
+    snapshot: str
+    backend: int
+    isolation: str
+    read_only: str
+
+
+_IDENTITY = """
+SELECT transaction_timestamp()::text, pg_current_snapshot()::text, pg_backend_pid(),
+       current_setting('transaction_isolation'), current_setting('transaction_read_only')
+"""
+
+# Each check covers every role the login could switch to, inherited or not, and
+# every schema of the database rather than the selected vault alone.
+_ROLES = "SELECT * FROM pg_roles WHERE pg_has_role(current_user, oid, 'MEMBER')"
+_ADMINISTERS = f"""
+SELECT EXISTS (SELECT 1 FROM ({_ROLES}) r
+ WHERE rolsuper OR rolcreaterole OR rolcreatedb OR rolreplication
+    OR rolname IN ('pg_write_server_files', 'pg_execute_server_program'))
+"""  # noqa: S608 -- constant text
+_USER_SCHEMAS = """
+SELECT oid FROM pg_namespace WHERE nspname !~ '^pg_' AND nspname <> 'information_schema'
+"""
+_CAN_CREATE = f"""
+SELECT EXISTS (SELECT 1 FROM ({_ROLES}) r
+ WHERE has_database_privilege(r.oid, current_database(), 'CREATE')
+    OR EXISTS (SELECT 1 FROM ({_USER_SCHEMAS}) n
+                WHERE has_schema_privilege(r.oid, n.oid, 'CREATE')))
+"""  # noqa: S608 -- constant text
+_CAN_WRITE = f"""
+SELECT EXISTS (
+  SELECT 1 FROM ({_ROLES}) r CROSS JOIN pg_class c
+   WHERE c.relnamespace IN ({_USER_SCHEMAS})
+     AND CASE
+       WHEN c.relkind = 'S' THEN has_sequence_privilege(r.oid, c.oid, 'USAGE,UPDATE')
+       WHEN c.relkind IN ('r', 'p', 'v', 'm', 'f') THEN
+         has_table_privilege(r.oid, c.oid, 'INSERT,UPDATE,DELETE,TRUNCATE,TRIGGER')
+         OR has_any_column_privilege(r.oid, c.oid, 'INSERT,UPDATE')
+       ELSE false END)
+"""  # noqa: S608 -- constant text
+
+
+class SourceReader:
+    """The only handle an experiment gets on the source."""
+
+    def __init__(self, conn: psycopg.AsyncConnection, identity: SnapshotIdentity) -> None:
+        self.__conn = conn
+        self.identity = identity
+
+    async def fetch(
+        self, query: str | sql.Composable, parameters: Sequence[Any] = ()
+    ) -> list[dict[str, Any]]:
+        """Run one statement. A prepared statement cannot hold several."""
+        async with self.__conn.cursor(row_factory=dict_row) as cursor:
+            await cursor.execute(query, parameters, prepare=True)
+            return await cursor.fetchall() if cursor.description else []
+
+
+async def _identify(conn: psycopg.AsyncConnection) -> SnapshotIdentity:
+    return SnapshotIdentity(*await (await conn.execute(_IDENTITY)).fetchone())
+
+
+@asynccontextmanager
+async def open_source(settings: Settings, password: str | None) -> AsyncIterator[SourceReader]:
+    """Hold one snapshot for the whole run and prove it was never exchanged."""
+    arguments = settings.source.connection_arguments(password)
+    async with await psycopg.AsyncConnection.connect(**arguments, autocommit=True) as conn:
+        await conn.execute("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY")
+        identity = await _identify(conn)
+        if (identity.isolation, identity.read_only) != ("repeatable read", "on"):
+            raise Refused(Reason.SNAPSHOT_LOST)
+        for check, reason in (
+            (_ADMINISTERS, Reason.SOURCE_ADMINISTERS),
+            (_CAN_CREATE, Reason.SOURCE_CAN_CREATE),
+            (_CAN_WRITE, Reason.SOURCE_CAN_WRITE),
+        ):
+            if (await (await conn.execute(check)).fetchone())[0]:
+                raise Refused(reason)
+        yield SourceReader(conn, identity)
+        if await _identify(conn) != identity:
+            raise Refused(Reason.SNAPSHOT_LOST)
+        await conn.execute("ROLLBACK")
+
+
+@dataclass(frozen=True)
+class Population:
+    documents: list[dict[str, Any]]
+    vault_config_sha256: str
+    server_version: str
+
+
+async def resolve_population(reader: SourceReader, settings: Settings) -> Population:
+    """Read exactly the selected documents, or refuse. Nothing is dropped quietly."""
+    vault = sql.Identifier(settings.vault)
+    found = await reader.fetch(
+        "SELECT to_regclass(format('%%I.vault_config', %s::text)) IS NOT NULL AS present,"
+        " current_setting('server_version') AS version",
+        (settings.vault,),
+    )
+    if not found[0]["present"]:
+        raise Refused(Reason.UNKNOWN_VAULT)
+    rows = await reader.fetch(sql.SQL("SELECT config FROM {}.vault_config").format(vault))
+    if len(rows) != 1:
+        raise Refused(Reason.UNKNOWN_VAULT)
+    config = rows[0]["config"]
+    if not set(settings.lifecycle_states) <= {s["value"] for s in config["lifecycle"]["states"]}:
+        raise Refused(Reason.UNKNOWN_STATE)
+    documents = await reader.fetch(
+        sql.SQL(
+            "SELECT id, lifecycle_status, source_content_hash, stored_content_hash,"
+            " adapter_version, version_token, processing_coverage FROM {}.documents"
+            " WHERE lifecycle_status = ANY(%s) AND (%s::text[] IS NULL OR id = ANY(%s))"
+            ' ORDER BY id COLLATE "C"'
+        ).format(vault),
+        (
+            list(settings.lifecycle_states),
+            None if settings.population is None else list(settings.population),
+            None if settings.population is None else list(settings.population),
+        ),
+    )
+    if settings.population is not None and {d["id"] for d in documents} != set(settings.population):
+        raise Refused(Reason.UNKNOWN_DOCUMENT)
+    if not documents:
+        raise Refused(Reason.EMPTY_POPULATION)
+    return Population(documents, digest(encode(config)), found[0]["version"])
+
+
+@dataclass(frozen=True)
+class DisposableServer:
+    """Connections to the run's own server. No other writable target exists."""
+
+    host: str
+    conninfo: str
+    version: str
+
+    async def connect(self) -> psycopg.AsyncConnection:
+        return await psycopg.AsyncConnection.connect(self.conninfo, autocommit=True)
+
+    async def create_vault(self, name: str) -> None:
+        """Create a vault schema from the production definition."""
+        async with await self.connect() as conn:
+            await bootstrap_schema(conn, schema=name)
+
+    @asynccontextmanager
+    async def pool(self, vault: str) -> AsyncIterator[AsyncConnectionPool]:
+        async with pool_from_conninfo(self.conninfo, search_path=f"{vault},public") as pool:
+            yield pool
+
+
+def _server_conninfo(folder: Path) -> str:
+    return make_conninfo(
+        host=str(folder),
+        port=_SERVER_PORT,
+        dbname="postgres",
+        user=_SERVER_USER,
+        passfile="/dev/null",  # noqa: S106 -- names no secret; disables the default file
+        connect_timeout=2,
+    )
+
+
+def stack_configuration(folder: Path) -> dict[str, Any]:
+    """The SAGE stack settings that resolve to this run's server."""
+    return {
+        "storage_backend": "postgres",
+        "postgres": {
+            "host": str(folder),
+            "port": _SERVER_PORT,
+            "database": "postgres",
+            "user": _SERVER_USER,
+        },
+    }
+
+
+def server_pid(folder: Path) -> int | None:
+    """The server running on this folder's data, or ``None``.
+
+    The recorded process id alone proves nothing: after a crash it may belong
+    to an unrelated program, so the process must also name this data directory.
+    """
+    data = folder / "data"
+    try:
+        pid = int((data / "postmaster.pid").read_text().splitlines()[0])
+    except FileNotFoundError, IndexError, ValueError:
+        return None
+    if pid <= 1:
+        return None
+    shown = subprocess.run(
+        ["/bin/ps", "-ww", "-o", "command=", "-p", str(pid)],
+        capture_output=True,
+        text=True,
+        check=False,
+    ).stdout
+    return pid if f" -D {data} " in shown else None
+
+
+def stop_abandoned(folder: Path) -> None:
+    """Stop the server a killed run left behind, then remove its data."""
+    pid = server_pid(folder)
+    if pid is not None:
+        os.kill(pid, signal.SIGINT)
+        deadline = time.monotonic() + 30
+        while server_pid(folder) == pid:
+            if time.monotonic() > deadline:
+                raise RuntimeError("the abandoned server did not stop")
+            time.sleep(0.1)
+    if folder.exists():
+        shutil.rmtree(folder)
+
+
+async def _identified(folder: Path, server: subprocess.Popen[bytes]) -> DisposableServer:
+    """Wait for the server and confirm it is the one created in this folder."""
+    conninfo = _server_conninfo(folder)
+    deadline = time.monotonic() + 30
+    while True:
+        if server.poll() is not None or time.monotonic() > deadline:
+            raise RuntimeError("the disposable server did not start")
+        try:
+            async with await psycopg.AsyncConnection.connect(conninfo, autocommit=True) as conn:
+                shown = await (
+                    await conn.execute(
+                        "SELECT current_setting('data_directory'),"
+                        " current_setting('server_version')"
+                    )
+                ).fetchone()
+        except psycopg.OperationalError:
+            await asyncio.sleep(0.1)
+            continue
+        if shown[0] != str(folder / "data"):
+            raise Refused(Reason.WRONG_SERVER)
+        return DisposableServer(str(folder), conninfo, shown[1])
+
+
+def _stop(server: subprocess.Popen[bytes]) -> None:
+    if server.poll() is None:
+        server.send_signal(signal.SIGINT)
+        try:
+            server.wait(timeout=30)
+        except subprocess.TimeoutExpired:
+            # Immediate shutdown still releases the server's shared memory.
+            server.send_signal(signal.SIGQUIT)
+            server.wait(timeout=30)
+
+
+@asynccontextmanager
+async def disposable_server(binaries: Path, folder: Path) -> AsyncIterator[DisposableServer]:
+    """Create, serve and destroy a database reachable only through ``folder``."""
+    if len(os.fsencode(folder / f".s.PGSQL.{_SERVER_PORT}")) >= _SOCKET_LIMIT:
+        raise Refused(Reason.SOCKET_PATH)
+    folder.mkdir(mode=0o700)
+    # Without an explicit locale, macOS starts threads that PostgreSQL refuses.
+    environment = os.environ | {"LC_ALL": "C"}
+    server: subprocess.Popen[bytes] | None = None
+    try:
+        data = folder / "data"
+        subprocess.run(
+            [
+                binaries / "initdb",
+                "-D",
+                data,
+                "-U",
+                _SERVER_USER,
+                "--auth-local=trust",
+                "--auth-host=reject",
+                "--no-locale",
+                "--encoding=UTF8",
+                "--no-sync",
+            ],
+            check=True,
+            env=environment,
+        )
+        # Its own session, so a terminal interrupt reaches only this process,
+        # which then stops the server in order.
+        server = subprocess.Popen(
+            [binaries / "postgres", "-D", data, "-k", folder, "-h", "", "-p", str(_SERVER_PORT)],
+            start_new_session=True,
+            env=environment,
+        )
+        yield await _identified(folder, server)
+    finally:
+        if server is not None:
+            _stop(server)
+        # Reached only once the server has exited; never remove data in use.
+        shutil.rmtree(folder)

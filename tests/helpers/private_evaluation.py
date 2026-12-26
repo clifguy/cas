@@ -1,0 +1,288 @@
+"""Invented inputs and process helpers for the private evaluation tests.
+
+Run as a module, this is the shipped command with extra experiments registered,
+so a subprocess can exercise a crash, a slow run or an attempted escape through
+the same entry point an operator uses.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+from collections.abc import Iterator, Mapping
+from contextlib import contextmanager
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+import psycopg
+import pytest
+from psycopg import sql
+from psycopg.conninfo import conninfo_to_dict
+
+ROOT = Path(__file__).resolve().parents[2]
+
+#: Planted in every private input. None may appear outside the output root.
+SENTINELS = {
+    "owner": "zz-owner-heron",
+    "deployment": "zz-deployment-marsh",
+    "query": "zz-query-lantern",
+    "title": "zz-title-harbor",
+    "password": "zz-password-granite",
+    "crash": "zz-crash-ember",
+    "path": "zz-path-willow",
+}
+
+DOCUMENTS = {
+    "00000001_alpha": "current",
+    "00000002_beta": "current",
+    "00000003_gamma": "retired",
+}
+
+
+def postgres_bin() -> Path:
+    """Directory holding the server programs; required on the hosted runner."""
+    candidates = [Path(p).parent for p in [shutil.which("initdb")] if p]
+    candidates += sorted(Path("/usr/lib/postgresql").glob("*/bin"), reverse=True)
+    for folder in candidates:
+        folder = (folder / "initdb").resolve().parent
+        if (folder / "initdb").is_file() and (folder / "postgres").is_file():
+            return folder
+    if os.environ.get("GITHUB_ACTIONS"):
+        pytest.fail("the hosted runner must supply PostgreSQL server programs")
+    pytest.skip("PostgreSQL server programs are not installed")
+
+
+@contextmanager
+def short_directory() -> Iterator[Path]:
+    """A physical directory outside any checkout, short enough for a socket path."""
+    folder = Path(tempfile.mkdtemp(prefix="pe-", dir=Path("/tmp").resolve()))
+    try:
+        yield folder
+    finally:
+        shutil.rmtree(folder)
+
+
+def settings(**changes: Any) -> dict[str, Any]:
+    value: dict[str, Any] = {
+        "format": 1,
+        "owner": SENTINELS["owner"],
+        "deployment": SENTINELS["deployment"],
+        "source": {
+            "host": "localhost",
+            "port": 5432,
+            "user": "reader",
+            "database": "sample",
+            "sslmode": "disable",
+        },
+        "vault": "sample_vault",
+        "lifecycle_states": ["current"],
+        "population": "all",
+        "experiment": "population-check",
+        "parameters": {},
+        "model": None,
+        "postgres_bin": "/usr/bin",
+    }
+    value.update(changes)
+    return value
+
+
+def queries(*rows: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "queries": list(rows)
+        or [
+            {"id": "q1", "text": SENTINELS["query"], "targets": ["00000001_alpha"]},
+            {"id": "q2", "text": SENTINELS["query"], "targets": ["00000003_gamma"]},
+        ]
+    }
+
+
+def private_directory(path: Path) -> Path:
+    path.mkdir(mode=0o700)
+    path.chmod(0o700)
+    return path
+
+
+def put(path: Path, value: object) -> None:
+    data = value if isinstance(value, bytes) else json.dumps(value).encode()
+    path.write_bytes(data)
+    path.chmod(0o600)
+
+
+def environment(**extra: str) -> dict[str, str]:
+    """This process's environment without the hosted-runner markers."""
+    env = {k: v for k, v in os.environ.items() if k not in ("CI", "GITHUB_ACTIONS")}
+    env["PYTHONPATH"] = str(ROOT)
+    env.update(extra)
+    return env
+
+
+def command(
+    *args: object, env: Mapping[str, str] | None = None, cwd: Path = ROOT, timeout: float = 120
+) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        [sys.executable, "-m", "tests.helpers.private_evaluation", *map(str, args)],
+        capture_output=True,
+        text=True,
+        check=False,
+        env=dict(env or environment()),
+        cwd=cwd,
+        timeout=timeout,
+    )
+
+
+@dataclass(frozen=True)
+class InventedSource:
+    """A vault of invented rows and a login that can only read it."""
+
+    dsn: str
+    vault: str
+    role: str
+
+    @property
+    def source(self) -> dict[str, Any]:
+        found = conninfo_to_dict(self.dsn)
+        return {
+            "host": found["host"],
+            "port": int(found.get("port") or 5432),
+            "user": self.role,
+            "database": found["dbname"],
+            "sslmode": "disable",
+        }
+
+    def admin(self, statement: str, *names: str) -> None:
+        with psycopg.connect(self.dsn, autocommit=True) as conn:
+            conn.execute(sql.SQL(statement).format(*map(sql.Identifier, names)))
+
+
+@contextmanager
+def invented_source(dsn: str) -> Iterator[InventedSource]:
+    """Provision the vault and role in the suite's throwaway database."""
+    from sage.storage.postgres.schema import assert_disposable_target, bootstrap_schema
+
+    vault = assert_disposable_target("sage_test_" + os.urandom(4).hex())
+    made = InventedSource(dsn, vault, "sage_test_reader_" + os.urandom(4).hex())
+
+    async def provision() -> None:
+        async with await psycopg.AsyncConnection.connect(dsn, autocommit=True) as conn:
+            await bootstrap_schema(conn, schema=vault)
+
+    config = {
+        "vault": {"id": vault},
+        "lifecycle": {"states": [{"value": v} for v in ("current", "retired", "unused")]},
+    }
+    asyncio.run(provision())
+    try:
+        with psycopg.connect(dsn, autocommit=True) as conn:
+            name = sql.Identifier(vault)
+            conn.execute(
+                sql.SQL("INSERT INTO {}.vault_config (config) VALUES (%s)").format(name),
+                (json.dumps(config),),
+            )
+            for key, state in DOCUMENTS.items():
+                conn.execute(
+                    sql.SQL(
+                        "INSERT INTO {}.documents (id, title, source_type, source_path, "
+                        "lifecycle_status, source_content_hash, adapter_version, created_by, "
+                        "created_at, last_modified_by, updated_at) "
+                        "VALUES (%s, %s, 'markdown', 'x', %s, %s, '1', 'x', 'x', 'x', 'x')"
+                    ).format(name),
+                    (key, SENTINELS["title"], state, "sha256:" + key),
+                )
+            conn.execute(
+                sql.SQL("CREATE ROLE {} LOGIN PASSWORD {}").format(
+                    sql.Identifier(made.role), sql.Literal(SENTINELS["password"])
+                )
+            )
+        made.admin("GRANT USAGE ON SCHEMA {} TO {}", vault, made.role)
+        made.admin("GRANT SELECT ON ALL TABLES IN SCHEMA {} TO {}", vault, made.role)
+        yield made
+    finally:
+        made.admin("DROP SCHEMA IF EXISTS {} CASCADE", vault)
+        with psycopg.connect(dsn, autocommit=True) as conn:
+            if conn.execute("SELECT 1 FROM pg_roles WHERE rolname=%s", (made.role,)).fetchone():
+                made.admin("DROP OWNED BY {}", made.role)
+                made.admin("DROP ROLE {}", made.role)
+
+
+def _register() -> None:
+    from scripts.private_evaluation import experiments
+    from scripts.private_evaluation.experiments import Experiment, RunContext
+
+    async def crash(context: RunContext) -> None:
+        os.write(2, SENTINELS["crash"].encode())
+        print(SENTINELS["crash"])
+        raise RuntimeError(SENTINELS["crash"])
+
+    async def wait(context: RunContext) -> None:
+        Path("waiting").touch()
+        await asyncio.sleep(120)
+
+    async def forget(context: RunContext) -> None:
+        context.log.scored(context.queries[0]["id"], {})
+
+    async def escape(context: RunContext) -> None:
+        await context.source.fetch("COMMIT")
+        for row in context.queries:
+            context.log.scored(row["id"], {})
+
+    async def configuration(context: RunContext) -> None:
+        from sage.mcp_init import load_stack_config_or_default
+
+        host = load_stack_config_or_default().postgres.host
+        found = {"host": host, "pghost": os.environ["PGHOST"], "scratch": context.server.host}
+        for row in context.queries:
+            context.log.scored(row["id"], found)
+
+    async def tamper(context: RunContext) -> None:
+        Path(context.settings.parameters["path"]).write_text('{"queries": [{"id": "other"}]}')
+        await finish(context)
+
+    async def finish(context: RunContext) -> None:
+        for row in context.queries:
+            context.log.scored(row["id"], {})
+
+    async def late(context: RunContext) -> None:
+        """Signal the run right after it has recorded its own completion."""
+        from scripts.private_evaluation import evidence
+
+        original = evidence.complete
+
+        def complete(*args: Any) -> None:
+            original(*args)
+            os.kill(os.getpid(), signal.SIGTERM)
+
+        evidence.complete = complete
+        await finish(context)
+
+    async def repeated(context: RunContext) -> None:
+        """Signal the run, and signal it again as it stops the server."""
+        from scripts.private_evaluation import storage
+
+        original = storage._stop
+
+        def stop(server: Any) -> None:
+            os.kill(os.getpid(), signal.SIGTERM)
+            original(server)
+
+        storage._stop = stop
+        os.kill(os.getpid(), signal.SIGTERM)
+        await asyncio.sleep(120)
+
+    for run in (crash, wait, forget, escape, configuration, tamper, late, repeated):
+        experiments.REGISTRY[run.__name__] = Experiment(
+            name=run.__name__, description="Test only.", metrics=(), run=run
+        )
+
+
+if __name__ == "__main__":
+    from scripts.private_evaluation.__main__ import main
+
+    _register()
+    sys.exit(main())
