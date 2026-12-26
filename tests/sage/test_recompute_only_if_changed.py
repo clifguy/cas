@@ -127,8 +127,8 @@ async def test_full_work_only_when_needed(vault, shipped, monkeypatch, change):
 
 
 @pytest.mark.parametrize("changed", [True, False])
-@pytest.mark.parametrize("when", ["projection", "status", "admission", "authorization"])
-async def test_other_process_wins(vault, shipped, monkeypatch, changed, when):
+@pytest.mark.parametrize("when", ["projection", "status", "admission", "authorization", "attempt"])
+async def test_other_process_wins(vault, shipped, monkeypatch, changed, when, pg_pool):
     d = await seed(vault)
     svc = vault.ingestion
     g = vault.graph_store
@@ -136,10 +136,17 @@ async def test_other_process_wins(vault, shipped, monkeypatch, changed, when):
         await g.update_document(d, {"pipeline_status": "failed"})
     original = g.update_document
 
+    prior = await _ledgers(pg_pool, d)
+    winner_status = (
+        ("failed" if changed else "abstraction_complete")
+        if when in ("attempt", "projection", "authorization")
+        else "projection_complete"
+    )
+
     async def win(advance=True):
         await original(
             d,
-            {"pipeline_status": "projection_complete", "adapter_version": "winner"},
+            {"pipeline_status": winner_status, "adapter_version": "winner"},
             processing_stage="indexing" if advance else None,
         )
 
@@ -154,7 +161,7 @@ async def test_other_process_wins(vault, shipped, monkeypatch, changed, when):
     monkeypatch.setattr(svc, "compare_passages", during_compare)
 
     async def at_update(*args, **kwargs):
-        if when == "admission" or (not changed and when == "authorization"):
+        if when in ("admission", "attempt") or (not changed and when == "authorization"):
             await win(when != "admission")
         return await original(*args, **kwargs)
 
@@ -172,7 +179,9 @@ async def test_other_process_wins(vault, shipped, monkeypatch, changed, when):
     with pytest.raises(RecomputePipelineAlreadyInFlightError):
         await run(vault, d)
     winner = await g.get_document(d)
-    assert winner.adapter_version == "winner" and winner.pipeline_status == "projection_complete"
+    assert winner.adapter_version == "winner" and winner.pipeline_status == winner_status
+    if when in ("projection", "status", "authorization"):
+        assert await _ledgers(pg_pool, d) == prior
 
 
 @pytest.mark.parametrize("served", [False, True])

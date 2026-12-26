@@ -102,6 +102,7 @@ resource maintenanceJob 'Microsoft.App/jobs@2024-03-01' = {
     environmentId: acaEnvironmentId
     configuration: {
       triggerType: 'Manual'
+      // recompute and reabstract allow one retry for resumable work.
       // source_baseline reads Office packages without a model or automatic retries.
       // One hour. A purge finishes in seconds, but a bulk reabstract runs at
       // seconds per document, so a several-hundred-document sweep needs tens of

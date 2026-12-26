@@ -65,3 +65,35 @@ def test_mapping_and_cleanup(monkeypatch, apply, fail):
     assert calls[0]["source_types"] == {"pdf", "docx"}
     assert str(calls[0]["read_before"]) == "2026-12-24" and calls[0]["limit"] == 7
     assert calls[0]["counter"].calls == 0
+
+
+async def test_local_preview_uses_no_model(monkeypatch):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from sage.adapters.stubs import StubAbstractionProvider, StubEmbeddingProvider
+    from scripts import recompute_documents as script
+
+    args = SimpleNamespace(
+        vault_id="test",
+        execute=False,
+        source_type=["pdf"],
+        limit=None,
+        read_before=None,
+        reason=None,
+    )
+    monkeypatch.setattr(script, "bind_process_stack_config", lambda: object())
+    monkeypatch.setattr(script, "load_vault_config_by_id", AsyncMock(return_value=object()))
+    monkeypatch.setattr(
+        script, "resolve_stack_abstraction_provider", lambda *a: pytest.fail("model")
+    )
+
+    async def init(config, *, embedding_provider, abstraction_provider):
+        assert isinstance(embedding_provider, StubEmbeddingProvider)
+        assert isinstance(abstraction_provider.provider, StubAbstractionProvider)
+        return SimpleNamespace(graph_store=None, ingestion_service=None)
+
+    monkeypatch.setattr(script, "initialize_services", init)
+    monkeypatch.setattr(script, "close_vault_services", AsyncMock())
+    monkeypatch.setattr(script, "recompute_bulk", AsyncMock(return_value=0))
+    assert await script.run(args) == 0

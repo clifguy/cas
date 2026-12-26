@@ -107,6 +107,7 @@ async def test_a_preview_writes_nothing_and_states_the_cost(capsys):
     pair[0].get_document.side_effect("b").processing_coverage.inspection.selection_summary = None
     assert await run(pair, False) == 0
     out = capsys.readouterr().out
+    assert "pdf reader=0.9.0 count=2" in out and "abstracts=2" in out
     assert all(v in out for v in ["246", "38", "6", "estimate", "41", "unknown=1"])
     pair[1].recompute_pipeline.assert_not_called()
     pair[1]._config.abstraction.enabled = False
@@ -232,3 +233,44 @@ async def test_failed_embedding_then_consumed(vault, shipped, tmp_path, capsys, 
     assert "embedding_consumed" in out and "new reason" in out and "changed=0" in out
     assert await sweep("recover") == 0
     assert "changed=1" in capsys.readouterr().out
+
+
+async def test_all_failed_calls_fit_preview_and_same_reason_stops(vault, shipped, tmp_path, capsys):
+    from sage.maintenance.recompute_bulk import CountingProvider, recompute_bulk
+
+    path = _write_office_file(tmp_path, "retry.docx", "Reading")
+    d = await vault.ingest("retry.docx", path.read_bytes(), SourceType.DOCX)
+    await vault.graph_store.update_document(d, {"pipeline_status": "failed"})
+
+    async def unavailable(*args, **kwargs):
+        raise ConnectionError("unavailable")
+
+    vault.abstraction.generate_abstract = unavailable
+    counter = CountingProvider(vault.abstraction)
+    vault.ingestion._abstraction = counter
+    kwargs = dict(
+        graph_store=vault.graph_store,
+        ingestion_service=vault.ingestion,
+        source_types={"docx"},
+        counter=counter,
+        reason="upgrade",
+    )
+    assert await recompute_bulk(**kwargs) == 0
+    maximum = vault.ingestion._abstract_limits()["max_calls"]
+    assert f"calls={maximum}" in capsys.readouterr().out
+    assert await recompute_bulk(**kwargs, apply=True) == 1
+    assert 1 < counter.calls <= maximum
+    assert f"calls={counter.calls}" in capsys.readouterr().out
+    before = counter.calls
+    assert await recompute_bulk(**kwargs, apply=True) == 1
+    assert counter.calls == before and "new reason" in capsys.readouterr().out
+
+
+async def test_stalls_stop_after_two(monkeypatch):
+    from sage.maintenance import reabstract_bulk as sweep
+
+    pair = fake(row("a"), row("b"), row("c"))
+    pair[1].recompute_pipeline = AsyncMock(return_value={"status": "recompute_pipeline_started"})
+    monkeypatch.setattr(sweep, "_wait_for_terminal", AsyncMock(return_value=sweep._WAIT_TIMEOUT))
+    assert await run(pair) == 1
+    assert pair[1].recompute_pipeline.await_count == 2

@@ -989,7 +989,7 @@ class PostgresContentStore(ContentStore):
                 "SELECT embedding_accounting, abstraction_state, "
                 "COALESCE((processing_coverage->>'attempt')::bigint, 0) "
                 "FROM documents WHERE id = %s AND (%s::bigint IS NULL "
-                "OR (processing_coverage->>'attempt')::bigint = %s) FOR UPDATE",
+                "OR COALESCE((processing_coverage->>'attempt')::bigint, 0) = %s) FOR UPDATE",
                 (document_id, attempt, attempt),
             )
             row = await cur.fetchone()

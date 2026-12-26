@@ -4653,7 +4653,12 @@ class IngestionService:
         )
 
     async def _open_allowances(
-        self, document_id: str, decision: str, *, embedding: bool = True
+        self,
+        document_id: str,
+        decision: str,
+        *,
+        embedding: bool = True,
+        expected_attempt: int | None = None,
     ) -> None:
         """Record why a document is processed again, before anything else is written.
 
@@ -4662,7 +4667,7 @@ class IngestionService:
         this, the document is as it was and the same reason still continues it.
         """
         if not await self._content_store.authorize_reprocessing(
-            document_id, None, decision, embedding=embedding
+            document_id, expected_attempt, decision, embedding=embedding
         ):
             raise DocumentNotFoundError(document_id)
 
@@ -5121,7 +5126,11 @@ class IngestionService:
 
     @cancelled_once
     async def recompute_pipeline(
-        self, document_id: str, *, reprocessing_decision: str | None = None
+        self,
+        document_id: str,
+        *,
+        reprocessing_decision: str | None = None,
+        only_if_changed: bool = False,
     ) -> dict:
         """Re-run Stages 1-3 against an existing document via the abstraction queue.
 
@@ -5166,6 +5175,11 @@ class IngestionService:
         doc = await self._store.get_document(document_id)
         if doc is None:
             raise DocumentNotFoundError(document_id)
+
+        if only_if_changed and doc.pipeline_status not in TERMINAL_PIPELINE_STATUS_VALUES:
+            raise RecomputePipelineAlreadyInFlightError(
+                document_id, datetime.now(timezone.utc), overtaken=True
+            )
 
         adapter = self._adapters.get(doc.source_type)
         if adapter is None:
@@ -5217,10 +5231,70 @@ class IngestionService:
                         evidence_store=None if vault_source_store.has_local_tree else self._store,
                         on_mismatch=refuse_changed_source,
                     )
+            guard = {}
+            if only_if_changed:
+                requires_abstract = self._config.abstraction.enabled and bool(
+                    projection.text.strip()
+                )
+                coverage = doc.processing_coverage
+                comparison = await self.compare_passages(document_id, projection)
+                gaps = set(projection.projection_limitations)
+                if (
+                    projection.projection_complete is False
+                    or (doc.source_type == "xlsx" and projection.projection_complete is None)
+                    or any(
+                        str(t).endswith(":truncated")
+                        for t in projection.metadata.get("adapter_tags", [])
+                    )
+                ):
+                    gaps.add("adapter_projection_limited")
+                settled = doc.pipeline_status == PipelineStatus.ABSTRACTION_COMPLETE or (
+                    doc.pipeline_status == PipelineStatus.ABSTRACTION_SKIPPED
+                    and not requires_abstract
+                )
+                current = await self._store.get_document(document_id)
+                if current is None:
+                    raise DocumentNotFoundError(document_id)
+                if (
+                    current.processing_coverage.attempt != coverage.attempt
+                    or current.pipeline_status != doc.pipeline_status
+                ):
+                    raise RecomputePipelineAlreadyInFlightError(
+                        document_id, start_time, overtaken=True
+                    )
+                if (
+                    settled
+                    and comparison == "same"
+                    and gaps.issubset(coverage.projection.limitations)
+                    and "abstract_not_regenerated_allowance_spent"
+                    not in coverage.abstraction_evidence.limitations
+                    and _LOST_VECTOR_LIMITATIONS.isdisjoint(coverage.passage_embeddings.limitations)
+                ):
+                    await self._stamp_examined(
+                        document_id, projection.adapter_version, expected=doc
+                    )
+                    return {"status": "unchanged", "document_id": document_id}
+                guard["expected_pipeline_status"] = doc.pipeline_status
             if reprocessing_decision is not None:
-                await self._open_allowances(document_id, reprocessing_decision)
+                if only_if_changed:
+                    try:
+                        await self._open_allowances(
+                            document_id,
+                            reprocessing_decision,
+                            expected_attempt=doc.processing_coverage.attempt,
+                        )
+                    except DocumentNotFoundError:
+                        if await self._store.get_document(document_id) is None:
+                            raise
+                        raise RecomputePipelineAlreadyInFlightError(
+                            document_id, start_time, overtaken=True
+                        ) from None
+                else:
+                    await self._open_allowances(document_id, reprocessing_decision)
             try:
                 await self._refuse_uncovered_indexing(doc, projection)
+                if only_if_changed and requires_abstract:
+                    await self._refuse_uncovered_abstract(doc, projection.discovery_evidence)
             except ProcessingAllowanceUnavailableError as refusal:
                 # A row that is gone reads as an allowance for another scope.
                 try:
@@ -5246,6 +5320,7 @@ class IngestionService:
                 advance_version=False,
                 processing_stage="indexing",
                 expected_processing_attempt=held.before,
+                **guard,
             )
             if admitted is None:
                 held.admitting = False
@@ -6682,14 +6757,30 @@ class IngestionService:
             )
         return adapter, projection
 
-    async def _stamp_examined(self, document_id: str, adapter_version: str) -> None:
+    async def _stamp_examined(
+        self, document_id: str, adapter_version: str, *, expected: Document | None = None
+    ) -> None:
         """Record that the stored passages are what ``adapter_version`` writes.
 
         The candidate filter reads this, so a document it records is not read again.
         """
-        await self._store.update_document(
-            document_id, {"adapter_version": adapter_version}, advance_version=False
+        guard = (
+            {}
+            if expected is None
+            else dict(
+                expected_processing_attempt=expected.processing_coverage.attempt,
+                expected_pipeline_status=expected.pipeline_status,
+            )
         )
+        updated = await self._store.update_document(
+            document_id, {"adapter_version": adapter_version}, advance_version=False, **guard
+        )
+        if expected is not None and updated is None:
+            if await self._store.get_document(document_id) is None:
+                raise DocumentNotFoundError(document_id)
+            raise RecomputePipelineAlreadyInFlightError(
+                document_id, datetime.now(timezone.utc), overtaken=True
+            )
 
     async def _preamble_skipped(
         self,

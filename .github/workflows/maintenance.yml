@@ -20,6 +20,8 @@ name: maintenance
 #                   confirm_length retypes the chain length.
 #   purge_batch:    target is the ingested-since timestamp, target_extra the
 #                   optional ingested-until; confirm retypes the target count.
+#   recompute: types such as pdf,docx before=2026-12-24. Optional cap in
+#              target_extra. Confirm the vault id. Apply requires a reason.
 #   source_baseline: confirm the vault id. Leave target blank for verified copies
 #                    or use accept-changed with a reason. No automatic retries.
 #   reabstract:     target is the pipeline-status selector (comma-separated, or
@@ -47,22 +49,23 @@ on:
           - purge_batch
           - reabstract
           - source_baseline
+          - recompute
       vault_id:
         description: Vault id the operation targets (e.g. cas_smoke).
         type: string
         required: true
       target:
-        description: 'Operation target: document id / chain head id / ingested-since timestamp / reabstract status selector / source_baseline accept-changed or blank. Reabstract re-dispatch: ''failed'' resumes (recovered documents drop out); ''all'' redoes.'
+        description: 'Operation target: document id / chain head id / ingested-since timestamp / reabstract status selector / source_baseline accept-changed or blank / recompute types with optional before=YYYY-MM-DD. Reabstract re-dispatch: ''failed'' resumes (recovered documents drop out); ''all'' redoes.'
         type: string
         required: false
         default: ''
       target_extra:
-        description: 'purge_batch: optional ingested-until timestamp (exclusive). reabstract: optional cap on documents swept this run.'
+        description: 'purge_batch: optional ingested-until timestamp (exclusive). reabstract or recompute: optional cap on documents swept this run.'
         type: string
         required: false
         default: ''
       confirm:
-        description: 'Typed confirmation: retype the vault id (delete_vault/reabstract/source_baseline), the target id (purge_document/purge_chain), or the target count (purge_batch). For the destructive commands this confirms PERMANENT deletion.'
+        description: 'Typed confirmation: retype the vault id (delete_vault/reabstract/source_baseline/recompute), the target id (purge_document/purge_chain), or the target count (purge_batch). For the destructive commands this confirms PERMANENT deletion.'
         type: string
         required: true
       confirm_length:
@@ -79,7 +82,7 @@ on:
         type: boolean
         default: true
       reason:
-        description: 'Reason for the operation. Required for source_baseline accept-changed. reabstract: also opens one fresh abstract allowance per document; a re-run with the same reason opens nothing more. At most 512 characters.'
+        description: 'Reason for the operation. Required for source_baseline accept-changed and recompute apply. reabstract: also opens one fresh abstract allowance per document; a re-run with the same reason opens nothing more. At most 512 characters.'
         type: string
         required: true
 
@@ -161,7 +164,7 @@ jobs:
         #
         # Retry posture: the job is deployed with replicaRetryLimit 0, and every
         # dispatch re-pins the limit here — raised for the non-destructive
-        # reabstract sweep (whose re-run resumes; see the input semantics above),
+        # reabstract and recompute sweeps, which can resume,
         # held at 0 for the destructive commands, whose re-execution stays a
         # deliberate operator dispatch (CAS-ADR-029). The update mutates the
         # standing job spec, so the limit is set on every dispatch rather than
@@ -214,6 +217,16 @@ jobs:
                 "SAGE_PURGE_CONFIRM=$CONFIRM"
                 "SAGE_PURGE_APPLY=$APPLY"
                 "SAGE_PURGE_REASON=$REASON"
+              ) ;;
+            recompute)
+              RETRY_LIMIT=1
+              ENV_VARS+=(
+                "SAGE_RECOMPUTE_VAULT_ID=$VAULT_ID"
+                "SAGE_RECOMPUTE_TYPES=$TARGET"
+                "SAGE_RECOMPUTE_LIMIT=$TARGET_EXTRA"
+                "SAGE_RECOMPUTE_CONFIRM=$CONFIRM"
+                "SAGE_RECOMPUTE_APPLY=$APPLY"
+                "SAGE_RECOMPUTE_REASON=$REASON"
               ) ;;
             source_baseline)
               ENV_VARS+=(

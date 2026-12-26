@@ -919,3 +919,19 @@ present. Repeated runs are safe. Afterwards, send an authenticated request
 through the gateway and confirm both that it succeeds and that it appears in the
 gateway's Application Insights resource (its `requests` table) a few minutes
 later. The logger still authenticates through its referenced value.
+
+### Recompute older document readings
+
+Choose `recompute` in the hosted maintenance workflow. Name the vault twice,
+select one or more of `pdf,docx,pptx,xlsx` in the target and optionally add a
+cutoff, for example `pdf,docx before=2026-12-24`. The cutoff excludes that
+date. Documents with no reading date qualify. Preview with apply off. Read the
+selected count, estimate and upper bounds before authorizing costs.
+
+Set a small positive cap in target_extra for the first run. Supply a reason
+and enable apply. Repeat with the same reason to continue until only failures
+with stated causes remain. Resolve missing files and inspect failed coverage.
+A spent allowance or consumed embedding requires a new reason to authorize
+fresh work. A failed call alone does not establish exhaustion. The report
+counts generated abstracts separately from provider calls, including retries.
+A revised reading can change section links. The job allows one automatic retry.

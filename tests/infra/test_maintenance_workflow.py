@@ -237,6 +237,14 @@ def test_retry_limit_initialized_to_zero_before_the_command_case() -> None:
     )
 
 
+def test_only_the_reabstract_arm_raises_the_retry_limit() -> None:
+    """Retain the original sweep check across the addition of a second resumable arm."""
+    run = _job_run_text(_maintenance_job(_load()))
+    assert "RETRY_LIMIT=1" in _case_arm(run, "reabstract")
+    for arm in ("delete_vault", "purge_document", "purge_chain", "purge_batch", "source_baseline"):
+        assert "RETRY_LIMIT" not in _case_arm(run, arm)
+
+
 def test_only_resumable_arms_raise_the_retry_limit() -> None:
     """A destructive command or baseline must always start with zero retries."""
     run = _job_run_text(_maintenance_job(_load()))
