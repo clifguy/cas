@@ -266,6 +266,230 @@ async def test_a_refused_upload_leaves_no_received_file_open(
     assert [file.closed for file in opened] == [True, True]
 
 
+def _file_part(n, size):
+    head, *data, end = list(_parts([size])[0]())[:-1]
+    return b"".join([head.replace(b"f0.md", f"f{n}.md".encode()), *data, end])
+
+
+class _Finished:
+    """An ASGI app that reports when it is through with a request."""
+
+    def __init__(self, app):
+        self._app = app
+        self.done = asyncio.Event()
+
+    async def __call__(self, scope, receive, send):
+        try:
+            await self._app(scope, receive, send)
+        finally:
+            if scope["type"] == "http":
+                self.done.set()
+
+
+@contextlib.asynccontextmanager
+async def _raw_upload(url, vault_id, body, *, declare):
+    """An upload written to a socket by hand: ``declare`` bytes, or one open chunk."""
+    host, port = url.removeprefix("http://").split(":")
+    framing = f"content-length: {declare}" if declare else "transfer-encoding: chunked"
+    head = (
+        f"POST /sage_vaults/{vault_id}/documents:batch HTTP/1.1\r\nhost: {host}\r\n"
+        f"content-type: multipart/form-data; boundary={BOUNDARY}\r\n"
+        f"cookie: {bff_settings().session_cookie_name}={SESSION_ID}\r\n{framing}\r\n\r\n"
+    ).encode()
+    reader, writer = await asyncio.open_connection(host, int(port))
+    try:
+        writer.write(head + (body if declare else b"%x\r\n%b\r\n" % (len(body), body)))
+        await writer.drain()
+        yield reader, writer
+    finally:
+        writer.close()
+        with contextlib.suppress(ConnectionError):
+            await writer.wait_closed()
+
+
+async def _raw_answer(reader):
+    """The status and JSON body of the answer on a raw connection."""
+    head = (await reader.readuntil(b"\r\n\r\n")).decode().lower()
+    length = int(head.split("content-length: ")[1].split("\r\n")[0])
+    return int(head.split()[1]), json.loads(await reader.readexactly(length))
+
+
+async def _until(condition):
+    async with asyncio.timeout(LIMIT):
+        while not condition():
+            await asyncio.sleep(0.005)
+
+
+_MALFORMED_HEADER = f"--{BOUNDARY}\r\nno colon here\r\n\r\n".encode()
+_OPEN_PART = _file_part(2, 2 * MIB)[:-MIB]
+
+
+@pytest.mark.parametrize(
+    ("tail", "files", "status", "code", "message"),
+    [
+        (_MALFORMED_HEADER, 2, 400, "http_error", "There was an error parsing the body"),
+        (_OPEN_PART, 3, 422, "invalid_parameter", None),
+        (b"", 2, 422, "invalid_parameter", None),
+        (f"--{BOUNDARY}\r\n".encode(), 2, 422, "invalid_parameter", None),
+        (f"--{BOUNDARY}--\r\n".encode(), 2, 422, "invalid_parameter", None),
+    ],
+    ids=[
+        "malformed-header",
+        "ends-inside-a-file",
+        "ends-before-a-boundary",
+        "ends-after-a-boundary",
+        "no-metadata",
+    ],
+)
+async def test_an_upload_that_cannot_be_read_leaves_no_file_open(
+    batch_app,  # noqa: F811
+    monkeypatch,
+    tail,
+    files,
+    status,
+    code,
+    message,
+):
+    """The files are held here, so that only an explicit close can close them."""
+    opened = _track_received(monkeypatch)
+    sage_app, vault_id, _ = batch_app
+    served = _Finished(sage_app)
+    body = _file_part(0, 2 * MIB) + _file_part(1, 2 * MIB) + tail
+    try:
+        async with serve_uvicorn_on_this_loop(served) as sage_url:
+            async with (
+                asyncio.timeout(LIMIT),
+                _raw_upload(sage_url, vault_id, body, declare=len(body)) as (reader, _),
+            ):
+                answered, envelope = await _raw_answer(reader)
+                await served.done.wait()
+        assert (answered, envelope["code"]) == (status, code), envelope
+        assert message is None or envelope["message"] == message
+        assert [file.closed for file in opened] == [True] * files
+    finally:
+        for file in opened:
+            file.close()
+
+
+@pytest.mark.parametrize("declare", [True, False])
+async def test_a_caller_that_leaves_sage_part_way_leaves_no_file_open(
+    batch_app,  # noqa: F811
+    digests,
+    monkeypatch,
+    declare,
+):
+    opened = _track_received(monkeypatch)
+    sage_app, vault_id, _ = batch_app
+    served = _Finished(sage_app)
+    body = _file_part(0, 2 * MIB) + _file_part(1, 2 * MIB) + _OPEN_PART
+    try:
+        async with serve_uvicorn_on_this_loop(served) as sage_url:
+            async with _raw_upload(
+                sage_url, vault_id, body, declare=len(body) + MIB if declare else 0
+            ):
+                await _until(lambda: len(opened) == 3)
+            async with asyncio.timeout(LIMIT):
+                await served.done.wait()
+        assert [file.closed for file in opened] == [True] * 3
+        assert digests == []
+    finally:
+        for file in opened:
+            file.close()
+
+
+async def test_a_cancelled_receipt_leaves_no_file_open(batch_app, monkeypatch):  # noqa: F811
+    opened = _track_received(monkeypatch)
+    sage_app, vault_id, _ = batch_app
+    body = _file_part(0, 2 * MIB) + _OPEN_PART
+    waiting, messages = asyncio.Event(), [body]
+
+    async def receive():
+        if messages:
+            return {"type": "http.request", "body": messages.pop(), "more_body": True}
+        waiting.set()
+        return await asyncio.Future()
+
+    async def send(message):
+        raise AssertionError(f"a cancelled call answered: {message}")
+
+    path = f"/sage_vaults/{vault_id}/documents:batch"
+    scope = {
+        "type": "http",
+        "http_version": "1.1",
+        "method": "POST",
+        "scheme": "http",
+        "path": path,
+        "raw_path": path.encode(),
+        "query_string": b"",
+        "root_path": "",
+        "server": ("test", 80),
+        "client": ("test", 1),
+        "headers": [
+            (b"host", b"test"),
+            (b"content-type", f"multipart/form-data; boundary={BOUNDARY}".encode()),
+        ],
+    }
+    call = asyncio.create_task(sage_app(scope, receive, send))
+    try:
+        async with asyncio.timeout(LIMIT):
+            await waiting.wait()
+            assert [file.closed for file in opened] == [False, False]
+            call.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await call
+        assert [file.closed for file in opened] == [True, True]
+    finally:
+        call.cancel()
+        await asyncio.gather(call, return_exceptions=True)
+        for file in opened:
+            file.close()
+
+
+async def test_a_file_that_will_not_close_does_not_keep_the_others_open(
+    batch_app,  # noqa: F811
+    monkeypatch,
+):
+    opened = _track_received(monkeypatch)
+    sage_app, vault_id, _ = batch_app
+    stuck = []
+
+    def fail_first(file):
+        real = file.close
+
+        def close():
+            if not stuck:
+                stuck.append(file)
+                raise OSError("disk went away")
+            real()
+
+        return close
+
+    keep = formparsers.SpooledTemporaryFile
+
+    def make(*args, **kwargs):
+        file = keep(*args, **kwargs)
+        monkeypatch.setattr(file, "close", fail_first(file))
+        return file
+
+    monkeypatch.setattr(formparsers, "SpooledTemporaryFile", make)
+    body = _file_part(0, 2 * MIB) + _file_part(1, 2 * MIB) + _MALFORMED_HEADER
+    try:
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=sage_app), base_url="http://test"
+        ) as client:
+            response = await client.post(
+                f"/sage_vaults/{vault_id}/documents:batch",
+                content=body,
+                headers={"content-type": f"multipart/form-data; boundary={BOUNDARY}"},
+            )
+        assert (response.status_code, response.json()["code"]) == (400, "http_error")
+        assert stuck == opened[:1]
+        assert opened[1].closed
+    finally:
+        for file in opened:
+            file.close()
+
+
 @pytest.mark.parametrize(("service", "status"), [("web backend", 200), ("SAGE", 400)])
 async def test_the_ceiling_is_for_batch_uploads_alone(
     batch_app,  # noqa: F811
