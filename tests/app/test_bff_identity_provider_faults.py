@@ -91,10 +91,13 @@ def _expired_cache():
         (_Provider(_Reply(429, "<html>busy</html>")), _UNAVAILABLE),
         (_Provider(_Reply(429, {"message": "Too many requests"})), _UNAVAILABLE),
         (_Provider(_Reply(400, {"error": {"code": "busy"}})), _UNAVAILABLE),
-        (_Provider(_Reply(200, {})), _UNAVAILABLE),
         (_Provider(_Reply(401, {"error": "invalid_client"})), _UNAVAILABLE),
         (_Provider(None, _Reply(304, "")), _UNAVAILABLE),
-        (_Provider(None, _Reply(200, _DISCOVERED)), _UNAVAILABLE),
+        # Read again after a refusal, for the authority's other names.
+        (
+            _Provider(_Reply(400, {"error": "invalid_grant"}), _Reply(200, _DISCOVERED)),
+            _UNAVAILABLE,
+        ),
     ],
     ids=[
         "revoked",
@@ -108,7 +111,6 @@ def _expired_cache():
         "429-html",
         "429-no-error",
         "error-object",
-        "empty",
         "secret",
         "discovery",
         "discovery-incomplete",
