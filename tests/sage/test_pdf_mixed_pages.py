@@ -86,7 +86,7 @@ async def test_a_page_where_nothing_was_found_stays_named(tmp_path, fake_ocr):
 async def test_recognized_text_lands_once_in_its_section(tmp_path, monkeypatch, matches):
     def outline(writer):
         for name, page in [("First", 0), ("Second", 1), ("Third", 1)]:
-            writer.add_outline_item(name, page)
+            writer.add_outline_item(title=name, page_number=page)
 
     path = draw(tmp_path / "a.pdf", "typed", "scan", change=outline)
 
