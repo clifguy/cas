@@ -1,0 +1,210 @@
+# Private evaluation runs
+
+Use this to run a retrieval experiment on a real SAGE vault and be able to trust the
+result. Every query sees the same unchanging data, the settings are fixed before the
+run, and the evidence records what ran and on what. A run cannot change the vault, and
+your documents, settings and results stay in directories only you can read.
+
+The software supplies the boundary. The measurement is an *experiment* registered
+in `scripts/private_evaluation/experiments.py`. The built-in `population-check`
+confirms that each query's expected documents belong to the selected population.
+It measures nothing else, and is the right first run.
+
+Every command has the form `python -m scripts.private_evaluation <command>`. A
+command prints one fixed sentence. It never prints a path, a setting or a result,
+so its output is safe to paste elsewhere. Details of a run go to `diagnostics.log`
+inside that run, which is private.
+
+## 1. Create the two directories
+
+You need an **input** directory and an **output** directory. Each must
+
+- be given as an absolute path that contains no symbolic link,
+- belong to you, with mode `0700`,
+- be outside every Git repository and worktree, and
+- not contain the other.
+
+```sh
+mkdir -m 700 "$HOME/evaluation-input" "$HOME/evaluation-output"
+```
+
+Keep both out of folders that a cloud service synchronizes. The software cannot
+detect those. Keep the output path short: a database socket is created below it,
+and operating systems limit the length of a socket's path.
+
+Reuse the same output for later runs. Each run gets its own directory in `runs/`.
+Nothing else is written there, and no command publishes a result.
+
+## 2. Create a login that can only read
+
+A run is refused if its login could change the source, even though it reads inside
+a read-only transaction. An administrator of the source database creates the login
+once. Replace the three names:
+
+```sql
+CREATE ROLE evaluation_reader LOGIN;
+GRANT CONNECT ON DATABASE sage TO evaluation_reader;
+GRANT USAGE ON SCHEMA my_vault TO evaluation_reader;
+GRANT SELECT ON ALL TABLES IN SCHEMA my_vault TO evaluation_reader;
+```
+
+Set its password with `\password evaluation_reader` in `psql`, so that the
+password does not reach the statement log.
+
+The check covers every schema in the database and every role the login could switch
+to. It refuses administrative rights, the right to create objects, and the right to
+change or maintain any table, or to change any column or sequence. If a database was created before PostgreSQL 15,
+every login may be able to create objects in `public`. Run
+`REVOKE CREATE ON SCHEMA public FROM PUBLIC` only after confirming that nothing else
+relies on it.
+
+PostgreSQL lets every login create temporary tables and large objects, and the check
+does not refuse that. Experiments cannot use it: they read through a handle that
+accepts queries only, inside a transaction that refuses writes.
+
+The check does not inspect functions. Do not grant this login a function that
+changes data with its owner's rights.
+
+## 3. Write the inputs
+
+Every file in the input directory needs mode `0600`.
+
+`settings.json` has exactly these fields. There are no defaults:
+
+```json
+{
+  "format": 1,
+  "source": {
+    "host": "localhost",
+    "port": 5432,
+    "user": "evaluation_reader",
+    "database": "sage",
+    "sslmode": "disable"
+  },
+  "vault": "my_vault",
+  "lifecycle_states": ["active", "completed"],
+  "population": "all",
+  "experiment": "population-check",
+  "parameters": {},
+  "model": null,
+  "postgres_bin": "/opt/homebrew/opt/postgresql@17/bin"
+}
+```
+
+- `source` names one server. A server that is not on this machine needs `sslmode`
+  `require` or `verify-full`. Prefer `verify-full`: only it confirms the server's
+  identity. Environment variables, service files and password files are ignored.
+- `lifecycle_states` must be states the vault declares.
+- `population` is `"all"`, meaning every document in those states, or a list of
+  document ids. A run is refused if any listed id is absent or in another state.
+- `model` is `null`, or an object with a `name` and an exact `revision`.
+- `postgres_bin` holds the `initdb` and `postgres` programs for the disposable
+  server (§5). Experiments that create a vault there also need the extensions
+  described in [Local Postgres runtime](postgres-local-runtime.md).
+
+`queries.json` holds the approved queries. Each needs a unique text `id`. The other
+fields depend on the experiment. `population-check` needs `targets`:
+
+```json
+{"queries": [{"id": "q1", "targets": ["0a1b2c3d_example_document"]}]}
+```
+
+`password` holds the login's password, if it has one. It is never copied, logged or
+hashed.
+
+## 4. Approve them
+
+Read both files, then record your approval:
+
+```sh
+python -m scripts.private_evaluation approve "$HOME/evaluation-input" "Example Reviewer"
+```
+
+This writes `approval.json` with the reviewer, the time, and a digest of each file.
+Any later change to either file invalidates it. The command never replaces an
+approval. To approve changed files, first move the old `approval.json` away.
+
+The approval records a decision. It is not a signature, and anyone using your
+account could write one.
+
+## 5. Run and verify
+
+```sh
+python -m scripts.private_evaluation run "$HOME/evaluation-input" "$HOME/evaluation-output"
+```
+
+```sh
+python -m scripts.private_evaluation verify "$HOME/evaluation-output" <name>
+```
+
+A run reads the source through one unchanging snapshot. Everything an experiment
+writes goes to a new PostgreSQL server created inside the run, reachable only
+through a private socket, and deleted at the end. For the duration, SAGE's defaults
+for its database and its vault directory, and the home directory, point inside the
+run.
+
+The run's name is its directory under `runs/`. A finished run contains:
+
+| File | Contents |
+|---|---|
+| `settings.json`, `queries.json`, `approval.json` | Exact copies of the inputs |
+| `queries.jsonl` | One outcome for each query: scored, or excluded with a reason |
+| `manifest.json` | Source documents and hashes, software versions, the model's name and revision, digests, times |
+| `stack-config.yaml` | The SAGE configuration used during the run |
+| `complete.json` | A digest of every evidence file, written last |
+| `diagnostics.log` | Everything the run printed. Not covered by a digest |
+
+A run without a valid `complete.json` is not evidence. `verify` recomputes the
+digests. It detects damage and accidental edits. It does not detect someone who
+rewrites both the evidence and its record.
+
+Private evaluation refuses to run on a hosted CI runner, where logs and artifacts
+can be public.
+
+## 6. Recover an interrupted run
+
+`Ctrl-C` or a termination signal stops the disposable server, removes its data and
+records the run as interrupted. A signal that arrives while the server is being
+created or removed takes effect when that step ends. No action is needed.
+
+To keep a long run going after its terminal closes, start it with `nohup`.
+
+An experiment stops at its next `await`. One that computes for a long time without
+awaiting delays the stop until it does.
+
+If the process was killed outright, or the machine stopped, run:
+
+```sh
+python -m scripts.private_evaluation recover "$HOME/evaluation-output" <name>
+```
+
+This stops that run's server if it is still running, removes its data and records
+the run as abandoned. It never touches another server and never completes a run.
+Start a new run instead.
+
+If a new server reports that it cannot create shared memory, earlier servers were
+probably killed and left segments behind. `ipcs -m` lists them. Restarting the
+computer clears them.
+
+## 7. Add an experiment
+
+Write an asynchronous function and add it to `REGISTRY` under the name that settings
+will use. It receives a `RunContext`, reads through `context.source`, writes through
+`context.server`, and records exactly one outcome for each query in `context.log`.
+
+A vault configuration read from the source can name the live vault's directories.
+Replace those paths before using it with SAGE code in a run.
+
+Experiments are trusted code. The boundary prevents mistakes, such as writing to the
+source or printing a query. It is not a sandbox against hostile code.
+
+## 8. What this does not protect
+
+- Other programs running under your account, and administrators of the machine, can
+  read everything here.
+- Backups and file-system snapshots can keep copies of private files, including the
+  disposable server's data after it is deleted.
+- Nothing is deleted on a schedule. Remove old runs yourself.
+- The source's own logs may record the queries an experiment sends.
+- A model provider receives whatever an experiment sends to it. Model downloads are
+  switched off during a run, but other network access is not blocked.
