@@ -449,8 +449,25 @@ async def test_an_unreadable_expiry_time_does_not_end_the_session(clock):
         _Reply(429, {}),
         _Reply(200, {}),
         requests.Timeout("slow"),
+        _grant("unread", id_token="incomplete"),
+        _grant("unread", client_info="!"),
+        _grant("unread", ext_expires_in=float("inf")),
+        _grant("unread", scope=None),
+        _grant("unread", refresh_in=_BEYOND_A_CLOCK),
     ],
-    ids=["503-html", "503", "500-invalid-grant", "429", "empty", "timeout"],
+    ids=[
+        "503-html",
+        "503",
+        "500-invalid-grant",
+        "429",
+        "empty",
+        "timeout",
+        "id-token",
+        "client-info",
+        "extended-lifetime",
+        "scope",
+        "interval",
+    ],
 )
 async def test_an_early_renewal_that_fails_leaves_the_current_token_in_use(clock, fault):
     provider = _Provider(_grant("second", refresh_in=1800, refresh_token="rotated-1"))
@@ -459,12 +476,14 @@ async def test_an_early_renewal_that_fails_leaves_the_current_token_in_use(clock
         # Past the time to renew early, well before the token expires.
         clock.ahead += 1900
         provider._token_reply = fault
+        before = await web.saved()
         assert (await web.call()).status_code == 200
         assert provider.posts == 2
         assert (await web.call("POST")).status_code == 200
         if getattr(fault, "status_code", 0) >= 429:
             assert provider.posts == 2
         assert {bearer for bearer, _ in web.sent} == {"Bearer second"}
+        assert await web.saved() == before
 
         clock.ahead += 1800
         assert _answer(await web.call()) == _UNAVAILABLE
