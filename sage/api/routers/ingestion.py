@@ -9,6 +9,7 @@ from fastapi import APIRouter, Depends, File, Form, UploadFile
 from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import ValidationError
 from starlette.background import BackgroundTask
+from starlette.formparsers import MultiPartParser
 
 from sage.api.dependencies import get_ingestion_service, get_vault_id, get_vault_services
 from sage.api.errors import (
@@ -40,6 +41,12 @@ from sage.services.ingestion import IngestionService
 from sage.services.streamed_run import close_stream
 
 router = APIRouter(route_class=WireRoute, tags=["Ingestion"])
+
+# The framework keeps each uploaded file in memory until it passes this size, so
+# at its default of 1 MiB a batch of many small files is held whole. The parser
+# offers no setting for one route; the batch upload is the only one that takes
+# files.
+MultiPartParser.spool_max_size = 64 * 1024
 
 
 def _undeclared_file_entry_key(exc: ValidationError) -> UndeclaredKeyError | None:
@@ -549,7 +556,7 @@ async def bulk_ingest_document_upload(
     uploads = [
         UploadedFile(
             filename=upload.filename or f"upload_{index}",
-            content=await upload.read(),
+            file=upload.file,
             source_type=meta.source_type,
             parsed_metadata=(
                 None

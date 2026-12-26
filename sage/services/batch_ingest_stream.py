@@ -22,8 +22,9 @@ import shutil
 import tempfile
 from collections.abc import AsyncGenerator, Callable
 from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
-from typing import Any
+from typing import Any, BinaryIO
 
 from pydantic import BaseModel
 
@@ -35,23 +36,27 @@ from sage.services.batch_ingest import (
     IngestSummary,
     parsed_metadata_input,
 )
+from sage.services.source_io import run_source_work
 from sage.services.streamed_run import Report, stream_run
 from sage.services.transfer import staging_name
 
 logger = logging.getLogger(__name__)
 
+#: How much of an upload is in memory at once while it is copied to staging.
+_COPY_BYTES = 1024 * 1024
+
 
 @dataclass
 class UploadedFile:
-    """One uploaded file's content plus its caller-supplied descriptors.
+    """One uploaded file, open for reading, plus its caller-supplied descriptors.
 
-    Neutral over the delivery transport: the FastAPI route reads
-    ``UploadFile`` bytes into this shape so the staging-and-stream service
-    carries no framework coupling.
+    Neutral over the delivery transport: the FastAPI route hands over the file
+    its ``UploadFile`` wraps, so the staging-and-stream service carries no
+    framework coupling and no upload is read whole. Staging closes the file.
     """
 
     filename: str
-    content: bytes
+    file: BinaryIO
     source_type: str | None
     parsed_metadata: dict[str, Any] | None = None
     tier3_metadata: dict[str, Any] | None = None
@@ -197,6 +202,12 @@ def _progress_line(
     )
 
 
+def _stage(received: BinaryIO, dest: Path) -> None:
+    """Copy ``received`` to ``dest`` in pieces, and give the received copy up."""
+    with received, dest.open("wb") as staged:
+        shutil.copyfileobj(received, staged, _COPY_BYTES)
+
+
 async def stream_uploaded_batch_ingest(
     uploads: list[UploadedFile],
     vault_services: object,
@@ -207,7 +218,7 @@ async def stream_uploaded_batch_ingest(
 ) -> AsyncGenerator[str, None]:
     """Stage uploaded file content and stream a batch ingest as SSE.
 
-    The hosted-profile entry point: each upload's bytes are written to a
+    The hosted-profile entry point: each upload's bytes are copied to a
     temporary directory under the SAGE process with the original filename
     preserved (so the vault's FilenameParser sees the right stem and
     provenance hashes the uploaded bytes), then ingested through the same
@@ -221,7 +232,11 @@ async def stream_uploaded_batch_ingest(
     name. A filename that reduces to no usable basename (``"."``, ``".."``,
     or nothing at all) is staged under a synthetic name, the same reduction
     the token leg applies, rather than resolving to the staging directory
-    itself and failing mid-stream. A per-file failure names the file by the
+    itself and failing mid-stream. The copies are made in pieces on a source
+    thread, so the server answers other requests meanwhile, and the vault's
+    services are held until the run, which takes a hold of its own, has begun.
+    Each received file is closed once copied, so an upload is not on disk twice
+    while its batch runs. A per-file failure names the file by the
     upload's own filename, not by the staging path it was written to. The
     run removes the staging directory when it ends, which may be after the
     response has: it reads each file only when it comes to it.
@@ -238,30 +253,32 @@ async def stream_uploaded_batch_ingest(
     staging_dir = Path(tempfile.mkdtemp(prefix="sage-batch-ingest-"))
     try:
         descriptors: list[FileDescriptor] = []
-        for index, upload in enumerate(uploads):
-            declared = upload.filename or f"upload_{index}"
-            safe_name = staging_name(declared, f"upload_{index}")
-            part_dir = staging_dir / str(index)
-            part_dir.mkdir()
-            dest = part_dir / safe_name
-            dest.write_bytes(upload.content)
-            descriptors.append(
-                FileDescriptor(
-                    file_path=str(dest),
-                    source_type=upload.source_type,
-                    parsed_metadata=parsed_metadata_input(upload.parsed_metadata, dest.stem),
-                    # The staged path is where the bytes are; the upload's
-                    # own name is what a refusal names back at the caller.
-                    declared_source=declared,
-                    tier3_metadata=upload.tier3_metadata,
-                    sha256=upload.sha256,
+        with vault_services.ingestion_service.hold_services():
+            for index, upload in enumerate(uploads):
+                declared = upload.filename or f"upload_{index}"
+                safe_name = staging_name(declared, f"upload_{index}")
+                part_dir = staging_dir / str(index)
+                part_dir.mkdir()
+                dest = part_dir / safe_name
+                await run_source_work(partial(_stage, upload.file, dest))
+                descriptors.append(
+                    FileDescriptor(
+                        file_path=str(dest),
+                        source_type=upload.source_type,
+                        parsed_metadata=parsed_metadata_input(upload.parsed_metadata, dest.stem),
+                        # The staged path is where the bytes are; the upload's
+                        # own name is what a refusal names back at the caller.
+                        declared_source=declared,
+                        tier3_metadata=upload.tier3_metadata,
+                        sha256=upload.sha256,
+                    )
                 )
-            )
     except BaseException:
         shutil.rmtree(staging_dir, ignore_errors=True)
         raise
     # From here the run owns the staged bytes: it reads them for as long as it
-    # lasts, which may be longer than the response.
+    # lasts, which may be longer than the response. Nothing is awaited before its
+    # first step, or the vault could be replaced between the two holds.
     async with contextlib.aclosing(
         batch_ingest_sse_stream(
             descriptors,
