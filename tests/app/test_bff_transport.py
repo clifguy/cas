@@ -11,12 +11,16 @@ Test IDs follow TX-NNN (Transport).
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import time
 
 import httpx
 import pytest
 from fastapi import FastAPI, Request
+from starlette.requests import ClientDisconnect
 
+from app.backend import transport as transport_module
 from app.backend.auth.oidc import AuthError, TokenGrant
 from app.backend.auth.sage_client import DelegatedSageClient
 from app.backend.auth.session_store import Session
@@ -479,3 +483,198 @@ async def test_tx_013_bindings_forward_body_and_repeated_query_names(binding, po
         await streamed.aclose()
 
     assert body == b"payload|a,b"
+
+
+class _Body:
+    """Body pieces that also report when their source was closed."""
+
+    def __init__(self, *pieces, then=None):
+        self._pieces, self._then = pieces, then
+        self.waiting = asyncio.Event()
+        self.closed = False
+
+    async def __aiter__(self):
+        try:
+            for piece in self._pieces:
+                yield piece
+            self.waiting.set()
+            if self._then is not None:
+                await self._then()
+        finally:
+            self.closed = True
+
+
+@contextlib.asynccontextmanager
+async def _hosted(answer, oidc=None):
+    """The hosted binding over a SAGE played by ``answer``."""
+    async with httpx.AsyncClient(
+        transport=httpx.MockTransport(answer), base_url="http://sage.test"
+    ) as client:
+        yield HttpSageTransport(
+            DelegatedSageClient("http://sage.test", oidc or _StubOidc(), client=client)
+        )
+
+
+async def _send(transport, port_method, content) -> bytes:
+    """Send ``content`` through one port method, and return the answer's body."""
+    call = getattr(transport, port_method)
+    async with asyncio.timeout(5):
+        answer = await call("POST", "/sage_vaults/cas/echo", session=_session(), content=content)
+        if port_method == "request":
+            return answer.content
+        try:
+            return b"".join([piece async for piece in answer.stream])
+        finally:
+            await answer.aclose()
+
+
+async def _echo(request: httpx.Request) -> httpx.Response:
+    return httpx.Response(200, content=await request.aread())
+
+
+@pytest.fixture
+def silence(monkeypatch) -> float:
+    """A short limit on how long the browser may send nothing."""
+    monkeypatch.setattr(transport_module, "BODY_SILENCE_SECONDS", 0.2, raising=False)
+    return 0.2
+
+
+_BOTH = pytest.mark.parametrize("port_method", ["request", "stream"])
+
+
+def test_a_browser_may_be_silent_for_thirty_seconds():
+    assert transport_module.BODY_SILENCE_SECONDS == 30.0
+
+
+@_BOTH
+@pytest.mark.parametrize("pieces", [(), (b"one",)], ids=["no first piece", "part way"])
+async def test_a_body_that_stops_is_refused_and_closed(silence, port_method, pieces):
+    body = _Body(*pieces, then=asyncio.Event().wait)
+    async with _hosted(_echo) as transport:
+        with pytest.raises(SAGEError) as refused:
+            await _send(transport, port_method, body)
+    assert (refused.value.status_code, refused.value.code) == (408, "request_body_timeout")
+    assert body.closed
+
+
+@_BOTH
+async def test_empty_frames_do_not_count_as_progress(silence, port_method):
+    """The browser's side goes on sending events that carry no bytes."""
+
+    async def receive():
+        await asyncio.sleep(silence / 4)
+        return {"type": "http.request", "body": b"", "more_body": True}
+
+    browser = Request({"type": "http", "method": "POST", "headers": []}, receive)
+    async with _hosted(_echo) as transport:
+        with pytest.raises(SAGEError) as refused:
+            await _send(transport, port_method, browser.stream())
+    assert refused.value.code == "request_body_timeout"
+
+
+@_BOTH
+async def test_only_waiting_for_the_browser_counts(silence, port_method):
+    """Signing the call, a SAGE slow to take each piece, and its slow answer are
+    each longer than the limit; the pieces were there whenever they were asked for."""
+
+    class SlowOidc(_StubOidc):
+        def acquire_sage_token(self, token_cache: str) -> TokenGrant:
+            time.sleep(2 * silence)
+            return super().acquire_sage_token(token_cache)
+
+    async def slow(request: httpx.Request) -> httpx.Response:
+        taken = []
+        async for piece in request.stream:
+            await asyncio.sleep(1.5 * silence)
+            taken.append(piece)
+
+        async def answer():
+            for piece in taken:
+                await asyncio.sleep(1.5 * silence)
+                yield piece
+
+        return httpx.Response(200, content=answer())
+
+    async with _hosted(slow, SlowOidc()) as transport:
+        assert await _send(transport, port_method, _Body(b"one", b"two")) == b"onetwo"
+
+
+@_BOTH
+async def test_a_slow_body_may_take_longer_than_the_limit_in_all(silence, port_method):
+    async def paced():
+        for _ in range(8):
+            await asyncio.sleep(silence / 4)
+            yield b"x"
+
+    async with _hosted(_echo) as transport:
+        assert await _send(transport, port_method, paced()) == b"x" * 8
+
+
+@_BOTH
+@pytest.mark.parametrize("fault", [ClientDisconnect, TimeoutError], ids=lambda f: f.__name__)
+async def test_a_fault_in_the_body_is_passed_on_as_it_is(silence, port_method, fault):
+    """A departed browser, or a timeout that is not this limit's, is not a silence."""
+    raised = fault()
+
+    async def fail():
+        raise raised
+
+    async with _hosted(_echo) as transport:
+        with pytest.raises(fault) as seen:
+            await _send(transport, port_method, _Body(b"one", then=fail))
+    assert seen.value is raised
+
+
+@_BOTH
+@pytest.mark.parametrize("fault", [httpx.WriteTimeout, httpx.PoolTimeout, httpx.ConnectError])
+async def test_a_sage_that_fails_part_way_is_reported_and_the_body_closed(
+    silence, port_method, fault
+):
+    async def fail(request: httpx.Request) -> httpx.Response:
+        async for _ in request.stream:
+            raise fault("no longer there")
+        raise AssertionError("the body was empty")
+
+    body = _Body(b"one", b"two")
+    async with _hosted(fail) as transport:
+        with pytest.raises(fault):
+            await _send(transport, port_method, body)
+        assert body.closed
+
+
+@_BOTH
+async def test_a_cancelled_call_closes_the_body(silence, port_method, monkeypatch):
+    monkeypatch.setattr(transport_module, "BODY_SILENCE_SECONDS", 60, raising=False)
+    body = _Body(b"one", then=asyncio.Event().wait)
+    async with _hosted(_echo) as transport:
+        call = asyncio.create_task(_send(transport, port_method, body))
+        async with asyncio.timeout(5):
+            await body.waiting.wait()
+        call.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await call
+    assert body.closed
+
+
+@_BOTH
+async def test_a_refused_call_pulls_nothing(silence, port_method):
+    body = _Body(b"one")
+    async with _hosted(_echo, _StubOidc(None)) as transport:
+        with pytest.raises(AuthError):
+            await _send(transport, port_method, body)
+    assert not body.waiting.is_set()
+
+
+@_BOTH
+@pytest.mark.parametrize("content", [b"payload", None])
+async def test_a_body_already_in_hand_is_sent_as_it_is(silence, port_method, content):
+    sent: list[httpx.Request] = []
+
+    async def record(request: httpx.Request) -> httpx.Response:
+        sent.append(request)
+        return httpx.Response(200)
+
+    async with _hosted(record) as transport:
+        await _send(transport, port_method, content)
+    assert sent[0].content == (content or b"")
+    assert "transfer-encoding" not in sent[0].headers

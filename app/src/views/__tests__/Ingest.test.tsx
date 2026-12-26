@@ -374,6 +374,22 @@ describe('Ingest view — hosted profile', () => {
     expect(screen.getByRole('alert')).not.toHaveTextContent('209715200');
   });
 
+  it('E19: an upload ended because it paused says so, and that it can be sent again', async () => {
+    const user = userEvent.setup();
+    uploadBatchIngestMock.mockRejectedValue(
+      new ApiError('request_body_timeout', 'No part of the request body arrived for 30 seconds.', null),
+    );
+    render(<TestWrapper vaultId="example_vault" vault={mockVault} />);
+    await user.upload(await screen.findByTestId('upload-file-input'), [new File(['x'], 'a.md')]);
+    await user.click(await screen.findByRole('button', { name: /Upload Selected/ }));
+    expect(await screen.findByText('Ingestion refused')).toBeInTheDocument();
+    expect(screen.getByRole('alert')).toHaveTextContent(
+      'The upload paused for 30 seconds, so it was ended and nothing was added. You can send the files again.',
+    );
+    // It is sent again only when the user asks.
+    expect(uploadBatchIngestMock).toHaveBeenCalledTimes(1);
+  });
+
   it('E5: an unsupported file is flagged and excluded from the upload payload', async () => {
     const user = userEvent.setup();
     uploadBatchIngestMock.mockResolvedValue();

@@ -13,6 +13,7 @@ import httpx
 import pytest
 from starlette import formparsers
 
+from app.backend import transport
 from app.backend.auth.sage_client import DelegatedSageClient
 from app.backend.transport import HttpSageTransport
 from sage import mcp_server
@@ -46,10 +47,14 @@ class _Watched:
 
 
 @contextlib.asynccontextmanager
-async def _web_backend(sage_url, *, timeout=None):
+async def _web_backend(sage_url, *, timeout=None, connections=100):
     """The web backend on a socket, passing requests on to ``sage_url``."""
     app = await auth_app(with_session=True)
-    sage = httpx.AsyncClient(base_url=sage_url, timeout=timeout or 30)
+    sage = httpx.AsyncClient(
+        base_url=sage_url,
+        timeout=timeout or 30,
+        limits=httpx.Limits(max_connections=connections, max_keepalive_connections=20),
+    )
     app.state.sage_transport = HttpSageTransport(
         DelegatedSageClient(sage_url, StubOidc(), client=sage)
     )
@@ -287,18 +292,19 @@ class _Finished:
 
 
 @contextlib.asynccontextmanager
-async def _raw_upload(url, vault_id, body, *, declare):
+async def _raw_upload(url, vault_id, body, *, declare, operation="documents:batch"):
     """An upload written to a socket by hand: ``declare`` bytes, or one open chunk."""
     host, port = url.removeprefix("http://").split(":")
     framing = f"content-length: {declare}" if declare else "transfer-encoding: chunked"
     head = (
-        f"POST /sage_vaults/{vault_id}/documents:batch HTTP/1.1\r\nhost: {host}\r\n"
+        f"POST /sage_vaults/{vault_id}/{operation} HTTP/1.1\r\nhost: {host}\r\n"
         f"content-type: multipart/form-data; boundary={BOUNDARY}\r\n"
         f"cookie: {bff_settings().session_cookie_name}={SESSION_ID}\r\n{framing}\r\n\r\n"
     ).encode()
     reader, writer = await asyncio.open_connection(host, int(port))
     try:
-        writer.write(head + (body if declare else b"%x\r\n%b\r\n" % (len(body), body)))
+        # An empty chunk would end the body.
+        writer.write(head + (body if declare or not body else b"%x\r\n%b\r\n" % (len(body), body)))
         await writer.drain()
         yield reader, writer
     finally:
@@ -489,6 +495,131 @@ async def test_a_file_that_will_not_close_does_not_keep_the_others_open(
         assert (response.status_code, response.json()["code"]) == (400, "http_error")
         assert stuck == opened[:1]
         assert opened[1].closed
+    finally:
+        for file in opened:
+            file.close()
+
+
+class _Slots:
+    """A SAGE that takes a body whole, and answers GETs only ``together`` at a time."""
+
+    def __init__(self, together):
+        self._gate = asyncio.Barrier(together)
+        self.uploads = self.lost = 0
+
+    async def __call__(self, scope, receive, send):
+        if scope["method"] == "GET":
+            await self._gate.wait()
+        else:
+            self.uploads += 1
+            while (message := await receive()).get("more_body", False):
+                pass
+            if message["type"] == "http.disconnect":
+                self.lost += 1
+                return
+        await send({"type": "http.response.start", "status": 200, "headers": []})
+        await send({"type": "http.response.body", "body": b"{}"})
+
+
+def _let_the_browser_be_silent(monkeypatch, seconds):
+    monkeypatch.setattr(transport, "BODY_SILENCE_SECONDS", seconds, raising=False)
+
+
+@pytest.mark.parametrize("operation", ["documents:batch", "retrieval"])
+@pytest.mark.parametrize("body", [b"", b"x" * 1000], ids=["no first byte", "part way"])
+@pytest.mark.parametrize("declare", [1_000_000, 0])
+async def test_uploads_that_stop_are_ended_and_free_their_connections(
+    monkeypatch, operation, body, declare
+):
+    _let_the_browser_be_silent(monkeypatch, 0.5)
+    sage = _Slots(together=2)
+    cookies = {bff_settings().session_cookie_name: SESSION_ID}
+    async with (
+        serve_uvicorn_on_this_loop(sage) as sage_url,
+        _web_backend(sage_url, connections=2) as (url, _),
+        httpx.AsyncClient(base_url=url, timeout=LIMIT, cookies=cookies) as browser,
+        asyncio.timeout(LIMIT),
+        _raw_upload(url, "v", body, declare=declare, operation=operation) as (first, _),
+        _raw_upload(url, "v", body, declare=declare, operation=operation) as (second, _),
+    ):
+        await _until(lambda: sage.uploads == 2)
+        # Both connections are taken. Two calls that SAGE answers only side by
+        # side need both back.
+        calls = asyncio.gather(*(browser.get("/sage_vaults") for _ in range(2)))
+        async with asyncio.timeout(4):
+            for reader in (first, second):
+                status, envelope = await _raw_answer(reader)
+                assert (status, envelope["code"]) == (408, "request_body_timeout"), envelope
+            assert [answer.status_code for answer in await calls] == [200, 200]
+        await _until(lambda: sage.lost == 2)
+
+
+async def test_a_paced_upload_outlasts_the_limit_that_ends_a_silent_one(monkeypatch):
+    limit = 1.0
+    _let_the_browser_be_silent(monkeypatch, limit)
+    clock = asyncio.get_running_loop().time
+
+    async def paced():
+        started = clock()
+        response = await _post(url, [8 * PIECE], between=lambda: asyncio.sleep(0.3 * limit))
+        return response, clock() - started
+
+    async with (
+        serve_uvicorn_on_this_loop(_discard) as sage_url,
+        _web_backend(sage_url, connections=2) as (url, _),
+        _raw_upload(url, "v", b"x" * 1000, declare=1_000_000) as (silent, _),
+    ):
+        sending = asyncio.create_task(paced())
+        async with asyncio.timeout(LIMIT):
+            status, envelope = await _raw_answer(silent)
+            assert not sending.done()
+            response, took = await sending
+    assert (status, envelope["code"]) == (408, "request_body_timeout"), envelope
+    assert response.status_code == 200, response.text
+    assert took > 3 * limit
+
+
+@pytest.mark.parametrize("declare", [True, False])
+@pytest.mark.parametrize("whole", [False, True], ids=["part of a file", "a whole form"])
+async def test_a_form_that_stops_ingests_nothing_and_leaves_no_file_open(
+    batch_app,  # noqa: F811
+    digests,
+    monkeypatch,
+    tmp_path,
+    declare,
+    whole,
+):
+    """A form complete to its last delimiter is still part of a body that has not ended."""
+    _let_the_browser_be_silent(monkeypatch, 0.5)
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
+    opened, staged, make = _track_received(monkeypatch), [], tempfile.mkdtemp
+    monkeypatch.setattr(
+        tempfile, "mkdtemp", lambda *a, **k: staged.append(make(*a, **k)) or staged[-1]
+    )
+    sage_app, vault_id, _ = batch_app
+    served = _Finished(sage_app)
+    pieces, _ = _parts([2 * MIB, 2 * MIB])
+    body = b"".join(pieces()) if whole else _file_part(0, 2 * MIB) + _OPEN_PART
+    try:
+        async with (
+            serve_uvicorn_on_this_loop(served) as sage_url,
+            _web_backend(sage_url, connections=1) as (url, _),
+        ):
+            async with (
+                _raw_upload(url, vault_id, body, declare=len(body) + 1 if declare else 0) as (
+                    reader,
+                    _,
+                ),
+                asyncio.timeout(LIMIT / 2),
+            ):
+                status, envelope = await _raw_answer(reader)
+                assert (status, envelope["code"]) == (408, "request_body_timeout"), envelope
+                await served.done.wait()
+            assert [file.closed for file in opened[:2]] == [True, True]
+            assert (digests, staged) == ([], [])
+            response = await _post(url, [1000], vault_id=vault_id)
+        assert response.status_code == 200, response.text
+        assert len(digests) == 1
     finally:
         for file in opened:
             file.close()

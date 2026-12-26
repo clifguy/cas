@@ -5,6 +5,7 @@ import {
   sourceTypeForFilename,
   uploadBatchIngest,
   detectIngestProfile,
+  inPlainWords,
   PROFILE_PROBE_PATH,
 } from '../ingest';
 import type { BatchIngestEvent, BatchIngestUploadMetadata } from '../types';
@@ -272,5 +273,24 @@ describe('detectIngestProfile', () => {
     const refusal = new ApiError('auth_required', 'A signed-in session is required.');
     apiPostMock.mockRejectedValue(refusal);
     await expect(detectIngestProfile('v1')).rejects.toBe(refusal);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// E. Refusals in the page's words
+// ---------------------------------------------------------------------------
+
+describe('inPlainWords', () => {
+  it('E1: rewords a paused upload and keeps its code', () => {
+    const reworded = inPlainWords(new ApiError('request_body_timeout', 'raw', null)) as ApiError;
+    expect(reworded).toBeInstanceOf(ApiError);
+    expect(reworded.code).toBe('request_body_timeout');
+    expect(reworded.message).toMatch(/paused for 30 seconds.*send the files again/);
+  });
+
+  it('E2: leaves every other error as it is', () => {
+    for (const err of [new ApiError('sage_upstream_timeout', 'raw', null), new Error('raw')]) {
+      expect(inPlainWords(err)).toBe(err);
+    }
   });
 });

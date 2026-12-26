@@ -358,6 +358,28 @@ def test_live_rest_openapi_and_model_schema_publish_the_discriminated_envelope()
     assert to_wire(ErrorResponse(**custom))["detail"] == {"custom": None}
 
 
+@pytest.mark.parametrize("name", ["sage/sage_core_api.openapi.yaml", "cas_app_api.openapi.yaml"])
+def test_a_silent_browser_is_declared_for_the_hosted_web_backend_alone(name: str) -> None:
+    code, family = "request_body_timeout", "RequestBodyTimeoutError"
+    spec = specification(name)
+    schemas = spec["components"]["schemas"]
+    union, ref = schemas["ErrorResponse"], f"#/components/schemas/{family}"
+    assert schemas[family]["properties"]["code"]["const"] == code
+    assert "408" in schemas[family]["description"]
+    assert "hosted web backend" in schemas[family]["description"]
+    assert {"$ref": ref} in union["oneOf" if "oneOf" in union else "anyOf"]
+    assert union["discriminator"]["mapping"][code] == ref
+    check = validator(spec)
+    check.validate({"code": code, "message": "silent"})
+    with pytest.raises(jsonschema.ValidationError):
+        check.validate({"code": code, "message": "silent", "detail": {"seconds": 30}})
+    # SAGE itself has no such limit, so none of its operations answers this.
+    operations = [op for path in spec["paths"].values() for op in path.values()]
+    assert not [
+        op for op in operations if isinstance(op, dict) and "408" in op.get("responses", {})
+    ]
+
+
 @pytest.mark.parametrize("surface", ["sage", "sage_maint"])
 @pytest.mark.asyncio
 async def test_protocol_error_metadata_reaches_named_detail_fields(surface: str) -> None:
