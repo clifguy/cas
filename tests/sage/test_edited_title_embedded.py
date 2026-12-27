@@ -114,14 +114,15 @@ async def test_the_production_services_embed_an_edited_title(
     assert await hits() == [doc.id]
 
 
-@pytest.mark.parametrize("case", ["same", "project", "gap", "preview"])
+@pytest.mark.parametrize("case", ["same", "equivalent", "project", "gap", "preview"])
 async def test_an_edit_that_leaves_the_text_unchanged_sends_nothing(vault, case):
     doc = await _ready(vault)
-    if case != "same":
+    if case not in {"same", "equivalent"}:
         await _retitle(vault, doc.id, "Beta")
         assert await _gaps(vault, doc.id) == [TITLE_GAP]
     fields = {
         "same": {"title": doc.title},
+        "equivalent": {"title": "Guide Guide"},
         "project": {"project": "next"},
         "gap": {"title": "Beta"},
         "preview": {"title": "Gamma", "dry_run": True},
@@ -131,7 +132,10 @@ async def test_an_edit_that_leaves_the_text_unchanged_sends_nothing(vault, case)
         await _edit(_service(vault, control=True), doc.id, **fields[case])
     assert vault.embedder.embedded == []
     assert await _ledger(vault, doc.id) == ledger
-    assert await _title_embedded(vault, doc.id) == (case == "same")
+    assert await _title_embedded(vault, doc.id) == (case in {"same", "equivalent"})
+    if case == "equivalent":
+        assert doc.title == "Guide"
+        assert (await vault.graph_store.get_document(doc.id)).title == "Guide Guide"
 
 
 @pytest.mark.parametrize("case", ["error", "spent", "long", "recording", "provider", "scope"])
