@@ -39,6 +39,7 @@ from urllib.parse import quote
 
 import httpx
 
+from sage.adapters.interfaces import source_path_key
 from sage.config import StackDocumentStoreConfig
 from sage.vault_source_binding import OpenedSource
 
@@ -123,6 +124,7 @@ class SourceStoreRefusalError(Exception):
         target: str,
         status: int | None = None,
         retryable: bool = False,
+        removal_refused: bool = False,
     ) -> None:
         super().__init__(message)
         self.operation = operation
@@ -133,6 +135,9 @@ class SourceStoreRefusalError(Exception):
         self.status = status
         #: Whether the same request, sent later, could succeed.
         self.retryable = retryable
+        # A positive refusal of a conditional delete, independent of whether
+        # a later request could succeed. An uncertain reply is never proof.
+        self.removal_refused = removal_refused
 
 
 @contextlib.contextmanager
@@ -287,13 +292,15 @@ class SharePointGraphClient:
         self._sleep(max(0.0, delay) if math.isfinite(delay) else 0.0)
         return True
 
-    def _request(self, method: str, url: str, **kwargs: object) -> httpx.Response:
+    def _request(
+        self, method: str, url: str, *, retry: bool = True, **kwargs: object
+    ) -> httpx.Response:
         """Issue a Graph request with a fresh bearer token and one throttle retry."""
         extra_headers = kwargs.pop("headers", {})
         for attempt in range(2):
             headers = {"Authorization": f"Bearer {self._token_provider()}", **extra_headers}  # type: ignore[dict-item]
             resp = self._http.request(method, url, headers=headers, **kwargs)  # type: ignore[arg-type]
-            if attempt == 0 and self._retry_after(resp):
+            if retry and attempt == 0 and self._retry_after(resp):
                 continue
             return resp
         # ``range(2)`` is non-empty, so the loop always returns on the second
@@ -308,6 +315,7 @@ class SharePointGraphClient:
         *,
         in_session: bool = False,
         reading: bool = False,
+        removal_refused: bool = False,
     ) -> NoReturn:
         """Refuse an operation the store answered with an error status.
 
@@ -335,6 +343,7 @@ class SharePointGraphClient:
             target=target,
             status=resp.status_code,
             retryable=retryable,
+            removal_refused=removal_refused,
         )
 
     def _refuse(self, detail: str, op: str, target: str) -> NoReturn:
@@ -437,6 +446,7 @@ class SharePointGraphClient:
         times and refuses missing folders and incomplete metadata.
         """
         entries: list[dict] = []
+        seen_ids: set[str] = set()
 
         def _walk(*parts: str, expected: int | None = None) -> None:
             url = self._children_url(vault_id, *parts)
@@ -448,15 +458,36 @@ class SharePointGraphClient:
                 and (type(expected) is not int or len(children) != expected)
             ):
                 self._refuse("returned an inconsistent child count", "list sources", target)
+            names: set[str] = set()
             for child in children:
                 if strict and (
                     not isinstance(child, dict)
                     or not isinstance(child.get("name"), str)
                     or child["name"] in ("", ".", "..")
                     or "/" in child["name"]
+                    or "\0" in child["name"]
+                    or "\\" in child["name"]
                     or ("file" in child) == ("folder" in child)
                 ):
                     self._refuse("returned an invalid child", "list sources", target)
+                if strict:
+                    key = source_path_key(child["name"])
+                    if key in names:
+                        self._refuse("returned a duplicate child name", "list sources", target)
+                    names.add(key)
+                    if "id" in child:
+                        item_id = child["id"]
+                        if (
+                            not isinstance(item_id, str)
+                            or not item_id.strip()
+                            or item_id in seen_ids
+                        ):
+                            self._refuse(
+                                "returned an invalid or repeated item ID", "list sources", target
+                            )
+                        seen_ids.add(item_id)
+                    if "file" in child and not isinstance(child["file"], dict):
+                        self._refuse("returned invalid file metadata", "list sources", target)
                 child_parts = (*parts, child["name"])
                 if "folder" in child:
                     folder = child["folder"]
@@ -479,9 +510,16 @@ class SharePointGraphClient:
                         self._refuse(
                             "returned a modified time without a zone", "list sources", target
                         )
-                    entries.append(
-                        {"path": "/".join(child_parts), "size": size, "modified_at": modified}
-                    )
+                    entry = {"path": "/".join(child_parts), "size": size, "modified_at": modified}
+                    for field in ("id", "eTag"):
+                        if field in child:
+                            value = child[field]
+                            if not isinstance(value, str) or not value.strip() or value == "*":
+                                self._refuse(
+                                    "returned invalid file identity", "list sources", target
+                                )
+                            entry[field] = value
+                    entries.append(entry)
                 else:
                     entries.append(
                         {"path": "/".join(child_parts), "size": int(child.get("size", 0))}
@@ -500,9 +538,14 @@ class SharePointGraphClient:
                 self._item_url(vault_id, *source_path.split("/")),
                 headers={"If-Match": version},
                 follow_redirects=False,
+                retry=False,
             )
         if response.status_code != 204:
-            self._fail(response, "recycle source", target)
+            # Only a failed precondition proves the requested version was
+            # refused. A gateway failure or a 202 may still have an effect.
+            self._fail(
+                response, "recycle source", target, removal_refused=response.status_code == 412
+            )
 
     def write_archive(self, archive_path: str, data: bytes) -> None:
         """Create or replace bytes at a drive-root-relative path (outside root_path).
@@ -539,7 +582,7 @@ class SharePointGraphClient:
             resp = self._request("GET", self._item_url(vault_id, *source_path.split("/")))
         if resp.status_code == 404:
             return None
-        if resp.status_code >= 400:
+        if resp.status_code != 200:
             self._fail(resp, "stat source", target, reading=True)
         try:
             item = resp.json()

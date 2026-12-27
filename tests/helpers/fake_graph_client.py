@@ -111,7 +111,9 @@ class FakeGraphClient:
         return {
             "name": source_path.rsplit("/", 1)[-1],
             "size": len(data),
-            "eTag": self._versions.get(source_path),
+            "eTag": self._versions.get(source_path, "existing"),
+            "id": source_path.split("/")[-1].split(".")[0],
+            "lastModifiedDateTime": "2026-12-27T12:00:00Z",
         }
 
     def read_source_bytes(self, vault_id: str, source_path: str) -> bytes:

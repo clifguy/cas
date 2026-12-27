@@ -66,6 +66,7 @@ CALL_ARGS: dict[str, tuple] = {
     "matches_any_name": (_STORAGE_ROOT, _RETAINED, [_RETAINED]),
     "safe_after_removal": ("v", _STORAGE_ROOT, _RETAINED, "version"),
     "list_source_files": ("v", _STORAGE_ROOT),
+    "measure_source_file": ("v", _STORAGE_ROOT, _RETAINED, None),
     "remove_created_source": ("v", _STORAGE_ROOT, _RETAINED, "version"),
     "delete_source_tree": ("v", _STORAGE_ROOT),
 }
@@ -89,6 +90,7 @@ EXPECTED_REPORTED_PATH: dict[str, str] = {
     "matches_any_name": _RETAINED,
     "safe_after_removal": _RETAINED,
     "list_source_files": "v",
+    "measure_source_file": _RETAINED,
     "remove_created_source": _RETAINED,
     "delete_source_tree": "v",
 }

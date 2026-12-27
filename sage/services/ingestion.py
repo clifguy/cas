@@ -98,7 +98,6 @@ from sage.api.errors import (
     Tier3UniqueConstraintViolation,
     VaultMigrationInFlightError,
     VaultSourcePathRefusedError,
-    VaultSourceStoreRefusedError,
     VaultSourceStoreUnavailableError,
 )
 from sage.config import (
@@ -208,7 +207,7 @@ from sage.services.selective_embedding import (
 )
 from sage.services.source_io import run_source_work
 from sage.services.transfer import DeliveryDeclaration, caller_local_delivery
-from sage.services.vault_source_errors import report_refusal_as
+from sage.services.vault_source_errors import SourceRemovalRefused, report_refusal_as
 from sage.source_adapters.base import (
     UNREADABLE_SOURCE_ERRNOS,
     AdapterConfigError,
@@ -2305,7 +2304,9 @@ class IngestionService:
                     await run_source_work(
                         lambda: store.remove_created_source(vault_id, root, path, version)
                     )
-                except OSError, VaultSourceStoreRefusedError:
+                except (OSError, SourceRemovalRefused) as exc:
+                    if not store.has_local_tree and not isinstance(exc, SourceRemovalRefused):
+                        raise
                     # A definite refusal leaves no external operation running.
                     # An uncertain response instead keeps the marker in place.
                     logger.exception(

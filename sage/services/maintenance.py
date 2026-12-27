@@ -905,7 +905,11 @@ class MaintenanceService:
             def unclaimed() -> list[UnreferencedSourceFile]:
                 return [
                     UnreferencedSourceFile(
-                        path=file.path, size=file.size, modified_at=file.modified_at
+                        path=file.path,
+                        size=store.measure_source_file(
+                            self._vault_id, storage_root, file.path, file
+                        ),
+                        modified_at=file.modified_at,
                     )
                     for file in files
                     if not store.matches_any_name(

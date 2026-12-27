@@ -55,6 +55,10 @@ _STREAMING_METHOD_NAMES = frozenset({"iter_source"})
 _OPENING_METHOD_NAMES = frozenset({"open_source"})
 
 
+class SourceRemovalRefused(VaultSourceStoreRefusedError):
+    """The store positively refused the one conditional deletion."""
+
+
 @contextlib.contextmanager
 def translate_store_refusal(source_path: str) -> Iterator[None]:
     """Surface the vault-source store's refusal as a typed API error.
@@ -81,6 +85,8 @@ def translate_store_refusal(source_path: str) -> Iterator[None]:
         yield
     except SourceStoreRefusalError as exc:
         logger.warning("vault-source store refused %s for %s: %s", exc.operation, source_path, exc)
+        if exc.removal_refused:
+            raise SourceRemovalRefused(source_path, exc.operation, exc.status) from exc
         error = VaultSourceStoreUnavailableError if exc.retryable else VaultSourceStoreRefusedError
         raise error(source_path, exc.operation, exc.status) from exc
 

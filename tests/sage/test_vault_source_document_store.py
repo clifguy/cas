@@ -1968,3 +1968,68 @@ def test_strict_folder_count_matches_all_immediate_children(count):
         with pytest.raises(SourceStoreRefusalError):
             client.list_sources("v", strict=True)
     assert len(client.list_sources("v")) == 2
+
+
+@pytest.mark.parametrize("kind", ["root", "same", "folded", "id", "nested"])
+def test_strict_inventory_rejects_duplicate_children(kind):
+    def entry(name, item_id):
+        return {
+            "name": name,
+            "id": item_id,
+            "file": {},
+            "size": 4,
+            "lastModifiedDateTime": "2026-12-27T12:00:00Z",
+        }
+
+    def respond(request):
+        path = request.url.path
+        if path.endswith("/v:/children") and kind != "root":
+            folder = {"name": "docs", "folder": {"childCount": 2}, "id": "folder"}
+            return httpx.Response(200, json={"value": [folder]})
+        if path.endswith("/children"):
+            return httpx.Response(
+                200,
+                json={
+                    "value": [entry("x.md", "item")],
+                    "@odata.nextLink": "https://graph.microsoft.com/next",
+                },
+            )
+        assert path == "/next"
+        name = "y.md" if kind in {"id", "nested"} else "X.MD" if kind == "folded" else "x.md"
+        item_id = "folder" if kind == "nested" else "second" if kind == "folded" else "item"
+        return httpx.Response(200, json={"value": [entry(name, item_id)]})
+
+    client = _client(respond)
+    with pytest.raises(SourceStoreRefusalError):
+        client.list_sources("v", strict=True)
+    assert len(client.list_sources("v")) == 2
+
+
+@pytest.mark.parametrize("response", [206, 202])
+def test_partial_metadata_is_not_a_version_confirmation(response):
+    client = _client(lambda request: httpx.Response(response, json={"eTag": '"untrusted"'}))
+    with pytest.raises(SourceStoreRefusalError):
+        client.source_item("v", "imports/x.md")
+
+
+@pytest.mark.parametrize("problem", ["bad_name", "bad_id", "bad_facet", "bad_etag"])
+def test_strict_inventory_validates_child_shape(problem):
+    entry = {
+        "name": "x.md",
+        "id": "item",
+        "eTag": '"v"',
+        "file": {},
+        "size": 2,
+        "lastModifiedDateTime": "2026-12-27T12:00:00Z",
+    }
+    if problem == "bad_name":
+        entry["name"] = r"x\y.md"
+    if problem == "bad_id":
+        entry["id"] = ""
+    if problem == "bad_facet":
+        entry["file"] = None
+    if problem == "bad_etag":
+        entry["eTag"] = "*"
+    client = _client(lambda request: httpx.Response(200, json={"value": [entry]}))
+    with pytest.raises(SourceStoreRefusalError):
+        client.list_sources("v", strict=True)

@@ -434,6 +434,8 @@ class StoredSource:
     path: str
     size: int
     modified_at: datetime
+    version: str | None = None
+    item_id: str | None = None
 
 
 class OpenedSource:
@@ -688,6 +690,12 @@ class VaultSourceStore(ABC):
     @abstractmethod
     def list_source_files(self, vault_id: str, storage_root: Path) -> list[StoredSource]:
         """List every regular file, or fail if any part of the tree cannot be read."""
+
+    @abstractmethod
+    def measure_source_file(
+        self, vault_id: str, storage_root: Path, source_path: str, listed: StoredSource
+    ) -> int:
+        """Return the verified byte count of an unreferenced listing candidate."""
 
     @abstractmethod
     def remove_created_source(
@@ -1255,6 +1263,11 @@ class FilesystemVaultSourceStore(VaultSourceStore):
                     )
         return sorted(files, key=lambda file: file.path)
 
+    def measure_source_file(
+        self, vault_id: str, storage_root: Path, source_path: str, listed: StoredSource
+    ) -> int:
+        return listed.size
+
     def remove_created_source(
         self, vault_id: str, storage_root: Path, source_path: str, version: str
     ) -> None:
@@ -1473,14 +1486,64 @@ class DocumentStoreVaultSourceStore(VaultSourceStore):
         if item is None:
             return True
         current = item.get("eTag")
-        return isinstance(current, str) and bool(current) and current != version
+        return (
+            isinstance(current, str)
+            and bool(current.strip())
+            and current != "*"
+            and current != version
+        )
 
     def list_source_files(self, vault_id: str, storage_root: Path) -> list[StoredSource]:
         client = self._get_client()
         return [
-            StoredSource(entry["path"], entry["size"], datetime.fromisoformat(entry["modified_at"]))
+            StoredSource(
+                entry["path"],
+                entry["size"],
+                datetime.fromisoformat(entry["modified_at"]),
+                version=entry.get("eTag"),
+                item_id=entry.get("id"),
+            )
             for entry in client.list_sources(vault_id, strict=True)  # type: ignore[attr-defined]
         ]
+
+    def measure_source_file(
+        self, vault_id: str, storage_root: Path, source_path: str, listed: StoredSource
+    ) -> int:
+        # Office item metadata can carry a stale size. Measure the actual
+        # response, refusing a changed item or an incomplete download.
+        client = self._get_client()
+
+        def version() -> tuple[str, str | None]:
+            item = client.source_item(vault_id, source_path)  # type: ignore[attr-defined]
+            if item is None:
+                raise OSError("listed source disappeared")
+            tag = item.get("eTag")
+            item_id = item.get("id")
+            if (
+                not isinstance(tag, str)
+                or not tag.strip()
+                or tag == "*"
+                or (listed.version is not None and listed.version != tag)
+                or (listed.item_id is not None and listed.item_id != item_id)
+            ):
+                raise OSError("listed source version is missing or changed")
+            modified = item.get("lastModifiedDateTime")
+            try:
+                timestamp = datetime.fromisoformat(modified)
+            except (TypeError, ValueError) as exc:
+                raise OSError("listed source has no verifiable modification time") from exc
+            if timestamp != listed.modified_at:
+                raise OSError("listed source changed during measurement")
+            return tag, item_id
+
+        before = version()
+        with client.open_source_bytes(vault_id, source_path) as opened:  # type: ignore[attr-defined]
+            count = sum(len(chunk) for chunk in opened)
+            if count != opened.size:
+                raise OSError("incomplete source download")
+        if version() != before:
+            raise OSError("listed source changed during measurement")
+        return count
 
     def remove_created_source(
         self, vault_id: str, storage_root: Path, source_path: str, version: str

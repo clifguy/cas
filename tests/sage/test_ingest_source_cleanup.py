@@ -358,6 +358,16 @@ async def test_removal_failure_keeps_error(case, caplog, monkeypatch):
     )
 
     def fail(*args, **kwargs):
+        if case.handle.fake_client:
+            from sage.vault_source_document_store import SourceStoreRefusalError
+
+            raise SourceStoreRefusalError(
+                "precondition failed",
+                operation="recycle source",
+                target="imports/locked.pdf",
+                status=412,
+                removal_refused=True,
+            )
         raise OSError("cannot remove")
 
     monkeypatch.setattr(binding, "remove_created_source", fail, raising=False)
@@ -561,7 +571,7 @@ async def test_unlink_failure_after_placement(case, monkeypatch):
     assert retry.source_path == "imports/x.md"
 
 
-@pytest.mark.parametrize("replacement", ["absent", "changed", "same"])
+@pytest.mark.parametrize("replacement", ["absent", "changed", "same", "wildcard", "missing_etag"])
 async def test_uncertain_hosted_removal(case, monkeypatch, replacement):
     client = case.handle.fake_client
     if client is None:
@@ -583,7 +593,9 @@ async def test_uncertain_hosted_removal(case, monkeypatch, replacement):
         del client.sources["imports/x.md"]
     elif replacement == "changed":
         client.upload_source(case.maintenance._vault_id, "imports/x.md", case.deliver("x.md", B))
-    if replacement == "same":
+    if replacement in {"wildcard", "missing_etag"}:
+        client._versions["imports/x.md"] = "*" if replacement == "wildcard" else None
+    if replacement in {"same", "wildcard", "missing_etag"}:
         refused = await outcome(case.ingest("x.md", A))
         assert_refused(refused, "vault_source_store_unavailable", 503)
         assert await case.documents() == {}
@@ -667,3 +679,166 @@ async def test_unlisted_inventory_omitted_and_empty_scan_present(case, mpi_vault
         include_unreferenced=True, document_ids=[doc.id]
     )
     assert (await report(include_unreferenced=True))["unreferenced_files"] == []
+
+
+@pytest.mark.parametrize("status", [202, 302, 400, 408, 429, 500, 502, 503, 504, 412, 204, None])
+async def test_graph_delete_outcome_fences_reuse(case, monkeypatch, status):
+    from tests.sage.test_vault_source_document_store import _client
+
+    backend = case.handle.fake_client
+    if backend is None:
+        pytest.skip("Only the hosted binding issues an HTTP delete.")
+    issued = []
+    recycle = backend.recycle_source
+
+    def respond(request):
+        assert request.method == "DELETE"
+        issued.append(request.headers["If-Match"])
+        if status is None:
+            raise httpx.ReadTimeout("lost reply", request=request)
+        if len(issued) > 1:
+            return httpx.Response(412)
+        if status == 204:
+            recycle(case.maintenance._vault_id, "imports/x.md", issued[0])
+        return httpx.Response(status)
+
+    graph = _client(respond)
+    error = RuntimeError("failed insert")
+
+    async def fail(*args, **kwargs):
+        raise error
+
+    with monkeypatch.context() as patch:
+        patch.setattr(backend, "recycle_source", graph.recycle_source)
+        patch.setattr(case.store, "insert_document", fail)
+        with pytest.raises(RuntimeError) as caught:
+            await case.ingest("x.md", A)
+        assert caught.value is error
+    assert issued == ["1"]
+    async with case.store._pool.connection() as conn:
+        rows = await conn.execute("SELECT source_path, version FROM source_removals")
+        markers = await rows.fetchall()
+    if status in {204, 412}:
+        assert not markers
+        winner = await case.ingest("x.md", A)
+        assert case.files() == {winner.source_path: A}
+        return
+    assert markers == [("imports/x.md", "1")]
+    refused = await outcome(case.ingest("x.md", A))
+    assert_refused(refused, "vault_source_store_unavailable", 503)
+    assert await case.documents() == {}
+    backend.recycle_source(case.maintenance._vault_id, "imports/x.md", issued[0])
+    winner = await case.ingest("x.md", B)
+    assert case.files() == {winner.source_path: B}
+
+
+@pytest.mark.parametrize("stale", [0, 233])
+async def test_inventory_measures_only_unreferenced_office_content(
+    case, monkeypatch, tmp_path, stale
+):
+    from tests.sage.test_vault_source_document_store import _client
+
+    backend = case.handle.fake_client
+    if backend is None:
+        pytest.skip("Only hosted Office copies are rewritten.")
+    doc = await case.ingest("kept.md", A)
+    office = _write_office_file(tmp_path, "office.docx", "Office")
+    backend.upload_source(case.maintenance._vault_id, "office.docx", office)
+    stored = case.files()["office.docx"]
+    assert len(stored) > 233
+    requests = []
+    modified = "2026-12-27T12:00:00Z"
+
+    def respond(request):
+        path = request.url.path
+        if path.endswith("/imports/kept.md"):
+            return httpx.Response(200, json={"file": {}, "size": len(A)})
+        if path.endswith("/office.docx"):
+            return httpx.Response(
+                200, json={"id": "office", "eTag": "2", "lastModifiedDateTime": modified}
+            )
+        if path.endswith("/imports:/children"):
+            return httpx.Response(
+                200,
+                json={
+                    "value": [
+                        {
+                            "name": "kept.md",
+                            "file": {},
+                            "size": len(A),
+                            "lastModifiedDateTime": modified,
+                        }
+                    ]
+                },
+            )
+        assert path.endswith("/office.docx:/content")
+        requests.append(path)
+        return httpx.Response(200, content=stored)
+
+    def listing(request):
+        if request.url.path.endswith("/imports:/children"):
+            return respond(request)
+        return httpx.Response(
+            200,
+            json={
+                "value": [
+                    {"name": "imports", "folder": {"childCount": 1}},
+                    {
+                        "name": "office.docx",
+                        "id": "office",
+                        "eTag": "2",
+                        "file": {},
+                        "size": stale,
+                        "lastModifiedDateTime": modified,
+                    },
+                ]
+            },
+        )
+
+    graph = _client(respond)
+    inventory = _client(listing)
+    metadata_sizes = []
+
+    def listed(vault_id, *, strict):
+        files = inventory.list_sources(vault_id, strict=strict)
+        metadata_sizes.extend(file["size"] for file in files if file["path"] == "office.docx")
+        return files
+
+    monkeypatch.setattr(backend, "list_sources", listed)
+    monkeypatch.setattr(backend, "source_item", graph.source_item)
+    monkeypatch.setattr(backend, "open_source_bytes", graph.open_source_bytes)
+    report = await case.maintenance.verify_vault_source_files(include_unreferenced=True)
+    [left] = report.unreferenced_files
+    assert metadata_sizes == [stale]
+    assert (left.path, left.size) == ("office.docx", len(stored))
+    assert len(requests) == 1
+    assert report.total_documents_checked == 1
+    assert case.files()[doc.source_path] == A
+
+
+@pytest.mark.parametrize("fault", ["length", "changed", "missing", "unavailable"])
+async def test_inventory_aborts_on_untrusted_size(case, monkeypatch, fault):
+    from sage.vault_source_binding import OpenedSource
+
+    backend = case.handle.fake_client
+    if backend is None:
+        pytest.skip("Only hosted sizes require measurement.")
+    path = case.deliver("left.md", A)
+    backend.upload_source(case.maintenance._vault_id, "left.md", path)
+    opened = []
+
+    def content(vault_id, name):
+        opened.append(name)
+        if fault == "unavailable":
+            raise VaultSourceStoreUnavailableError(name, "stream source")
+        if fault == "changed":
+            backend._versions[name] = "new-version"
+        if fault == "missing":
+            del backend.sources[name]
+        size = len(A) + (fault == "length")
+        return OpenedSource(size, iter([A]), lambda: None)
+
+    monkeypatch.setattr(backend, "open_source_bytes", content)
+    with pytest.raises(VaultSourceStoreUnavailableError):
+        await case.maintenance.verify_vault_source_files(include_unreferenced=True)
+    assert opened == ["left.md"]
