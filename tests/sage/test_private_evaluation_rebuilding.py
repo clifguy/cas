@@ -23,7 +23,7 @@ from tests.sage.test_private_evaluation_copying import ALPHA, BETA, copy, rows, 
 
 IDS = [ALPHA, BETA]
 PROVIDER = SeededEmbeddingProvider(max_input_tokens=128)
-HASH = "a" * 64
+HASH = "sha256:" + "a" * 64
 
 
 @pytest.fixture
@@ -178,7 +178,7 @@ async def test_a_hidden_document_stays_hidden(copies, minimal_config):
 
 async def test_a_title_too_long_to_embed_has_no_vector(copies):
     _, rebuilt = copies
-    await execute(rebuilt, "UPDATE documents SET title=%s", "rush " * 50)
+    await execute(rebuilt, "UPDATE documents SET title=%s", "r" * 150)
     await run(rebuilt)
     assert await execute(rebuilt, "SELECT embedding IS NULL FROM document_surface") == [(True,)] * 2
 
@@ -192,7 +192,17 @@ async def test_cell_evidence_keeps_its_passages(copies):
     ) == [("marsh", "stem", True)]
 
 
-async def test_marks_are_recorded(copies):
+async def test_marks_are_recorded(copies, monkeypatch):
+    from scripts.private_evaluation import rebuilding
+
+    seen = []
+    reindex = rebuilding.reindex_passages
+
+    async def observe(*args, configuration):
+        seen.append(configuration)
+        return await reindex(*args, configuration=configuration)
+
+    monkeypatch.setattr(rebuilding, "reindex_passages", observe)
     _, rebuilt = copies
     await execute(rebuilt, "UPDATE chunks SET keyword_content='stem'")
     assert await run(rebuilt) == {
@@ -209,6 +219,8 @@ async def test_marks_are_recorded(copies):
         Jsonb({"package": encode_package(package)}),
     )
     assert await run(rebuilt) == {ALPHA: ["not_redivided"], BETA: []}
+    assert seen[:2] == [{}, {}]
+    assert [c["selection"]["max_excerpts"] for c in seen[2:]] == [12, 12]
 
 
 @pytest.mark.parametrize(
