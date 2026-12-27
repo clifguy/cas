@@ -246,12 +246,12 @@ class MetadataService:
             if doc is None:
                 raise DocumentNotFoundError(document_id)
 
-            # CAS-ADR-038 Primitive B compare-and-swap. The check runs
-            # inside the per-document lock so a concurrent winner has
-            # already advanced the version before the loser observes it.
             async with index_follows_a_cancelled_change(
                 self._store, None if request.dry_run else self._content, document_id, doc
             ):
+                # CAS-ADR-038 Primitive B compare-and-swap. The check runs
+                # inside the per-document lock so a concurrent winner has
+                # already advanced the version before the loser observes it.
                 if request.expected_version is not None:
                     if doc.version_token != request.expected_version:
                         raise StaleReadError(

@@ -115,6 +115,16 @@ async def test_cancelling_again_does_not_stop_the_copy(vault, monkeypatch):  # n
     await _agrees(vault.store, vault.content, vault.old)
 
 
+async def test_a_failed_filter_copy_does_not_stop_the_text_refresh(vault, monkeypatch):  # noqa: F811
+    failing = AsyncMock(side_effect=RuntimeError("filter copy failed"))
+    monkeypatch.setattr(vault.content, "update_chunk_metadata", failing)
+    at = Seam(monkeypatch, vault.store, "update_document", after=True)
+    await _cancel_at(at, _edit(vault, title="renamed"))
+    failing.assert_awaited_once()
+    assert (await vault.store.get_document(vault.old)).title == "renamed"
+    await _agrees(vault.store, vault.content, vault.old)
+
+
 async def test_a_cancelled_metadata_batch_starts_no_later_item(vault, monkeypatch):  # noqa: F811
     before = await vault.store.get_document(vault.new)
     at = Seam(monkeypatch, vault.store, "update_document", after=True)

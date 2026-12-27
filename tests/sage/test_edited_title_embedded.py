@@ -2,6 +2,7 @@
 
 import asyncio
 import copy
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -37,15 +38,14 @@ from tests.sage.test_semantic_query_size_refusal import call_surface
 vault, shipped, batch_app = _shared_vault, _shipped, _batch_app
 
 
-def _service(v, *, elsewhere=False, control=False):
+def _service(v, *, elsewhere=False):
     ingestion = v.ingestion
     if elsewhere:
         ingestion = copy.copy(ingestion)
         ingestion._locks = DocumentLockManager()
-    args = (v.graph_store, ingestion._locks, v.config, v.store)
-    if control and not hasattr(ingestion, "embed_edited_title"):
-        return MetadataService(*args)
-    return MetadataService(*args, ingestion.embed_edited_title)
+    return MetadataService(
+        v.graph_store, ingestion._locks, v.config, v.store, ingestion.embed_edited_title
+    )
 
 
 async def _edit(service, key, **fields):
@@ -129,7 +129,7 @@ async def test_an_edit_that_leaves_the_text_unchanged_sends_nothing(vault, case)
     }
     ledger = await _ledger(vault, doc.id)
     async with asyncio.timeout(LIMIT):
-        await _edit(_service(vault, control=True), doc.id, **fields[case])
+        await _edit(_service(vault), doc.id, **fields[case])
     assert vault.embedder.embedded == []
     assert await _ledger(vault, doc.id) == ledger
     assert await _title_embedded(vault, doc.id) == (case in {"same", "equivalent"})
@@ -246,6 +246,27 @@ async def test_two_overlapping_edits_leave_the_newer_title(vault, monkeypatch, w
     assert await _vector(vault, doc.id) == ("Newer", calls.index("Newer") + 1)
     assert await _title_embedded(vault, doc.id)
     assert await _gaps(vault, doc.id) == []
+
+
+async def test_an_older_vector_stays_out_when_the_newer_edit_could_not_update_search(
+    vault, monkeypatch
+):
+    """The newer edit's failed search write leaves the attempt as the older edit saw it."""
+    doc = await _ready(vault)
+    service = _service(vault)
+    calls = _mark_vectors(vault, monkeypatch)
+    model = Seam(monkeypatch, vault.embedder, "embed", after=True)
+    async with model.holding(_edit(service, doc.id, title="Older")) as first:
+        attempt = (await vault.graph_store.get_document(doc.id)).processing_coverage.attempt
+        with monkeypatch.context() as patch:
+            failing = AsyncMock(side_effect=RuntimeError("search write failed"))
+            patch.setattr(vault.store, "update_document_surface_text", failing)
+            newer = await _edit(service, doc.id, title="Newer")
+        failing.assert_awaited_once()
+        assert newer.processing_coverage.attempt == attempt
+    await first
+    assert calls == ["Older", "Newer"]
+    assert await _vector(vault, doc.id) == ("Newer", 2)
 
 
 @pytest.mark.parametrize("full", [True, False])

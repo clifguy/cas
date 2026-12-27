@@ -549,6 +549,11 @@ async def test_seeded_migrations_and_reference_links_do_not_deadlock(graph_store
 
 @pytest.mark.parametrize("third", [False, True])
 async def test_seeded_migrations_and_supersessions_do_not_deadlock(graph_store, monkeypatch, third):
+    """A control on the row lock itself.
+
+    These overlaps do not deadlock at the stronger lock strength either. They
+    fail when the migration stops locking each document's row.
+    """
     content = PostgresContentStore(graph_store._pool)
     docs = await _passages(graph_store, 60)
     for seed in range(20):
