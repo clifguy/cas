@@ -148,6 +148,13 @@ repository and changes nothing in any vault.
    owner before launch, as one batch. The sheet also asks for every launch grant: publication,
    review settings with their fallback, merge (granted or withheld, never implied), halts and
    worktrees. No decision is deferred to the run.
+
+   Record the standing SAGE grant in `publication` for both run and land. Cite
+   [project policy](../project-policy.md#work-and-authorization) as its source in
+   the decision sheet and carry forward any narrower owner instructions. Do not
+   ask again for standing access. Never expand an existing launch on resume or
+   infer missing permission from a newer template. The planning phase remains
+   read-only in SAGE.
 6. **Check the plan independently.** A fresh context with no author history reads the briefs,
    `cohort.md`, `decisions.md` and the code at the base, and reports into `check.md`: fence
    gaps, missing or stale paths, ordering errors, tests that cannot fail at the base, decisions
@@ -287,9 +294,10 @@ defects, and what was not verified.
 
 Land runs in a fresh session that has none of the run's conversation. The owner opens it with
 `cohort land <cohort-dir>`; that command does not repeat the grants, which come from the launch
-check. It reads only the cohort directory, the repository and the forge. Once the run worker has
-stopped writing, the land session is the only writer of the integration branch. Launching land on
-the other host from the run is how the whole-change review becomes a cross-host review.
+check. Its inputs are the cohort directory, the repository, the forge and
+SAGE reads within the verified grant. Once the run worker has stopped writing, the land session
+is the only writer of the integration branch. Launching land on the other host from the run is
+how the whole-change review becomes a cross-host review.
 
 1. **Launch check.** Apply [Launch authority](#launch-authority) before any other work, here and
    at every resume; a digest that differs from the one the run recorded is a stop.

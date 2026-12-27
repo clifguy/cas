@@ -34,6 +34,24 @@ does not authorize publication. A source-only approval cannot authorize activati
 global installation, service writes, release/tag, production smoke, deployment,
 merge or ticket closure. Each owner action keeps its named initiation boundary.
 
+### Standing SAGE access
+
+For authorized CAS work, this policy independently authorizes the following
+operations through the verified SAGE skill. Match both deployment and vault
+against live inventory. Explicit task restrictions take precedence.
+
+- Test vaults. Read and write within local `test` and hosted `cloud_validation` only.
+  No other development or test vault inherits access by name.
+- Read production vaults on either deployment. The only production write target
+  is local `cas`. Before each write, tell the owner what will change in local
+  `cas`. Proceed without waiting for a reply.
+
+This grants access within the task. It never initiates work or substitutes for
+a separate owner decision on ticket closure, merge, deployment, production smoke
+tests or vault deletion. Keep host approvals, vault rules and the ban on direct
+storage writes intact. Cohorts carry this scope through their verified launch
+grants as described in [the cohort procedure](operations/cohort.md).
+
 ## Required dependencies
 
 The profile binds [checks](checks.md), [release](release.md),

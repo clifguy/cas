@@ -28,6 +28,8 @@ DEPLOYMENT_DOC_PATH = _REPO_ROOT / "docs" / "process" / "azure-deployment.md"
 VALIDATE_WORKFLOW_PATH = _REPO_ROOT / ".github" / "workflows" / "sharepoint-validate.yml"
 RUNBOOK_PATH = _REPO_ROOT / "docs" / "process" / "sharepoint-vault-source.md"
 POSTGRES_BOOTSTRAP_DOC_PATH = _REPO_ROOT / "docs" / "process" / "postgres-entra-bootstrap.md"
+PROJECT_POLICY_PATH = _REPO_ROOT / "docs/development/project-policy.md"
+COHORT_TEMPLATES_PATH = _REPO_ROOT / "docs/development/operations/references/cohort-templates.md"
 SMOKE_PROCEDURE_PATH = _REPO_ROOT / "docs" / "development" / "operations" / "smoke-test.md"
 SAGE_MIGRATION_PATH = _REPO_ROOT / "docs" / "sage-skill" / "migration.md"
 CORE_CONFIG_SCHEMA_PATH = _REPO_ROOT / "docs" / "fs" / "sage" / "sage_core_config.schema.json"
@@ -87,6 +89,7 @@ _ROOT_STATEMENT_REACH = 60
 # bare mention has no structural anchor, and the alternative is not checking it.
 # The completeness controls below keep a mention in an unlisted form from being
 # skipped silently.
+_MENTION_HOSTED_RE = re.compile(r"\bhosted\s+`([^`\s]+)`")
 _MENTION_VAULT_RE = re.compile(r"`([^`\s]+)`\s+vault\b")
 _MENTION_INCLUDES_RE = re.compile(r"\bincludes\s+`([^`\s]+)`")
 _MENTION_CONFIRM_RE = re.compile(r"\bconfirm\s+`([^`\s]+)`")
@@ -141,6 +144,8 @@ def _vault_id_anchors(root_default: str) -> dict[Path, tuple[tuple[re.Pattern[st
     """The forms each inventoried file names the vault id in, as (pattern,
     capture group), for the given resolved root default."""
     return {
+        PROJECT_POLICY_PATH: ((_MENTION_HOSTED_RE, 1),),
+        COHORT_TEMPLATES_PATH: ((_MENTION_HOSTED_RE, 1),),
         SMOKE_PROCEDURE_PATH: ((_SMOKE_HOSTED_VAULT_RE, 1),),
         SAGE_MIGRATION_PATH: ((_MENTION_VAULT_RE, 1),),
         SEED_CONFIG_PATH: ((_SEED_ID_LINE_RE, 1), (_SEED_ROOTS_RE, 1)),
