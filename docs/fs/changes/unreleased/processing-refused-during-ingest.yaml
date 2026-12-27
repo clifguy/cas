@@ -12,8 +12,12 @@ summary: >-
   cancelled earlier leaves the document unchanged and no longer blocks later
   calls or a vault migration.
 for_callers: >-
-  Treat both codes as a reason to wait: wait for the document's terminal
-  pipeline_status, then repeat the call only if it is still wanted.
-  recompute_abstract still answers no_projection for a document whose passages
-  are not yet stored. The old and the new answer cannot both be served, so there
-  was no deprecation period.
+  While an ingest is processing a document, recompute_abstract answers
+  reabstract_document_already_in_flight and recompute_pipeline answers
+  recompute_pipeline_already_in_flight. Treat both codes as a reason to wait: wait for the
+  document's terminal pipeline_status, then repeat the call only if it is still wanted.
+  recompute_abstract still answers no_projection for a document whose passages are not yet stored.
+  A processing call or ingest that is cancelled, or whose client disconnects, after it recorded
+  its start now finishes its document in the background, so read the document before sending the
+  call again. The old and the new answer cannot both be served, so there was no deprecation
+  period.

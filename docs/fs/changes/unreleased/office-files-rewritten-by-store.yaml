@@ -4,6 +4,6 @@ summary: >-
   SourceFileIntegrityReport gains rewritten_by_store. A retained Office file
   with a changed digest can pass integrity checks by its package fingerprint.
 for_callers: >-
-  The new count is part of healthy. Do not add it again when totaling documents.
-  To check a later Office download whose digest differs from the stored hash,
-  run verify_vault_source_files with check_hashes enabled.
+  The report of verify_vault_source_files gains rewritten_by_store, which is part of healthy. Do
+  not add it again when totaling documents. To check a later Office download whose digest differs
+  from the stored hash, run verify_vault_source_files with check_hashes enabled.
