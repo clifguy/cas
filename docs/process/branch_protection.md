@@ -53,12 +53,12 @@ The following CI jobs from [`.github/workflows/ci.yml`](../../.github/workflows/
 
 | Job | Purpose |
 |---|---|
-| `test` | Full pytest suite with coverage (fail-under floor enforced). |
+| `test` | Full pytest suite with coverage. The suite itself runs in the parallel `test-shard` jobs; this job fails unless all of them succeeded, then combines their coverage and applies the fail-under floor. |
 | `lint` | Ruff `check` and `format --check` over the repo. |
 | `lint-imports` | `import-linter` contract enforcement. |
 | `gitleaks` | Secret-scanning over the commits the event introduced. |
 | `eslint` | Frontend eslint (`npm run lint` = `eslint . --max-warnings 0`) over `app/`. |
-| `versions` | The prelude job that reads `versions.json`, and the uv release from `Dockerfile`, and exposes each declared version as a job output. Required because three of the checks above declare `needs: versions`, and a job skipped for a failed dependency counts as satisfied. |
+| `versions` | The prelude job that reads `versions.json`, and the uv release from `Dockerfile`, and exposes each declared version as a job output. Required because checks above declare `needs: versions`, and a job skipped for a failed dependency counts as satisfied. |
 
 **A required context is a job's *display* name, which is its `jobs:` key only when the job sets no `name:`.** All six required contexts currently use their job keys. If a job is renamed *or gains or loses a `name:` key*, this document and the ruleset definition must be updated together. Read the live contexts with `gh api repos/<owner>/<repo>/commits/<sha>/check-runs --jq '.check_runs[].name'` rather than inferring them from the workflow.
 
@@ -70,11 +70,13 @@ Unlike the backend jobs, `eslint` is **path-gated** on `app/**` (via the `paths-
 
 ### Prelude jobs and the skipped-check rule
 
-That last property — a skipped required check counts as satisfied — cuts both ways, and the surface it applies to has grown. `test`, `lint-imports` and `eslint` all now declare `needs: versions`, the prelude job that reads `versions.json` and `Dockerfile`'s uv line. A job whose dependency fails is *skipped*, not failed, so a `versions` failure would leave three required contexts reported as skipped and therefore satisfied, and the merge would go through having proved nothing.
+That last property — a skipped required check counts as satisfied — cuts both ways, and the surface it applies to has grown. `lint-imports` and `eslint` declare `needs: versions`, the prelude job that reads `versions.json` and `Dockerfile`'s uv line. A job whose dependency fails is *skipped*, not failed, so a `versions` failure would leave both required contexts reported as skipped and therefore satisfied.
+
+`test` depends on `versions` and on the `test-shard` jobs, and guards itself: it carries `if: always()`, so it runs even when they fail, are cancelled or are skipped, and its first step fails unless every shard succeeded. `tests/infra/test_ci_test_shards.py` holds both halves.
 
 The prelude is built to make that unlikely: it sparse-checks out two tracked files, runs `jq` over `versions.json`, and runs `awk` over `Dockerfile`. `tests/infra/test_shared_version_parity.py` fails if the manifest is malformed or missing a key a workflow consumes, or if `Dockerfile` does not hold exactly one uv line pinned to a full release and a digest. But unlikely is not the same as guarded.
 
-**The guard is that `versions` is itself a required context**, so its failure blocks the merge directly rather than being laundered into three skips. That entry is live, and it is what makes the preludes' fail-fast form safe: they read each value into a shell variable so `set -e` fails the job on a manifest path that does not resolve. Before the entry existed the preludes deliberately used a form that could not fail — writing `k=null` and letting the consuming job go red — because a loud failure was better than a silent skip. Removing `versions` from the required checks without reverting that form would reopen the gap in its worst shape.
+**The guard is that `versions` is itself a required context**, so its failure blocks the merge directly rather than being laundered into skips. That entry is live, and it is what makes the preludes' fail-fast form safe: they read each value into a shell variable so `set -e` fails the job on a manifest path that does not resolve. Before the entry existed the preludes deliberately used a form that could not fail — writing `k=null` and letting the consuming job go red — because a loud failure was better than a silent skip. Removing `versions` from the required checks without reverting that form would reopen the gap in its worst shape.
 
 The `paths-filter` job needs no special checkout depth for this. The filter resolves each event's base itself — the merge group's `base_sha`, the push event's `before` — and fetches that commit when the checkout does not already carry it.
 

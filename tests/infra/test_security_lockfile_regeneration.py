@@ -227,15 +227,15 @@ def test_fixture_disables_index_requests(
 
 def test_required_ci_job_runs_the_verifier() -> None:
     workflow = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text())
-    steps = workflow["jobs"]["test"]["steps"]
+    steps = workflow["jobs"]["test-shard"]["steps"]
     verifier_steps = [s for s in steps if "scripts.check_security_lockfiles" in s.get("run", "")]
     assert len(verifier_steps) == 1
     step = verifier_steps[0]
     assert step["run"] == ".venv/bin/python -m scripts.check_security_lockfiles"
     assert "if" not in step
     assert not step.get("continue-on-error", False)
-    assert "if" not in workflow["jobs"]["test"]
-    assert "continue-on-error" not in workflow["jobs"]["test"]
+    assert "if" not in workflow["jobs"]["test-shard"]
+    assert "continue-on-error" not in workflow["jobs"]["test-shard"]
 
 
 def test_dependabot_comment_points_to_the_verifier() -> None:

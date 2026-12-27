@@ -1,4 +1,4 @@
-"""The test-surface job must measure the same suite the `test` job runs.
+"""The test-surface job must measure the same suite the shards run.
 
 ``scripts/check_test_surface.py`` compares which tests would actually run,
 before and after a change. That set is a property of the tree *and* of the
@@ -8,9 +8,9 @@ the suite whose coverage is at stake describes a suite nobody runs, and reports
 a clean result while the real one contracts -- which is the failure it was
 built to catch, recurring one level up on the check itself.
 
-Nothing about either job's own run reveals that drift. Both pass. The `test`
+Nothing about either job's own run reveals that drift. Both pass. The `test-shard`
 job does not read the surface job's environment and the surface job does not
-read the `test` job's, so the two definitions can diverge in a one-line edit
+read the `test-shard` job's, so the two definitions can diverge in a one-line edit
 that looks entirely local. This gate is the only place the agreement is stated.
 
 The second check covers the other way the job can go quiet: a base revision it
@@ -49,7 +49,7 @@ CI_WORKFLOW: Final[Path] = REPO_ROOT / ".github" / "workflows" / "ci.yml"
 
 # The job that runs the suite, and the job that measures which tests that run
 # would have included.
-TEST_JOB: Final[str] = "test"
+TEST_JOB: Final[str] = "test-shard"
 SURFACE_JOB: Final[str] = "test-surface"
 
 # Prefix of every variable the suite reads to decide which tests run at all --
@@ -138,7 +138,7 @@ def divergence(
     that is the direction an opt-in tier switched on for the measurement takes.
     """
     return {
-        name: {"test job": running.get(name), "measured": measured.get(name)}
+        name: {"test-shard job": running.get(name), "measured": measured.get(name)}
         for name in sorted(set(running) | set(measured))
         if running.get(name) != measured.get(name)
     }
@@ -240,7 +240,7 @@ def test_the_environment_comparison_is_not_vacuous() -> None:
     """
     running = _running_environment()
     assert len(running) >= MIN_COMPARED_ENV, (
-        f"the test job carries no {SKIP_GATING_PREFIX}* variables; the agreement "
+        f"the test-shard job carries no {SKIP_GATING_PREFIX}* variables; the agreement "
         "assertion would pass against any workflow"
     )
     for label, measured in _measuring_environments():

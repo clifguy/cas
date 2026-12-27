@@ -160,10 +160,20 @@ jobs:
             echo "node=$node"
           } >> "$GITHUB_OUTPUT"
 
-  test:
+  test-shard:
+    # The suite, divided by file between parallel runners. One runner took from
+    # 11 to 19 minutes over it depending on the machine it was given, against
+    # the limit below. `tests/helpers/shards.py` assigns each file by its path;
+    # the `test` job below joins the results into the required check.
+    #
+    # To add a shard, extend the list: the total is read from its length.
     needs: versions
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2]
     env:
       PYTHONUNBUFFERED: "1"
     services:
@@ -294,8 +304,9 @@ jobs:
         run: |
           .venv/bin/python -c "from sage.adapters.embedding_nomic import NomicEmbeddingProvider; NomicEmbeddingProvider()"
 
-      - name: Run pytest (full suite)
+      - name: Run pytest (this shard of the full suite)
         env:
+          COVERAGE_FILE: .coverage.shard-${{ matrix.shard }}
           HF_HUB_OFFLINE: "1"
           TRANSFORMERS_OFFLINE: "1"
           SAGE_TEST_STUB_PROVIDERS: "1"
@@ -308,8 +319,68 @@ jobs:
           .venv/bin/pytest -v --tb=short \
             -n auto \
             --cov=sage --cov=app \
-            --cov-report=term --cov-report=xml \
+            --cov-report= --cov-fail-under=0 \
+            --shard ${{ matrix.shard }}/${{ strategy.job-total }} \
             tests/
+
+      - name: Upload this shard's coverage data
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: coverage-data-${{ matrix.shard }}
+          path: .coverage.shard-${{ matrix.shard }}
+          include-hidden-files: true
+          if-no-files-found: error
+          # As long as the report: re-running one failed shard later still needs
+          # the data the other one uploaded.
+          retention-days: 14
+
+  test:
+    # The required check for the whole suite. It runs whatever the shards did,
+    # because GitHub counts a skipped required check as satisfied: without
+    # `always()`, a failed shard would skip this job and let the merge through.
+    needs: [versions, test-shard]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Require every shard to have succeeded
+        # A matrix job's result is `success` only when every one of its jobs
+        # succeeded.
+        env:
+          SHARD_RESULT: ${{ needs.test-shard.result }}
+        run: |
+          if [ "$SHARD_RESULT" != success ]; then
+            echo "::error::the test shards ended as '${SHARD_RESULT}'; see the test-shard jobs"
+            exit 1
+          fi
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: true
+          prune-cache: true
+          version: ${{ needs.versions.outputs.uv }}
+          python-version: ${{ needs.versions.outputs.python }}
+
+      - name: Install dependencies (from lockfile)
+        run: uv sync --locked --extra test
+
+      - name: Download the shards' coverage data
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: coverage-data-*
+          merge-multiple: true
+
+      - name: Combine coverage and apply the floor
+        run: |
+          .venv/bin/coverage combine
+          .venv/bin/coverage xml --fail-under=0
+          .venv/bin/coverage report
 
       - name: Upload coverage report
         if: always()
@@ -322,7 +393,7 @@ jobs:
 
   test-surface:
     # Guards against a change that shrinks the regression surface without
-    # producing a failing signal. The `test` job above cannot: it stays green
+    # producing a failing signal. The `test` jobs above cannot: they stay green
     # precisely because the lost tests no longer run, and the coverage floor
     # does not observe them either, since the lines they exercised are usually
     # still touched by something else.
@@ -338,13 +409,13 @@ jobs:
     # the required-check ruleset, so it does not block a merge. Promoting it is
     # a deliberate later step that also edits the live ruleset.
     #
-    # Parallel with `test`, so it adds no critical-path time.
+    # Parallel with the shards, so it adds no critical-path time.
     needs: versions
     runs-on: ubuntu-latest
     timeout-minutes: 15
     env:
       PYTHONUNBUFFERED: "1"
-      # These four must match the `test` job exactly. Whether a test runs is a
+      # These four must match the `test-shard` job exactly. Whether a test runs is a
       # property of the tree AND the environment, so a comparison made under
       # different opt-ins measures a suite nobody runs — which is the second
       # shape above, recurring one level up. `test_ci_test_surface_job.py`
@@ -354,7 +425,7 @@ jobs:
       # SAGE_TEST_PG_DSN read it for truthiness and never connect, collection
       # opens no connection of its own, and `-n 0` inside the check bypasses
       # the worker-sizing hook that would. The literal below therefore buys the
-      # same skip decisions as the `test` job at no cost. Anything that starts
+      # same skip decisions as the `test-shard` job at no cost. Anything that starts
       # connecting during collection invalidates that, and needs the service.
       HF_HUB_OFFLINE: "1"
       TRANSFORMERS_OFFLINE: "1"
@@ -503,15 +574,15 @@ jobs:
 
   container:
     # Container packaging path: build both images, scan them and run the smoke
-    # tests (SMK/BSMK). Together with the native `test` job above this forms the
+    # tests (SMK/BSMK). Together with the `test-shard` jobs above this forms the
     # native/container profile matrix. Pushing to a registry is the deploy
     # pipeline's job — each tenant has its own registry, so the per-tenant push
     # lives in infra.yml; here the shared reusable build runs with push disabled.
     #
     # It runs on every event except a pull request, and on a pull request only
     # when the image recipe or the embedding trial's surface changes. A pull
-    # request that changes only application source skips it: the test job
-    # covers that code natively, and the default-branch push still builds and
+    # request that changes only application source skips it: the test-shard
+    # jobs cover that code natively, and the default-branch push still builds and
     # smokes the merged tree before any deploy can take it. A Dockerfile,
     # lockfile or other recipe regression still cannot merge without this run.
     #
@@ -753,7 +824,7 @@ jobs:
       HF_HUB_OFFLINE: "1"
       TRANSFORMERS_OFFLINE: "1"
     services:
-      # Same pgvector image as the test job: the e2e SAGE backend externalizes
+      # Same pgvector image as the test-shard job: the e2e SAGE backend externalizes
       # graph and content state to it (CAS-ADR-042).
       postgres:
         image: pgvector/pgvector:${{ needs.versions.outputs.pgvector }}-pg${{ needs.versions.outputs.postgres_dev_major }}

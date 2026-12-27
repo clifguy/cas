@@ -37,7 +37,7 @@ updates:
   # package in the lock, and leaves a universal, hashed lock. The floor/pin
   # rewrite that keeps the root block above at limit 0 is the wanted behavior
   # for a project whose only job is to hold a pin. The required CI
-  # test job runs scripts.check_security_lockfiles, which runs
+  # test-shard jobs run scripts.check_security_lockfiles, which runs
   # `uv lock --check` on each project.
   - package-ecosystem: "uv"
     directories:

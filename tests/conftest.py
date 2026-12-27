@@ -21,6 +21,7 @@ from tests.helpers.pg_isolation import (
     sweep_orphan_databases,
 )
 from tests.helpers.schema_validation import SchemaValidator
+from tests.helpers.shards import parse_shard, shard_of
 from tests.helpers.timing_leaks import (
     alive_timing_thread_idents,
     check_and_reap_timing_leaks,
@@ -39,6 +40,27 @@ os.environ.setdefault("SAGE_TEST_STUB_PROVIDERS", "1")
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 INVALID_FIXTURES_DIR = PROJECT_ROOT / "tests" / "fixtures" / "invalid"
+
+
+def pytest_addoption(parser: pytest.Parser) -> None:
+    """Add ``--shard K/N``, which runs one of N disjoint parts of the suite."""
+    parser.addoption(
+        "--shard",
+        type=parse_shard,
+        default=None,
+        metavar="K/N",
+        help="run only the test files assigned to shard K of N (default: every file)",
+    )
+
+
+def pytest_ignore_collect(collection_path: Path, config: pytest.Config) -> bool | None:
+    """Leave out a test file that another shard runs."""
+    shard = config.getoption("--shard")
+    if shard is None or not collection_path.match("test_*.py"):
+        return None
+    index, count = shard
+    relative = collection_path.resolve().relative_to(PROJECT_ROOT).as_posix()
+    return True if shard_of(relative, count) != index else None
 
 
 def pytest_xdist_auto_num_workers(config: pytest.Config) -> int:
