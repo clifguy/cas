@@ -6,10 +6,15 @@ import zipfile
 
 import pytest
 
+from sage import mcp_server
+from sage.adapters.content_store_postgres import PostgresContentStore
+from sage.adapters.stubs import StubAbstractionProvider, StubEmbeddingProvider
+from sage.config import VaultConfig
 from sage.mcp_server import ingest_document
-from sage.models.enums import PipelineStatus
+from sage.models.enums import PipelineStatus, SourceType
 from sage.services import ingestion
 from tests.helpers.pipeline_wait import await_pipeline_idle
+from tests.sage.conftest import initialize_services_for_test
 from tests.sage.test_maintenance_service import _maintenance_for
 from tests.sage.test_mcp_profile_invariance import _parse, _write_office_file
 from tests.sage.test_mcp_profile_invariance import mpi_vault as mpi_vault
@@ -80,7 +85,7 @@ def test_fingerprint_refuses_what_it_cannot_read(tmp_path, monkeypatch):
     assert package_fingerprint(p) is None
 
 
-async def stored(vault, root, kind="docx"):
+async def stored(vault, root, kind="docx", status=PipelineStatus.ABSTRACTION_COMPLETE):
     services, config, handle = vault
     if kind == "docx":
         path = _write_office_file(root, "sample.docx", "Office")
@@ -111,7 +116,7 @@ async def stored(vault, root, kind="docx"):
     doc = await await_pipeline_idle(
         services.graph_store, result["id"], service=services.ingestion_service
     )
-    assert doc.pipeline_status == PipelineStatus.ABSTRACTION_COMPLETE
+    assert doc.pipeline_status == status
     maint = _maintenance_for(services.graph_store, config, content_store=services.content_store)
     raw = handle.retained_bytes(config.vault.storage_root, doc.source_path)
 
@@ -550,3 +555,195 @@ async def test_audit_judges_again_when_the_entry_changes(mpi_vault, tmp_path, mo
     monkeypatch.setattr(m, "_matches_package", retire)
     audit = await m.verify_vault_source_files(True)
     assert audit.summary["hash_mismatch"] == 1 and audit.summary["rewritten_by_store"] == 0
+
+
+@pytest.fixture
+async def durable_vault(minimal_vault_config_dict, vault_source_backend, graph_store, pg_pool):
+    """A vault whose processing allowances are the stored ones, not the stub's."""
+    config = VaultConfig.model_validate(minimal_vault_config_dict)
+    async with initialize_services_for_test(
+        config,
+        graph_store=graph_store,
+        content_store=PostgresContentStore(pg_pool),
+        embedding_provider=StubEmbeddingProvider(),
+        abstraction_provider=StubAbstractionProvider(),
+    ) as services:
+        mcp_server._vaults["test_vault"] = services
+        try:
+            yield services, config, vault_source_backend
+        finally:
+            mcp_server._vaults.pop("test_vault", None)
+
+
+async def _opened(pg_pool, doc):
+    """The decision that opened each allowance: the embedding one, then the abstract one."""
+    async with pg_pool.connection() as conn:
+        return await (
+            await conn.execute(
+                "SELECT embedding_accounting#>>'{authorization,decision}', "
+                "abstraction_state#>>'{accounting,authorization,decision}' "
+                "FROM documents WHERE id = %s",
+                (doc.id,),
+            )
+        ).fetchone()
+
+
+async def _force(path):
+    return _parse(await ingest_document("test_vault", str(path), "docx", force=True))
+
+
+@remote
+@pytest.mark.parametrize("abstracts", [True, False])
+async def test_a_missing_copy_delivered_again_is_processed(
+    durable_vault, pg_pool, tmp_path, abstracts
+):
+    """The store gives the new copy other bytes, but the document is the same one."""
+    done = PipelineStatus.ABSTRACTION_COMPLETE if abstracts else PipelineStatus.ABSTRACTION_SKIPPED
+    durable_vault[1].abstraction.enabled = abstracts
+    s, m, doc, path, raw, write = await stored(durable_vault, tmp_path, status=done)
+    assert await _opened(pg_pool, doc) == (None, None)
+    del durable_vault[2].fake_client.sources[doc.source_path]
+
+    result = await _force(path)
+
+    assert result.get("id") == doc.id, result
+    current = await await_pipeline_idle(s.graph_store, doc.id, service=s.ingestion_service)
+    assert current.pipeline_status == done
+    assert current.stored_content_hash != doc.stored_content_hash
+    assert current.source_content_hash == doc.source_content_hash
+    audit = await m.verify_vault_source_files(True)
+    assert not audit.entries
+    embedding, abstract = opened = await _opened(pg_pool, doc)
+    # Passages are scoped to the delivered bytes, so their allowance still covers them.
+    assert embedding is None
+    if abstracts:
+        assert doc.stored_content_hash in abstract and current.stored_content_hash in abstract
+    else:
+        assert abstract is None
+
+    await s.ingestion_service.recompute_pipeline(doc.id)
+    again = await await_pipeline_idle(s.graph_store, doc.id, service=s.ingestion_service)
+    assert again.pipeline_status == done
+    assert await _opened(pg_pool, doc) == opened, "the same copy opened another allowance"
+
+
+@remote
+@pytest.mark.parametrize("operation", ["recompute", "force"])
+async def test_a_restored_document_can_be_processed(durable_vault, pg_pool, tmp_path, operation):
+    s, m, doc, path, raw, write = await stored(durable_vault, tmp_path)
+    write(alter(raw, "customXml/data.xml"))
+    report = await m._write_back(doc, path, doc.source_content_hash, provenance_verified=True)
+    assert report.status == "restored"
+    assert report.stored_content_hash != doc.stored_content_hash
+    restored = await s.graph_store.get_document(doc.id)
+
+    if operation == "recompute":
+        await s.ingestion_service.recompute_pipeline(doc.id)
+    else:
+        result = await _force(path)
+        assert result.get("id") == doc.id, result
+
+    await settle(s, restored)
+    embedding, abstract = await _opened(pg_pool, doc)
+    assert embedding is None
+    assert doc.stored_content_hash in abstract and restored.stored_content_hash in abstract
+    assert not (await m.verify_vault_source_files(True)).entries
+
+
+@remote
+@pytest.mark.parametrize("change,allowance", [("adapter", "embedding"), ("limits", "abstract")])
+async def test_a_missing_copy_does_not_excuse_another_change(
+    durable_vault, pg_pool, tmp_path, monkeypatch, change, allowance
+):
+    s, m, doc, path, raw, write = await stored(durable_vault, tmp_path)
+    del durable_vault[2].fake_client.sources[doc.source_path]
+    if change == "adapter":
+        adapter = type(s.ingestion_service.registered_adapters[SourceType.DOCX])
+        monkeypatch.setattr(adapter, "VERSION", "99.0.0")
+    else:
+        durable_vault[1].abstraction.max_generation_calls = 2
+
+    result = await _force(path)
+
+    assert result["error"] == "processing_allowance_unavailable", result
+    assert (result["detail"]["allowance"], result["detail"]["reason"]) == (allowance, "changed")
+    assert await _opened(pg_pool, doc) == (None, None)
+
+
+@remote
+async def test_a_copy_changed_by_something_else_opens_no_allowance(
+    durable_vault, pg_pool, tmp_path
+):
+    s, m, doc, path, raw, write = await stored(durable_vault, tmp_path)
+    write(alter(raw, "customXml/data.xml"))
+
+    result = await _force(path)
+
+    assert result["error"] == "processing_allowance_unavailable", result
+    assert result["detail"]["reason"] == "changed"
+    assert await _opened(pg_pool, doc) == (None, None)
+    assert (await m.verify_vault_source_files(True)).summary["hash_mismatch"] == 1
+
+
+async def _restore(m, doc, path, raw, write):
+    """Put the source back over a copy something else changed."""
+    write(alter(raw, "customXml/data.xml"))
+    report = await m._write_back(doc, path, doc.source_content_hash, provenance_verified=True)
+    assert report.status == "restored"
+
+
+@remote
+@pytest.mark.parametrize("abstract_between", [False, True])
+async def test_a_failed_write_leaves_the_document_processable(
+    durable_vault, pg_pool, tmp_path, monkeypatch, abstract_between
+):
+    """The allowance opens before the write, so a retry must not need another reason."""
+    s, m, doc, path, raw, write = await stored(durable_vault, tmp_path)
+    await _restore(m, doc, path, raw, write)
+    restored = await s.graph_store.get_document(doc.id)
+    update = s.graph_store.update_document
+
+    async def failing(document_id, fields, **kwargs):
+        if fields.get("pipeline_status") == PipelineStatus.PROJECTION_COMPLETE.value:
+            raise OSError("write failed")
+        return await update(document_id, fields, **kwargs)
+
+    with monkeypatch.context() as patched:
+        patched.setattr(s.graph_store, "update_document", failing)
+        with pytest.raises(OSError, match="write failed"):
+            await s.ingestion_service.recompute_pipeline(doc.id)
+    _, opened = await _opened(pg_pool, doc)
+    assert restored.stored_content_hash in opened
+
+    if abstract_between:
+        # Generates from the stored evidence, so it takes the allowance for the earlier copy.
+        await s.ingestion_service.reabstract(doc.id)
+        await await_pipeline_idle(s.graph_store, doc.id, service=s.ingestion_service)
+    await s.ingestion_service.recompute_pipeline(doc.id)
+
+    current = await await_pipeline_idle(s.graph_store, doc.id, service=s.ingestion_service)
+    assert current.pipeline_status == PipelineStatus.ABSTRACTION_COMPLETE, current.pipeline_error
+    assert ((await _opened(pg_pool, doc))[1] != opened) is abstract_between
+
+
+@remote
+async def test_a_reason_given_before_does_not_hide_a_restored_document(
+    durable_vault, pg_pool, tmp_path
+):
+    """A repeated reason opens nothing, so the rewritten copy is met during admission."""
+    s, m, doc, path, raw, write = await stored(durable_vault, tmp_path)
+    recompute = s.ingestion_service.recompute_pipeline
+    await recompute(doc.id, reprocessing_decision="read again")
+    doc = await await_pipeline_idle(s.graph_store, doc.id, service=s.ingestion_service)
+    await _restore(m, doc, path, raw, write)
+    restored = await s.graph_store.update_document(
+        doc.id, {"pipeline_status": PipelineStatus.FAILED.value}
+    )
+
+    await recompute(doc.id, reprocessing_decision="read again", only_if_changed=True)
+
+    current = await await_pipeline_idle(s.graph_store, doc.id, service=s.ingestion_service)
+    assert current.pipeline_status == PipelineStatus.ABSTRACTION_COMPLETE, current.pipeline_error
+    embedding, abstract = await _opened(pg_pool, doc)
+    assert embedding == "read again"
+    assert restored.stored_content_hash in abstract

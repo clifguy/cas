@@ -26,11 +26,11 @@ def test_serving_baseline_and_retained_migration() -> None:
 def test_converged_ci_preserves_required_coverage() -> None:
     jobs = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text())["jobs"]
     assert "storage-deploy-floor" not in jobs
-    assert jobs["test"]["services"]["postgres"]["image"] == (
+    assert jobs["test-shard"]["services"]["postgres"]["image"] == (
         "pgvector/pgvector:${{ needs.versions.outputs.pgvector }}"
         "-pg${{ needs.versions.outputs.postgres_dev_major }}"
     )
-    commands = [step.get("run", "") for step in jobs["test"]["steps"]]
+    commands = [step.get("run", "") for step in jobs["test-shard"]["steps"]]
     suite = [command for command in commands if ".venv/bin/pytest" in command]
     assert len(suite) == 1
     # Pin the full-suite invocation: path-only checks miss exclusions/selectors.
@@ -42,8 +42,14 @@ def test_converged_ci_preserves_required_coverage() -> None:
         "auto",
         "--cov=sage",
         "--cov=app",
-        "--cov-report=term",
-        "--cov-report=xml",
+        "--cov-report=",
+        "--cov-fail-under=0",
+        "--shard",
+        "${{",
+        "matrix.shard",
+        "}}/${{",
+        "strategy.job-total",
+        "}}",
         "tests/",
     ]
     ruleset = extract_captured_ruleset((ROOT / "docs/process/branch_protection.md").read_text())

@@ -17,7 +17,7 @@ from sage.adapters.embedding_nomic import MODEL_REVISIONS
 
 REPO_ROOT: Final[Path] = Path(__file__).resolve().parents[2]
 CI_WORKFLOW: Final[Path] = REPO_ROOT / ".github" / "workflows" / "ci.yml"
-TEST_JOB: Final[str] = "test"
+TEST_JOB: Final[str] = "test-shard"
 PIN_STEP_ID: Final[str] = "model-pins"
 CACHE_PATH: Final[str] = "~/.cache/huggingface"
 

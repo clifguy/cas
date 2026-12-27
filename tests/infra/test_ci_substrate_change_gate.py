@@ -7,8 +7,8 @@ either: a step that was removed, conditioned away, or handed the wrong base
 passes exactly as a working one does. This file reads the workflow and holds
 both properties.
 
-The gate lives in the ``test`` job, which the branch ruleset already requires,
-so adding it needed no change to the required checks. Its base resolution
+The gate lives in the ``test-shard`` jobs, whose results the required ``test``
+check depends on, so adding it needed no change to the required checks. Its base resolution
 mirrors the ``test-surface`` job's, and the arm coverage below is derived from
 the workflow's own trigger list for the same reason that job's gate derives
 it: a curated list passes on the day it is written.
@@ -25,7 +25,7 @@ from tests.infra.test_ci_test_surface_job import case_arms, step_script, workflo
 
 REPO_ROOT: Final[Path] = Path(__file__).resolve().parents[2]
 CI_WORKFLOW: Final[Path] = REPO_ROOT / ".github" / "workflows" / "ci.yml"
-TEST_JOB: Final[str] = "test"
+TEST_JOB: Final[str] = "test-shard"
 BASE_STEP_ID: Final[str] = "substrate-base"
 CHECK_COMMAND: Final[str] = "scripts.substrate_changes check"
 FIRST_PARENT: Final[str] = "sha=\"$(git rev-parse 'HEAD^1')\""
