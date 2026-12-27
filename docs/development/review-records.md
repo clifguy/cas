@@ -53,7 +53,11 @@ PLAUSIBLE names an unexercised mechanism. Close with deliberately excluded work.
 Nominate failure records only for branch regressions or confirmed pre-existing
 defects that escaped a gate live and in scope at the time; prose/style/convention
 findings do not qualify. Include proposed failure_class, severity and caught_by_gate.
-The author writes any authorized record and may contest its classification.
+The author may contest the classification with reasons in the disposition.
+The coding session checks for an existing record first. During disposition it
+announces and creates each qualifying record once under the current CAS Failure
+Record Conventions and [standing SAGE access](project-policy.md#work-and-authorization).
+If writes are restricted, report the outstanding record instead of writing it.
 
 ## Disposition form and complete repairs
 
