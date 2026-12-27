@@ -1,0 +1,26 @@
+bound: 48
+cutoffs: [1, 2]
+concepts:
+  - [water, tide, surf, canal]
+  - [sound, bell, bells, chime]
+  - [light, lantern, ember]
+  - [fruit, orchard]
+documents:
+  00000001_canal: lock.md
+  00000002_cliff: cliff.md
+  00000003_lamp: lamp.md
+  00000004_fire: fire.md
+  00000005_orchard: orchard.md
+queries:
+  - {id: surf, text: surf, type: detail, targets: [00000002_cliff], sections: [0]}
+  - {id: tide, text: tide, type: detail, targets: [00000002_cliff]}
+  - {id: ember, text: ember, type: detail, targets: [00000004_fire]}
+  - {id: saplings, text: saplings, type: detail, targets: [00000005_orchard]}
+  - {id: water, text: water, type: theme, targets: [00000001_canal, 00000002_cliff]}
+  - {id: sound, text: sound, type: theme, targets: [00000001_canal, 00000002_cliff]}
+  - {id: light, text: light, type: theme, targets: [00000003_lamp, 00000004_fire]}
+  - {id: fruit, text: fruit, type: theme, targets: [00000005_orchard]}
+  - {id: A17, text: A17, type: identifier, targets: [00000001_canal]}
+  - {id: B28, text: B28, type: identifier, targets: [00000002_cliff]}
+  - {id: C39, text: C39, type: identifier, targets: [00000003_lamp]}
+  - {id: D40, text: D40, type: identifier, targets: [00000004_fire]}
