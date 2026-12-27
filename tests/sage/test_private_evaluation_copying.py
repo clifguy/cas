@@ -128,6 +128,10 @@ async def test_only_the_population_is_copied(source, target):
         "WHERE chunk_index=0",
         "UPDATE chunks SET chunk_index=20 WHERE chunk_index=1",
         "UPDATE document_tags SET tag='changed'",
+        "INSERT INTO chunks(document_id, heading_path, content, chunk_index) "
+        "VALUES ('extra','Hall','extra',0)",
+        "ALTER TABLE chunks DROP COLUMN tsv, ADD COLUMN tsv tsvector "
+        "GENERATED ALWAYS AS (''::tsvector) STORED",
     ],
 )
 async def test_a_changed_copy_is_refused(source, target, monkeypatch, change):
@@ -148,8 +152,16 @@ async def test_a_changed_copy_is_refused(source, target, monkeypatch, change):
     assert altered and exc.value.reason is Reason.COPY_DIFFERS
 
 
-async def test_an_older_source_is_refused(source, target):
-    source.admin("ALTER TABLE {}.documents DROP COLUMN created_by_name", source.vault)
+@pytest.mark.parametrize(
+    "change",
+    [
+        "ALTER TABLE {}.documents DROP COLUMN created_by_name",
+        "ALTER TABLE {}.documents ALTER COLUMN created_by_name TYPE varchar",
+        "ALTER TABLE {}.chunks ALTER COLUMN tsv DROP EXPRESSION",
+    ],
+)
+async def test_an_older_source_is_refused(source, target, change):
+    source.admin(change, source.vault)
     with pytest.raises(Refused) as exc:
         await copy(source, target)
     assert exc.value.reason is Reason.SOURCE_SCHEMA
@@ -173,11 +185,12 @@ async def linguistic_results(server):
         ).fetchone()
 
 
-async def test_throwaway_database_takes_the_source_locale():
+@pytest.mark.parametrize("spellings", [("en_US.UTF-8", "en_US.utf8"), ("C",)])
+async def test_throwaway_database_takes_the_source_locale(spellings):
     with short_directory() as root:
         async with storage.disposable_server(postgres_bin(), root / "pg") as server:
             async with await server.connect() as conn:
-                for spelling in ("en_US.UTF-8", "en_US.utf8"):
+                for spelling in spellings:
                     try:
                         await conn.execute(
                             sql.SQL(
@@ -191,7 +204,10 @@ async def test_throwaway_database_takes_the_source_locale():
                     pytest.skip("no US English UTF-8 locale")
             reference = replace(server, conninfo=make_conninfo(server.conninfo, dbname="reference"))
             expected = await linguistic_results(reference)
-            assert expected[1] and "école" in expected[0]
+            if spelling == "C":
+                assert not expected[1]
+            else:
+                assert expected[1] and "école" in expected[0]
             async with await reference.connect() as conn:
                 await conn.execute("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY")
                 reader = storage.SourceReader(conn, await storage._identify(conn))
@@ -234,3 +250,45 @@ async def test_source_is_only_read(source, target):
         await copy_population(reader, source.vault, population, *target)
         assert await reader.fetch(identity) == first
     assert rows(source, source.vault) == before
+
+
+async def test_library_versions_follow_each_server(source, target, monkeypatch):
+    from scripts.private_evaluation import copying
+
+    def distinguish(fetch, version):
+        async def run(connection, query, *args):
+            result = await fetch(connection, query, *args)
+            if isinstance(query, str) and "pg_available_extensions" in query:
+                assert len(result) == 1
+                result[0]["default_version"] = version
+            return result
+
+        return run
+
+    monkeypatch.setattr(
+        storage.SourceReader, "fetch", distinguish(storage.SourceReader.fetch, "0.8.1")
+    )
+    monkeypatch.setattr(copying, "_fetch", distinguish(copying._fetch, "0.8.2"))
+    server, name = target
+    counts = await copy(source, (replace(server, version="other"), name))
+    assert counts["source"]["postgres"] == server.version
+    assert counts["copy"]["postgres"] == "other"
+    assert counts["source"]["vector"] == "0.8.1"
+    assert counts["copy"]["vector"] == "0.8.2"
+
+
+async def test_population_order_must_agree(source, target, monkeypatch):
+    from scripts.private_evaluation import copying
+
+    fetch = copying._fetch
+
+    async def other_order(conn, query, *args):
+        result = await fetch(conn, query, *args)
+        if query == "SELECT id FROM documents ORDER BY id":
+            return result[::-1]
+        return result
+
+    monkeypatch.setattr(copying, "_fetch", other_order)
+    with pytest.raises(Refused) as exc:
+        await copy(source, target)
+    assert exc.value.reason is Reason.COPY_DIFFERS

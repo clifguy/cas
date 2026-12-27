@@ -29,7 +29,7 @@ JOIN pg_namespace n ON n.oid=c.relnamespace
 WHERE n.nspname=%s AND c.relname=%s AND a.attnum>0 AND NOT a.attisdropped
 ORDER BY a.attnum
 """
-_VECTOR = "SELECT extversion FROM pg_extension WHERE extname='vector'"
+_VECTOR = "SELECT default_version FROM pg_available_extensions WHERE name='vector'"
 
 
 async def _fetch(
@@ -150,10 +150,10 @@ async def copy_population(
         return counts | {
             "source": {
                 "postgres": population.server_version,
-                "vector": (await reader.fetch(_VECTOR))[0]["extversion"],
+                "vector": (await reader.fetch(_VECTOR))[0]["default_version"],
             },
             "copy": {
                 "postgres": server.version,
-                "vector": (await _fetch(conn, _VECTOR))[0]["extversion"],
+                "vector": (await _fetch(conn, _VECTOR))[0]["default_version"],
             },
         }
