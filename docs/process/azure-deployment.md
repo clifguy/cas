@@ -642,7 +642,7 @@ forward dispatch omits all recovery inputs.
 
 ### Data compatibility for image recovery
 
-Use recovery images that support PostgreSQL vault configuration (CAS-ADR-063).
+Use recovery images that support PostgreSQL vault configuration (CAS-ADR-064).
 Recoveries must preserve the current vault configuration and graph data.
 
 ### Historical compatibility notes for the retired rollback

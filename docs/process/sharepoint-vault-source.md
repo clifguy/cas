@@ -220,7 +220,7 @@ Deploy with the resolved coordinates (`sharepointSiteId = ${SITE_ID}`,
 
 Nothing in steps 0 to 3 creates a vault, and a file placed in the library
 does not create one: SAGE registers the vaults whose configuration is
-stored in Postgres (CAS-ADR-063) and reads no configuration from the
+stored in Postgres (CAS-ADR-064) and reads no configuration from the
 library. A new deployment therefore starts with no vault, and the deploy
 preflight's `vault_load` check fails on zero vaults until step 5 is done.
 

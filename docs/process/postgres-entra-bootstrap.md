@@ -173,4 +173,4 @@ On a new tenant, create the validation vault as described in
 Verify that `list_vaults` includes `cloud_validation` and `get_vault_config`
 returns its stored configuration after the restart. Successful creation and
 readback demonstrate that the cloud profile can authenticate to Postgres
-and serve the vault (CAS-ADR-063).
+and serve the vault (CAS-ADR-064).

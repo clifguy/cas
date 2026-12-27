@@ -12,7 +12,7 @@ already collides. This module keeps them in step from the service layer:
   absent, so a declared constraint is never silently unenforced.
 
 Stored declarations are reconciled by the provisioner under the configuration
-row lock (CAS-ADR-063). Migration and loads without a stored configuration
+row lock (CAS-ADR-064). Migration and loads without a stored configuration
 use the graph store directly.
 """
 
