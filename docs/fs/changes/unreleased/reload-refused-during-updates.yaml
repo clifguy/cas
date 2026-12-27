@@ -5,9 +5,11 @@ summary: >-
   during update_lifecycles, update_metadata and recompute_deferred_vault_abstracts.
   The old behavior could close storage between a write and its search update.
 for_callers: >-
-  Retry after the running call ends. A deferred abstract run may take hours.
-  A configuration preview still works. If work starts after the configuration
-  is stored, follow the warning to reload later. There is no deprecation period
+  reload_vault and update_vault_config are also refused with pipeline_work_in_flight while
+  update_lifecycles, update_metadata or recompute_deferred_vault_abstracts runs. Retry after the
+  running call ends. A deferred abstract run may take hours. A dry run of update_vault_config is
+  still answered. If work starts after the configuration is stored, follow the warning to reload
+  later. The refusal ships without a deprecation period under the data-integrity exemption,
   because an interrupted update could leave search inconsistent with the record.
 exemption:
   kind: data-integrity
