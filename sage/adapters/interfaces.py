@@ -124,6 +124,17 @@ def source_path_key(source_path: str) -> str:
     return unicodedata.normalize("NFD", plain.casefold())
 
 
+SourcePathResolver = Callable[[Collection[str]], Awaitable[dict[str, str]]]
+
+
+@dataclass(frozen=True)
+class SourceReservation:
+    """The live session and its binding's directory-alias rules."""
+
+    confirm: Callable[[], Awaitable[None]]
+    resolve: SourcePathResolver | None
+
+
 class SourcePathHolder(NamedTuple):
     """A document whose record names a path, with the digests of its source."""
 
@@ -1392,7 +1403,7 @@ class GraphStore(ABC):
         processing_stage: str | None = None,
         refuse_duplicate: bool = False,
         refuse_shared_path: bool = False,
-        confirm_source: Callable[[], Awaitable[None]] | None = None,
+        confirm_source: SourceReservation | None = None,
     ) -> None:
         """Persist a new record and optional internal indexing/abstraction checkpoint atomically.
 
@@ -1425,7 +1436,7 @@ class GraphStore(ABC):
         expected_processing_attempt: int | None = None,
         expected_pipeline_status: str | None = None,
         refuse_shared_path: bool = False,
-        confirm_source: Callable[[], Awaitable[None]] | None = None,
+        confirm_source: SourceReservation | None = None,
     ) -> Document | None:
         """Apply a partial update; return the updated document or None if absent.
 
@@ -1701,7 +1712,7 @@ class GraphStore(ABC):
         processing_stage: str | None = None,
         refuse_duplicate: bool = False,
         refuse_shared_path: bool = False,
-        confirm_source: Callable[[], Awaitable[None]] | None = None,
+        confirm_source: SourceReservation | None = None,
     ) -> tuple[Document, Document]:
         """Insert and supersede atomically; return both rows from that transaction.
 
@@ -1861,21 +1872,30 @@ class GraphStore(ABC):
     @abstractmethod
     @asynccontextmanager
     async def reserve_source_names(
-        self, paths: Collection[str], safe_after_removal: Callable[[str, str], Awaitable[bool]]
-    ) -> AsyncIterator[Callable[[], Awaitable[None]]]:
+        self,
+        paths: Collection[str],
+        safe_after_removal: Callable[[str, str], Awaitable[bool]],
+        resolve: SourcePathResolver | None = None,
+    ) -> AsyncIterator[SourceReservation]:
         """Reserve candidate names, yielding a check for the registering write."""
         raise NotImplementedError
         yield
 
     @abstractmethod
     async def remove_unheld_source(
-        self, path: str, version: str, remove: Callable[[], Awaitable[None]]
+        self,
+        path: str,
+        version: str,
+        remove: Callable[[], Awaitable[None]],
+        resolve: SourcePathResolver | None = None,
     ) -> None:
         """Remove under exclusion from reuse and registration, only if no record names it."""
 
     @abstractmethod
     async def find_source_path_holders(
-        self, source_paths: Collection[str]
+        self,
+        source_paths: Collection[str],
+        resolve: SourcePathResolver | None = None,
     ) -> dict[str, list[SourcePathHolder]]:
         """Map each path's :func:`source_path_key` to every document naming it.
 

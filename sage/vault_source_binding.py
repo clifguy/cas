@@ -674,6 +674,10 @@ class VaultSourceStore(ABC):
         """SHA-256 of a retained source in canonical ``sha256:<hex>`` form."""
 
     @abstractmethod
+    def source_locations(self, storage_root: Path, paths: list[str]) -> dict[str, str]:
+        """Resolve directory aliases, preserving the final name of each source."""
+
+    @abstractmethod
     def matches_any_name(self, storage_root: Path, source_path: str, names: list[str]) -> bool:
         """Compare a listed path with the records that share its canonical key."""
 
@@ -1230,6 +1234,24 @@ class FilesystemVaultSourceStore(VaultSourceStore):
         finally:
             os.close(fd)
 
+    def source_locations(self, storage_root: Path, paths: list[str]) -> dict[str, str]:
+        root = storage_root.resolve()
+        parents: dict[Path, Path] = {}
+        locations = {}
+        for name in paths:
+            path = Path(name)
+            if path.is_absolute() or "\0" in name or ".." in path.parts:
+                locations[name] = name
+                continue
+            if path.parent not in parents:
+                try:
+                    parents[path.parent] = (root / path.parent).resolve().relative_to(root)
+                except ValueError, RuntimeError:
+                    # Leave paths which escape or loop to the containment check.
+                    parents[path.parent] = path.parent
+            locations[name] = str(parents[path.parent] / path.name)
+        return locations
+
     def matches_any_name(self, storage_root: Path, source_path: str, names: list[str]) -> bool:
         # A case-sensitive volume can hold two files with the same source key.
         # Compare aliases through the volume itself rather than guessing from
@@ -1238,6 +1260,8 @@ class FilesystemVaultSourceStore(VaultSourceStore):
             if source_path == str(PurePosixPath(name)):
                 return True
             try:
+                if (storage_root / name).is_symlink():
+                    continue
                 if (storage_root / source_path).samefile(storage_root / name):
                     return True
             except FileNotFoundError:
@@ -1474,6 +1498,9 @@ class DocumentStoreVaultSourceStore(VaultSourceStore):
 
     def hash_source(self, vault_id: str, storage_root: Path, source_path: str) -> str:
         return self._get_client().hash_source_bytes(vault_id, source_path)  # type: ignore[attr-defined]
+
+    def source_locations(self, storage_root: Path, paths: list[str]) -> dict[str, str]:
+        return {path: path for path in paths}
 
     def matches_any_name(self, storage_root: Path, source_path: str, names: list[str]) -> bool:
         return bool(names)

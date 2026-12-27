@@ -74,7 +74,7 @@ from sage.services._tier3_uniqueness import (
 from sage.services.document_surface import compose_document_surface
 from sage.services.maintenance_log import MAINTENANCE_LOG_FILENAME
 from sage.services.passage_structure import indexed_structure
-from sage.services.source_io import run_source_work
+from sage.services.source_io import run_source_work, source_resolver
 from sage.services.transfer import DeliveryDeclaration, caller_local_delivery
 from sage.source_adapters.base import SourceBytes
 from sage.vault_management import vault_dir_for_vault
@@ -899,10 +899,12 @@ class MaintenanceService:
             # It is never read as configuration.
             legacy_config_name = "vault_config.yaml"
             names: dict[str, list[str]] = {legacy_config_name: [legacy_config_name]}
-            for doc in docs:
-                names.setdefault(source_path_key(doc.source_path), []).append(doc.source_path)
 
             def unclaimed() -> list[UnreferencedSourceFile]:
+                paths = [doc.source_path for doc in docs]
+                locations = store.source_locations(storage_root, paths)
+                for path in paths:
+                    names.setdefault(source_path_key(locations[path]), []).append(path)
                 return [
                     UnreferencedSourceFile(
                         path=file.path,
@@ -950,17 +952,21 @@ class MaintenanceService:
             total_documents_checked=len(docs),
             check_hashes=check_hashes,
             summary=summary,
-            entries=await self._naming_sharers(entries, docs),
+            entries=await self._naming_sharers(entries, docs, store, storage_root),
             unreferenced_files=unreferenced,
         )
 
     async def _naming_sharers(
-        self, entries: list[SourceFileIntegrityEntry], docs: Sequence[Document]
+        self,
+        entries: list[SourceFileIntegrityEntry],
+        docs: Sequence[Document],
+        store: VaultSourceStore,
+        storage_root: Path,
     ) -> list[SourceFileIntegrityEntry]:
         """Add to each entry the documents of other bytes that name its file."""
         made_from = {doc.id: doc.source_content_hash for doc in docs}
         holders = await self._graph_store.find_source_path_holders(
-            {entry.source_path for entry in entries}
+            {entry.source_path for entry in entries}, source_resolver(store, storage_root)
         )
         return [
             entry.model_copy(
@@ -1356,7 +1362,9 @@ class MaintenanceService:
         # Every other record naming this file. One made from other bytes would
         # lose its source to this write, so the write is not made. One made from
         # these bytes has its copy put back by the same write.
-        found = await self._graph_store.find_source_path_holders([doc.source_path])
+        found = await self._graph_store.find_source_path_holders(
+            [doc.source_path], source_resolver(store, storage_root)
+        )
         others = [h for hs in found.values() for h in hs if h.document_id != doc.id]
         endangered = [h.document_id for h in others if not h.made_from(delivered_hash)]
         repaired = [doc]

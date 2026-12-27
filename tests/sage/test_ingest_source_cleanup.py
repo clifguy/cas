@@ -842,3 +842,202 @@ async def test_inventory_aborts_on_untrusted_size(case, monkeypatch, fault):
     with pytest.raises(VaultSourceStoreUnavailableError):
         await case.maintenance.verify_vault_source_files(include_unreferenced=True)
     assert opened == ["left.md"]
+
+
+@pytest.mark.parametrize("spelling", ["home/x.md", "third/x.md"])
+async def test_directory_alias_protects_registered_copy(case, monkeypatch, spelling):
+    if case.handle.fake_client:
+        pytest.skip("Only the filesystem has directory aliases.")
+    (case.root / "home").mkdir()
+    (case.root / "imports").symlink_to("home", target_is_directory=True)
+    (case.root / "third").symlink_to("home", target_is_directory=True)
+    first = Seam(monkeypatch, ingestion, "_run_inspected_projection")
+    async with first.holding(case.ingest("x.md", A)) as task:
+        assert (case.root / "home/x.md").read_bytes() == A
+        winner = await case.ingest_file(spelling)
+        task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert (case.root / winner.source_path).read_bytes() == A
+    assert await case.audit() == {}
+
+
+async def test_alias_holder_recheck_finds_legacy_record(case, monkeypatch):
+    if case.handle.fake_client:
+        pytest.skip("Only the filesystem has directory aliases.")
+    (case.root / "home").mkdir()
+    (case.root / "imports").symlink_to("home", target_is_directory=True)
+    (case.root / "third").symlink_to("home", target_is_directory=True)
+    first = Seam(monkeypatch, ingestion, "_run_inspected_projection")
+    async with first.holding(case.ingest("x.md", A)) as task:
+        winner = await case.ingest_file("home/x.md")
+        await case.store.update_document(
+            winner.id, {"source_path": "./third//x.md"}, advance_version=False
+        )
+        task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert (case.root / "home/x.md").read_bytes() == A
+    assert await case.audit() == {}
+
+
+async def test_inventory_resolves_ancestor_only(case):
+    if case.handle.fake_client:
+        pytest.skip("Only the filesystem has directory aliases.")
+    (case.root / "home").mkdir()
+    (case.root / "imports").symlink_to("home", target_is_directory=True)
+    doc = await case.ingest("x.md", A)
+    assert doc.source_path == "imports/x.md"
+    (case.root / "home/copy.md").hardlink_to(case.root / "home/x.md")
+    (case.root / "home/target.md").write_bytes(B)
+    (case.root / "home/link.md").symlink_to("target.md")
+    locations = case.maintenance._vault_source_store().source_locations(
+        case.root, ["imports/link.md", "imports/x.md", "home/copy.md"]
+    )
+    assert locations == {
+        "imports/link.md": "home/link.md",
+        "imports/x.md": "home/x.md",
+        "home/copy.md": "home/copy.md",
+    }
+    link = await case.ingest("linked.md", B)
+    (case.root / link.source_path).unlink()
+    await case.store.update_document(
+        link.id, {"source_path": "imports/link.md"}, advance_version=False
+    )
+    report = await case.maintenance.verify_vault_source_files(
+        include_unreferenced=True, check_hashes=True
+    )
+    assert [file.path for file in report.unreferenced_files] == ["home/copy.md", "home/target.md"]
+    assert [(entry.document_id, entry.integrity_status) for entry in report.entries] == [
+        (link.id, "symlinked")
+    ]
+
+
+async def test_alias_reservation_blocks_pending_removal(case, monkeypatch):
+    if case.handle.fake_client:
+        pytest.skip("Only the filesystem has directory aliases.")
+    (case.root / "home").mkdir()
+    (case.root / "imports").symlink_to("home", target_is_directory=True)
+    started, resume = threading.Event(), threading.Event()
+    remove = FilesystemVaultSourceStore.remove_created_source
+
+    def hold(*args, **kwargs):
+        started.set()
+        assert resume.wait(LIMIT)
+        return remove(*args, **kwargs)
+
+    monkeypatch.setattr(FilesystemVaultSourceStore, "remove_created_source", hold)
+    sessions = []
+    session = case.store._retention_session
+
+    @asynccontextmanager
+    async def capture():
+        async with session() as conn:
+            sessions.append(conn)
+            yield conn
+
+    monkeypatch.setattr(case.store, "_retention_session", capture)
+    first = Seam(monkeypatch, ingestion, "_run_inspected_projection")
+    task = asyncio.create_task(case.ingest("x.md", A))
+    try:
+        async with asyncio.timeout(LIMIT):
+            await first.reached.wait()
+            task.cancel()
+            assert await asyncio.to_thread(started.wait, LIMIT)
+            await sessions[-1].close()
+            refused = await outcome(case.ingest_file("home/x.md"))
+            assert_refused(refused, "vault_source_store_unavailable", 503)
+            assert await case.documents() == {}
+    finally:
+        resume.set()
+        await asyncio.gather(task, return_exceptions=True)
+    assert (case.root / "home/x.md").exists() is False
+
+
+async def test_pending_legacy_alias_blocks_in_place_source(case, monkeypatch):
+    if case.handle.fake_client:
+        pytest.skip("Only the filesystem has directory aliases.")
+    (case.root / "home").mkdir()
+    (case.root / "third").symlink_to("home", target_is_directory=True)
+    case.overwrite("home/x.md", A)
+    async with case.store._pool.connection() as conn:
+        await conn.execute(
+            "INSERT INTO source_removals (path_key, source_path, version) VALUES (%s, %s, %s)",
+            ("third/x.md", "third/x.md", "old-version"),
+        )
+    with case.maintenance._vault_source_store().removal_guard(case.root):
+        refused = await outcome(case.ingest_file("home/x.md"))
+    assert_refused(refused, "vault_source_store_unavailable", 503)
+    assert await case.documents() == {}
+    assert case.files() == {"home/x.md": A}
+
+
+async def test_alias_registration_preserves_an_existing_missing_copy(case):
+    if case.handle.fake_client:
+        pytest.skip("Only the filesystem has directory aliases.")
+    (case.root / "home").mkdir()
+    (case.root / "imports").symlink_to("home", target_is_directory=True)
+    first = await case.ingest("x.md", A)
+    await case.store.update_document(first.id, {"source_path": "home/x.md"}, advance_version=False)
+    (case.root / "home/x.md").unlink()
+    new = await case.ingest("x.md", B)
+    assert new.source_path != "imports/x.md"
+    assert not (case.root / "home/x.md").exists()
+    assert case.files() == {new.source_path.replace("imports/", "home/"): B}
+
+
+async def test_cleanup_blocks_directory_alias_before_resolving_caller_path(case, monkeypatch):
+    if case.handle.fake_client:
+        pytest.skip("Only the filesystem has directory aliases.")
+    (case.root / "home").mkdir()
+    (case.root / "imports").symlink_to("home", target_is_directory=True)
+    (case.root / "third").symlink_to("home", target_is_directory=True)
+    first = Seam(monkeypatch, ingestion, "_run_inspected_projection")
+    seam = Seam(monkeypatch, case.store, "_locked_path_holders")
+    checked = []
+    contained = case.ingestion._contained_local_source
+
+    def record(*args, **kwargs):
+        checked.append(True)
+        return contained(*args, **kwargs)
+
+    monkeypatch.setattr(case.ingestion, "_contained_local_source", record)
+    task = asyncio.create_task(case.ingest("x.md", A))
+    try:
+        async with asyncio.timeout(LIMIT):
+            await first.reached.wait()
+            task.cancel()
+            await seam.reached.wait()
+            second = asyncio.create_task(case.ingest_file("third/x.md"))
+            await blocked_on(case.store, seam.backend_pid, second)
+            assert checked == []
+            seam.release.set()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+            refused = await outcome(second)
+            assert_refused(refused, "source_file_not_found", 404)
+            assert checked == [True]
+    finally:
+        seam.release.set()
+        if not task.done():
+            task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+    assert await case.documents() == {}
+    assert case.files() == {}
+
+
+async def test_alias_under_symlinked_storage_root(case):
+    if case.handle.fake_client:
+        pytest.skip("Only the filesystem has directory aliases.")
+    actual = case.root.with_name("physical")
+    case.root.rename(actual)
+    case.root.symlink_to(actual, target_is_directory=True)
+    (actual / "home").mkdir()
+    (actual / "imports").symlink_to("home", target_is_directory=True)
+    doc = await case.ingest("x.md", A)
+    report = await case.maintenance.verify_vault_source_files(include_unreferenced=True)
+    assert report.unreferenced_files == []
+    assert (actual / doc.source_path).read_bytes() == A
+    (actual / "home/other.md").write_bytes(B)
+    report = await case.maintenance.verify_vault_source_files(include_unreferenced=True)
+    assert [file.path for file in report.unreferenced_files] == ["home/other.md"]

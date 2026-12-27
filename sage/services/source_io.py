@@ -3,11 +3,13 @@
 import asyncio
 import contextlib
 import threading
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 
+from sage.adapters.interfaces import SourcePathResolver
 from sage.instrumentation.performance import offload
-from sage.vault_source_binding import OpenedSource
+from sage.vault_source_binding import OpenedSource, VaultSourceStore
 
 # Its own threads, so that slow transfers do not hold up projections.
 _WORKERS = 4
@@ -54,3 +56,14 @@ async def open_source_work(work: Callable[[], OpenedSource]) -> OpenedSource:
             source.close()
         raise
     return opened[0]
+
+
+def source_resolver(store: VaultSourceStore, storage_root: Path) -> SourcePathResolver | None:
+    """Only local sources can have directory aliases."""
+    if not store.has_local_tree:
+        return None
+
+    async def resolve(paths: Collection[str]) -> dict[str, str]:
+        return await run_source_work(lambda: store.source_locations(storage_root, list(paths)))
+
+    return resolve

@@ -22,7 +22,7 @@ import re
 import shutil
 import tempfile
 import time
-from collections.abc import AsyncIterator, Awaitable, Callable, Coroutine, Iterator, Sequence
+from collections.abc import AsyncIterator, Callable, Coroutine, Iterator, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
 from dataclasses import dataclass
@@ -58,7 +58,9 @@ from sage.adapters.interfaces import (
     GraphStore,
     NonRetryableAbstractionError,
     SourcePathHeld,
+    SourcePathResolver,
     SourceRemovalPending,
+    SourceReservation,
     source_path_key,
 )
 from sage.api.errors import (
@@ -205,7 +207,7 @@ from sage.services.selective_embedding import (
     title_tokens,
     tokenizer_identity,
 )
-from sage.services.source_io import run_source_work
+from sage.services.source_io import run_source_work, source_resolver
 from sage.services.transfer import DeliveryDeclaration, caller_local_delivery
 from sage.services.vault_source_errors import SourceRemovalRefused, report_refusal_as
 from sage.source_adapters.base import (
@@ -744,7 +746,8 @@ class _SourceRetention:
     """Track the names reserved by one ingest and the file it actually created."""
 
     stack: contextlib.AsyncExitStack = dataclass_field(default_factory=contextlib.AsyncExitStack)
-    confirm: Callable[[], Awaitable[None]] | None = None
+    confirm: SourceReservation | None = None
+    resolve: SourcePathResolver | None = None
     created: tuple[str, str] | None = None
     store: "VaultSourceStore | None" = None
     root: Path | None = None
@@ -2314,7 +2317,7 @@ class IngestionService:
                     )
 
             with store.removal_guard(root):
-                await self._store.remove_unheld_source(path, version, remove)
+                await self._store.remove_unheld_source(path, version, remove, retention.resolve)
         except Exception:
             path = retention.created[0] if retention.created else "<reservation>"
             logger.exception("Could not clean up failed ingest source %s/%s", vault_id, path)
@@ -2639,6 +2642,7 @@ class IngestionService:
         vault_source_store = resolve_stack_vault_source_store(get_stack_config())
         retention = held.retention
         retention.store, retention.root = vault_source_store, storage_root
+        retention.resolve = source_resolver(vault_source_store, storage_root)
 
         # Hash of the bytes the caller delivered, taken from the local file
         # before it is retained. This is the document's provenance hash: it
@@ -2706,6 +2710,7 @@ class IngestionService:
                     self._store.reserve_source_names(
                         [request.source],
                         functools.partial(retention.safe_after_removal, self._config.vault.id),
+                        retention.resolve,
                     )
                 )
                 local_source = self._contained_local_source(
@@ -5792,12 +5797,16 @@ class IngestionService:
             await retention.release()
         retention.confirm = await retention.stack.enter_async_context(
             self._store.reserve_source_names(
-                held_names, functools.partial(retention.safe_after_removal, vault_id)
+                held_names,
+                functools.partial(retention.safe_after_removal, vault_id),
+                retention.resolve,
             )
         )
         barred: set[str] = set()
         reuse_only: set[str] = set()
-        for key, holders in (await self._store.find_source_path_holders(held_names)).items():
+        for key, holders in (
+            await self._store.find_source_path_holders(held_names, retention.resolve)
+        ).items():
             others = [
                 h for h in holders if force_target is None or h.document_id != force_target.id
             ]

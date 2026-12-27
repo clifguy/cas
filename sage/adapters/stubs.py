@@ -34,6 +34,8 @@ from sage.adapters.interfaces import (
     ProcessingOvertakenError,
     SearchResult,
     SourcePathHolder,
+    SourcePathResolver,
+    SourceReservation,
     Tier3FacetSpec,
     refuse_path_held,
     source_path_key,
@@ -1334,7 +1336,7 @@ class StubGraphStore(GraphStore):
         processing_stage: str | None = None,
         refuse_duplicate: bool = False,
         refuse_shared_path: bool = False,
-        confirm_source: Callable[[], Awaitable[None]] | None = None,
+        confirm_source: SourceReservation | None = None,
     ) -> None:
         if processing_stage not in (None, "indexing", "abstraction"):
             raise ValueError("invalid processing stage")
@@ -1350,9 +1352,9 @@ class StubGraphStore(GraphStore):
                     "source_content_hash" if delivered else "stored_content_hash",
                 )
         if confirm_source is not None:
-            await confirm_source()
+            await confirm_source.confirm()
         if refuse_shared_path:
-            await self._refuse_held_path(doc)
+            await self._refuse_held_path(doc, confirm_source)
         if processing_stage is not None:
             doc = doc.model_copy(
                 update={
@@ -1376,7 +1378,7 @@ class StubGraphStore(GraphStore):
         expected_processing_attempt: int | None = None,
         expected_pipeline_status: str | None = None,
         refuse_shared_path: bool = False,
-        confirm_source: Callable[[], Awaitable[None]] | None = None,
+        confirm_source: SourceReservation | None = None,
     ) -> Document | None:
         doc = self._docs.get(doc_id)
         if doc is None:
@@ -1396,9 +1398,9 @@ class StubGraphStore(GraphStore):
             self._retained_packages.pop(doc_id, None)
             updates = {key: value for key, value in updates.items() if key != "retained_package"}
         if confirm_source is not None:
-            await confirm_source()
+            await confirm_source.confirm()
         if refuse_shared_path:
-            await self._refuse_held_path(doc.model_copy(update=updates))
+            await self._refuse_held_path(doc.model_copy(update=updates), confirm_source)
         invalidate_quality = bool(
             {"semantic_abstract", "source_content_hash"} & updates.keys()
             and "processing_coverage" not in updates
@@ -1574,7 +1576,7 @@ class StubGraphStore(GraphStore):
         processing_stage: str | None = None,
         refuse_duplicate: bool = False,
         refuse_shared_path: bool = False,
-        confirm_source: Callable[[], Awaitable[None]] | None = None,
+        confirm_source: SourceReservation | None = None,
     ) -> tuple[Document, Document]:
         raise self._unsupported("insert_with_supersede_atomic")
 
@@ -1688,34 +1690,49 @@ class StubGraphStore(GraphStore):
 
     @asynccontextmanager
     async def reserve_source_names(
-        self, paths: Collection[str], safe_after_removal: Callable[[str, str], Awaitable[bool]]
-    ) -> AsyncIterator[Callable[[], Awaitable[None]]]:
+        self,
+        paths: Collection[str],
+        safe_after_removal: Callable[[str, str], Awaitable[bool]],
+        resolve: SourcePathResolver | None = None,
+    ) -> AsyncIterator[SourceReservation]:
         # The stub's graph is single-threaded and has no cross-process writers.
         async def confirm() -> None:
             pass
 
-        yield confirm
+        yield SourceReservation(confirm, resolve)
 
     async def remove_unheld_source(
-        self, path: str, version: str, remove: Callable[[], Awaitable[None]]
+        self,
+        path: str,
+        version: str,
+        remove: Callable[[], Awaitable[None]],
+        resolve: SourcePathResolver | None = None,
     ) -> None:
-        if not await self.find_source_path_holders([path]):
+        if not await self.find_source_path_holders([path], resolve):
             await remove()
 
     async def find_source_path_holders(
-        self, source_paths: Collection[str]
+        self,
+        source_paths: Collection[str],
+        resolve: SourcePathResolver | None = None,
     ) -> dict[str, list[SourcePathHolder]]:
-        wanted = {source_path_key(path) for path in source_paths}
+        names = [*source_paths, *(doc.source_path for doc in self._docs.values())]
+        locations = await resolve(names) if resolve is not None else {name: name for name in names}
+        wanted: dict[str, set[str]] = {}
+        for path in source_paths:
+            wanted.setdefault(source_path_key(locations[path]), set()).add(source_path_key(path))
         found: dict[str, list[SourcePathHolder]] = {}
         for doc in sorted(self._docs.values(), key=lambda doc: doc.id):
-            if (key := source_path_key(doc.source_path)) in wanted:
+            for key in wanted.get(source_path_key(locations[doc.source_path]), ()):
                 found.setdefault(key, []).append(
                     SourcePathHolder(doc.id, doc.source_content_hash, doc.stored_content_hash)
                 )
         return found
 
-    async def _refuse_held_path(self, doc: Document) -> None:
-        holders = await self.find_source_path_holders([doc.source_path])
+    async def _refuse_held_path(self, doc: Document, reservation: SourceReservation | None) -> None:
+        holders = await self.find_source_path_holders(
+            [doc.source_path], reservation.resolve if reservation is not None else None
+        )
         refuse_path_held(doc.id, doc.source_path, doc.source_content_hash, holders)
 
     async def list_non_canonical_source_paths(self) -> dict[str, str]:
