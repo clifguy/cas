@@ -1,9 +1,10 @@
 classification: minor
 category: [caller-adaptation]
 summary: >-
-  reload_vault and update_vault_config now return 409 pipeline_work_in_flight
-  during update_lifecycles, update_metadata and recompute_deferred_vault_abstracts.
-  The old behavior could close storage between a write and its search update.
+  reload_vault and update_vault_config now return 409 pipeline_work_in_flight during
+  update_lifecycles, update_metadata and recompute_deferred_vault_abstracts. The old behavior
+  could close storage between a write and its search update. The refusal ships under the
+  data-integrity exemption.
 for_callers: >-
   reload_vault and update_vault_config are also refused with pipeline_work_in_flight while
   update_lifecycles, update_metadata or recompute_deferred_vault_abstracts runs. Retry after the

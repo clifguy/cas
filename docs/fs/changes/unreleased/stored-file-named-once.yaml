@@ -14,15 +14,16 @@ summary: >-
   shared file itself, is refused with source_path_shared too, where it was accepted before if the
   file held that document's bytes. A forced re-ingest that would move any other document without
   its document_id, and an ingest of bytes a document already holds whose stored copy is missing,
-  are refused as before but no longer leave a file behind.
+  are refused as before but no longer leave a file behind. The refusals ship under the
+  data-integrity exemption.
 for_callers: >-
   Read source_path from the ingest result rather than expecting the path you ingested from. Where
-  the audit, run with check_hashes, reports path_shared_with, separate the documents: ingest the
-  original file of one with force and its document_id, which gives it a stored file of its own,
-  audit again with check_hashes, and restore any other document still reported. On
-  source_path_shared from an ingest, nothing was recorded; ingest again from your own copy of the
-  file, with document_id on a forced re-ingest. The refusal ships without a deprecation period
-  under the data-integrity exemption.
+  verify_vault_source_files, run with check_hashes, reports path_shared_with, separate the
+  documents: ingest the original file of one with force and its document_id, which gives it a
+  stored file of its own, audit again with check_hashes, and use restore_vault_source_file on any
+  other document still reported. On source_path_shared from an ingest, nothing was recorded;
+  ingest again from your own copy of the file, with document_id on a forced re-ingest. The refusal
+  ships without a deprecation period under the data-integrity exemption.
 exemption:
   kind: data-integrity
   reason: >-
