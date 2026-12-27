@@ -293,3 +293,27 @@ async def test_an_edit_cancelled_while_embedding_is_stored_and_reports_the_gap(v
     assert (await vault.graph_store.get_document(doc.id)).title == "Edited"
     assert await _gaps(vault, doc.id) == [TITLE_GAP]
     assert not await _title_embedded(vault, doc.id)
+
+
+async def test_edit_of_a_document_predating_coverage_reports_the_gap_until_recompute(vault):
+    doc = await _ready(vault)
+    async with vault.store._pool.connection() as conn:
+        await conn.execute(
+            "UPDATE documents SET processing_coverage = NULL, embedding_accounting = NULL "
+            "WHERE id = %s",
+            (doc.id,),
+        )
+    result = await _edit(_service(vault), doc.id, title="Sailing")
+    assert result.title == "Sailing"
+    assert vault.embedder.embedded == []
+    assert not await _title_embedded(vault, doc.id)
+    assert await _ledger(vault, doc.id) is None
+    coverage = result.processing_coverage
+    assert coverage.passage_embeddings.limitations == [TITLE_GAP]
+    assert coverage.passage_embeddings.scope == "unknown"
+    assert coverage.passage_embeddings.identity is None
+    assert coverage.attempt == 0
+    assert await _gaps(vault, doc.id) == [TITLE_GAP]
+    await _recompute(vault, doc.id)
+    assert await _title_embedded(vault, doc.id)
+    assert await _gaps(vault, doc.id) == []
