@@ -6890,8 +6890,8 @@ class IngestionService:
         rather than of the recorded path (see ``_is_momentary_read_fault``), or
         text recognition failed, which a later run may not meet.
 
-        A PDF whose scanned pages recognition now reads beside its typed ones is
-        skipped too: the abstract kept here would not describe the added text.
+        Skip PDFs when recognition adds text beside typed pages or the reader
+        discards glyph codes. The abstract kept here describes the old text.
 
         The migration excludes pipeline work, so only a metadata stamp can reach
         the document meanwhile; the passages are read and rewritten under the
@@ -6916,6 +6916,12 @@ class IngestionService:
                 record=reprojected.record,
             )
         adapter, projection = reprojected
+        if projection.metadata.get("discarded_glyph_codes"):
+            return await self._preamble_skipped(
+                document_id,
+                adapter.VERSION,
+                "glyph codes no longer count as text; recompute_pipeline updates the reading",
+            )
         if projection.metadata.get("recognized_beside_text"):
             return await self._preamble_skipped(
                 document_id,

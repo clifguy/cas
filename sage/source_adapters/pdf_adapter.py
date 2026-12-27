@@ -68,6 +68,23 @@ _OCR_TESSERACT_TIMEOUT_SECONDS = 180.0
 _CID_PATTERN = re.compile(r"\(cid:(\d+)\)")
 
 
+def _mostly_undecoded(text: str) -> bool:
+    """Measure placeholder characters before printable codes become stray letters.
+
+    In sampled PDFs the unreadable pages were 88–100% codes. Readable
+    pages reached 74%. Preserve the all-printable Helvetica fallback.
+    """
+    if "(cid:" not in text:
+        return False
+    covered = 0
+    undecoded = False
+    for match in _CID_PATTERN.finditer(text):
+        covered += match.end() - match.start()
+        if not 32 <= int(match[1]) <= 126:
+            undecoded = True
+    return undecoded and covered * 5 >= len(text) * 4
+
+
 def _decode_safe_cid(text: str) -> str:
     """Decode ``(cid:N)`` sequences to ``chr(N)`` for printable ASCII (32-126).
 
@@ -154,6 +171,7 @@ class _Extraction:
     # The line of its page each outline entry starts at, by index in ``outline``;
     # absent for an entry whose destination names no place in the text.
     lines: dict[int, int] = field(default_factory=dict)
+    discarded_codes: bool = False
 
 
 def _flatten_outline(outline: list, reader: pypdf.PdfReader, max_depth: int) -> list[_OutlineEntry]:
@@ -456,8 +474,11 @@ def _extract_from_bytes(raw: bytes, path: Path, max_pages: int) -> _Extraction:
                                 # Normalize before deriving headings or discovery
                                 # evidence, on both the native and post-OCR paths.
                                 drawn = page.extract_text() or ""
-                                text = _decode_safe_cid(drawn).replace("\x00", "")
-                                unread = not text.strip() and _holds_unread_content(page)
+                                if _mostly_undecoded(drawn):
+                                    read.discarded_codes = True
+                                else:
+                                    text = _decode_safe_cid(drawn).replace("\x00", "")
+                                    unread = not text.strip() and _holds_unread_content(page)
                                 # Last, so that a failure here costs no text.
                                 if i in on_page:
                                     read.lines |= _entry_lines(page, drawn, on_page[i])
@@ -625,7 +646,8 @@ class PdfAdapter(SourceAdapter):
     # 0.9.0: pages, form values and annotations that gave no text are reported; an
     # outline entry's text runs from its own position to the next one's.
     # 0.10.0: recognize unread pages alongside native text.
-    VERSION = "0.10.0"
+    # 0.11.0: recognize pages dominated by undecoded glyph codes.
+    VERSION = "0.11.0"
     EXTENSIONS = [".pdf"]
 
     def check_config(self, config: dict | None) -> None:
@@ -658,7 +680,9 @@ class PdfAdapter(SourceAdapter):
         adapter_tags: list[str] = []
         recognized_beside_text = False
         full_text = text_of(read)
-        if pages_extracted > 0 and not full_text:
+        # Keep the native reading when discarding codes, even if every page
+        # lost its text. A failed retry must still name those pages.
+        if pages_extracted > 0 and not full_text and not read.discarded_codes:
             # OCR is blocking; dispatch it (and the post-OCR re-extraction) to
             # the dedicated OCR thread so a large scan never stalls the event
             # loop -- and with it the container liveness probe -- mid-ingest.
@@ -672,8 +696,8 @@ class PdfAdapter(SourceAdapter):
             recovered = {n for n, p in enumerate(read.page_texts, start=1) if p.strip()}
             unread_pages = [n for n in unread_pages if n not in recovered]
 
-        elif unread_pages and full_text:
-            pages = _page_ranges(unread_pages, limit=None).replace(", ", ",")
+        elif unread_pages:
+            pages = _page_ranges(unread_pages, limit=None).replace(", ", ",") if full_text else None
             try:
                 recognized = await asyncio.get_running_loop().run_in_executor(
                     get_ocr_executor(), _ocr_and_extract, source_path, pages_extracted, pages
@@ -685,10 +709,9 @@ class PdfAdapter(SourceAdapter):
                 )
             else:
                 _merge_recognized_pages(read, recognized)
-                recognized_beside_text = len(read.unread_pages) < len(unread_pages)
-                adapter_tags.append(
-                    "pdf:ocr_applied" if recognized_beside_text else "pdf:ocr_no_text"
-                )
+                recovered_text = len(read.unread_pages) < len(unread_pages)
+                recognized_beside_text = bool(full_text) and recovered_text
+                adapter_tags.append("pdf:ocr_applied" if recovered_text else "pdf:ocr_no_text")
                 unread_pages = read.unread_pages
                 full_text = text_of(read)
 
@@ -715,6 +738,8 @@ class PdfAdapter(SourceAdapter):
             # Text a reading older than 0.10.0 does not hold; a full scan's always did.
             "recognized_beside_text": recognized_beside_text,
         }
+        if read.discarded_codes:
+            metadata["discarded_glyph_codes"] = True
         if adapter_tags:
             metadata["adapter_tags"] = adapter_tags
             metadata["adapter_tag_prefixes"] = ["pdf:"]
