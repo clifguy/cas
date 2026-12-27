@@ -11,6 +11,7 @@ from sage.adapters.content_store_postgres import PostgresContentStore
 from sage.adapters.stubs import SeededEmbeddingProvider
 from sage.models.abstraction_evidence import encode_package
 from sage.models.schemas import DiscoverRequest
+from sage.services.document_surface import compose_document_surface
 from sage.services.ingestion import IngestionService
 from sage.services.retrieval import RetrievalService
 from sage.services.selective_embedding import select_passages
@@ -155,6 +156,23 @@ async def test_titles_are_embedded(copies):
         rebuilt,
         "SELECT embedding IS NULL,authored_embedding FROM document_surface ORDER BY document_id",
     ) == [(True, True), (False, True)]
+    await execute(
+        rebuilt,
+        "UPDATE documents SET title='RiverDelta',tags=%s WHERE id=%s",
+        Jsonb(["shorebird"]),
+        BETA,
+    )
+    await run(rebuilt)
+    doc = await PostgresGraphStore(rebuilt).get_document(BETA)
+    text = compose_document_surface(BETA, doc).matchable
+    assert "shorebird" in text and text != doc.title
+    [expected] = await PROVIDER.embed([text])
+    assert await execute(
+        rebuilt,
+        "SELECT matchable,embedding=%s::vector FROM document_surface WHERE document_id=%s",
+        str(expected),
+        BETA,
+    ) == [(text, True)]
 
 
 async def test_a_hidden_document_stays_hidden(copies, minimal_config):
