@@ -4218,6 +4218,9 @@ paths:
         SourceFileIntegrityReport with ``entries`` for problems only. Read-only.
 
 
+        With ``include_unreferenced``, a vault-wide audit also lists files no document names in ``unreferenced_files``. An ingest still in progress may appear. A scoped audit never lists the store.
+
+
         A recorded path that is a link rather than the retained copy surfaces
         as ``symlinked``, and one that resolves outside the vault's source
         tree as ``out_of_root``, which outranks ``missing``. Both are
@@ -10499,6 +10502,29 @@ components:
             a well-formed id naming no document rejects it with
             document_scope_unmatched (404) rather than narrowing the audit.
 
+        include_unreferenced:
+          type: boolean
+          default: false
+          description: >-
+            List unreferenced files in a vault-wide audit. A scoped audit never lists the store, even when true. Files from an ingest still in progress may appear.
+
+    UnreferencedSourceFile:
+      type: object
+      required: [path, size, modified_at]
+      description: One stored file no document names.
+      properties:
+        path:
+          type: string
+          description: Vault-relative file path.
+        size:
+          type: integer
+          minimum: 0
+          description: Size in bytes.
+        modified_at:
+          type: string
+          format: date-time
+          description: Last modification time.
+
     SourceFileIntegrityEntry:
       type: object
       required:
@@ -10622,6 +10648,12 @@ components:
           description: >-
             Per-document rows; one per document whose source file is
             missing, symlinked, out of root, or hash-mismatched.
+        unreferenced_files:
+          type: [array, "null"]
+          items:
+            $ref: "#/components/schemas/UnreferencedSourceFile"
+          description: >-
+            Files no document names, with vault-relative paths, sizes in bytes and modification times. Null when the store was not listed. These files do not count toward document totals.
 
     SourceFileRestoreRequest:
       type: object

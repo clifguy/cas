@@ -63,6 +63,8 @@ CALL_ARGS: dict[str, tuple] = {
     "read_source": ("v", _STORAGE_ROOT, _RETAINED),
     "iter_source": ("v", _STORAGE_ROOT, _RETAINED),
     "hash_source": ("v", _STORAGE_ROOT, _RETAINED),
+    "list_source_files": ("v", _STORAGE_ROOT),
+    "remove_created_source": ("v", _STORAGE_ROOT, _RETAINED, "version"),
     "delete_source_tree": ("v", _STORAGE_ROOT),
 }
 
@@ -82,6 +84,8 @@ EXPECTED_REPORTED_PATH: dict[str, str] = {
     "read_source": _RETAINED,
     "iter_source": _RETAINED,
     "hash_source": _RETAINED,
+    "list_source_files": "v",
+    "remove_created_source": _RETAINED,
     "delete_source_tree": "v",
 }
 

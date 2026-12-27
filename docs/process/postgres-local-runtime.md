@@ -162,7 +162,7 @@ names a role its service container creates, which a local install does not have.
 The suite runs in two tiers. The **default tier** is everything except the
 tests that load the real Qwen3 model; `pyproject.toml` runs it in parallel
 (`-n auto --dist loadfile` via `addopts`, with `auto` sized by CPU count
-bounded by the server's `max_connections` -- six on a 14-core workstation
+bounded by the server's `max_connections` -- three on a 14-core workstation
 against the default ceiling of 100). Pass `-n 0` for a
 serial run when debugging. The **real-model tier** -- the Qwen3 MLX tests in
 `tests/sage/test_adapters.py` -- is opt-in, because it loads the model
@@ -223,9 +223,13 @@ idempotently at vault open. The vault id must therefore be a valid schema
 identifier of at most 63 bytes (`^[a-z_][a-z0-9_]*$`); a vault whose id is not fails loud at
 startup and is skipped. Each vault opens its own connection pool
 (`min_pool_size`/`max_pool_size` from the `postgres:` block), so N vaults hold
-at least N idle connections and up to N×`max_pool_size` under load — comfortable
-against the server's default `max_connections = 100` for a handful of vaults,
-worth revisiting past a dozen.
+at least N idle connections. Ingest adds up to `max(2, max_pool_size)`
+short-lived sessions per vault for source reservations and cleanup. They use
+the same connection factory as the pool, and are released at registration
+or when cleanup finishes. Budget N×(`max_pool_size` + `max(2, max_pool_size)`)
+under load. Five busy vaults at the default pool size of ten could use
+all 100 default server connections. Allow room for other sessions and
+reserved slots when sizing the pools.
 
 There is no config-flip rollback path to a file-based fallback: Postgres has
 carried all live load since the 2026-06-10 cutover, and the file-based

@@ -19,4 +19,12 @@ from tests.helpers.workers import worker_budget
     ],
 )
 def test_wb_001_worker_budget(cpu_count, max_connections, expected):
+    assert worker_budget(cpu_count, max_connections, per_worker=12) == expected
+
+
+@pytest.mark.parametrize(
+    ("cpu_count", "max_connections", "expected"),
+    [(14, 100, 3), (4, 100, 3), (14, 200, 8), (14, 350, 14), (2, 40, 1)],
+)
+def test_source_reservations_fit_the_default_worker_budget(cpu_count, max_connections, expected):
     assert worker_budget(cpu_count, max_connections) == expected

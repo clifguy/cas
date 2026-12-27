@@ -429,6 +429,17 @@ record expects. It is scoped to this run's probes: the validation vault
 accumulates the residue of every previous run, and a whole-vault verdict would
 hand the check a permanent red over a document it neither created nor can repair.
 
+For an inventory of files with no document, run a vault-wide audit with
+`include_unreferenced=true`. The separate `unreferenced_files` list gives
+the path, size in bytes and modification time of each such file. A running
+ingest may appear. A missing folder or incomplete listing aborts the audit.
+The audit changes nothing. Scoped calls never list the store.
+
+After a failed ingest, SAGE tries to recycle the file it created, using
+the upload's ETag. A document that names it, an uncertain database result
+or a changed version prevents removal. The original refusal stands if
+cleanup fails. Check the log for the vault and path.
+
 **Residue costs the check nothing.** The scope bounds the work as well as the
 verdict: the audit consults the library for the two named probes alone, so each
 phase costs two metadata reads and two streamed downloads however many documents

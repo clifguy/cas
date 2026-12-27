@@ -6,7 +6,7 @@ These return predictable results and require no external services.
 import asyncio
 import math
 import re
-from collections.abc import AsyncIterator, Collection, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Collection, Sequence
 from contextlib import asynccontextmanager
 from contextvars import ContextVar
 from copy import deepcopy
@@ -1334,6 +1334,7 @@ class StubGraphStore(GraphStore):
         processing_stage: str | None = None,
         refuse_duplicate: bool = False,
         refuse_shared_path: bool = False,
+        confirm_source: Callable[[], Awaitable[None]] | None = None,
     ) -> None:
         if processing_stage not in (None, "indexing", "abstraction"):
             raise ValueError("invalid processing stage")
@@ -1348,6 +1349,8 @@ class StubGraphStore(GraphStore):
                     holder_id,
                     "source_content_hash" if delivered else "stored_content_hash",
                 )
+        if confirm_source is not None:
+            await confirm_source()
         if refuse_shared_path:
             await self._refuse_held_path(doc)
         if processing_stage is not None:
@@ -1373,6 +1376,7 @@ class StubGraphStore(GraphStore):
         expected_processing_attempt: int | None = None,
         expected_pipeline_status: str | None = None,
         refuse_shared_path: bool = False,
+        confirm_source: Callable[[], Awaitable[None]] | None = None,
     ) -> Document | None:
         doc = self._docs.get(doc_id)
         if doc is None:
@@ -1391,6 +1395,8 @@ class StubGraphStore(GraphStore):
         if "retained_package" in updates and updates["retained_package"] is None:
             self._retained_packages.pop(doc_id, None)
             updates = {key: value for key, value in updates.items() if key != "retained_package"}
+        if confirm_source is not None:
+            await confirm_source()
         if refuse_shared_path:
             await self._refuse_held_path(doc.model_copy(update=updates))
         invalidate_quality = bool(
@@ -1568,6 +1574,7 @@ class StubGraphStore(GraphStore):
         processing_stage: str | None = None,
         refuse_duplicate: bool = False,
         refuse_shared_path: bool = False,
+        confirm_source: Callable[[], Awaitable[None]] | None = None,
     ) -> tuple[Document, Document]:
         raise self._unsupported("insert_with_supersede_atomic")
 
@@ -1678,6 +1685,20 @@ class StubGraphStore(GraphStore):
             if d.source_path in wanted:
                 found.setdefault(d.source_path, []).append(d.id)
         return found
+
+    @asynccontextmanager
+    async def reserve_source_names(
+        self, paths: Collection[str]
+    ) -> AsyncIterator[Callable[[], Awaitable[None]]]:
+        # The stub's graph is single-threaded and has no cross-process writers.
+        async def confirm() -> None:
+            pass
+
+        yield confirm
+
+    async def remove_unheld_source(self, path: str, remove: Callable[[], Awaitable[None]]) -> None:
+        if not await self.find_source_path_holders([path]):
+            await remove()
 
     async def find_source_path_holders(
         self, source_paths: Collection[str]

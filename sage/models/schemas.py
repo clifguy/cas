@@ -6060,6 +6060,22 @@ class SourceFileIntegrityRequest(BaseModel):
         ),
     )
 
+    include_unreferenced: bool = Field(
+        default=False,
+        description=(
+            "List unreferenced files in a vault-wide audit. A scoped audit never lists the "
+            "store, even when true. Files from an ingest still in progress may appear."
+        ),
+    )
+
+
+class UnreferencedSourceFile(BaseModel):
+    """One stored file no document names."""
+
+    path: str = Field(description="Vault-relative file path.")
+    size: int = Field(ge=0, description="Size in bytes.")
+    modified_at: AwareDatetime = Field(description="Last modification time.")
+
 
 class SourceFileIntegrityReport(BaseModel):
     """Result of a `verify_vault_source_files` call.
@@ -6103,6 +6119,15 @@ class SourceFileIntegrityReport(BaseModel):
             "Per-document rows; one per document whose source file is "
             "missing, symlinked, out of root, or hash-mismatched."
         )
+    )
+
+    unreferenced_files: list[UnreferencedSourceFile] | None = Field(
+        default=None,
+        description=(
+            "Files no document names, with vault-relative paths, sizes in bytes and "
+            "modification times. Null when the store was not listed. These files do not count "
+            "toward document totals."
+        ),
     )
 
 

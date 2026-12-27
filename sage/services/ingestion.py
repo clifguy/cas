@@ -22,10 +22,11 @@ import re
 import shutil
 import tempfile
 import time
-from collections.abc import AsyncIterator, Callable, Coroutine, Iterator, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Coroutine, Iterator, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
 from dataclasses import dataclass
+from dataclasses import field as dataclass_field
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING, TypeVar
@@ -736,6 +737,24 @@ class _InflightClaim:
 
 
 @dataclass
+class _SourceRetention:
+    """Track the names reserved by one ingest and the file it actually created."""
+
+    stack: contextlib.AsyncExitStack = dataclass_field(default_factory=contextlib.AsyncExitStack)
+    confirm: Callable[[], Awaitable[None]] | None = None
+    created: tuple[str, str] | None = None
+    store: "VaultSourceStore | None" = None
+    root: Path | None = None
+
+    def record(self, path: str, version: str) -> None:
+        self.created = (path, version)
+
+    async def release(self) -> None:
+        await self.stack.aclose()
+        self.confirm = None
+
+
+@dataclass
 class _HeldClaim:
     """One call's share of a document's claim, until its job is queued."""
 
@@ -753,6 +772,7 @@ class _HeldClaim:
     admitting: bool = False
     #: Whether a job queued for a cancelled call also links mentions.
     links_mentions: bool = True
+    retention: _SourceRetention = dataclass_field(default_factory=_SourceRetention)
 
 
 #: The statuses that say processing was begun and not finished, spelled out
@@ -2249,9 +2269,34 @@ class IngestionService:
             # request names, where it names one (CAS-ADR-056).
             with asserted_agent(request.agent):
                 async with self._claim_until_queued() as held:
-                    return await self._ingest(request, wait_for_pipeline, caller_source, held)
+                    try:
+                        return await self._ingest(request, wait_for_pipeline, caller_source, held)
+                    except BaseException:
+                        await _finish_despite_cancellation(
+                            self._discard_failed_source(held.retention)
+                        )
+                        raise
         finally:
             self._ingests_running -= 1
+
+    async def _discard_failed_source(self, retention: _SourceRetention) -> None:
+        vault_id = self._config.vault.id
+        try:
+            await retention.release()
+            if retention.created is None or retention.store is None or retention.root is None:
+                return
+            path, version = retention.created
+            store, root = retention.store, retention.root
+
+            async def remove() -> None:
+                await run_source_work(
+                    lambda: store.remove_created_source(vault_id, root, path, version)
+                )
+
+            await self._store.remove_unheld_source(path, remove)
+        except Exception:
+            path = retention.created[0] if retention.created else "<reservation>"
+            logger.exception("Could not clean up failed ingest source %s/%s", vault_id, path)
 
     async def ingest_from_request(
         self, request: IngestRequest, wait_for_pipeline: bool = True
@@ -2432,7 +2477,7 @@ class IngestionService:
         # irreversible act rather than below it. Left where it first
         # landed -- after retention -- a misspelled doc_type copied the
         # bytes into the import area and then refused, leaving a retained
-        # file with no row, which no audit walks.
+        # file with no row, which only the opt-in unreferenced file audit finds.
         self._validate_caller_doc_type(request)
         if (request.metadata or {}).get("doc_type"):
             ran.append(DryRunValidator.DOC_TYPE)
@@ -2571,6 +2616,8 @@ class IngestionService:
         from sage.mcp_init import get_stack_config, resolve_stack_vault_source_store
 
         vault_source_store = resolve_stack_vault_source_store(get_stack_config())
+        retention = held.retention
+        retention.store, retention.root = vault_source_store, storage_root
 
         # Hash of the bytes the caller delivered, taken from the local file
         # before it is retained. This is the document's provenance hash: it
@@ -2610,7 +2657,7 @@ class IngestionService:
             # request and the digest of its own bytes belongs above it --
             # left below, a refused relocation would copy a novel file into
             # the import area and then decline to record it, leaving a
-            # retained file with no row, which no audit walks. The two
+            # retained file with no row. The two
             # sibling digest refusals further down are exempt from that
             # reasoning rather than an argument against it: both mean the
             # bytes are already in the vault, so retention reuses the
@@ -2632,6 +2679,11 @@ class IngestionService:
                 # backend-resident source (the post-restart cloud condition) is
                 # projected rather than rejected as missing.
                 source_path = storage_root / request.source
+                if "\0" in request.source:
+                    raise SourceFileNotFoundError(reported_source)
+                retention.confirm = await retention.stack.enter_async_context(
+                    self._store.reserve_source_names([request.source])
+                )
                 local_source = self._contained_local_source(
                     vault_source_store, storage_root, request.source, reported_source
                 )
@@ -2748,6 +2800,7 @@ class IngestionService:
                     source_path,
                     delivered_hash,
                     request=request,
+                    retention=retention,
                     predecessor=predecessor,
                     force_target=force_target,
                 )
@@ -2768,6 +2821,7 @@ class IngestionService:
                     source_path,
                     delivered_hash,
                     request=request,
+                    retention=retention,
                     predecessor=predecessor,
                     force_target=force_target,
                     location_chosen=True,
@@ -3123,6 +3177,7 @@ class IngestionService:
                             processing_stage="indexing",
                             refuse_duplicate=not request.force,
                             refuse_shared_path=True,
+                            confirm_source=held.retention.confirm,
                         )
                     except ContentAlreadyHeld as exc:
                         raise await self._late_duplicate(exc) from exc
@@ -3161,6 +3216,7 @@ class IngestionService:
                         processing_stage="indexing",
                         refuse_duplicate=not request.force,
                         refuse_shared_path=True,
+                        confirm_source=held.retention.confirm,
                     )
                 except ContentAlreadyHeld as exc:
                     raise await self._late_duplicate(exc) from exc
@@ -3176,6 +3232,8 @@ class IngestionService:
                 self._record_admission(held, doc.processing_coverage.attempt)
             is_new = True
 
+        retention.created = None
+        await retention.release()
         if record_package:
             await copies.record(self._store, doc.id, stored_hash, package)
         admitted_attempt = doc.processing_coverage.attempt
@@ -3497,6 +3555,7 @@ class IngestionService:
                         expected_processing_attempt=attempt,
                         expected_pipeline_status=checked.pipeline_status.value,
                         refuse_shared_path=True,
+                        confirm_source=held.retention.confirm,
                     )
                 except SourcePathHeld as exc:
                     raise _path_taken(exc, document_id) from exc
@@ -5597,6 +5656,7 @@ class IngestionService:
         predecessor: Document | None = None,
         force_target: Document | None = None,
         location_chosen: bool = False,
+        retention: _SourceRetention,
     ) -> tuple[str, bool]:
         """Retain a delivered source, or reuse the copy already holding those bytes.
 
@@ -5702,6 +5762,13 @@ class IngestionService:
         names = store.candidate_source_paths(vault_id, storage_root, source_path, delivered_hash)
         own_key = source_path_key(force_target.source_path) if force_target is not None else None
         held_names = names if existing is None else [*names, existing.source_path]
+        # For a local file named by a relative path the bytes have already
+        # been read. Reserve the actual candidates before checking reuse.
+        if retention.confirm is not None:
+            await retention.release()
+        retention.confirm = await retention.stack.enter_async_context(
+            self._store.reserve_source_names(held_names)
+        )
         barred: set[str] = set()
         reuse_only: set[str] = set()
         for key, holders in (await self._store.find_source_path_holders(held_names)).items():
@@ -5719,7 +5786,7 @@ class IngestionService:
                 reuse_only.add(key)
         if force_target is not None and request.document_id is None:
             reuse_only.update({source_path_key(name) for name in names} - {own_key})
-        claims = NameClaims(frozenset(barred), frozenset(reuse_only))
+        claims = NameClaims(frozenset(barred), frozenset(reuse_only), retention.record)
 
         if existing is not None and not location_chosen and not claims.bars(existing.source_path):
 

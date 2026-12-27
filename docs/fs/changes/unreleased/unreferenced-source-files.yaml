@@ -1,0 +1,12 @@
+classification: minor
+category: [capability]
+summary: >-
+  The Core API and MCP source integrity audit accept include_unreferenced.
+  SourceFileIntegrityReport adds unreferenced_files with each file's path,
+  size and modification time. Ingest removes a newly retained file after a
+  refusal when no document names it and its creation version still matches.
+for_callers: >-
+  Set include_unreferenced on a vault-wide verify_vault_source_files call
+  to list files no document names. The report may include a running ingest.
+  The list is separate from document totals and is null when the store was
+  not listed. Scoped calls never list the store. The audit changes nothing.

@@ -94,7 +94,7 @@ import referencing.jsonschema
 import yaml
 from fastapi import Response
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel
+from pydantic import AwareDatetime, BaseModel
 
 from sage.build_info import VERSION_WITH_BUILD
 from sage.mcp_server import _serialize
@@ -302,6 +302,8 @@ def _sentinel_for(
     if origin is dict:
         return {}
 
+    if annotation is AwareDatetime:
+        return dt.datetime(2026, 1, 1, tzinfo=dt.UTC)
     if isinstance(annotation, type):
         if issubclass(annotation, enum.Enum):
             # The member, not its value: ``model_construct`` skips coercion,

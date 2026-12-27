@@ -42,6 +42,7 @@ class FakeGraphClient:
         # re-upload.
         self.sources: dict[str, bytes] = {}
         self.source_uploads = 0
+        self._versions = {}
         self.source_reads = 0
         self.source_stats = 0
         self.source_hashes = 0
@@ -79,8 +80,17 @@ class FakeGraphClient:
         self.deleted_trees.append(vault_id)
         self.sources.clear()
 
-    def list_sources(self, vault_id: str) -> list[dict]:
-        return [{"path": p, "size": len(d)} for p, d in sorted(self.sources.items())]
+    def list_sources(self, vault_id: str, *, strict: bool = False) -> list[dict]:
+        files = [{"path": p, "size": len(d)} for p, d in sorted(self.sources.items())]
+        if strict:
+            for entry in files:
+                entry["modified_at"] = "2026-12-27T12:00:00Z"
+        return files
+
+    def recycle_source(self, vault_id: str, source_path: str, version: str) -> None:
+        if version != self._versions[source_path]:
+            raise OSError("item changed")
+        del self.sources[source_path]
 
     def write_archive(self, archive_path: str, data: bytes) -> None:
         self.archives[archive_path] = data
@@ -108,7 +118,13 @@ class FakeGraphClient:
         return self.sources[source_path]
 
     def upload_source(
-        self, vault_id: str, source_path: str, source_file: Path, *, new: bool = False
+        self,
+        vault_id: str,
+        source_path: str,
+        source_file: Path,
+        *,
+        new: bool = False,
+        created: Callable[[str], None] | None = None,
     ) -> bool:
         # Consumed in bounded chunks, as the real client streams a file up:
         # mirroring the path-taking signature is what keeps a binding test from
@@ -122,6 +138,9 @@ class FakeGraphClient:
         with source_file.open("rb") as f:
             chunks = list(iter(lambda: f.read(STREAM_CHUNK_BYTES), b""))
         self.sources[source_path] = self._store_form(source_path, b"".join(chunks))
+        self._versions[source_path] = str(self.source_uploads)
+        if created is not None:
+            created(self._versions[source_path])
         return True
 
     def _store_form(self, source_path: str, data: bytes) -> bytes:

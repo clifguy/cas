@@ -25,8 +25,8 @@ from __future__ import annotations
 
 import asyncio
 import re
-from collections.abc import Collection, Mapping, Sequence
-from contextlib import nullcontext
+from collections.abc import AsyncIterator, Awaitable, Callable, Collection, Mapping, Sequence
+from contextlib import asynccontextmanager, nullcontext
 from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import datetime
@@ -653,6 +653,7 @@ class PostgresGraphStore(GraphStore):
         query_timer: QueryTimer | NullQueryTimer = NULL_QUERY_TIMER,
     ) -> None:
         self._pool = pool
+        self._retention_slots = asyncio.Semaphore(max(2, getattr(pool, "max_size", 2)))
         self._query_timer = query_timer
         self._closed = False
 
@@ -793,7 +794,12 @@ class PostgresGraphStore(GraphStore):
             )
 
     async def _refuse_held_path(
-        self, conn: Any, document_id: str, source_path: str, content_hash: str
+        self,
+        conn: Any,
+        document_id: str,
+        source_path: str,
+        content_hash: str,
+        confirm_source: Callable[[], Awaitable[None]] | None = None,
     ) -> None:
         """Raise ``SourcePathHeld`` if a document of other bytes names ``source_path``.
 
@@ -802,6 +808,14 @@ class PostgresGraphStore(GraphStore):
         about the path wait, and the read after it sees what they committed.
         Taken after the content locks and before any row lock.
         """
+        holders = await self._locked_path_holders(conn, source_path)
+        refuse_path_held(document_id, source_path, content_hash, holders)
+        if confirm_source is not None:
+            await confirm_source()
+
+    async def _locked_path_holders(
+        self, conn: Any, source_path: str
+    ) -> dict[str, list[SourcePathHolder]]:
         await conn.execute(
             "SELECT pg_advisory_xact_lock("
             "hashtextextended('sage.path:' || current_schema() || ':' || %s, 0))",
@@ -809,8 +823,53 @@ class PostgresGraphStore(GraphStore):
         )
         async with conn.cursor(row_factory=dict_row) as cur:
             await cur.execute(*self._path_holders_query([source_path]))
-            holders = self._group_path_holders([source_path], await cur.fetchall())
-        refuse_path_held(document_id, source_path, content_hash, holders)
+            return self._group_path_holders([source_path], await cur.fetchall())
+
+    @asynccontextmanager
+    async def _retention_session(self) -> AsyncIterator[AsyncConnection]:
+        # A separate, bounded connection budget leaves the regular pool free
+        # for the writes these reservations protect. Use its connection
+        # factory, including managed identity and search_path.
+        pool = self._pool
+        async with self._retention_slots:
+            conn = await pool.connection_class.connect(pool.conninfo, **(pool.kwargs or {}))
+            try:
+                await conn.set_autocommit(True)
+                yield conn
+            finally:
+                await conn.close()
+
+    @asynccontextmanager
+    async def reserve_source_names(
+        self, paths: Collection[str]
+    ) -> AsyncIterator[Callable[[], Awaitable[None]]]:
+        async with self._retention_session() as conn:
+            await conn.execute(
+                "SELECT pg_advisory_lock_shared("
+                "hashtextextended('sage.retain:' || current_schema() || ':' || key, 0)) "
+                "FROM unnest(%s::text[]) AS key",
+                (sorted({source_path_key(path) for path in paths}),),
+            )
+
+            async def confirm() -> None:
+                # A lost session released its locks. Confirm while the write
+                # holds the registration lock, so cleanup cannot slip between
+                # confirmation and commit. Never reconnect here.
+                await conn.execute("SELECT 1")
+
+            yield confirm
+
+    async def remove_unheld_source(self, path: str, remove: Callable[[], Awaitable[None]]) -> None:
+        # The failing ingest has released its own reservation. Wait for other
+        # users before taking the registration lock, never in the reverse order.
+        async with self._retention_session() as conn, conn.transaction():
+            await conn.execute(
+                "SELECT pg_advisory_xact_lock("
+                "hashtextextended('sage.retain:' || current_schema() || ':' || %s, 0))",
+                (source_path_key(path),),
+            )
+            if not await self._locked_path_holders(conn, path):
+                await remove()
 
     async def insert_document(
         self,
@@ -819,6 +878,7 @@ class PostgresGraphStore(GraphStore):
         processing_stage: str | None = None,
         refuse_duplicate: bool = False,
         refuse_shared_path: bool = False,
+        confirm_source: Callable[[], Awaitable[None]] | None = None,
     ) -> None:
         with self._query_timer.measure("insert_document"):
             try:
@@ -832,7 +892,11 @@ class PostgresGraphStore(GraphStore):
                             await self._refuse_held_content(conn, doc)
                         if refuse_shared_path:
                             await self._refuse_held_path(
-                                conn, doc.id, doc.source_path, doc.source_content_hash
+                                conn,
+                                doc.id,
+                                doc.source_path,
+                                doc.source_content_hash,
+                                confirm_source,
                             )
                         await self._exec_insert_document(
                             conn, doc, processing_stage=processing_stage
@@ -991,6 +1055,7 @@ class PostgresGraphStore(GraphStore):
         expected_processing_attempt: int | None = None,
         expected_pipeline_status: str | None = None,
         refuse_shared_path: bool = False,
+        confirm_source: Callable[[], Awaitable[None]] | None = None,
     ) -> Document | None:
         if not updates and processing_stage is None:
             return await self.get_document(doc_id)
@@ -1004,6 +1069,7 @@ class PostgresGraphStore(GraphStore):
                 expected_processing_attempt=expected_processing_attempt,
                 expected_pipeline_status=expected_pipeline_status,
                 refuse_shared_path=refuse_shared_path,
+                confirm_source=confirm_source,
             )
         except pg_errors.UniqueViolation as exc:
             # The update rolled back, so the stored row still carries its
@@ -1029,6 +1095,7 @@ class PostgresGraphStore(GraphStore):
         expected_processing_attempt: int | None,
         expected_pipeline_status: str | None,
         refuse_shared_path: bool,
+        confirm_source: Callable[[], Awaitable[None]] | None,
     ) -> Document | None:
         """The body of ``update_document``, run in one transaction."""
         pending = (
@@ -1056,7 +1123,11 @@ class PostgresGraphStore(GraphStore):
                         return None
                     written = {**row, **updates}
                     await self._refuse_held_path(
-                        conn, doc_id, written["source_path"], written["source_content_hash"]
+                        conn,
+                        doc_id,
+                        written["source_path"],
+                        written["source_content_hash"],
+                        confirm_source,
                     )
                 changed = await self._exec_update_document(
                     conn,
@@ -1879,6 +1950,7 @@ class PostgresGraphStore(GraphStore):
         processing_stage: str | None = None,
         refuse_duplicate: bool = False,
         refuse_shared_path: bool = False,
+        confirm_source: Callable[[], Awaitable[None]] | None = None,
     ) -> tuple[Document, Document]:
         self._check_supersede_endpoints(edge)
         updates_with_chain_head = {**predecessor_updates, "is_chain_head": False}
@@ -1897,7 +1969,11 @@ class PostgresGraphStore(GraphStore):
                         await self._refuse_held_content(conn, new_doc)
                     if refuse_shared_path:
                         await self._refuse_held_path(
-                            conn, new_doc.id, new_doc.source_path, new_doc.source_content_hash
+                            conn,
+                            new_doc.id,
+                            new_doc.source_path,
+                            new_doc.source_content_hash,
+                            confirm_source,
                         )
                     await self._exec_update_document(conn, predecessor_id, updates_with_chain_head)
                     await self._exec_insert_document(

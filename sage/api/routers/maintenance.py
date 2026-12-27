@@ -315,7 +315,9 @@ async def verify_vault_source_files(
 ) -> SourceFileIntegrityReport:
     """Count Office files accepted by fingerprint as a subset of healthy files."""
     return await service.verify_vault_source_files(
-        check_hashes=body.check_hashes, document_ids=body.document_ids
+        check_hashes=body.check_hashes,
+        document_ids=body.document_ids,
+        include_unreferenced=body.include_unreferenced,
     )
 
 

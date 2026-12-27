@@ -1707,6 +1707,10 @@ _MAINTENANCE_REQUEST_FIELDS: Final[dict[tuple[str, str], tuple[type, str]]] = {
         ("update_vault_config", section): (UpdateVaultConfigRequest, section)
         for section in _CONFIG_SECTIONS
     },
+    ("verify_vault_source_files", "include_unreferenced"): (
+        SourceFileIntegrityRequest,
+        "include_unreferenced",
+    ),
     ("verify_vault_source_files", "check_hashes"): (SourceFileIntegrityRequest, "check_hashes"),
     ("verify_vault_source_files", "document_ids"): (SourceFileIntegrityRequest, "document_ids"),
 }

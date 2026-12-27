@@ -11,7 +11,7 @@ port depends only on the models leaf, never on a concrete store module.
 
 import unicodedata
 from abc import ABC, abstractmethod
-from collections.abc import AsyncIterator, Collection, Mapping, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Collection, Mapping, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import datetime, timedelta
@@ -1388,6 +1388,7 @@ class GraphStore(ABC):
         processing_stage: str | None = None,
         refuse_duplicate: bool = False,
         refuse_shared_path: bool = False,
+        confirm_source: Callable[[], Awaitable[None]] | None = None,
     ) -> None:
         """Persist a new record and optional internal indexing/abstraction checkpoint atomically.
 
@@ -1420,6 +1421,7 @@ class GraphStore(ABC):
         expected_processing_attempt: int | None = None,
         expected_pipeline_status: str | None = None,
         refuse_shared_path: bool = False,
+        confirm_source: Callable[[], Awaitable[None]] | None = None,
     ) -> Document | None:
         """Apply a partial update; return the updated document or None if absent.
 
@@ -1695,6 +1697,7 @@ class GraphStore(ABC):
         processing_stage: str | None = None,
         refuse_duplicate: bool = False,
         refuse_shared_path: bool = False,
+        confirm_source: Callable[[], Awaitable[None]] | None = None,
     ) -> tuple[Document, Document]:
         """Insert and supersede atomically; return both rows from that transaction.
 
@@ -1850,6 +1853,19 @@ class GraphStore(ABC):
         no document carries are absent from the mapping. No lifecycle
         filtering is applied.
         """
+
+    @abstractmethod
+    @asynccontextmanager
+    async def reserve_source_names(
+        self, paths: Collection[str]
+    ) -> AsyncIterator[Callable[[], Awaitable[None]]]:
+        """Reserve candidate names, yielding a check for the registering write."""
+        raise NotImplementedError
+        yield
+
+    @abstractmethod
+    async def remove_unheld_source(self, path: str, remove: Callable[[], Awaitable[None]]) -> None:
+        """Remove under exclusion from reuse and registration, only if no record names it."""
 
     @abstractmethod
     async def find_source_path_holders(

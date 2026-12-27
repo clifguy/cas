@@ -35,6 +35,7 @@ import weakref
 from abc import ABC, abstractmethod
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
 from typing import Protocol, runtime_checkable
 
@@ -404,6 +405,8 @@ class NameClaims:
 
     barred: frozenset[str] = frozenset()
     reuse_only: frozenset[str] = frozenset()
+    # Notify inside the source worker, before cancellation can discard its result.
+    created: Callable[[str, str], None] | None = None
 
     def bars(self, name: str) -> bool:
         return source_path_key(name) in self.barred
@@ -413,6 +416,13 @@ class NameClaims:
 
 
 _NO_CLAIMS = NameClaims()
+
+
+@dataclass(frozen=True)
+class StoredSource:
+    path: str
+    size: int
+    modified_at: datetime
 
 
 class OpenedSource:
@@ -649,6 +659,20 @@ class VaultSourceStore(ABC):
     @abstractmethod
     def hash_source(self, vault_id: str, storage_root: Path, source_path: str) -> str:
         """SHA-256 of a retained source in canonical ``sha256:<hex>`` form."""
+
+    def matches_any_name(self, storage_root: Path, path: str, names: list[str]) -> bool:
+        """The document store treats all spellings of one source key alike."""
+        return bool(names)
+
+    @abstractmethod
+    def list_source_files(self, vault_id: str, storage_root: Path) -> list[StoredSource]:
+        """List every regular file, or fail if any part of the tree cannot be read."""
+
+    @abstractmethod
+    def remove_created_source(
+        self, vault_id: str, storage_root: Path, source_path: str, version: str
+    ) -> None:
+        """Remove only the version identified by the retention's creation callback."""
 
     @abstractmethod
     def delete_source_tree(self, vault_id: str, storage_root: Path | None) -> None:
@@ -930,6 +954,10 @@ def remove_tree_tolerating_concurrent_writer(path: Path) -> None:
             time.sleep(_RMTREE_RETRY_BACKOFF_SECONDS)
 
 
+def _file_version(info: os.stat_result) -> str:
+    return f"{info.st_dev}:{info.st_ino}:{info.st_size}:{info.st_mtime_ns}"
+
+
 class FilesystemVaultSourceStore(VaultSourceStore):
     """Retain files in the local vault tree under a single vault root."""
 
@@ -987,13 +1015,20 @@ class FilesystemVaultSourceStore(VaultSourceStore):
                 source_path,
                 content_hash,
                 create=claims.may_create(rel),
+                created=claims.created,
             ):
                 return rel
         raise SourceNamesTakenError(names[0])
 
     @staticmethod
     def _keep_at(
-        dest: Path, storage_root: Path, source_path: Path, content_hash: str, *, create: bool
+        dest: Path,
+        storage_root: Path,
+        source_path: Path,
+        content_hash: str,
+        *,
+        create: bool,
+        created: Callable[[str, str], None] | None = None,
     ) -> bool:
         """Have ``dest`` hold the source's bytes; False when other bytes have the name.
 
@@ -1033,9 +1068,13 @@ class FilesystemVaultSourceStore(VaultSourceStore):
                     # Strip UI-layer invisibility markers the copied metadata may
                     # carry from an agent's temp source (CAS-ADR-016).
                     _strip_ui_invisibility(staged)
+                    if created is not None:
+                        version = _file_version(staged.stat(follow_symlinks=False))
             except FileExistsError:
                 # Another writer took the name since it was looked at.
                 continue
+            if created is not None:
+                created(vault_relative, version)
             return True
 
     def write_source(
@@ -1120,6 +1159,50 @@ class FilesystemVaultSourceStore(VaultSourceStore):
 
     def hash_source(self, vault_id: str, storage_root: Path, source_path: str) -> str:
         return hash_file(storage_root / source_path)
+
+    def matches_any_name(self, storage_root: Path, path: str, names: list[str]) -> bool:
+        # A case-sensitive volume can hold two files with the same source key.
+        # Compare aliases through the volume itself rather than guessing from
+        # the platform. Only a spelling collision needs a filesystem lookup.
+        for name in names:
+            if path == str(PurePosixPath(name)):
+                return True
+            try:
+                if (storage_root / path).samefile(storage_root / name):
+                    return True
+            except FileNotFoundError:
+                continue
+        return False
+
+    def list_source_files(self, vault_id: str, storage_root: Path) -> list[StoredSource]:
+        def fail(error: OSError) -> None:
+            raise error
+
+        files = []
+        for directory, _, names in storage_root.walk(on_error=fail):
+            for name in names:
+                path = directory / name
+                info = path.stat(follow_symlinks=False)
+                if stat.S_ISREG(info.st_mode):
+                    files.append(
+                        StoredSource(
+                            path.relative_to(storage_root).as_posix(),
+                            info.st_size,
+                            datetime.fromtimestamp(info.st_mtime, timezone.utc),
+                        )
+                    )
+        return sorted(files, key=lambda file: file.path)
+
+    def remove_created_source(
+        self, vault_id: str, storage_root: Path, source_path: str, version: str
+    ) -> None:
+        _assert_plain_vault_relative(source_path)
+        dest = storage_root / source_path
+        _assert_not_symlinked(dest, source_path)
+        resolve_and_assert_within_root(dest, storage_root, display=source_path)
+        if _file_version(dest.stat(follow_symlinks=False)) != version:
+            raise OSError("retained file changed before cleanup")
+        dest.unlink()
 
     def delete_source_tree(self, vault_id: str, storage_root: Path | None) -> None:
         # Guard the (config-authorable) storage_root against escaping the bound
@@ -1213,13 +1296,25 @@ class DocumentStoreVaultSourceStore(VaultSourceStore):
             # method (see ``planned_source_path``).
             for name in names:
                 if not claims.bars(name) and self._keep_at(
-                    vault_id, name, source_path, content_hash, create=claims.may_create(name)
+                    vault_id,
+                    name,
+                    source_path,
+                    content_hash,
+                    create=claims.may_create(name),
+                    created=claims.created,
                 ):
                     return name
             raise SourceNamesTakenError(names[0])
 
     def _keep_at(
-        self, vault_id: str, rel: str, source_path: Path, content_hash: str, *, create: bool
+        self,
+        vault_id: str,
+        rel: str,
+        source_path: Path,
+        content_hash: str,
+        *,
+        create: bool,
+        created: Callable[[str, str], None] | None = None,
     ) -> bool:
         """Have the item at ``rel`` hold the source's bytes; False when others have it.
 
@@ -1231,7 +1326,8 @@ class DocumentStoreVaultSourceStore(VaultSourceStore):
         if client.source_item(vault_id, rel) is None:  # type: ignore[attr-defined]
             if not create:
                 return False
-            if client.upload_source(vault_id, rel, source_path, new=True):  # type: ignore[attr-defined]
+            kwargs = {} if created is None else {"created": lambda version: created(rel, version)}
+            if client.upload_source(vault_id, rel, source_path, new=True, **kwargs):  # type: ignore[attr-defined]
                 return True
         return client.hash_source_bytes(vault_id, rel) == content_hash  # type: ignore[attr-defined]
 
@@ -1303,6 +1399,18 @@ class DocumentStoreVaultSourceStore(VaultSourceStore):
 
     def hash_source(self, vault_id: str, storage_root: Path, source_path: str) -> str:
         return self._get_client().hash_source_bytes(vault_id, source_path)  # type: ignore[attr-defined]
+
+    def list_source_files(self, vault_id: str, storage_root: Path) -> list[StoredSource]:
+        client = self._get_client()
+        return [
+            StoredSource(entry["path"], entry["size"], datetime.fromisoformat(entry["modified_at"]))
+            for entry in client.list_sources(vault_id, strict=True)  # type: ignore[attr-defined]
+        ]
+
+    def remove_created_source(
+        self, vault_id: str, storage_root: Path, source_path: str, version: str
+    ) -> None:
+        self._get_client().recycle_source(vault_id, source_path, version)  # type: ignore[attr-defined]
 
     def delete_source_tree(self, vault_id: str, storage_root: Path | None) -> None:
         # The document store addresses the vault's tree by id, not by a filesystem

@@ -652,7 +652,32 @@ def test_no_sage_module_reads_a_vault_config_file():
     root = Path(__file__).resolve().parents[2] / "sage"
     violations = []
     for path in sorted(root.rglob("*.py")):
-        for node in ast.walk(ast.parse(path.read_bytes(), filename=str(path))):
+        tree = ast.parse(path.read_bytes(), filename=str(path))
+        excluded = set()
+        if path.relative_to(root).as_posix() == "services/maintenance.py":
+            for method in ast.walk(tree):
+                if (
+                    not isinstance(method, ast.AsyncFunctionDef)
+                    or method.name != "verify_vault_source_files"
+                ):
+                    continue
+                # Allow exactly the historical filename's use as an exclusion.
+                # A second use, including a read via the name, fails this guard.
+                expected = ast.parse('legacy_config_name = "vault_config.yaml"').body[0]
+                use = ast.parse(
+                    "names: dict[str, list[str]] = {legacy_config_name: [legacy_config_name]}"
+                ).body[0]
+                nodes = list(ast.walk(method))
+                references = [
+                    n for n in nodes if isinstance(n, ast.Name) and n.id == "legacy_config_name"
+                ]
+                if len(references) == 3 and any(ast.dump(n) == ast.dump(use) for n in nodes):
+                    for n in nodes:
+                        if ast.dump(n) == ast.dump(expected):
+                            excluded.add(n.value)
+        for node in ast.walk(tree):
+            if node in excluded:
+                continue
             if (
                 isinstance(node, ast.Constant)
                 and isinstance(node.value, str)

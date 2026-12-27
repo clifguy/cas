@@ -649,6 +649,9 @@ _RESTORE_SHA256 = model_param(
     ),
 )
 _INTEGRITY_CHECK_HASHES = model_param(bool, SourceFileIntegrityRequest, "check_hashes")
+_INTEGRITY_INCLUDE_UNREFERENCED = model_param(
+    bool, SourceFileIntegrityRequest, "include_unreferenced"
+)
 _INTEGRITY_DOCUMENT_IDS = model_param(list[str] | None, SourceFileIntegrityRequest, "document_ids")
 _REPROCESSING_DECISION = model_param(str | None, ReprocessingRequest, "reprocessing_decision")
 _REABSTRACT_INCLUDE_PDF = model_param(bool, ReabstractRequest, "include_pdf")
@@ -2786,11 +2789,15 @@ def register_sage_tools(
         vault_id: VaultIdParam,
         check_hashes: _INTEGRITY_CHECK_HASHES = False,
         document_ids: _INTEGRITY_DOCUMENT_IDS = None,
+        include_unreferenced: _INTEGRITY_INCLUDE_UNREFERENCED = False,
     ) -> dict:
         """Audit that every document's backing source file is present.
 
         Checks each ``source_path`` under the vault storage root. Returns a
         SourceFileIntegrityReport with ``entries`` for problems only. Read-only.
+
+        With ``include_unreferenced``, a vault-wide audit also lists files no
+        document names in ``unreferenced_files``.
 
         A recorded path that is a *link* rather than the retained copy
         surfaces as a ``symlinked`` entry, and one that resolves *outside*
@@ -2837,7 +2844,9 @@ def register_sage_tools(
                     "registry_service; maintenance_service is unavailable."
                 )
             report = await v.maintenance_service.verify_vault_source_files(
-                check_hashes=check_hashes, document_ids=document_ids
+                check_hashes=check_hashes,
+                document_ids=document_ids,
+                include_unreferenced=include_unreferenced,
             )
             return serialize(report)
         except (SAGEError, ValueError) as e:
