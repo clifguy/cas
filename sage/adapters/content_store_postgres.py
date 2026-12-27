@@ -598,8 +598,11 @@ class PostgresContentStore(ContentStore):
         present = await conn.execute("SELECT to_regclass('documents')")
         if (await present.fetchone())[0] is None:
             return
+        # Serialize writers without blocking an edge's foreign key checks.
+        # A migration locks many documents and an edge can name them in reverse.
         cur = await conn.execute(
-            "SELECT processing_coverage FROM documents WHERE id = %s FOR UPDATE", (document_id,)
+            "SELECT processing_coverage FROM documents WHERE id = %s FOR NO KEY UPDATE",
+            (document_id,),
         )
         row = await cur.fetchone()
         if row is None or row[0] is None:
@@ -654,7 +657,8 @@ class PostgresContentStore(ContentStore):
         if (await present.fetchone())[0] is None:
             return
         cur = await conn.execute(
-            "SELECT processing_coverage FROM documents WHERE id = %s FOR UPDATE", (document_id,)
+            "SELECT processing_coverage FROM documents WHERE id = %s FOR NO KEY UPDATE",
+            (document_id,),
         )
         row = await cur.fetchone()
         if row is None or row[0] is None:
