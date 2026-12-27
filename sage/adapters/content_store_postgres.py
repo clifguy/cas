@@ -661,9 +661,13 @@ class PostgresContentStore(ContentStore):
             (document_id,),
         )
         row = await cur.fetchone()
-        if row is None or row[0] is None:
+        if row is None:
             return
-        coverage = ProcessingCoverage.model_validate(row[0])
+        # Legacy documents have no coverage yet. Record only the known
+        # gap, leaving the scope and identity of their passages unknown.
+        coverage = (
+            ProcessingCoverage() if row[0] is None else ProcessingCoverage.model_validate(row[0])
+        )
         recorded = coverage.passage_embeddings
         limitations = [TITLE_NOT_EMBEDDED, *recorded.limitations]
         recorded.limitations = list(dict.fromkeys(limitations))[:16]
