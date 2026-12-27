@@ -96,9 +96,8 @@ def test_metrics_at_the_cutoff():
 
 
 def test_metrics_agree_with_the_existing_synthetic_controls():
-    from scripts.retrieval_evaluation.experiment import Query, score
-
     from sage.utils.keyword_fidelity_eval import reciprocal_rank, success_at_k
+    from scripts.retrieval_evaluation.experiment import Query, score
 
     for ids in (
         ["t", "x", "y"],
