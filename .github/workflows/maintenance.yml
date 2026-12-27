@@ -166,10 +166,13 @@ jobs:
         # dispatch re-pins the limit here — raised for the non-destructive
         # reabstract and recompute sweeps, which can resume,
         # held at 0 for the destructive commands, whose re-execution stays a
-        # deliberate operator dispatch (CAS-ADR-029). The update mutates the
-        # standing job spec, so the limit is set on every dispatch rather than
-        # only when raised — otherwise a destructive dispatch would inherit a
-        # previously raised value.
+        # deliberate operator dispatch (CAS-ADR-029). The limit lives in the
+        # standing job spec, so it is set on every dispatch rather than only
+        # when raised — otherwise a destructive dispatch would inherit a
+        # previously raised value. It is patched onto the resource directly
+        # because the CLI's job update accepts `--replica-retry-limit 0` and
+        # succeeds without sending it. The job starts only once the limit reads
+        # back as the one requested.
         #
         # Failure diagnostics: on a pre-start failure no container ever ran, so
         # the log stream returns a container-not-found error and only the
@@ -252,8 +255,19 @@ jobs:
           az containerapp job update \
             --name "$MAINTENANCE_JOB" --resource-group "$RESOURCE_GROUP_NAME" \
             --set-env-vars "${ENV_VARS[@]}" \
-            --replica-retry-limit "$RETRY_LIMIT" \
             --output none
+          az resource patch \
+            --name "$MAINTENANCE_JOB" --resource-group "$RESOURCE_GROUP_NAME" \
+            --resource-type Microsoft.App/jobs --api-version 2024-03-01 \
+            --properties "{\"configuration\":{\"replicaRetryLimit\":$RETRY_LIMIT}}" \
+            --output none
+          APPLIED_RETRY_LIMIT="$(az containerapp job show \
+            --name "$MAINTENANCE_JOB" --resource-group "$RESOURCE_GROUP_NAME" \
+            --query properties.configuration.replicaRetryLimit -o tsv)" || APPLIED_RETRY_LIMIT=unreadable
+          if [ "$APPLIED_RETRY_LIMIT" != "$RETRY_LIMIT" ]; then
+            echo "maintenance job not started: $COMMAND needs a retry limit of $RETRY_LIMIT, but the job reports '${APPLIED_RETRY_LIMIT:-none}'"
+            exit 1
+          fi
           EXECUTION="$(az containerapp job start \
             --name "$MAINTENANCE_JOB" --resource-group "$RESOURCE_GROUP_NAME" \
             --query name -o tsv)"

@@ -18,6 +18,7 @@ from __future__ import annotations
 import inspect
 import re
 import subprocess
+import sys
 from pathlib import Path
 from typing import Final
 
@@ -25,7 +26,7 @@ import pytest
 import yaml
 
 from deploy import recovery_images
-from tests.infra._job_start import overrides, shell_flags
+from tests.infra._job_start import overrides, shell_flags, shell_invocations, yaml_strings
 
 REPO_ROOT: Final[Path] = Path(__file__).resolve().parents[2]
 WORKFLOW: Final[Path] = REPO_ROOT / ".github" / "workflows" / "maintenance.yml"
@@ -290,28 +291,232 @@ def test_each_request_value_comes_from_its_own_input(arm: str, values: dict[str,
 
 
 def test_update_always_pins_the_retry_limit() -> None:
-    """The job update carries ``--replica-retry-limit "$RETRY_LIMIT"`` on every
-    dispatch. ``az containerapp job update`` mutates the standing job spec, so a
-    limit raised for one dispatch persists until something overwrites it;
-    re-pinning it on the same invocation that applies the request env is what
-    keeps a destructive dispatch at zero after a reabstract raised it
-    (CAS-ADR-029).
+    """Every dispatch sets the limit once, from ``$RETRY_LIMIT``, on the same
+    unconditional path that applies the request env.
 
-    Anti-coincidental-pass: the assertion scopes to the update invocation via
-    ``_invocation`` — the flag mentioned in a comment, or moved to a
-    conditional second update that a destructive dispatch skips, cannot pass.
-    The update must also be unique: a second update elsewhere could hardcode a
-    raised limit past the variable discipline, and ``_invocation`` reads only
-    the first occurrence.
+    The update and the patch must each be unique: a second one elsewhere could
+    hardcode a raised limit past the variable discipline.
     """
     run = _job_run_text(_maintenance_job(_load()))
-    assert run.count("az containerapp job update") == 1, (
-        "exactly one job update is allowed — a second could re-raise the retry limit"
+    assert run.count("az containerapp job update") == 1
+    assert run.count("az resource patch") == 1, (
+        "exactly one patch is allowed -- a second could re-raise the retry limit"
     )
-    update = _invocation(run, "az containerapp job update")
-    assert '--replica-retry-limit "$RETRY_LIMIT"' in update, (
-        "the update must pin the per-dispatch retry limit"
+    patch = _invocation(run, "az resource patch")
+    assert r"{\"configuration\":{\"replicaRetryLimit\":$RETRY_LIMIT}}" in patch
+
+
+# A stand-in for the CLI that keeps the job's stored retry limit in a file. Its
+# ``job update`` drops ``--replica-retry-limit 0`` exactly as the real one does,
+# so a script relying on that flag leaves an earlier dispatch's limit in place.
+_AZ_STUB: Final[str] = """\
+import json, os, sys
+from pathlib import Path
+
+args = sys.argv[1:]
+state = Path(os.environ["STUB_STATE"])
+fault = os.environ.get("STUB_FAULT", "")
+
+
+def value(flag):
+    return args[args.index(flag) + 1] if flag in args else None
+
+
+def job():
+    if (value("--name"), value("--resource-group")) != ("job-under-test", "rg-under-test"):
+        sys.exit("stub: wrong job")
+
+
+with (state / "calls").open("a") as log:
+    log.write(" ".join(args[:3]) + "\\n")
+if args[:3] == ["deployment", "sub", "show"]:
+    print("job-under-test")
+elif args[:3] == ["containerapp", "job", "update"]:
+    job()
+    if int(value("--replica-retry-limit") or 0):
+        (state / "limit").write_text(value("--replica-retry-limit"))
+elif args[:2] == ["resource", "patch"]:
+    job()
+    if value("--resource-type") != "Microsoft.App/jobs" or "--is-full-object" in args:
+        sys.exit("stub: wrong resource")
+    if fault == "patch-fails":
+        sys.exit("stub: patch refused")
+    patch = json.loads(value("--properties"))
+    if set(patch) != {"configuration"} or set(patch["configuration"]) != {"replicaRetryLimit"}:
+        sys.exit("stub: the patch must carry the retry limit alone")
+    limit = patch["configuration"]["replicaRetryLimit"]
+    if type(limit) is not int:
+        sys.exit("stub: the limit must be a number")
+    if fault != "patch-ignored":
+        (state / "limit").write_text(str(limit))
+elif args[:3] == ["containerapp", "job", "show"]:
+    job()
+    if value("--query") != "properties.configuration.replicaRetryLimit":
+        sys.exit("stub: unexpected query")
+    if fault == "read-fails":
+        sys.exit("stub: read refused")
+    print("" if fault == "read-empty" else (state / "limit").read_text())
+elif args[:3] == ["containerapp", "job", "start"]:
+    job()
+    (state / "started").write_text((state / "limit").read_text())
+    print("execution-under-test")
+else:
+    sys.exit("stub: unexpected call " + " ".join(args))
+"""
+
+
+def _dispatch(
+    tmp_path: Path, command: str, stored: int, fault: str = ""
+) -> tuple[subprocess.CompletedProcess[str], str | None]:
+    """Run the workflow's own script, up to and including the job start, for
+    ``command`` against a job whose stored retry limit is ``stored``. Returns the
+    result and the limit the job started with (``None`` when nothing started)."""
+    run = _job_run_text(_maintenance_job(_load()))
+    begin = run.index("set -euo pipefail")
+    script = run[begin : run.index("REPLICA_TIMEOUT=", begin)]
+    assert "az containerapp job start" in script
+
+    stub = tmp_path / "az"
+    stub.write_text(f"#!{sys.executable}\n{_AZ_STUB}", encoding="utf-8")
+    stub.chmod(0o755)
+    (tmp_path / "limit").write_text(str(stored), encoding="utf-8")
+    request = ("VAULT_ID", "TARGET", "TARGET_EXTRA", "CONFIRM", "CONFIRM_LENGTH")
+    request += ("APPLY", "SNAPSHOT", "REASON")
+    result = subprocess.run(
+        ["/bin/bash", "-c", script],
+        env={
+            "PATH": f"{tmp_path}:/usr/bin:/bin",
+            "STUB_STATE": str(tmp_path),
+            "STUB_FAULT": fault,
+            "ENVIRONMENT_NAME": "env-under-test",
+            "RESOURCE_GROUP_NAME": "rg-under-test",
+            "COMMAND": command,
+            **{name: "x" for name in request},
+        },
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=False,
     )
+    started = tmp_path / "started"
+    return result, started.read_text(encoding="utf-8") if started.exists() else None
+
+
+@pytest.mark.parametrize("stored", [0, 1])
+@pytest.mark.parametrize("command", _COMMANDS)
+def test_each_command_starts_with_its_own_retry_limit(
+    tmp_path: Path, command: str, stored: int
+) -> None:
+    """Whatever limit an earlier dispatch left on the standing job, each command
+    starts with its own: one retry for the resumable sweeps, none for the rest
+    (CAS-ADR-029).
+
+    Anti-coincidental-pass: the script runs against a CLI stand-in that drops a
+    0 passed to ``job update --replica-retry-limit``, so the flag's presence in
+    the source cannot satisfy this, and the limit is read where the job starts.
+    """
+    result, started_with = _dispatch(tmp_path, command, stored)
+    assert result.returncode == 0, result.stderr
+    assert started_with == ("1" if command in ("reabstract", "recompute") else "0")
+
+
+@pytest.mark.parametrize("command,stored", [("delete_vault", 1), ("reabstract", 0)])
+@pytest.mark.parametrize("fault", ["patch-ignored", "patch-fails", "read-fails", "read-empty"])
+def test_job_does_not_start_unless_the_retry_limit_took(
+    tmp_path: Path, command: str, stored: int, fault: str
+) -> None:
+    """The job starts only once its limit reads back as the one requested."""
+    result, started_with = _dispatch(tmp_path, command, stored, fault)
+    calls = (tmp_path / "calls").read_text(encoding="utf-8")
+    assert "resource patch" in calls, "the run must get as far as setting the limit"
+    assert result.returncode != 0
+    assert started_with is None, f"the job started with a retry limit of {started_with}"
+    if fault != "patch-fails":
+        assert "retry limit" in result.stdout, "the refusal must say what differed"
+
+
+def test_retry_limit_patch_uses_the_deployed_api_version() -> None:
+    """The patch addresses the job under the API version its module declares."""
+    declared = re.search(r"'Microsoft\.App/jobs@([\w-]+)'", MODULE.read_text(encoding="utf-8"))
+    assert declared
+    patch = _invocation(_job_run_text(_maintenance_job(_load())), "az resource patch")
+    assert f"--api-version {declared.group(1)}" in patch
+
+
+def _job_updates_setting_a_replica_limit(text: str) -> list[str]:
+    """The ``job update`` invocations in shell ``text`` that pass a ``--replica-``
+    flag, whole or abbreviated, or a word list that could hold one.
+
+    The CLI ignores a 0 given to ``--replica-retry-limit`` or
+    ``--replica-timeout``. A word list directly after ``--set-env-vars`` is that
+    flag's value and is allowed."""
+    joined = re.sub(r"[\\`][ \t]*\n[ \t]*", " ", text)
+    command = re.compile(r"\baz[ \t]+containerapp[ \t]+job[ \t]+update\b")
+    env_value = re.compile(r"(--set-env-vars)[ \t]+\"\$\{\w+\[@\]\}\"")
+    return [
+        call
+        for call in shell_invocations(joined, command)
+        if any(
+            flag == "*" or flag.startswith("--replica-")
+            for flag in shell_flags(env_value.sub(r"\1", call))
+        )
+    ]
+
+
+def _sets_a_replica_limit(name: str, source: str) -> bool:
+    """Whether the file ``name`` holding ``source`` sets one through ``job
+    update``. Workflows are parsed first, so a folded command is read whole."""
+    # Python can pass the flag as one word of an argument list.
+    if name.endswith(".py") and "--replica-" in source:
+        return True
+    parsed = name.endswith((".yml", ".yaml"))
+    texts = yaml_strings(yaml.safe_load(source)) if parsed else [source]
+    return any(_job_updates_setting_a_replica_limit(text) for text in texts)
+
+
+def test_no_job_update_sets_a_replica_limit() -> None:
+    """No workflow or script sets a retry limit or timeout through ``job update``."""
+    tracked = subprocess.run(
+        ["git", "ls-files", "-z", ".github", "deploy", "scripts"],
+        cwd=REPO_ROOT,
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout.split("\0")
+    sources = {
+        name: (REPO_ROOT / name).read_text(encoding="utf-8")
+        for name in tracked
+        if name.endswith((".yml", ".yaml", ".sh", ".py"))
+    }
+    assert ".github/workflows/maintenance.yml" in sources
+    assert [name for name, source in sources.items() if _sets_a_replica_limit(name, source)] == []
+
+
+@pytest.mark.parametrize(
+    "arguments,refused",
+    [
+        ('--name j --replica-retry-limit "$N"', True),
+        ('\\\n  --name j \\\n  --replica-retry-limit "$N"', True),
+        ("--name j --replica-retry-limit=0", True),
+        ("--name j --replica-retry 0", True),
+        ("--name j --replica-timeout 0", True),
+        ('--name j "${ARGS[@]}"', True),
+        ('--name j \\\n  --set-env-vars "${ENV_VARS[@]}" \\\n  --output none', False),
+        ('--name j --set-env-vars "${ENV_VARS[@]}" "${ARGS[@]}"', True),
+    ],
+)
+def test_replica_limit_detector_reads_each_form(arguments: str, refused: bool) -> None:
+    for command in ("az containerapp job update", "az containerapp job \\\n  update"):
+        assert bool(_job_updates_setting_a_replica_limit(f"{command} {arguments}\n")) is refused
+    assert not _job_updates_setting_a_replica_limit(f"az containerapp job create {arguments}\n")
+
+
+def test_replica_limit_detector_reads_each_kind_of_file() -> None:
+    folded = "run: >\n  az containerapp job update\n  --name j\n  --replica-retry-limit 0\n"
+    assert _sets_a_replica_limit("w.yml", folded)
+    assert _sets_a_replica_limit("s.sh", "az containerapp job update --replica-timeout 0\n")
+    assert _sets_a_replica_limit("s.py", 'az("containerapp", "job", "update", "--replica-timeout")')
+    assert not _sets_a_replica_limit("s.py", 'az("containerapp", "job", "update", "--name", "j")')
 
 
 def test_failure_log_fetch_names_the_container() -> None:
