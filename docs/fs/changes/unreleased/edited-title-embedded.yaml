@@ -1,9 +1,0 @@
-classification: minor
-category: [capability]
-summary: >-
-  update_metadata now waits for an embedding of a changed title or tags so
-  semantic search can find the document as soon as the edit returns.
-for_callers: >-
-  When update_metadata changes titles or tags, allow time for one model call per changed item. The
-  edit succeeds even if embedding cannot finish. Check passage_embeddings for
-  document_title_not_embedded on the document and use recompute_pipeline to retry.
