@@ -17,9 +17,8 @@ for_callers: >-
   (embedding or abstract) and why (spent, changed or source_changed). On
   reabstract_requires_recompute call recompute_pipeline. A forced ingest naming another source
   type than the document's is refused with force_reingest_source_type_mismatch, whose detail gives
-  both types: send the document's own type, or ingest the file in the other format as a new
-  version. After a recompute, abstraction_complete can mean the previous abstract was kept; the
-  document's abstraction_evidence coverage then lists abstract_not_regenerated_allowance_spent. A
-  document whose passages migrate_vault rewrote before this release may be refused as changed, and
-  so may a Markdown or plain-text document older than the allowances whose abstract was recomputed
-  before it.
+  both types: send the document's own type. After a recompute, abstraction_complete can mean the
+  previous abstract was kept; the document's abstraction_evidence coverage then lists
+  abstract_not_regenerated_allowance_spent. A document whose passages migrate_vault rewrote before
+  this release may be refused as changed, and so may a Markdown or plain-text document older than
+  the allowances whose abstract was recomputed before it.
