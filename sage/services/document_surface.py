@@ -110,24 +110,37 @@ async def settle_search_index(write: Awaitable[object], document_id: str) -> lis
 
 @contextlib.asynccontextmanager
 async def index_follows_a_cancelled_change(
-    store: GraphStore, content: ContentStore | None, document_id: str
+    store: GraphStore,
+    content: ContentStore | None,
+    document_id: str,
+    before: Document | None = None,
 ) -> AsyncIterator[None]:
-    """Keep a document's passages in its lifecycle state if the change to it is cancelled.
+    """Reconcile search with the stored record before propagating cancellation.
 
-    The state is stored first and copied to the passages after, so a cancellation
-    can fall between the two. The stored record then says which state holds, whether
-    or not the change landed, and the passages are given it before the cancellation
-    goes on. Enter it under the document's lock, which keeps a later change out until
-    the copy is made, and in an operation that a cancellation reaches once: a second
-    one would stop the copy. A copy that fails is logged, and the cancellation still
-    goes on. ``content`` is None when nothing is to be written.
+    Enter under the document lock, in an operation that receives cancellation
+    once. Pass the original document for an edit that can change authored text.
+    Rewriting unchanged text would interrupt processing. A preview passes no
+    content store. A failed filter copy must not suppress the text refresh.
     """
 
     async def copy_stored_state() -> None:
         doc = await store.get_document(document_id)
-        if doc is not None:
-            await content.update_chunk_metadata(
-                document_id, {"lifecycle_status": doc.lifecycle_status}
+        if doc is None or content is None:
+            return
+        await settle_search_index(
+            content.update_chunk_metadata(
+                document_id,
+                {
+                    "lifecycle_status": doc.lifecycle_status,
+                    "doc_type": doc.doc_type,
+                    "project": doc.project,
+                },
+            ),
+            document_id,
+        )
+        if before is not None and (before.title != doc.title or before.tags != doc.tags):
+            await settle_search_index(
+                refresh_derived_retrieval_text(content, document_id, doc), document_id
             )
 
     try:
