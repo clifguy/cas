@@ -615,6 +615,7 @@ _PG_TABLES = (
     "chunks",
     "document_surface",
     "vault_config",
+    "source_removals",
     "edge_type_definitions",
 )
 _MUTABLE_PG_TABLES = tuple(table for table in _PG_TABLES if table != "edge_type_definitions")

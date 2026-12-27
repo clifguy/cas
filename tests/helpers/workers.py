@@ -8,9 +8,10 @@ from __future__ import annotations
 CONNECTION_RESERVE = 20
 
 # Connections one worker can hold at once: a storage pool at its default
-# ``max_pool_size`` of 10, the session hygiene connection, and the keep-alive
+# ``max_pool_size`` of 10, up to ten short-lived source reservation sessions,
+# the session hygiene connection, and the keep-alive
 # the provisioner holds on the throwaway database.
-CONNECTIONS_PER_WORKER = 12
+CONNECTIONS_PER_WORKER = 22
 
 
 def worker_budget(

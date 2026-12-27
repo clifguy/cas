@@ -1835,3 +1835,201 @@ def test_graph_retry_delay_respects_dates_and_declines_long_inline_waits(
     else:
         assert client.source_item("vault_a", "imports/x.md") == {"file": {}}
         assert len(requests) == 2 and slept == [delay]
+
+
+@pytest.mark.parametrize(
+    "fault", ["root", "child", "continuation", "missing_time", "bad_size", None]
+)
+def test_audit_requires_complete_file_metadata(fault):
+    def handler(request):
+        path = request.url.path
+        if path.endswith("/v:/children"):
+            if fault == "root":
+                return httpx.Response(404)
+            return httpx.Response(200, json={"value": [{"name": "nest", "folder": {}}]})
+        if path.endswith("/nest:/children"):
+            if fault == "child":
+                return httpx.Response(404)
+            return httpx.Response(
+                200, json={"value": [], "@odata.nextLink": "https://graph.microsoft.com/page"}
+            )
+        assert path == "/page"
+        if fault == "continuation":
+            return httpx.Response(503)
+        item = {
+            "name": "x.md",
+            "file": {},
+            "size": 3,
+            "lastModifiedDateTime": "2026-12-27T12:00:00Z",
+        }
+        if fault == "missing_time":
+            del item["lastModifiedDateTime"]
+        if fault == "bad_size":
+            item["size"] = -1
+        return httpx.Response(200, json={"value": [item]})
+
+    client = _client(handler)
+    if fault:
+        with pytest.raises(SourceStoreRefusalError):
+            client.list_sources("v", strict=True)
+    else:
+        assert client.list_sources("v", strict=True) == [
+            {"path": "nest/x.md", "size": 3, "modified_at": "2026-12-27T12:00:00Z"}
+        ]
+
+
+@pytest.mark.parametrize("status", [204, 412])
+def test_recycle_only_the_uploaded_item(tmp_path, status):
+    path = tmp_path / "x.md"
+    path.write_bytes(b"abc")
+    calls = []
+
+    def handler(request):
+        calls.append(request.method)
+        if request.method == "PUT":
+            return httpx.Response(201, json={"id": "id", "eTag": '"version"'})
+        assert request.method == "DELETE"
+        assert request.headers["If-Match"] == '"version"'
+        assert request.url.path.endswith("/root:/vaults/v/imports/x.md")
+        return httpx.Response(status)
+
+    client = _client(handler)
+    created = []
+    assert client.upload_source("v", "imports/x.md", path, new=True, created=created.append)
+    [version] = created
+    if status == 412:
+        with pytest.raises(SourceStoreRefusalError):
+            client.recycle_source("v", "imports/x.md", version)
+    else:
+        client.recycle_source("v", "imports/x.md", version)
+    assert calls == ["PUT", "DELETE"]
+
+
+@pytest.mark.parametrize("status", [201, 200, 0])
+def test_creation_receipt_comes_only_from_session_commit(tmp_path, monkeypatch, status):
+    _small_thresholds(monkeypatch)
+    source = _delivered(tmp_path, "large.bin", b"x" * (_FRAGMENT + 1))
+    requests = []
+
+    def answer(index, request):
+        if index == 0:
+            return httpx.Response(202, json={"eTag": '"intermediate"'})
+        if not status:
+            raise httpx.ReadTimeout("response lost", request=request)
+        return httpx.Response(status, json={"eTag": '"final"'})
+
+    client = _client(_session_handler(requests, fragment_status=answer))
+    created = []
+    if not status:
+        with pytest.raises(SourceStoreRefusalError):
+            client.upload_source("v", "imports/large.bin", source, new=True, created=created.append)
+    else:
+        assert client.upload_source(
+            "v", "imports/large.bin", source, new=True, created=created.append
+        )
+    assert len(_fragment_puts(requests)) == 2
+    assert created == (['"final"'] if status == 201 else [])
+
+
+@pytest.mark.parametrize("status", [206, 408, 500])
+def test_strict_listing_requires_a_complete_read(status):
+    client = _client(lambda request: httpx.Response(status, json={"value": []}))
+    with pytest.raises(SourceStoreRefusalError) as caught:
+        client.list_sources("v", strict=True)
+    assert caught.value.status == status
+    assert caught.value.retryable == (status != 206)
+
+
+@pytest.mark.parametrize("count", [1, 2, 3, -1, "2"])
+def test_strict_folder_count_matches_all_immediate_children(count):
+    def handler(request):
+        if request.url.path.endswith("/v:/children"):
+            return httpx.Response(
+                200, json={"value": [{"name": "inside", "folder": {"childCount": count}}]}
+            )
+        page = {
+            "value": [
+                {
+                    "name": "b.md" if request.url.path == "/next" else "a.md",
+                    "file": {},
+                    "size": 1,
+                    "lastModifiedDateTime": "2026-12-27T12:00:00Z",
+                }
+            ]
+        }
+        if request.url.path != "/next":
+            page["@odata.nextLink"] = "https://graph.microsoft.com/next"
+        return httpx.Response(200, json=page)
+
+    client = _client(handler)
+    if count == 2:
+        assert len(client.list_sources("v", strict=True)) == 2
+    else:
+        with pytest.raises(SourceStoreRefusalError):
+            client.list_sources("v", strict=True)
+    assert len(client.list_sources("v")) == 2
+
+
+@pytest.mark.parametrize("kind", ["root", "same", "folded", "id", "nested"])
+def test_strict_inventory_rejects_duplicate_children(kind):
+    def entry(name, item_id):
+        return {
+            "name": name,
+            "id": item_id,
+            "file": {},
+            "size": 4,
+            "lastModifiedDateTime": "2026-12-27T12:00:00Z",
+        }
+
+    def respond(request):
+        path = request.url.path
+        if path.endswith("/v:/children") and kind != "root":
+            folder = {"name": "docs", "folder": {"childCount": 2}, "id": "folder"}
+            return httpx.Response(200, json={"value": [folder]})
+        if path.endswith("/children"):
+            return httpx.Response(
+                200,
+                json={
+                    "value": [entry("x.md", "item")],
+                    "@odata.nextLink": "https://graph.microsoft.com/next",
+                },
+            )
+        assert path == "/next"
+        name = "y.md" if kind in {"id", "nested"} else "X.MD" if kind == "folded" else "x.md"
+        item_id = "folder" if kind == "nested" else "second" if kind == "folded" else "item"
+        return httpx.Response(200, json={"value": [entry(name, item_id)]})
+
+    client = _client(respond)
+    with pytest.raises(SourceStoreRefusalError):
+        client.list_sources("v", strict=True)
+    assert len(client.list_sources("v")) == 2
+
+
+@pytest.mark.parametrize("response", [206, 202])
+def test_partial_metadata_is_not_a_version_confirmation(response):
+    client = _client(lambda request: httpx.Response(response, json={"eTag": '"untrusted"'}))
+    with pytest.raises(SourceStoreRefusalError):
+        client.source_item("v", "imports/x.md")
+
+
+@pytest.mark.parametrize("problem", ["bad_name", "bad_id", "bad_facet", "bad_etag"])
+def test_strict_inventory_validates_child_shape(problem):
+    entry = {
+        "name": "x.md",
+        "id": "item",
+        "eTag": '"v"',
+        "file": {},
+        "size": 2,
+        "lastModifiedDateTime": "2026-12-27T12:00:00Z",
+    }
+    if problem == "bad_name":
+        entry["name"] = r"x\y.md"
+    if problem == "bad_id":
+        entry["id"] = ""
+    if problem == "bad_facet":
+        entry["file"] = None
+    if problem == "bad_etag":
+        entry["eTag"] = "*"
+    client = _client(lambda request: httpx.Response(200, json={"value": [entry]}))
+    with pytest.raises(SourceStoreRefusalError):
+        client.list_sources("v", strict=True)

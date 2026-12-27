@@ -25,11 +25,12 @@ from __future__ import annotations
 
 import asyncio
 import re
-from collections.abc import Collection, Mapping, Sequence
-from contextlib import nullcontext
+from collections.abc import AsyncIterator, Awaitable, Callable, Collection, Mapping, Sequence
+from contextlib import asynccontextmanager, nullcontext
 from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import datetime
+from pathlib import PurePosixPath
 from typing import Any, Final
 
 from psycopg import AsyncConnection, Rollback
@@ -51,6 +52,9 @@ from sage.adapters.interfaces import (
     GraphStore,
     NaturalKeyConflict,
     SourcePathHolder,
+    SourcePathResolver,
+    SourceRemovalPending,
+    SourceReservation,
     StorageQueryError,
     SupersessionCycle,
     Tier3FacetSpec,
@@ -653,6 +657,7 @@ class PostgresGraphStore(GraphStore):
         query_timer: QueryTimer | NullQueryTimer = NULL_QUERY_TIMER,
     ) -> None:
         self._pool = pool
+        self._retention_slots = asyncio.Semaphore(max(2, getattr(pool, "max_size", 2)))
         self._query_timer = query_timer
         self._closed = False
 
@@ -793,7 +798,12 @@ class PostgresGraphStore(GraphStore):
             )
 
     async def _refuse_held_path(
-        self, conn: Any, document_id: str, source_path: str, content_hash: str
+        self,
+        conn: Any,
+        document_id: str,
+        source_path: str,
+        content_hash: str,
+        confirm_source: SourceReservation | None = None,
     ) -> None:
         """Raise ``SourcePathHeld`` if a document of other bytes names ``source_path``.
 
@@ -802,6 +812,27 @@ class PostgresGraphStore(GraphStore):
         about the path wait, and the read after it sees what they committed.
         Taken after the content locks and before any row lock.
         """
+        resolve = confirm_source.resolve if confirm_source is not None else None
+        holders = await self._registered_names(conn, source_path, resolve)
+        refuse_path_held(document_id, source_path, content_hash, holders)
+        if confirm_source is not None:
+            await confirm_source.confirm()
+
+    async def _registered_names(
+        self, conn: Any, source_path: str, resolve: SourcePathResolver | None
+    ) -> dict[str, list[SourcePathHolder]]:
+        if resolve is None:
+            return await self._locked_path_holders(conn, source_path)
+        # Keep the ordinary registration lock and take its physical counterpart
+        # in a stable order. Older documents may name a third directory alias.
+        location = (await resolve([source_path]))[source_path]
+        for name in sorted({source_path, location}, key=source_path_key):
+            await self._locked_path_holders(conn, name)
+        return await self._local_path_holders(conn, [source_path], resolve)
+
+    async def _locked_path_holders(
+        self, conn: Any, source_path: str
+    ) -> dict[str, list[SourcePathHolder]]:
         await conn.execute(
             "SELECT pg_advisory_xact_lock("
             "hashtextextended('sage.path:' || current_schema() || ':' || %s, 0))",
@@ -809,8 +840,106 @@ class PostgresGraphStore(GraphStore):
         )
         async with conn.cursor(row_factory=dict_row) as cur:
             await cur.execute(*self._path_holders_query([source_path]))
-            holders = self._group_path_holders([source_path], await cur.fetchall())
-        refuse_path_held(document_id, source_path, content_hash, holders)
+            return self._group_path_holders([source_path], await cur.fetchall())
+
+    @asynccontextmanager
+    async def _retention_session(self) -> AsyncIterator[AsyncConnection]:
+        # A separate, bounded connection budget leaves the regular pool free
+        # for the writes these reservations protect. Use its connection
+        # factory, including managed identity and search_path.
+        pool = self._pool
+        async with self._retention_slots:
+            conn = await pool.connection_class.connect(pool.conninfo, **(pool.kwargs or {}))
+            try:
+                await conn.set_autocommit(True)
+                yield conn
+            finally:
+                await conn.close()
+
+    @asynccontextmanager
+    async def reserve_source_names(
+        self,
+        paths: Collection[str],
+        safe_after_removal: Callable[[str, str], Awaitable[bool]],
+        resolve: SourcePathResolver | None = None,
+    ) -> AsyncIterator[SourceReservation]:
+        locations = await resolve(paths) if resolve is not None else {}
+        keys = {source_path_key(path) for path in [*paths, *locations.values()]}
+        async with self._retention_session() as conn:
+            await conn.execute(
+                "SELECT pg_advisory_lock_shared("
+                "hashtextextended('sage.retain:' || current_schema() || ':' || key, 0)) "
+                "FROM unnest(%s::text[]) AS key",
+                (sorted(keys),),
+            )
+
+            # A row written before directory resolution may carry only the
+            # caller's spelling. Check those rows against the current tree too.
+            query = "SELECT path_key, source_path, version FROM source_removals"
+            if resolve is None:
+                pending = await conn.execute(query + " WHERE path_key = ANY(%s)", (list(keys),))
+            else:
+                pending = await conn.execute(query)
+            rows = await pending.fetchall()
+            aliases = (
+                await resolve([row[1] for row in rows]) if resolve is not None and rows else {}
+            )
+            for key, path, version in rows:
+                if key not in keys and source_path_key(aliases[path]) not in keys:
+                    continue
+                if not await safe_after_removal(path, version):
+                    raise SourceRemovalPending(path)
+                # A crashed worker can leave a row behind. Only discount it
+                # after the binding proves its delete can no longer hit us.
+                await conn.execute(
+                    "DELETE FROM source_removals WHERE path_key = %s AND version = %s",
+                    (key, version),
+                )
+
+            async def confirm() -> None:
+                # A lost session released its locks. Confirm while the write
+                # holds the registration lock, so cleanup cannot slip between
+                # confirmation and commit. Never reconnect here.
+                await conn.execute("SELECT 1")
+                if resolve is not None and await resolve(paths) != locations:
+                    raise OSError("source directory changed during ingest")
+
+            yield SourceReservation(confirm, resolve)
+
+    async def remove_unheld_source(
+        self,
+        path: str,
+        version: str,
+        remove: Callable[[], Awaitable[None]],
+        resolve: SourcePathResolver | None = None,
+    ) -> None:
+        # The failing ingest has released its own reservation. Wait for other
+        # users before taking the registration lock, never in the reverse order.
+        location = (await resolve([path]))[path] if resolve is not None else path
+        key = source_path_key(location)
+        keys = {source_path_key(path), key}
+        async with self._retention_session() as conn:
+            async with conn.transaction():
+                await conn.execute(
+                    "SELECT pg_advisory_lock("
+                    "hashtextextended('sage.retain:' || current_schema() || ':' || key, 0)) "
+                    "FROM unnest(%s::text[]) AS key",
+                    (sorted(keys),),
+                )
+                if await self._registered_names(conn, path, resolve):
+                    return
+                await conn.execute(
+                    "INSERT INTO source_removals (path_key, source_path, version) "
+                    "VALUES (%s, %s, %s)",
+                    (key, path, version),
+                )
+            # The marker must be committed before the external operation.
+            # Its lifetime does not depend on this connection staying alive.
+            await remove()
+            await self._execute(
+                "DELETE FROM source_removals WHERE path_key = %s AND version = %s",
+                (key, version),
+            )
 
     async def insert_document(
         self,
@@ -819,6 +948,7 @@ class PostgresGraphStore(GraphStore):
         processing_stage: str | None = None,
         refuse_duplicate: bool = False,
         refuse_shared_path: bool = False,
+        confirm_source: SourceReservation | None = None,
     ) -> None:
         with self._query_timer.measure("insert_document"):
             try:
@@ -832,7 +962,11 @@ class PostgresGraphStore(GraphStore):
                             await self._refuse_held_content(conn, doc)
                         if refuse_shared_path:
                             await self._refuse_held_path(
-                                conn, doc.id, doc.source_path, doc.source_content_hash
+                                conn,
+                                doc.id,
+                                doc.source_path,
+                                doc.source_content_hash,
+                                confirm_source,
                             )
                         await self._exec_insert_document(
                             conn, doc, processing_stage=processing_stage
@@ -991,6 +1125,7 @@ class PostgresGraphStore(GraphStore):
         expected_processing_attempt: int | None = None,
         expected_pipeline_status: str | None = None,
         refuse_shared_path: bool = False,
+        confirm_source: SourceReservation | None = None,
     ) -> Document | None:
         if not updates and processing_stage is None:
             return await self.get_document(doc_id)
@@ -1004,6 +1139,7 @@ class PostgresGraphStore(GraphStore):
                 expected_processing_attempt=expected_processing_attempt,
                 expected_pipeline_status=expected_pipeline_status,
                 refuse_shared_path=refuse_shared_path,
+                confirm_source=confirm_source,
             )
         except pg_errors.UniqueViolation as exc:
             # The update rolled back, so the stored row still carries its
@@ -1029,6 +1165,7 @@ class PostgresGraphStore(GraphStore):
         expected_processing_attempt: int | None,
         expected_pipeline_status: str | None,
         refuse_shared_path: bool,
+        confirm_source: SourceReservation | None,
     ) -> Document | None:
         """The body of ``update_document``, run in one transaction."""
         pending = (
@@ -1056,7 +1193,11 @@ class PostgresGraphStore(GraphStore):
                         return None
                     written = {**row, **updates}
                     await self._refuse_held_path(
-                        conn, doc_id, written["source_path"], written["source_content_hash"]
+                        conn,
+                        doc_id,
+                        written["source_path"],
+                        written["source_content_hash"],
+                        confirm_source,
                     )
                 changed = await self._exec_update_document(
                     conn,
@@ -1879,6 +2020,7 @@ class PostgresGraphStore(GraphStore):
         processing_stage: str | None = None,
         refuse_duplicate: bool = False,
         refuse_shared_path: bool = False,
+        confirm_source: SourceReservation | None = None,
     ) -> tuple[Document, Document]:
         self._check_supersede_endpoints(edge)
         updates_with_chain_head = {**predecessor_updates, "is_chain_head": False}
@@ -1897,7 +2039,11 @@ class PostgresGraphStore(GraphStore):
                         await self._refuse_held_content(conn, new_doc)
                     if refuse_shared_path:
                         await self._refuse_held_path(
-                            conn, new_doc.id, new_doc.source_path, new_doc.source_content_hash
+                            conn,
+                            new_doc.id,
+                            new_doc.source_path,
+                            new_doc.source_content_hash,
+                            confirm_source,
                         )
                     await self._exec_update_document(conn, predecessor_id, updates_with_chain_head)
                     await self._exec_insert_document(
@@ -2338,12 +2484,48 @@ class PostgresGraphStore(GraphStore):
                 )
         return found
 
+    async def _local_path_holders(
+        self, conn: Any, source_paths: Collection[str], resolve: SourcePathResolver
+    ) -> dict[str, list[SourcePathHolder]]:
+        # Directory aliases cannot change the final name. Offer candidates
+        # with the same leaf, plus noncanonical and non-ASCII rows where SQL
+        # lower() alone might miss a spelling.
+        leaves = {source_path_key(PurePosixPath(path).name) for path in source_paths}
+        async with conn.cursor(row_factory=dict_row) as cur:
+            await cur.execute(
+                "SELECT id, source_path, source_content_hash, stored_content_hash FROM documents "
+                "WHERE lower(regexp_replace(source_path, '^.*/', '')) = ANY(%s) "
+                "OR source_path ~ %s OR octet_length(source_path) <> char_length(source_path) "
+                'ORDER BY id COLLATE "C"',
+                (list(leaves), NON_CANONICAL_SOURCE_PATH_PATTERN),
+            )
+            rows = await cur.fetchall()
+        locations = await resolve([*source_paths, *(row["source_path"] for row in rows)])
+        wanted: dict[str, set[str]] = {}
+        for path in source_paths:
+            wanted.setdefault(source_path_key(locations[path]), set()).add(source_path_key(path))
+        found: dict[str, list[SourcePathHolder]] = {}
+        for row in rows:
+            key = source_path_key(locations[row["source_path"]])
+            for name in wanted.get(key, ()):
+                found.setdefault(name, []).append(
+                    SourcePathHolder(
+                        row["id"], row["source_content_hash"], row["stored_content_hash"]
+                    )
+                )
+        return found
+
     async def find_source_path_holders(
-        self, source_paths: Collection[str]
+        self,
+        source_paths: Collection[str],
+        resolve: SourcePathResolver | None = None,
     ) -> dict[str, list[SourcePathHolder]]:
         with self._query_timer.measure("find_source_path_holders"):
             if not source_paths:
                 return {}
+            if resolve is not None:
+                async with self._pool.connection() as conn:
+                    return await self._local_path_holders(conn, source_paths, resolve)
             rows = await self._fetch_rows(*self._path_holders_query(source_paths))
             return self._group_path_holders(source_paths, rows)
 

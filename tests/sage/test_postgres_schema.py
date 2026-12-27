@@ -427,6 +427,7 @@ _EXPECTED_TABLES = {
     "chunks",
     "document_surface",
     "vault_config",
+    "source_removals",
     "edge_type_definitions",
 }
 

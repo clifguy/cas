@@ -32,6 +32,7 @@ from sage.api.errors import (
     SourceFileNotFoundError,
     SourcePathSharedError,
     VaultSourcePathRefusedError,
+    VaultSourceStoreUnavailableError,
 )
 from sage.config import VaultConfig
 from sage.models.coverage import has_empty_readable_projection
@@ -60,6 +61,7 @@ from sage.models.schemas import (
     SourcePathNormalization,
     Tier3UniquenessActivation,
     Tier3UniquenessCollision,
+    UnreferencedSourceFile,
     UploadRecipe,
     canonicalize_sha256,
 )
@@ -72,7 +74,7 @@ from sage.services._tier3_uniqueness import (
 from sage.services.document_surface import compose_document_surface
 from sage.services.maintenance_log import MAINTENANCE_LOG_FILENAME
 from sage.services.passage_structure import indexed_structure
-from sage.services.source_io import run_source_work
+from sage.services.source_io import run_source_work, source_resolver
 from sage.services.transfer import DeliveryDeclaration, caller_local_delivery
 from sage.source_adapters.base import SourceBytes
 from sage.vault_management import vault_dir_for_vault
@@ -817,6 +819,7 @@ class MaintenanceService:
         self,
         check_hashes: bool = False,
         document_ids: Sequence[str] | None = None,
+        include_unreferenced: bool = False,
     ) -> SourceFileIntegrityReport:
         """Audit that every document's backing source file is present.
 
@@ -855,6 +858,10 @@ class MaintenanceService:
         only the ids that matched would hand back a report covering less than
         the caller asked about, and a misspelled id a clean report over nothing.
 
+        With include_unreferenced and no document scope, list the store
+        before reading the records. Unreferenced files may include a running
+        ingest and are outside the document counts. An incomplete walk fails.
+
         Returns a SourceFileIntegrityReport with per-document entries for
         missing, symlinked, out-of-root, or hash-mismatched files and
         aggregate counts over the documents inspected; documents with an
@@ -863,6 +870,16 @@ class MaintenanceService:
         same file, inside the scope or not. Where that file is present, only
         ``check_hashes`` finds the pair, as a mismatch.
         """
+        storage_root = self._storage_root()
+        store = self._vault_source_store()
+        files = None
+        if include_unreferenced and document_ids is None:
+            try:
+                files = await run_source_work(
+                    lambda: store.list_source_files(self._vault_id, storage_root)
+                )
+            except OSError as exc:
+                raise VaultSourceStoreUnavailableError(self._vault_id, "list sources") from exc
         if document_ids is None:
             docs = await self._graph_store.list_all_documents()
         else:
@@ -876,8 +893,36 @@ class MaintenanceService:
                     docs.append(doc)
             if unmatched:
                 raise DocumentScopeUnmatchedError(unmatched)
-        storage_root = self._storage_root()
-        store = self._vault_source_store()
+        unreferenced = None
+        if files is not None:
+            # Older vaults can still have this declaration beside the sources.
+            # It is never read as configuration.
+            legacy_config_name = "vault_config.yaml"
+            names: dict[str, list[str]] = {legacy_config_name: [legacy_config_name]}
+
+            def unclaimed() -> list[UnreferencedSourceFile]:
+                paths = [doc.source_path for doc in docs]
+                locations = store.source_locations(storage_root, paths)
+                for path in paths:
+                    names.setdefault(source_path_key(locations[path]), []).append(path)
+                return [
+                    UnreferencedSourceFile(
+                        path=file.path,
+                        size=store.measure_source_file(
+                            self._vault_id, storage_root, file.path, file
+                        ),
+                        modified_at=file.modified_at,
+                    )
+                    for file in files
+                    if not store.matches_any_name(
+                        storage_root, file.path, names.get(source_path_key(file.path), [])
+                    )
+                ]
+
+            try:
+                unreferenced = await run_source_work(unclaimed)
+            except OSError as exc:
+                raise VaultSourceStoreUnavailableError(self._vault_id, "list sources") from exc
 
         rewritten = 0
         entries: list[SourceFileIntegrityEntry] = []
@@ -907,16 +952,21 @@ class MaintenanceService:
             total_documents_checked=len(docs),
             check_hashes=check_hashes,
             summary=summary,
-            entries=await self._naming_sharers(entries, docs),
+            entries=await self._naming_sharers(entries, docs, store, storage_root),
+            unreferenced_files=unreferenced,
         )
 
     async def _naming_sharers(
-        self, entries: list[SourceFileIntegrityEntry], docs: Sequence[Document]
+        self,
+        entries: list[SourceFileIntegrityEntry],
+        docs: Sequence[Document],
+        store: VaultSourceStore,
+        storage_root: Path,
     ) -> list[SourceFileIntegrityEntry]:
         """Add to each entry the documents of other bytes that name its file."""
         made_from = {doc.id: doc.source_content_hash for doc in docs}
         holders = await self._graph_store.find_source_path_holders(
-            {entry.source_path for entry in entries}
+            {entry.source_path for entry in entries}, source_resolver(store, storage_root)
         )
         return [
             entry.model_copy(
@@ -1312,7 +1362,9 @@ class MaintenanceService:
         # Every other record naming this file. One made from other bytes would
         # lose its source to this write, so the write is not made. One made from
         # these bytes has its copy put back by the same write.
-        found = await self._graph_store.find_source_path_holders([doc.source_path])
+        found = await self._graph_store.find_source_path_holders(
+            [doc.source_path], source_resolver(store, storage_root)
+        )
         others = [h for hs in found.values() for h in hs if h.document_id != doc.id]
         endangered = [h.document_id for h in others if not h.made_from(delivered_hash)]
         repaired = [doc]

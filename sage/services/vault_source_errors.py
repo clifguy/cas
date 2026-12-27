@@ -32,7 +32,7 @@ import inspect
 import logging
 from collections.abc import Callable, Iterator
 from pathlib import Path
-from typing import Any
+from typing import Any, ContextManager
 
 from sage.api.errors import VaultSourceStoreRefusedError, VaultSourceStoreUnavailableError
 from sage.vault_source_binding import (
@@ -53,6 +53,10 @@ _STREAMING_METHOD_NAMES = frozenset({"iter_source"})
 
 #: Source-byte methods that reach the store at the call and again on each pull.
 _OPENING_METHOD_NAMES = frozenset({"open_source"})
+
+
+class SourceRemovalRefused(VaultSourceStoreRefusedError):
+    """The store positively refused the one conditional deletion."""
 
 
 @contextlib.contextmanager
@@ -81,6 +85,8 @@ def translate_store_refusal(source_path: str) -> Iterator[None]:
         yield
     except SourceStoreRefusalError as exc:
         logger.warning("vault-source store refused %s for %s: %s", exc.operation, source_path, exc)
+        if exc.removal_refused:
+            raise SourceRemovalRefused(source_path, exc.operation, exc.status) from exc
         error = VaultSourceStoreUnavailableError if exc.retryable else VaultSourceStoreRefusedError
         raise error(source_path, exc.operation, exc.status) from exc
 
@@ -242,6 +248,9 @@ class _TranslatingVaultSourceStore(VaultSourceStore):
     @property
     def has_local_tree(self) -> bool:
         return self.binding.has_local_tree
+
+    def removal_guard(self, storage_root: Path) -> ContextManager[None]:
+        return self.binding.removal_guard(storage_root)
 
     def close(self) -> None:
         self.binding.close()

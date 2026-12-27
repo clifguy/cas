@@ -429,6 +429,36 @@ record expects. It is scoped to this run's probes: the validation vault
 accumulates the residue of every previous run, and a whole-vault verdict would
 hand the check a permanent red over a document it neither created nor can repair.
 
+For an inventory of files with no document, run a vault-wide audit with
+`include_unreferenced=true`. The separate `unreferenced_files` list gives
+the path, size in bytes and modification time of each such file. A running
+ingest may appear. A missing folder or incomplete listing aborts the audit.
+The audit changes nothing. Scoped calls never list the store.
+
+The hosted audit checks for repeated names and item identifiers across
+pages. For each unreferenced file it reads the item metadata, counts the
+content stream and checks the metadata again. A changed version or an
+incomplete read aborts the report. Allow time for the combined size of
+these files, especially with a short client deadline. Named documents
+incur only the reads requested by the ordinary integrity checks.
+
+After a failed ingest, SAGE tries to recycle the file it created, using
+the upload's ETag. A document that names it, an uncertain database result
+or a changed version prevents removal. The original refusal stands if
+cleanup fails. Check the log for the vault and path.
+
+Cleanup sends one conditional delete. A 204 confirms completion and a
+412 confirms refusal. Other replies or a lost response can leave a
+pending removal in the vault's PostgreSQL
+`source_removals` table. A later ingest checks the item under the same
+name. A confirmed absence or a different ETag clears the entry. If the
+same version remains, or the library supplies no ETag, the ingest returns
+`vault_source_store_unavailable` (503). Other names remain usable. A
+permanently ambiguous delete can keep that name unavailable. Check the
+library's item and recycle bin and the cleanup log before investigating
+the outstanding request. A retry alone cannot establish that a remote
+delete has settled.
+
 **Residue costs the check nothing.** The scope bounds the work as well as the
 verdict: the audit consults the library for the two named probes alone, so each
 phase costs two metadata reads and two streamed downloads however many documents

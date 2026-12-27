@@ -550,7 +550,18 @@ UNREAD_VECTOR_INDEXES: tuple[str, ...] = (
     "idx_document_surface_embedding_hnsw",
 )
 
+# A failed ingest may lose its session while an external removal is still
+# in flight. A committed row fences that name across connection loss.
+SOURCE_REMOVALS_TABLE = """
+CREATE TABLE IF NOT EXISTS source_removals (
+    path_key text PRIMARY KEY,
+    source_path text NOT NULL,
+    version text NOT NULL
+)
+"""
+
 _TABLES: tuple[str, ...] = (
+    SOURCE_REMOVALS_TABLE,
     DOCUMENTS_TABLE,
     EDGE_TYPE_DEFINITIONS_TABLE,
     EDGES_TABLE,
