@@ -34,9 +34,11 @@ import uuid
 import weakref
 from abc import ABC, abstractmethod
 from collections.abc import Callable, Iterator
+from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import Protocol, runtime_checkable
 
+from sage.adapters.interfaces import source_path_key
 from sage.config import SageCoreConfig, StackDocumentStoreConfig
 
 logger = logging.getLogger(__name__)
@@ -379,11 +381,38 @@ def _disambiguated_names(planned: str, canonical_hash: str) -> Iterator[str]:
         yield str(path.with_name(f"{hashed}_{number}{path.suffix}"))
 
 
-def _names_taken(planned: str) -> VaultRootEscapeError:
-    return VaultRootEscapeError(
-        f"refusing to write {planned!r}: files with other bytes hold that name "
-        f"and every name tried in its place."
-    )
+class SourceNamesTakenError(VaultRootEscapeError):
+    """No name a source could be retained under is free for it."""
+
+    def __init__(self, planned: str) -> None:
+        super().__init__(
+            f"refusing to write {planned!r}: files or documents with other bytes hold "
+            f"that name and every name tried in its place."
+        )
+
+
+@dataclass(frozen=True)
+class NameClaims:
+    """What the vault's records say about the names a source could be kept under.
+
+    A binding sees files and not records, so whoever holds the records says
+    which names they leave open. Both sets hold :func:`source_path_key` values.
+    A ``barred`` name is not used at all, whether or not a file is there. A
+    ``reuse_only`` name may be used where its file already holds the source's
+    bytes, but no file is created at it.
+    """
+
+    barred: frozenset[str] = frozenset()
+    reuse_only: frozenset[str] = frozenset()
+
+    def bars(self, name: str) -> bool:
+        return source_path_key(name) in self.barred
+
+    def may_create(self, name: str) -> bool:
+        return source_path_key(name) not in self.reuse_only
+
+
+_NO_CLAIMS = NameClaims()
 
 
 class OpenedSource:
@@ -454,6 +483,20 @@ class VaultSourceStore(ABC):
         a source lands only when nothing else already sits there.
         """
 
+    def candidate_source_paths(
+        self, vault_id: str, storage_root: Path, source_path: Path, content_hash: str
+    ) -> list[str]:
+        """Every name :meth:`retain_source` would try for ``source_path``, in order.
+
+        The planned path comes first. Asked before a retain, so that a caller
+        can look up which documents name them.
+        """
+        planned = self.planned_source_path(vault_id, storage_root, source_path)
+        imported = f"imports/{safe_retained_name(source_path.name)}"
+        return list(
+            dict.fromkeys([planned, imported, *_disambiguated_names(imported, content_hash)])
+        )
+
     @abstractmethod
     def retain_source(
         self,
@@ -461,6 +504,7 @@ class VaultSourceStore(ABC):
         storage_root: Path,
         source_path: Path,
         delivered_hash: str | None = None,
+        claims: NameClaims = _NO_CLAIMS,
     ) -> str:
         """Retain an ingest source on the store; return its vault-relative path.
 
@@ -470,8 +514,12 @@ class VaultSourceStore(ABC):
         identical-content copy is reused, and differing content is disambiguated
         with a content-hash suffix, then a number. A file already there is never
         replaced, by overlapping calls either. When every name is taken,
-        :class:`VaultRootEscapeError`. UI-layer invisibility markers are
+        :class:`SourceNamesTakenError`. UI-layer invisibility markers are
         stripped from the retained copy (CAS-ADR-016).
+
+        ``claims`` carries what the vault's records say about the names. A
+        source inside the store whose own path is barred is treated as an
+        external one: it is copied, and the file it came from is left alone.
 
         ``delivered_hash`` is the canonical ``sha256:<hex>`` digest of
         ``source_path``'s bytes, when the caller already holds one. A caller
@@ -915,38 +963,44 @@ class FilesystemVaultSourceStore(VaultSourceStore):
         storage_root: Path,
         source_path: Path,
         delivered_hash: str | None = None,
+        claims: NameClaims = _NO_CLAIMS,
     ) -> str:
         # A source already under the vault root is internal: return its
-        # vault-relative path with no copy.
+        # vault-relative path with no copy, unless a record of other bytes
+        # names that path.
         internal = self._internal_relative(storage_root, source_path)
-        if internal is not None:
+        if internal is not None and not claims.bars(internal):
             return internal
 
         imports_dir = storage_root / "imports"
         _ensure_directory(imports_dir, "imports")
 
-        # Derived from the naming rule rather than restating it: this path and
-        # the one ``planned_source_path`` reports must not be able to drift
-        # apart, since anything reasoning about placement without retaining
-        # reads the latter.
-        planned = self.planned_source_path(vault_id, storage_root, source_path)
-        if self._keep_at(storage_root / planned, storage_root, source_path, delivered_hash):
-            return planned
+        # Derived from the naming rule rather than restating it: the path taken
+        # here and the ones reported to a caller reasoning about placement must
+        # not be able to drift apart.
         content_hash = delivered_hash or hash_file(source_path)
-        for rel in _disambiguated_names(planned, content_hash):
-            if self._keep_at(storage_root / rel, storage_root, source_path, content_hash):
+        names = self.candidate_source_paths(vault_id, storage_root, source_path, content_hash)
+        for rel in names:
+            if not claims.bars(rel) and self._keep_at(
+                storage_root / rel,
+                storage_root,
+                source_path,
+                content_hash,
+                create=claims.may_create(rel),
+            ):
                 return rel
-        raise _names_taken(planned)
+        raise SourceNamesTakenError(names[0])
 
     @staticmethod
     def _keep_at(
-        dest: Path, storage_root: Path, source_path: Path, content_hash: str | None
+        dest: Path, storage_root: Path, source_path: Path, content_hash: str, *, create: bool
     ) -> bool:
         """Have ``dest`` hold the source's bytes; False when other bytes have the name.
 
         A file already there is reused when its bytes are the source's, and is
         never replaced. A new copy is hashed as it is made and takes the name
-        only when it is what ``content_hash`` describes.
+        only when it is what ``content_hash`` describes. Without ``create`` a
+        free name is left free, and the answer is False.
         """
         # Every guard names the destination by its vault-relative spelling. A
         # refusal travels to the caller verbatim, and an absolute server path
@@ -956,7 +1010,9 @@ class FilesystemVaultSourceStore(VaultSourceStore):
             # A directory is refused ahead of the comparison, which would fail on it.
             _assert_not_directory(dest, vault_relative)
             taken = dest.exists()
-            if taken and hash_file(dest) != (content_hash or hash_file(source_path)):
+            if taken and hash_file(dest) != content_hash:
+                return False
+            if not taken and not create and not dest.is_symlink():
                 return False
             # A link at the destination would redirect a copy onto its target, or
             # become a record's ``source_path`` -- every read following it
@@ -972,7 +1028,7 @@ class FilesystemVaultSourceStore(VaultSourceStore):
                 with _placed_whole(dest, new=True) as staged:
                     copied = _copy_digested(source_path, staged)
                     _clear_user_lock(staged)
-                    if content_hash is not None and copied != content_hash:
+                    if copied != content_hash:
                         raise SourceChangedError(content_hash, copied)
                     # Strip UI-layer invisibility markers the copied metadata may
                     # carry from an agent's temp source (CAS-ADR-016).
@@ -1131,6 +1187,7 @@ class DocumentStoreVaultSourceStore(VaultSourceStore):
         storage_root: Path,
         source_path: Path,
         delivered_hash: str | None = None,
+        claims: NameClaims = _NO_CLAIMS,
     ) -> str:
         # Every retain uploads to the document store: under this binding the
         # local tree is ephemeral, so the filesystem binding's "already-internal,
@@ -1142,11 +1199,9 @@ class DocumentStoreVaultSourceStore(VaultSourceStore):
         # The caller's digest when it has one, else a streamed one: the file
         # is never loaded here, since the upload streams it from its path.
         content_hash = delivered_hash or hash_file(source_path)
-        rel = self.planned_source_path(vault_id, storage_root, source_path)
-        with _holding_name(vault_id, rel):
-            if self._keep_at(vault_id, rel, source_path, content_hash):
-                return rel
-            # Different content under the same name: disambiguate with the hash.
+        names = self.candidate_source_paths(vault_id, storage_root, source_path, content_hash)
+        with _holding_name(vault_id, names[0]):
+            # Different content under the first name: disambiguate with the hash.
             #
             # Note the limit of that comparison: it weighs the *incoming*
             # bytes against the bytes the store holds. For a format the store
@@ -1156,22 +1211,28 @@ class DocumentStoreVaultSourceStore(VaultSourceStore):
             # made from -- so the reuse decision for those formats is taken by
             # the caller, which does hold that record, before it ever calls this
             # method (see ``planned_source_path``).
-            for name in _disambiguated_names(rel, content_hash):
-                if self._keep_at(vault_id, name, source_path, content_hash):
+            for name in names:
+                if not claims.bars(name) and self._keep_at(
+                    vault_id, name, source_path, content_hash, create=claims.may_create(name)
+                ):
                     return name
-            raise _names_taken(rel)
+            raise SourceNamesTakenError(names[0])
 
-    def _keep_at(self, vault_id: str, rel: str, source_path: Path, content_hash: str) -> bool:
+    def _keep_at(
+        self, vault_id: str, rel: str, source_path: Path, content_hash: str, *, create: bool
+    ) -> bool:
         """Have the item at ``rel`` hold the source's bytes; False when others have it.
 
         The store creates the item only if the name is free. An item already
-        there is hashed at the store, streamed, and is never replaced.
+        there is hashed at the store, streamed, and is never replaced. Without
+        ``create`` a free name is left free, and the answer is False.
         """
         client = self._get_client()
-        if client.source_item(vault_id, rel) is None and client.upload_source(  # type: ignore[attr-defined]
-            vault_id, rel, source_path, new=True
-        ):
-            return True
+        if client.source_item(vault_id, rel) is None:  # type: ignore[attr-defined]
+            if not create:
+                return False
+            if client.upload_source(vault_id, rel, source_path, new=True):  # type: ignore[attr-defined]
+                return True
         return client.hash_source_bytes(vault_id, rel) == content_hash  # type: ignore[attr-defined]
 
     def write_source(

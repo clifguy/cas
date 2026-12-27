@@ -815,6 +815,7 @@ components:
             token or a relocation pointer: `adapter_config_invalid`,
             `adapter_not_found`, `duplicate_content`, `invalid_doc_type`, `invalid_document_date`, `invalid_parameter`,
             `reserved_transition`, `source_digest_mismatch`, `source_file_not_found`,
+            `source_path_shared`,
             `source_type_unresolved`, `source_unreadable`, `tier3_schema_violation`, `tier3_unique_constraint_inactive`, `tier3_unique_constraint_violation`,
             `vault_migration_in_flight`, `vault_source_path_refused`,
             `vault_source_store_refused` and `vault_source_store_unavailable`.
@@ -822,8 +823,8 @@ components:
             the delivered bytes, before retention, including on dry runs, or a
             file that changed while it was being ingested.
             A later attempt at the same file may succeed past
-            `vault_migration_in_flight`, `vault_source_store_unavailable`
-            and a file that changed.
+            `vault_migration_in_flight`, `vault_source_store_unavailable`,
+            `source_path_shared` and a file that changed.
         detail:
           type: [object, "null"]
           additionalProperties: true
@@ -4567,6 +4568,42 @@ components:
           $ref: '#/components/schemas/SourceFileNotFoundErrorDetail'
       additionalProperties: false
       description: The refusal envelope for this error code.
+    SourcePathSharedErrorDetail:
+      type: object
+      additionalProperties: false
+      required:
+      - source_path
+      - other_document_ids
+      properties:
+        source_path:
+          type: string
+          description: The vault-relative path of the stored file.
+        other_document_ids:
+          type: array
+          items:
+            type: string
+          description: The documents made from other bytes that name the file, in id order.
+      description: Additional context for this refusal.
+    SourcePathSharedError:
+      type: object
+      required:
+      - code
+      - message
+      - detail
+      properties:
+        code:
+          type: string
+          const: source_path_shared
+          description: Machine-readable error code selecting this envelope.
+        message:
+          type: string
+          description: Human-readable error description.
+        read_meta:
+          $ref: '#/components/schemas/ReadMeta'
+        detail:
+          $ref: '#/components/schemas/SourcePathSharedErrorDetail'
+      additionalProperties: false
+      description: The refusal envelope for this error code.
     SourceTypeUnresolvedErrorDetail:
       type: object
       additionalProperties: false
@@ -6290,6 +6327,7 @@ components:
             - self_referential_edge
             - source_digest_mismatch
             - source_file_not_found
+            - source_path_shared
             - source_type_unresolved
             - source_unreadable
             - staging_edge_not_found
@@ -6394,6 +6432,7 @@ components:
         - self_referential_edge
         - source_digest_mismatch
         - source_file_not_found
+        - source_path_shared
         - source_type_unresolved
         - source_unreadable
         - stale_chain_head
@@ -6575,6 +6614,7 @@ components:
         - self_referential_edge
         - source_digest_mismatch
         - source_file_not_found
+        - source_path_shared
         - source_type_unresolved
         - source_unreadable
         - stale_chain_head
@@ -6804,6 +6844,7 @@ components:
         - restore_target_unresolved
         - source_digest_mismatch
         - source_file_not_found
+        - source_path_shared
         - statement_timeout
         - transfer_endpoint_not_configured
         - transfer_not_staged
@@ -7080,6 +7121,7 @@ components:
       - $ref: '#/components/schemas/SelfReferentialEdgeError'
       - $ref: '#/components/schemas/SourceDigestMismatchError'
       - $ref: '#/components/schemas/SourceFileNotFoundError'
+      - $ref: '#/components/schemas/SourcePathSharedError'
       - $ref: '#/components/schemas/SourceTypeUnresolvedError'
       - $ref: '#/components/schemas/SourceUnreadableError'
       - $ref: '#/components/schemas/StagingEdgeNotFoundError'
@@ -7232,6 +7274,7 @@ components:
           self_referential_edge: '#/components/schemas/SelfReferentialEdgeError'
           source_digest_mismatch: '#/components/schemas/SourceDigestMismatchError'
           source_file_not_found: '#/components/schemas/SourceFileNotFoundError'
+          source_path_shared: '#/components/schemas/SourcePathSharedError'
           source_type_unresolved: '#/components/schemas/SourceTypeUnresolvedError'
           source_unreadable: '#/components/schemas/SourceUnreadableError'
           staging_edge_not_found: '#/components/schemas/StagingEdgeNotFoundError'

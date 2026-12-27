@@ -74,7 +74,7 @@ async def _ingest_internal(ingestion_service, tmp_vault_dir, rel: str, body: str
 class _SentinelRetainStore(FilesystemVaultSourceStore):
     SENTINEL = "imports/SENTINEL.md"
 
-    def retain_source(self, vault_id, storage_root, source_path, delivered_hash=None):
+    def retain_source(self, vault_id, storage_root, source_path, delivered_hash=None, claims=None):
         # Materialize the retained file so the post-retain projection can read
         # it, but return a sentinel relative path the real binding never would.
         dest = storage_root / "imports" / "SENTINEL.md"
@@ -404,7 +404,7 @@ class _RefusingRetainStore(FilesystemVaultSourceStore):
         super().__init__(root)
         self._refusal = refusal
 
-    def retain_source(self, vault_id, storage_root, source_path, delivered_hash=None):
+    def retain_source(self, vault_id, storage_root, source_path, delivered_hash=None, claims=None):
         raise self._refusal
 
 
@@ -808,7 +808,7 @@ class _SentinelProjectStore(FilesystemVaultSourceStore):
     SENTINEL_BYTES = b"# PROJECT-SENTINEL\n\nRouted through the port.\n"
     RETAINED = "imports/sentinel.md"
 
-    def retain_source(self, vault_id, storage_root, source_path, delivered_hash=None):
+    def retain_source(self, vault_id, storage_root, source_path, delivered_hash=None, claims=None):
         return self.RETAINED
 
     def source_exists(self, vault_id, storage_root, source_path):
@@ -923,7 +923,7 @@ class _BackendOnlyStore(FilesystemVaultSourceStore):
     def read_source(self, vault_id, storage_root, source_path):
         return self.SENTINEL_BYTES
 
-    def retain_source(self, vault_id, storage_root, source_path, delivered_hash=None):
+    def retain_source(self, vault_id, storage_root, source_path, delivered_hash=None, claims=None):
         raise AssertionError("retain_source must not run for an already-retained relative source")
 
 

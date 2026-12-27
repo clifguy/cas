@@ -1652,6 +1652,52 @@
                 ],
                 "type": "object"
               },
+              "SourcePathSharedError": {
+                "additionalProperties": false,
+                "description": "The refusal envelope for this error code.",
+                "properties": {
+                  "detail": {
+                    "$ref": "#/$defs/SourcePathSharedErrorDetail"
+                  },
+                  "error": {
+                    "const": "source_path_shared",
+                    "description": "Machine-readable error code selecting this envelope.",
+                    "type": "string"
+                  },
+                  "message": {
+                    "description": "Human-readable error description.",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "error",
+                  "message",
+                  "detail"
+                ],
+                "type": "object"
+              },
+              "SourcePathSharedErrorDetail": {
+                "additionalProperties": false,
+                "description": "Additional context for this refusal.",
+                "properties": {
+                  "other_document_ids": {
+                    "description": "The documents made from other bytes that name the file, in id order.",
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  "source_path": {
+                    "description": "The vault-relative path of the stored file.",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "source_path",
+                  "other_document_ids"
+                ],
+                "type": "object"
+              },
               "SourceTypeUnresolvedError": {
                 "additionalProperties": false,
                 "description": "The refusal envelope for this error code.",
@@ -2778,6 +2824,7 @@
                 "self_referential_edge": "#/$defs/SelfReferentialEdgeError",
                 "source_digest_mismatch": "#/$defs/SourceDigestMismatchError",
                 "source_file_not_found": "#/$defs/SourceFileNotFoundError",
+                "source_path_shared": "#/$defs/SourcePathSharedError",
                 "source_type_unresolved": "#/$defs/SourceTypeUnresolvedError",
                 "source_unreadable": "#/$defs/SourceUnreadableError",
                 "stale_chain_head": "#/$defs/StaleChainHeadError",
@@ -2917,6 +2964,9 @@
                 "$ref": "#/$defs/SourceFileNotFoundError"
               },
               {
+                "$ref": "#/$defs/SourcePathSharedError"
+              },
+              {
                 "$ref": "#/$defs/SourceTypeUnresolvedError"
               },
               {
@@ -2993,7 +3043,7 @@
           "openWorldHint": false,
           "readOnlyHint": false
         },
-        "description": "Ingest multiple files with optional batch edge comparisons.\n\nPass scanned files from ``list_directory``. Each is ingested inline as\nby ``ingest_document``, so its document reaches terminal\n``pipeline_status`` before the summary. Large batches can exceed the\nRPC timeout.\n\nThe batch is NOT atomic: a per-file failure lands in\n``summary.errors[]`` with its ``code`` and ``detail``, and the batch\ncontinues. A file stored whose processing failed is in\n``pipeline_failures[]``: do not resend.\n\nWhen the server cannot read the caller's filesystem and an entry\nnames an absolute ``file_path``, the call returns an upload recipe\n(``status: upload_required``): deliver each file to its URL, then\nrepeat the call with ``transfer_token`` for ``file_path``.\n\nPer-file precondition surface: as ``ingest_document``, so an\n``errors[]`` entry can carry ``adapter_config_invalid``, ``adapter_not_found``,\n``duplicate_content``, ``invalid_doc_type``,\n``invalid_document_date``, ``invalid_parameter``, ``reserved_transition``,\n``source_digest_mismatch``, ``source_file_not_found``,\n``source_type_unresolved``, ``source_unreadable``,\n``tier3_schema_violation``, ``tier3_unique_constraint_inactive``,\n``tier3_unique_constraint_violation``,\n``vault_migration_in_flight``, ``vault_source_path_refused``,\n``vault_source_store_refused`` and ``vault_source_store_unavailable``.\n\nError modes:\n- ``invalid_vault_id`` (400)\n- ``vault_not_found`` (404)\n- ``empty_file_list`` (string in response)\n- 400: ``undeclared_key``, ``invalid_sha256``, ``ambiguous_ingest_source``,\n  ``missing_ingest_source``\n- ``invalid_parameter`` (422)\n- ``transfer_token_invalid`` (410) / ``transfer_not_staged`` (409)\n- ``transfer_endpoint_not_configured`` (500)\n",
+        "description": "Ingest multiple files with optional batch edge comparisons.\n\nPass scanned files from ``list_directory``. Each is ingested inline as\nby ``ingest_document``, so its document reaches terminal\n``pipeline_status`` before the summary. Large batches can exceed the\nRPC timeout.\n\nThe batch is NOT atomic: a per-file failure lands in\n``summary.errors[]`` with its ``code`` and ``detail``, and the batch\ncontinues. A stored file whose processing failed is in\n``pipeline_failures[]``: do not resend.\n\nIf the server cannot read the caller's filesystem and an entry\nnames an absolute ``file_path``, the call returns an upload recipe\n(``status: upload_required``): deliver each file to its URL, then\nrepeat the call with ``transfer_token`` for ``file_path``.\n\nPer-file precondition surface: as ``ingest_document``, so\n``errors[]`` can hold ``adapter_config_invalid``, ``adapter_not_found``,\n``duplicate_content``, ``invalid_doc_type``,\n``invalid_document_date``, ``invalid_parameter``, ``reserved_transition``,\n``source_digest_mismatch``, ``source_file_not_found``, ``source_path_shared``,\n``source_type_unresolved``, ``source_unreadable``,\n``tier3_schema_violation``, ``tier3_unique_constraint_inactive``,\n``tier3_unique_constraint_violation``,\n``vault_migration_in_flight``, ``vault_source_path_refused``,\n``vault_source_store_refused`` and ``vault_source_store_unavailable``.\n\nError modes:\n- ``invalid_vault_id`` (400)\n- ``vault_not_found`` (404)\n- ``empty_file_list`` (string in response)\n- 400: ``undeclared_key``, ``invalid_sha256``, ``ambiguous_ingest_source``,\n  ``missing_ingest_source``\n- ``invalid_parameter`` (422)\n- ``transfer_token_invalid`` (410) / ``transfer_not_staged`` (409)\n- ``transfer_endpoint_not_configured`` (500)\n",
         "inputSchema": {
           "additionalProperties": false,
           "properties": {
@@ -8616,6 +8666,52 @@
                 ],
                 "type": "object"
               },
+              "SourcePathSharedError": {
+                "additionalProperties": false,
+                "description": "The refusal envelope for this error code.",
+                "properties": {
+                  "detail": {
+                    "$ref": "#/$defs/SourcePathSharedErrorDetail"
+                  },
+                  "error": {
+                    "const": "source_path_shared",
+                    "description": "Machine-readable error code selecting this envelope.",
+                    "type": "string"
+                  },
+                  "message": {
+                    "description": "Human-readable error description.",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "error",
+                  "message",
+                  "detail"
+                ],
+                "type": "object"
+              },
+              "SourcePathSharedErrorDetail": {
+                "additionalProperties": false,
+                "description": "Additional context for this refusal.",
+                "properties": {
+                  "other_document_ids": {
+                    "description": "The documents made from other bytes that name the file, in id order.",
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  "source_path": {
+                    "description": "The vault-relative path of the stored file.",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "source_path",
+                  "other_document_ids"
+                ],
+                "type": "object"
+              },
               "SourceTypeUnresolvedError": {
                 "additionalProperties": false,
                 "description": "The refusal envelope for this error code.",
@@ -9842,6 +9938,7 @@
                 "self_referential_edge": "#/$defs/SelfReferentialEdgeError",
                 "source_digest_mismatch": "#/$defs/SourceDigestMismatchError",
                 "source_file_not_found": "#/$defs/SourceFileNotFoundError",
+                "source_path_shared": "#/$defs/SourcePathSharedError",
                 "source_type_unresolved": "#/$defs/SourceTypeUnresolvedError",
                 "source_unreadable": "#/$defs/SourceUnreadableError",
                 "stale_chain_head": "#/$defs/StaleChainHeadError",
@@ -9986,6 +10083,9 @@
                 "$ref": "#/$defs/SourceFileNotFoundError"
               },
               {
+                "$ref": "#/$defs/SourcePathSharedError"
+              },
+              {
                 "$ref": "#/$defs/SourceTypeUnresolvedError"
               },
               {
@@ -10068,7 +10168,7 @@
           "openWorldHint": false,
           "readOnlyHint": false
         },
-        "description": "Ingest a file through projection, indexing and abstraction.\n\nStages 2-3 run in the background; a requested supersede runs\nsynchronously, so the version chain is complete on return. The\ndocument can at once be read, patched, linked and superseded;\nonly passage search and the abstract wait.\nWait for a terminal ``pipeline_status`` if the next step needs\nit, else once per batch, bounded: ``abstraction_complete``,\n``abstraction_skipped``, ``failed`` (sets ``pipeline_error``) or\n``abstraction_interrupted`` (resumes after an edit, else at restart).\n\nMetadata is caller-authoritative. ``dry_run=true`` previews the\ncall.\n\nError modes:\n- ``vault_not_found`` (404)\n- 400: ``invalid_vault_id``, ``invalid_document_id``,\n  ``invalid_document_date``, ``invalid_sha256``, ``misplaced_metadata``,\n  ``misplaced_top_level_field``, ``undeclared_key``, ``invalid_doc_type``,\n  ``source_type_unresolved``, ``adapter_not_found``, ``source_unreadable``,\n  ``adapter_config_invalid``, ``source_digest_mismatch``,\n  ``vault_source_path_refused``, ``relocated_from_provenance_mismatch``,\n  ``relocation_source_undelivered``, ``ambiguous_ingest_source``,\n  ``missing_ingest_source``, ``tier3_schema_violation``,\n  ``expected_head_version_requires_predecessor``\n- 404: ``source_file_not_found``, ``document_not_found``\n- 409: ``duplicate_content``, ``force_reingest_path_mismatch``,\n  ``force_reingest_pin_mismatch``, ``force_reingest_retained_copy``,\n  ``force_reingest_source_type_mismatch``, ``processing_allowance_unavailable``,\n  ``lifecycle_state_not_applicable``, ``supersede_target_not_active``,\n  ``identical_content_supersede``, ``stale_chain_head``,\n  ``tier3_unique_constraint_inactive``, ``transfer_not_staged``,\n  ``tier3_unique_constraint_violation``, ``reserved_transition``,\n  ``supersedes_edge_exists``, ``supersession_cycle``,\n  ``vault_migration_in_flight``\n- 410: ``transfer_token_invalid``\n- 422: ``invalid_parameter``\n- 500: ``transfer_endpoint_not_configured``\n- 502/503: ``vault_source_store_refused``/``vault_source_store_unavailable``\n",
+        "description": "Ingest a file through projection, indexing and abstraction.\n\nStages 2-3 run in the background; a requested supersede runs\nsynchronously, so the version chain is complete on return. The\ndocument can at once be read, patched, linked and superseded;\nonly passage search and the abstract wait.\nWait for a terminal ``pipeline_status`` if the next step needs\nit, else once per batch, bounded: ``abstraction_complete``,\n``abstraction_skipped``, ``failed`` (sets ``pipeline_error``) or\n``abstraction_interrupted`` (resumes after an edit, else at restart).\n\nMetadata is caller-authoritative.\n\nError modes:\n- ``vault_not_found`` (404)\n- 400: ``invalid_vault_id``, ``invalid_document_id``,\n  ``invalid_document_date``, ``invalid_sha256``, ``misplaced_metadata``,\n  ``misplaced_top_level_field``, ``undeclared_key``, ``invalid_doc_type``,\n  ``source_type_unresolved``, ``adapter_not_found``, ``source_unreadable``,\n  ``adapter_config_invalid``, ``source_digest_mismatch``,\n  ``vault_source_path_refused``, ``relocated_from_provenance_mismatch``,\n  ``relocation_source_undelivered``, ``ambiguous_ingest_source``,\n  ``missing_ingest_source``, ``tier3_schema_violation``,\n  ``expected_head_version_requires_predecessor``\n- 404: ``source_file_not_found``, ``document_not_found``\n- 409: ``duplicate_content``, ``force_reingest_path_mismatch``,\n  ``force_reingest_pin_mismatch``, ``force_reingest_retained_copy``,\n  ``force_reingest_source_type_mismatch``, ``processing_allowance_unavailable``,\n  ``lifecycle_state_not_applicable``, ``supersede_target_not_active``,\n  ``identical_content_supersede``, ``stale_chain_head``, ``source_path_shared``,\n  ``tier3_unique_constraint_inactive``, ``transfer_not_staged``,\n  ``tier3_unique_constraint_violation``, ``reserved_transition``,\n  ``supersedes_edge_exists``, ``supersession_cycle``,\n  ``vault_migration_in_flight``\n- 410: ``transfer_token_invalid``\n- 422: ``invalid_parameter``\n- 500: ``transfer_endpoint_not_configured``\n- 502/503: ``vault_source_store_refused``/``vault_source_store_unavailable``\n",
         "inputSchema": {
           "additionalProperties": false,
           "properties": {
@@ -10109,7 +10209,7 @@
             },
             "dry_run": {
               "default": false,
-              "description": "Dry run reports what this call would do and persists nothing, returning `IngestPreview` rather than a document. Validate without reading the source into the vault: no import retention, projection, indexing, abstraction or record. `IngestPreview` carries dry_run=true, resolved doc_type, delivered content hash, duplicate verdict, would-supersede verdict and full declared requirements. Because nothing is projected, an adapter-extracted `tier3_metadata` cannot be evaluated; `tier3_validated` is false when the caller supplied none, and a real run may refuse. If upload is needed, return `UploadRecipe` after byte-independent validators; its leg names them in `dry_run_validated`. The source is located and hashed where it stands. Validators raise as a real run would, except that a duplicate comes back as would_create: false, not duplicate_content. Unchecked, because each turns on state only the real write reaches: tier3_unique_constraint_violation, force_reingest_path_mismatch, processing_allowance_unavailable, stale_chain_head, and, for a store-resident source with no record, force_reingest_pin_mismatch and force_reingest_retained_copy. A clean preview is not a promise that the real run commits. For an upload, the checks that need the bytes wait for the call repeated with the transfer token.",
+              "description": "Dry run reports what this call would do and persists nothing, returning `IngestPreview` rather than a document. Validate without reading the source into the vault: no import retention, projection, indexing, abstraction or record. `IngestPreview` carries dry_run=true, resolved doc_type, delivered content hash, duplicate verdict, would-supersede verdict and full declared requirements. Because nothing is projected, an adapter-extracted `tier3_metadata` cannot be evaluated; `tier3_validated` is false when the caller supplied none, and a real run may refuse. If upload is needed, return `UploadRecipe` after byte-independent validators; its leg names them in `dry_run_validated`. The source is located and hashed where it stands. Validators raise as a real run would, except a duplicate comes back as would_create: false, not duplicate_content. Unchecked, as each turns on state only the real write reaches: tier3_unique_constraint_violation, force_reingest_path_mismatch, processing_allowance_unavailable, source_path_shared, stale_chain_head, and, for a store-resident source with no record, force_reingest_pin_mismatch and force_reingest_retained_copy. A clean preview is not a promise that the real run commits. For an upload, the checks that need the bytes wait for the call repeated with the token.",
               "type": "boolean"
             },
             "expected_head_version": {
@@ -28501,6 +28601,52 @@
                 ],
                 "type": "object"
               },
+              "SourcePathSharedError": {
+                "additionalProperties": false,
+                "description": "The refusal envelope for this error code.",
+                "properties": {
+                  "detail": {
+                    "$ref": "#/$defs/SourcePathSharedErrorDetail"
+                  },
+                  "error": {
+                    "const": "source_path_shared",
+                    "description": "Machine-readable error code selecting this envelope.",
+                    "type": "string"
+                  },
+                  "message": {
+                    "description": "Human-readable error description.",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "error",
+                  "message",
+                  "detail"
+                ],
+                "type": "object"
+              },
+              "SourcePathSharedErrorDetail": {
+                "additionalProperties": false,
+                "description": "Additional context for this refusal.",
+                "properties": {
+                  "other_document_ids": {
+                    "description": "The documents made from other bytes that name the file, in id order.",
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  "source_path": {
+                    "description": "The vault-relative path of the stored file.",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "source_path",
+                  "other_document_ids"
+                ],
+                "type": "object"
+              },
               "StatementTimeoutError": {
                 "additionalProperties": false,
                 "description": "The refusal envelope for this error code.",
@@ -28915,6 +29061,7 @@
                 "restore_target_unresolved": "#/$defs/RestoreTargetUnresolvedError",
                 "source_digest_mismatch": "#/$defs/SourceDigestMismatchError",
                 "source_file_not_found": "#/$defs/SourceFileNotFoundError",
+                "source_path_shared": "#/$defs/SourcePathSharedError",
                 "statement_timeout": "#/$defs/StatementTimeoutError",
                 "transfer_endpoint_not_configured": "#/$defs/TransferEndpointNotConfiguredError",
                 "transfer_not_staged": "#/$defs/TransferNotStagedError",
@@ -28969,6 +29116,9 @@
                 "$ref": "#/$defs/SourceFileNotFoundError"
               },
               {
+                "$ref": "#/$defs/SourcePathSharedError"
+              },
+              {
                 "$ref": "#/$defs/StatementTimeoutError"
               },
               {
@@ -29006,7 +29156,7 @@
           "openWorldHint": false,
           "readOnlyHint": false
         },
-        "description": "Repair a document's retained source file by writing delivered bytes back over it.\n\nThe repair counterpart of ``verify_vault_source_files``. Re-ingesting\ncannot stand in: it would home the document at a second path and\nleave the damaged copy in place. This writes to the path the document\nrecord already names. The target is resolved from the delivered\nbytes' digest, so ``document_id`` is normally unnecessary.\n\nWrites nothing when the retained copy already hashes to its recorded\ndigest, returning ``status: already_intact``. A recorded path that is\na *link*, or that resolves *outside* the vault's source tree, is\nnever reported that way: the write is refused\n(``vault_source_path_refused``). Remove the link or re-point the path,\nthen re-run.\n\n``status: restored`` does not by itself mean the record matches: it\nmatches when ``stored_content_hash`` equals ``expected_content_hash``.\n``record_refreshed`` false means the recorded digest was left alone:\nit follows the store only where the store demonstrably rewrote the\nbytes. ``provenance_verified`` false means nothing on the record could\nconfirm the delivered bytes.\n\nTwo-phase when the server cannot read the caller's filesystem: an\nabsolute ``source`` returns an upload recipe (``status:\nupload_required``), the caller's environment delivers the bytes, and\nthe call is repeated with the recipe's token as ``transfer_token``.\n\nError modes:\n- 400: ``invalid_vault_id``, ``invalid_document_id``, ``invalid_sha256``\n- 400: ``ambiguous_ingest_source``, ``missing_ingest_source``\n- 400: ``restore_source_not_absolute``, ``restore_provenance_mismatch``\n- 400: ``source_digest_mismatch``, ``vault_source_path_refused``\n- ``vault_not_found`` (404)\n- 404: ``document_not_found``, ``source_file_not_found``, ``restore_target_unresolved``\n- 409: ``transfer_not_staged``, ``vault_migration_in_flight``\n- 410: ``transfer_token_invalid``\n- 500: ``transfer_endpoint_not_configured``\n- 502: ``vault_source_store_refused``\n- 503: ``vault_source_store_unavailable``\n",
+        "description": "Repair a document's retained source file by writing delivered bytes back over it.\n\nThe repair counterpart of ``verify_vault_source_files``. Re-ingesting\ncannot stand in: it homes the document at a second path and leaves\nthe damaged copy. This writes to the path the record names, and is\nrefused while documents of other bytes name it too\n(``source_path_shared``). The target is resolved from the delivered\nbytes' digest, so ``document_id`` is normally unnecessary.\n\nWrites nothing when the retained copy already hashes to its recorded\ndigest, returning ``status: already_intact``. A recorded path that is\na *link*, or that resolves *outside* the vault's source tree, is\nnever reported that way: the write is refused\n(``vault_source_path_refused``) until that is fixed.\n\nAfter ``status: restored`` the record matches only when\n``stored_content_hash`` equals ``expected_content_hash``.\n``record_refreshed`` false means the recorded digest was left alone:\nit follows the store only where the store rewrote the bytes.\n``provenance_verified`` false means nothing on the record could confirm\nthe delivered bytes.\n\nTwo-phase when the server cannot read the caller's filesystem: an\nabsolute ``source`` returns an upload recipe (``status:\nupload_required``); deliver the bytes, then repeat the call with the\nrecipe's token as ``transfer_token``.\n\nError modes:\n- 400: ``invalid_vault_id``, ``invalid_document_id``, ``invalid_sha256``\n- 400: ``ambiguous_ingest_source``, ``missing_ingest_source``\n- 400: ``restore_source_not_absolute``, ``restore_provenance_mismatch``\n- 400: ``source_digest_mismatch``, ``vault_source_path_refused``\n- ``vault_not_found`` (404)\n- 404: ``document_not_found``, ``source_file_not_found``, ``restore_target_unresolved``\n- 409: ``source_path_shared``, ``transfer_not_staged``, ``vault_migration_in_flight``\n- 410: ``transfer_token_invalid``\n- 500: ``transfer_endpoint_not_configured``\n- 502: ``vault_source_store_refused``\n- 503: ``vault_source_store_unavailable``\n",
         "inputSchema": {
           "additionalProperties": false,
           "properties": {
@@ -31284,7 +31434,7 @@
           "openWorldHint": false,
           "readOnlyHint": true
         },
-        "description": "Audit that every document's backing source file is present.\n\nChecks each ``source_path`` under the vault storage root. Returns a\nSourceFileIntegrityReport with ``entries`` for problems only. Read-only.\n\nA recorded path that is a *link* rather than the retained copy\nsurfaces as a ``symlinked`` entry, and one that resolves *outside*\nthe vault's source tree as an ``out_of_root`` entry, which outranks\n``missing``. Both are reported in both modes and never read through;\nthe store refuses to write at either path, so repairing the document\nis refused until the link is removed or the path re-pointed.\n\nWith ``check_hashes``, a digest mismatch is ``hash_mismatch`` unless an Office\npackage matches its stored fingerprint. ``rewritten_by_store`` counts this subset\nof healthy files.\nThis checks stored copy integrity, not provenance.\n\nThis audits the vault-local source files (the ``imports/`` copies\nthat ``get_document`` delivers), distinct from the content store\nthat ``optimize_vault_content_store`` reclaims.\n\nA store refusal ends the walk rather than becoming a per-document\nstatus, so no report is returned; the audit is read-only and\nrepeatable, so re-running it is the whole remedy for a transient one.\n\nError modes:\n- ``invalid_vault_id`` (400)\n- ``vault_not_found`` (404)\n- ``invalid_document_id`` (400): an entry in ``document_ids``\n- ``document_scope_unmatched`` (404): ``detail.unmatched_ids`` lists every such id\n- ``vault_source_store_refused`` (502): resolve it at the store before retrying\n- ``vault_source_store_unavailable`` (503): the same call may succeed later\n",
+        "description": "Audit that every document's backing source file is present.\n\nChecks each ``source_path`` under the vault storage root. Returns a\nSourceFileIntegrityReport with ``entries`` for problems only. Read-only.\n\nA recorded path that is a *link* rather than the retained copy\nsurfaces as a ``symlinked`` entry, and one that resolves *outside*\nthe vault's source tree as an ``out_of_root`` entry, which outranks\n``missing``. Both are reported in both modes and never read through;\nthe store refuses to write at either path, so repair is refused until\nthe link is removed or the path re-pointed.\n\nWith ``check_hashes``, a digest mismatch is ``hash_mismatch`` unless an Office\npackage matches its stored fingerprint. ``rewritten_by_store`` counts this subset\nof healthy files.\nThis checks stored copy integrity, not provenance.\n\nWith it, ``path_shared_with`` finds documents of other bytes naming\nthe same file. ``restore_vault_source_file`` refuses until one is force\nre-ingested from its original with ``document_id``; then audit again.\n\nThis audits the vault-local source files (the ``imports/`` copies\nthat ``get_document`` delivers), distinct from the content store\nthat ``optimize_vault_content_store`` reclaims.\n\nA store refusal ends the walk with no report.\n\nError modes:\n- ``invalid_vault_id`` (400)\n- ``vault_not_found`` (404)\n- ``invalid_document_id`` (400): an entry in ``document_ids``\n- ``document_scope_unmatched`` (404): ``detail.unmatched_ids`` lists every such id\n- ``vault_source_store_refused`` (502): resolve it at the store before retrying\n- ``vault_source_store_unavailable`` (503): the same call may succeed later\n",
         "inputSchema": {
           "additionalProperties": false,
           "properties": {

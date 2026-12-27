@@ -6019,6 +6019,18 @@ class SourceFileIntegrityEntry(BaseModel):
             "`out_of_root` rows and whenever check_hashes=False."
         ),
     )
+    path_shared_with: list[DocumentIdStr] = Field(
+        default_factory=list,
+        description=(
+            "Other documents, made from other bytes, whose records name this same "
+            "stored file. One file cannot hold the source of both, so a restore of "
+            "either is refused while they share it. To separate them, force "
+            "re-ingest this document from its original file with document_id set, "
+            "audit again, then restore any other document still reported. Where the "
+            "file is present, such a pair is found only when check_hashes=True. Empty "
+            "when no such document names the file."
+        ),
+    )
 
 
 class SourceFileIntegrityRequest(BaseModel):
@@ -6659,6 +6671,7 @@ class BatchIngestFileError(BaseModel):
             "`adapter_not_found`, `duplicate_content`, `invalid_doc_type`, "
             "`invalid_document_date`, `invalid_parameter`, "
             "`reserved_transition`, `source_digest_mismatch`, `source_file_not_found`, "
+            "`source_path_shared`, "
             "`source_type_unresolved`, `source_unreadable`, `tier3_schema_violation`, "
             "`tier3_unique_constraint_inactive`, `tier3_unique_constraint_violation`, "
             "`vault_migration_in_flight`, `vault_source_path_refused`, "
@@ -6667,8 +6680,8 @@ class BatchIngestFileError(BaseModel):
             "the delivered bytes, before retention, including on dry runs, or a "
             "file that changed while it was being ingested. "
             "A later attempt at the same file may succeed past "
-            "`vault_migration_in_flight`, `vault_source_store_unavailable` "
-            "and a file that changed."
+            "`vault_migration_in_flight`, `vault_source_store_unavailable`, "
+            "`source_path_shared` and a file that changed."
         ),
     )
     detail: dict[str, Any] | None = Field(

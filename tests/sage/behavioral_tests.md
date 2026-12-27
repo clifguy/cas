@@ -1224,7 +1224,8 @@ content chronology. Conflating the two would lose one of those signals.
 These tests cover the rule that ingestion of a file located outside the
 vault's `storage_root` copies the file verbatim into `{storage_root}/imports/`
 so the vault remains self-contained. Files already inside `storage_root` are
-ingested in place. Specifications backfilled 2026-04-25 from the pytest
+ingested in place, except one that a document made from other bytes names, which
+is copied (BH-202). Specifications backfilled 2026-04-25 from the pytest
 implementations in `tests/sage/test_ingestion.py` (originally delivered
 2026-04-06 as commit 5cd10d8).
 
@@ -4195,3 +4196,27 @@ would pass whatever the default was.
 **Precondition:** Documents whose token has advanced past the first version by different counts, so neither a default nor another document's token can match.
 
 **Expected:** Full and light catalog rows equal `get_document` over MCP and REST. Scored, section, traversal and pending-metadata results, and a page degraded to light, equal it too. Two listings differ for exactly the document a metadata patch, lifecycle transition, supersession or content replacement touched, and are equal after pipeline work alone. A row's token is accepted as `expected_version` and `expected_head_version`, and refused as stale after an intervening change. A summary built without a token is refused. A page of three costs the store the same queries as a page of one.
+
+### TEST-SAGE-BH-202: A recorded name is not given to other bytes
+
+**Artifact:** `ingest_document`, `VaultSourceStore.retain_source` (both source bindings)
+**Category:** source retention
+**Precondition:** A document whose stored copy is missing, or was edited inside the vault.
+
+**Expected:** Other bytes delivered under its filename, in any letter case, are stored under another name, whether the ingest is ordinary, superseding or a pinned forced re-ingest. A file edited inside the tree is copied under another name and left as it was. The document can then be restored at its recorded path and the audit is clean. A document's own missing copy returns to its own name, and an identical file is reused. A forced re-ingest that would move an unnamed document, and an unforced duplicate whose stored copy is missing, are refused with nothing stored.
+
+### TEST-SAGE-BH-203: Overlapping writes cannot record one name for different bytes
+
+**Artifact:** `GraphStore.insert_document`, `insert_with_supersede_atomic`, `update_document`
+**Category:** source retention, concurrency
+**Precondition:** Two writes naming one path for different bytes, each unaware of the other.
+
+**Expected:** The second waits for the first, then is refused with `source_path_shared` and writes nothing. Control: writes naming different paths do not wait.
+
+### TEST-SAGE-BH-204: Documents sharing a file are reported and can be separated
+
+**Artifact:** `verify_vault_source_files`, `restore_vault_source_file`
+**Category:** source integrity, repair
+**Precondition:** Two documents made from different bytes whose records name one file.
+
+**Expected:** The audit names each one's partner under `path_shared_with`. A restore that would overwrite the file is refused with `source_path_shared`, changing no file and no record. A pinned forced re-ingest gives one document its own file, and a restore of the other then leaves both sources intact and the audit clean. An archived document stays archived. A forced re-ingest that names no document is refused with `source_path_shared` for either one, and stores nothing. Control: documents made from the same bytes are not reported, and are restored together.

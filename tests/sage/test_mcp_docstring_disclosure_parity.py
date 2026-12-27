@@ -617,7 +617,7 @@ UNENROLLED_PAIRS: Final[dict[tuple[str, str], Pin]] = {
     # Both counts fell as the link and out-of-root rules were condensed on
     # both surfaces together, and the scope rules moved into the published
     # parameter description.
-    ("sage_core", "verify_vault_source_files"): Pin(0, 2),
+    ("sage_core", "verify_vault_source_files"): Pin(0, 1),
     # doc_only fell from 36 as the operation gained the caller-settable
     # needs_review its tool already had, and a paragraph disclosing it: claims
     # the docstring had been making alone now have counterparts. A

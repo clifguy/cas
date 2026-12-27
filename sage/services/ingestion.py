@@ -56,6 +56,8 @@ from sage.adapters.interfaces import (
     EmbeddingScopeChangedError,
     GraphStore,
     NonRetryableAbstractionError,
+    SourcePathHeld,
+    source_path_key,
 )
 from sage.api.errors import (
     AdapterConfigInvalidError,
@@ -84,6 +86,7 @@ from sage.api.errors import (
     SAGEError,
     SourceDigestMismatchError,
     SourceFileNotFoundError,
+    SourcePathSharedError,
     SourceTypeUnresolvedError,
     SourceUnreadableError,
     StaleChainHeadError,
@@ -845,6 +848,13 @@ def _hash_delivered_source(source_path: Path, reported_source: str) -> str:
         if exc.errno in UNREADABLE_SOURCE_ERRNOS:
             raise SourceFileNotFoundError(reported_source) from exc
         raise
+
+
+def _path_taken(held: SourcePathHeld, reingested: str | None = None) -> SourcePathSharedError:
+    """The refusal of a write whose file a document of other bytes names."""
+    return SourcePathSharedError(
+        "reingest" if reingested else "ingest", held.source_path, held.document_ids, reingested
+    )
 
 
 def _carries_hash(doc: Document, content_hash: str) -> bool:
@@ -2151,7 +2161,13 @@ class IngestionService:
                 match resolves to a document stored at a different
                 ``source_path`` than the incoming file, without a ``document_id``
                 confirming the intended target. Guards against silently
-                overwriting an unrelated byte-identical document.
+                overwriting an unrelated byte-identical document. Raised
+                before anything is stored.
+            SourcePathSharedError: a document made from other bytes names the
+                file this one would record: another write took the name first,
+                ``source`` is that stored file, or ``force=True`` came without
+                the ``document_id`` of a document that already shares its
+                file. Nothing is recorded.
             ForceReingestPinMismatchError: ``force=True`` and ``document_id``
                 names a document that does not carry the delivered content
                 hash, or no document at all. A pin may select any document
@@ -2674,6 +2690,10 @@ class IngestionService:
                         [vault_relative, request.source]
                     )
                     delivered_hash = by_path.get(vault_relative) or by_path.get(request.source)
+                    if request.force and delivered_hash is not None:
+                        await self._refuse_shared_resident(
+                            vault_relative, delivered_hash, request.document_id
+                        )
                 else:
                     raise SourceFileNotFoundError(reported_source)
 
@@ -2732,6 +2752,8 @@ class IngestionService:
                     storage_root,
                     source_path,
                     delivered_hash,
+                    request=request,
+                    predecessor=predecessor,
                     force_target=force_target,
                 )
             else:
@@ -2745,12 +2767,16 @@ class IngestionService:
                 # raise. The binding is already the cheap answer here: a
                 # source inside the vault is retained in place, with no copy
                 # to avoid.
-                vault_relative = await run_source_work(
-                    lambda: vault_source_store.retain_source(
-                        self._config.vault.id, storage_root, source_path, delivered_hash
-                    )
+                vault_relative, retained = await self._retain_or_reuse(
+                    vault_source_store,
+                    storage_root,
+                    source_path,
+                    delivered_hash,
+                    request=request,
+                    predecessor=predecessor,
+                    force_target=force_target,
+                    location_chosen=True,
                 )
-                retained = True
 
         # Whether the file projected below is the very file hashed above, and not
         # a copy of it: a file of the vault's own tree, however the caller named it.
@@ -3101,9 +3127,12 @@ class IngestionService:
                             transition.edge,
                             processing_stage="indexing",
                             refuse_duplicate=not request.force,
+                            refuse_shared_path=True,
                         )
                     except ContentAlreadyHeld as exc:
                         raise await self._late_duplicate(exc) from exc
+                    except SourcePathHeld as exc:
+                        raise _path_taken(exc) from exc
                     except EdgeEndpointMissing as exc:
                         raise DocumentNotFoundError(exc.document_id) from exc
                     except Tier3UniqueViolation as exc:
@@ -3133,10 +3162,15 @@ class IngestionService:
                 held.before, held.admitting = 0, True
                 try:
                     await self._store.insert_document(
-                        doc, processing_stage="indexing", refuse_duplicate=not request.force
+                        doc,
+                        processing_stage="indexing",
+                        refuse_duplicate=not request.force,
+                        refuse_shared_path=True,
                     )
                 except ContentAlreadyHeld as exc:
                     raise await self._late_duplicate(exc) from exc
+                except SourcePathHeld as exc:
+                    raise _path_taken(exc) from exc
                 except Tier3UniqueViolation as exc:
                     raise Tier3UniqueConstraintViolation(
                         doc_type=exc.doc_type,
@@ -3467,7 +3501,10 @@ class IngestionService:
                         processing_stage="indexing",
                         expected_processing_attempt=attempt,
                         expected_pipeline_status=checked.pipeline_status.value,
+                        refuse_shared_path=True,
                     )
+                except SourcePathHeld as exc:
+                    raise _path_taken(exc, document_id) from exc
                 except Tier3UniqueViolation as exc:
                     raise Tier3UniqueConstraintViolation(
                         doc_type=exc.doc_type,
@@ -5498,7 +5535,10 @@ class IngestionService:
         source_path: Path,
         delivered_hash: str,
         *,
+        request: IngestRequest,
+        predecessor: Document | None = None,
         force_target: Document | None = None,
+        location_chosen: bool = False,
     ) -> tuple[str, bool]:
         """Retain a delivered source, or reuse the copy already holding those bytes.
 
@@ -5531,14 +5571,24 @@ class IngestionService:
 
         Falls through to ``retain_source`` whenever reuse is not certain -- no
         document with these bytes, or one whose stored copy has since gone
-        missing -- so the binding's own handling remains the default and this
-        only ever removes redundant writes.
+        missing, or whose path a document of other bytes names too. An unforced
+        call that would store a copy of bytes a document already holds is
+        refused here instead, since its copy would belong to no document.
 
-        Reserved for an *external* source, where the caller is delivering bytes
-        and has expressed no opinion about where they land. A caller naming a
-        vault-relative path has chosen a location, and reusing a different path
-        holding the same content would override that choice rather than save a
-        write.
+        The binding chooses among names by the files it sees. This adds what
+        the records say: a name that a document of other bytes holds is not
+        used even while its file is missing, so that the document can still be
+        restored there. A forced re-ingest that did not name its document may
+        only put the copy back where the record has it; anywhere else would
+        move a record the caller did not confirm, and is refused before
+        anything is stored. So is one whose recorded file a document of other
+        bytes names too, since only moving it would separate them.
+
+        Reuse is reserved for an *external* source, where the caller is
+        delivering bytes and has expressed no opinion about where they land. A
+        caller naming a vault-relative path (``location_chosen``) has chosen a
+        location, and reusing a different path holding the same content would
+        override that choice rather than save a write.
 
         Returns the vault-relative path together with whether a retain actually
         ran. The caller needs that second value: the as-stored digest it records
@@ -5568,6 +5618,8 @@ class IngestionService:
         which sees only that the bytes at its target differ from the ones offered
         and disambiguates to a second path rather than overwriting.
         """
+        from sage.vault_source_binding import NameClaims, SourceNamesTakenError
+
         vault_id = self._config.vault.id
         # Otherwise reuse follows the same rule the duplicate refusal asks
         # under, so both name the same record. It resolves to one holder
@@ -5588,8 +5640,30 @@ class IngestionService:
                 )
             ).get(delivered_hash)
         )
-        if existing_id is not None:
-            existing = await self._store.get_document(existing_id)
+        existing = await self._store.get_document(existing_id) if existing_id is not None else None
+        names = store.candidate_source_paths(vault_id, storage_root, source_path, delivered_hash)
+        own_key = source_path_key(force_target.source_path) if force_target is not None else None
+        held_names = names if existing is None else [*names, existing.source_path]
+        barred: set[str] = set()
+        reuse_only: set[str] = set()
+        for key, holders in (await self._store.find_source_path_holders(held_names)).items():
+            others = [
+                h for h in holders if force_target is None or h.document_id != force_target.id
+            ]
+            strangers = [h.document_id for h in others if not h.made_from(delivered_hash)]
+            if strangers and key == own_key and force_target and request.document_id is None:
+                raise SourcePathSharedError(
+                    "reingest", force_target.source_path, strangers, force_target.id
+                )
+            if strangers:
+                barred.add(key)
+            elif others and key != own_key:
+                reuse_only.add(key)
+        if force_target is not None and request.document_id is None:
+            reuse_only.update({source_path_key(name) for name in names} - {own_key})
+        claims = NameClaims(frozenset(barred), frozenset(reuse_only))
+
+        if existing is not None and not location_chosen and not claims.bars(existing.source_path):
 
             def reusable(path: str) -> bool:
                 return (
@@ -5612,21 +5686,60 @@ class IngestionService:
                     and not store.source_is_out_of_root(vault_id, storage_root, path)
                 )
 
-            if existing is not None and await run_source_work(
-                lambda: reusable(existing.source_path)
-            ):
+            if await run_source_work(lambda: reusable(existing.source_path)):
                 return existing.source_path, False
-            if (
-                force_target is not None
-                and not store.has_local_tree
-                and force_target.source_type in copies.OFFICE
-            ):
-                await self._store.update_document(
-                    force_target.id, {"retained_package": None}, advance_version=False
+        if (
+            existing is not None
+            and not request.force
+            and (not location_chosen or not store.has_local_tree or claims.bars(names[0]))
+        ):
+            if predecessor is not None and _carries_hash(predecessor, delivered_hash):
+                raise IdenticalContentSupersedeError(predecessor.id, delivered_hash)
+            raise await self._duplicate_content(existing.id, delivered_hash)
+        if (
+            force_target is not None
+            and not store.has_local_tree
+            and force_target.source_type in copies.OFFICE
+            and own_key in {source_path_key(name) for name in names} - barred
+        ):
+            await self._store.update_document(
+                force_target.id, {"retained_package": None}, advance_version=False
+            )
+        try:
+            return await run_source_work(
+                lambda: store.retain_source(
+                    vault_id, storage_root, source_path, delivered_hash, claims
                 )
-        return await run_source_work(
-            lambda: store.retain_source(vault_id, storage_root, source_path, delivered_hash)
-        ), True
+            ), True
+        except SourceNamesTakenError:
+            if force_target is None or request.document_id is not None:
+                raise
+            raise ForceReingestPathMismatchError(
+                resolved_id=force_target.id,
+                resolved_source_path=force_target.source_path,
+                incoming_source_path=next((n for n in names if not claims.bars(n)), names[0]),
+                content_hash=delivered_hash,
+            ) from None
+
+    async def _refuse_shared_resident(
+        self, source_path: str, recorded_hash: str, document_id: str | None
+    ) -> None:
+        """Refuse to re-project a stored file that documents of different bytes name.
+
+        Their records cannot say whose source the file holds, so whichever was
+        picked could be given another's text.
+        """
+        by_key = await self._store.find_source_path_holders([source_path])
+        holders = [holder for named in by_key.values() for holder in named]
+        if all(holder.made_from(recorded_hash) for holder in holders):
+            return
+        pinned = next((h.document_id for h in holders if h.document_id == document_id), None)
+        raise SourcePathSharedError(
+            "reingest",
+            source_path,
+            [h.document_id for h in holders if h.document_id != pinned],
+            pinned,
+        )
 
     def _contained_local_source(
         self,

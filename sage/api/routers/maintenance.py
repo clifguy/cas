@@ -362,6 +362,12 @@ async def verify_vault_source_files(
             "description": (
                 "`transfer_not_staged`: `transfer_token` names a transfer whose "
                 "bytes have not been delivered to the upload endpoint yet.\n\n"
+                "`source_path_shared`: documents made from other bytes name the same "
+                "stored file, so writing there would overwrite their source. Nothing is "
+                "changed. Detail carries `source_path` and `other_document_ids`. To "
+                "separate them, ingest this document's original file with `force: true` "
+                "and `document_id`, which gives it a stored file of its own. Audit again "
+                "with `check_hashes`, then restore any other document still reported.\n\n"
                 "`vault_migration_in_flight`: `migrate_vault` is running on this "
                 "vault. Detail carries `vault_id` and the migration's ISO 8601 "
                 "`start_time`; retry once it has returned."

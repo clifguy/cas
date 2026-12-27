@@ -19,7 +19,7 @@ from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, NamedTuple
 
-from sage.adapters.interfaces import ContentStore, GraphStore
+from sage.adapters.interfaces import ContentStore, GraphStore, source_path_key
 from sage.api.errors import (
     DocumentNotFoundError,
     DocumentScopeUnmatchedError,
@@ -30,6 +30,7 @@ from sage.api.errors import (
     RestoreTargetUnresolvedError,
     SourceDigestMismatchError,
     SourceFileNotFoundError,
+    SourcePathSharedError,
     VaultSourcePathRefusedError,
 )
 from sage.config import VaultConfig
@@ -857,7 +858,10 @@ class MaintenanceService:
         Returns a SourceFileIntegrityReport with per-document entries for
         missing, symlinked, out-of-root, or hash-mismatched files and
         aggregate counts over the documents inspected; documents with an
-        intact source file are absent from ``entries``.
+        intact source file are absent from ``entries``. Each entry names, in
+        ``path_shared_with``, the documents of other bytes that record the
+        same file, inside the scope or not. Where that file is present, only
+        ``check_hashes`` finds the pair, as a mismatch.
         """
         if document_ids is None:
             docs = await self._graph_store.list_all_documents()
@@ -903,8 +907,30 @@ class MaintenanceService:
             total_documents_checked=len(docs),
             check_hashes=check_hashes,
             summary=summary,
-            entries=entries,
+            entries=await self._naming_sharers(entries, docs),
         )
+
+    async def _naming_sharers(
+        self, entries: list[SourceFileIntegrityEntry], docs: Sequence[Document]
+    ) -> list[SourceFileIntegrityEntry]:
+        """Add to each entry the documents of other bytes that name its file."""
+        made_from = {doc.id: doc.source_content_hash for doc in docs}
+        holders = await self._graph_store.find_source_path_holders(
+            {entry.source_path for entry in entries}
+        )
+        return [
+            entry.model_copy(
+                update={
+                    "path_shared_with": [
+                        holder.document_id
+                        for holder in holders.get(source_path_key(entry.source_path), ())
+                        if holder.document_id != entry.document_id
+                        and not holder.made_from(made_from[entry.document_id])
+                    ]
+                }
+            )
+            for entry in entries
+        ]
 
     async def _audit_document(
         self,
@@ -1150,6 +1176,8 @@ class MaintenanceService:
             SourceFileNotFoundError: no readable file at the resolved path.
             SourceDigestMismatchError: ``sha256`` was supplied and the
                 delivered bytes have another digest.
+            SourcePathSharedError: documents made from other bytes name the
+                same stored file. Nothing was written.
             VaultMigrationInFlightError: ``migrate_vault`` is running on this
                 vault. Nothing was written, and a token redeems again.
         """
@@ -1271,18 +1299,37 @@ class MaintenanceService:
         *,
         provenance_verified: bool,
     ) -> SourceFileRestoreReport:
-        """Put the delivered bytes at the document's recorded path unless it holds them."""
+        """Put the delivered bytes at the document's recorded path unless it holds them.
+
+        Refused while a document made from other bytes names the same file.
+        Documents made from these bytes that name it are repaired with it.
+        """
         from sage.vault_source_binding import VaultRootEscapeError
 
         storage_root = self._storage_root()
         store = self._vault_source_store()
 
+        # Every other record naming this file. One made from other bytes would
+        # lose its source to this write, so the write is not made. One made from
+        # these bytes has its copy put back by the same write.
+        found = await self._graph_store.find_source_path_holders([doc.source_path])
+        others = [h for hs in found.values() for h in hs if h.document_id != doc.id]
+        endangered = [h.document_id for h in others if not h.made_from(delivered_hash)]
+        repaired = [doc]
+        if not endangered:
+            for holder in others:
+                sharer = await self._graph_store.get_document(holder.document_id)
+                if sharer is not None:
+                    repaired.append(sharer)
+
         # Retire the old acceptance before the write can outlive this task.
         # A failed best-effort refresh must leave only the recorded byte hash.
-        if not store.has_local_tree and doc.source_type in copies.OFFICE:
-            await self._graph_store.update_document(
-                doc.id, {"retained_package": None}, advance_version=False
-            )
+        if not store.has_local_tree and not endangered:
+            for each in repaired:
+                if each.source_type in copies.OFFICE:
+                    await self._graph_store.update_document(
+                        each.id, {"retained_package": None}, advance_version=False
+                    )
 
         # A restore reads the retained copy before it decides whether to write
         # at all, and a refusal on that read is the same upstream fact to the
@@ -1296,6 +1343,8 @@ class MaintenanceService:
             seen = self._observe_retained_copy(doc, storage_root, store)
             if seen.intact:
                 return seen, None
+            if endangered:
+                raise SourcePathSharedError("restore", doc.source_path, endangered, doc.id)
             return seen, store.write_source(
                 self._vault_id, storage_root, doc.source_path, delivered
             )
@@ -1313,17 +1362,18 @@ class MaintenanceService:
         expected = observation.expected_hash
         observed = observation.observed_hash
 
-        async def refresh(digest: str) -> None:
-            if not store.has_local_tree and doc.source_type in copies.OFFICE:
+        async def refresh(each: Document, digest: str) -> None:
+            if not store.has_local_tree and each.source_type in copies.OFFICE:
                 await copies.refresh(
                     self._graph_store,
-                    doc,
+                    each,
                     digest,
-                    lambda: store.read_source(self._vault_id, storage_root, doc.source_path),
+                    lambda: store.read_source(self._vault_id, storage_root, each.source_path),
                 )
 
         if restored_hash is None:
-            await refresh(expected)
+            for each in repaired:
+                await refresh(each, _expected_stored_hash(each))
             # The retained bytes are the ones the passages were built from, so a
             # re-projection that failed against them failed for a reason outside
             # the file; the record of that failure no longer settles anything.
@@ -1340,33 +1390,37 @@ class MaintenanceService:
                 stored_content_hash=observed,
             )
 
-        # The bytes a re-projection found missing or changed may be these, so a
-        # record that it could not bring the passages current no longer holds.
-        await self._graph_store.clear_reprojection_skip(doc.id)
-        record_refreshed = restored_hash != expected and restored_hash != delivered_hash
-        if record_refreshed:
-            # Refreshed only when the *store* changed the bytes -- the sole
-            # reason the recorded digest may legitimately move. A store that
-            # returns what it was handed yields ``restored_hash ==
-            # delivered_hash``; if that still differs from what the record
-            # expected, the delivered bytes were not this document's, and
-            # adopting their digest would take the integrity audit green over a
-            # copy that is now simply wrong. Leaving the record alone keeps the
-            # mismatch reported, which is the outcome to want: the operator sees
-            # the repair did not take rather than losing the evidence.
-            #
-            # The rule cannot separate restamped-*right* from restamped-*wrong*:
-            # once a store rewrites what it was handed, the resulting digest
-            # differs from both comparators either way. That residue is reachable
-            # only through an unverifiable pin, which is why the report carries
-            # ``provenance_verified`` rather than leaving the caller to assume a
-            # check that did not happen.
-            await self._graph_store.update_document(
-                doc.id, {"stored_content_hash": restored_hash}, advance_version=False
-            )
+        def store_rewrote(each: Document) -> bool:
+            """Whether ``each`` record's digest is to follow the copy just written.
 
-        if record_refreshed or restored_hash == expected:
-            await refresh(restored_hash)
+            Only when the *store* changed the bytes -- the sole reason the
+            recorded digest may legitimately move. A store that returns what it
+            was handed yields ``restored_hash == delivered_hash``; if that still
+            differs from what the record expected, the delivered bytes were not
+            this document's, and adopting their digest would take the integrity
+            audit green over a copy that is now simply wrong. Leaving the record
+            alone keeps the mismatch reported, which is the outcome to want: the
+            operator sees the repair did not take rather than losing the evidence.
+
+            The rule cannot separate restamped-*right* from restamped-*wrong*:
+            once a store rewrites what it was handed, the resulting digest
+            differs from both comparators either way. That residue is reachable
+            only through an unverifiable pin, which is why the report carries
+            ``provenance_verified`` rather than leaving the caller to assume a
+            check that did not happen.
+            """
+            return restored_hash not in (_expected_stored_hash(each), delivered_hash)
+
+        for each in repaired:
+            # The bytes a re-projection found missing or changed may be these, so a
+            # record that it could not bring the passages current no longer holds.
+            await self._graph_store.clear_reprojection_skip(each.id)
+            if store_rewrote(each):
+                await self._graph_store.update_document(
+                    each.id, {"stored_content_hash": restored_hash}, advance_version=False
+                )
+            if store_rewrote(each) or restored_hash == _expected_stored_hash(each):
+                await refresh(each, restored_hash)
 
         return SourceFileRestoreReport(
             vault_id=self._vault_id,
@@ -1374,7 +1428,7 @@ class MaintenanceService:
             source_path=doc.source_path,
             status="restored",
             provenance_verified=provenance_verified,
-            record_refreshed=record_refreshed,
+            record_refreshed=store_rewrote(doc),
             expected_content_hash=expected,
             observed_content_hash=observed,
             stored_content_hash=restored_hash,

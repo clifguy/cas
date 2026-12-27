@@ -449,6 +449,20 @@ second copy — and it refuses rather than repairing if the file handed to it is
 not the one the document was ingested from. Re-ingesting is not a substitute: it
 homes the document at a second path and leaves the damaged copy in place.
 
+One stored file holds the source of one document. An ingest does not use a name that
+a document made from other bytes records, even while that document's file is missing,
+so a missing copy can always be put back. Records written before this rule can still
+share a file. The audit, run with `check_hashes=true`, lists the others under
+`path_shared_with`; without it, a shared file that is present looks healthy. A restore of
+either is refused with `source_path_shared`, since it would overwrite the other's
+source. To separate them:
+
+1. Re-ingest one document from its original file with `force: true` and its
+   `document_id`. It moves to a stored file of its own, keeps its identity and
+   lifecycle state, and leaves the shared file as it was.
+2. Run the audit again with `check_hashes=true`.
+3. Restore any other document it still reports.
+
 ### 6.3 Restart the SAGE container
 
 Roll a new revision so the next phase runs against a freshly-started container

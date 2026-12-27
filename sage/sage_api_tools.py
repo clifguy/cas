@@ -611,16 +611,16 @@ _INGEST_DRY_RUN = _ingest_param(
     "dry_run",
     mcp=(
         "The source is located and hashed where it stands. Validators raise "
-        "as a real run would, except that a duplicate comes back as "
-        "would_create: false, not duplicate_content. Unchecked, because each "
+        "as a real run would, except a duplicate comes back as "
+        "would_create: false, not duplicate_content. Unchecked, as each "
         "turns on state only the real write reaches: "
         "tier3_unique_constraint_violation, "
         "force_reingest_path_mismatch, processing_allowance_unavailable, "
-        "stale_chain_head, and, for a "
+        "source_path_shared, stale_chain_head, and, for a "
         "store-resident source with no record, force_reingest_pin_mismatch "
         "and force_reingest_retained_copy. A clean preview is not a promise that the "
         "real run commits. For an upload, the checks that need the bytes "
-        "wait for the call repeated with the transfer token."
+        "wait for the call repeated with the token."
     ),
 )
 
@@ -868,8 +868,7 @@ def register_sage_tools(
         ``abstraction_skipped``, ``failed`` (sets ``pipeline_error``) or
         ``abstraction_interrupted`` (resumes after an edit, else at restart).
 
-        Metadata is caller-authoritative. ``dry_run=true`` previews the
-        call.
+        Metadata is caller-authoritative.
 
         Error modes:
         - ``vault_not_found`` (404)
@@ -887,7 +886,7 @@ def register_sage_tools(
           ``force_reingest_pin_mismatch``, ``force_reingest_retained_copy``,
           ``force_reingest_source_type_mismatch``, ``processing_allowance_unavailable``,
           ``lifecycle_state_not_applicable``, ``supersede_target_not_active``,
-          ``identical_content_supersede``, ``stale_chain_head``,
+          ``identical_content_supersede``, ``stale_chain_head``, ``source_path_shared``,
           ``tier3_unique_constraint_inactive``, ``transfer_not_staged``,
           ``tier3_unique_constraint_violation``, ``reserved_transition``,
           ``supersedes_edge_exists``, ``supersession_cycle``,
@@ -2799,21 +2798,23 @@ def register_sage_tools(
         surfaces as a ``symlinked`` entry, and one that resolves *outside*
         the vault's source tree as an ``out_of_root`` entry, which outranks
         ``missing``. Both are reported in both modes and never read through;
-        the store refuses to write at either path, so repairing the document
-        is refused until the link is removed or the path re-pointed.
+        the store refuses to write at either path, so repair is refused until
+        the link is removed or the path re-pointed.
 
         With ``check_hashes``, a digest mismatch is ``hash_mismatch`` unless an Office
         package matches its stored fingerprint. ``rewritten_by_store`` counts this subset
         of healthy files.
         This checks stored copy integrity, not provenance.
 
+        With it, ``path_shared_with`` finds documents of other bytes naming
+        the same file. ``restore_vault_source_file`` refuses until one is force
+        re-ingested from its original with ``document_id``; then audit again.
+
         This audits the vault-local source files (the ``imports/`` copies
         that ``get_document`` delivers), distinct from the content store
         that ``optimize_vault_content_store`` reclaims.
 
-        A store refusal ends the walk rather than becoming a per-document
-        status, so no report is returned; the audit is read-only and
-        repeatable, so re-running it is the whole remedy for a transient one.
+        A store refusal ends the walk with no report.
 
         Error modes:
         - ``invalid_vault_id`` (400)
@@ -2855,29 +2856,29 @@ def register_sage_tools(
         """Repair a document's retained source file by writing delivered bytes back over it.
 
         The repair counterpart of ``verify_vault_source_files``. Re-ingesting
-        cannot stand in: it would home the document at a second path and
-        leave the damaged copy in place. This writes to the path the document
-        record already names. The target is resolved from the delivered
+        cannot stand in: it homes the document at a second path and leaves
+        the damaged copy. This writes to the path the record names, and is
+        refused while documents of other bytes name it too
+        (``source_path_shared``). The target is resolved from the delivered
         bytes' digest, so ``document_id`` is normally unnecessary.
 
         Writes nothing when the retained copy already hashes to its recorded
         digest, returning ``status: already_intact``. A recorded path that is
         a *link*, or that resolves *outside* the vault's source tree, is
         never reported that way: the write is refused
-        (``vault_source_path_refused``). Remove the link or re-point the path,
-        then re-run.
+        (``vault_source_path_refused``) until that is fixed.
 
-        ``status: restored`` does not by itself mean the record matches: it
-        matches when ``stored_content_hash`` equals ``expected_content_hash``.
+        After ``status: restored`` the record matches only when
+        ``stored_content_hash`` equals ``expected_content_hash``.
         ``record_refreshed`` false means the recorded digest was left alone:
-        it follows the store only where the store demonstrably rewrote the
-        bytes. ``provenance_verified`` false means nothing on the record could
-        confirm the delivered bytes.
+        it follows the store only where the store rewrote the bytes.
+        ``provenance_verified`` false means nothing on the record could confirm
+        the delivered bytes.
 
         Two-phase when the server cannot read the caller's filesystem: an
         absolute ``source`` returns an upload recipe (``status:
-        upload_required``), the caller's environment delivers the bytes, and
-        the call is repeated with the recipe's token as ``transfer_token``.
+        upload_required``); deliver the bytes, then repeat the call with the
+        recipe's token as ``transfer_token``.
 
         Error modes:
         - 400: ``invalid_vault_id``, ``invalid_document_id``, ``invalid_sha256``
@@ -2886,7 +2887,7 @@ def register_sage_tools(
         - 400: ``source_digest_mismatch``, ``vault_source_path_refused``
         - ``vault_not_found`` (404)
         - 404: ``document_not_found``, ``source_file_not_found``, ``restore_target_unresolved``
-        - 409: ``transfer_not_staged``, ``vault_migration_in_flight``
+        - 409: ``source_path_shared``, ``transfer_not_staged``, ``vault_migration_in_flight``
         - 410: ``transfer_token_invalid``
         - 500: ``transfer_endpoint_not_configured``
         - 502: ``vault_source_store_refused``
