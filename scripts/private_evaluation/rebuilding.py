@@ -1,5 +1,6 @@
 """Reconstruct only a second disposable copy and account for search differences."""
 
+import hashlib
 import json
 import math
 from collections import defaultdict, deque
@@ -10,7 +11,7 @@ from sage.adapters.content_store_postgres import PostgresContentStore
 from sage.adapters.interfaces import LEGACY_DOCUMENT_HEADER_CHUNK_INDEX
 from sage.services.document_surface import compose_document_surface, embedding_text
 from sage.services.passage_division import redivide_stored
-from sage.services.passage_split import embedding_input
+from sage.services.passage_split import SECTION_SEPARATOR
 from sage.services.selective_embedding import reindex_passages, title_tokens
 from sage.storage.postgres.graph_store import PostgresGraphStore
 
@@ -78,8 +79,14 @@ async def _read(conn, key):
             (key,),
         )
         title = await cursor.fetchone() or {}
+        await cursor.execute(
+            """SELECT embedding_accounting->'inputs' AS inputs FROM documents
+               WHERE id=%s AND embedding_accounting->>'source'=source_content_hash""",
+            (key,),
+        )
+        ledger = await cursor.fetchone()
     passages = [r for r in chunks if r["chunk_index"] > LEGACY_DOCUMENT_HEADER_CHUNK_INDEX]
-    return passages, title, len(chunks) - len(passages)
+    return passages, title, len(chunks) - len(passages), ledger and ledger["inputs"]
 
 
 def _boundaries(passages):
@@ -88,7 +95,7 @@ def _boundaries(passages):
     ]
 
 
-def _summary(passages, title, legacy):
+def _summary(passages, title, legacy, inputs):
     return {
         "count": len(passages),
         "boundaries": [[r["chunk_index"], r["section_index"], len(r["content"])] for r in passages],
@@ -100,12 +107,16 @@ def _summary(passages, title, legacy):
 
 def _input(row):
     text = row["keyword_content"]
-    return embedding_input(row["heading_path"], row["content"] if text is None else text)
+    # Historical inputs may exceed today's tokenizer bound. Compare the
+    # complete text without submitting it to the bounded inference path.
+    heading = row["heading_path"]
+    body = row["content"] if text is None else text
+    return heading + SECTION_SEPARATOR + body if heading else body
 
 
 async def _compare(conn, left, right):
-    before, old, legacy = left
-    after, new, remaining = right
+    before, old, legacy, original_inputs = left
+    after, new, remaining, fresh_inputs = right
     causes = set()
     if legacy != remaining:
         causes.add("legacy_row")
@@ -113,8 +124,17 @@ async def _compare(conn, left, right):
         causes.add("division")
     if any(old.get(k) != new.get(k) for k in ("matchable", "orienting")):
         causes.add("surface_text")
-    if any(old.get(k) != new.get(k) for k in ("vector", "authored_embedding")):
+    (changed,) = await (
+        await conn.execute(
+            "SELECT %s::vector IS DISTINCT FROM %s::vector", (old.get("vector"), new.get("vector"))
+        )
+    ).fetchone()
+    if changed or old.get("authored_embedding") != new.get("authored_embedding"):
         causes.add("surface_vector")
+
+    filters = ("doc_type", "lifecycle_status", "project")
+    if old and new and any(old[k] != new[k] for k in filters):
+        causes.add("unexplained")
 
     # Equal inputs can occur repeatedly. Pair occurrences in reading order.
     by_input = defaultdict(deque)
@@ -126,16 +146,34 @@ async def _compare(conn, left, right):
         if not matches:
             continue
         prior = matches.popleft()
+        if any(
+            prior[k] != row[k]
+            for k in (*filters, "indexed_structure", "keyword_indexed", "keyword_content")
+        ):
+            causes.add("unexplained")
         a, b = prior["vector"], row["vector"]
         if a is None or b is None:
             if a != b:
-                causes.update(("vector_missing", "selection"))
+                causes.add("vector_missing")
+                # A charge is recorded before inference. Failed sends count
+                # as chosen too. Absent ledgers leave the choice unknown.
+                text = _input(row)
+                if (
+                    original_inputs is not None
+                    and fresh_inputs is not None
+                    and text != old.get("matchable")
+                ):
+                    token = hashlib.sha256(text.encode()).hexdigest()
+                    if (token in original_inputs) != (token in fresh_inputs):
+                        causes.add("selection")
             continue
-        if a != b:
-            causes.add("vector_differs")
-        (distance,) = await (
-            await conn.execute("SELECT %s::vector <=> %s::vector", (a, b))
+        equal, distance = await (
+            await conn.execute(
+                "SELECT a=b, a <=> b FROM (VALUES (%s::vector,%s::vector)) v(a,b)", (a, b)
+            )
         ).fetchone()
+        if not equal:
+            causes.add("vector_differs")
         distances.append(
             {
                 "stored": prior["chunk_index"],
@@ -143,7 +181,9 @@ async def _compare(conn, left, right):
                 "distance": distance if math.isfinite(distance) else None,
             }
         )
-    if left != right and not causes:
+    if "division" not in causes and any(
+        a["keyword_content"] != b["keyword_content"] for a, b in zip(before, after, strict=True)
+    ):
         causes.add("unexplained")
     return {
         "stored": _summary(*left),

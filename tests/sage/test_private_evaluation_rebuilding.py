@@ -228,10 +228,18 @@ async def test_marks_are_recorded(copies, monkeypatch):
     [
         ("SELECT 1", []),
         ("UPDATE chunks SET content='fern'", ["division"]),
-        ("UPDATE chunks SET embedding=NULL", ["vector_missing", "selection"]),
+        ("UPDATE chunks SET embedding=NULL", ["vector_missing"]),
         ("UPDATE chunks SET embedding=embedding+embedding", ["vector_differs"]),
         ("UPDATE document_surface SET matchable='Iris'", ["surface_text"]),
         ("UPDATE document_surface SET embedding=NULL", ["surface_vector"]),
+        (
+            "UPDATE chunks SET project='other',embedding=embedding+embedding",
+            ["unexplained", "vector_differs"],
+        ),
+        (
+            "UPDATE document_surface SET project='other',embedding=NULL",
+            ["unexplained", "surface_vector"],
+        ),
         ("UPDATE chunks SET project='other'", ["unexplained"]),
         (
             "INSERT INTO chunks(document_id,heading_path,content,chunk_index) "
@@ -249,5 +257,100 @@ async def test_each_difference_has_its_cause(copies, change, causes):
     assert set(result["causes"]) == set(causes)
     if "vector_differs" in causes:
         assert result["distances"] == [{"stored": 0, "rebuilt": 0, "distance": 0.0}]
-    if "selection" in causes:
+    if "vector_missing" in causes:
         assert result["rebuilt"]["missing"] == [0] and result["stored"]["missing"] == []
+
+
+@pytest.mark.parametrize("heading", ["Marsh", "reed " * 7000])
+async def test_compare_includes_oversize_stored_inputs(copies, heading):
+    from scripts.private_evaluation.rebuilding import compare_copies
+
+    stored, rebuilt = copies
+    for pool in copies:
+        await execute(
+            pool, "UPDATE chunks SET heading_path=%s,content=%s", heading, "river " * 5500
+        )
+    await run(rebuilt)
+    evidence = (await compare_copies(stored, rebuilt, IDS))[ALPHA]
+    assert evidence["stored"]["count"] == 1
+    if heading == "Marsh":
+        assert evidence["rebuilt"]["count"] > 1
+        assert "division" in evidence["causes"]
+    else:
+        assert evidence["rebuilt"]["missing"] == [0]
+        assert "vector_missing" in evidence["causes"]
+
+
+async def test_numeric_equality_and_occurrence_distances(copies):
+    from scripts.private_evaluation.rebuilding import compare_copies
+
+    stored, rebuilt = copies
+    for pool in copies:
+        await execute(
+            pool,
+            """INSERT INTO chunks
+            (document_id,heading_path,content,chunk_index,section_index,embedding)
+            SELECT document_id,heading_path,content,1,0,embedding FROM chunks""",
+        )
+    await execute(rebuilt, "UPDATE chunks SET embedding=%s", vector(1, -0.0))
+    await execute(rebuilt, "UPDATE document_surface SET embedding=%s", vector(1, -0.0))
+    assert (await compare_copies(stored, rebuilt, IDS))[ALPHA]["causes"] == []
+    await execute(rebuilt, "UPDATE chunks SET embedding=%s WHERE chunk_index=1", vector(0, 1))
+    await execute(rebuilt, "UPDATE chunks SET chunk_index=2 WHERE chunk_index=1")
+    await execute(
+        rebuilt,
+        """INSERT INTO chunks
+        (document_id,heading_path,content,chunk_index,section_index,embedding)
+        VALUES (%s,'Reeds','pond',1,0,%s)""",
+        ALPHA,
+        vector(1),
+    )
+    result = (await compare_copies(stored, rebuilt, IDS))[ALPHA]
+    assert result["stored"]["count"] == 2 and result["rebuilt"]["count"] == 3
+    assert result["stored"]["boundaries"] == [[0, 0, 5], [1, 0, 5]]
+    assert result["rebuilt"]["boundaries"] == [[0, 0, 5], [1, 0, 4], [2, 0, 5]]
+    assert result["distances"] == [
+        {"stored": 0, "rebuilt": 0, "distance": 0.0},
+        {"stored": 1, "rebuilt": 2, "distance": 1.0},
+    ]
+    assert set(result["causes"]) == {"division", "vector_differs"}
+
+
+async def test_failed_inference_is_not_selection(copies):
+    from scripts.private_evaluation.rebuilding import compare_copies, rebuild
+
+    class Failing(SeededEmbeddingProvider):
+        async def embed(self, texts):
+            raise RuntimeError("inference failed")
+
+    stored, rebuilt = copies
+    with pytest.raises(RuntimeError, match="inference failed"):
+        await rebuild(stored, Failing(128), IDS)
+    await run(rebuilt)
+    result = (await compare_copies(stored, rebuilt, IDS))[ALPHA]
+    assert "vector_missing" in result["causes"]
+    assert "selection" not in result["causes"]
+
+
+async def test_selection_has_input_evidence(copies):
+    from scripts.private_evaluation.rebuilding import compare_copies, rebuild
+
+    stored, rebuilt = copies
+    for pool in copies:
+        await execute(
+            pool,
+            """INSERT INTO chunks
+            (document_id,heading_path,content,chunk_index,section_index)
+            VALUES (%s,'Pond','fern',1,1)""",
+            ALPHA,
+        )
+        await execute(pool, "UPDATE chunks SET keyword_content=content")
+        await execute(
+            pool, "UPDATE chunks SET keyword_content=repeat('grass ',50) WHERE chunk_index=0"
+        )
+    await rebuild(stored, SeededEmbeddingProvider(512), IDS)
+    await run(rebuilt)
+    result = (await compare_copies(stored, rebuilt, IDS))[ALPHA]
+    assert result["stored"]["missing"] == []
+    assert result["rebuilt"]["missing"] == [0]
+    assert set(result["causes"]) == {"vector_missing", "selection"}
