@@ -354,3 +354,49 @@ async def test_selection_has_input_evidence(copies):
     assert result["stored"]["missing"] == []
     assert result["rebuilt"]["missing"] == [0]
     assert set(result["causes"]) == {"vector_missing", "selection"}
+
+
+@pytest.mark.parametrize("change", ["project", "keyword_indexed", "none"])
+async def test_split_keeps_independent_search_differences(copies, change):
+    from scripts.private_evaluation.rebuilding import compare_copies
+
+    stored, rebuilt = copies
+    for pool in copies:
+        await execute(pool, "UPDATE document_surface SET lifecycle_status='current'")
+        await execute(
+            pool, "UPDATE chunks SET lifecycle_status='current',content=repeat('river ',50)"
+        )
+    await run(rebuilt)
+    if change == "project":
+        await execute(stored, "UPDATE chunks SET project='delta'")
+        filters = {"project": "delta"}
+    elif change == "keyword_indexed":
+        await execute(stored, "UPDATE chunks SET keyword_indexed=false")
+        filters = None
+    else:
+        filters = None
+    hits = [
+        await PostgresContentStore(pool).search_bm25("river", filters=filters) for pool in copies
+    ]
+    assert [bool(h) for h in hits] == [change != "keyword_indexed", change != "project"]
+    result = (await compare_copies(stored, rebuilt, IDS))[ALPHA]
+    assert result["stored"]["count"] == 1 and result["rebuilt"]["count"] > 1
+    assert "division" in result["causes"]
+    assert ("unexplained" in result["causes"]) == (change != "none")
+
+
+async def test_zero_new_inputs_still_shows_a_stored_selection(copies):
+    from scripts.private_evaluation.rebuilding import compare_copies, rebuild
+
+    stored, rebuilt = copies
+    for pool in copies:
+        await execute(pool, "UPDATE chunks SET keyword_content=repeat('grass ',50)")
+    await rebuild(stored, SeededEmbeddingProvider(512), IDS)
+    await run(rebuilt)
+    assert await execute(
+        rebuilt, "SELECT embedding_accounting FROM documents WHERE id=%s", ALPHA
+    ) == [(None,)]
+    result = (await compare_copies(stored, rebuilt, IDS))[ALPHA]
+    assert result["stored"]["missing"] == []
+    assert result["rebuilt"]["missing"] == [0]
+    assert set(result["causes"]) == {"selection", "vector_missing"}

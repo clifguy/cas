@@ -114,6 +114,25 @@ def _input(row):
     return heading + SECTION_SEPARATOR + body if heading else body
 
 
+def _search_attributes(passages):
+    """Track filter and index changes at text offsets independent of splits."""
+    transitions = []
+    offset = 0
+    for row in passages:
+        attributes = (
+            row["doc_type"],
+            row["lifecycle_status"],
+            row["project"],
+            row["indexed_structure"],
+            row["keyword_indexed"],
+            row["keyword_content"],
+        )
+        if not transitions or transitions[-1][1] != attributes:
+            transitions.append((offset, attributes))
+        offset += len(row["content"])
+    return transitions
+
+
 async def _compare(conn, left, right):
     before, old, legacy, original_inputs = left
     after, new, remaining, fresh_inputs = right
@@ -136,6 +155,9 @@ async def _compare(conn, left, right):
     if old and new and any(old[k] != new[k] for k in filters):
         causes.add("unexplained")
 
+    if before and after and _search_attributes(before) != _search_attributes(after):
+        causes.add("unexplained")
+
     # Equal inputs can occur repeatedly. Pair occurrences in reading order.
     by_input = defaultdict(deque)
     for row in before:
@@ -146,25 +168,17 @@ async def _compare(conn, left, right):
         if not matches:
             continue
         prior = matches.popleft()
-        if any(
-            prior[k] != row[k]
-            for k in (*filters, "indexed_structure", "keyword_indexed", "keyword_content")
-        ):
-            causes.add("unexplained")
         a, b = prior["vector"], row["vector"]
         if a is None or b is None:
             if a != b:
                 causes.add("vector_missing")
                 # A charge is recorded before inference. Failed sends count
-                # as chosen too. Absent ledgers leave the choice unknown.
+                # as chosen too. Historical absence is unknown. The rebuild
+                # starts clean, so no ledger means no passage was sent.
                 text = _input(row)
-                if (
-                    original_inputs is not None
-                    and fresh_inputs is not None
-                    and text != old.get("matchable")
-                ):
+                if original_inputs is not None and text != old.get("matchable"):
                     token = hashlib.sha256(text.encode()).hexdigest()
-                    if (token in original_inputs) != (token in fresh_inputs):
+                    if (token in original_inputs) != (token in (fresh_inputs or {})):
                         causes.add("selection")
             continue
         equal, distance = await (
@@ -181,10 +195,6 @@ async def _compare(conn, left, right):
                 "distance": distance if math.isfinite(distance) else None,
             }
         )
-    if "division" not in causes and any(
-        a["keyword_content"] != b["keyword_content"] for a, b in zip(before, after, strict=True)
-    ):
-        causes.add("unexplained")
     return {
         "stored": _summary(*left),
         "rebuilt": _summary(*right),
