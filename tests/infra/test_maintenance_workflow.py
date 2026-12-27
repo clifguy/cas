@@ -26,7 +26,7 @@ import pytest
 import yaml
 
 from deploy import recovery_images
-from tests.infra._job_start import overrides, shell_flags, shell_invocations
+from tests.infra._job_start import overrides, shell_flags, shell_invocations, yaml_strings
 
 REPO_ROOT: Final[Path] = Path(__file__).resolve().parents[2]
 WORKFLOW: Final[Path] = REPO_ROOT / ".github" / "workflows" / "maintenance.yml"
@@ -443,15 +443,39 @@ def test_retry_limit_patch_uses_the_deployed_api_version() -> None:
     assert f"--api-version {declared.group(1)}" in patch
 
 
-def _drops_a_zero_limit(text: str) -> bool:
-    """Whether shell ``text`` passes a retry limit to ``job update``, which
-    ignores a 0."""
+def _job_updates_setting_a_replica_limit(text: str) -> list[str]:
+    """The ``job update`` invocations in shell ``text`` that pass a ``--replica-``
+    flag, whole or abbreviated, or a word list that could hold one.
+
+    The CLI ignores a 0 given to ``--replica-retry-limit`` or
+    ``--replica-timeout``. A word list directly after ``--set-env-vars`` is that
+    flag's value and is allowed."""
+    joined = re.sub(r"[\\`][ \t]*\n[ \t]*", " ", text)
     command = re.compile(r"\baz[ \t]+containerapp[ \t]+job[ \t]+update\b")
-    return any("--replica-retry-limit" in call for call in shell_invocations(text, command))
+    env_value = re.compile(r"(--set-env-vars)[ \t]+\"\$\{\w+\[@\]\}\"")
+    return [
+        call
+        for call in shell_invocations(joined, command)
+        if any(
+            flag == "*" or flag.startswith("--replica-")
+            for flag in shell_flags(env_value.sub(r"\1", call))
+        )
+    ]
 
 
-def test_no_job_update_sets_a_retry_limit() -> None:
-    """No workflow or script sets a retry limit through ``job update``."""
+def _sets_a_replica_limit(name: str, source: str) -> bool:
+    """Whether the file ``name`` holding ``source`` sets one through ``job
+    update``. Workflows are parsed first, so a folded command is read whole."""
+    # Python can pass the flag as one word of an argument list.
+    if name.endswith(".py") and "--replica-" in source:
+        return True
+    parsed = name.endswith((".yml", ".yaml"))
+    texts = yaml_strings(yaml.safe_load(source)) if parsed else [source]
+    return any(_job_updates_setting_a_replica_limit(text) for text in texts)
+
+
+def test_no_job_update_sets_a_replica_limit() -> None:
+    """No workflow or script sets a retry limit or timeout through ``job update``."""
     tracked = subprocess.run(
         ["git", "ls-files", "-z", ".github", "deploy", "scripts"],
         cwd=REPO_ROOT,
@@ -465,16 +489,34 @@ def test_no_job_update_sets_a_retry_limit() -> None:
         if name.endswith((".yml", ".yaml", ".sh", ".py"))
     }
     assert ".github/workflows/maintenance.yml" in sources
-    assert [name for name, text in sources.items() if _drops_a_zero_limit(text)] == []
-    # Python can pass the flag as one word of an argument list.
-    python = [name for name in sources if name.endswith(".py")]
-    assert [name for name in python if "--replica-retry-limit" in sources[name]] == []
+    assert [name for name, source in sources.items() if _sets_a_replica_limit(name, source)] == []
 
 
-def test_zero_limit_detector_reads_continued_lines() -> None:
-    update = 'az containerapp job update \\\n  --name j \\\n  --replica-retry-limit "$N"\n'
-    assert _drops_a_zero_limit(update)
-    assert not _drops_a_zero_limit(update.replace("update", "create"))
+@pytest.mark.parametrize(
+    "arguments,refused",
+    [
+        ('--name j --replica-retry-limit "$N"', True),
+        ('\\\n  --name j \\\n  --replica-retry-limit "$N"', True),
+        ("--name j --replica-retry-limit=0", True),
+        ("--name j --replica-retry 0", True),
+        ("--name j --replica-timeout 0", True),
+        ('--name j "${ARGS[@]}"', True),
+        ('--name j \\\n  --set-env-vars "${ENV_VARS[@]}" \\\n  --output none', False),
+        ('--name j --set-env-vars "${ENV_VARS[@]}" "${ARGS[@]}"', True),
+    ],
+)
+def test_replica_limit_detector_reads_each_form(arguments: str, refused: bool) -> None:
+    for command in ("az containerapp job update", "az containerapp job \\\n  update"):
+        assert bool(_job_updates_setting_a_replica_limit(f"{command} {arguments}\n")) is refused
+    assert not _job_updates_setting_a_replica_limit(f"az containerapp job create {arguments}\n")
+
+
+def test_replica_limit_detector_reads_each_kind_of_file() -> None:
+    folded = "run: >\n  az containerapp job update\n  --name j\n  --replica-retry-limit 0\n"
+    assert _sets_a_replica_limit("w.yml", folded)
+    assert _sets_a_replica_limit("s.sh", "az containerapp job update --replica-timeout 0\n")
+    assert _sets_a_replica_limit("s.py", 'az("containerapp", "job", "update", "--replica-timeout")')
+    assert not _sets_a_replica_limit("s.py", 'az("containerapp", "job", "update", "--name", "j")')
 
 
 def test_failure_log_fetch_names_the_container() -> None:
