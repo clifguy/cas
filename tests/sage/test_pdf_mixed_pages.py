@@ -5,6 +5,7 @@ import sys
 import pypdf
 import pytest
 
+from sage.maintenance.recompute_bulk import recompute_bulk, select_documents
 from sage.models.enums import SourceType
 from sage.source_adapters import pdf_adapter as pdf
 from tests.sage.test_pdf_authored_text import pdf as draw
@@ -254,35 +255,69 @@ async def test_glyph_share_is_measured_before_decoding_on_each_page(tmp_path, fa
 
 
 @pytest.mark.parametrize("typed", [False, True])
-@pytest.mark.parametrize("failure", [True, False])
-async def test_unrecovered_glyph_pages_are_named(tmp_path, fake_ocr, typed, failure):
+@pytest.mark.parametrize("output", [None, [], [_GLYPHS]], ids=["failed", "empty", "codes"])
+async def test_unrecovered_glyph_pages_are_named(tmp_path, fake_ocr, typed, output):
     pages = [[_GLYPHS]] + ([["native"]] if typed else [])
     path = _text_pdf(tmp_path / "unread.pdf", pages)
-    calls = fake_ocr([[]], ("InputFileError",) if failure else ())
+    calls = fake_ocr([output or []], ("InputFileError",) if output is None else ())
     result = await pdf.PdfAdapter().project(path)
     assert result.text == ("native" if typed else "")
     assert result.projection_limitations == (
         ("text_recognition_failed", "pages_without_text: 1")
-        if failure
+        if output is None
         else ("pages_without_text: 1",)
     )
     assert len(calls) == 1
 
 
-async def test_migration_leaves_glyph_replacement_to_recompute(
-    vault, shipped, tmp_path, fake_ocr, monkeypatch
-):
+async def _stored_glyph_page(vault, tmp_path, monkeypatch, version):
     path = _text_pdf(tmp_path / "old.pdf", [[_GLYPHS]])
     # Reproduce the old stored reading, preserving the same source bytes.
     with monkeypatch.context() as old:
         old.setattr(pdf, "_mostly_undecoded", lambda text: False, raising=False)
         d = await vault.ingest("old.pdf", path.read_bytes(), SourceType.PDF)
-    await vault.graph_store.update_document(d, {"adapter_version": "0.5.0"})
+    await vault.graph_store.update_document(d, {"adapter_version": version})
+    assert "(cid:135)" in (await vault.store.get_all_chunks(d))[0].content
+    return d
+
+
+@pytest.mark.parametrize("output", [["recovered"], []], ids=["recovered", "empty"])
+async def test_migration_leaves_glyph_replacement_to_recompute(
+    vault, tmp_path, fake_ocr, monkeypatch, output
+):
+    d = await _stored_glyph_page(vault, tmp_path, monkeypatch, "0.5.0")
     before = await vault.store.get_all_chunks(d)
-    assert "(cid:135)" in before[0].content
-    calls = fake_ocr([["recovered"]])
+    calls = fake_ocr([output])
     rewritten, left = await vault.ingestion.store_text_before_first_heading()
     assert rewritten == 0 and [i for i, _ in left] == [d] and "recompute_pipeline" in left[0][1]
     assert len(calls) == 1
     assert await vault.store.get_all_chunks(d) == before
     assert (await vault.graph_store.get_document(d)).adapter_version == "0.5.0"
+    assert (await vault.graph_store.reprojection_skips())[d] == pdf.PdfAdapter.VERSION
+
+
+async def test_previous_reader_glyph_page_is_selected_until_recomputed(
+    vault, tmp_path, fake_ocr, monkeypatch
+):
+    d = await _stored_glyph_page(vault, tmp_path, monkeypatch, "0.10.0")
+    graph, service = vault.graph_store, vault.ingestion
+    assert [doc.id for doc in await select_documents(graph, service, {"pdf"})] == [d]
+    calls = fake_ocr([["recovered"]])
+    assert (
+        await recompute_bulk(
+            graph_store=graph,
+            ingestion_service=service,
+            source_types={"pdf"},
+            apply=True,
+            reason="Recover unreadable page text",
+            limit=1,
+        )
+        == 0
+    )
+    assert len(calls) == 1
+    assert (await graph.get_document(d)).adapter_version == pdf.PdfAdapter.VERSION
+    chunks = await vault.store.get_all_chunks(d)
+    assert (
+        len(chunks) == 1 and "recovered" in chunks[0].content and "(cid:" not in chunks[0].content
+    )
+    assert await select_documents(graph, service, {"pdf"}) == []
