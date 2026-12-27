@@ -21,11 +21,10 @@ def divide_projection(
     document_id: str,
     projection: ProjectionResult,
 ) -> list[Chunk]:
-    """Split projection into passages by heading, bounded by the embedder.
+    """Build passages from a projection, retaining prebuilt passages as supplied.
 
-    Each heading is a section, and a section is one passage unless it is
-    longer than the embedding provider's input bound, in which case it is
-    divided into consecutive passages that each fit (``split_passage``).
+    Otherwise each heading starts a section. See ``divide_sections`` for the
+    input budget and exceptions to it.
     Every passage carries its section's heading path and section index;
     ``chunk_index`` numbers passages across the document.
 
@@ -80,7 +79,11 @@ def divide_projection(
 def divide_sections(
     provider: Tokenizer, document_id: str, sections: Sequence[tuple[str, str]]
 ) -> list[Chunk]:
-    """Divide ``(heading_path, content)`` sections into bounded passages.
+    """Divide ``(heading_path, content)`` sections using the embedding budget.
+
+    A path leaving less than a quarter of the budget (rounded down) keeps
+    the entire section together. That section, or an indivisible code point
+    or CRLF pair, can exceed the budget.
 
     The one division both ingest and the stored-passage migration apply, so
     a migrated document and a freshly ingested one hold identical passages.

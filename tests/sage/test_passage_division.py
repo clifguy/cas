@@ -78,11 +78,12 @@ async def test_stored_passages_divide_like_a_fresh_document(
     ingestion_service, graph_store, stub_content_store
 ):
     await graph_store.insert_document(_doc(OVERSIZE))
-    for projection, expected in cases():
+    # Mixed line endings, multibyte text, then the quarter-budget heading.
+    _, mixed, multibyte, crowded, _ = cases()
+    for projection, expected in (mixed, multibyte, crowded):
         ingestion_service._embedding = StubEmbeddingProvider(max_input_tokens=4096)
         stored = ingestion_service._chunk_projection(OVERSIZE, projection)
-        if len(stored) == len(expected):
-            continue
+        assert len(stored) < len(expected)
         for c in stored:
             c.indexed_structure = f"reef-{c.section_index}"
             c.doc_type, c.lifecycle_status, c.project = "ticket", "active", "CAS"
