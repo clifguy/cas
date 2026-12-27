@@ -13,7 +13,11 @@ from sage.services.batch_inference import EdgePlan, PlannedEdge, resolve_and_exe
 from sage.services.document_surface import compose_document_surface
 from sage.services.passage_structure import indexed_structure
 from tests.helpers.writer_schedules import LIMIT, Seam, outcome
-from tests.sage.test_batch_edge_planning import _by_mcp, _by_upload
+from tests.sage.test_batch_edge_planning import (
+    _by_mcp,
+    _by_upload,
+    minimal_vault_config_dict,  # noqa: F401
+)
 from tests.sage.test_batch_ingest_endpoint import _client, batch_app  # noqa: F401
 from tests.sage.test_cancelled_lifecycle_change import (
     SETTLED,
