@@ -8,6 +8,7 @@ from dataclasses import asdict
 from pathlib import Path
 
 import pytest
+import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
 PACKAGE = ROOT / "scripts/retrieval_evaluation"
@@ -30,9 +31,9 @@ runpy.run_module("scripts.retrieval_evaluation",run_name="__main__")
 """
 
 
-def run(home):
+def run(home, *args):
     return subprocess.run(
-        [sys.executable, "-c", OFFLINE],
+        [sys.executable, "-c", OFFLINE, *args],
         cwd=ROOT,
         env={"HOME": str(home), "PYTHONDONTWRITEBYTECODE": "1"},
         capture_output=True,
@@ -45,7 +46,20 @@ def test_command_needs_nothing_outside_the_checkout(tmp_path):
     first = run(tmp_path)
     assert json.loads(first)["settings"]["cutoffs"] == [1, 2]
     assert first == run(tmp_path)
+    with pytest.raises(subprocess.CalledProcessError) as refused:
+        run(tmp_path, "--vault", "invented")
+    assert refused.value.returncode == 2
+    assert b"unrecognized arguments: --vault invented" in refused.value.stderr
     assert list(tmp_path.iterdir()) == []
+
+
+async def test_concept_vectors_have_unit_or_zero_length():
+    from scripts.retrieval_evaluation.__main__ import ConceptEmbeddingProvider
+
+    provider = ConceptEmbeddingProvider([["wave", "surf"], ["bell"]], 48)
+    mixed, zero = await provider.embed(["Wave surf wave bell bell bell bell", "stone"])
+    assert mixed == pytest.approx([0.6, 0.8])
+    assert zero == [0, 0]
 
 
 @pytest.fixture(scope="module")
@@ -62,6 +76,16 @@ def test_scores_match_the_worked_figures(report):
         ("whole-section", "raw-semantic"): ([2, 2, 2, None], 1.5, 0, 3),
         ("whole-section", "raw-hybrid"): ([2, 1, 1, None], 2.5, 2, 3),
     }
+    fixture = yaml.safe_load((PACKAGE / "fixture.yaml").read_text())
+    judgments = {q["id"]: q["targets"] for q in fixture["queries"]}
+    assert report["settings"] == {"bound": 48, "cutoffs": [1, 2], "concepts": fixture["concepts"]}
+    assert report["not_established"] == [
+        "PostgreSQL text search, stemming and heading weight",
+        "title, tag and abstract boosts",
+        "recency and lifecycle order",
+        "real embedding quality",
+        "speed",
+    ]
     assert set(report["runs"]) == {"production", "whole-section"}
     for (treatment, mode), (detail, rr, one, two) in worked.items():
         assert set(report["runs"][treatment]) == {"raw-semantic", "raw-hybrid"}
@@ -71,6 +95,19 @@ def test_scores_match_the_worked_figures(report):
         expected.update(dict.fromkeys(["water", "sound", "light", "fruit"], 1))
         expected.update(dict.fromkeys(["A17", "B28", "C39", "D40"], 1 if hybrid else None))
         assert {k: v["rank"] for k, v in result["queries"].items()} == expected
+        assert set(result) == {"queries", "summary"}
+        for key, row in result["queries"].items():
+            ids = row["ranked_ids"]
+            assert len(ids) == len(set(ids)) and set(ids) <= fixture["documents"].keys()
+            rank = next((i for i, doc in enumerate(ids, 1) if doc in judgments[key]), None)
+            assert rank == expected[key]
+            assert row == {
+                "ranked_ids": ids,
+                "rank": rank,
+                "title_only": key == "fruit",
+                "rr": 1 / rank if rank else 0,
+                "success": {str(k): int(rank is not None and rank <= k) for k in (1, 2)},
+            }
         assert result["summary"] == {
             "detail": {"count": 4, "mrr": rr / 4, "success": {"1": one / 4, "2": two / 4}},
             "theme": {"count": 4, "mrr": 1, "success": {"1": 1, "2": 1}},
@@ -145,7 +182,7 @@ def test_output_and_fixture_hold_nothing_private(report):
     ]
     for body in [json.dumps(report), *(p.read_text() for p in sources)]:
         assert not re.search(
-            r"(?:^|[\s\"'=])(?:/[\w.-]+/|[a-z]:\\|~/)|://|localhost|127\.0\.0\.1|[\w.-]+@[\w.-]+|run_id|created_at|hostname|username|queries\.jsonl",
+            r"(?:^|[\s\"'=])(?:/[\w.-]+/|[a-z]:\\|~/)|://|localhost|127\.0\.0\.1|[\w.-]+@[\w.-]+|run_id|created_at|hostname|username|\b(?:host|user)\b|queries\.jsonl",
             body,
             re.I,
         )
