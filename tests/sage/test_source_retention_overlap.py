@@ -5,6 +5,7 @@ import json
 import os
 import threading
 from concurrent.futures import ThreadPoolExecutor, wait
+from pathlib import Path
 from urllib.parse import unquote
 
 import httpx
@@ -427,3 +428,47 @@ async def test_a_copy_the_library_rewrites_is_not_taken_for_a_changed_source(
     )
     assert result.document.source_path == "imports/x.md"
     assert result.document.source_content_hash == hash_file(source)
+
+
+def test_failed_claim_cleanup_preserves_the_original_error(root, tmp_path, monkeypatch, caplog):
+    without_links(monkeypatch)
+    dest = root / "imports/x.md"
+    error = OSError("replace failed")
+    unlink = Path.unlink
+
+    def fail_replace(*args):
+        raise error
+
+    def fail_unlink(path, *args, **kwargs):
+        if path == dest:
+            raise OSError("could not release claim")
+        return unlink(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "replace", fail_replace)
+    monkeypatch.setattr(Path, "unlink", fail_unlink)
+    with pytest.raises(OSError) as caught:
+        FilesystemVaultSourceStore(tmp_path).retain_source("v", root, deliver(tmp_path, b"x"))
+    assert caught.value is error
+    assert "could not release claim" in caplog.text
+    assert list(kept(root)) == ["imports/x.md"]
+
+
+def test_failed_exclusive_open_does_not_release_another_writers_name(root, tmp_path, monkeypatch):
+    without_links(monkeypatch)
+    dest = root / "imports/x.md"
+    original = Path.open
+    occupied = []
+
+    def open_after_rival(path, *args, **kwargs):
+        if path == dest and args == ("xb",) and not occupied:
+            occupied.append(path)
+            with original(path, "xb") as rival:
+                rival.write(b"rival")
+        return original(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", open_after_rival)
+    store = FilesystemVaultSourceStore(tmp_path)
+    path = store.retain_source("v", root, deliver(tmp_path, b"mine"))
+    assert occupied == [dest]
+    assert path != "imports/x.md"
+    assert kept(root) == {"imports/x.md": b"rival", path: b"mine"}

@@ -463,10 +463,10 @@ async def test_failed_listing_reaches_caller(case, mpi_vault, monkeypatch, surfa
 async def test_cleanup_loses_connection_before_marker_commit(case, monkeypatch):
     first = Seam(monkeypatch, ingestion, "_run_inspected_projection")
     checked, resume = asyncio.Event(), asyncio.Event()
-    holders = case.store._locked_path_holders
+    holders = case.store._registered_names
 
-    async def fail_after_check(conn, path):
-        names = await holders(conn, path)
+    async def fail_after_check(conn, path, resolve):
+        names = await holders(conn, path, resolve)
         if not checked.is_set():
             assert not names
             await conn.close()
@@ -474,7 +474,7 @@ async def test_cleanup_loses_connection_before_marker_commit(case, monkeypatch):
             await resume.wait()
         return names
 
-    monkeypatch.setattr(case.store, "_locked_path_holders", fail_after_check)
+    monkeypatch.setattr(case.store, "_registered_names", fail_after_check)
     task = asyncio.create_task(case.ingest("x.md", A))
     try:
         async with asyncio.timeout(LIMIT):
@@ -1041,3 +1041,66 @@ async def test_alias_under_symlinked_storage_root(case):
     (actual / "home/other.md").write_bytes(B)
     report = await case.maintenance.verify_vault_source_files(include_unreferenced=True)
     assert [file.path for file in report.unreferenced_files] == ["home/other.md"]
+
+
+@pytest.mark.parametrize("failure", ["write", "short", "close", "replaced", "edited"])
+async def test_no_hard_link_claim_failure_releases_only_its_own_name(case, monkeypatch, failure):
+    from contextlib import contextmanager
+
+    from tests.sage.test_source_retention_overlap import without_links
+
+    if case.handle.fake_client:
+        pytest.skip("Only filesystem retention uses a temporary claim.")
+    without_links(monkeypatch)
+    original = Path.open
+    target = case.root / "imports/x.md"
+    error = OSError("claim failed")
+    attempted = []
+    replacement = []
+
+    @contextmanager
+    def claim():
+        with original(target, "xb") as actual:
+            attempted.append(target)
+            if failure in {"write", "short"}:
+
+                def fail_write(data):
+                    write(data[:5])
+                    if failure == "write":
+                        raise error
+                    return 5
+
+                write = actual.write
+                monkeypatch.setattr(actual, "write", fail_write)
+            yield actual
+        if failure == "replaced":
+            # The replacement can even hold the same bytes. Its inode differs.
+            replacement.append(target.read_bytes())
+            other = case.deliver("replacement.md", replacement[0])
+            os.replace(other, target)
+        if failure == "edited":
+            replacement.append(b"new")
+            target.write_bytes(replacement[0])
+        if failure in {"close", "replaced", "edited"}:
+            raise error
+
+    def opening(path, *args, **kwargs):
+        if path == target and args == ("xb",):
+            return claim()
+        return original(path, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "open", opening)
+        with pytest.raises(OSError) as caught:
+            await case.ingest("x.md", A)
+    assert attempted == [target]
+    if failure != "short":
+        assert caught.value is error
+    assert await case.documents() == {}
+    if failure in {"replaced", "edited"}:
+        assert case.files() == {"imports/x.md": replacement[0]}
+        return
+    assert case.files() == {}
+    retry = await case.ingest("x.md", B)
+    assert retry.source_path == "imports/x.md"
+    assert case.files() == {retry.source_path: B}

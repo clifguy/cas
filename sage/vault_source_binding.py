@@ -319,12 +319,30 @@ def _link_new(staged: Path, dest: Path) -> None:
         # A filesystem without hard links: take the name first, then move the
         # file over it. What holds the name meanwhile is random, so another
         # writer that hashes it does not take it for its own file, whole or not.
-        with dest.open("xb") as claim:
-            claim.write(uuid.uuid4().bytes)
+        token = uuid.uuid4().bytes
+        identity = None
         try:
+            with dest.open("xb") as claim:
+                identity = os.fstat(claim.fileno())
+                if claim.write(token) != len(token):
+                    raise OSError("incomplete source name claim")
             os.replace(staged, dest)
         except BaseException:
-            dest.unlink(missing_ok=True)
+            # The exclusive open may fail because another writer owns the
+            # name. Only give back our own placeholder, including when its
+            # write or final flush failed before the move was attempted.
+            if identity is not None:
+                try:
+                    current = dest.stat(follow_symlinks=False)
+                    if os.path.samestat(identity, current) and current.st_size <= len(token):
+                        with dest.open("rb") as existing:
+                            ours = token.startswith(existing.read(len(token) + 1))
+                        if ours:
+                            dest.unlink()
+                except FileNotFoundError:
+                    pass
+                except OSError:
+                    logger.exception("Could not release source name claim for %s", dest)
             raise
 
 
