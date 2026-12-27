@@ -71,7 +71,7 @@ _UNFINISHED_LIMITATIONS = frozenset(
 )
 
 # The version of the rule that divides sections into passages
-# (``IngestionService._passages_for_sections``). Raise it when that rule changes
+# (``passage_division.divide_sections``). Raise it when that rule changes
 # what it writes, so passages examined under the earlier rule are examined again.
 PASSAGE_DIVISION_RULE = 1
 
