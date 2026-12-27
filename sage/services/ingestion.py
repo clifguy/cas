@@ -119,6 +119,7 @@ from sage.models.coverage import (
     MEDIA_RECORDING,
     TEXT_RECOGNITION_FAILED,
     CoverageDimension,
+    ProcessingCoverage,
     ProcessingIdentity,
     canonical_configuration_hash,
     has_empty_readable_projection,
@@ -200,6 +201,7 @@ from sage.services.selective_embedding import (
     restore_selected_vectors,
     select_passages,
     title_tokens,
+    tokenizer_identity,
 )
 from sage.services.source_io import run_source_work
 from sage.services.transfer import DeliveryDeclaration, caller_local_delivery
@@ -956,11 +958,6 @@ class IngestionService:
         self._migration_started_at: datetime | None = None
         self._ingests_running = 0
 
-        # Calls holding this vault's services: a batch for its whole run, and a
-        # call inside ``_claim_until_queued``. Read only by
-        # ``refuse_replacement``; ``exclude_pipeline_work`` does not read it.
-        self._service_holds = 0
-
         # In-memory abstraction work queue drained by a single per-vault worker.
         # The queue is created lazily on first enqueue (so it binds to the
         # running loop) and is NOT itself durable: durability comes from the
@@ -1044,17 +1041,15 @@ class IngestionService:
         if self._service_holds:
             raise PipelineWorkInFlightError(self._config.vault.id)
 
+    @property
+    def _service_holds(self) -> int:
+        return self._locks.service_holds
+
     @contextlib.contextmanager
     def hold_services(self) -> Iterator[None]:
-        """Keep this vault's services from being replaced until the block ends.
-
-        Refuses nothing itself, and never awaits.
-        """
-        self._service_holds += 1
-        try:
+        """Keep this vault installed through the shared document lock manager."""
+        with self._locks.hold_services():
             yield
-        finally:
-            self._service_holds -= 1
 
     @contextlib.contextmanager
     def exclude_pipeline_work(self) -> Iterator[None]:
@@ -4242,7 +4237,9 @@ class IngestionService:
             ):
                 text = surface.matchable
                 if text not in embedded:
-                    if not await self._admit_title(document_id, attempt, text, selection):
+                    if not await self._admit_title(
+                        document_id, attempt, text, selection.identity, selection.config
+                    ):
                         await self._record_title_gap(document_id, attempt)
                         return False
                     [embedded[text]] = await self._embedding.embed([text])
@@ -4265,8 +4262,69 @@ class IngestionService:
             raise
         return True
 
+    async def embed_edited_title(self, document_id: str, attempt: int) -> ProcessingCoverage | None:
+        """Embed changed authored text within the document's recorded allowance.
+
+        An active job owns its own resume. Otherwise the edit has already
+        recorded the gap and can leave it in place on refusal or failure.
+        """
+        try:
+            if self.is_processing(document_id):
+                return None
+            doc = await self._store.get_document(document_id)
+            if doc is None or doc.processing_coverage.attempt != attempt:
+                return None
+            identity = doc.processing_coverage.passage_embeddings.identity
+            if identity is None or identity.tokenization != tokenizer_identity(self._embedding):
+                return None
+            captured = identity.configuration.get("selection")
+            if (
+                not isinstance(captured, dict)
+                or not {"max_tokens", "max_excerpts"} <= captured.keys()
+            ):
+                return None
+            text = compose_document_surface(document_id, doc).matchable
+            if not await self._admit_title(
+                document_id, attempt, text, identity, SelectionConfig(**captured)
+            ):
+                return None
+            [vector] = await self._embedding.embed([text])
+
+            async with self._locks.lock(document_id):
+                current = await self._store.get_document(document_id)
+                if current is None or current.processing_coverage.attempt != attempt:
+                    return None
+                surface = compose_document_surface(document_id, current)
+                if surface.matchable != text:
+                    return None
+                surface.embedding = vector
+                if not await self._content_store.publish_processing(
+                    document_id, attempt, {}, surface=surface
+                ):
+                    return None
+                recorded = current.processing_coverage.passage_embeddings
+                remaining = [gap for gap in recorded.limitations if gap != TITLE_NOT_EMBEDDED]
+                if not await self._content_store.publish_embedding_increment(
+                    document_id, attempt, {}, recorded.model_copy(update={"limitations": remaining})
+                ):
+                    return None
+                updated = await self._store.get_document(document_id)
+                if updated is None or updated.processing_coverage.attempt != attempt:
+                    return None
+                return updated.processing_coverage
+        except _SupersededProcessing:
+            return None
+        except Exception:
+            logger.exception("Could not embed edited title for %s", document_id)
+            return None
+
     async def _admit_title(
-        self, document_id: str, attempt: int, text: str, selection: PassageSelection
+        self,
+        document_id: str,
+        attempt: int,
+        text: str,
+        identity: ProcessingIdentity,
+        limits: SelectionConfig,
     ) -> bool:
         """Charge the title's embedding input, unless it is too long to embed."""
         tokens = await _run_passage_work(lambda: title_tokens(self._embedding, text))
@@ -4275,11 +4333,11 @@ class IngestionService:
         admission = await self._content_store.admit_embedding(
             document_id,
             attempt,
-            selection.identity,
+            identity,
             text,
             tokens,
-            max_inputs=selection.config.max_excerpts,
-            max_tokens=selection.config.max_tokens,
+            max_inputs=limits.max_excerpts,
+            max_tokens=limits.max_tokens,
         )
         if admission == "stale":
             raise _SupersededProcessing("stale title admission")

@@ -1,6 +1,7 @@
 """Metadata update logic for the update_metadata endpoint (BH-005, BH-006)."""
 
 import re
+from collections.abc import Awaitable
 from datetime import datetime, timezone
 from typing import Annotated, Callable, NamedTuple
 
@@ -22,6 +23,7 @@ from sage.api.errors import (
     Tier3UnsetConflictError,
 )
 from sage.config import VaultConfig
+from sage.models.coverage import ProcessingCoverage
 from sage.models.enums import LIGHT_DEFAULT_THRESHOLD, ResponseMode
 from sage.models.schemas import (
     BulkMetadataItemResult,
@@ -42,6 +44,7 @@ from sage.request_identity import asserted_agent, current_actor, modifier_fields
 from sage.services._bulk_envelope import resolve_item_document_id, sage_error_to_envelope
 from sage.services._dry_run import doc_type_requirements
 from sage.services._tier3_uniqueness import require_active_unique_keys, set_fields
+from sage.services.cancellation import cancelled_once
 from sage.services.deprecations import (
     carried_components,
     merge_warnings,
@@ -49,7 +52,12 @@ from sage.services.deprecations import (
     warnings_for,
     with_item_coverage_warnings,
 )
-from sage.services.document_surface import refresh_derived_retrieval_text, settle_search_index
+from sage.services.document_surface import (
+    compose_document_surface,
+    index_follows_a_cancelled_change,
+    refresh_derived_retrieval_text,
+    settle_search_index,
+)
 from sage.storage.locks import DocumentLockManager
 from sage.storage.tier3_uniqueness import Tier3UniqueViolation
 from sage.temporal import describe_violation
@@ -166,11 +174,14 @@ class MetadataService:
         lock_manager: DocumentLockManager,
         config: VaultConfig,
         content_store: ContentStore | None = None,
+        embed_edited_title: Callable[[str, int], Awaitable[ProcessingCoverage | None]]
+        | None = None,
     ) -> None:
         self._store = graph_store
         self._locks = lock_manager
         self._config = config
         self._content = content_store
+        self._embed_edited_title = embed_edited_title
 
     async def _update_metadata(
         self,
@@ -235,191 +246,218 @@ class MetadataService:
             if doc is None:
                 raise DocumentNotFoundError(document_id)
 
-            # CAS-ADR-038 Primitive B compare-and-swap. The check runs
-            # inside the per-document lock so a concurrent winner has
-            # already advanced the version before the loser observes it.
-            if request.expected_version is not None:
-                if doc.version_token != request.expected_version:
-                    raise StaleReadError(
-                        document_id=document_id,
-                        expected_version=request.expected_version,
-                        current_version=doc.version_token,
-                    )
-
-            updates: dict = {}
-            if request.title is not None:
-                updates["title"] = request.title
-            if request.version_label is not None:
-                updates["version_label"] = request.version_label
-            if request.project is not None:
-                updates["project"] = request.project
-            for field_name, descriptor in self.LIST_VALUED_METADATA_FIELDS.items():
-                patch = getattr(request, field_name, None)
-                if patch is not None:
-                    updates[field_name] = self._apply_list_field_patch(
-                        document_id=document_id,
-                        current=descriptor.accessor(doc),
-                        patch=patch,
-                        field_name=field_name,
-                    )
-            if request.authority_scope is not None:
-                updates["authority_scope"] = request.authority_scope
-            if request.doc_type is not None:
-                valid_types = self._config.valid_doc_type_values()
-                if request.doc_type not in valid_types:
-                    raise InvalidDocTypeError(request.doc_type, valid_types)
-                # A document may not come to hold a state its doc_type
-                # cannot (CAS-ADR-054); transitions are held to that, and a
-                # retype is the one other way in.
-                state_scope = self._config.lifecycle.state_scope(doc.lifecycle_status)
-                if state_scope is not None and request.doc_type not in state_scope:
-                    raise LifecycleStateNotApplicableError(
-                        doc.lifecycle_status, request.doc_type, state_scope
-                    )
-                updates["doc_type"] = request.doc_type
-            if request.document_date is not None:
-                updates["document_date"] = request.document_date
-            # Wart 1: a doc_type change must revalidate the stored
-            # tier3 against the new schema even when no Tier3Patch was
-            # supplied -- otherwise stored keys from the old doc_type
-            # silently survive against the new one. So the validation
-            # block runs whenever the caller supplies a patch OR the
-            # doc_type is actually changing.
-            is_doc_type_change = request.doc_type is not None and request.doc_type != doc.doc_type
-            if request.tier3_metadata is not None or is_doc_type_change:
-                # Resolve against the post-update doc_type: when the caller
-                # also changes doc_type in the same request, validation
-                # uses the new doc_type so the stored tier3 conforms to
-                # the schema of its new owner.
-                effective_dt = request.doc_type if request.doc_type is not None else doc.doc_type
-                if request.tier3_metadata is not None:
-                    merged = self._apply_tier3_patch(
-                        document_id, effective_dt, doc.tier3_metadata, request.tier3_metadata
-                    )
-                else:
-                    # No patch supplied: validate the stored dict as-is
-                    # against the new doc_type (Wart 1 no-patch path).
-                    merged = dict(doc.tier3_metadata or {})
-                # When the call changes doc_type, surface stale
-                # legacy keys explicitly so the caller knows exactly which
-                # keys to add to `unset`. The post-merge `_validate_tier3`
-                # would otherwise raise a generic tier3_schema_violation
-                # that conflates "your patch is wrong for the new schema"
-                # with "you forgot to unset legacy keys." A no-schema new
-                # doc_type means every merged key is stale (zero allowed
-                # properties). broadened this to the no-patch path.
-                if is_doc_type_change:
-                    validator = self._config.tier3_validator(effective_dt)
-                    allowed: set[str] = (
-                        set(validator.schema.get("properties", {}).keys())
-                        if validator is not None
-                        else set()
-                    )
-                    stale = [k for k in merged if k not in allowed]
-                    if stale:
-                        raise Tier3DocTypeChangeStaleKeysError(
+            async with index_follows_a_cancelled_change(
+                self._store, None if request.dry_run else self._content, document_id, doc
+            ):
+                # CAS-ADR-038 Primitive B compare-and-swap. The check runs
+                # inside the per-document lock so a concurrent winner has
+                # already advanced the version before the loser observes it.
+                if request.expected_version is not None:
+                    if doc.version_token != request.expected_version:
+                        raise StaleReadError(
                             document_id=document_id,
-                            previous_doc_type=doc.doc_type or "",
-                            new_doc_type=request.doc_type,
-                            stale_keys=stale,
-                            merged_tier3_keys=list(merged.keys()),
+                            expected_version=request.expected_version,
+                            current_version=doc.version_token,
                         )
-                self._validate_tier3(effective_dt, merged)
-                # A write that sets a declared-unique field, or moves a record
-                # carrying one into a doc_type declaring it, is governed by
-                # that declaration and refused while it is not enforced.
-                governed = set_fields(merged) if is_doc_type_change else []
-                if request.tier3_metadata is not None:
-                    patched = request.tier3_metadata.set or {}
-                    governed = [*governed, *(k for k in set_fields(merged) if k in patched)]
-                await require_active_unique_keys(self._store, self._config, effective_dt, governed)
-                # Write discipline: only persist a new tier3 dict when the
-                # caller actually supplied a patch. A doc_type-only change
-                # that revalidates the stored dict must not rewrite it.
-                if request.tier3_metadata is not None:
-                    updates["tier3_metadata"] = merged
 
-            # Dry-run branches BEFORE the persistence call and
-            # BEFORE stamping updated_at / metadata_confirmed. The
-            # computed `updates` dict already represents the would-be
-            # post-patch state for every persisted field; applying it
-            # to a shallow copy of the in-memory doc gives the preview
-            # with the same metadata patch semantics as the real run. Served
-            # evidence stays current: previews do not rewrite artifacts or
-            # allocate a future generation.
-            #
-            # Also compute the field-level deltas (`changes`)
-            # the patch would persist. Dry-run only; real-run responses
-            # carry `changes=None`. `None` (not `[]`) on a dry-run with
-            # no caller-supplied field changes (e.g., a doc_type-only
-            # revalidation that touches no `updates` keys, or a pure
-            # `metadata_confirmed` flip) — matches the real-run-absence
-            # pattern.
-            if request.dry_run:
-                preview = doc.model_copy(update=updates)
-                changes = _compute_metadata_changes(doc, updates)
-                return UpdateMetadataResponse(
-                    document=preview,
-                    dry_run=True,
-                    changes=changes if changes else None,
+                updates: dict = {}
+                if request.title is not None:
+                    updates["title"] = request.title
+                if request.version_label is not None:
+                    updates["version_label"] = request.version_label
+                if request.project is not None:
+                    updates["project"] = request.project
+                for field_name, descriptor in self.LIST_VALUED_METADATA_FIELDS.items():
+                    patch = getattr(request, field_name, None)
+                    if patch is not None:
+                        updates[field_name] = self._apply_list_field_patch(
+                            document_id=document_id,
+                            current=descriptor.accessor(doc),
+                            patch=patch,
+                            field_name=field_name,
+                        )
+                if request.authority_scope is not None:
+                    updates["authority_scope"] = request.authority_scope
+                if request.doc_type is not None:
+                    valid_types = self._config.valid_doc_type_values()
+                    if request.doc_type not in valid_types:
+                        raise InvalidDocTypeError(request.doc_type, valid_types)
+                    # A document may not come to hold a state its doc_type
+                    # cannot (CAS-ADR-054); transitions are held to that, and a
+                    # retype is the one other way in.
+                    state_scope = self._config.lifecycle.state_scope(doc.lifecycle_status)
+                    if state_scope is not None and request.doc_type not in state_scope:
+                        raise LifecycleStateNotApplicableError(
+                            doc.lifecycle_status, request.doc_type, state_scope
+                        )
+                    updates["doc_type"] = request.doc_type
+                if request.document_date is not None:
+                    updates["document_date"] = request.document_date
+                # Wart 1: a doc_type change must revalidate the stored
+                # tier3 against the new schema even when no Tier3Patch was
+                # supplied -- otherwise stored keys from the old doc_type
+                # silently survive against the new one. So the validation
+                # block runs whenever the caller supplies a patch OR the
+                # doc_type is actually changing.
+                is_doc_type_change = (
+                    request.doc_type is not None and request.doc_type != doc.doc_type
                 )
+                if request.tier3_metadata is not None or is_doc_type_change:
+                    # Resolve against the post-update doc_type: when the caller
+                    # also changes doc_type in the same request, validation
+                    # uses the new doc_type so the stored tier3 conforms to
+                    # the schema of its new owner.
+                    effective_dt = (
+                        request.doc_type if request.doc_type is not None else doc.doc_type
+                    )
+                    if request.tier3_metadata is not None:
+                        merged = self._apply_tier3_patch(
+                            document_id, effective_dt, doc.tier3_metadata, request.tier3_metadata
+                        )
+                    else:
+                        # No patch supplied: validate the stored dict as-is
+                        # against the new doc_type (Wart 1 no-patch path).
+                        merged = dict(doc.tier3_metadata or {})
+                    # When the call changes doc_type, surface stale
+                    # legacy keys explicitly so the caller knows exactly which
+                    # keys to add to `unset`. The post-merge `_validate_tier3`
+                    # would otherwise raise a generic tier3_schema_violation
+                    # that conflates "your patch is wrong for the new schema"
+                    # with "you forgot to unset legacy keys." A no-schema new
+                    # doc_type means every merged key is stale (zero allowed
+                    # properties). broadened this to the no-patch path.
+                    if is_doc_type_change:
+                        validator = self._config.tier3_validator(effective_dt)
+                        allowed: set[str] = (
+                            set(validator.schema.get("properties", {}).keys())
+                            if validator is not None
+                            else set()
+                        )
+                        stale = [k for k in merged if k not in allowed]
+                        if stale:
+                            raise Tier3DocTypeChangeStaleKeysError(
+                                document_id=document_id,
+                                previous_doc_type=doc.doc_type or "",
+                                new_doc_type=request.doc_type,
+                                stale_keys=stale,
+                                merged_tier3_keys=list(merged.keys()),
+                            )
+                    self._validate_tier3(effective_dt, merged)
+                    # A write that sets a declared-unique field, or moves a record
+                    # carrying one into a doc_type declaring it, is governed by
+                    # that declaration and refused while it is not enforced.
+                    governed = set_fields(merged) if is_doc_type_change else []
+                    if request.tier3_metadata is not None:
+                        patched = request.tier3_metadata.set or {}
+                        governed = [*governed, *(k for k in set_fields(merged) if k in patched)]
+                    await require_active_unique_keys(
+                        self._store, self._config, effective_dt, governed
+                    )
+                    # Write discipline: only persist a new tier3 dict when the
+                    # caller actually supplied a patch. A doc_type-only change
+                    # that revalidates the stored dict must not rewrite it.
+                    if request.tier3_metadata is not None:
+                        updates["tier3_metadata"] = merged
 
-            # Mark metadata as confirmed on every update_metadata call,
-            # even with an empty body (pure confirmation without edits).
-            updates["metadata_confirmed"] = True
-            # The authenticated principal where the request carries one,
-            # otherwise the supplied writer, otherwise the vault owner.
-            updates.update(
-                modifier_fields(current_actor() or modified_by or self._config.vault.owner)
-            )
-            updates["updated_at"] = datetime.now(timezone.utc).isoformat()
-            try:
-                doc = await self._store.update_document(document_id, updates)
-            except Tier3UniqueViolation as exc:
-                raise Tier3UniqueConstraintViolation(
-                    doc_type=exc.doc_type,
-                    field=exc.field,
-                    colliding_value=exc.colliding_value,
-                    existing_document_id=exc.existing_document_id,
-                ) from exc
-            # A purge does not take the per-document lock, so the row can go
-            # between the read above and the write.
-            if doc is None:
-                raise DocumentNotFoundError(document_id)
-
-            # Sync chunk-pushdownable scalars to the content store so its
-            # pre-filter pushdown (for doc_type, lifecycle_status, and
-            # project) stays accurate after the document update.
-            # update_metadata never touches lifecycle_status (that lives
-            # on LifecycleService); only doc_type and project flow
-            # through here.
-            if self._content:
-                failed: list[str] = []
-                chunk_updates: dict[str, str | None] = {}
-                if "doc_type" in updates:
-                    chunk_updates["doc_type"] = updates["doc_type"]
-                if "project" in updates:
-                    chunk_updates["project"] = updates["project"]
-                if chunk_updates:
-                    failed += await settle_search_index(
-                        self._content.update_chunk_metadata(document_id, chunk_updates),
-                        document_id,
+                # Dry-run branches BEFORE the persistence call and
+                # BEFORE stamping updated_at / metadata_confirmed. The
+                # computed `updates` dict already represents the would-be
+                # post-patch state for every persisted field; applying it
+                # to a shallow copy of the in-memory doc gives the preview
+                # with the same metadata patch semantics as the real run. Served
+                # evidence stays current: previews do not rewrite artifacts or
+                # allocate a future generation.
+                #
+                # Also compute the field-level deltas (`changes`)
+                # the patch would persist. Dry-run only; real-run responses
+                # carry `changes=None`. `None` (not `[]`) on a dry-run with
+                # no caller-supplied field changes (e.g., a doc_type-only
+                # revalidation that touches no `updates` keys, or a pure
+                # `metadata_confirmed` flip) — matches the real-run-absence
+                # pattern.
+                if request.dry_run:
+                    preview = doc.model_copy(update=updates)
+                    changes = _compute_metadata_changes(doc, updates)
+                    return UpdateMetadataResponse(
+                        document=preview,
+                        dry_run=True,
+                        changes=changes if changes else None,
                     )
 
-                if "title" in updates or "tags" in updates:
-                    failed += await settle_search_index(
-                        refresh_derived_retrieval_text(self._content, document_id, doc),
-                        document_id,
-                    )
-                if index_warnings is not None:
-                    index_warnings.extend(failed)
+                original = (
+                    compose_document_surface(document_id, doc).matchable
+                    if self._embed_edited_title is not None
+                    and self._content is not None
+                    and ("title" in updates or "tags" in updates)
+                    else None
+                )
+                # Mark metadata as confirmed on every update_metadata call,
+                # even with an empty body (pure confirmation without edits).
+                updates["metadata_confirmed"] = True
+                # The authenticated principal where the request carries one,
+                # otherwise the supplied writer, otherwise the vault owner.
+                updates.update(
+                    modifier_fields(current_actor() or modified_by or self._config.vault.owner)
+                )
+                updates["updated_at"] = datetime.now(timezone.utc).isoformat()
+                try:
+                    doc = await self._store.update_document(document_id, updates)
+                except Tier3UniqueViolation as exc:
+                    raise Tier3UniqueConstraintViolation(
+                        doc_type=exc.doc_type,
+                        field=exc.field,
+                        colliding_value=exc.colliding_value,
+                        existing_document_id=exc.existing_document_id,
+                    ) from exc
+                # A purge does not take the per-document lock, so the row can go
+                # between the read above and the write.
+                if doc is None:
+                    raise DocumentNotFoundError(document_id)
 
-            # Capture the response after derived-text maintenance, while still
-            # holding the mutation lock: maintenance advances artifact evidence.
-            doc = await self._store.get_document(document_id)
-            if doc is None:
-                raise DocumentNotFoundError(document_id)
-            return UpdateMetadataResponse(document=doc, dry_run=False)
+                # Sync chunk-pushdownable scalars to the content store so its
+                # pre-filter pushdown (for doc_type, lifecycle_status, and
+                # project) stays accurate after the document update.
+                # update_metadata never touches lifecycle_status (that lives
+                # on LifecycleService); only doc_type and project flow
+                # through here.
+                if self._content:
+                    failed: list[str] = []
+                    chunk_updates: dict[str, str | None] = {}
+                    if "doc_type" in updates:
+                        chunk_updates["doc_type"] = updates["doc_type"]
+                    if "project" in updates:
+                        chunk_updates["project"] = updates["project"]
+                    if chunk_updates:
+                        failed += await settle_search_index(
+                            self._content.update_chunk_metadata(document_id, chunk_updates),
+                            document_id,
+                        )
+
+                    if "title" in updates or "tags" in updates:
+                        failed += await settle_search_index(
+                            refresh_derived_retrieval_text(self._content, document_id, doc),
+                            document_id,
+                        )
+                    if index_warnings is not None:
+                        index_warnings.extend(failed)
+
+                # Capture the response after derived-text maintenance, while still
+                # holding the mutation lock: maintenance advances artifact evidence.
+                doc = await self._store.get_document(document_id)
+                if doc is None:
+                    raise DocumentNotFoundError(document_id)
+
+        # Wait outside the lock. Only coverage can come from the second
+        # snapshot, even if another edit landed while the model ran.
+        if (
+            self._embed_edited_title is not None
+            and original is not None
+            and original != compose_document_surface(document_id, doc).matchable
+        ):
+            coverage = await self._embed_edited_title(document_id, doc.processing_coverage.attempt)
+            if coverage is not None:
+                doc = doc.model_copy(update={"processing_coverage": coverage})
+        return UpdateMetadataResponse(document=doc, dry_run=False)
 
     async def bulk_update_metadata(
         self,
@@ -468,8 +506,8 @@ class MetadataService:
         ``LIGHT_DEFAULT_THRESHOLD = 5`` items default to ``light``,
         smaller batches default to ``full``.
         """
-        with asserted_agent(request.agent):
-            return await self._bulk_update_metadata(request, modified_by)
+        with self._locks.hold_services(), asserted_agent(request.agent):
+            return await cancelled_once(self._bulk_update_metadata)(request, modified_by)
 
     async def _bulk_update_metadata(
         self,

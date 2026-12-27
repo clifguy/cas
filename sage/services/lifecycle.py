@@ -445,7 +445,6 @@ class LifecycleService:
                 changes=changes,
             )
 
-    @cancelled_once
     async def bulk_set_lifecycle(self, request: BulkLifecycleRequest) -> BulkLifecycleResponse:
         """Apply one lifecycle transition per item; per-item lock and
         per-item transaction.
@@ -510,8 +509,8 @@ class LifecycleService:
         ``LIGHT_DEFAULT_THRESHOLD = 5`` items default to ``light``,
         smaller batches default to ``full``.
         """
-        with asserted_agent(request.agent):
-            return await self._bulk_set_lifecycle(request)
+        with self._locks.hold_services(), asserted_agent(request.agent):
+            return await cancelled_once(self._bulk_set_lifecycle)(request)
 
     async def _bulk_set_lifecycle(self, request: BulkLifecycleRequest) -> BulkLifecycleResponse:
         """The body of :meth:`bulk_set_lifecycle`."""

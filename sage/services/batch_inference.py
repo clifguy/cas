@@ -56,6 +56,8 @@ from sage.config import assigned_method, document_scope, render_state_set
 from sage.models.edge_registry import EdgeTypeRegistry
 from sage.models.enums import EdgeType, RationaleKind
 from sage.models.schemas import Document, Edge, EdgeWarning, LinkRequest, StagingEdge
+from sage.services.cancellation import cancelled_once
+from sage.services.document_surface import index_follows_a_cancelled_change
 from sage.services.edge_inference_rules import (
     conflicting_inference_types,
     effective_rules,
@@ -1206,6 +1208,157 @@ async def _execute_plan(
         except Exception:  # the add is stored; the removal pass reports what it finds
             logger.exception("Failed to re-read the edges repair group %s replaces", group)
 
+    @cancelled_once
+    async def _commit_supersession(entry: _SettledEdge, rationale_kind: RationaleKind) -> None:
+        planned = entry.planned
+        source_id, target_id = entry.source_id, entry.target_id
+        # A supersession with a transition to write commits both
+        # halves in one transaction, under the per-predecessor lock
+        # the lifecycle and ingest surfaces also take (CAS-ADR-038),
+        # against a fresh read of the target. The settlement read
+        # above is advisory -- it exists so the withheld-group
+        # computation can run before anything is written -- and the
+        # lock plus re-read is what makes the decision authoritative.
+        async with (
+            lock_manager.lock(target_id),
+            index_follows_a_cancelled_change(graph_store, content_store, target_id),
+        ):
+            try:
+                fresh_target = await graph_store.get_document(target_id)
+            except Exception as exc:
+                logger.exception(
+                    "Failed to re-read supersedes target %s; edge not created",
+                    target_id,
+                )
+                result.edges_dropped += 1
+                result.warnings.append(
+                    EdgeWarning(
+                        source=source_id,
+                        target=target_id,
+                        edge_type=planned.edge_type,
+                        reason="supersede_target_read_failed",
+                        detail=str(exc),
+                    )
+                )
+                if planned.repair_group in groups_with_removals:
+                    withheld_groups.add(planned.repair_group)
+                return
+            if fresh_target is None:
+                result.edges_dropped += 1
+                result.warnings.append(
+                    EdgeWarning(
+                        source=source_id,
+                        target=target_id,
+                        edge_type=planned.edge_type,
+                        reason="supersede_target_missing",
+                        detail=f"Cannot supersede document {target_id}: no such document",
+                    )
+                )
+                if planned.repair_group in groups_with_removals:
+                    withheld_groups.add(planned.repair_group)
+                return
+            try:
+                transition = lifecycle_service.prepare_supersede(
+                    fresh_target,
+                    source_id,
+                    rationale=planned.evidence,
+                    rationale_kind=rationale_kind,
+                )
+            except (SupersedeTargetNotActiveError, ReservedTransitionError) as exc:
+                # A lenient table can land in the reserved state.
+                # Otherwise this is a race with another writer.
+                logger.warning(
+                    "Supersedes edge %s -> %s not created: %s",
+                    source_id,
+                    target_id,
+                    exc.message,
+                )
+                result.edges_dropped += 1
+                result.warnings.append(
+                    EdgeWarning(
+                        source=source_id,
+                        target=target_id,
+                        edge_type=planned.edge_type,
+                        reason="reserved_transition"
+                        if isinstance(exc, ReservedTransitionError)
+                        else "supersede_target_not_transitionable",
+                        detail=exc.message,
+                    )
+                )
+                if planned.repair_group in groups_with_removals:
+                    withheld_groups.add(planned.repair_group)
+                return
+
+            to_state = transition.predecessor_updates["lifecycle_status"]
+            try:
+                await graph_store.supersede_atomic(
+                    target_id,
+                    transition.predecessor_updates,
+                    transition.edge,
+                    **_replacing(planned.repair_group),
+                )
+            except NaturalKeyConflict:
+                # The edge already exists but the target still needs
+                # the transition -- the state a pre-transactional
+                # failure stranded, or a re-ingest of a pair the
+                # planner could not resolve against existing edges.
+                # Converge the transition alone. No warning and no
+                # counter: the strand was reported when it was
+                # created, and the edge is not newly minted.
+                logger.warning(
+                    "Supersedes edge %s -> %s already exists; converging the "
+                    "target's outstanding transition to '%s'",
+                    source_id,
+                    target_id,
+                    to_state,
+                )
+                try:
+                    await graph_store.update_document(target_id, transition.predecessor_updates)
+                except Exception as exc:
+                    logger.warning(
+                        "Supersedes edge exists but converging target %s to '%s' failed: %s",
+                        target_id,
+                        to_state,
+                        exc,
+                    )
+                    result.warnings.append(
+                        EdgeWarning(
+                            source=source_id,
+                            target=target_id,
+                            edge_type=planned.edge_type,
+                            reason="lifecycle_transition_failed",
+                            detail=str(exc),
+                        )
+                    )
+                    return
+                await _sync_chunk_lifecycle(source_id, target_id, planned.edge_type, to_state)
+                return
+            except Exception as exc:
+                logger.exception(
+                    "Failed to settle supersedes edge %s -> %s",
+                    source_id,
+                    target_id,
+                )
+                result.edges_dropped += 1
+                result.warnings.append(
+                    EdgeWarning(
+                        source=source_id,
+                        target=target_id,
+                        edge_type=planned.edge_type,
+                        reason="edge_creation_failed",
+                        detail=str(exc),
+                    )
+                )
+                if planned.repair_group in groups_with_removals:
+                    withheld_groups.add(planned.repair_group)
+                return
+
+            await _note_removed(planned.repair_group)
+            key = planned.edge_type
+            result.edges_created[key] = result.edges_created.get(key, 0) + 1
+            result.successors.add(source_id)
+            await _sync_chunk_lifecycle(source_id, target_id, planned.edge_type, to_state)
+
     # Pass 3 -- adds, written before the removals they replace. A repair
     # group whose replacement fails at write time joins the withheld set
     # below, so the removal pass never commits a removal whose
@@ -1239,149 +1392,7 @@ async def _execute_plan(
             and planned.edge_type == EdgeType.SUPERSEDES
             and entry.supersede_to_state is not None
         ):
-            # A supersession with a transition to write commits both
-            # halves in one transaction, under the per-predecessor lock
-            # the lifecycle and ingest surfaces also take (CAS-ADR-038),
-            # against a fresh read of the target. The settlement read
-            # above is advisory -- it exists so the withheld-group
-            # computation can run before anything is written -- and the
-            # lock plus re-read is what makes the decision authoritative.
-            async with lock_manager.lock(target_id):
-                try:
-                    fresh_target = await graph_store.get_document(target_id)
-                except Exception as exc:
-                    logger.exception(
-                        "Failed to re-read supersedes target %s; edge not created",
-                        target_id,
-                    )
-                    result.edges_dropped += 1
-                    result.warnings.append(
-                        EdgeWarning(
-                            source=source_id,
-                            target=target_id,
-                            edge_type=planned.edge_type,
-                            reason="supersede_target_read_failed",
-                            detail=str(exc),
-                        )
-                    )
-                    if planned.repair_group in groups_with_removals:
-                        withheld_groups.add(planned.repair_group)
-                    continue
-                if fresh_target is None:
-                    result.edges_dropped += 1
-                    result.warnings.append(
-                        EdgeWarning(
-                            source=source_id,
-                            target=target_id,
-                            edge_type=planned.edge_type,
-                            reason="supersede_target_missing",
-                            detail=f"Cannot supersede document {target_id}: no such document",
-                        )
-                    )
-                    if planned.repair_group in groups_with_removals:
-                        withheld_groups.add(planned.repair_group)
-                    continue
-                try:
-                    transition = lifecycle_service.prepare_supersede(
-                        fresh_target,
-                        source_id,
-                        rationale=planned.evidence,
-                        rationale_kind=rationale_kind,
-                    )
-                except (SupersedeTargetNotActiveError, ReservedTransitionError) as exc:
-                    # A lenient table can land in the reserved state.
-                    # Otherwise this is a race with another writer.
-                    logger.warning(
-                        "Supersedes edge %s -> %s not created: %s",
-                        source_id,
-                        target_id,
-                        exc.message,
-                    )
-                    result.edges_dropped += 1
-                    result.warnings.append(
-                        EdgeWarning(
-                            source=source_id,
-                            target=target_id,
-                            edge_type=planned.edge_type,
-                            reason="reserved_transition"
-                            if isinstance(exc, ReservedTransitionError)
-                            else "supersede_target_not_transitionable",
-                            detail=exc.message,
-                        )
-                    )
-                    if planned.repair_group in groups_with_removals:
-                        withheld_groups.add(planned.repair_group)
-                    continue
-
-                to_state = transition.predecessor_updates["lifecycle_status"]
-                try:
-                    await graph_store.supersede_atomic(
-                        target_id,
-                        transition.predecessor_updates,
-                        transition.edge,
-                        **_replacing(planned.repair_group),
-                    )
-                except NaturalKeyConflict:
-                    # The edge already exists but the target still needs
-                    # the transition -- the state a pre-transactional
-                    # failure stranded, or a re-ingest of a pair the
-                    # planner could not resolve against existing edges.
-                    # Converge the transition alone. No warning and no
-                    # counter: the strand was reported when it was
-                    # created, and the edge is not newly minted.
-                    logger.warning(
-                        "Supersedes edge %s -> %s already exists; converging the "
-                        "target's outstanding transition to '%s'",
-                        source_id,
-                        target_id,
-                        to_state,
-                    )
-                    try:
-                        await graph_store.update_document(target_id, transition.predecessor_updates)
-                    except Exception as exc:
-                        logger.warning(
-                            "Supersedes edge exists but converging target %s to '%s' failed: %s",
-                            target_id,
-                            to_state,
-                            exc,
-                        )
-                        result.warnings.append(
-                            EdgeWarning(
-                                source=source_id,
-                                target=target_id,
-                                edge_type=planned.edge_type,
-                                reason="lifecycle_transition_failed",
-                                detail=str(exc),
-                            )
-                        )
-                        continue
-                    await _sync_chunk_lifecycle(source_id, target_id, planned.edge_type, to_state)
-                    continue
-                except Exception as exc:
-                    logger.exception(
-                        "Failed to settle supersedes edge %s -> %s",
-                        source_id,
-                        target_id,
-                    )
-                    result.edges_dropped += 1
-                    result.warnings.append(
-                        EdgeWarning(
-                            source=source_id,
-                            target=target_id,
-                            edge_type=planned.edge_type,
-                            reason="edge_creation_failed",
-                            detail=str(exc),
-                        )
-                    )
-                    if planned.repair_group in groups_with_removals:
-                        withheld_groups.add(planned.repair_group)
-                    continue
-
-                await _note_removed(planned.repair_group)
-                key = planned.edge_type
-                result.edges_created[key] = result.edges_created.get(key, 0) + 1
-                result.successors.add(source_id)
-                await _sync_chunk_lifecycle(source_id, target_id, planned.edge_type, to_state)
+            await _commit_supersession(entry, rationale_kind)
             continue
 
         try:

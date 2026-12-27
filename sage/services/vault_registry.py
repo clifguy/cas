@@ -290,8 +290,8 @@ class VaultRegistryService:
         first so a concurrent lister that also hit the error path gets ``None``
         and does not double-close.
 
-        A vault on which ``migrate_vault``, an ingest or a recompute call is
-        running is left in place: the call raises ``VaultMigrationInFlightError``
+        A migration, ingest, restore, recompute, lifecycle or metadata update
+        keeps the vault installed. Eviction raises ``VaultMigrationInFlightError``
         or ``PipelineWorkInFlightError`` before the pop, with no await between
         the check and the pop, so the running call keeps the storage it writes
         through and a later listing or reload completes the eviction.

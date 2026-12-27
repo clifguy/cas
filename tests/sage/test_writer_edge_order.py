@@ -6,14 +6,16 @@ foreign keys take a light lock on both documents after the edge row is written.
 """
 
 import asyncio
+import random
 from datetime import datetime, timezone
+from unittest.mock import AsyncMock
 from uuid import uuid4
 
 import pytest
 from psycopg import AsyncConnection
 
 from sage.adapters.content_store_postgres import PostgresContentStore
-from sage.adapters.interfaces import Chunk, NaturalKeyConflict
+from sage.adapters.interfaces import Chunk, DocumentSurface, NaturalKeyConflict
 from sage.models.coverage import CoverageDimension
 from sage.models.schemas import BulkLinkRequest, SetLifecycleRequest
 from tests.helpers.writer_schedules import Seam, blocked_on, outcome
@@ -388,3 +390,209 @@ async def test_reference_does_not_wait_for_a_filter_sync(
         await graph_store.insert_edge(reference)
     assert await outcome(writer) is None
     assert await graph_store.get_edge(reference.id) == reference
+
+
+_WRITERS = ("index", "upsert", "remove surface", "edit", "structure", "remove")
+
+
+def _rewrite(content, doc, writer):
+    match writer:
+        case "index":
+            return content.index_chunks(
+                doc, [Chunk(document_id=doc, heading_path="h", content="new")]
+            )
+        case "upsert":
+            return content.upsert_document_surface(DocumentSurface(doc, "new", ""))
+        case "remove surface":
+            return content.remove_document_surface(doc)
+        case "edit":
+            return content.update_document_surface_text(doc, "new", "")
+        case "structure":
+            return content.update_indexed_structure(doc, [("h", "new")])
+        case "remove":
+            return content.remove_document(doc)
+        case "rebuild" | "backfill":
+            return content.migrate_indexed_structure([(doc, "h", "derived")])
+        case _:
+            raise AssertionError(writer)
+
+
+@pytest.fixture
+async def indexed(graph_store, endpoints):
+    content = PostgresContentStore(graph_store._pool)
+    doc = endpoints[1].id
+    attempt = await content.begin_processing_attempt(doc)
+    dims = {
+        name: CoverageDimension()
+        for name in ("projection", "keyword_indexing", "passage_embeddings")
+    }
+    assert await content.publish_processing(
+        doc,
+        attempt,
+        dims,
+        chunks=[Chunk(document_id=doc, heading_path="h", content="old")],
+        surface=DocumentSurface(doc, "old", ""),
+    )
+    return content, doc, attempt
+
+
+@pytest.mark.parametrize("writer", [*_WRITERS, "backfill", "rebuild"])
+async def test_reference_does_not_wait_for_a_writer_of_derived_text(
+    graph_store, indexed, endpoints, writer, monkeypatch
+):
+    content, doc, _ = indexed
+    if writer == "rebuild":
+        monkeypatch.setattr(content, "_vector_is_current", AsyncMock(return_value=False))
+    seam = Seam(
+        monkeypatch,
+        content,
+        "_report_title_not_embedded" if writer == "edit" else "_invalidate_processing",
+        after=True,
+    )
+    link = edge_between(endpoints, "references")
+    async with seam.holding(_rewrite(content, doc, writer)) as writing:
+        async with asyncio.timeout(2):
+            assert await graph_store.insert_edge(link) == (link, True)
+    await writing
+    assert await graph_store.get_edge(link.id) == link
+
+
+@pytest.mark.parametrize("writer", _WRITERS)
+@pytest.mark.parametrize("migration_first", [False, True])
+async def test_a_migration_and_a_write_of_one_document_keep_both_changes(
+    graph_store, indexed, writer, migration_first, monkeypatch
+):
+    content, doc, attempt = indexed
+    # Hold the first read before its coverage write. A second unlocked read
+    # would calculate the same attempt and lose one invalidation.
+    seam = Seam(
+        monkeypatch,
+        AsyncConnection,
+        "execute",
+        **_statement("SELECT processing_coverage FROM documents WHERE id", after=True),
+    )
+    first, second = ("rebuild", writer) if migration_first else (writer, "rebuild")
+    monkeypatch.setattr(content, "_vector_is_current", AsyncMock(return_value=False))
+    async with seam.holding(_rewrite(content, doc, first)) as leading:
+        following = asyncio.create_task(_rewrite(content, doc, second))
+        await blocked_on(graph_store, seam.backend_pid, following)
+    await leading
+    await following
+    coverage, chunks, _ = await content.read_processing_artifacts(doc)
+    assert coverage.attempt == attempt + 2
+    assert [c.content for c in chunks] == (
+        [] if writer == "remove" else ["new" if writer == "index" else "old"]
+    )
+    if chunks:
+        expected = "new" if writer == "structure" else "derived"
+        if writer == "index" and migration_first:
+            expected = None
+        assert chunks[0].indexed_structure == expected
+    async with graph_store._pool.connection() as conn:
+        rows = await conn.execute(
+            "SELECT matchable FROM document_surface WHERE document_id = %s", (doc,)
+        )
+        assert await rows.fetchall() == (
+            []
+            if writer in ("remove", "remove surface")
+            else [("new" if writer in ("edit", "upsert") else "old",)]
+        )
+
+
+async def _passages(graph_store, count):
+    docs = [_make_doc(f"{i:08x}_passage") for i in range(count)]
+    for doc in docs:
+        await graph_store.insert_document(doc)
+    async with graph_store._pool.connection() as conn, conn.cursor() as cur:
+        await cur.executemany(
+            "INSERT INTO chunks (document_id, heading_path, content, chunk_index) "
+            "VALUES (%s, 'h', 'text', 0)",
+            [(doc.id,) for doc in docs],
+        )
+    return docs
+
+
+async def test_seeded_migrations_and_reference_links_do_not_deadlock(graph_store, monkeypatch):
+    docs = await _passages(graph_store, 30)
+    content = PostgresContentStore(graph_store._pool)
+    derived = [(doc.id, "h", "derived") for doc in docs]
+    deadlocks = []
+    for seed in range(20):
+        rng = random.Random(seed)
+        async with graph_store._pool.connection() as conn:
+            await conn.execute("DELETE FROM edges")
+            await conn.execute("UPDATE chunks SET indexed_structure = NULL")
+        pairs = rng.sample([(a, b) for a in docs for b in docs if a != b], 60)
+        links = [_edge(a, b, "references") for a, b in pairs]
+        with monkeypatch.context() as patch:
+            seam = Seam(
+                patch,
+                content,
+                "_invalidate_processing",
+                after=True,
+                when=lambda conn, doc, dims: doc == docs[14].id,
+            )
+            async with seam.holding(content.migrate_indexed_structure(derived)) as migration:
+                linking = asyncio.gather(
+                    *(graph_store.insert_edge(link) for link in links), return_exceptions=True
+                )
+                await asyncio.wait({linking}, timeout=0.05)
+            results = [await outcome(migration), *await linking]
+        errors = [r for r in results if isinstance(r, BaseException)]
+        if errors:
+            assert all(getattr(e, "sqlstate", None) == "40P01" for e in errors), errors
+            deadlocks.append(seed)
+        else:
+            assert results == [30, *((link, True) for link in links)]
+    assert not deadlocks, (len(deadlocks), deadlocks)
+
+
+@pytest.mark.parametrize("third", [False, True])
+async def test_seeded_migrations_and_supersessions_do_not_deadlock(graph_store, monkeypatch, third):
+    """A control on the row lock itself.
+
+    These overlaps do not deadlock at the stronger lock strength either. They
+    fail when the migration stops locking each document's row.
+    """
+    content = PostgresContentStore(graph_store._pool)
+    docs = await _passages(graph_store, 60)
+    for seed in range(20):
+        group = docs[seed * 3 : seed * 3 + 3]
+        if third:
+            # Both contenders queue on the same first document.
+            a = group[0]
+            b, c = random.Random(seed).sample(group[1:], 2)
+        else:
+            a, b, c = random.Random(seed).sample(group, 3)
+        link = _edge(a, b, "supersedes")
+        derived = [(doc.id, "h", "derived") for doc in group]
+        with monkeypatch.context() as patch:
+            seam = Seam(
+                patch,
+                content,
+                "_invalidate_processing",
+                after=True,
+                when=lambda conn, doc, dims: doc == min(a.id, b.id),
+            )
+            async with seam.holding(content.migrate_indexed_structure(derived)) as migration:
+                linking = asyncio.create_task(graph_store.insert_edge(link))
+                await blocked_on(graph_store, seam.backend_pid, linking)
+                if third:
+                    async with graph_store._pool.connection() as observer:
+                        rows = await observer.execute(
+                            "SELECT pid FROM pg_locks WHERE NOT granted "
+                            "AND %s = ANY(pg_blocking_pids(pid))",
+                            (seam.backend_pid,),
+                        )
+                        (link_pid,) = await rows.fetchone()
+                    waiting = asyncio.create_task(
+                        graph_store.insert_edge(_edge(c, a, "supersedes"))
+                    )
+                    await blocked_on(graph_store, link_pid, waiting)
+            results = [await outcome(migration), await outcome(linking)]
+            if third:
+                results.append(await outcome(waiting))
+            _refuse_deadlock(*results)
+            assert results[:2] == [3, (link, True)]
+            if third:
+                assert results[2][1], results
