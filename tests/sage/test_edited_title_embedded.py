@@ -117,20 +117,21 @@ async def test_the_production_services_embed_an_edited_title(
 @pytest.mark.parametrize("case", ["same", "project", "gap", "preview"])
 async def test_an_edit_that_leaves_the_text_unchanged_sends_nothing(vault, case):
     doc = await _ready(vault)
-    if case == "gap":
+    if case != "same":
         await _retitle(vault, doc.id, "Beta")
         assert await _gaps(vault, doc.id) == [TITLE_GAP]
     fields = {
         "same": {"title": doc.title},
         "project": {"project": "next"},
         "gap": {"title": "Beta"},
-        "preview": {"title": "Beta", "dry_run": True},
+        "preview": {"title": "Gamma", "dry_run": True},
     }
     ledger = await _ledger(vault, doc.id)
-    await _edit(_service(vault, control=True), doc.id, **fields[case])
+    async with asyncio.timeout(LIMIT):
+        await _edit(_service(vault, control=True), doc.id, **fields[case])
     assert vault.embedder.embedded == []
     assert await _ledger(vault, doc.id) == ledger
-    assert await _title_embedded(vault, doc.id) == (case != "gap")
+    assert await _title_embedded(vault, doc.id) == (case == "same")
 
 
 @pytest.mark.parametrize("case", ["error", "spent", "long", "recording", "provider", "scope"])
@@ -179,6 +180,8 @@ async def test_an_edit_during_processing_leaves_the_title_to_the_run(vault, monk
             # If the edit took the model, give the resumed job its turn too.
             if not edit.done():
                 await _idle(vault, key)
+                model.release.set()
+                await edit
             assert edit.done()
             assert TITLE_GAP in (await edit).processing_coverage.passage_embeddings.limitations
         finally:

@@ -1,6 +1,7 @@
 """Metadata update logic for the update_metadata endpoint (BH-005, BH-006)."""
 
 import re
+from collections.abc import Awaitable
 from datetime import datetime, timezone
 from typing import Annotated, Callable, NamedTuple
 
@@ -22,6 +23,7 @@ from sage.api.errors import (
     Tier3UnsetConflictError,
 )
 from sage.config import VaultConfig
+from sage.models.coverage import ProcessingCoverage
 from sage.models.enums import LIGHT_DEFAULT_THRESHOLD, ResponseMode
 from sage.models.schemas import (
     BulkMetadataItemResult,
@@ -51,6 +53,7 @@ from sage.services.deprecations import (
     with_item_coverage_warnings,
 )
 from sage.services.document_surface import (
+    compose_document_surface,
     index_follows_a_cancelled_change,
     refresh_derived_retrieval_text,
     settle_search_index,
@@ -171,11 +174,14 @@ class MetadataService:
         lock_manager: DocumentLockManager,
         config: VaultConfig,
         content_store: ContentStore | None = None,
+        embed_edited_title: Callable[[str, int], Awaitable[ProcessingCoverage | None]]
+        | None = None,
     ) -> None:
         self._store = graph_store
         self._locks = lock_manager
         self._config = config
         self._content = content_store
+        self._embed_edited_title = embed_edited_title
 
     async def _update_metadata(
         self,
@@ -378,6 +384,13 @@ class MetadataService:
                         changes=changes if changes else None,
                     )
 
+                original = (
+                    compose_document_surface(document_id, doc).matchable
+                    if self._embed_edited_title is not None
+                    and self._content is not None
+                    and ("title" in updates or "tags" in updates)
+                    else None
+                )
                 # Mark metadata as confirmed on every update_metadata call,
                 # even with an empty body (pure confirmation without edits).
                 updates["metadata_confirmed"] = True
@@ -433,7 +446,18 @@ class MetadataService:
                 doc = await self._store.get_document(document_id)
                 if doc is None:
                     raise DocumentNotFoundError(document_id)
-                return UpdateMetadataResponse(document=doc, dry_run=False)
+
+        # Wait outside the lock. Only coverage can come from the second
+        # snapshot, even if another edit landed while the model ran.
+        if (
+            self._embed_edited_title is not None
+            and original is not None
+            and original != compose_document_surface(document_id, doc).matchable
+        ):
+            coverage = await self._embed_edited_title(document_id, doc.processing_coverage.attempt)
+            if coverage is not None:
+                doc = doc.model_copy(update={"processing_coverage": coverage})
+        return UpdateMetadataResponse(document=doc, dry_run=False)
 
     async def bulk_update_metadata(
         self,

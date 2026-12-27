@@ -86,15 +86,23 @@ still active, the same transaction records `abstraction_interrupted` and its cau
 The superseded worker publishes nothing under the old attempt. If the source is
 unchanged and nothing newer owns the document, it admits the document again and
 continues from the stored checkpoint, keeping its claim; otherwise it releases the
-claim, and startup recovery takes up whatever is still interrupted. Metadata changes preserve source and selected passage scope. A changed title or tags
-are reported on `passage_embeddings` as `document_title_not_embedded`, because no vector
-was made from the new text; when the edit lands while an ingest or a recompute writes the
-abstract, the resumed run embeds it within the document's existing budget. Rewriting derived
+claim, and startup recovery takes up whatever is still interrupted.
+
+Metadata changes preserve source and selected passage scope. A change to the
+title or tags records `document_title_not_embedded` on `passage_embeddings`.
+The edit waits for an embedding and clears the gap after publishing the vector.
+A failure between the two writes can leave the gap reported until recomputation.
+An active ingest or full recompute handles the title on resume. An abstract-only
+run does not. A migration can also supersede a waiting edit. Recordings and
+older documents without recorded settings, mismatched allowances or tokenizers,
+oversized inputs and spent budgets can all leave the gap in place.
+Rewriting derived
 keyword text invalidates published keyword evidence; rewriting a document surface
 invalidates its published abstraction evidence. Unsupported producer facts stay unknown.
 
-A metadata mutation captures its final document after derived-text maintenance,
-inside the document lock. Each bulk item retains its own response snapshot.
+A metadata mutation captures its document after derived-text maintenance
+under the document lock. After embedding, only coverage comes from a second
+read under the lock. Each bulk item retains its own values and version token.
 A preview keeps current evidence because it does not rewrite served artifacts.
 
 Recovery selects pending documents solely from existing `pipeline_status`.

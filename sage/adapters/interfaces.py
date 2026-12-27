@@ -552,15 +552,10 @@ class ContentStore(ABC):
     ) -> bool:
         """Rewrite a document-level row's text, leaving its vector in place.
 
-        The counterpart of ``update_chunk_metadata`` for the document surface:
-        a metadata edit changes what the document says it is, so the keyword
-        halves must be recomposed, but nothing about the edit warrants
-        re-embedding a corpus. The stored vector therefore keeps describing the
-        text as it read when the document was last indexed -- the same posture
-        passages already have, where a metadata edit never re-embeds either.
-        A matchable text that changed has no vector made from it, so the same
-        write records ``document_title_not_embedded`` in the document's
-        ``passage_embeddings`` coverage, until processing embeds the new text.
+        When authored text changes, exclude the old vector from semantic
+        matching and record ``document_title_not_embedded`` in the document's
+        ``passage_embeddings`` coverage. The edit can then publish a new
+        vector and clear the gap without re-embedding passages.
 
         Returns whether a row was updated; false when the document has no
         document-level row.

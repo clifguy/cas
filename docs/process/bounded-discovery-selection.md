@@ -303,8 +303,12 @@ authored provenance and excluded from independent semantic admission until expli
 reprocessing establishes it. Reabstracting updates derived orientation without
 spending another document-vector inference allowance. Metadata changes to authored
 title/tag inputs retain the old vector but quarantine its independent admission, and
-the same write reports `document_title_not_embedded`. The edit calls no model:
-`recompute_pipeline` embeds the new text and clears the report. Orientation-only
+the same write reports `document_title_not_embedded`. The edit waits for the model
+outside the document lock and charges the changed text to the recorded allowance.
+It publishes only for the same processing attempt and authored text. Unchanged
+text costs nothing. A failed or refused call leaves the edit in place.
+`recompute_pipeline` can fill the gap. A changed scope or an exhausted allowance
+may require a `reprocessing_decision`. Orientation-only
 changes preserve established authored provenance.
 Unchanged recomputation reuses the established document vector without another
 provider call. Replacement retains old vectors for orientation but requires matching

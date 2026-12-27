@@ -1109,7 +1109,6 @@ async def initialize_services(
         if auxiliary_section != config.edge_type_registry:
             config = config.model_copy(update={"edge_type_registry": auxiliary_section})
         lifecycle_service = LifecycleService(graph_store, lock_manager, config, content_store)
-        metadata_service = MetadataService(graph_store, lock_manager, config, content_store)
         documents_service = DocumentsService(graph_store, config)
         # GraphOpsService is constructed before IngestionService so the
         # ingestion pipeline can run identifier_mention inference (which writes
@@ -1125,6 +1124,9 @@ async def initialize_services(
             source_adapters=source_adapters,
             lifecycle_service=lifecycle_service,
             graph_ops_service=graph_ops_service,
+        )
+        metadata_service = MetadataService(
+            graph_store, lock_manager, config, content_store, ingestion_service.embed_edited_title
         )
         retrieval_service = RetrievalService(
             graph_store=graph_store,
