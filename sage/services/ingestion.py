@@ -946,11 +946,6 @@ class IngestionService:
         self._migration_started_at: datetime | None = None
         self._ingests_running = 0
 
-        # Calls holding this vault's services: a batch for its whole run, and a
-        # call inside ``_claim_until_queued``. Read only by
-        # ``refuse_replacement``; ``exclude_pipeline_work`` does not read it.
-        self._service_holds = 0
-
         # In-memory abstraction work queue drained by a single per-vault worker.
         # The queue is created lazily on first enqueue (so it binds to the
         # running loop) and is NOT itself durable: durability comes from the
@@ -1034,17 +1029,15 @@ class IngestionService:
         if self._service_holds:
             raise PipelineWorkInFlightError(self._config.vault.id)
 
+    @property
+    def _service_holds(self) -> int:
+        return self._locks.service_holds
+
     @contextlib.contextmanager
     def hold_services(self) -> Iterator[None]:
-        """Keep this vault's services from being replaced until the block ends.
-
-        Refuses nothing itself, and never awaits.
-        """
-        self._service_holds += 1
-        try:
+        """Keep this vault installed through the shared document lock manager."""
+        with self._locks.hold_services():
             yield
-        finally:
-            self._service_holds -= 1
 
     @contextlib.contextmanager
     def exclude_pipeline_work(self) -> Iterator[None]:

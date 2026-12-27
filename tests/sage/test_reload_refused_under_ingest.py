@@ -310,9 +310,7 @@ async def test_an_ingest_that_starts_after_the_config_commit_defers_the_reload(
     assert not isinstance(result, BaseException), result
     assert response.status == "updated"
     assert config_writes == ["test_vault"]
-    assert response.warnings == [
-        "stored; call reload_vault when the running ingest or recompute call returns"
-    ]
+    assert response.warnings == ["stored; call reload_vault when the running call returns"]
     assert vaults["test_vault"] is old
     await service.reload_vault("test_vault")
     assert vaults["test_vault"].config.vault.name == "Renamed"

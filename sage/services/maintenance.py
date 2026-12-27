@@ -1802,112 +1802,57 @@ class MaintenanceService:
         generator body (Python's async generators defer body execution
         until the first ``__anext__()``).
         """
-        async with self._reabstract_lock:
-            # A streaming caller suspends between the checks above and this body.
-            ingestion.refuse_during_migration()
-            self._reabstract_started_at = datetime.now(timezone.utc)
-            try:
-                all_docs = await self._graph_store.list_all_documents()
-                skipped = [
-                    d
-                    for d in all_docs
-                    if d.pipeline_status == PipelineStatus.ABSTRACTION_SKIPPED.value
-                ]
-                pdf_skipped = [d for d in skipped if not include_pdf and d.source_type == "pdf"]
-                candidates = [d for d in skipped if include_pdf or d.source_type != "pdf"]
-                # A document whose recorded coverage says its projection holds
-                # no readable text has nothing to abstract, and a dispatch for
-                # it can only be refused. It is reported apart, never
-                # dispatched, so it does not recur as a failure on every pass.
-                # The mark is honoured only while the document holds no
-                # passages: a re-projection that settles here without
-                # republishing abstraction evidence can leave an earlier mark
-                # on a document that has since gained text.
-                unreadable: list[Document] = []
-                worklist: list[Document] = []
-                for doc in candidates:
-                    if has_empty_readable_projection(
-                        doc.processing_coverage
-                    ) and not await self._content_store.has_chunks(doc.id):
-                        unreadable.append(doc)
-                    else:
-                        worklist.append(doc)
+        with ingestion.hold_services():
+            async with self._reabstract_lock:
+                # A streaming caller suspends between the checks above and this body.
+                ingestion.refuse_during_migration()
+                self._reabstract_started_at = datetime.now(timezone.utc)
+                try:
+                    all_docs = await self._graph_store.list_all_documents()
+                    skipped = [
+                        d
+                        for d in all_docs
+                        if d.pipeline_status == PipelineStatus.ABSTRACTION_SKIPPED.value
+                    ]
+                    pdf_skipped = [d for d in skipped if not include_pdf and d.source_type == "pdf"]
+                    candidates = [d for d in skipped if include_pdf or d.source_type != "pdf"]
+                    # A document whose recorded coverage says its projection holds
+                    # no readable text has nothing to abstract, and a dispatch for
+                    # it can only be refused. It is reported apart, never
+                    # dispatched, so it does not recur as a failure on every pass.
+                    # The mark is honoured only while the document holds no
+                    # passages: a re-projection that settles here without
+                    # republishing abstraction evidence can leave an earlier mark
+                    # on a document that has since gained text.
+                    unreadable: list[Document] = []
+                    worklist: list[Document] = []
+                    for doc in candidates:
+                        if has_empty_readable_projection(
+                            doc.processing_coverage
+                        ) and not await self._content_store.has_chunks(doc.id):
+                            unreadable.append(doc)
+                        else:
+                            worklist.append(doc)
 
-                # Total document count for the progress counter: documents
-                # reported without dispatch plus the dispatchable worklist.
-                # Constant across all events in this stream.
-                total = len(pdf_skipped) + len(unreadable) + len(worklist)
-                processed = 0
-                entries: list[ReabstractReportEntry] = []
-                reabstracted = 0
-                failed = 0
+                    # Total document count for the progress counter: documents
+                    # reported without dispatch plus the dispatchable worklist.
+                    # Constant across all events in this stream.
+                    total = len(pdf_skipped) + len(unreadable) + len(worklist)
+                    processed = 0
+                    entries: list[ReabstractReportEntry] = []
+                    reabstracted = 0
+                    failed = 0
 
-                # PDFs first: each surfaces as a single ``skipped`` event
-                # (no dispatch, no wait). Aggregator order preserves the
-                # earlier behavior in which PDF entries lead the
-                # report.
-                for doc in pdf_skipped:
-                    entry = ReabstractReportEntry(
-                        document_id=doc.id,
-                        outcome=ReabstractOutcome.SKIPPED_PDF,
-                    )
-                    entries.append(entry)
-                    processed += 1
-                    yield ReabstractProgressEvent(
-                        event_type="progress",
-                        processed=processed,
-                        total=total,
-                        current_document_id=doc.id,
-                        current_title=doc.title,
-                        status="skipped",
-                        outcome=ReabstractOutcome.SKIPPED_PDF,
-                    )
-
-                for doc in unreadable:
-                    entries.append(
-                        ReabstractReportEntry(
+                    # PDFs first: each surfaces as a single ``skipped`` event
+                    # (no dispatch, no wait). Aggregator order preserves the
+                    # earlier behavior in which PDF entries lead the
+                    # report.
+                    for doc in pdf_skipped:
+                        entry = ReabstractReportEntry(
                             document_id=doc.id,
-                            outcome=ReabstractOutcome.NO_READABLE_TEXT,
+                            outcome=ReabstractOutcome.SKIPPED_PDF,
                         )
-                    )
-                    processed += 1
-                    yield ReabstractProgressEvent(
-                        event_type="progress",
-                        processed=processed,
-                        total=total,
-                        current_document_id=doc.id,
-                        current_title=doc.title,
-                        status="skipped",
-                        outcome=ReabstractOutcome.NO_READABLE_TEXT,
-                    )
-
-                for doc in worklist:
-                    # ``started`` event: processed counts terminal events
-                    # only, so a started event leaves it unchanged.
-                    yield ReabstractProgressEvent(
-                        event_type="progress",
-                        processed=processed,
-                        total=total,
-                        current_document_id=doc.id,
-                        current_title=doc.title,
-                        status="started",
-                    )
-
-                    doc_started = datetime.now(timezone.utc)
-                    try:
-                        await ingestion.reabstract(doc.id)
-                    except Exception as exc:
-                        elapsed = (datetime.now(timezone.utc) - doc_started).total_seconds()
-                        error_message = f"dispatch failed: {exc!r}"
-                        entries.append(
-                            ReabstractReportEntry(
-                                document_id=doc.id,
-                                outcome=ReabstractOutcome.DISPATCH_FAILED,
-                                error_message=error_message,
-                                elapsed_seconds=elapsed,
-                            )
-                        )
-                        failed += 1
+                        entries.append(entry)
                         processed += 1
                         yield ReabstractProgressEvent(
                             event_type="progress",
@@ -1915,79 +1860,137 @@ class MaintenanceService:
                             total=total,
                             current_document_id=doc.id,
                             current_title=doc.title,
-                            status="failed",
-                            outcome=ReabstractOutcome.DISPATCH_FAILED,
-                            error=error_message,
-                            elapsed_seconds=elapsed,
+                            status="skipped",
+                            outcome=ReabstractOutcome.SKIPPED_PDF,
                         )
-                        continue
 
-                    status = await self._wait_for_terminal(doc.id)
-                    elapsed = (datetime.now(timezone.utc) - doc_started).total_seconds()
-                    if status == PipelineStatus.ABSTRACTION_COMPLETE.value:
+                    for doc in unreadable:
                         entries.append(
                             ReabstractReportEntry(
                                 document_id=doc.id,
+                                outcome=ReabstractOutcome.NO_READABLE_TEXT,
+                            )
+                        )
+                        processed += 1
+                        yield ReabstractProgressEvent(
+                            event_type="progress",
+                            processed=processed,
+                            total=total,
+                            current_document_id=doc.id,
+                            current_title=doc.title,
+                            status="skipped",
+                            outcome=ReabstractOutcome.NO_READABLE_TEXT,
+                        )
+
+                    for doc in worklist:
+                        # ``started`` event: processed counts terminal events
+                        # only, so a started event leaves it unchanged.
+                        yield ReabstractProgressEvent(
+                            event_type="progress",
+                            processed=processed,
+                            total=total,
+                            current_document_id=doc.id,
+                            current_title=doc.title,
+                            status="started",
+                        )
+
+                        doc_started = datetime.now(timezone.utc)
+                        try:
+                            await ingestion.reabstract(doc.id)
+                        except Exception as exc:
+                            elapsed = (datetime.now(timezone.utc) - doc_started).total_seconds()
+                            error_message = f"dispatch failed: {exc!r}"
+                            entries.append(
+                                ReabstractReportEntry(
+                                    document_id=doc.id,
+                                    outcome=ReabstractOutcome.DISPATCH_FAILED,
+                                    error_message=error_message,
+                                    elapsed_seconds=elapsed,
+                                )
+                            )
+                            failed += 1
+                            processed += 1
+                            yield ReabstractProgressEvent(
+                                event_type="progress",
+                                processed=processed,
+                                total=total,
+                                current_document_id=doc.id,
+                                current_title=doc.title,
+                                status="failed",
+                                outcome=ReabstractOutcome.DISPATCH_FAILED,
+                                error=error_message,
+                                elapsed_seconds=elapsed,
+                            )
+                            continue
+
+                        status = await self._wait_for_terminal(doc.id)
+                        elapsed = (datetime.now(timezone.utc) - doc_started).total_seconds()
+                        if status == PipelineStatus.ABSTRACTION_COMPLETE.value:
+                            entries.append(
+                                ReabstractReportEntry(
+                                    document_id=doc.id,
+                                    outcome=ReabstractOutcome.SUCCESS,
+                                    elapsed_seconds=elapsed,
+                                )
+                            )
+                            reabstracted += 1
+                            processed += 1
+                            yield ReabstractProgressEvent(
+                                event_type="progress",
+                                processed=processed,
+                                total=total,
+                                current_document_id=doc.id,
+                                current_title=doc.title,
+                                status="completed",
                                 outcome=ReabstractOutcome.SUCCESS,
                                 elapsed_seconds=elapsed,
                             )
-                        )
-                        reabstracted += 1
-                        processed += 1
-                        yield ReabstractProgressEvent(
-                            event_type="progress",
-                            processed=processed,
-                            total=total,
-                            current_document_id=doc.id,
-                            current_title=doc.title,
-                            status="completed",
-                            outcome=ReabstractOutcome.SUCCESS,
-                            elapsed_seconds=elapsed,
-                        )
-                    else:
-                        # Every non-success settles into failed_count, but the
-                        # ways of getting there are different findings and are
-                        # reported apart. A document back at
-                        # abstraction_skipped declined abstraction rather than
-                        # failing at it; a timed-out one was abandoned by the
-                        # waiter and may yet finish; an interrupted one had its
-                        # work stopped or superseded. Reporting any of them
-                        # as an llm_failure attributes a provider failure the
-                        # status does not establish.
-                        outcome, event_status, error_message = _reabstract_failure_report(status)
-                        entries.append(
-                            ReabstractReportEntry(
-                                document_id=doc.id,
+                        else:
+                            # Every non-success settles into failed_count, but the
+                            # ways of getting there are different findings and are
+                            # reported apart. A document back at
+                            # abstraction_skipped declined abstraction rather than
+                            # failing at it; a timed-out one was abandoned by the
+                            # waiter and may yet finish; an interrupted one had its
+                            # work stopped or superseded. Reporting any of them
+                            # as an llm_failure attributes a provider failure the
+                            # status does not establish.
+                            outcome, event_status, error_message = _reabstract_failure_report(
+                                status
+                            )
+                            entries.append(
+                                ReabstractReportEntry(
+                                    document_id=doc.id,
+                                    outcome=outcome,
+                                    error_message=error_message,
+                                    elapsed_seconds=elapsed,
+                                )
+                            )
+                            failed += 1
+                            processed += 1
+                            yield ReabstractProgressEvent(
+                                event_type="progress",
+                                processed=processed,
+                                total=total,
+                                current_document_id=doc.id,
+                                current_title=doc.title,
+                                status=event_status,
                                 outcome=outcome,
-                                error_message=error_message,
+                                error=error_message,
                                 elapsed_seconds=elapsed,
                             )
-                        )
-                        failed += 1
-                        processed += 1
-                        yield ReabstractProgressEvent(
-                            event_type="progress",
-                            processed=processed,
-                            total=total,
-                            current_document_id=doc.id,
-                            current_title=doc.title,
-                            status=event_status,
-                            outcome=outcome,
-                            error=error_message,
-                            elapsed_seconds=elapsed,
-                        )
 
-                yield ReabstractSummaryEvent(
-                    event_type="summary",
-                    vault_id=self._vault_id,
-                    reabstracted_count=reabstracted,
-                    skipped_pdf_count=len(pdf_skipped),
-                    no_readable_text_count=len(unreadable),
-                    failed_count=failed,
-                    entries=entries,
-                )
-            finally:
-                self._reabstract_started_at = None
+                    yield ReabstractSummaryEvent(
+                        event_type="summary",
+                        vault_id=self._vault_id,
+                        reabstracted_count=reabstracted,
+                        skipped_pdf_count=len(pdf_skipped),
+                        no_readable_text_count=len(unreadable),
+                        failed_count=failed,
+                        entries=entries,
+                    )
+                finally:
+                    self._reabstract_started_at = None
 
     async def _wait_for_terminal(self, document_id: str) -> str:
         """Poll the document's pipeline_status until terminal, then return it.

@@ -406,9 +406,7 @@ class VaultConfigService:
             warnings.append("stored; call reload_vault when migrate_vault completes")
         except PipelineWorkInFlightError:
             await close_vault_services(replacement)
-            warnings.append(
-                "stored; call reload_vault when the running ingest or recompute call returns"
-            )
+            warnings.append("stored; call reload_vault when the running call returns")
         except BaseException:
             if not registry.is_installed(vault_id, replacement):
                 await close_vault_services_after_failure(replacement)

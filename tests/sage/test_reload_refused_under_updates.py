@@ -72,7 +72,7 @@ async def test_refused_under_an_update_then_admitted(
 async def test_an_update_that_starts_as_the_services_are_swapped_is_not_cut_off(
     registry,  # noqa: F811
     monkeypatch,
-    operation,  # noqa: F811
+    operation,
 ):
     service, vaults = registry
     v = vaults[VID]
@@ -81,12 +81,16 @@ async def test_an_update_that_starts_as_the_services_are_swapped_is_not_cut_off(
     reload = asyncio.create_task(service.reload_vault(VID))
     try:
         await asyncio.wait_for(build.reached.wait(), LIMIT)
-        seam = Seam(monkeypatch, v.graph_store, "get_document")
-        async with seam.holding(call) as writer:
-            build.release.set()
+        # Queue the swap first. Only the update's synchronous first step
+        # runs before the swap checks whether it can close these stores.
+        build.release.set()
+        writer = asyncio.create_task(call, eager_start=True)
+        try:
             with pytest.raises(PipelineWorkInFlightError):
                 await reload
-        assert (await writer).success_count == 3
+        finally:
+            result = await outcome(writer)
+        assert result.success_count == 3
     finally:
         build.release.set()
         await outcome(reload)

@@ -17,6 +17,7 @@ from sage.api.errors import (
 from sage.maintenance.reabstract_bulk import run_sweep
 from sage.models.enums import PipelineStatus, ReabstractOutcome
 from sage.models.schemas import ReabstractProgressEvent, ReabstractSummaryEvent
+from sage.storage.locks import DocumentLockManager
 from scripts import reabstract_deferred as script
 from tests.sage.test_lifecycle import _id
 from tests.sage.test_reabstract_deferred_service import (
@@ -54,6 +55,7 @@ async def test_dispatch_failure_classification_and_continuation(
     ingestion = SimpleNamespace(
         reabstract=AsyncMock(side_effect=[dispatch_error, {}]),
         refuse_during_migration=lambda: None,
+        hold_services=DocumentLockManager().hold_services,
         is_processing=lambda _id: False,
     )
     if surface != "bulk":

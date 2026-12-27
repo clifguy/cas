@@ -2217,20 +2217,16 @@ def register_sage_tools(
         force: _UPDATE_CONFIG_FORCE = False,
         dry_run: _UPDATE_CONFIG_DRY_RUN = False,
     ) -> dict:
-        """Update vault configuration at the section level. Replace complete sections.
-        Omit any section to preserve it. For edge_type_registry, null is invalid.
-        For other sections, null also preserves the section.
-        Supply entries to replace the set. Empty entries requests removal of all
-        auxiliary types. A vault section must include the current vault.id,
-        which cannot change.
+        """Replace complete vault configuration sections. Omitted sections stay.
+        Null preserves a section except edge_type_registry, where it is invalid.
+        Its entries replace the set. Empty entries remove all auxiliary types.
+        A vault section must include the current vault.id, which cannot change.
 
-        Force permits removing a doc_type or lifecycle state that still has documents.
-        Uses block auxiliary type removal and policy replacement even with force.
-        Stale versions also block writes.
-        A preview reports these findings as warnings. config_version identifies the
-        committed configuration or the stored configuration on a preview.
-        Unique keys take effect before return. tier3_uniqueness_collisions names
-        unenforced entries.
+        Force permits removal of an in-use doc_type or lifecycle state, but cannot
+        override stale versions or change or remove an auxiliary type in use.
+        Previews warn instead. config_version identifies the committed version
+        or, on preview, the stored one. Unique keys apply on return except
+        those listed in tier3_uniqueness_collisions.
 
         Error modes:
         - ``invalid_vault_id`` (400)
@@ -2241,7 +2237,9 @@ def register_sage_tools(
         - ``edge_type_policy_change_refused`` (409): replacing its policy while in use
         - ``destructive_config_change`` (409): in-use doc_type or state needs force
         - ``tier3_unique_activation_blocked`` (409): unique_keys collision
-        - ``vault_migration_in_flight``, ``pipeline_work_in_flight`` (409): preview still answers
+        - ``vault_migration_in_flight``, ``pipeline_work_in_flight`` (409): a migration, ingest,
+          recompute, restore, ``update_lifecycles``, ``update_metadata`` or
+          ``recompute_deferred_vault_abstracts`` runs. A preview still answers.
         """
         from sage.services.vault_config import config_update_request_refusal
 
@@ -3023,34 +3021,24 @@ def register_sage_tools(
 
     @mcp.tool(name="reload_vault", annotations=WRITE_DESTRUCTIVE)
     async def reload_vault(vault_id: VaultIdParam) -> dict:
-        """Reload a vault by closing its current services and reinitializing.
+        """Reload a vault after another process commits a configuration change.
 
-        Reload reads the vault's stored PostgreSQL configuration. Use it
-        when another process has committed a configuration that the current
-        services have yet to load. An injected configuration is reused, and
-        stack-wide configuration is read only at process start.
+        Reads stored PostgreSQL configuration or reuses an injected configuration.
+        Stack-wide settings load only at startup. If building replacement services
+        fails, the current services stay open. A successful reload leaves queued
+        and running abstractions at ``abstraction_interrupted`` until server restart.
 
-        The reload builds the new services before tearing down the old ones.
-        If construction fails, the error is returned and the vault keeps
-        serving from its existing services, so the call can be retried once
-        the cause is addressed. Abstraction work in flight does not survive a
-        successful reload: a document being abstracted or waiting to be
-        settles at ``abstraction_interrupted``, and nothing re-runs it until
-        the next server start.
-
-        ``document_count`` spans every lifecycle state, including archived
-        predecessors -- it says how much a vault holds, not how much of it is
-        current; ``get_vault_stats`` gives the per-state breakdown. It is
-        null, never zero, when the count could not be read after the reload
-        succeeded: the reload is still reported, and the null says the count
-        is unknown rather than the vault empty.
+        ``document_count`` includes archived predecessors and every other state.
+        Use ``get_vault_stats`` for counts by state. If the count fails after a
+        successful reload, it is null (unknown), never zero.
 
         Error modes:
         - ``invalid_vault_id`` (400)
         - ``vault_not_found`` (404)
         - ``vault_config_validation_error`` (400): stored configuration failed validation
         - ``vault_migration_in_flight``, ``pipeline_work_in_flight`` (409): a migration, ingest,
-          recompute or restore runs
+          recompute, restore, ``update_lifecycles``, ``update_metadata`` or
+          ``recompute_deferred_vault_abstracts`` runs
         """
         try:
             vault_id = _VAULT_ID_ADAPTER.validate_python(vault_id)

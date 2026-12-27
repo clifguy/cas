@@ -2235,7 +2235,8 @@ class PipelineWorkInFlightError(SAGEError):
     """409: refused because pipeline work is in flight on the vault.
 
     ``migrate_vault`` refuses for queued and running work alike. ``reload_vault``
-    and ``update_vault_config`` refuse only while a call is running.
+    and ``update_vault_config`` refuse during an ingest, restore, recompute
+    (including deferred abstracts), lifecycle update or metadata update.
     """
 
     def __init__(self, vault_id: str) -> None:

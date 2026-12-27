@@ -435,7 +435,6 @@ class MetadataService:
                     raise DocumentNotFoundError(document_id)
                 return UpdateMetadataResponse(document=doc, dry_run=False)
 
-    @cancelled_once
     async def bulk_update_metadata(
         self,
         request: BulkMetadataRequest,
@@ -483,8 +482,8 @@ class MetadataService:
         ``LIGHT_DEFAULT_THRESHOLD = 5`` items default to ``light``,
         smaller batches default to ``full``.
         """
-        with asserted_agent(request.agent):
-            return await self._bulk_update_metadata(request, modified_by)
+        with self._locks.hold_services(), asserted_agent(request.agent):
+            return await cancelled_once(self._bulk_update_metadata)(request, modified_by)
 
     async def _bulk_update_metadata(
         self,
