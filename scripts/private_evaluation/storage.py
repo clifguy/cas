@@ -4,13 +4,14 @@ from __future__ import annotations
 
 import asyncio
 import os
+import re
 import shutil
 import signal
 import subprocess
 import time
 from collections.abc import AsyncIterator, Sequence
 from contextlib import asynccontextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, NamedTuple
 
@@ -180,6 +181,52 @@ async def resolve_population(reader: SourceReader, settings: Settings) -> Popula
     return Population(documents, digest(encode(config)), found[0]["version"])
 
 
+class Locale(NamedTuple):
+    provider: str
+    collate: str
+    ctype: str
+    locale: str | None
+    rules: str | None
+
+
+async def source_locale(reader: SourceReader) -> Locale:
+    # PostgreSQL 17 renamed daticulocale to datlocale.
+    rows = await reader.fetch("""
+        SELECT datlocprovider AS provider, datcollate AS collate_name, datctype AS ctype,
+               COALESCE(to_jsonb(d)->>'datlocale', to_jsonb(d)->>'daticulocale') AS locale,
+               daticurules AS rules
+        FROM pg_database d WHERE datname = current_database()
+    """)
+    (row,) = rows
+    return Locale(row["provider"], row["collate_name"], row["ctype"], row["locale"], row["rules"])
+
+
+def _other_spelling(name: str) -> str:
+    return re.sub(r"(?i)\.utf-?8(?=@|$)", lambda m: ".utf8" if "-" in m[0] else ".UTF-8", name)
+
+
+def _creation(name: str, locale: Locale) -> sql.Composed:
+    provider = {"c": "libc", "i": "icu", "b": "builtin"}.get(locale.provider)
+    if provider is None:
+        raise Refused(Reason.SOURCE_LOCALE)
+    query = sql.SQL(
+        "CREATE DATABASE {} TEMPLATE template0 ENCODING 'UTF8' LOCALE_PROVIDER {} "
+        "LC_COLLATE {} LC_CTYPE {}"
+    ).format(
+        sql.Identifier(name),
+        sql.Literal(provider),
+        sql.Literal(locale.collate),
+        sql.Literal(locale.ctype),
+    )
+    if provider == "icu":
+        query += sql.SQL(" ICU_LOCALE {}").format(sql.Literal(locale.locale))
+        if locale.rules is not None:
+            query += sql.SQL(" ICU_RULES {}").format(sql.Literal(locale.rules))
+    elif provider == "builtin":
+        query += sql.SQL(" BUILTIN_LOCALE {}").format(sql.Literal(locale.locale))
+    return query
+
+
 @dataclass(frozen=True)
 class DisposableServer:
     """Connections to the run's own server. No other writable target exists."""
@@ -190,6 +237,26 @@ class DisposableServer:
 
     async def connect(self) -> psycopg.AsyncConnection:
         return await psycopg.AsyncConnection.connect(self.conninfo, autocommit=True)
+
+    async def create_database(self, name: str, locale: Locale) -> DisposableServer:
+        """Create a separate database using the source's sorting and character rules."""
+        alternate = locale._replace(
+            collate=_other_spelling(locale.collate), ctype=_other_spelling(locale.ctype)
+        )
+        # Depending on server version, an unknown libc name can report
+        # wrong_object_type instead of invalid_parameter_value.
+        unknown = (psycopg.errors.InvalidParameterValue, psycopg.errors.WrongObjectType)
+        async with await self.connect() as conn:
+            try:
+                await conn.execute(_creation(name, locale))
+            except psycopg.Error as exc:
+                if not isinstance(exc, unknown) or alternate == locale:
+                    raise Refused(Reason.SOURCE_LOCALE) from exc
+                try:
+                    await conn.execute(_creation(name, alternate))
+                except psycopg.Error as second:
+                    raise Refused(Reason.SOURCE_LOCALE) from second
+        return replace(self, conninfo=make_conninfo(self.conninfo, dbname=name))
 
     async def create_vault(self, name: str) -> None:
         """Create a vault schema from the production definition."""

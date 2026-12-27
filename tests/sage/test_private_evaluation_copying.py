@@ -185,24 +185,37 @@ async def test_throwaway_database_takes_the_source_locale():
                             ).format(sql.Literal(spelling))
                         )
                         break
-                    except psycopg.errors.InvalidParameterValue:
+                    except psycopg.errors.InvalidParameterValue, psycopg.errors.WrongObjectType:
                         continue
                 else:
                     pytest.skip("no US English UTF-8 locale")
             reference = replace(server, conninfo=make_conninfo(server.conninfo, dbname="reference"))
             expected = await linguistic_results(reference)
             assert expected[1] and "école" in expected[0]
-            candidate = server
+            async with await reference.connect() as conn:
+                await conn.execute("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY")
+                reader = storage.SourceReader(conn, await storage._identify(conn))
+                locale = await storage.source_locale(reader)
+            candidate = await server.create_database("candidate", locale)
             assert await linguistic_results(candidate) == expected
 
 
-async def test_unknown_locale_is_refused():
+async def test_unknown_locale_is_refused(monkeypatch):
+    attempted = []
+    creation = storage._creation
+
+    def observe(name, locale):
+        attempted.append((locale.collate, locale.ctype))
+        return creation(name, locale)
+
+    monkeypatch.setattr(storage, "_creation", observe)
     with short_directory() as root:
         async with storage.disposable_server(postgres_bin(), root / "pg") as server:
             bad = storage.Locale("c", "zz_no_such.UTF-8", "zz_no_such.UTF-8", None, None)
             with pytest.raises(Refused) as exc:
                 await server.create_database("candidate", bad)
             assert exc.value.reason is Reason.SOURCE_LOCALE
+            assert attempted == [("zz_no_such.UTF-8",) * 2, ("zz_no_such.utf8",) * 2]
 
 
 async def test_source_is_only_read(source, target):
