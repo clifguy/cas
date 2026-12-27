@@ -504,3 +504,56 @@ def test_distribution_entrypoints_require_actual_host_selection(name: str) -> No
     source = (ROOT / f"docs/development/distribution/skills/{name}/SKILL.md").read_text()
     assert "docs/development/operations/references/runtime.md" in source
     assert "actual executing host" in source
+
+
+# Removal guards for the instructions consumed by the author and by cohort sessions.
+# Exercise the decisions themselves in disposable sessions with simulated SAGE calls.
+@pytest.mark.parametrize(
+    "rule",
+    [
+        "Match both deployment and vault",
+        "Read and write within local `test` and hosted `cloud_validation` only",
+        "Read production vaults on either deployment",
+        "The only production write target is local `cas`",
+        "Before each write, tell the owner what will change",
+        "Proceed without waiting for a reply",
+        "Explicit task restrictions take precedence",
+        "ticket closure, merge, deployment, production smoke tests or vault deletion",
+    ],
+)
+def test_standing_sage_access_limits(rule: str) -> None:
+    policy = (OPS.parent / "project-policy.md").read_text()
+    assert rule in _section(policy, "Work and authorization")
+
+
+def test_failure_record_disposition_uses_standing_access() -> None:
+    records = _section((OPS.parent / "review-records.md").read_text(), "Review form")
+    assert "Nominate failure records only" in records
+    assert "may contest the classification with reasons in the disposition" in records
+    assert "announces and creates each qualifying record once" in records
+    assert "(project-policy.md#work-and-authorization)" in records
+    assert "any authorized record" not in records
+
+
+def test_cohort_carries_sage_access_through_verified_publication_grants() -> None:
+    cohort = (OPS / "cohort.md").read_text()
+    assert "Record the standing SAGE grant in `publication`" in cohort
+    assert "Never expand an existing launch" in cohort
+    assert "SAGE reads within the verified grant" in _section(cohort, "Land phase")
+    assert "Do not ask again for standing access" in " ".join(cohort.split())
+    templates = (OPS / "references/cohort-templates.md").read_text()
+    launch = _section(templates, "launch.json").split("```json ", 1)[1].split("```", 1)[0]
+    publication = json.loads(launch)["grants"]["publication"]
+    assert any(
+        "project-policy.md#work-and-authorization" in item
+        and "local `test`" in item
+        and "hosted `cloud_validation`" in item
+        and "local `cas` after notice" in item
+        for item in publication
+    )
+    for heading in ("worker.md", "landing.md"):
+        instructions = _section(templates, heading)
+        assert "verified `publication` grant" in instructions
+        assert "before proceeding without a confirmation pause" in instructions
+        assert "docs/development/project-policy.md#work-and-authorization" in instructions
+        assert "docs/development/review-records.md" in instructions

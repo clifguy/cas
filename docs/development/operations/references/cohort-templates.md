@@ -71,6 +71,10 @@ Put to the owner on <date>, before launch. Briefs are written for the recommende
 | halts | <the standing halts, and any added for this cohort> | <...> |
 | worktrees | <run and land paths for each host the owner may choose, each set up with the workflow bundle, locked environment and cache root> | <...> |
 
+Standing SAGE access for run and land comes from
+`docs/development/project-policy.md#work-and-authorization`. Record any narrower
+task limits in the publication grant before binding it.
+
 ## Residuals accepted in advance
 
 <or none; base defects are recorded in the ledger, not ticketed during the run, and those
@@ -196,6 +200,12 @@ The outcome table in the slice's ledger section covers every carried finding.
 These rules and the grants in `launch.json` are the worker's whole instruction. The briefs are the
 approved plan; the worker does not present a plan or wait for approval.
 
+Within the verified `publication` grant, follow
+`docs/development/project-policy.md#work-and-authorization` for SAGE and
+`docs/development/review-records.md` for disposition. Announce each local `cas`
+write to the owner before proceeding without a confirmation pause. Respect all
+narrower task limits.
+
 1. Base. Each slice starts at the previous slice's recorded head on `cohort/<slug>`.
 2. Tests first. Commit the brief's tests, then show each red test fails at that head for the
    brief's stated reason and each control passes. An import or collection error does not count.
@@ -221,7 +231,7 @@ approved plan; the worker does not present a plan or wait for approval.
 9. Commit subjects carry the slice id. Never rebase, squash, amend or force-push the
    integration branch.
 10. Per-slice review: <on, with fresh reviewer on <host> | off>.
-11. Never: write to vault storage, start or stop the SAGE server, edit permission settings,
+11. Never: write directly to vault storage, start or stop the SAGE server, edit permission settings,
     run deployment workflows, merge, or answer for the owner.
 ```
 
@@ -232,7 +242,9 @@ The template is unfinished on purpose: the helper refuses it while `open_choices
 `ready` is `false`. The helper does not recognize a leftover `<placeholder>`, so before binding,
 planning replaces every one from the owner's answers and checks that none remains. List a grant in
 `open_choices` until the owner has decided it. List worktree paths for each host the owner may
-choose.
+choose. Copy the standing SAGE entry from project policy, narrowing or removing
+permissions to match the decision sheet before computing the digest. No other
+publication item restores a withheld permission.
 
 ```json
 {
@@ -246,6 +258,7 @@ choose.
   ],
   "grants": {
     "publication": [
+      "SAGE under docs/development/project-policy.md#work-and-authorization: read production on both deployments, read/write local `test` and hosted `cloud_validation`, write local `cas` after notice",
       "<one push creating cohort/<slug> at main <commit>>",
       "<pushes of cohort/<slug> by the run and, after the run has ended, by the land session>",
       "<per-slice review records: local only | posted where>",
@@ -288,6 +301,12 @@ Written once, by planning, with the digest the helper's `digest` command returns
 Status: draft until the run completes
 Stop point: <merged | ready_for_merge>, as the `merge` grant states. The verified launch file
 governs where this plan differs from it.
+
+Within the verified `publication` grant, follow
+`docs/development/project-policy.md#work-and-authorization` for SAGE and
+`docs/development/review-records.md` for disposition. Announce each local `cas`
+write to the owner before proceeding without a confirmation pause. Respect all
+narrower task limits.
 
 ## Facts to re-read before use
 
