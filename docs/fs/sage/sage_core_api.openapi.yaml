@@ -908,10 +908,12 @@ paths:
 
 
             `source_path_shared`: documents made from other bytes name the stored
-            file this document would record. Another write took the name first, or
-            `source` is that stored file itself. Nothing is recorded; ingest again
-            from your own copy of the file, and it is stored under a name of its
-            own. Detail carries `source_path` and `other_document_ids`.
+            file this document would record. Another write took the name first,
+            `source` is that stored file itself, or a forced re-ingest named no
+            `document_id`. Nothing is recorded; ingest again from your own copy of
+            the file, with `document_id` on a forced re-ingest, and it is stored
+            under a name of its own. Detail carries `source_path` and
+            `other_document_ids`.
 
 
             `force_reingest_pin_mismatch`: `force: true` and
@@ -4247,8 +4249,8 @@ paths:
         This checks stored copy integrity, not provenance.
 
 
-        ``path_shared_with`` names documents of other bytes that record the
-        same file. ``restore_vault_source_file`` refuses until one is force
+        With it, ``path_shared_with`` finds documents of other bytes naming
+        the same file. ``restore_vault_source_file`` refuses until one is force
         re-ingested from its original with ``document_id``; then audit again.
 
 
@@ -10585,7 +10587,8 @@ components:
             stored file. One file cannot hold the source of both, so a restore of
             either is refused while they share it. To separate them, force
             re-ingest this document from its original file with document_id set,
-            audit again, then restore any other document still reported. Empty
+            audit again, then restore any other document still reported. Where the
+            file is present, such a pair is found only when check_hashes=True. Empty
             when no such document names the file.
 
     SourceFileIntegrityReport:

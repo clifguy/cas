@@ -860,7 +860,8 @@ class MaintenanceService:
         aggregate counts over the documents inspected; documents with an
         intact source file are absent from ``entries``. Each entry names, in
         ``path_shared_with``, the documents of other bytes that record the
-        same file, inside the scope or not.
+        same file, inside the scope or not. Where that file is present, only
+        ``check_hashes`` finds the pair, as a mismatch.
         """
         if document_ids is None:
             docs = await self._graph_store.list_all_documents()

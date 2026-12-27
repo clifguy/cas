@@ -850,9 +850,11 @@ def _hash_delivered_source(source_path: Path, reported_source: str) -> str:
         raise
 
 
-def _path_taken(held: SourcePathHeld) -> SourcePathSharedError:
-    """The refusal of a write whose file another document came to name first."""
-    return SourcePathSharedError("ingest", held.source_path, held.document_ids)
+def _path_taken(held: SourcePathHeld, reingested: str | None = None) -> SourcePathSharedError:
+    """The refusal of a write whose file a document of other bytes names."""
+    return SourcePathSharedError(
+        "reingest" if reingested else "ingest", held.source_path, held.document_ids, reingested
+    )
 
 
 def _carries_hash(doc: Document, content_hash: str) -> bool:
@@ -2162,9 +2164,10 @@ class IngestionService:
                 overwriting an unrelated byte-identical document. Raised
                 before anything is stored.
             SourcePathSharedError: a document made from other bytes names the
-                file this one would record, because another write took the
-                name first or because ``source`` is that stored file. Nothing
-                is recorded.
+                file this one would record: another write took the name first,
+                ``source`` is that stored file, or ``force=True`` came without
+                the ``document_id`` of a document that already shares its
+                file. Nothing is recorded.
             ForceReingestPinMismatchError: ``force=True`` and ``document_id``
                 names a document that does not carry the delivered content
                 hash, or no document at all. A pin may select any document
@@ -2687,6 +2690,10 @@ class IngestionService:
                         [vault_relative, request.source]
                     )
                     delivered_hash = by_path.get(vault_relative) or by_path.get(request.source)
+                    if request.force and delivered_hash is not None:
+                        await self._refuse_shared_resident(
+                            vault_relative, delivered_hash, request.document_id
+                        )
                 else:
                     raise SourceFileNotFoundError(reported_source)
 
@@ -3497,7 +3504,7 @@ class IngestionService:
                         refuse_shared_path=True,
                     )
                 except SourcePathHeld as exc:
-                    raise _path_taken(exc) from exc
+                    raise _path_taken(exc, document_id) from exc
                 except Tier3UniqueViolation as exc:
                     raise Tier3UniqueConstraintViolation(
                         doc_type=exc.doc_type,
@@ -5574,7 +5581,8 @@ class IngestionService:
         restored there. A forced re-ingest that did not name its document may
         only put the copy back where the record has it; anywhere else would
         move a record the caller did not confirm, and is refused before
-        anything is stored.
+        anything is stored. So is one whose recorded file a document of other
+        bytes names too, since only moving it would separate them.
 
         Reuse is reserved for an *external* source, where the caller is
         delivering bytes and has expressed no opinion about where they land. A
@@ -5642,7 +5650,12 @@ class IngestionService:
             others = [
                 h for h in holders if force_target is None or h.document_id != force_target.id
             ]
-            if not all(holder.made_from(delivered_hash) for holder in others):
+            strangers = [h.document_id for h in others if not h.made_from(delivered_hash)]
+            if strangers and key == own_key and force_target and request.document_id is None:
+                raise SourcePathSharedError(
+                    "reingest", force_target.source_path, strangers, force_target.id
+                )
+            if strangers:
                 barred.add(key)
             elif others and key != own_key:
                 reuse_only.add(key)
@@ -5707,6 +5720,26 @@ class IngestionService:
                 incoming_source_path=next((n for n in names if not claims.bars(n)), names[0]),
                 content_hash=delivered_hash,
             ) from None
+
+    async def _refuse_shared_resident(
+        self, source_path: str, recorded_hash: str, document_id: str | None
+    ) -> None:
+        """Refuse to re-project a stored file that documents of different bytes name.
+
+        Their records cannot say whose source the file holds, so whichever was
+        picked could be given another's text.
+        """
+        by_key = await self._store.find_source_path_holders([source_path])
+        holders = [holder for named in by_key.values() for holder in named]
+        if all(holder.made_from(recorded_hash) for holder in holders):
+            return
+        pinned = next((h.document_id for h in holders if h.document_id == document_id), None)
+        raise SourcePathSharedError(
+            "reingest",
+            source_path,
+            [h.document_id for h in holders if h.document_id != pinned],
+            pinned,
+        )
 
     def _contained_local_source(
         self,

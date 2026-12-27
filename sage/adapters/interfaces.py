@@ -116,7 +116,9 @@ def source_path_key(source_path: str) -> str:
     Letter case and Unicode composition are ignored, as a document library and
     the usual macOS volume ignore them, and the path is reduced to its plain
     form. On a store that does tell two such names apart, they are treated as
-    one anyway: a name is avoided that could have been used.
+    one anyway. A name is then avoided that could have been used, and documents
+    whose names differ only so are refused a restore, and reported as sharing,
+    until one of them is re-ingested under a name of its own.
     """
     plain = unicodedata.normalize("NFD", str(PurePosixPath(source_path)))
     return unicodedata.normalize("NFD", plain.casefold())

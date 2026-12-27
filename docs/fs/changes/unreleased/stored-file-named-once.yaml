@@ -1,23 +1,28 @@
 classification: minor
 category: [caller-adaptation, capability]
 summary: >-
-  A stored file is no longer given to a document while the record of one made from other bytes names
-  it, even if that file is missing or was edited in the vault. The new source is stored under another
-  name. A file edited inside a vault kept on the server's own disk is copied before it is ingested,
-  when an earlier document names it, and the edited file is left alone. A name that differs only in
-  letter case counts as the same name. restore_vault_source_file refuses with source_path_shared (409) to
-  write over a file that documents made from other bytes name, and restores every document made from
-  the same bytes together. An ingest gets the same refusal when another write takes the name first.
-  Each entry of verify_vault_source_files gains path_shared_with. A forced re-ingest that would move
-  a document without its document_id, and an ingest of bytes a document already holds whose stored
-  copy is missing, are refused as before but no longer leave a file behind.
+  A stored file is no longer given to a document while the record of one made from other bytes
+  names it, even if that file is missing or was edited in the vault. The new source is stored
+  under another name. A file edited inside a vault kept on the server's own disk is copied before
+  it is ingested, when an earlier document names it, and the edited file is left alone. A name
+  that differs only in letter case counts as the same name. restore_vault_source_file refuses with
+  source_path_shared (409) to write over a file that documents made from other bytes name, and
+  restores every document made from the same bytes together. An ingest gets the same refusal when
+  another write takes the name first. Each entry of verify_vault_source_files gains
+  path_shared_with, which finds a shared file that is present only with check_hashes. A forced
+  re-ingest of a document that already shares its file, made without its document_id or from the
+  shared file itself, is refused with source_path_shared too, where it was accepted before if the
+  file held that document's bytes. A forced re-ingest that would move any other document without
+  its document_id, and an ingest of bytes a document already holds whose stored copy is missing,
+  are refused as before but no longer leave a file behind.
 for_callers: >-
-  Read source_path from the ingest result rather than expecting the path you ingested from. Where the
-  audit reports path_shared_with, separate the documents: ingest the original file of one with force
-  and its document_id, which gives it a stored file of its own, audit again with check_hashes, and
-  restore any other document still reported. On source_path_shared from an ingest, nothing was recorded;
-  ingest again from your own copy of the file. The refusal ships without a deprecation period under
-  the data-integrity exemption.
+  Read source_path from the ingest result rather than expecting the path you ingested from. Where
+  the audit, run with check_hashes, reports path_shared_with, separate the documents: ingest the
+  original file of one with force and its document_id, which gives it a stored file of its own,
+  audit again with check_hashes, and restore any other document still reported. On
+  source_path_shared from an ingest, nothing was recorded; ingest again from your own copy of the
+  file, with document_id on a forced re-ingest. The refusal ships without a deprecation period
+  under the data-integrity exemption.
 exemption:
   kind: data-integrity
   reason: >-

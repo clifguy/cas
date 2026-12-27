@@ -511,6 +511,33 @@ async def test_a_shared_restore_cut_short_is_finished_by_the_next_one(case, tmp_
 
 
 @document_store
+async def test_a_shared_file_found_intact_keeps_every_office_fingerprint(case, tmp_path):
+    path = _write_office_file(tmp_path, "s.docx", "Shared")
+    first = await case.ingest_file(path, SourceType.DOCX)
+    twin = first.model_copy(update={"id": "00000001_twin"})
+    await case.store.insert_document(twin)
+    kept = await case.store.retained_package(first.id)
+    await case.store.record_retained_package(twin.id, kept)
+    assert (await case.restore(path, document_id=first.id)).status == "already_intact"
+    assert kept
+    assert await case.store.retained_package(first.id) == kept
+    assert await case.store.retained_package(twin.id) == kept
+
+
+@document_store
+async def test_a_reingest_refused_for_moving_keeps_the_office_fingerprint(case, tmp_path):
+    original = _write_office_file(tmp_path, "a.docx", "A")
+    doc = await case.ingest_file(original, SourceType.DOCX)
+    case.lose(doc)
+    kept = await case.store.retained_package(doc.id)
+    renamed = original.rename(original.with_name("renamed.docx"))
+    refused = await outcome(case.ingest_file(renamed, SourceType.DOCX, force=True))
+    assert_refused(refused, "force_reingest_path_mismatch", 409, existing_document_id=doc.id)
+    assert kept
+    assert await case.store.retained_package(doc.id) == kept
+
+
+@document_store
 async def test_a_refused_restore_keeps_the_office_fingerprint(case, tmp_path):
     original = _write_office_file(tmp_path, "a.docx", "A")
     a = await case.ingest_file(original, SourceType.DOCX)
@@ -558,6 +585,55 @@ async def test_a_repair_under_the_shared_files_own_name(case):
     moved = await case.ingest("b.md", A, force=True, document_id=a.id)
     assert moved.source_path != b.source_path
     assert case.files() == {b.source_path: B, moved.source_path: A}
+
+
+@pytest.mark.parametrize("named", ["by a file of the caller's", "by its stored path"])
+async def test_an_unpinned_reingest_of_a_document_that_shares_its_file_says_so(case, named):
+    """Even the one whose bytes the file holds: only a file of its own separates them."""
+    a, b = await case.ingest("a.md", A), await case.ingest("b.md", B)
+    case.lose(a)
+    await case.share(a, b)
+    files, before = case.files(), await case.documents()
+    source = b.source_path if named == "by its stored path" else case.deliver("b.md", B)
+    # A store that keeps no local file cannot tell whose bytes the stored one holds.
+    unsaid = named == "by its stored path" and case.handle.fake_client is not None
+    refused = await outcome(case.ingest_file(source, force=True))
+    assert_refused(
+        refused,
+        "source_path_shared",
+        409,
+        source_path=b.source_path,
+        other_document_ids=sorted([a.id, b.id]) if unsaid else [a.id],
+    )
+    remedy = "the document_id of one of them" if unsaid else f"document_id='{b.id}'"
+    assert remedy in refused.message
+    assert (case.files(), await case.documents()) == (files, before)
+    moved = await case.ingest("b.md", B, force=True, document_id=b.id)
+    assert (moved.id, moved.source_path != a.source_path) == (b.id, True)
+
+
+@document_store
+@pytest.mark.parametrize("pinned", [0, 1])
+async def test_a_shared_stored_file_is_not_reread_for_either_document(case, pinned):
+    """The file holds one document's bytes, and either could be given that text."""
+    pair = [await case.ingest("a.md", A), await case.ingest("b.md", B)]
+    case.lose(pair[0])
+    await case.share(*pair)
+    files, before = case.files(), await case.documents()
+    refused = await outcome(
+        case.ingest_file(pair[1].source_path, force=True, document_id=pair[pinned].id)
+    )
+    assert_refused(refused, "source_path_shared", 409, other_document_ids=[pair[1 - pinned].id])
+    assert f"document_id='{pair[pinned].id}'" in refused.message
+    assert (case.files(), await case.documents()) == (files, before)
+
+
+@document_store
+async def test_a_stored_file_only_same_bytes_share_is_reread(case):
+    doc = await case.ingest("a.md", A)
+    await case.store.insert_document(doc.model_copy(update={"id": "00000001_twin"}))
+    again = await case.ingest_file(doc.source_path, force=True, document_id=doc.id)
+    assert (again.id, again.source_path) == (doc.id, doc.source_path)
 
 
 async def test_an_archived_document_is_separated_and_stays_archived(case):

@@ -2806,8 +2806,8 @@ def register_sage_tools(
         of healthy files.
         This checks stored copy integrity, not provenance.
 
-        ``path_shared_with`` names documents of other bytes that record the
-        same file. ``restore_vault_source_file`` refuses until one is force
+        With it, ``path_shared_with`` finds documents of other bytes naming
+        the same file. ``restore_vault_source_file`` refuses until one is force
         re-ingested from its original with ``document_id``; then audit again.
 
         This audits the vault-local source files (the ``imports/`` copies

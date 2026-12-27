@@ -6026,7 +6026,8 @@ class SourceFileIntegrityEntry(BaseModel):
             "stored file. One file cannot hold the source of both, so a restore of "
             "either is refused while they share it. To separate them, force "
             "re-ingest this document from its original file with document_id set, "
-            "audit again, then restore any other document still reported. Empty "
+            "audit again, then restore any other document still reported. Where the "
+            "file is present, such a pair is found only when check_hashes=True. Empty "
             "when no such document names the file."
         ),
     )

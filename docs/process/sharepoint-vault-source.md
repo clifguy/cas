@@ -452,7 +452,8 @@ homes the document at a second path and leaves the damaged copy in place.
 One stored file holds the source of one document. An ingest does not use a name that
 a document made from other bytes records, even while that document's file is missing,
 so a missing copy can always be put back. Records written before this rule can still
-share a file. The audit lists the others under `path_shared_with`, and a restore of
+share a file. The audit, run with `check_hashes=true`, lists the others under
+`path_shared_with`; without it, a shared file that is present looks healthy. A restore of
 either is refused with `source_path_shared`, since it would overwrite the other's
 source. To separate them:
 
