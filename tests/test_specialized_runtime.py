@@ -530,6 +530,10 @@ def test_failure_record_disposition_uses_standing_access() -> None:
     records = _section((OPS.parent / "review-records.md").read_text(), "Review form")
     assert "Nominate failure records only" in records
     assert "may contest the classification with reasons in the disposition" in records
+    assert "checks for an existing record first" in records
+    assert (
+        "If writes are restricted, report the outstanding record instead of writing it" in records
+    )
     assert "announces and creates each qualifying record once" in records
     assert "(project-policy.md#work-and-authorization)" in records
     assert "any authorized record" not in records
@@ -544,13 +548,13 @@ def test_cohort_carries_sage_access_through_verified_publication_grants() -> Non
     templates = (OPS / "references/cohort-templates.md").read_text()
     launch = _section(templates, "launch.json").split("```json ", 1)[1].split("```", 1)[0]
     publication = json.loads(launch)["grants"]["publication"]
-    assert any(
-        "project-policy.md#work-and-authorization" in item
-        and "local `test`" in item
-        and "hosted `cloud_validation`" in item
-        and "local `cas` after notice" in item
-        for item in publication
-    )
+    # The default grant binds each operation to its destination. An actual launch may narrow it.
+    assert (
+        "SAGE under docs/development/project-policy.md#work-and-authorization: "
+        "read production on both deployments, "
+        "read/write local `test` and hosted `cloud_validation`, "
+        "write local `cas` after notice"
+    ) in publication
     for heading in ("worker.md", "landing.md"):
         instructions = _section(templates, heading)
         assert "verified `publication` grant" in instructions
