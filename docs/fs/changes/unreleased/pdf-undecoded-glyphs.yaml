@@ -1,0 +1,6 @@
+classification: patch
+summary: >-
+  The PDF reader sends pages dominated by undecoded glyph codes through
+  text recognition. If recognition fails or finds no text, coverage names
+  the unread pages. Stored documents gain the recovered text only when
+  recomputed with a reprocessing_decision.

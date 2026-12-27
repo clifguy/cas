@@ -215,3 +215,74 @@ async def test_only_text_added_beside_typed_pages_is_marked_as_added(tmp_path, m
     assert "recognized words" in added.text and "recognized words" in whole.text
     assert added.metadata["recognized_beside_text"] is True
     assert whole.metadata["recognized_beside_text"] is False
+
+
+# Stand in for pdfminer's literal placeholders at the text layer. Decoding
+# the printable ones first would leave too few codes to trigger recognition.
+_GLYPHS = "(cid:65)(cid:66)(cid:67)(cid:135)"
+
+
+async def test_glyph_only_file_retries_with_force(tmp_path, fake_ocr):
+    path = _text_pdf(tmp_path / "codes.pdf", [[_GLYPHS], ["(cid:0)(cid:300)"]])
+    calls = fake_ocr([["first"], ["second"]], ("PriorOcrFoundError",))
+    result = await pdf.PdfAdapter().project(path)
+    assert result.text == "first\n\nsecond"
+    assert [(c["pages"], c.get("force_ocr", False)) for c in calls] == [
+        ("1-2", False),
+        ("1-2", True),
+    ]
+    assert not result.projection_limitations
+
+
+async def test_glyph_share_is_measured_before_decoding_on_each_page(tmp_path, fake_ocr):
+    # Eight of ten characters are codes on page 2, eight of eleven on page 3.
+    path = _text_pdf(
+        tmp_path / "mixed.pdf",
+        [
+            ["typed (cid:135) with a logo"],
+            ["ab(cid:31)"],
+            ["abc(cid:31)"],
+            ["(cid:32)(cid:65)(cid:126)"],
+            [_GLYPHS],
+        ],
+    )
+    calls = fake_ocr([["wrong"], ["two"], ["wrong"], ["wrong"], ["five"]])
+    result = await pdf.PdfAdapter().project(path)
+    assert [c["pages"] for c in calls] == ["2,5"]
+    assert result.text == "typed (cid:135) with a logo\n\ntwo\n\nabc(cid:31)\n\nA~\n\nfive"
+    assert not result.projection_limitations
+
+
+@pytest.mark.parametrize("typed", [False, True])
+@pytest.mark.parametrize("failure", [True, False])
+async def test_unrecovered_glyph_pages_are_named(tmp_path, fake_ocr, typed, failure):
+    pages = [[_GLYPHS]] + ([["native"]] if typed else [])
+    path = _text_pdf(tmp_path / "unread.pdf", pages)
+    calls = fake_ocr([[]], ("InputFileError",) if failure else ())
+    result = await pdf.PdfAdapter().project(path)
+    assert result.text == ("native" if typed else "")
+    assert result.projection_limitations == (
+        ("text_recognition_failed", "pages_without_text: 1")
+        if failure
+        else ("pages_without_text: 1",)
+    )
+    assert len(calls) == 1
+
+
+async def test_migration_leaves_glyph_replacement_to_recompute(
+    vault, shipped, tmp_path, fake_ocr, monkeypatch
+):
+    path = _text_pdf(tmp_path / "old.pdf", [[_GLYPHS]])
+    # Reproduce the old stored reading, preserving the same source bytes.
+    with monkeypatch.context() as old:
+        old.setattr(pdf, "_mostly_undecoded", lambda text: False, raising=False)
+        d = await vault.ingest("old.pdf", path.read_bytes(), SourceType.PDF)
+    await vault.graph_store.update_document(d, {"adapter_version": "0.5.0"})
+    before = await vault.store.get_all_chunks(d)
+    assert "(cid:135)" in before[0].content
+    calls = fake_ocr([["recovered"]])
+    rewritten, left = await vault.ingestion.store_text_before_first_heading()
+    assert rewritten == 0 and [i for i, _ in left] == [d] and "recompute_pipeline" in left[0][1]
+    assert len(calls) == 1
+    assert await vault.store.get_all_chunks(d) == before
+    assert (await vault.graph_store.get_document(d)).adapter_version == "0.5.0"
