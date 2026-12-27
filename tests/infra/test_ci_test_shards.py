@@ -13,6 +13,7 @@ import os
 import re
 import subprocess
 import sys
+import tomllib
 from argparse import ArgumentTypeError
 from pathlib import Path
 from typing import Any, Final
@@ -20,6 +21,7 @@ from typing import Any, Final
 import pytest
 import yaml
 
+from tests.conftest import pytest_ignore_collect
 from tests.helpers.shards import parse_shard, shard_of
 
 REPO_ROOT: Final[Path] = Path(__file__).resolve().parents[2]
@@ -41,11 +43,40 @@ def _step(job: dict[str, Any], fragment: str) -> dict[str, Any]:
 # --- The assignment ---------------------------------------------------------
 
 
+class _Sharded:
+    """The one part of a pytest config the collection hook reads."""
+
+    def __init__(self, shard: tuple[int, int] | None) -> None:
+        self._shard = shard
+
+    def getoption(self, name: str) -> tuple[int, int] | None:
+        assert name == "--shard"
+        return self._shard
+
+
+def test_every_file_in_the_tree_is_left_to_exactly_one_shard() -> None:
+    files = sorted(REPO_ROOT.glob("tests/**/test_*.py"))
+    assert Path(__file__).resolve() in files
+
+    for path in files:
+        kept = [k for k in (1, 2) if not pytest_ignore_collect(path, _Sharded((k, 2)))]
+        assert kept == [shard_of(path.relative_to(REPO_ROOT).as_posix(), 2)], path
+        assert pytest_ignore_collect(path, _Sharded(None)) is None, path
+
+
+def test_a_file_keeps_its_shard_in_every_process() -> None:
+    """Each job works out its own share, so the answer may not depend on the process.
+
+    Written out rather than compared between two processes: an assignment that
+    used the interpreter's hash seed would still agree by chance now and then.
+    """
+    assert shard_of("tests/test_a.py", 1000) == 582
+    assert shard_of("tests/sage/test_b.py", 1000) == 585
+
+
 def _collected(*arguments: str) -> set[str]:
-    """The test files a separate pytest process collects under ``arguments``."""
-    # Each process gets its own hash seed, as each CI job does: an assignment
-    # that used the seed would agree with itself in one process and nowhere else.
-    env = {k: v for k, v in os.environ.items() if k not in ("SAGE_TEST_PG_DSN", "PYTHONHASHSEED")}
+    """The test files pytest itself collects from one small directory."""
+    env = {k: v for k, v in os.environ.items() if k != "SAGE_TEST_PG_DSN"}
     result = subprocess.run(
         [sys.executable, "-m", "pytest", "--collect-only", "-q", "-n", "0", "--no-cov"]
         + ["-p", "no:cacheprovider", *arguments, "tests/operations"],
@@ -58,7 +89,7 @@ def _collected(*arguments: str) -> set[str]:
     return set(re.findall(r"^(tests/\S+?\.py)::", result.stdout, re.MULTILINE))
 
 
-def test_the_shards_collect_every_file_once() -> None:
+def test_the_option_reaches_collection() -> None:
     whole = _collected()
     first, second = _collected("--shard", "1/2"), _collected("--shard", "2/2")
 
@@ -158,3 +189,9 @@ def test_the_coverage_floor_is_applied_to_the_shards_together() -> None:
         ".venv/bin/coverage report",
     ]
     assert not {"if", "continue-on-error"} & set(combine)
+
+
+def test_the_coverage_floor_has_a_value() -> None:
+    """``coverage report`` passes at any total when no floor is configured."""
+    config = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+    assert config["tool"]["coverage"]["report"]["fail_under"] >= 89

@@ -1,4 +1,4 @@
-"""The test-surface job must measure the same suite the `test` job runs.
+"""The test-surface job must measure the same suite the shards run.
 
 ``scripts/check_test_surface.py`` compares which tests would actually run,
 before and after a change. That set is a property of the tree *and* of the
@@ -8,9 +8,9 @@ the suite whose coverage is at stake describes a suite nobody runs, and reports
 a clean result while the real one contracts -- which is the failure it was
 built to catch, recurring one level up on the check itself.
 
-Nothing about either job's own run reveals that drift. Both pass. The `test`
+Nothing about either job's own run reveals that drift. Both pass. The `test-shard`
 job does not read the surface job's environment and the surface job does not
-read the `test` job's, so the two definitions can diverge in a one-line edit
+read the `test-shard` job's, so the two definitions can diverge in a one-line edit
 that looks entirely local. This gate is the only place the agreement is stated.
 
 The second check covers the other way the job can go quiet: a base revision it
