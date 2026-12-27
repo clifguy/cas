@@ -483,19 +483,19 @@ def register_app_tools(
 
         The batch is NOT atomic: a per-file failure lands in
         ``summary.errors[]`` with its ``code`` and ``detail``, and the batch
-        continues. A file stored whose processing failed is in
+        continues. A stored file whose processing failed is in
         ``pipeline_failures[]``: do not resend.
 
-        When the server cannot read the caller's filesystem and an entry
+        If the server cannot read the caller's filesystem and an entry
         names an absolute ``file_path``, the call returns an upload recipe
         (``status: upload_required``): deliver each file to its URL, then
         repeat the call with ``transfer_token`` for ``file_path``.
 
-        Per-file precondition surface: as ``ingest_document``, so an
-        ``errors[]`` entry can carry ``adapter_config_invalid``, ``adapter_not_found``,
+        Per-file precondition surface: as ``ingest_document``, so
+        ``errors[]`` can hold ``adapter_config_invalid``, ``adapter_not_found``,
         ``duplicate_content``, ``invalid_doc_type``,
         ``invalid_document_date``, ``invalid_parameter``, ``reserved_transition``,
-        ``source_digest_mismatch``, ``source_file_not_found``,
+        ``source_digest_mismatch``, ``source_file_not_found``, ``source_path_shared``,
         ``source_type_unresolved``, ``source_unreadable``,
         ``tier3_schema_violation``, ``tier3_unique_constraint_inactive``,
         ``tier3_unique_constraint_violation``,

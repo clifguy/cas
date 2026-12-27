@@ -1314,6 +1314,7 @@ SCHEMAS = json.loads(
         "semantic_query_too_long": "#/components/schemas/SemanticQueryTooLongError",
         "source_digest_mismatch": "#/components/schemas/SourceDigestMismatchError",
         "source_file_not_found": "#/components/schemas/SourceFileNotFoundError",
+        "source_path_shared": "#/components/schemas/SourcePathSharedError",
         "source_type_unresolved": "#/components/schemas/SourceTypeUnresolvedError",
         "source_unreadable": "#/components/schemas/SourceUnreadableError",
         "staging_edge_not_found": "#/components/schemas/StagingEdgeNotFoundError",
@@ -1644,6 +1645,9 @@ SCHEMAS = json.loads(
         "$ref": "#/components/schemas/SourceFileNotFoundError"
       },
       {
+        "$ref": "#/components/schemas/SourcePathSharedError"
+      },
+      {
         "$ref": "#/components/schemas/SourceTypeUnresolvedError"
       },
       {
@@ -1868,6 +1872,7 @@ SCHEMAS = json.loads(
         "self_referential_edge",
         "source_digest_mismatch",
         "source_file_not_found",
+        "source_path_shared",
         "source_type_unresolved",
         "source_unreadable",
         "stale_chain_head",
@@ -2061,6 +2066,7 @@ SCHEMAS = json.loads(
         "self_referential_edge",
         "source_digest_mismatch",
         "source_file_not_found",
+        "source_path_shared",
         "source_type_unresolved",
         "source_unreadable",
         "stale_chain_head",
@@ -2306,6 +2312,7 @@ SCHEMAS = json.loads(
         "restore_target_unresolved",
         "source_digest_mismatch",
         "source_file_not_found",
+        "source_path_shared",
         "statement_timeout",
         "transfer_endpoint_not_configured",
         "transfer_not_staged",
@@ -2635,6 +2642,7 @@ SCHEMAS = json.loads(
             "self_referential_edge",
             "source_digest_mismatch",
             "source_file_not_found",
+            "source_path_shared",
             "source_type_unresolved",
             "source_unreadable",
             "staging_edge_not_found",
@@ -5966,6 +5974,55 @@ SCHEMAS = json.loads(
     },
     "required": [
       "source"
+    ],
+    "type": "object"
+  },
+  "SourcePathSharedError": {
+    "additionalProperties": false,
+    "description": "The refusal envelope for this error code.",
+    "properties": {
+      "code": {
+        "const": "source_path_shared",
+        "description": "Machine-readable error code selecting this envelope.",
+        "type": "string"
+      },
+      "detail": {
+        "$ref": "#/components/schemas/SourcePathSharedErrorDetail"
+      },
+      "message": {
+        "description": "Human-readable error description.",
+        "type": "string"
+      },
+      "read_meta": {
+        "$ref": "#/components/schemas/ReadMeta"
+      }
+    },
+    "required": [
+      "code",
+      "message",
+      "detail"
+    ],
+    "type": "object"
+  },
+  "SourcePathSharedErrorDetail": {
+    "additionalProperties": false,
+    "description": "Additional context for this refusal.",
+    "properties": {
+      "other_document_ids": {
+        "description": "The documents made from other bytes that name the file, in id order.",
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      },
+      "source_path": {
+        "description": "The vault-relative path of the stored file.",
+        "type": "string"
+      }
+    },
+    "required": [
+      "source_path",
+      "other_document_ids"
     ],
     "type": "object"
   },

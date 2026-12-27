@@ -9,11 +9,13 @@ The port value types these signatures reference (``EdgeQueryRow``,
 port depends only on the models leaf, never on a concrete store module.
 """
 
+import unicodedata
 from abc import ABC, abstractmethod
-from collections.abc import AsyncIterator, Collection, Sequence
+from collections.abc import AsyncIterator, Collection, Mapping, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import datetime, timedelta
+from pathlib import PurePosixPath
 from typing import Literal, NamedTuple, TypedDict
 
 from sage.models.coverage import (
@@ -106,6 +108,30 @@ class KeywordQueryParse(NamedTuple):
 # Python regex, so the durable store can hand it to the database and an
 # in-memory store to `re`, and the two cannot answer differently.
 NON_CANONICAL_SOURCE_PATH_PATTERN = r"(^|/)[.](/|$)|//|/$"
+
+
+def source_path_key(source_path: str) -> str:
+    """The one form of every spelling that may name the same stored file.
+
+    Letter case and Unicode composition are ignored, as a document library and
+    the usual macOS volume ignore them, and the path is reduced to its plain
+    form. On a store that does tell two such names apart, they are treated as
+    one anyway: a name is avoided that could have been used.
+    """
+    plain = unicodedata.normalize("NFD", str(PurePosixPath(source_path)))
+    return unicodedata.normalize("NFD", plain.casefold())
+
+
+class SourcePathHolder(NamedTuple):
+    """A document whose record names a path, with the digests of its source."""
+
+    document_id: str
+    source_content_hash: str
+    stored_content_hash: str | None
+
+    def made_from(self, content_hash: str) -> bool:
+        """Whether the document holds these bytes, as delivered or as retained."""
+        return content_hash in (self.source_content_hash, self.stored_content_hash)
 
 
 # The delimiter a heading path's elements are joined with. Shared by every
@@ -1019,6 +1045,35 @@ class ContentAlreadyHeld(Exception):
         self.matched_hash_field = matched_hash_field
 
 
+class SourcePathHeld(Exception):
+    """A write would name a file that documents made from other bytes name.
+
+    Raised inside the write's own transaction, before it writes anything.
+    ``document_ids`` are those documents, in id order.
+    """
+
+    def __init__(self, source_path: str, document_ids: list[str]) -> None:
+        super().__init__(f"{source_path!r} is already named by {', '.join(document_ids)}")
+        self.source_path = source_path
+        self.document_ids = document_ids
+
+
+def refuse_path_held(
+    document_id: str,
+    source_path: str,
+    content_hash: str,
+    holders: Mapping[str, Sequence[SourcePathHolder]],
+) -> None:
+    """Raise ``SourcePathHeld`` if another holder of the path has other bytes."""
+    others = [
+        holder.document_id
+        for holder in holders.get(source_path_key(source_path), ())
+        if holder.document_id != document_id and not holder.made_from(content_hash)
+    ]
+    if others:
+        raise SourcePathHeld(source_path, others)
+
+
 class EdgeTypeNotDefined(Exception):
     """The edge type or the (type, policy) pair has no definition."""
 
@@ -1335,6 +1390,7 @@ class GraphStore(ABC):
         *,
         processing_stage: str | None = None,
         refuse_duplicate: bool = False,
+        refuse_shared_path: bool = False,
     ) -> None:
         """Persist a new record and optional internal indexing/abstraction checkpoint atomically.
 
@@ -1343,6 +1399,12 @@ class GraphStore(ABC):
         raises ``ContentAlreadyHeld`` with nothing written. Concurrent inserts
         of the same content that ask are serialized, so one of them lands. An
         insert that does not ask is neither refused nor made to wait.
+
+        With ``refuse_shared_path`` it happens only if every document whose
+        path has the same :func:`source_path_key` was made from
+        ``doc.source_content_hash``; otherwise it raises ``SourcePathHeld``
+        with nothing written. Concurrent writes that ask about one path are
+        serialized in the same way.
         """
 
     @abstractmethod
@@ -1360,6 +1422,7 @@ class GraphStore(ABC):
         advance_processing_attempt: bool = True,
         expected_processing_attempt: int | None = None,
         expected_pipeline_status: str | None = None,
+        refuse_shared_path: bool = False,
     ) -> Document | None:
         """Apply a partial update; return the updated document or None if absent.
 
@@ -1378,6 +1441,10 @@ class GraphStore(ABC):
         without changing metadata or checkpoint. A finished run keeps its attempt,
         so a caller that read a document as unfinished has to expect both.
         The returned row includes this operation's admitted attempt.
+
+        ``refuse_shared_path`` is that of ``insert_document``, asked of the
+        path and digest the document has once updated. Other documents only
+        are considered.
         """
 
     async def get_processing_stage(self, doc_id: str) -> str | None:
@@ -1630,11 +1697,12 @@ class GraphStore(ABC):
         *,
         processing_stage: str | None = None,
         refuse_duplicate: bool = False,
+        refuse_shared_path: bool = False,
     ) -> tuple[Document, Document]:
         """Insert and supersede atomically; return both rows from that transaction.
 
-        ``refuse_duplicate`` is that of ``insert_document``; a refusal leaves
-        the predecessor as it was.
+        ``refuse_duplicate`` and ``refuse_shared_path`` are those of
+        ``insert_document``; a refusal leaves the predecessor as it was.
 
         Raises ValueError before opening a transaction if the edge endpoints are equal.
         Snapshots include edge effects and this insertion's own admission fence.
@@ -1784,6 +1852,18 @@ class GraphStore(ABC):
         answer depends on neither storage order nor the store's locale; paths
         no document carries are absent from the mapping. No lifecycle
         filtering is applied.
+        """
+
+    @abstractmethod
+    async def find_source_path_holders(
+        self, source_paths: Collection[str]
+    ) -> dict[str, list[SourcePathHolder]]:
+        """Map each path's :func:`source_path_key` to every document naming it.
+
+        Unlike :meth:`find_document_ids_by_source_paths`, which matches the
+        stored string, this finds every spelling that may name the same file.
+        Holders are in id order by byte value. Keys no document names are
+        absent, and no lifecycle filtering is applied.
         """
 
     @abstractmethod

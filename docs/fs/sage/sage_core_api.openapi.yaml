@@ -684,7 +684,7 @@ paths:
         refuse. Unchecked, because each turns on state only the real
         write reaches: `tier3_unique_constraint_violation`,
         `force_reingest_path_mismatch`, `processing_allowance_unavailable`,
-        `stale_chain_head`, and, for a store-resident source with no record,
+        `source_path_shared`, `stale_chain_head`, and, for a store-resident source with no record,
         `force_reingest_pin_mismatch` and
         `force_reingest_retained_copy`. A clean preview is not a promise
         that the real run commits. When `source` is an absolute path the
@@ -905,6 +905,13 @@ paths:
             document; pass `document_id` to confirm the intended record.
             Detail carries `existing_document_id`, `existing_source_path`,
             `new_source_path`, and `source_content_hash`.
+
+
+            `source_path_shared`: documents made from other bytes name the stored
+            file this document would record. Another write took the name first, or
+            `source` is that stored file itself. Nothing is recorded; ingest again
+            from your own copy of the file, and it is stored under a name of its
+            own. Detail carries `source_path` and `other_document_ids`.
 
 
             `force_reingest_pin_mismatch`: `force: true` and
@@ -4231,13 +4238,18 @@ paths:
         as ``symlinked``, and one that resolves outside the vault's source
         tree as ``out_of_root``, which outranks ``missing``. Both are
         reported in both modes and never read through; the store refuses to
-        write at either path, so repairing the document is refused until the
-        link is removed or the path re-pointed.
+        write at either path, so repair is refused until the link is removed
+        or the path re-pointed.
 
 
         With ``check_hashes``, a digest mismatch is ``hash_mismatch`` unless an Office
         package matches its stored fingerprint. ``rewritten_by_store`` counts this subset of healthy files.
         This checks stored copy integrity, not provenance.
+
+
+        ``path_shared_with`` names documents of other bytes that record the
+        same file. ``restore_vault_source_file`` refuses until one is force
+        re-ingested from its original with ``document_id``; then audit again.
 
 
         Audits the vault-local source files (the ``imports/`` copies that
@@ -4321,32 +4333,32 @@ paths:
       summary: Repair a document's retained source file by writing delivered bytes back over it.
       description: >-
         The repair counterpart of ``verify_vault_source_files``.
-        Re-ingesting cannot stand in: it would home the document at a second
-        path and leave the damaged copy in place. This writes to the path the
-        document record already names. The target is resolved from the
-        delivered bytes' digest, so ``document_id`` is normally unnecessary.
+        Re-ingesting cannot stand in: it homes the document at a second
+        path and leaves the damaged copy. This writes to the path the record
+        names, and is refused while documents of other bytes name it too
+        (``source_path_shared``). The target is resolved from the delivered
+        bytes' digest, so ``document_id`` is normally unnecessary.
 
 
         Writes nothing when the retained copy already hashes to its recorded
         digest, returning ``status: already_intact``. A recorded path that is
         a *link*, or that resolves *outside* the vault's source tree, is
         never reported that way: the write is refused
-        (``vault_source_path_refused``). Remove the link or re-point the
-        path, then re-run.
+        (``vault_source_path_refused``) until that is fixed.
 
 
-        ``status: restored`` does not by itself mean the record matches: it
-        matches when ``stored_content_hash`` equals ``expected_content_hash``.
+        After ``status: restored`` the record matches only when
+        ``stored_content_hash`` equals ``expected_content_hash``.
         ``record_refreshed`` false means the recorded digest was left alone:
-        it follows the store only where the store demonstrably rewrote the
+        it follows the store only where the store rewrote the
         bytes. ``provenance_verified`` false means nothing on the record could
         confirm the delivered bytes.
 
 
         Two-phase when the server cannot read the caller's filesystem: an
         absolute ``source`` returns an upload recipe (``status:
-        upload_required``), the caller's environment delivers the bytes, and
-        the call is repeated with the recipe's token as ``transfer_token``.
+        upload_required``); deliver the bytes, then repeat the call with the
+        recipe's token as ``transfer_token``.
       tags: [Maintenance]
       parameters:
         - $ref: "#/components/parameters/VaultId"
@@ -4413,6 +4425,14 @@ paths:
           description: >-
             `transfer_not_staged`: `transfer_token` names a transfer whose
             bytes have not been delivered to the upload endpoint yet.
+
+
+            `source_path_shared`: documents made from other bytes name the same
+            stored file, so writing there would overwrite their source. Nothing is
+            changed. Detail carries `source_path` and `other_document_ids`. To
+            separate them, ingest this document's original file with `force: true`
+            and `document_id`, which gives it a stored file of its own. Audit again
+            with `check_hashes`, then restore any other document still reported.
 
 
             `vault_migration_in_flight`: `migrate_vault` is running on this
@@ -10554,6 +10574,19 @@ components:
             SHA-256 computed from the on-disk file when check_hashes=True
             and the file was readable; null for `missing`, `symlinked` and
             `out_of_root` rows and whenever check_hashes=False.
+        path_shared_with:
+          type: array
+          items:
+            type: string
+            pattern: "^[0-9a-f]{8}_[a-z0-9_]+$"
+          default: []
+          description: >-
+            Other documents, made from other bytes, whose records name this same
+            stored file. One file cannot hold the source of both, so a restore of
+            either is refused while they share it. To separate them, force
+            re-ingest this document from its original file with document_id set,
+            audit again, then restore any other document still reported. Empty
+            when no such document names the file.
 
     SourceFileIntegrityReport:
       type: object
@@ -11316,6 +11349,7 @@ components:
             token or a relocation pointer: `adapter_config_invalid`,
             `adapter_not_found`, `duplicate_content`, `invalid_doc_type`, `invalid_document_date`, `invalid_parameter`,
             `reserved_transition`, `source_digest_mismatch`, `source_file_not_found`,
+            `source_path_shared`,
             `source_type_unresolved`, `source_unreadable`, `tier3_schema_violation`, `tier3_unique_constraint_inactive`, `tier3_unique_constraint_violation`,
             `vault_migration_in_flight`, `vault_source_path_refused`,
             `vault_source_store_refused` and `vault_source_store_unavailable`.
@@ -11323,8 +11357,8 @@ components:
             the delivered bytes, before retention, including on dry runs, or a
             file that changed while it was being ingested.
             A later attempt at the same file may succeed past
-            `vault_migration_in_flight`, `vault_source_store_unavailable`
-            and a file that changed.
+            `vault_migration_in_flight`, `vault_source_store_unavailable`,
+            `source_path_shared` and a file that changed.
         detail:
           type: [object, "null"]
           additionalProperties: true
@@ -15056,6 +15090,42 @@ components:
           $ref: '#/components/schemas/SourceFileNotFoundErrorDetail'
       additionalProperties: false
       description: The refusal envelope for this error code.
+    SourcePathSharedErrorDetail:
+      type: object
+      additionalProperties: false
+      required:
+      - source_path
+      - other_document_ids
+      properties:
+        source_path:
+          type: string
+          description: The vault-relative path of the stored file.
+        other_document_ids:
+          type: array
+          items:
+            type: string
+          description: The documents made from other bytes that name the file, in id order.
+      description: Additional context for this refusal.
+    SourcePathSharedError:
+      type: object
+      required:
+      - code
+      - message
+      - detail
+      properties:
+        code:
+          type: string
+          const: source_path_shared
+          description: Machine-readable error code selecting this envelope.
+        message:
+          type: string
+          description: Human-readable error description.
+        read_meta:
+          $ref: '#/components/schemas/ReadMeta'
+        detail:
+          $ref: '#/components/schemas/SourcePathSharedErrorDetail'
+      additionalProperties: false
+      description: The refusal envelope for this error code.
     SourceTypeUnresolvedErrorDetail:
       type: object
       additionalProperties: false
@@ -16779,6 +16849,7 @@ components:
             - self_referential_edge
             - source_digest_mismatch
             - source_file_not_found
+            - source_path_shared
             - source_type_unresolved
             - source_unreadable
             - staging_edge_not_found
@@ -16883,6 +16954,7 @@ components:
         - self_referential_edge
         - source_digest_mismatch
         - source_file_not_found
+        - source_path_shared
         - source_type_unresolved
         - source_unreadable
         - stale_chain_head
@@ -17064,6 +17136,7 @@ components:
         - self_referential_edge
         - source_digest_mismatch
         - source_file_not_found
+        - source_path_shared
         - source_type_unresolved
         - source_unreadable
         - stale_chain_head
@@ -17293,6 +17366,7 @@ components:
         - restore_target_unresolved
         - source_digest_mismatch
         - source_file_not_found
+        - source_path_shared
         - statement_timeout
         - transfer_endpoint_not_configured
         - transfer_not_staged
@@ -17569,6 +17643,7 @@ components:
       - $ref: '#/components/schemas/SelfReferentialEdgeError'
       - $ref: '#/components/schemas/SourceDigestMismatchError'
       - $ref: '#/components/schemas/SourceFileNotFoundError'
+      - $ref: '#/components/schemas/SourcePathSharedError'
       - $ref: '#/components/schemas/SourceTypeUnresolvedError'
       - $ref: '#/components/schemas/SourceUnreadableError'
       - $ref: '#/components/schemas/StagingEdgeNotFoundError'
@@ -17721,6 +17796,7 @@ components:
           self_referential_edge: '#/components/schemas/SelfReferentialEdgeError'
           source_digest_mismatch: '#/components/schemas/SourceDigestMismatchError'
           source_file_not_found: '#/components/schemas/SourceFileNotFoundError'
+          source_path_shared: '#/components/schemas/SourcePathSharedError'
           source_type_unresolved: '#/components/schemas/SourceTypeUnresolvedError'
           source_unreadable: '#/components/schemas/SourceUnreadableError'
           staging_edge_not_found: '#/components/schemas/StagingEdgeNotFoundError'

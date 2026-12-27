@@ -281,6 +281,43 @@ class ForceReingestPathMismatchError(SAGEError):
         )
 
 
+class SourcePathSharedError(SAGEError):
+    """409: a stored file is named by documents made from other bytes.
+
+    One file can hold the source of only one of them. A ``restore`` would
+    overwrite the others' source. An ``ingest`` would leave its document naming
+    a file that is not its own; that arises when another write took the name
+    first, or when the source named is the stored file itself. Refused before
+    the file or any record is changed.
+    """
+
+    def __init__(
+        self,
+        operation: Literal["restore", "ingest"],
+        source_path: str,
+        other_document_ids: list[str],
+        document_id: str | None = None,
+    ) -> None:
+        named = ", ".join(repr(other) for other in other_document_ids)
+        remedy = (
+            f"Restoring document {document_id!r} there would overwrite their source, so "
+            f"nothing was changed. To separate them, call ingest_document with force=true, "
+            f"document_id={document_id!r} and this same file, which gives the document a "
+            f"stored file of its own. Then run verify_vault_source_files with "
+            f"check_hashes=true, and restore any other document it still reports."
+            if operation == "restore"
+            else "Nothing was recorded. Ingest again from your own copy of the file, and it is "
+            "stored under a name of its own."
+        )
+        super().__init__(
+            "source_path_shared",
+            f"Stored file {source_path!r} is also named by documents made from other "
+            f"bytes: {named}. {remedy}",
+            409,
+            {"source_path": source_path, "other_document_ids": other_document_ids},
+        )
+
+
 class ForceReingestPinMismatchError(SAGEError):
     """409: a force-reingest pinned a ``document_id`` that does not carry the
     delivered content hash.
@@ -2184,7 +2221,8 @@ class ProcessingAllowanceUnavailableError(SAGEError):
         remedy = (
             "A reprocessing_decision does not cover changed bytes: restore the "
             "ingested source with restore_vault_source_file, or ingest the new "
-            "bytes as a new version."
+            "bytes as a new version. If another document names the same stored "
+            "file, the restore is refused and says how to separate them."
             if reason == "source_changed"
             else f"To continue, call {tool} with a reprocessing_decision: a reason, "
             "not already given for this document, that opens one fresh allowance."

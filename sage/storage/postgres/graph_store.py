@@ -25,7 +25,7 @@ from __future__ import annotations
 
 import asyncio
 import re
-from collections.abc import Collection, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from contextlib import nullcontext
 from contextvars import ContextVar
 from dataclasses import dataclass
@@ -50,12 +50,15 @@ from sage.adapters.interfaces import (
     FacetFieldCounts,
     GraphStore,
     NaturalKeyConflict,
+    SourcePathHolder,
     StorageQueryError,
     SupersessionCycle,
     Tier3FacetSpec,
     Tier3InstantMatch,
     Tier3ListPredicate,
     Tier3RangePredicate,
+    refuse_path_held,
+    source_path_key,
 )
 from sage.instrumentation.performance import observed_context
 from sage.instrumentation.timing import NULL_QUERY_TIMER, NullQueryTimer, QueryTimer
@@ -789,12 +792,33 @@ class PostgresGraphStore(GraphStore):
                 "source_content_hash" if holder[1] else "stored_content_hash",
             )
 
+    async def _refuse_held_path(
+        self, conn: Any, document_id: str, source_path: str, content_hash: str
+    ) -> None:
+        """Raise ``SourcePathHeld`` if a document of other bytes names ``source_path``.
+
+        Runs inside the caller's write transaction, on the terms of
+        ``_refuse_held_content``: the lock makes every other write that asks
+        about the path wait, and the read after it sees what they committed.
+        Taken after the content locks and before any row lock.
+        """
+        await conn.execute(
+            "SELECT pg_advisory_xact_lock("
+            "hashtextextended('sage.path:' || current_schema() || ':' || %s, 0))",
+            (source_path_key(source_path),),
+        )
+        async with conn.cursor(row_factory=dict_row) as cur:
+            await cur.execute(*self._path_holders_query([source_path]))
+            holders = self._group_path_holders([source_path], await cur.fetchall())
+        refuse_path_held(document_id, source_path, content_hash, holders)
+
     async def insert_document(
         self,
         doc: Document,
         *,
         processing_stage: str | None = None,
         refuse_duplicate: bool = False,
+        refuse_shared_path: bool = False,
     ) -> None:
         with self._query_timer.measure("insert_document"):
             try:
@@ -806,6 +830,10 @@ class PostgresGraphStore(GraphStore):
                     ):
                         if refuse_duplicate:
                             await self._refuse_held_content(conn, doc)
+                        if refuse_shared_path:
+                            await self._refuse_held_path(
+                                conn, doc.id, doc.source_path, doc.source_content_hash
+                            )
                         await self._exec_insert_document(
                             conn, doc, processing_stage=processing_stage
                         )
@@ -962,6 +990,7 @@ class PostgresGraphStore(GraphStore):
         advance_processing_attempt: bool = True,
         expected_processing_attempt: int | None = None,
         expected_pipeline_status: str | None = None,
+        refuse_shared_path: bool = False,
     ) -> Document | None:
         if not updates and processing_stage is None:
             return await self.get_document(doc_id)
@@ -974,6 +1003,7 @@ class PostgresGraphStore(GraphStore):
                 advance_processing_attempt=advance_processing_attempt,
                 expected_processing_attempt=expected_processing_attempt,
                 expected_pipeline_status=expected_pipeline_status,
+                refuse_shared_path=refuse_shared_path,
             )
         except pg_errors.UniqueViolation as exc:
             # The update rolled back, so the stored row still carries its
@@ -998,6 +1028,7 @@ class PostgresGraphStore(GraphStore):
         advance_processing_attempt: bool,
         expected_processing_attempt: int | None,
         expected_pipeline_status: str | None,
+        refuse_shared_path: bool,
     ) -> Document | None:
         """The body of ``update_document``, run in one transaction."""
         pending = (
@@ -1014,6 +1045,19 @@ class PostgresGraphStore(GraphStore):
             async with observed_context(
                 conn.transaction(), "graph.begin", "graph.commit", "graph.rollback"
             ):
+                if refuse_shared_path:
+                    async with conn.cursor(row_factory=dict_row) as cur:
+                        await cur.execute(
+                            "SELECT source_path, source_content_hash FROM documents WHERE id = %s",
+                            (doc_id,),
+                        )
+                        row = await cur.fetchone()
+                    if row is None:
+                        return None
+                    written = {**row, **updates}
+                    await self._refuse_held_path(
+                        conn, doc_id, written["source_path"], written["source_content_hash"]
+                    )
                 changed = await self._exec_update_document(
                     conn,
                     doc_id,
@@ -1834,6 +1878,7 @@ class PostgresGraphStore(GraphStore):
         *,
         processing_stage: str | None = None,
         refuse_duplicate: bool = False,
+        refuse_shared_path: bool = False,
     ) -> tuple[Document, Document]:
         self._check_supersede_endpoints(edge)
         updates_with_chain_head = {**predecessor_updates, "is_chain_head": False}
@@ -1844,11 +1889,16 @@ class PostgresGraphStore(GraphStore):
                 async with observed_context(
                     conn.transaction(), "graph.begin", "graph.commit", "graph.rollback"
                 ):
-                    # Ahead of the predecessor's row: the content lock always
-                    # precedes a row lock, and nothing that holds a row lock
-                    # takes it, so it cannot close a ring of waiters.
+                    # Ahead of the predecessor's row: the content and path locks
+                    # always precede a row lock, in that order, and nothing that
+                    # holds a row lock takes one, so they cannot close a ring of
+                    # waiters.
                     if refuse_duplicate:
                         await self._refuse_held_content(conn, new_doc)
+                    if refuse_shared_path:
+                        await self._refuse_held_path(
+                            conn, new_doc.id, new_doc.source_path, new_doc.source_content_hash
+                        )
                     await self._exec_update_document(conn, predecessor_id, updates_with_chain_head)
                     await self._exec_insert_document(
                         conn, new_doc, processing_stage=processing_stage
@@ -2254,6 +2304,48 @@ class PostgresGraphStore(GraphStore):
             for row in rows:
                 found.setdefault(row["source_path"], []).append(row["id"])
             return found
+
+    @staticmethod
+    def _path_holders_query(source_paths: Collection[str]) -> tuple[str, dict[str, object]]:
+        """Select every record that may share a key with one of ``source_paths``.
+
+        A superset, which ``_group_path_holders`` narrows. An ASCII path in plain
+        form has its key as its lowercase form; any other record is offered.
+        """
+        return (
+            "SELECT id, source_path, source_content_hash, stored_content_hash FROM documents "
+            "WHERE lower(source_path) = ANY(%(keys)s) OR source_path ~ %(other_form)s "
+            "OR octet_length(source_path) <> char_length(source_path) "
+            'ORDER BY id COLLATE "C"',
+            {
+                "keys": [source_path_key(path) for path in source_paths],
+                "other_form": NON_CANONICAL_SOURCE_PATH_PATTERN,
+            },
+        )
+
+    @staticmethod
+    def _group_path_holders(
+        source_paths: Collection[str], rows: Sequence[Mapping[str, Any]]
+    ) -> dict[str, list[SourcePathHolder]]:
+        wanted = {source_path_key(path) for path in source_paths}
+        found: dict[str, list[SourcePathHolder]] = {}
+        for row in rows:
+            if (key := source_path_key(row["source_path"])) in wanted:
+                found.setdefault(key, []).append(
+                    SourcePathHolder(
+                        row["id"], row["source_content_hash"], row["stored_content_hash"]
+                    )
+                )
+        return found
+
+    async def find_source_path_holders(
+        self, source_paths: Collection[str]
+    ) -> dict[str, list[SourcePathHolder]]:
+        with self._query_timer.measure("find_source_path_holders"):
+            if not source_paths:
+                return {}
+            rows = await self._fetch_rows(*self._path_holders_query(source_paths))
+            return self._group_path_holders(source_paths, rows)
 
     async def list_non_canonical_source_paths(self) -> dict[str, str]:
         with self._query_timer.measure("list_non_canonical_source_paths"):

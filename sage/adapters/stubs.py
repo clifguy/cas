@@ -33,7 +33,10 @@ from sage.adapters.interfaces import (
     KeywordQueryParse,
     ProcessingOvertakenError,
     SearchResult,
+    SourcePathHolder,
     Tier3FacetSpec,
+    refuse_path_held,
+    source_path_key,
 )
 from sage.models.abstraction_evidence import embedded_from_source, reserve_embedding
 from sage.models.coverage import (
@@ -1330,6 +1333,7 @@ class StubGraphStore(GraphStore):
         *,
         processing_stage: str | None = None,
         refuse_duplicate: bool = False,
+        refuse_shared_path: bool = False,
     ) -> None:
         if processing_stage not in (None, "indexing", "abstraction"):
             raise ValueError("invalid processing stage")
@@ -1344,6 +1348,8 @@ class StubGraphStore(GraphStore):
                     holder_id,
                     "source_content_hash" if delivered else "stored_content_hash",
                 )
+        if refuse_shared_path:
+            await self._refuse_held_path(doc)
         if processing_stage is not None:
             doc = doc.model_copy(
                 update={
@@ -1366,6 +1372,7 @@ class StubGraphStore(GraphStore):
         advance_processing_attempt: bool = True,
         expected_processing_attempt: int | None = None,
         expected_pipeline_status: str | None = None,
+        refuse_shared_path: bool = False,
     ) -> Document | None:
         doc = self._docs.get(doc_id)
         if doc is None:
@@ -1384,6 +1391,8 @@ class StubGraphStore(GraphStore):
         if "retained_package" in updates and updates["retained_package"] is None:
             self._retained_packages.pop(doc_id, None)
             updates = {key: value for key, value in updates.items() if key != "retained_package"}
+        if refuse_shared_path:
+            await self._refuse_held_path(doc.model_copy(update=updates))
         invalidate_quality = bool(
             {"semantic_abstract", "source_content_hash"} & updates.keys()
             and "processing_coverage" not in updates
@@ -1558,6 +1567,7 @@ class StubGraphStore(GraphStore):
         *,
         processing_stage: str | None = None,
         refuse_duplicate: bool = False,
+        refuse_shared_path: bool = False,
     ) -> tuple[Document, Document]:
         raise self._unsupported("insert_with_supersede_atomic")
 
@@ -1668,6 +1678,22 @@ class StubGraphStore(GraphStore):
             if d.source_path in wanted:
                 found.setdefault(d.source_path, []).append(d.id)
         return found
+
+    async def find_source_path_holders(
+        self, source_paths: Collection[str]
+    ) -> dict[str, list[SourcePathHolder]]:
+        wanted = {source_path_key(path) for path in source_paths}
+        found: dict[str, list[SourcePathHolder]] = {}
+        for doc in sorted(self._docs.values(), key=lambda doc: doc.id):
+            if (key := source_path_key(doc.source_path)) in wanted:
+                found.setdefault(key, []).append(
+                    SourcePathHolder(doc.id, doc.source_content_hash, doc.stored_content_hash)
+                )
+        return found
+
+    async def _refuse_held_path(self, doc: Document) -> None:
+        holders = await self.find_source_path_holders([doc.source_path])
+        refuse_path_held(doc.id, doc.source_path, doc.source_content_hash, holders)
 
     async def list_non_canonical_source_paths(self) -> dict[str, str]:
         # The port's own pattern, not a re-derivation of it. Asking the path
