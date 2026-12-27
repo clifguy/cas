@@ -86,8 +86,9 @@ var sageDbRole = last(split(sageIdentityId, '/'))
 // explicit operator dispatch (the entrypoints are idempotent, so a resumed run is
 // safe, but re-execution stays deliberate). replicaRetryLimit 0 is the deployed
 // default the destructive commands always run under (CAS-ADR-029); the workflow
-// raises it per non-destructive dispatch through the same `job update` merge
-// that applies the request env, and a redeploy resets both.
+// sets it on every dispatch, raising it only for the resumable sweeps, and
+// starts the job only once the limit reads back as requested. A redeploy resets
+// the limit and the request env.
 resource maintenanceJob 'Microsoft.App/jobs@2024-03-01' = {
   name: 'job-maintenance-${environmentName}'
   location: location

@@ -51,7 +51,7 @@ _POLL_MARKER: Final[str] = "az containerapp job execution show"
 # The per-dispatch re-pin of the deployed retry limit. An arm that carries it may
 # raise the limit above the module's declared default; an arm that does not must
 # mirror that default exactly.
-_RETRY_REPIN_MARKER: Final[str] = "--replica-retry-limit"
+_RETRY_REPIN_MARKER: Final[str] = r"\"replicaRetryLimit\":$RETRY_LIMIT"
 
 _REPLICA_TIMEOUT_RE: Final[re.Pattern[str]] = re.compile(r"replicaTimeout:\s*(\d+)")
 _REPLICA_RETRY_RE: Final[re.Pattern[str]] = re.compile(r"replicaRetryLimit:\s*(\d+)")

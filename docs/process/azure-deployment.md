@@ -920,6 +920,19 @@ through the gateway and confirm both that it succeeds and that it appears in the
 gateway's Application Insights resource (its `requests` table) a few minutes
 later. The logger still authenticates through its referenced value.
 
+### Automatic retries of hosted maintenance
+
+Only `recompute` and `reabstract` get one automatic retry when the hosted job
+fails. Every other command runs once per dispatch. The workflow sets the job's
+retry limit on every dispatch and reads it back. If the two differ, or the limit
+cannot be read, the run ends with `maintenance job not started` and names both
+values. Nothing has run in the job at that point. Check the live value before
+dispatching again:
+
+```bash
+az containerapp job show --name "$MAINTENANCE_JOB" --resource-group "$RESOURCE_GROUP_NAME" --query properties.configuration.replicaRetryLimit --output tsv
+```
+
 ### Recompute older document readings
 
 Choose `recompute` in the hosted maintenance workflow. Name the vault twice,
