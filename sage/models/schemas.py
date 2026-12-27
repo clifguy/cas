@@ -6125,8 +6125,8 @@ class SourceFileIntegrityReport(BaseModel):
         default=None,
         description=(
             "Files no document names, with vault-relative paths, sizes in bytes and "
-            "modification times. Null when the store was not listed. These files do not count "
-            "toward document totals."
+            "modification times. Omitted when the store was not listed. Empty after a "
+            "complete scan finds none. These files do not count toward document totals."
         ),
     )
 

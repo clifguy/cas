@@ -8,5 +8,5 @@ summary: >-
 for_callers: >-
   Set include_unreferenced on a vault-wide verify_vault_source_files call
   to list files no document names. The report may include a running ingest.
-  The list is separate from document totals and is null when the store was
-  not listed. Scoped calls never list the store. The audit changes nothing.
+  The list is separate from document totals. It is omitted when the store
+  was not listed and empty when a complete scan finds none. Scoped calls never list the store. The audit changes nothing.

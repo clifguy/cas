@@ -58,6 +58,7 @@ from sage.adapters.interfaces import (
     GraphStore,
     NonRetryableAbstractionError,
     SourcePathHeld,
+    SourceRemovalPending,
     source_path_key,
 )
 from sage.api.errors import (
@@ -97,6 +98,7 @@ from sage.api.errors import (
     Tier3UniqueConstraintViolation,
     VaultMigrationInFlightError,
     VaultSourcePathRefusedError,
+    VaultSourceStoreRefusedError,
     VaultSourceStoreUnavailableError,
 )
 from sage.config import (
@@ -522,6 +524,8 @@ def _refuse_retention_as(source: str) -> Iterator[None]:
     try:
         with report_refusal_as(source):
             yield
+    except SourceRemovalPending as exc:
+        raise VaultSourceStoreUnavailableError(source, "retain source") from exc
     except SourceChangedError as exc:
         raise SourceDigestMismatchError(
             exc.found, source=source, declared_sha256=exc.hashed, changed=True
@@ -748,6 +752,14 @@ class _SourceRetention:
 
     def record(self, path: str, version: str) -> None:
         self.created = (path, version)
+
+    async def safe_after_removal(self, vault_id: str, path: str, version: str) -> bool:
+        store, root = self.store, self.root
+        if store is None or root is None:
+            return False
+        return await run_source_work(
+            lambda: store.safe_after_removal(vault_id, root, path, version)
+        )
 
     async def release(self) -> None:
         await self.stack.aclose()
@@ -2289,11 +2301,19 @@ class IngestionService:
             store, root = retention.store, retention.root
 
             async def remove() -> None:
-                await run_source_work(
-                    lambda: store.remove_created_source(vault_id, root, path, version)
-                )
+                try:
+                    await run_source_work(
+                        lambda: store.remove_created_source(vault_id, root, path, version)
+                    )
+                except OSError, VaultSourceStoreRefusedError:
+                    # A definite refusal leaves no external operation running.
+                    # An uncertain response instead keeps the marker in place.
+                    logger.exception(
+                        "Could not clean up failed ingest source %s/%s", vault_id, path
+                    )
 
-            await self._store.remove_unheld_source(path, remove)
+            with store.removal_guard(root):
+                await self._store.remove_unheld_source(path, version, remove)
         except Exception:
             path = retention.created[0] if retention.created else "<reservation>"
             logger.exception("Could not clean up failed ingest source %s/%s", vault_id, path)
@@ -2682,7 +2702,10 @@ class IngestionService:
                 if "\0" in request.source:
                     raise SourceFileNotFoundError(reported_source)
                 retention.confirm = await retention.stack.enter_async_context(
-                    self._store.reserve_source_names([request.source])
+                    self._store.reserve_source_names(
+                        [request.source],
+                        functools.partial(retention.safe_after_removal, self._config.vault.id),
+                    )
                 )
                 local_source = self._contained_local_source(
                     vault_source_store, storage_root, request.source, reported_source
@@ -5767,7 +5790,9 @@ class IngestionService:
         if retention.confirm is not None:
             await retention.release()
         retention.confirm = await retention.stack.enter_async_context(
-            self._store.reserve_source_names(held_names)
+            self._store.reserve_source_names(
+                held_names, functools.partial(retention.safe_after_removal, vault_id)
+            )
         )
         barred: set[str] = set()
         reuse_only: set[str] = set()

@@ -51,6 +51,7 @@ from sage.adapters.interfaces import (
     GraphStore,
     NaturalKeyConflict,
     SourcePathHolder,
+    SourceRemovalPending,
     StorageQueryError,
     SupersessionCycle,
     Tier3FacetSpec,
@@ -841,7 +842,7 @@ class PostgresGraphStore(GraphStore):
 
     @asynccontextmanager
     async def reserve_source_names(
-        self, paths: Collection[str]
+        self, paths: Collection[str], safe_after_removal: Callable[[str, str], Awaitable[bool]]
     ) -> AsyncIterator[Callable[[], Awaitable[None]]]:
         async with self._retention_session() as conn:
             await conn.execute(
@@ -851,6 +852,21 @@ class PostgresGraphStore(GraphStore):
                 (sorted({source_path_key(path) for path in paths}),),
             )
 
+            pending = await conn.execute(
+                "SELECT path_key, source_path, version FROM source_removals "
+                "WHERE path_key = ANY(%s)",
+                (list({source_path_key(path) for path in paths}),),
+            )
+            for key, path, version in await pending.fetchall():
+                if not await safe_after_removal(path, version):
+                    raise SourceRemovalPending(path)
+                # A crashed worker can leave a row behind. Only discount it
+                # after the binding proves its delete can no longer hit us.
+                await conn.execute(
+                    "DELETE FROM source_removals WHERE path_key = %s AND version = %s",
+                    (key, version),
+                )
+
             async def confirm() -> None:
                 # A lost session released its locks. Confirm while the write
                 # holds the registration lock, so cleanup cannot slip between
@@ -859,17 +875,33 @@ class PostgresGraphStore(GraphStore):
 
             yield confirm
 
-    async def remove_unheld_source(self, path: str, remove: Callable[[], Awaitable[None]]) -> None:
+    async def remove_unheld_source(
+        self, path: str, version: str, remove: Callable[[], Awaitable[None]]
+    ) -> None:
         # The failing ingest has released its own reservation. Wait for other
         # users before taking the registration lock, never in the reverse order.
-        async with self._retention_session() as conn, conn.transaction():
-            await conn.execute(
-                "SELECT pg_advisory_xact_lock("
-                "hashtextextended('sage.retain:' || current_schema() || ':' || %s, 0))",
-                (source_path_key(path),),
+        key = source_path_key(path)
+        async with self._retention_session() as conn:
+            async with conn.transaction():
+                await conn.execute(
+                    "SELECT pg_advisory_lock("
+                    "hashtextextended('sage.retain:' || current_schema() || ':' || %s, 0))",
+                    (key,),
+                )
+                if await self._locked_path_holders(conn, path):
+                    return
+                await conn.execute(
+                    "INSERT INTO source_removals (path_key, source_path, version) "
+                    "VALUES (%s, %s, %s)",
+                    (key, path, version),
+                )
+            # The marker must be committed before the external operation.
+            # Its lifetime does not depend on this connection staying alive.
+            await remove()
+            await self._execute(
+                "DELETE FROM source_removals WHERE path_key = %s AND version = %s",
+                (key, version),
             )
-            if not await self._locked_path_holders(conn, path):
-                await remove()
 
     async def insert_document(
         self,

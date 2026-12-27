@@ -438,10 +438,17 @@ class SharePointGraphClient:
         """
         entries: list[dict] = []
 
-        def _walk(*parts: str) -> None:
+        def _walk(*parts: str, expected: int | None = None) -> None:
             url = self._children_url(vault_id, *parts)
             target = "/".join((vault_id, *parts))
-            for child in self._list_children(url, target, strict=strict):
+            children = self._list_children(url, target, strict=strict)
+            if (
+                strict
+                and expected is not None
+                and (type(expected) is not int or len(children) != expected)
+            ):
+                self._refuse("returned an inconsistent child count", "list sources", target)
+            for child in children:
                 if strict and (
                     not isinstance(child, dict)
                     or not isinstance(child.get("name"), str)
@@ -452,7 +459,13 @@ class SharePointGraphClient:
                     self._refuse("returned an invalid child", "list sources", target)
                 child_parts = (*parts, child["name"])
                 if "folder" in child:
-                    _walk(*child_parts)
+                    folder = child["folder"]
+                    if strict and not isinstance(folder, dict):
+                        self._refuse("returned invalid folder metadata", "list sources", target)
+                    count = folder.get("childCount") if strict else None
+                    if strict and "childCount" in folder and type(count) is not int:
+                        self._refuse("returned an invalid child count", "list sources", target)
+                    _walk(*child_parts, expected=count)
                 elif strict:
                     modified = child.get("lastModifiedDateTime")
                     size = child.get("size")

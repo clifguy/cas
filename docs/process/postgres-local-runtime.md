@@ -231,6 +231,13 @@ under load. Five busy vaults at the default pool size of ten could use
 all 100 default server connections. Allow room for other sessions and
 reserved slots when sizing the pools.
 
+The next vault open creates `source_removals` through the normal bootstrap.
+A failed ingest records a pending removal before unlinking its copy. On
+POSIX filesystems a later ingest can clear an interrupted removal after
+obtaining an exclusive lock on the source root, which a live removal holds
+shared. Where directory locking is unavailable, an unresolved row keeps
+that name unavailable. The audit reports files independently of these rows.
+
 There is no config-flip rollback path to a file-based fallback: Postgres has
 carried all live load since the 2026-06-10 cutover, and the file-based
 fallback binding was retired once that track record was established.

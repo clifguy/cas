@@ -108,7 +108,11 @@ class FakeGraphClient:
         data = self.sources.get(source_path)
         if data is None:
             return None
-        return {"name": source_path.rsplit("/", 1)[-1], "size": len(data)}
+        return {
+            "name": source_path.rsplit("/", 1)[-1],
+            "size": len(data),
+            "eTag": self._versions.get(source_path),
+        }
 
     def read_source_bytes(self, vault_id: str, source_path: str) -> bytes:
         refusal = self._refusal_for(self.refuse_read, vault_id, source_path)

@@ -1938,3 +1938,33 @@ def test_strict_listing_requires_a_complete_read(status):
         client.list_sources("v", strict=True)
     assert caught.value.status == status
     assert caught.value.retryable == (status != 206)
+
+
+@pytest.mark.parametrize("count", [1, 2, 3, -1, "2"])
+def test_strict_folder_count_matches_all_immediate_children(count):
+    def handler(request):
+        if request.url.path.endswith("/v:/children"):
+            return httpx.Response(
+                200, json={"value": [{"name": "inside", "folder": {"childCount": count}}]}
+            )
+        page = {
+            "value": [
+                {
+                    "name": "b.md" if request.url.path == "/next" else "a.md",
+                    "file": {},
+                    "size": 1,
+                    "lastModifiedDateTime": "2026-12-27T12:00:00Z",
+                }
+            ]
+        }
+        if request.url.path != "/next":
+            page["@odata.nextLink"] = "https://graph.microsoft.com/next"
+        return httpx.Response(200, json=page)
+
+    client = _client(handler)
+    if count == 2:
+        assert len(client.list_sources("v", strict=True)) == 2
+    else:
+        with pytest.raises(SourceStoreRefusalError):
+            client.list_sources("v", strict=True)
+    assert len(client.list_sources("v")) == 2

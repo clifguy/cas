@@ -32,7 +32,7 @@ import inspect
 import logging
 from collections.abc import Callable, Iterator
 from pathlib import Path
-from typing import Any
+from typing import Any, ContextManager
 
 from sage.api.errors import VaultSourceStoreRefusedError, VaultSourceStoreUnavailableError
 from sage.vault_source_binding import (
@@ -242,6 +242,9 @@ class _TranslatingVaultSourceStore(VaultSourceStore):
     @property
     def has_local_tree(self) -> bool:
         return self.binding.has_local_tree
+
+    def removal_guard(self, storage_root: Path) -> ContextManager[None]:
+        return self.binding.removal_guard(storage_root)
 
     def close(self) -> None:
         self.binding.close()

@@ -1688,7 +1688,7 @@ class StubGraphStore(GraphStore):
 
     @asynccontextmanager
     async def reserve_source_names(
-        self, paths: Collection[str]
+        self, paths: Collection[str], safe_after_removal: Callable[[str, str], Awaitable[bool]]
     ) -> AsyncIterator[Callable[[], Awaitable[None]]]:
         # The stub's graph is single-threaded and has no cross-process writers.
         async def confirm() -> None:
@@ -1696,7 +1696,9 @@ class StubGraphStore(GraphStore):
 
         yield confirm
 
-    async def remove_unheld_source(self, path: str, remove: Callable[[], Awaitable[None]]) -> None:
+    async def remove_unheld_source(
+        self, path: str, version: str, remove: Callable[[], Awaitable[None]]
+    ) -> None:
         if not await self.find_source_path_holders([path]):
             await remove()
 

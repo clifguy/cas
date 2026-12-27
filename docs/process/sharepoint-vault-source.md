@@ -440,6 +440,16 @@ the upload's ETag. A document that names it, an uncertain database result
 or a changed version prevents removal. The original refusal stands if
 cleanup fails. Check the log for the vault and path.
 
+A lost response can leave a pending removal in the vault's PostgreSQL
+`source_removals` table. A later ingest checks the item under the same
+name. A confirmed absence or a different ETag clears the entry. If the
+same version remains, or the library supplies no ETag, the ingest returns
+`vault_source_store_unavailable` (503). Other names remain usable. A
+permanently ambiguous delete can keep that name unavailable. Check the
+library's item and recycle bin and the cleanup log before investigating
+the outstanding request. A retry alone cannot establish that a remote
+delete has settled.
+
 **Residue costs the check nothing.** The scope bounds the work as well as the
 verdict: the audit consults the library for the two named probes alone, so each
 phase costs two metadata reads and two streamed downloads however many documents

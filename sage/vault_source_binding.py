@@ -37,7 +37,7 @@ from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
-from typing import Protocol, runtime_checkable
+from typing import ContextManager, Protocol, runtime_checkable
 
 from sage.adapters.interfaces import source_path_key
 from sage.config import SageCoreConfig, StackDocumentStoreConfig
@@ -277,7 +277,9 @@ def _clear_user_lock(path: Path) -> None:
 
 
 @contextlib.contextmanager
-def _placed_whole(dest: Path, *, new: bool = False) -> Iterator[Path]:
+def _placed_whole(
+    dest: Path, *, new: bool = False, published: Callable[[], None] | None = None
+) -> Iterator[Path]:
     """Yield a temporary name beside ``dest``, and move it to ``dest`` at the end.
 
     ``dest`` is therefore the complete new file or what was there before. When
@@ -292,10 +294,19 @@ def _placed_whole(dest: Path, *, new: bool = False) -> Iterator[Path]:
         yield staged
         if new:
             _link_new(staged, dest)
+            if published is not None:
+                published()
         else:
             os.replace(staged, dest)
     finally:
-        staged.unlink(missing_ok=True)
+        try:
+            staged.unlink(missing_ok=True)
+        except OSError:
+            # A one-shot unlink fault must not leave the staging name behind.
+            # Preserve the original error even when the retry also fails.
+            with contextlib.suppress(OSError):
+                staged.unlink(missing_ok=True)
+            raise
 
 
 def _link_new(staged: Path, dest: Path) -> None:
@@ -660,9 +671,19 @@ class VaultSourceStore(ABC):
     def hash_source(self, vault_id: str, storage_root: Path, source_path: str) -> str:
         """SHA-256 of a retained source in canonical ``sha256:<hex>`` form."""
 
-    def matches_any_name(self, storage_root: Path, path: str, names: list[str]) -> bool:
-        """The document store treats all spellings of one source key alike."""
-        return bool(names)
+    @abstractmethod
+    def matches_any_name(self, storage_root: Path, source_path: str, names: list[str]) -> bool:
+        """Compare a listed path with the records that share its canonical key."""
+
+    def removal_guard(self, storage_root: Path) -> ContextManager[None]:
+        """Hold any local exclusion from before a removal is recorded through unlink."""
+        return contextlib.nullcontext()
+
+    @abstractmethod
+    def safe_after_removal(
+        self, vault_id: str, storage_root: Path, source_path: str, version: str
+    ) -> bool:
+        """Whether a pending removal can no longer affect a new user of this name."""
 
     @abstractmethod
     def list_source_files(self, vault_id: str, storage_root: Path) -> list[StoredSource]:
@@ -1059,8 +1080,13 @@ class FilesystemVaultSourceStore(VaultSourceStore):
             resolve_and_assert_within_root(dest, storage_root, display=vault_relative)
             if taken:
                 return True
+
+            def published() -> None:
+                if created is not None:
+                    created(vault_relative, version)
+
             try:
-                with _placed_whole(dest, new=True) as staged:
+                with _placed_whole(dest, new=True, published=published) as staged:
                     copied = _copy_digested(source_path, staged)
                     _clear_user_lock(staged)
                     if copied != content_hash:
@@ -1073,8 +1099,6 @@ class FilesystemVaultSourceStore(VaultSourceStore):
             except FileExistsError:
                 # Another writer took the name since it was looked at.
                 continue
-            if created is not None:
-                created(vault_relative, version)
             return True
 
     def write_source(
@@ -1160,15 +1184,53 @@ class FilesystemVaultSourceStore(VaultSourceStore):
     def hash_source(self, vault_id: str, storage_root: Path, source_path: str) -> str:
         return hash_file(storage_root / source_path)
 
-    def matches_any_name(self, storage_root: Path, path: str, names: list[str]) -> bool:
+    def removal_guard(self, storage_root: Path) -> ContextManager[None]:
+        return self._removal_lock(storage_root)
+
+    @staticmethod
+    @contextlib.contextmanager
+    def _removal_lock(storage_root: Path) -> Iterator[None]:
+        # A directory descriptor leaves no sidecar files to enumerate. A
+        # shared lock allows other removals while barring stale-row recovery.
+        if os.name != "posix":
+            yield
+            return
+        import fcntl
+
+        fd = os.open(storage_root, os.O_RDONLY)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+            yield
+        finally:
+            os.close(fd)
+
+    def safe_after_removal(
+        self, vault_id: str, storage_root: Path, source_path: str, version: str
+    ) -> bool:
+        # A live unlink may have passed its version check. Even a replacement
+        # file is unsafe until there is no worker that could still unlink it.
+        if os.name != "posix":
+            return False
+        import fcntl
+
+        fd = os.open(storage_root, os.O_RDONLY)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return True
+        except BlockingIOError:
+            return False
+        finally:
+            os.close(fd)
+
+    def matches_any_name(self, storage_root: Path, source_path: str, names: list[str]) -> bool:
         # A case-sensitive volume can hold two files with the same source key.
         # Compare aliases through the volume itself rather than guessing from
         # the platform. Only a spelling collision needs a filesystem lookup.
         for name in names:
-            if path == str(PurePosixPath(name)):
+            if source_path == str(PurePosixPath(name)):
                 return True
             try:
-                if (storage_root / path).samefile(storage_root / name):
+                if (storage_root / source_path).samefile(storage_root / name):
                     return True
             except FileNotFoundError:
                 continue
@@ -1399,6 +1461,19 @@ class DocumentStoreVaultSourceStore(VaultSourceStore):
 
     def hash_source(self, vault_id: str, storage_root: Path, source_path: str) -> str:
         return self._get_client().hash_source_bytes(vault_id, source_path)  # type: ignore[attr-defined]
+
+    def matches_any_name(self, storage_root: Path, source_path: str, names: list[str]) -> bool:
+        return bool(names)
+
+    def safe_after_removal(
+        self, vault_id: str, storage_root: Path, source_path: str, version: str
+    ) -> bool:
+        # If-Match prevents an in-flight delete from removing a different item.
+        item = self._get_client().source_item(vault_id, source_path)  # type: ignore[attr-defined]
+        if item is None:
+            return True
+        current = item.get("eTag")
+        return isinstance(current, str) and bool(current) and current != version
 
     def list_source_files(self, vault_id: str, storage_root: Path) -> list[StoredSource]:
         client = self._get_client()
