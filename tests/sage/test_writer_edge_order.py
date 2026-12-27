@@ -554,8 +554,6 @@ async def test_seeded_migrations_and_supersessions_do_not_deadlock(graph_store, 
     for seed in range(20):
         group = docs[seed * 3 : seed * 3 + 3]
         a, b, c = random.Random(seed).sample(group, 3)
-        if third and a.id > b.id:
-            a, b = b, a
         link = _edge(a, b, "supersedes")
         derived = [(doc.id, "h", "derived") for doc in group]
         with monkeypatch.context() as patch:
