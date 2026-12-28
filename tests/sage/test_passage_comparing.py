@@ -123,6 +123,14 @@ async def test_each_treatment_can_win_in_each_mode(source, garden):  # noqa: F81
             }
         assert data["results"][name][RAW][0]["score"] > 0.9
         assert data["results"][name][HYBRID][0]["score"] < 0.1
+    assert details["copy"]["documents"] == details["copy"]["passages"] == 3
+    assert details["marks"] == {k: ["no_stored_configuration"] for k in (A, B, C)}
+    assert details["arms"]["production"]["settings"] is None
+    whole = [0, 0, 0, 11, True]
+    pieces = [[1, 0, 0, 7, True], [2, 0, 7, 11, True]]
+    for name, spans in [("production", [whole]), ("small", pieces), ("both", [whole, *pieces])]:
+        saved = details["arms"][name]["account"]["documents"][A]
+        assert saved["units"] == spans and saved["embedded"] == saved["total"] == 11
     assert details["arms"]["small"]["settings"] == SMALL
     assert details["arms"]["both"]["settings"] == COMBINED
 

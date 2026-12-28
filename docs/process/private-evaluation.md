@@ -9,7 +9,8 @@ The software supplies the boundary. The measurement is an *experiment* registere
 in `scripts/private_evaluation/experiments.py`. The built-in `population-check`
 confirms that each query's expected documents belong to the selected population.
 It measures nothing else, and is the right first run. For ranked results use
-`retrieval-baseline` (§9).
+`retrieval-baseline` (§9) to compare stored and rebuilt copies or
+`passage-treatments` (§10) to compare alternative passage indexes.
 
 Every command has the form `python -m scripts.private_evaluation <command>`. A
 command prints one fixed sentence. It never prints a path, a setting or a result,
@@ -151,6 +152,7 @@ The run's name is its directory under `runs/`. A finished run contains:
 | `settings.json`, `queries.json`, `approval.json` | Exact copies of the inputs |
 | `queries.jsonl` | One outcome for each query: scored, or excluded with a reason |
 | `copies.json` | Initial copy counts and optional document differences for retrieval-baseline |
+| `treatments.json` | Copy counts, rebuild marks and index accounts for passage-treatments |
 | `manifest.json` | Source documents and hashes, software versions, the model's name and revision, digests, times |
 | `stack-config.yaml` | The SAGE configuration used during the run |
 | `complete.json` | A digest of every evidence file, written last |
