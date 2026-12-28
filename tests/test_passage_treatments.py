@@ -6,6 +6,7 @@ from sage.adapters.content_store_postgres import PostgresContentStore
 from sage.adapters.interfaces import Chunk
 from sage.adapters.stubs import SeededEmbeddingProvider
 from sage.services.document_surface import compose_document_surface
+from sage.services.passage_division import divide_sections
 from sage.services.selective_embedding import reindex_passages
 from sage.storage.postgres.graph_store import PostgresGraphStore
 from scripts.private_evaluation.treatments import divide, parse_treatments, select
@@ -65,7 +66,7 @@ def test_treatments_are_checked():
         dict(name="production"),
         dict(kind="other"),
         dict(allowance="other"),
-        dict(extra=0),
+        dict(extra=1),
         dict(cap=0),
         dict(cap=False),
         dict(paragraph_minimum=-1),
@@ -137,6 +138,10 @@ def test_the_heading_counts_against_the_bound():
     )
     assert [u.text for u in units] == ["one two three four five six ", "seven"]
     assert all(u.heading_path == "Long path" for u in units)
+    units, _, _ = divide(P, arm(tokens=2), [chunk("red leaf\n\nblue sky", heading="Tree")])
+    assert [u.text for u in units] == ["red leaf\n\n", "blue sky"]
+    units, _, marks = divide(P, arm(), [chunk("red\n\nblue", heading="a b c d e f")])
+    assert not marks and [u.text for u in units] == ["red\n\n", "blue"]
 
 
 def test_equal_text_in_two_places_stays_two_units():
@@ -144,6 +149,13 @@ def test_equal_text_in_two_places_stays_two_units():
     assert [(u.section_key, u.start, u.production_index) for u in units if u.text == "red"] == [
         (0, 5, None),
         (1, 0, 1),
+    ]
+    text = "red\n\none two three four five six seven eight\n\nred\n\nblue"
+    rows = divide_sections(P, "00000001_doc_1", [("", text)])
+    units, _, _ = divide(P, arm(), rows)
+    assert [(u.start, u.end, u.production_index) for u in units if u.text == "red\n\n"] == [
+        (0, 5, 0),
+        (46, 51, None),
     ]
 
 
@@ -201,6 +213,8 @@ def test_cell_text_is_what_is_embedded():
     assert [u.production_index for u in divide(P, arm(), empty)[0]] == [0, 1]
     for allowance in ("none", "production"):
         assert chosen(units, allowance) == {0}
+    long_cell = replace(chunk("short"), keyword_content="word " * 9)
+    assert chosen(divide(P, arm(), [long_cell])[0], "none") == set()
 
 
 async def test_selection_equals_production(pg_pool):  # noqa: F811
