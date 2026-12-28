@@ -43,6 +43,7 @@ class Reason(Enum):
     EMPTY_POPULATION = "the selection contains no documents"
     SOURCE_LOCALE = "the disposable database cannot reproduce the source locale"
     SOURCE_SCHEMA = "the source search tables do not match the current schema"
+    INDEX_DIFFERS = "a treatment's index does not match its units"
     COPY_DIFFERS = "the disposable copy differs from the selected source rows"
     SOCKET_PATH = "the output path is too long for a local server socket"
     WRONG_SERVER = "the disposable server could not be identified"

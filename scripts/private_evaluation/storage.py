@@ -258,6 +258,20 @@ class DisposableServer:
                     raise Refused(Reason.SOURCE_LOCALE) from second
         return replace(self, conninfo=make_conninfo(self.conninfo, dbname=name))
 
+    async def clone(self, name: str) -> DisposableServer:
+        """Copy this database after its last connection closes."""
+        from psycopg.conninfo import conninfo_to_dict
+
+        template = conninfo_to_dict(self.conninfo)["dbname"]
+        admin = replace(self, conninfo=make_conninfo(self.conninfo, dbname="postgres"))
+        async with await admin.connect() as conn:
+            await conn.execute(
+                sql.SQL("CREATE DATABASE {} TEMPLATE {}").format(
+                    sql.Identifier(name), sql.Identifier(template)
+                )
+            )
+        return replace(self, conninfo=make_conninfo(self.conninfo, dbname=name))
+
     async def create_vault(self, name: str) -> None:
         """Create a vault schema from the production definition."""
         async with await self.connect() as conn:

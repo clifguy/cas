@@ -4,7 +4,6 @@ from contextlib import asynccontextmanager
 
 import pytest
 from psycopg.types.json import Jsonb
-from scripts.private_evaluation.indexing import account, build, check
 
 from sage.adapters.content_store_postgres import PostgresContentStore
 from sage.adapters.interfaces import Chunk
@@ -13,6 +12,7 @@ from sage.models.abstraction_evidence import encode_package
 from sage.services.selective_embedding import reindex_passages, select_passages
 from sage.source_adapters.base import ProjectionResult
 from sage.storage.postgres.graph_store import PostgresGraphStore
+from scripts.private_evaluation.indexing import account, build, check
 from scripts.private_evaluation.refusals import Reason, Refused
 from scripts.private_evaluation.storage import Locale, disposable_server
 from scripts.private_evaluation.treatments import Treatment
@@ -41,7 +41,7 @@ class Provider(SeededEmbeddingProvider):
     async def embed(self, texts):
         self.calls.extend(texts)
         return [
-            [1, {"Tree\n\n" + RED: 0.001, "Tree\n\n" + BLUE: 0.002}.get(t, 0.5)] + [0] * 766
+            [1.0, {"Tree\n\n" + RED: 0.001, "Tree\n\n" + BLUE: 0.002}.get(t, 0.5)] + [0.0] * 766
             for t in texts
         ]
 
@@ -108,7 +108,6 @@ async def arm(template, treatment=SMALL, ids=(A,), shared=None):
         provider = Provider()
         before, vectors = await account(control, provider, ids)
         built = await build(pool, provider, treatment, ids, vectors if shared is None else shared)
-        await check(control, pool, built)
         yield pool, control, before, built.account, provider, vectors, built
 
 
@@ -121,6 +120,7 @@ async def test_a_clone_is_separate(template):
             (C,),
         ]
         await execute(pool, "DELETE FROM chunks")
+        assert await execute(pool, "SELECT count(*) FROM chunks") == [(0,)]
     async with template.pool("sample_vault") as pool:
         assert await execute(pool, "SELECT count(*) FROM chunks") == [(3,)]
 
@@ -136,7 +136,10 @@ async def test_a_clone_is_separate(template):
     ],
 )
 async def test_rows_of_each_treatment(template, t):
-    async with arm(template, t) as (pool, *_):
+    if t == MORE:
+        async with template.pool("sample_vault") as pool:
+            await execute(pool, "UPDATE chunks SET embedding=NULL WHERE document_id=%s", A)
+    async with arm(template, t) as (pool, control, *rest):
         expected = [(0, 7, TEXT, True, t.kind != "smaller")]
         if t.kind != "production":
             expected.extend(
@@ -153,6 +156,7 @@ async def test_rows_of_each_treatment(template, t):
             )
             == expected
         )
+        await check(control, pool, rest[-1])
 
 
 @pytest.mark.parametrize("t", [SMALL, BOTH, MORE])
@@ -254,6 +258,7 @@ async def test_check_refuses(template, change):
         control,
         *rest,
     ):
+        await check(control, pool, rest[-1])
         if change == "extra":
             await execute(pool, "UPDATE chunks SET embedding=%s WHERE chunk_index=0", vector(1))
         else:
