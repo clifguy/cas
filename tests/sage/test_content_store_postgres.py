@@ -785,7 +785,7 @@ async def test_search_semantic_never_reads_the_vector_index(index_bound_store):
     """
     store, pool = index_bound_store
     await store.index_chunks("d0", [_chunk("d0", content="zero", embedding=_emb(0))])
-    sql, params = store._semantic_statement(_emb(0), 5, None)
+    sql, params = store._semantic_statement(_emb(0), 5, None, frozenset({"archived"}))
 
     async def plan(statement: str, args: list[object]) -> str:
         async with pool.connection() as conn:
@@ -4168,3 +4168,133 @@ async def test_record_identifiers_in_a_csv_passage_are_keyword_searchable(store,
     ):
         results = await store.search_bm25(query, limit=10)
         assert [r.document_id for r in results] == [expected], query
+
+
+# ---------------------------------------------------------------------------
+# Displaced documents and the document budget (CAS-ADR-062)
+# ---------------------------------------------------------------------------
+
+_DISPLACED = frozenset({"archived"})
+
+# Each reaches one of the three statements that cut a ranking at ``limit``.
+_BUDGETED_SEARCHES = [
+    pytest.param(lambda store, **kw: store.search_semantic(_emb(0), **kw), id="semantic"),
+    pytest.param(lambda store, **kw: store.search_bm25("alphaword", **kw), id="across-document"),
+    pytest.param(
+        lambda store, **kw: store.search_bm25("alphaword -absentword", **kw), id="within-chunk"
+    ),
+]
+
+
+async def _displaced_and_current(store, *, on_surface: bool) -> None:
+    """Four archived documents ahead of three current ones in every ranking.
+
+    Similarity and term frequency both put the archived ones first, in the
+    order of their ids; the ids do the same where a ranking ties. One current
+    document has no recorded state and one is completed: neither is displaced.
+    With ``on_surface`` the match is on document-level text and no passage.
+    """
+    rows = [(f"a_old_{n}", "archived", 0.95 - n * 0.02, 5 - n) for n in range(4)]
+    states = ("active", "completed", None)
+    rows += [(f"z_new_{n}", state, 0.5 - n * 0.1, 1) for n, state in enumerate(states)]
+    for offset, (doc_id, state, cos, repeats) in enumerate(rows, start=1):
+        text = " ".join(["alphaword"] * repeats)
+        embedding = _graded_emb(cos, offset)
+        if on_surface:
+            await store.upsert_document_surface(
+                DocumentSurface(
+                    document_id=doc_id,
+                    matchable=text,
+                    orienting="",
+                    embedding=embedding,
+                    lifecycle_status=state,
+                )
+            )
+        else:
+            await store.index_chunks(
+                doc_id, [_chunk(doc_id, content=text, embedding=embedding, lifecycle_status=state)]
+            )
+
+
+@pytest.mark.parametrize("on_surface", [False, True], ids=["passages", "surfaces"])
+@pytest.mark.parametrize("search", _BUDGETED_SEARCHES)
+async def test_displaced_documents_do_not_spend_the_document_budget(store, search, on_surface):
+    """A displaced document is returned only once no other is left to return.
+
+    The first call is the control: with no state named, relevance alone fills
+    the budget, and it fills it with the archived documents.
+    """
+    await _displaced_and_current(store, on_surface=on_surface)
+    current = {"z_new_0", "z_new_1", "z_new_2"}
+
+    by_relevance = await search(store, limit=3)
+    assert [r.document_id for r in by_relevance] == ["a_old_0", "a_old_1", "a_old_2"], (
+        "precondition: the archived documents must win on relevance"
+    )
+
+    kept = await search(store, limit=3, demoted_lifecycle_statuses=_DISPLACED)
+    assert {r.document_id for r in kept} == current
+    assert not any(r.is_displaced for r in kept)
+
+    filled = await search(store, limit=5, demoted_lifecycle_statuses=_DISPLACED)
+    assert {r.document_id for r in filled[:3]} == current
+    assert [(r.document_id, r.is_displaced) for r in filled[3:]] == [
+        ("a_old_0", True),
+        ("a_old_1", True),
+    ], "displaced documents fill what is left, by relevance"
+
+
+@pytest.mark.parametrize("search", _BUDGETED_SEARCHES)
+async def test_a_search_of_displaced_documents_alone_ranks_them_by_relevance(store, search):
+    """Demoting a state withholds nothing from a caller who asks for that state."""
+    await _displaced_and_current(store, on_surface=False)
+
+    rows = await search(
+        store,
+        limit=3,
+        filters={"lifecycle_status": "archived"},
+        demoted_lifecycle_statuses=_DISPLACED,
+    )
+
+    assert [r.document_id for r in rows] == ["a_old_0", "a_old_1", "a_old_2"]
+
+
+async def test_displaced_passages_do_not_spend_the_passage_budget(store):
+    """A current document keeps its excerpt and counts beside nearer old versions.
+
+    Counts cover the nearest ``limit`` passages. The archived document's three
+    are nearer than either of the current one's, and the current one's surface
+    scores it, so a budget those three spend leaves the current document with
+    no passage near the query: a document-level hit with nothing to show.
+    """
+    for doc_id, state, similarities in (
+        ("old", "archived", (0.95, 0.93, 0.91)),
+        ("new", "active", (0.6, 0.5)),
+    ):
+        await store.index_chunks(
+            doc_id,
+            [
+                _chunk(
+                    doc_id,
+                    content=f"{doc_id} {n}",
+                    chunk_index=n,
+                    embedding=_graded_emb(cos, 1 + n),
+                    lifecycle_status=state,
+                )
+                for n, cos in enumerate(similarities)
+            ],
+        )
+    await store.upsert_document_surface(
+        DocumentSurface(
+            document_id="new",
+            matchable="new",
+            orienting="",
+            embedding=_graded_emb(0.8, 9),
+            lifecycle_status="active",
+        )
+    )
+
+    rows = await store.search_semantic(_emb(0), limit=2, demoted_lifecycle_statuses=_DISPLACED)
+
+    [new] = [r for r in rows if r.document_id == "new"]
+    assert (new.content, new.matched_chunk_count, new.matched_passage_count) == ("new 0", 2, 2)

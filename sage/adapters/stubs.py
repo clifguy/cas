@@ -804,6 +804,7 @@ class StubContentStore(ContentStore):
         query_embedding: list[float],
         limit: int = 10,
         filters: dict[str, str | list[str]] | None = None,
+        demoted_lifecycle_statuses: frozenset[str] = frozenset(),
     ) -> list[SearchResult]:
         """Cosine similarity search across passages and document surfaces.
 
@@ -817,7 +818,8 @@ class StubContentStore(ContentStore):
         ``limit`` passages, and is at least one where a passage scored it. Its
         nearest passage represents it in either case; otherwise only its surface
         matched and it is a document-level hit. A query with no norm has no
-        similarity to anything and finds nothing, as on the binding.
+        similarity to anything and finds nothing, as on the binding. A row in a
+        demoted state sorts after every other, ahead of both cuts.
         """
         if not any(query_embedding):
             return []
@@ -839,7 +841,12 @@ class StubContentStore(ContentStore):
             if surface.embedding is not None and any(surface.embedding):
                 sim = _cosine_similarity(query_embedding, surface.embedding)
                 surfaces.append((sim, surface.document_id))
-        passages.sort(key=lambda x: (-x[0], x[2].document_id, x[1]))
+        displaced = {
+            row.document_id
+            for row in [*(c for _, _, c in passages), *self._surfaces.values()]
+            if row.lifecycle_status in demoted_lifecycle_statuses
+        }
+        passages.sort(key=lambda x: (x[2].document_id in displaced, -x[0], x[2].document_id, x[1]))
         surfaces.sort(key=lambda x: (-x[0], x[1]))
 
         best: dict[str, float] = {}
@@ -860,7 +867,7 @@ class StubContentStore(ContentStore):
             best[doc_id] = max(best.get(doc_id, sim), sim)
 
         results: list[SearchResult] = []
-        for doc_id in sorted(best, key=lambda d: (-best[d], d))[:limit]:
+        for doc_id in sorted(best, key=lambda d: (d in displaced, -best[d], d))[:limit]:
             chunk = representative.get(doc_id)
             if chunk is None:
                 # No excerpt and no passage count, as the real binding returns:
@@ -876,6 +883,7 @@ class StubContentStore(ContentStore):
                         matched_chunk_count=0,
                         matched_passage_count=0,
                         is_document_surface=True,
+                        is_displaced=doc_id in displaced,
                     )
                 )
                 continue
@@ -888,6 +896,7 @@ class StubContentStore(ContentStore):
                     matched_chunk_count=len(sections[doc_id]),
                     matched_passage_count=near_passages[doc_id],
                     section_index=chunk.section_key,
+                    is_displaced=doc_id in displaced,
                 )
             )
         return results
@@ -897,6 +906,7 @@ class StubContentStore(ContentStore):
         query: str,
         limit: int = 10,
         filters: dict[str, str | list[str]] | None = None,
+        demoted_lifecycle_statuses: frozenset[str] = frozenset(),
     ) -> list[SearchResult]:
         """Substring keyword search scoped to the document (CAS-ADR-048).
 
@@ -1039,10 +1049,11 @@ class StubContentStore(ContentStore):
                     score=max(score for score, _ in pool),
                     matched_chunk_count=len({c.section_key for c, hits in authored if hits}),
                     section_index=excerpt.section_key,
+                    is_displaced=excerpt.lifecycle_status in demoted_lifecycle_statuses,
                 )
             )
 
-        results.sort(key=lambda r: (-r.score, r.document_id))
+        results.sort(key=lambda r: (r.is_displaced, -r.score, r.document_id))
         return results[:limit]
 
     async def update_chunk_metadata(

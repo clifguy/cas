@@ -1700,6 +1700,12 @@ displaced, so it competes with active documents on score. Agents that need
 superseded versions traverse the supersedes chain from the head rather than
 relying on search ranking.
 
+Every step that cuts the candidates before that sort -- each content-store
+search and the rank fusion -- also keeps displaced documents last, so they
+cannot use up the candidates. A displaced document is returned only when fewer
+other documents than `limit` are eligible. These steps resolve displacement for
+the vault as a whole; the final sort resolves it per doc_type.
+
 **Precondition:** Doc A: `lifecycle_status="active"`, lower content score.
 Doc B: `lifecycle_status="archived"`, highest content score. Doc C:
 `lifecycle_status="completed"`, higher content score than Doc A. With more
@@ -1716,6 +1722,11 @@ than `limit` active candidates, a completed document whose text is the query.
 - A chain head, active or completed, ranks above its archived predecessor.
 - A vault replacing the base vocabulary, or scoping supersession per doc_type,
   gets the same ordering from its own declaration.
+- Displaced documents that outnumber the candidate limit and outscore every
+  current document leave the answer to the current ones, in each mode, with and
+  without filters.
+- When fewer current documents than `limit` are eligible, displaced ones fill
+  the remaining places. A caller filtering to a displaced state receives it.
 
 **Rationale:** For code-based lookups (the dominant retrieval pattern), every
 version of a document matches equally on content, metadata, and abstract. A
