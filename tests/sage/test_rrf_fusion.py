@@ -10,10 +10,13 @@ evaluation), and assert the production method is a pass-through to the helper.
 
 from __future__ import annotations
 
+import dataclasses
+
 import pytest
 
 from sage.adapters.interfaces import SearchResult
 from sage.adapters.stubs import StubContentStore
+from sage.config import VaultConfig
 from sage.services.retrieval import RetrievalService
 from sage.utils.rrf import DEFAULT_RRF_K, rrf_fuse
 
@@ -104,6 +107,35 @@ def test_rrf_fuse_uses_rank_not_score() -> None:
     assert fused[0].score > fused[1].score
 
 
+def test_rrf_fuse_cuts_displaced_documents_last() -> None:
+    """A displaced document does not take a place a current one could fill.
+
+    ``old_a`` and ``old_b`` appear in both lists, so their fused scores exceed
+    those of ``new_a`` and ``new_b``, which each appear in one. ``old_b`` is
+    flagged by one arm only: either arm's word is enough. Within each group the
+    fused score still decides, and the fused row keeps the flag.
+    """
+    flagged = [
+        dataclasses.replace(_result("old_b"), is_displaced=True),
+        dataclasses.replace(_result("old_a"), is_displaced=True),
+    ]
+    vector = [*flagged, _result("new_a")]
+    keyword = [_result("old_b"), flagged[1], _result("filler"), _result("new_b")]
+
+    assert [r.document_id for r in rrf_fuse(vector, keyword, limit=3)] == [
+        "new_a",
+        "filler",
+        "new_b",
+    ]
+    assert [(r.document_id, r.is_displaced) for r in rrf_fuse(vector, keyword, limit=10)] == [
+        ("new_a", False),
+        ("filler", False),
+        ("new_b", False),
+        ("old_b", True),
+        ("old_a", True),
+    ]
+
+
 class _FixedContentStore(StubContentStore):
     """Minimal content store returning fixed vector and BM25 lists.
 
@@ -115,14 +147,18 @@ class _FixedContentStore(StubContentStore):
         self._vector = vector
         self._bm25 = bm25
 
-    async def search_semantic(self, query_embedding, limit, filters=None):  # noqa: ANN001
+    async def search_semantic(  # noqa: ANN001
+        self, query_embedding, limit, filters=None, displacement=None
+    ):
         return self._vector[:limit]
 
-    async def search_bm25(self, query, limit, filters=None):  # noqa: ANN001
+    async def search_bm25(  # noqa: ANN001
+        self, query, limit, filters=None, displacement=None
+    ):
         return self._bm25[:limit]
 
 
-async def test_hybrid_rrf_delegates_unchanged() -> None:
+async def test_hybrid_rrf_delegates_unchanged(minimal_vault_config_dict) -> None:
     """``RetrievalService._hybrid_rrf`` is a pass-through to ``rrf_fuse``.
 
     Guards the refactor: the production method must fetch both arms and fuse
@@ -136,7 +172,7 @@ async def test_hybrid_rrf_delegates_unchanged() -> None:
         graph_store=None,  # type: ignore[arg-type]
         content_store=store,  # type: ignore[arg-type]
         embedding_provider=None,  # type: ignore[arg-type]
-        config=None,  # type: ignore[arg-type]
+        config=VaultConfig.model_validate(minimal_vault_config_dict),
     )
 
     fused = await service._hybrid_rrf([0.0] * 4, "query", limit=10, filters=None)

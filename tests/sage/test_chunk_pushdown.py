@@ -120,13 +120,13 @@ class _RecordingContentStore:
         self.semantic_filter_calls: list[dict | None] = []
         self.bm25_filter_calls: list[dict | None] = []
 
-    async def search_semantic(self, query_embedding, limit=10, filters=None):
+    async def search_semantic(self, query_embedding, limit=10, filters=None, **ranking):
         self.semantic_filter_calls.append(dict(filters) if isinstance(filters, dict) else filters)
-        return await self._inner.search_semantic(query_embedding, limit, filters)
+        return await self._inner.search_semantic(query_embedding, limit, filters, **ranking)
 
-    async def search_bm25(self, query, limit=10, filters=None):
+    async def search_bm25(self, query, limit=10, filters=None, **ranking):
         self.bm25_filter_calls.append(dict(filters) if isinstance(filters, dict) else filters)
-        return await self._inner.search_bm25(query, limit, filters)
+        return await self._inner.search_bm25(query, limit, filters, **ranking)
 
     def __getattr__(self, name):
         # Delegate everything else (index_chunks, get_all_chunks, etc.) to inner.

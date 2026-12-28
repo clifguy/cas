@@ -77,7 +77,12 @@ class Mode(StrEnum):
         (vector,) = await service._embedding.embed([text])
         if self is Mode.RAW_HYBRID:
             return await service._hybrid_rrf(vector, text, limit, filters=filters)
-        return await service._content.search_semantic(vector, limit, filters=filters)
+        return await service._content.search_semantic(
+            vector,
+            limit,
+            filters=filters,
+            displacement=service._config.lifecycle.displacement(),
+        )
 
 
 Treatment = Callable[[Tokenizer, str, ProjectionResult], list[Chunk]]

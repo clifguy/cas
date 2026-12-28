@@ -158,6 +158,32 @@ def test_wrong_treatment_or_mode_changes_a_score(report):
     assert runs["production"]["raw-hybrid"]["queries"]["A17"]["rr"] == 1
 
 
+async def test_raw_semantic_mode_demotes_what_the_service_demotes():
+    """The raw vector mode cuts its ranking the way production's search does."""
+    from types import SimpleNamespace
+
+    from sage.adapters.interfaces import Chunk
+    from sage.adapters.stubs import SeededEmbeddingProvider, StubContentStore
+    from sage.models.displacement import Displacement
+    from scripts.retrieval_evaluation.experiment import Mode
+
+    provider, store = SeededEmbeddingProvider(), StubContentStore()
+    [exact, other] = await provider.embed(["query", "something else"])
+    for doc_id, state, vector in (("old", "replaced", exact), ("new", "current", other)):
+        chunk = Chunk(doc_id, "Section", doc_id, vector, 0, lifecycle_status=state)
+        await store.index_chunks(doc_id, [chunk])
+    lifecycle = SimpleNamespace(displacement=lambda: Displacement(frozenset({"replaced"})))
+    service = SimpleNamespace(
+        _embedding=provider, _content=store, _config=SimpleNamespace(lifecycle=lifecycle)
+    )
+
+    assert [r.document_id for r in await store.search_semantic(exact, 1)] == ["old"], (
+        "precondition: similarity alone must prefer the displaced document"
+    )
+    [row] = await Mode.RAW_SEMANTIC.raw(service, "query", 1)
+    assert row.document_id == "new"
+
+
 def test_judgments_survive_serialization():
     from scripts.retrieval_evaluation.experiment import parse_queries
 

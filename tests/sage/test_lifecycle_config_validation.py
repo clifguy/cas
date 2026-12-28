@@ -32,7 +32,8 @@ import pytest
 import yaml
 from pydantic import ValidationError
 
-from sage.config import VaultConfig
+from sage.config import VaultConfig, document_scope
+from sage.models.displacement import Displacement
 from tests.helpers.vault_config_file import load_vault_config
 
 _LIFECYCLE_SCHEMA = json.loads(
@@ -784,6 +785,18 @@ def test_displaced_states_are_scoped_per_doc_type(minimal_vault_config_dict):
     assert lifecycle.displaced_states("note") == frozenset({"archived", "relocated"})
     # No doc_type asks for the vault as a whole.
     assert lifecycle.displaced_states() == frozenset({"archived", "shelved", "relocated"})
+    # A search takes every doc_type's reading at once. A doc_type no supersession
+    # names, and a document with none, are held to what every doc_type shares.
+    displacement = lifecycle.displacement()
+    assert displacement == Displacement(
+        states=frozenset({"relocated"}),
+        scoped=frozenset({("memo", "shelved"), ("note", "archived")}),
+    )
+    for doc_type in ("memo", "note", "unnamed", None):
+        for state in lifecycle.states:
+            assert displacement.covers(doc_type, state.value) == (
+                state.value in lifecycle.displaced_states(document_scope(doc_type))
+            ), (doc_type, state.value)
 
 
 def test_displaced_states_ignore_terminality(extended_vault_config_dict):

@@ -65,6 +65,7 @@ from sage.models.coverage import (
     canonical_configuration_hash,
 )
 from sage.models.discovery import EvidencePackage
+from sage.models.displacement import Displacement
 from sage.models.enums import (
     ABSTRACTION_UNDERWAY_STATUSES,
     TERMINAL_PIPELINE_STATUSES,
@@ -194,6 +195,31 @@ _SELECT_CHUNK_COLUMNS = (
 # A passage's section, for a read that groups or counts by it. A passage written
 # before sections were numbered is a section of its own.
 _SECTION_KEY = "coalesce(section_index, chunk_index)"
+
+
+def _displaced(alias: str = "") -> str:
+    """Whether a row's document is displaced, as a ``SELECT`` expression.
+
+    Binds the parameters ``_displaced_params`` lists. A row with no recorded
+    state is not displaced, and must read as false rather than null, because an
+    ascending sort puts null after true.
+    """
+    prefix = f"{alias}." if alias else ""
+    return (
+        f"COALESCE({prefix}lifecycle_status = ANY(%s::text[])"  # noqa: S608
+        f" OR ({prefix}doc_type, {prefix}lifecycle_status) IN"
+        " (SELECT * FROM unnest(%s::text[], %s::text[])), false)"
+    )
+
+
+def _displaced_params(displacement: Displacement) -> list[object]:
+    """The values one ``_displaced`` expression binds, in order."""
+    scoped = sorted(displacement.scoped)
+    return [
+        sorted(displacement.states),
+        [doc_type for doc_type, _ in scoped],
+        [state for _, state in scoped],
+    ]
 
 
 def _passage_rows_only(alias: str = "") -> str:
@@ -1860,6 +1886,7 @@ class PostgresContentStore(ContentStore):
         query_embedding: list[float],
         limit: int = 10,
         filters: dict[str, str | list[str]] | None = None,
+        displacement: Displacement = Displacement(),
     ) -> list[SearchResult]:
         """Vector similarity search; score is ``1 - cosine_distance``.
 
@@ -1897,7 +1924,7 @@ class PostgresContentStore(ContentStore):
         with self._query_timer.measure(
             "search_semantic", params={"limit": limit, "filtered": bool(filters)}
         ):
-            sql, params = self._semantic_statement(query_embedding, limit, filters)
+            sql, params = self._semantic_statement(query_embedding, limit, filters, displacement)
             async with observed_context(
                 self._read_connection(),
                 "database.pool",
@@ -1913,6 +1940,7 @@ class PostgresContentStore(ContentStore):
         query_embedding: list[float],
         limit: int,
         filters: dict[str, str | list[str]] | None,
+        displacement: Displacement,
     ) -> tuple[str, list[object]]:
         """The exact document ranking behind ``search_semantic``, with its parameters.
 
@@ -1926,22 +1954,27 @@ class PostgresContentStore(ContentStore):
         sql = (
             "WITH measured_passages AS MATERIALIZED ("  # noqa: S608
             "SELECT ctid AS row_ref, document_id, chunk_index,"
-            f" {_SECTION_KEY} AS section_key, embedding <=> %s::vector AS distance"
+            f" {_SECTION_KEY} AS section_key, embedding <=> %s::vector AS distance,"
+            f" {_displaced()} AS displaced"
             f" FROM chunks WHERE {_passage_rows_only()} AND embedding IS NOT NULL{admitted}),"
             " measured_surfaces AS MATERIALIZED ("
-            "SELECT document_id, embedding <=> %s::vector AS distance FROM document_surface"
+            f"SELECT document_id, embedding <=> %s::vector AS distance, {_displaced()} AS displaced"
+            " FROM document_surface"
             f" WHERE authored_embedding AND embedding IS NOT NULL{admitted}),"
             # NaN is what a zero vector measures, and it is no similarity at all.
             " passages AS NOT MATERIALIZED ("
             "SELECT * FROM measured_passages WHERE distance <> 'NaN'::float8),"
             " surfaces AS NOT MATERIALIZED ("
             "SELECT * FROM measured_surfaces WHERE distance <> 'NaN'::float8),"
-            " docs AS (SELECT document_id, min(distance) AS distance FROM"
-            " (SELECT document_id, distance FROM passages"
-            " UNION ALL SELECT document_id, distance FROM surfaces) both_surfaces"
-            " GROUP BY document_id ORDER BY distance, document_id LIMIT %s),"
+            # Displacement leads both cuts, so a displaced document takes neither
+            # a place nor a counted passage from one that is not.
+            " docs AS (SELECT document_id, min(distance) AS distance,"
+            " bool_or(displaced) AS displaced FROM"
+            " (SELECT document_id, distance, displaced FROM passages"
+            " UNION ALL SELECT document_id, distance, displaced FROM surfaces) both_surfaces"
+            " GROUP BY document_id ORDER BY displaced, distance, document_id LIMIT %s),"
             " nearest AS (SELECT document_id, section_key FROM passages"
-            " ORDER BY distance, document_id, chunk_index LIMIT %s),"
+            " ORDER BY displaced, distance, document_id, chunk_index LIMIT %s),"
             # A section divided into several passages counts once.
             " counts AS (SELECT document_id, count(DISTINCT section_key) AS matched_sections,"
             " count(*) AS matched_passages FROM nearest GROUP BY document_id),"
@@ -1955,7 +1988,8 @@ class PostgresContentStore(ContentStore):
             " 1 - d.distance,"
             " (b.document_id IS NULL) AS is_document_surface, b.section_key,"
             " CASE WHEN b.document_id IS NULL THEN 0 ELSE COALESCE(n.matched_sections, 1) END,"
-            " CASE WHEN b.document_id IS NULL THEN 0 ELSE COALESCE(n.matched_passages, 1) END"
+            " CASE WHEN b.document_id IS NULL THEN 0 ELSE COALESCE(n.matched_passages, 1) END,"
+            " d.displaced"
             " FROM docs d LEFT JOIN counts n USING (document_id)"
             # A passage neither near the query nor the source of the score is
             # no evidence of a match, so it does not stand for the document.
@@ -1963,12 +1997,15 @@ class PostgresContentStore(ContentStore):
             " AND (n.document_id IS NOT NULL OR b.distance = d.distance)"
             " LEFT JOIN LATERAL (SELECT heading_path, content FROM chunks"
             " WHERE ctid = b.row_ref) c ON true"
-            " ORDER BY d.distance, d.document_id"
+            " ORDER BY d.displaced, d.distance, d.document_id"
         )
+        displaced = _displaced_params(displacement)
         params: list[object] = [
             query_embedding,
+            *displaced,
             *where_params,
             query_embedding,
+            *displaced,
             *where_params,
             limit,
             limit,
@@ -1981,6 +2018,7 @@ class PostgresContentStore(ContentStore):
         query: str,
         limit: int = 10,
         filters: dict[str, str | list[str]] | None = None,
+        displacement: Displacement = Displacement(),
     ) -> list[SearchResult]:
         """Keyword search scoped to the document (CAS-ADR-048).
 
@@ -2119,14 +2157,15 @@ class PostgresContentStore(ContentStore):
                 # Nothing to rank against, and nothing to intersect on: either
                 # every word was discarded, or the query asked only for
                 # absences, which the decomposition refuses.
-                return await self._search_bm25_within_chunk(query, limit, filters)
+                return await self._search_bm25_within_chunk(query, limit, filters, displacement)
             if branches is None:
-                return await self._search_bm25_within_chunk(query, limit, filters)
+                return await self._search_bm25_within_chunk(query, limit, filters, displacement)
             return await self._search_bm25_across_document(
                 branches,
                 _or_form(parse.terms),
                 limit,
                 filters,
+                displacement,
                 folded,
             )
 
@@ -2170,6 +2209,7 @@ class PostgresContentStore(ContentStore):
         or_form: str,
         limit: int,
         filters: dict[str, str | list[str]] | None,
+        displacement: Displacement,
         folded: str | None = None,
     ) -> list[SearchResult]:
         """Resolve each operand across both surfaces, intersect, union, then rank.
@@ -2257,10 +2297,10 @@ class PostgresContentStore(ContentStore):
         sql = (
             f"WITH matched AS (\n{matched}\n),"  # noqa: S608
             " surf AS ("
-            f" SELECT document_id, {surface_rank} AS surf_score"
+            f" SELECT document_id, {surface_rank} AS surf_score, {_displaced()} AS displaced"
             " FROM document_surface WHERE document_id IN (SELECT document_id FROM matched)"
             " ), ranked AS ("
-            " SELECT c.document_id, c.heading_path, c.content,"
+            f" SELECT c.document_id, c.heading_path, c.content, {_displaced('c')} AS displaced,"
             " max(ts_rank(c.tsv, %s::tsquery)) OVER (PARTITION BY c.document_id) AS chunk_score,"
             # A section divided to fit the embedder is several passages of one
             # section, and the count is of sections: the densest rank over the
@@ -2280,16 +2320,19 @@ class PostgresContentStore(ContentStore):
             # No surviving passage row means nothing but the document surface
             # answered, which is what makes the row a document-level one.
             " (r.document_id IS NULL) AS is_document_surface, r.section_key,"
-            " COALESCE(n.matched_passages, 0) AS matched_passages"
+            " COALESCE(n.matched_passages, 0) AS matched_passages,"
+            " (COALESCE(r.displaced, false) OR COALESCE(s.displaced, false)) AS displaced"
             " FROM matched m"
             " LEFT JOIN (SELECT * FROM ranked WHERE rn = 1) r USING (document_id)"
             " LEFT JOIN (SELECT document_id, max(section_rank) AS matched_chunks,"
             " count(*) AS matched_passages"
             " FROM ranked GROUP BY document_id) n USING (document_id)"
             " LEFT JOIN surf s USING (document_id)"
-            " ORDER BY doc_score DESC, m.document_id LIMIT %s"
+            " ORDER BY displaced, doc_score DESC, m.document_id LIMIT %s"
         )
-        params += [*surface_params, or_form, or_form, or_form, *where_params, limit]
+        displaced = _displaced_params(displacement)
+        params += [*surface_params, *displaced, *displaced, or_form, or_form, or_form]
+        params += [*where_params, limit]
         rows = await self._fetchall(sql, params)
         return [self._row_to_document_result(r) for r in rows]
 
@@ -2298,6 +2341,7 @@ class PostgresContentStore(ContentStore):
         query: str,
         limit: int,
         filters: dict[str, str | list[str]] | None,
+        displacement: Displacement,
     ) -> list[SearchResult]:
         """Evaluate the whole query against a single text unit.
 
@@ -2337,7 +2381,7 @@ class PostgresContentStore(ContentStore):
         # The interpolations are a module constant and a predicate built from a
         # fixed column allowlist; every value stays bound.
         ranked = (
-            "SELECT c.document_id, c.heading_path, c.content,"  # noqa: S608
+            f"SELECT c.document_id, c.heading_path, c.content, {_displaced('c')} AS displaced,"  # noqa: S608
             " max(ts_rank(c.tsv, q)) OVER (PARTITION BY c.document_id) AS chunk_score,"
             # A section divided to fit the embedder is several passages of one
             # section, and the count is of sections: the densest rank over the
@@ -2351,7 +2395,8 @@ class PostgresContentStore(ContentStore):
             f" WHERE c.keyword_indexed AND c.tsv @@ q AND {_passage_rows_only('c')}{predicate}"
         )
         surf = (
-            "SELECT s.document_id, ts_rank(s.tsv_rank, q) AS surf_score"  # noqa: S608
+            "SELECT s.document_id, ts_rank(s.tsv_rank, q) AS surf_score,"  # noqa: S608
+            f" {_displaced('s')} AS displaced"
             f" FROM document_surface s, websearch_to_tsquery('{TEXT_SEARCH_CONFIG}', %s) AS q"
             f" WHERE s.tsv_match @@ q{predicate}"
         )
@@ -2369,7 +2414,8 @@ class PostgresContentStore(ContentStore):
             # it can win the document and cannot win the excerpt: a document
             # whose passages matched is represented by its best one.
             " (r.document_id IS NULL) AS is_document_surface, r.section_key,"
-            " COALESCE(n.matched_passages, 0) AS matched_passages"
+            " COALESCE(n.matched_passages, 0) AS matched_passages,"
+            " (COALESCE(r.displaced, false) OR COALESCE(s.displaced, false)) AS displaced"
             " FROM matched m"
             " LEFT JOIN (SELECT * FROM ranked WHERE rn = 1) r USING (document_id)"
             " LEFT JOIN (SELECT document_id, max(section_rank) AS matched_chunks,"
@@ -2384,9 +2430,11 @@ class PostgresContentStore(ContentStore):
             # -- an alternation one of whose branches carries no exclusion
             # ranks above the floor -- so the score clause leads rather than
             # decorates.
-            " ORDER BY doc_score DESC, m.document_id LIMIT %s"
+            " ORDER BY displaced, doc_score DESC, m.document_id LIMIT %s"
         )
-        params: list[object] = [query, *where_params, query, *where_params, limit]
+        displaced = _displaced_params(displacement)
+        params: list[object] = [*displaced, query, *where_params]
+        params += [*displaced, query, *where_params, limit]
         rows = await self._fetchall(sql, params)
         return [self._row_to_document_result(r) for r in rows]
 
@@ -2669,6 +2717,7 @@ class PostgresContentStore(ContentStore):
             is_document_surface=bool(row[5]),
             section_index=row[6],
             matched_passage_count=int(row[7]),
+            is_displaced=bool(row[8]),
         )
 
     @staticmethod
@@ -2690,6 +2739,7 @@ class PostgresContentStore(ContentStore):
             is_document_surface=bool(row[4]),
             section_index=row[5],
             matched_passage_count=int(row[7]),
+            is_displaced=bool(row[8]),
         )
 
     @staticmethod
