@@ -500,18 +500,30 @@ def test_the_run_is_complete_and_private(source):
 
 @pytest.mark.parametrize("key", ["created_by", "last_modified_by"])
 @pytest.mark.parametrize("value", ["River Writer", "writer-42"])
-async def test_author_values_refused_before_creating_copies(source, key, value, monkeypatch):
+async def test_author_values_refused_before_creating_copies(source, key, value):
     from scripts.private_evaluation import baseline
 
-    options = configured(source[0], model=MODEL, parameters=PARAMS)
+    options = configured(
+        source[0],
+        model=MODEL,
+        parameters=PARAMS,
+        experiment="retrieval-baseline",
+        lifecycle_states=["active"],
+        postgres_bin=str(postgres_bin()),
+    )
     rejected = dict(QUERY, id="later", filters={"provenance": {key: value}})
     with pytest.raises(Refused) as invalid:
         baseline.validate(options, [QUERY, rejected])
     assert invalid.value.reason is Reason.EXPERIMENT_INPUT
-    with patch.object(storage.DisposableServer, "create_database") as create:
+    with (
+        short_directory() as root,
+        patch.object(storage, "disposable_server", wraps=storage.disposable_server) as start,
+        patch.object(storage.DisposableServer, "create_database") as create,
+    ):
         with pytest.raises(Refused) as exc:
-            await evidence(source, monkeypatch, [QUERY, rejected])
+            await _evaluate(root, options, [QUERY, rejected], SENTINELS["password"])
         assert exc.value.reason is Reason.EXPERIMENT_INPUT
+        start.assert_not_called()
         create.assert_not_called()
     baseline.validate(options, [dict(QUERY, filters={"provenance": {key: None}})])
 
