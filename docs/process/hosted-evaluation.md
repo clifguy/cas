@@ -171,7 +171,9 @@ Evidence is stored under `<vault>/runs/<execution>/`:
 | `<run>/` | The run as [section 5 of the private evaluation guide](private-evaluation.md#5-run-and-verify) describes it |
 
 A run that was refused before it began has only `job.json`. An execution without
-`job.json` was cut off, and is not evidence.
+`job.json` is not evidence: it was cut off, could not write to the container, or never
+started because the job's settings or input name were wrong. The job's log says which,
+except when it was cut off.
 
 To check a run, download `<run>/` into the `runs` directory of a private output
 directory and use `verify`.
