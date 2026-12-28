@@ -36,6 +36,7 @@ from tests.sage.test_passage_comparing import (
     Compass,
     configured,
 )  # noqa: F401
+from tests.sage.test_retrieval_baseline import source  # noqa: F401
 
 NAME = "passage-comparison"
 PRIMARY = dict(mode=RAW, metric="success@1", type="topic")
@@ -127,8 +128,8 @@ def read(path):
     return json.loads(path.read_bytes())
 
 
-async def example(source, rows=ROWS, alter=None):
-    made = source[0]
+async def example(pair, rows=ROWS, alter=None):
+    made = pair[0]
     options = configured(
         made,
         lifecycle_states=["active"],
