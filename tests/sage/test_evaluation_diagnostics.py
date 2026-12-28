@@ -56,6 +56,13 @@ async def test_a_tie_with_the_rival_goes_to_the_lower_id(pair):
         rows = await d.dilution(pair, Direction(), query, quote, filters)
         assert rows["production"]["rival"] == 1
         assert rows["production"]["diluted"] is expected
+        await execute(pool, "UPDATE chunks SET embedding=NULL WHERE document_id=%s", other)
+        rows = await d.dilution(pair, Direction(), query, quote, filters)
+        assert rows["production"]["rival"] == 1
+        assert rows["production"]["diluted"] is expected
+        await execute(
+            pool, "UPDATE chunks SET embedding=%s WHERE document_id=%s", vector(3, 4), other
+        )
 
 
 async def test_dilution_unavailable(pair):
@@ -151,6 +158,9 @@ async def test_space_counts_rows_and_indexes(pair):
 
 
 async def test_latency_is_interleaved(pair):
+    assert (await d.latency(pair, [], 1))["seconds"]["fine"] == dict(
+        count=0, median=None, p95=None, reason="empty"
+    )
     order = []
 
     async def record(store, vec, limit, filters):
@@ -213,7 +223,7 @@ async def test_undefined_distances_are_savable(pair):
         rows = await d.dilution(pair, provider, Q, ANSWER, {})
         encode(rows)
         assert rows["production"]["diluted"] is None
-        assert rows["production"]["reason"] == "answer_not_embedded"
+        assert rows["production"]["reason"] == "undefined_similarity"
 
 
 async def test_a_better_passage_outside_the_answer_does_not_count(pair):
