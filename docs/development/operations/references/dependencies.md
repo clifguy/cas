@@ -38,6 +38,12 @@ failure-record discipline remain. CPML-finalize is preserved outside this packag
 The cohort entry point is versioned like the other project skills. Installation, rollback and fresh installed discovery
 require a separately authorized coordinated authority cutover.
 
+Require [CAS phase selection](../../project-policy.md#phase-selection) and
+the [pinned bundle](../../distribution/README.md) with selector input v3,
+`project-policy/references/model-defaults.md`, `project-policy/scripts/select_reviewer.py`,
+and joint feasibility and diagnosis in `project-policy/policies/review.md` and
+`project-policy/policies/review-cycle.md`. Missing support blocks dependent work.
+
 ## Runtime closure
 
 All specialized consumers enter [runtime selection](runtime.md). Deliver that file,

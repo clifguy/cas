@@ -31,6 +31,11 @@ Integration branch: `cohort/<slug>`
 |---|---|---|
 | repair | every non-test file the cohort has changed | all |
 
+## Raw feasibility inputs
+
+<all shared requirements, acceptance criteria, assumptions, dependencies, proposed
+design and source evidence across slices. Keep the author's assessment out of checker inputs.>
+
 ## Run settings
 
 Cache root: <a path inside the host's writable roots, outside the repository>
@@ -66,7 +71,7 @@ Put to the owner on <date>, before launch. Briefs are written for the recommende
 | Grant | Question | Recommendation |
 |---|---|---|
 | publication | <what the run and the land phase may push, open and post> | <...> |
-| review | <per-slice review, whole-change review host, model and effort, fallback> | <...> |
+| review | <slice review on/off, landing host, overrides and fallback scope> | CAS phase defaults, fresh slice reviewer when enabled, cross-model whole-change review |
 | merge | May land merge once the pull request is ready_for_merge? | <granted / withheld> |
 | halts | <the standing halts, and any added for this cohort> | <...> |
 | worktrees | <run and land paths for each host the owner may choose, each set up with the workflow bundle, locked environment and cache root> | <...> |
@@ -197,8 +202,16 @@ The outcome table in the slice's ledger section covers every carried finding.
 ```markdown
 # Worker rules for cohort <slug>
 
-These rules and the grants in `launch.json` are the worker's whole instruction. The briefs are the
+These rules and the grants in `launch.json` are the worker's instructions alongside the cohort procedure. The briefs are the
 approved plan; the worker does not present a plan or wait for approval.
+
+Apply `docs/development/project-policy.md#phase-selection` on entry, changes,
+dispatch, return and resume. Follow diagnosis before repair in
+`docs/development/review-records.md#diagnosis-before-repair`. Halt affected work
+for unsupported required settings without a supported authorized alternative,
+contradictory requirements or material redesign, including during repair sorting.
+Record evidence in the ledger. Preserve counts and obtain owner approval for
+each review round after three.
 
 Within the verified `publication` grant, follow
 `docs/development/project-policy.md#work-and-authorization` for SAGE and
@@ -211,19 +224,19 @@ narrower task limits.
    brief's stated reason and each control passes. An import or collection error does not count.
 3. Fence. Non-test source changes stay inside the slice's fence.
 4. Add nothing the brief or a decision does not name: a new lock, flag, retry, error code,
-   table or column is a design mismatch (rule 6). In the repair slice, leave that finding
-   unrepaired and give it an outcome instead.
+   table or column is a design mismatch (rule 6). In the repair slice, subject to the
+   owner halts above, leave that finding unrepaired and give it an outcome instead.
 5. Allowed without asking: modify an existing test (keep what it asserts; declare a removal);
    proceed past a minor brief-to-code mismatch and record it; fix a defect inside the fence and
    record it. Carry a defect outside the fence to the repair slice, which follows its own brief.
    Open no ticket.
-6. Stop only for: a design mismatch with the plan; a decision reserved to the owner that
+6. In addition to the halts above, stop only for: a design mismatch with the plan; a decision reserved to the owner that
    decisions.md does not answer; an action outside the grants; in the repair slice only,
    a defect this cohort introduced that the slice cannot repair, when it would otherwise be a
    ticket candidate. Put all of those in one halt, after the other findings have outcomes.
 7. Not stops: cache or temp-file denial (use the cache root); a stale local tracking ref (fetch);
    a review that cannot be dispatched with the requested settings when the review grant names
-   a fallback (use it and record it). CI does not run on `cohort/<slug>`; the gates below are
+   an applicable supported fallback (reselect and record it). CI does not run on `cohort/<slug>`; the gates below are
    the run's checks.
 8. Gates: <full suite against a throwaway database, ruff, pre-commit, lint-imports,
    `uv lock --check`, the release classifier against the slice base, app lint/build/test when
@@ -264,10 +277,13 @@ publication item restores a withheld permission.
       "<per-slice review records: local only | posted where>",
       "<the draft landing pull request from cohort/<slug> to main, and its review and disposition comments>"
     ],
-    "review": "<per-slice review on | off, on the run's host; whole-change review with land started on <other host | same host, and why>; model and effort requested; fallback when unavailable>",
+    "review": "<per-slice review on | off, on the run's host; whole-change review with land started on <other host | same host, and why>; CAS phase defaults or explicit scoped overrides; supported fallback and scope or none>",
     "merge": false,
     "halts": [
       "a design mismatch with the plan",
+      "contradictory requirements or material redesign",
+      "unsupported required settings without a supported authorized alternative",
+      "owner approval required before each review round after three",
       "a decision reserved to the owner that decisions.md does not answer",
       "an action outside these grants",
       "a defect this cohort introduced that the repair slice cannot repair and ordinary use can reach with real harm"
@@ -301,6 +317,14 @@ Written once, by planning, with the digest the helper's `digest` command returns
 Status: draft until the run completes
 Stop point: <merged | ready_for_merge>, as the `merge` grant states. The verified launch file
 governs where this plan differs from it.
+
+Apply `docs/development/project-policy.md#phase-selection` on entry, changes,
+dispatch, return and resume. Follow diagnosis before repair in
+`docs/development/review-records.md#diagnosis-before-repair`. Halt affected work
+for unsupported required settings without a supported authorized alternative,
+contradictory requirements or material redesign, including during repair sorting.
+Record evidence in the ledger. Preserve counts and obtain owner approval for
+each review round after three.
 
 Within the verified `publication` grant, follow
 `docs/development/project-policy.md#work-and-authorization` for SAGE and
@@ -353,6 +377,13 @@ Ticket closure, server restart, deployment, live smoke tests: <per ticket>.
 
 ```markdown
 # Ledger for cohort <slug>
+
+## Phase and review handoffs
+
+<for each transition record candidate, host, phase, role, override sources and scopes,
+requested and observed model and effort separately, control, selection evidence,
+cycle and round, reviewed and resulting revisions, approvals, diagnosis evidence,
+pending decision and affected dependencies, next step>
 
 ## Plan phase
 
@@ -411,8 +442,9 @@ Azure review: <result or not required> | Merge: <commit or halted at ready_for_m
 ```markdown
 ### Halt <n> — <slice id | land step n> — <date>
 
-Condition: <design mismatch | owner decision | outside authority | introduced defect>
+Condition: <design mismatch | owner decision | outside authority | introduced defect | phase setting | diagnosis>
 Evidence: <what was observed, with paths and commits>
+Diagnosis: <cause, alternatives, affected dependencies and recommendation or none>
 Question: <one sentence the owner can answer>
 Settled so far: <slices>
 Options: <cut scope | accept a documented residual | re-plan (default)>
@@ -440,16 +472,22 @@ Only `complete` with a head that matches Git is success.
 
 Checked by: <fresh context, host, model and effort requested / observed, dispatch handle> at
 base <commit>
-Inputs given: <procedure, cohort.md, decisions.md, briefs, base path>
+Inputs given: <procedure, cohort.md with all raw inputs, decisions.md, briefs, base path>
+Record the independent result before reading the author's assessment, including on re-checks.
+Joint feasibility across slices: <independent execution, assumptions and evidence
+or conflict, counterexample, affected dependencies and missing evidence>
 
 | # | Brief | Finding | Blocking | Resolution (filled by the author) |
 |---|---|---|---|---|
 
 Result: <no blocking findings | blocking findings remain>
 
+Author comparison (append only after the independent result): <author's execution
+or conflict and evidence, differences and resolution>
+
 ## Re-check <n>
 
-Checked by: <...> | Findings: <table as above, or none> | Result: <...>
+<repeat the check above on revised raw inputs, withholding prior comparisons>
 ```
 
 ## report.md

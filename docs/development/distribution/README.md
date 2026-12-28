@@ -1,13 +1,29 @@
 # CAS workflow distribution
 
-Build with shared workflow release `workflows-2026-12-21-e56a3ce`
-(`e56a3ced84b4d47a735531816c34257260600f48`), which supplies the `cohort`
-operation and the phase commands with their launch check. Use the shared packager with
+Build with shared workflow release `workflows-2026-12-28-6054976`
+(`6054976674e1bfab099a462f0d86d32f6b96315e`), which supplies the v3 phase selector,
+joint feasibility and diagnosis while retaining cohort launch verification. Use the shared packager with
 `--declaration docs/development/distribution/composition.json --source cas=<candidate-root>`. The shared root is the packager checkout. This adds next and one shared smoke-test router plus complete project-owned deploy, Azure-review and cohort entry-point components. Canonical procedures and references remain in this CAS repository and must be delivered at the same reviewed revision; the skill installer does not install repository documents. Their required bindings fail closed when missing. The historical repository-overlay declaration under proposed is not the skill-folder installer input.
 
 The complete bundle retains the eleven shared core skills and the independently managed personal SAGE dependency selected below. No generated installed bundle is tracked. Build/verify and a disposable install/rollback establish packaging, not authority activation.
 
+## Phase selection and diagnosis rollback
+
+Return to `workflows-2026-12-21-e56a3ce` (`e56a3ced84b4d47a735531816c34257260600f48`)
+only with owner authorization. That release supports cohort launch but lacks the
+[phase dependencies](../operations/references/dependencies.md). Finish affected
+work or agree a stopping point with the owner. Preserve grants, cycle counts,
+diagnoses and handoffs. Restore the matching prior CAS instructions and tests
+together with the prior pin. For each changed installation verify destination
+drift and the exact preceding package before using the logged transaction's
+`rollback`. Stop on divergence. Run `verify`, repeat personal SAGE preflight
+and fresh operation resolution on each restored layout, and record the result.
+A source-only change leaves installations untouched.
+
 ## Cohort launch pin and rollback
+
+The following earlier transition concerns adopting the launch check at
+`workflows-2026-12-21-e56a3ce`. Its rollback removes that check.
 
 The [cohort procedure](../operations/cohort.md) depends on two files the pinned release carries in
 `project-policy`: `references/cohort-launch.md` and `scripts/cohort_launch.py`. The previous pin,
