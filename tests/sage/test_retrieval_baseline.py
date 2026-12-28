@@ -410,6 +410,17 @@ async def test_a_change_in_counts_alone_is_reported(source, pool):
         )
 
 
+async def test_an_outside_difference_alone_does_not_reach_the_ranking(source, pool):
+    from scripts.private_evaluation.baseline import changes
+
+    rows = (await modes(source, pool, limit=2))[RAW]
+    assert C not in ids(rows)
+    outside = {C: {"differences": ["division"]}}
+    same = changes(rows, rows, outside)
+    assert same["outside_count"] == 1 and same["through_rank"] is False
+    assert changes(rows, rows[::-1], outside)["through_rank"] is True
+
+
 async def test_a_querys_own_documents_are_not_widened(source, pool, monkeypatch):
     approved = [
         dict(QUERY, filters={"document_ids": [B, C]}),
@@ -424,8 +435,11 @@ async def test_a_querys_own_documents_are_not_widened(source, pool, monkeypatch)
 
 async def test_baselines_are_not_mixed(source, pool, monkeypatch):
     await execute(pool, "UPDATE chunks SET content=repeat('reed ',600) WHERE document_id=%s", A)
+    await execute(pool, "UPDATE chunks SET keyword_content='pond' WHERE document_id=%s", C)
     [row], copies = await evidence(source, monkeypatch, [QUERY])
     data = row["evidence"]
+    assert copies["documents"][A]["marks"] == ["no_stored_configuration"]
+    assert copies["documents"][C]["marks"] == ["not_redivided", "no_stored_configuration"]
     assert "division" in copies["documents"][A]["differences"]
     old = digest("reed " * 600)
     assert data["stored"][RAW][0]["excerpt"] == old
@@ -438,16 +452,20 @@ def test_settings_and_queries_are_checked(source):
     from scripts.private_evaluation.baseline import validate
 
     config = configured(source[0], model=MODEL, parameters=PARAMS)
-    validate(config, [QUERY])
+    validate(config, [QUERY, dict(QUERY, id="longest", text="r" * 32768)])
     for params, model, query in [
         (dict(PARAMS, unknown=True), MODEL, QUERY),
-        (dict(PARAMS, limit=True), MODEL, QUERY),
+        (dict(PARAMS, limit=True, cutoffs=[1]), MODEL, QUERY),
         (dict(PARAMS, rebuild=1), MODEL, QUERY),
         (dict(PARAMS, cutoffs=[]), MODEL, QUERY),
         (dict(PARAMS, cutoffs=[4]), MODEL, QUERY),
+        (dict(PARAMS, cutoffs=[0]), MODEL, QUERY),
+        (dict(PARAMS, cutoffs=[True]), MODEL, QUERY),
+        (dict(PARAMS, cutoffs=[1, 1]), MODEL, QUERY),
         (PARAMS, None, QUERY),
         (PARAMS, dict(MODEL, revision="wrong"), QUERY),
         (PARAMS, MODEL, dict(QUERY, other="x")),
+        (PARAMS, MODEL, dict(QUERY, text="r" * 32769)),
         (PARAMS, MODEL, dict(QUERY, filters={"wrong": 1})),
         (PARAMS, MODEL, dict(QUERY, filters=[])),
         (PARAMS, MODEL, dict(QUERY, filters={"document_ids": None})),

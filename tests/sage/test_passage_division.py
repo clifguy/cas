@@ -86,19 +86,13 @@ async def test_stored_passages_divide_like_a_fresh_document(
         assert len(stored) < len(expected)
         for c in stored:
             c.indexed_structure = f"reef-{c.section_index}"
-            c.doc_type, c.lifecycle_status, c.project = "ticket", "active", "CAS"
         await stub_content_store.index_chunks(OVERSIZE, stored)
         ingestion_service._embedding = StubEmbeddingProvider(max_input_tokens=16)
         assert await ingestion_service._divide_stored_passages(OVERSIZE)
         actual = await stub_content_store.get_all_chunks(OVERSIZE)
         assert shape(actual) == expected
         for c in actual:
-            assert (c.indexed_structure, c.doc_type, c.lifecycle_status, c.project) == (
-                f"reef-{c.section_index}",
-                "ticket",
-                "active",
-                "CAS",
-            )
+            assert c.indexed_structure == f"reef-{c.section_index}"
 
 
 def test_no_script_builds_a_hollow_ingestion_service():
@@ -127,6 +121,23 @@ def test_functions_match_the_service(ingestion_service):
         if projection.passages is None:
             original = ingestion_service._chunk_projection(OVERSIZE, projection)
             assert shape(redivide_stored(Bytes(), OVERSIZE, original)) == expected
+
+
+def test_redivision_carries_each_sections_fields():
+    from sage.services.passage_division import divide_projection, redivide_stored
+
+    # A store overwrites the document scalars on write, so read them before one.
+    fields = ("indexed_structure", "doc_type", "lifecycle_status", "project")
+    projection, expected = list(cases())[3]
+    stored = divide_projection(StubEmbeddingProvider(max_input_tokens=4096), OVERSIZE, projection)
+    for c in stored:
+        for field in fields:
+            setattr(c, field, f"{field}-{c.section_index}")
+    divided = redivide_stored(Bytes(), OVERSIZE, stored)
+    assert shape(divided) == expected and len(divided) > len(stored) > 1
+    for c in divided:
+        for field in fields:
+            assert getattr(c, field) == f"{field}-{c.section_index}"
 
 
 def test_cell_evidence_is_not_redivided(ingestion_service):

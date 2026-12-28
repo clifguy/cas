@@ -8,7 +8,7 @@ from psycopg import sql
 
 from sage.adapters.content_store_postgres import PostgresContentStore
 from sage.adapters.embedding_nomic import MODEL_REVISIONS, NomicEmbeddingProvider
-from sage.adapters.tokenization import TokenizerInputTooLargeError
+from sage.adapters.tokenization import require_bounded_tokenizer_input
 from sage.api.errors import SAGEError
 from sage.config import STORED_CONFIG_CONTEXT, VaultConfig
 from sage.models.schemas import DiscoverRequest
@@ -53,6 +53,7 @@ def validate(settings, rows):
     try:
         queries = parse_queries([{k: v for k, v in r.items() if k != "filters"} for r in rows])
         for query, row in zip(queries, rows, strict=True):
+            require_bounded_tokenizer_input(query.text)
             filters = row.get("filters", {})
             if not isinstance(filters, dict) or any(
                 value is None or (isinstance(value, str) and not value.strip())
@@ -220,8 +221,6 @@ async def retrieval_baseline(context: RunContext):
             for side, service in services.items():
                 try:
                     modes = await run_modes(service, query.text, opts["limit"], filters, now)
-                except TokenizerInputTooLargeError as exc:
-                    raise Refused(Reason.EXPERIMENT_INPUT) from exc
                 except SAGEError as exc:
                     if exc.status_code not in (400, 422):
                         raise

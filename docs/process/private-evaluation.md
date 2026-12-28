@@ -237,7 +237,8 @@ file. Set `rebuild` to false to measure just the stored copy.
 
 All three parameters are required. Use a limit from 1 to 100 and distinct
 positive integer cutoffs no greater than the limit. In `queries.json`, give each
-query a unique string ID, text, a type for grouping and one or more target IDs.
+query a unique string ID, text of at most 32,768 characters, a type for grouping
+and one or more target IDs.
 Optional `sections` are nonnegative integer judgments. Scoring uses document IDs.
 Optional `filters` use the supported service retrieval fields. Omit unused fields.
 

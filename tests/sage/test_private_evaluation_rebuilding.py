@@ -298,6 +298,16 @@ async def test_numeric_equality_and_occurrence_distances(copies):
     assert set(result["differences"]) == {"division", "vector_differs"}
 
 
+async def test_an_undefined_distance_is_null(copies):
+    from scripts.private_evaluation.rebuilding import compare_copies
+
+    stored, rebuilt = copies
+    await execute(rebuilt, "UPDATE chunks SET embedding=%s", vector(0))
+    result = (await compare_copies(stored, rebuilt, IDS))[ALPHA]
+    assert result["distances"] == [{"stored": 0, "rebuilt": 0, "distance": None}]
+    assert result["differences"] == ["vector_differs"]
+
+
 async def test_failed_inference_reports_missing_vector(copies):
     from scripts.private_evaluation.rebuilding import compare_copies, rebuild
 
