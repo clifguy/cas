@@ -6,6 +6,7 @@ import math
 import subprocess
 import sys
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from unittest.mock import patch
 
 import psycopg
@@ -178,7 +179,6 @@ def binaries():
     shared = subprocess.check_output(
         [folder / "pg_config", "--sharedir"], timeout=10, text=True
     ).strip()
-    from pathlib import Path
 
     if not (Path(shared) / "extension/vector.control").exists():
         pytest.skip("disposable server lacks pgvector")
@@ -201,7 +201,19 @@ async def evidence(source, monkeypatch, approved, provider=None, population="all
     )
     with short_directory() as root:
         (root / "tmp").mkdir()
-        await _evaluate(root, config, approved, SENTINELS["password"])
+        original = baseline.open_services
+        paths = []
+
+        def observe(pool, provider, settings):
+            vault = settings.vault
+            paths.append((Path(vault.storage_root), Path(vault.brain_root)))
+            return original(pool, provider, settings)
+
+        with patch.object(baseline, "open_services", observe):
+            await _evaluate(root, config, approved, SENTINELS["password"])
+        expected = (root / "tmp" / "storage_root", root / "tmp" / "brain_root")
+        assert paths == [expected] * (2 if params["rebuild"] else 1)
+        assert all(path.is_dir() for path in expected)
         records = [json.loads(line) for line in (root / "queries.jsonl").read_text().splitlines()]
         return records, json.loads((root / "copies.json").read_text())
 
@@ -370,6 +382,15 @@ async def test_changed_results_name_their_differences(source, pool, monkeypatch)
     assert data["changes"][RAW]["ids"]
     assert ids(data["stored"][HYBRID]) == [B, A]
     assert ids(data["rebuilt"][HYBRID]) == [A, B]
+    for side in ("stored", "rebuilt"):
+        for mode in (RAW, HYBRID, SERVICE, BOTH):
+            order = ids(data[side][mode])
+            rank = order.index(B) + 1 if B in order else None
+            assert data["scores"][side][mode] == {
+                "rank": rank,
+                "rr": 1 / rank if rank else 0,
+                "success": {"1": int(B in order[:1]), "2": int(B in order[:2])},
+            }
     delta = data["changes"][HYBRID]
     assert delta["order"] and not delta["ids"] and delta["through_rank"]
     assert delta["scores"]
@@ -517,12 +538,14 @@ async def test_author_values_refused_before_creating_copies(source, key, value):
     assert invalid.value.reason is Reason.EXPERIMENT_INPUT
     with (
         short_directory() as root,
+        patch.object(storage, "open_source", wraps=storage.open_source) as opening,
         patch.object(storage, "disposable_server", wraps=storage.disposable_server) as start,
         patch.object(storage.DisposableServer, "create_database") as create,
     ):
         with pytest.raises(Refused) as exc:
             await _evaluate(root, options, [QUERY, rejected], SENTINELS["password"])
         assert exc.value.reason is Reason.EXPERIMENT_INPUT
+        opening.assert_not_called()
         start.assert_not_called()
         create.assert_not_called()
     baseline.validate(options, [dict(QUERY, filters={"provenance": {key: None}})])
