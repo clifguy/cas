@@ -81,9 +81,9 @@ async def _evaluate(
     experiment = REGISTRY.get(settings.experiment)
     if experiment is None:
         raise Refused(Reason.UNKNOWN_EXPERIMENT)
-    if settings.experiment == "retrieval-baseline":
-        from .baseline import validate
+    from .experiments import VALIDATORS
 
+    if validate := VALIDATORS.get(settings.experiment):
         validate(settings, queries)
     async with storage.open_source(settings, password) as source:
         with interruption.allowed():

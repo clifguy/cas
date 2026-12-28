@@ -112,10 +112,15 @@ async def run_example(pair, provider, rows=None, params=PARAMS, population="all"
 
 async def test_each_treatment_can_win_in_each_mode(source, garden):  # noqa: F811
     [data], details = await run_example(source, Compass())
-    for name, winner in [("production", A), ("small", B), ("both", C)]:
-        assert [data["results"][name][m][0]["id"] for m in MODES] == [winner] * 4
+    for name, order in [("production", [A, B, C]), ("small", [B, A, C]), ("both", [C, B, A])]:
+        rank = order.index(B) + 1
         for m in MODES:
-            assert data["scores"][name][m]["success"]["1"] == int(winner == B)
+            assert [hit["id"] for hit in data["results"][name][m]] == order
+            assert data["scores"][name][m] == {
+                "rank": rank,
+                "rr": 1 / rank,
+                "success": {"1": int(rank == 1), "3": 1},
+            }
         assert data["results"][name][RAW][0]["score"] > 0.9
         assert data["results"][name][HYBRID][0]["score"] < 0.1
     assert details["arms"]["small"]["settings"] == SMALL
@@ -204,7 +209,7 @@ async def test_results_equal_a_direct_production_request(source, garden):  # noq
     for i, record in enumerate(records):
         for j, k in enumerate(["production", "small", "both"]):
             filters, instant, result = requests[i * 3 + j]
-            assert filters["document_ids"] == [A, B]
+            assert filters.get("document_ids") == [A, B]
             assert instant == datetime.fromisoformat(records[0]["now"])
             assert record["results"][k] == result
             if i:
@@ -213,7 +218,9 @@ async def test_results_equal_a_direct_production_request(source, garden):  # noq
 
 
 async def test_a_title_can_beat_every_unit(source, garden):  # noqa: F811
-    [data], _ = await run_example(source, Compass(Delta=0.0, cedar=0.2))
+    [data], _ = await run_example(
+        source, Compass(Delta=0.0, cedar=0.6), params=dict(PARAMS, limit=1, cutoffs=[1])
+    )
     for name in ["production", "small", "both"]:
         assert data["results"][name][RAW][0]["id"] == C
         assert data["results"][name][RAW][0]["title_only"]

@@ -62,8 +62,29 @@ async def retrieval_baseline(context: RunContext) -> None:
     await run(context)
 
 
+async def passage_treatments(context: RunContext) -> None:
+    from .comparing import passage_treatments as run
+
+    await run(context)
+
+
+def _baseline(settings, queries):
+    from .baseline import validate
+
+    validate(settings, queries)
+
+
+def _treatments(settings, queries):
+    from .comparing import validate
+
+    validate(settings, queries)
+
+
+VALIDATORS = {"retrieval-baseline": _baseline, "passage-treatments": _treatments}
+
 #: The names a run's settings may use.
 REGISTRY: dict[str, Callable[[RunContext], Awaitable[None]]] = {
     "population-check": check_population,
     "retrieval-baseline": retrieval_baseline,
+    "passage-treatments": passage_treatments,
 }

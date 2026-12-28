@@ -35,13 +35,18 @@ def open_services(pool, provider, config):
 
 def validate(settings, rows):
     options = settings.parameters
+    if set(options) != {"limit", "cutoffs", "rebuild"} or type(options["rebuild"]) is not bool:
+        raise Refused(Reason.EXPERIMENT_INPUT)
+    return validate_requests(settings, rows)
+
+
+def validate_requests(settings, rows):
+    options = settings.parameters
     model = settings.model
     limit = options.get("limit")
     cutoffs = options.get("cutoffs")
     if (
-        set(options) != {"limit", "cutoffs", "rebuild"}
-        or type(limit) is not int
-        or type(options.get("rebuild")) is not bool
+        type(limit) is not int
         or not isinstance(cutoffs, list)
         or not cutoffs
         or not all(type(k) is int and 1 <= k <= limit for k in cutoffs)
@@ -178,6 +183,33 @@ async def _configuration(context, folder):
     return VaultConfig.model_validate(config, context=STORED_CONFIG_CONTEXT), row["total"]
 
 
+def request_filters(query, row, ids, total, log):
+    population = set(ids)
+    filters = dict(row.get("filters", {}))
+    absent = [key for key in query.targets if key not in population]
+    if "document_ids" in filters:
+        filters["document_ids"] = [i for i in filters["document_ids"] if i in population]
+    elif len(ids) != total:
+        filters["document_ids"] = ids
+    if absent or filters.get("document_ids") == []:
+        log.excluded(query.id, "target_outside_population", {"absent": absent})
+        return None
+    return filters
+
+
+async def search(service, query, opts, filters, now):
+    try:
+        modes = await run_modes(service, query.text, opts["limit"], filters, now)
+    except SAGEError as exc:
+        if exc.status_code not in (400, 422):
+            raise
+        raise Refused(Reason.EXPERIMENT_INPUT) from exc
+    return modes, {
+        name: None if hits is None else score([h["id"] for h in hits], query, opts["cutoffs"])
+        for name, hits in modes.items()
+    }
+
+
 async def retrieval_baseline(context: RunContext):
     settings = context.settings
     opts = settings.parameters
@@ -185,7 +217,6 @@ async def retrieval_baseline(context: RunContext):
     folder = context.log._path.parent
     config, total = await _configuration(context, folder)
     ids = [d["id"] for d in context.population.documents]
-    population = set(ids)
     provider = make_provider(settings.model)
     locale = await source_locale(context.source)
     copies = {}
@@ -208,30 +239,14 @@ async def retrieval_baseline(context: RunContext):
         services = {k: open_services(pool, provider, config) for k, pool in pools.items()}
         now = datetime.now(UTC)
         for query, row in zip(approved, context.queries, strict=True):
-            filters = dict(row.get("filters", {}))
-            absent = [key for key in query.targets if key not in population]
-            if "document_ids" in filters:
-                filters["document_ids"] = [i for i in filters["document_ids"] if i in population]
-            elif len(ids) != total:
-                filters["document_ids"] = ids
-            if absent or filters.get("document_ids") == []:
-                context.log.excluded(query.id, "target_outside_population", {"absent": absent})
+            filters = request_filters(query, row, ids, total, context.log)
+            if filters is None:
                 continue
             result = {"now": now.isoformat(), "scores": {}}
             for side, service in services.items():
-                try:
-                    modes = await run_modes(service, query.text, opts["limit"], filters, now)
-                except SAGEError as exc:
-                    if exc.status_code not in (400, 422):
-                        raise
-                    raise Refused(Reason.EXPERIMENT_INPUT) from exc
-                result[side] = modes
-                result["scores"][side] = {
-                    name: None
-                    if hits is None
-                    else score([h["id"] for h in hits], query, opts["cutoffs"])
-                    for name, hits in modes.items()
-                }
+                result[side], result["scores"][side] = await search(
+                    service, query, opts, filters, now
+                )
             if opts["rebuild"]:
                 result["changes"] = {
                     name: None

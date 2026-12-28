@@ -191,7 +191,8 @@ computer clears them.
 ## 7. Add an experiment
 
 Write an asynchronous function and add it to `REGISTRY` under the name that settings
-will use. It receives a `RunContext`, reads through `context.source`, writes through
+will use. Register its input checks in `VALIDATORS` to run them before opening the source.
+The experiment receives a `RunContext`, reads through `context.source`, writes through
 `context.server`, and records exactly one outcome for each query in `context.log`.
 
 A vault configuration read from the source can name the live vault's directories.
@@ -309,3 +310,49 @@ result. `outside_count` counts other documents with observed differences.
 When the result changes and this count is positive, `through_rank` flags a
 possible ranking effect. These observations alone cannot establish causation
 or determine which result is better.
+
+## 10. Compare passage indexes
+
+Use the setup and query format in §9. Set `experiment` to `passage-treatments`
+and replace `parameters` with a comparison like this one.
+
+```json
+{
+  "limit": 10,
+  "cutoffs": [1, 5, 10],
+  "treatments": [
+    {"name":"short","kind":"smaller","tokens":128,"allowance":"production"},
+    {"name":"mixed","kind":"combined","paragraph_minimum":0,"cap":100,"allowance":"none"},
+    {"name":"all","kind":"production","allowance":"none"}
+  ]
+}
+```
+
+The control, `production`, is a fresh rebuild. Allow disk space for the rebuilt
+database and one complete copy per treatment, plus the extra rows and indexes.
+Give each treatment a unique name of 1–40 lowercase ASCII letters, digits or
+hyphens. The control name is reserved.
+
+- `smaller` replaces the passage vectors. `combined` keeps the original passages
+  in the selection alongside finer ones. The two sets share one allowance.
+  Choose either a positive `tokens` limit for body text or a `paragraph_minimum`
+  in tokens. Zero separates paragraphs. The heading still has to fit the model.
+  An optional positive `cap` spreads the retained finer units across a document
+  before selection. In a combined index the cap spares original passages.
+- The `production` kind keeps the original division and takes neither a cap nor
+  a size. It requires `allowance` of `none` so you can measure the effect of
+  lifting the budget alone. For the other kinds, choose `production` for the
+  usual selection or `none` to embed every visible input that fits.
+
+Keyword rows and titles stay fixed. This compares vector indexing only. It cannot
+predict the effect of changing keyword indexing too. Read `treatments.json` for
+copy counts, rebuild marks and each arm's settings, distinct inputs, token costs
+and coverage. Each unit lists its row index, section, start, exclusive end and
+whether it has a vector. Offsets count characters from the start of the section.
+Overlapping spans count once toward coverage. Crowded headings and explicit cell
+evidence preserve the original division.
+
+In `queries.jsonl`, compare ranks and scores for the same mode and query across
+arms. A raw mode that cannot apply the filters is null. Passage counts, section
+counts, headings, excerpts and the title-only mark can change even at the same
+rank and score because more passages compete for the same nearest places.
