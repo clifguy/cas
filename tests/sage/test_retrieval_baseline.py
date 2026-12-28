@@ -165,7 +165,7 @@ async def production(pool, config, text, filters, instant):
                     score=r.relevance_score,
                     passages=r.matched_passage_count,
                     sections=r.matched_chunk_count,
-                    title_only=r.matched_passage_count == 0,
+                    title_only=0 in (r.matched_passage_count, r.matched_chunk_count),
                     excerpt=digest(r.chunk_content),
                 )
                 for r in result.results
@@ -558,3 +558,57 @@ async def test_supported_provenance_matches_partial_production(source, pool, mon
             assert ids(expected[mode]) == [[A, B][index % 2]]
             assert data["stored"][mode] == expected[mode]
         assert data["stored"][RAW] is data["stored"][HYBRID] is None
+
+
+async def test_title_only_survives_service_fusion(source, pool, monkeypatch):
+    await execute(pool, "DELETE FROM chunks WHERE document_id=%s", A)
+    await execute(
+        pool,
+        """INSERT INTO document_surface
+        (document_id,matchable,orienting,embedding,authored_embedding)
+        VALUES (%s,'Map','',%s,true)""",
+        A,
+        vector(1),
+    )
+    [record], _ = await evidence(
+        source,
+        monkeypatch,
+        [dict(QUERY, text="Map", targets=[A])],
+        params=dict(PARAMS, rebuild=False),
+    )
+    for rows in record["evidence"]["stored"].values():
+        assert rows[0]["id"] == A and rows[0]["title_only"]
+        assert not any(hit["title_only"] for hit in rows[1:])
+    assert record["evidence"]["stored"][BOTH][0]["passages"] is None
+
+
+async def test_invalid_service_filter_is_experiment_input(source, monkeypatch):
+    good = dict(QUERY, filters={"tier3_metadata": {"zone": None}})
+    [row], _ = await evidence(source, monkeypatch, [good], params=dict(PARAMS, rebuild=False))
+    assert row["outcome"] == "scored"
+    bad = dict(QUERY, filters={"tier3_metadata": {"zone": {"any": ["water"]}}})
+    with pytest.raises(Refused) as exc:
+        await evidence(source, monkeypatch, [bad], params=dict(PARAMS, rebuild=False))
+    assert exc.value.reason is Reason.EXPERIMENT_INPUT
+
+
+async def test_independent_heading_and_title_changes(source, pool):
+    from scripts.private_evaluation.baseline import changes
+
+    rows = (await modes(source, pool))[RAW]
+    for field, value, flag in [
+        ("heading", "New", "headings"),
+        ("section", 45, "headings"),
+        ("title_only", True, "title_only"),
+    ]:
+        observed = changes(rows, [dict(rows[0], **{field: value}), *rows[1:]], {})
+        assert {k for k, v in observed.items() if v is True} == {flag}
+
+
+async def test_full_service_excerpts(source, pool):
+    body = "river " * 10000
+    await execute(pool, "UPDATE chunks SET content=%s WHERE document_id=%s", body, A)
+    data = await modes(source, pool, "river", filters={"document_ids": [A]})
+    for mode in (SERVICE, BOTH):
+        assert ids(data[mode]) == [A]
+        assert data[mode][0]["excerpt"] == digest(body)

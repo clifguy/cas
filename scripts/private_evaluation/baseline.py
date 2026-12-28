@@ -8,6 +8,8 @@ from psycopg import sql
 
 from sage.adapters.content_store_postgres import PostgresContentStore
 from sage.adapters.embedding_nomic import MODEL_REVISIONS, NomicEmbeddingProvider
+from sage.adapters.tokenization import TokenizerInputTooLargeError
+from sage.api.errors import SAGEError
 from sage.config import STORED_CONFIG_CONTEXT, VaultConfig
 from sage.models.schemas import DiscoverRequest
 from sage.services import retrieval
@@ -122,7 +124,10 @@ async def run_modes(services, query_text, limit, filters, now):
                         "score": r.relevance_score,
                         "passages": r.matched_passage_count,
                         "sections": r.matched_chunk_count,
-                        "title_only": r.matched_passage_count == 0,
+                        # Fusion preserves section counts when it has no
+                        # passage count. A metadata-only lift has zero passages.
+                        "title_only": r.matched_passage_count == 0
+                        or (r.matched_passage_count is None and r.matched_chunk_count == 0),
                         "excerpt": _excerpt(r.chunk_content),
                     }
                     for r in hits
@@ -213,7 +218,14 @@ async def retrieval_baseline(context: RunContext):
                 continue
             result = {"now": now.isoformat(), "scores": {}}
             for side, service in services.items():
-                modes = await run_modes(service, query.text, opts["limit"], filters, now)
+                try:
+                    modes = await run_modes(service, query.text, opts["limit"], filters, now)
+                except TokenizerInputTooLargeError as exc:
+                    raise Refused(Reason.EXPERIMENT_INPUT) from exc
+                except SAGEError as exc:
+                    if exc.status_code not in (400, 422):
+                        raise
+                    raise Refused(Reason.EXPERIMENT_INPUT) from exc
                 result[side] = modes
                 result["scores"][side] = {
                     name: None

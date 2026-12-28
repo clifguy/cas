@@ -244,8 +244,8 @@ Optional `filters` use the supported service retrieval fields. Omit unused field
 The service modes support `provenance.created_client`, `provenance.created_agent`,
 `provenance.last_modified_client` and `provenance.last_modified_agent`. These
 read only the document's own row. Validation refuses any non-null
-`provenance.created_by` or `provenance.last_modified_by` before either copy
-database is created. This includes keys and display names. Production resolves
+`provenance.created_by` or `provenance.last_modified_by` before opening the source
+connection or initializing PostgreSQL. This includes keys and display names. Production resolves
 those values using every document and link in the vault, including rows outside
 the copy. To restrict a search to an author, list that author's document IDs in
 `filters.document_ids`. An explicit null on either principal field still tests
@@ -286,7 +286,9 @@ fields, such as `tags`, make both raw modes inapplicable, recorded as JSON
 `null`. Service semantic and service hybrid call full discovery, including
 visibility, metadata and abstract boosts, recency and lifecycle ordering.
 Rows show the ID, score, heading, matched counts, title-only status and a
-digest of the excerpt. Only raw rows carry a section index. Under `scores`,
+digest of the excerpt. The title-only mark includes authored tag matches.
+A null count means the mode did not report it. A zero count indicates no
+match of that kind. Only raw rows carry a section index. Under `scores`,
 read the first relevant rank, reciprocal rank and success at each cutoff.
 A miss has null rank and zero reciprocal rank.
 
