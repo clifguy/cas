@@ -125,7 +125,7 @@ async def production(pool, config, text, filters, instant):
     [v] = await East().embed([text])
     expected = {}
     for name in [RAW, HYBRID]:
-        if "tags" in filters:
+        if "tags" in filters or "provenance" in filters:
             expected[name] = None
             continue
         rows = (
@@ -262,6 +262,7 @@ async def test_ranking_details(source, pool):
     await execute(pool, "UPDATE chunks SET embedding=%s", vector(1))
     data = await modes(source, pool)
     assert ids(data[RAW]) == [A, B, C] and ids(data[SERVICE])[0] == C
+    assert [r["score"] for r in data[RAW]] == [1.0] * 3
     for key, value in [("project", "field"), ("tags", ["École"])]:
         assert ids((await modes(source, pool, filters={key: value}))[SERVICE]) == [B]
     for table in ("documents", "chunks"):
@@ -291,6 +292,7 @@ async def test_ranking_details(source, pool):
         vector(1),
     )
     assert ids((await modes(source, pool))[RAW]) == [C]
+    assert await execute(pool, "SELECT count(*) FROM chunks WHERE chunk_index=-1") == [(1,)]
     await execute(
         pool,
         """INSERT INTO document_surface(document_id,matchable,orienting,embedding,
@@ -343,15 +345,16 @@ async def test_changed_results_name_their_differences(source, pool, monkeypatch)
         async def embed(self, texts):
             values = {
                 "Waters\n\nreeds delta": (1, 0.2),
-                "Waters\n\ndelta": (1, 0.6),
+                "Delta\n\ndelta": (1, 0.6),
                 "Waters\n\npond": (0, 1),
                 "delta": (1, 0),
             }
-            return [list(values.get(t, (-1, 0))) + [0] * 766 for t in texts]
+            return [list(map(float, values.get(t, (-1, 0)))) + [0.0] * 766 for t in texts]
 
     await execute(pool, "UPDATE documents SET title='Marsh',tags='[]'")
     await execute(pool, "DELETE FROM document_tags")
     await execute(pool, "UPDATE chunks SET content='reeds delta' WHERE document_id=%s", A)
+    await execute(pool, "UPDATE chunks SET heading_path='Delta' WHERE document_id=%s", B)
     await rebuild(pool, Compass(), [A, B, C])
     await execute(pool, "UPDATE chunks SET embedding=%s WHERE document_id=%s", vector(1), C)
     [row], copies = await evidence(
@@ -364,10 +367,12 @@ async def test_changed_results_name_their_differences(source, pool, monkeypatch)
     data = row["evidence"]
     assert copies["documents"][C]["differences"] == ["vector_differs"]
     assert data["changes"][RAW]["differences"][C] == ["vector_differs"]
+    assert data["changes"][RAW]["ids"]
     assert ids(data["stored"][HYBRID]) == [B, A]
     assert ids(data["rebuilt"][HYBRID]) == [A, B]
     delta = data["changes"][HYBRID]
     assert delta["order"] and not delta["ids"] and delta["through_rank"]
+    assert delta["scores"]
     assert delta["outside_count"] == 1 and delta["differences"] == {}
 
 
@@ -424,6 +429,8 @@ def test_settings_and_queries_are_checked(source):
         (PARAMS, MODEL, dict(QUERY, other="x")),
         (PARAMS, MODEL, dict(QUERY, filters={"wrong": 1})),
         (PARAMS, MODEL, dict(QUERY, filters=[])),
+        (PARAMS, MODEL, dict(QUERY, filters={"document_ids": None})),
+        (PARAMS, MODEL, dict(QUERY, filters={"project": ""})),
         (PARAMS, MODEL, dict(QUERY, targets=[])),
     ]:
         with pytest.raises(Refused) as exc:
@@ -489,3 +496,53 @@ def test_the_run_is_complete_and_private(source):
         for f in output.rglob("*"):
             if f.is_file() and folder not in f.parents:
                 assert SENTINELS["query"].encode() not in f.read_bytes()
+
+
+@pytest.mark.parametrize("key", ["created_by", "last_modified_by"])
+@pytest.mark.parametrize("value", ["River Writer", "writer-42"])
+async def test_author_values_refused_before_creating_copies(source, key, value, monkeypatch):
+    from scripts.private_evaluation import baseline
+
+    options = configured(source[0], model=MODEL, parameters=PARAMS)
+    rejected = dict(QUERY, id="later", filters={"provenance": {key: value}})
+    with pytest.raises(Refused) as invalid:
+        baseline.validate(options, [QUERY, rejected])
+    assert invalid.value.reason is Reason.EXPERIMENT_INPUT
+    with patch.object(storage.DisposableServer, "create_database") as create:
+        with pytest.raises(Refused) as exc:
+            await evidence(source, monkeypatch, [QUERY, rejected])
+        assert exc.value.reason is Reason.EXPERIMENT_INPUT
+        create.assert_not_called()
+    baseline.validate(options, [dict(QUERY, filters={"provenance": {key: None}})])
+
+
+async def test_supported_provenance_matches_partial_production(source, pool, monkeypatch):
+    fields = ["created_client", "created_agent", "last_modified_client", "last_modified_agent"]
+    approved = []
+    for index, key in enumerate(fields):
+        value = "reader-" + str(index)
+        stored = (
+            Jsonb({"name": value, "trust": "asserted", "source": "header"})
+            if key.endswith("_agent")
+            else value
+        )
+        await execute(
+            pool,
+            sql.SQL("UPDATE documents SET {}=%s WHERE id=ANY(%s)").format(sql.Identifier(key)),
+            stored,
+            [[A, B][index % 2], C],
+        )
+        approved.append(dict(QUERY, id=key, filters={"provenance": {key: value}}))
+    records, _ = await evidence(
+        source, monkeypatch, approved, population=[A, B], params=dict(PARAMS, rebuild=False)
+    )
+    for index, (query, record) in enumerate(zip(approved, records, strict=True)):
+        data = record["evidence"]
+        filters = {**query["filters"], "document_ids": [A, B]}
+        expected = await production(
+            pool, source[1], query["text"], filters, datetime.fromisoformat(data["now"])
+        )
+        for mode in (SERVICE, BOTH):
+            assert ids(expected[mode]) == [[A, B][index % 2]]
+            assert data["stored"][mode] == expected[mode]
+        assert data["stored"][RAW] is data["stored"][HYBRID] is None
