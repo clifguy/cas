@@ -15,7 +15,14 @@ from .treatments import parse_treatments
 
 def validate(settings, rows):
     options = settings.parameters
-    if set(options) != {"limit", "cutoffs", "treatments"} or not options["treatments"]:
+    if set(options) != {"limit", "cutoffs", "treatments"}:
+        raise Refused(Reason.EXPERIMENT_INPUT)
+    return requests(settings, rows)
+
+
+def requests(settings, rows):
+    options = settings.parameters
+    if not options["treatments"]:
         raise Refused(Reason.EXPERIMENT_INPUT)
     try:
         treatments = parse_treatments(options["treatments"])

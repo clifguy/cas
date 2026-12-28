@@ -80,10 +80,27 @@ def _treatments(settings, queries):
     validate(settings, queries)
 
 
-VALIDATORS = {"retrieval-baseline": _baseline, "passage-treatments": _treatments}
+def _comparison(settings, queries):
+    from .methodology import validate
+
+    validate(settings, queries)
+
+
+async def passage_comparison(context: RunContext) -> None:
+    from .methodology import run
+
+    await run(context)
+
+
+VALIDATORS = {
+    "passage-comparison": _comparison,
+    "retrieval-baseline": _baseline,
+    "passage-treatments": _treatments,
+}
 
 #: The names a run's settings may use.
 REGISTRY: dict[str, Callable[[RunContext], Awaitable[None]]] = {
+    "passage-comparison": passage_comparison,
     "population-check": check_population,
     "retrieval-baseline": retrieval_baseline,
     "passage-treatments": passage_treatments,

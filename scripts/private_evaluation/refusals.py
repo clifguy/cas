@@ -32,6 +32,8 @@ class Reason(Enum):
     APPROVAL_FUTURE = "the approval time is in the future"
     APPROVAL_STALE = "the approval does not match the current settings and queries"
     UNKNOWN_EXPERIMENT = "the experiment is not registered"
+    NOTHING_TO_SCORE = "a query group has nothing that can be scored"
+    FROZEN_DIFFERS = "the frozen choice does not match this run"
     EXPERIMENT_INPUT = "the experiment does not accept these settings or queries"
     SOURCE_ADMINISTERS = "the source login has administrative rights"
     SOURCE_CAN_CREATE = "the source login can create objects in the source database"

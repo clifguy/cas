@@ -4,6 +4,7 @@ import json
 import subprocess
 import sys
 from copy import deepcopy
+from dataclasses import replace
 from unittest.mock import patch
 
 import pytest
@@ -74,7 +75,7 @@ def inputs(made, params):
 
 async def test_inputs_are_checked_before_the_source_is_opened(source, tmp_path):  # noqa: F811
     async def invalid(params=PARAMS, rows=ROWS):
-        options = configured(source[0], experiment=NAME, model=MODEL, parameters=params)
+        options = replace(configured(source[0], experiment=NAME, model=MODEL), parameters=params)
         with (
             patch.object(storage, "open_source", side_effect=AssertionError),
             pytest.raises(Refused) as error,
@@ -111,6 +112,7 @@ async def test_inputs_are_checked_before_the_source_is_opened(source, tmp_path):
     for row in [
         QUERY,
         dict(ONE, split="other"),
+        dict(ONE, split="other", type="rare"),
         dict(ONE, text=TUNE["text"]),
         dict(ONE, extra=True),
         dict(ONE, answer=None),
@@ -161,6 +163,8 @@ async def example(pair, rows=ROWS, alter=None):
                             if query.id == "t"
                             else name in ("alternate", "small" if mode == RAW else "both")
                         )
+                        if alter == "reverse" and row["split"] == "held_out":
+                            win = name in ("alternate", "production")
                         item.update(
                             rank=1 if win else None,
                             rr=int(win),
@@ -219,11 +223,19 @@ async def test_tuning_decides_and_held_out_judges(source):  # noqa: F811
         "alternate": dict(count=1, mean=0),
         "both": dict(count=1, mean=0),
     }
+    assert report.index("| small |") < report.index("| alternate |")
+    assert "Difference 1.0, 95% interval 1.0 to 1.0" in report
     assert set(results["arms"]) == {"small", "both"}
     main = results["arms"]["small"][RAW]["types"]["topic"]["success@1"]
     assert main["count"] == 2 and main["gains"] == ["h1", "h2"]
     assert main["low"] == main["high"] == main["difference"] == 1
     assert "small" in report and "h1" in report and "h2" in report
+    _, reversed_result, second = await example(source, alter="reverse")
+    assert reversed_result["frozen"]["choice"]["smaller"] == "small"
+    row = reversed_result["arms"]["small"][RAW]
+    assert row["types"]["topic"]["rr"]["losses"] == ["h1", "h2"]
+    assert row["decision"]["decision"] == "retain"
+    assert "Losses h1, h2" in second
 
 
 async def test_opposite_outcomes_across_arms_and_modes(source):  # noqa: F811
@@ -239,7 +251,10 @@ async def test_every_decision_reaches_the_report(source):  # noqa: F811
     more = [
         dict(TUNE, id="extra", type="rare"),
         dict(
-            ONE, id="outside", targets=["missing"], answer=dict(document_id="missing", text="leaf")
+            ONE,
+            id="outside",
+            targets=["00000009_missing"],
+            answer=dict(document_id="00000009_missing", text="leaf"),
         ),
         dict(TWO, id="filtered", filters={"tags": ["garden"]}),
     ]
@@ -247,6 +262,7 @@ async def test_every_decision_reaches_the_report(source):  # noqa: F811
     row = results["arms"]["small"][RAW]
     assert row["decision"] == dict(decision="further_study", conditions=["other_type_too_small"])
     assert row["types"]["rare"]["rr"]["unavailable"] == "no_queries"
+    assert "| rare | rr | 0 | — | — | — | unavailable (no_queries) |" in report
     assert (row["excluded"], row["inapplicable"]) == (1, 1)
     for token in [
         "further_study",
@@ -263,7 +279,7 @@ async def test_every_decision_reaches_the_report(source):  # noqa: F811
 async def test_a_group_without_a_usable_query_is_refused(source):  # noqa: F811
     for i in (0, 1):
         rows = [TUNE, ONE]
-        rows[i] = dict(rows[i], filters={"document_ids": ["missing"]})
+        rows[i] = dict(rows[i], filters={"document_ids": ["00000009_missing"]})
         with pytest.raises(Refused) as error:
             await example(source, rows)
         assert error.value.reason is Reason.NOTHING_TO_SCORE

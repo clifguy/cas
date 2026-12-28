@@ -358,3 +358,74 @@ In `queries.jsonl`, compare ranks and scores for the same mode and query across
 arms. A raw mode that cannot apply the filters is null. Passage counts, section
 counts, headings, excerpts and the title-only mark can change even at the same
 rank and score because more passages compete for the same nearest places.
+
+## 11. Choose and judge a passage index
+
+Start small. Each treatment needs a full copy, and a run with the real
+embedding model can take much longer than these examples suggest. Only the
+owner can decide to benchmark real documents. Follow the private setup,
+approval, run and verification steps above. Use `passage-comparison` as
+the experiment and specify all six parameters. For example,
+
+```json
+{
+  "limit": 10,
+  "cutoffs": [1, 5, 10],
+  "treatments": [
+    {"name":"short","kind":"smaller","tokens":128,"allowance":"production"},
+    {"name":"wide","kind":"smaller","tokens":256,"allowance":"production"}
+  ],
+  "primary": {"mode":"raw-semantic","metric":"success@5","type":"topic"},
+  "margin": 0.05,
+  "minimum_queries": 20
+}
+```
+
+Use the treatment rules in §10. Choose one of `raw-semantic`, `raw-hybrid`,
+`service-semantic` or `service-hybrid`. Use `rr` for reciprocal rank or
+`success@k` for a hit within an approved cutoff k. Before looking at scores,
+decide what improvement would justify changing the index and what loss on
+another type or in character coverage you could tolerate. One margin applies
+to all three. It must be positive and at most one. On a success measure,
+0.05 means five percentage points. Set an integer minimum of at least two
+usable held-out queries per type, large enough to represent the range of
+questions you care about. A small group can leave a wide interval.
+
+Add a split to every query. Reserve independent questions for judgment.
+Include the primary type in both groups, keep identical text in one group,
+and use neutral query IDs, type labels and treatment names because they
+appear in the report. For example, two entries in the queries array could be
+
+```json
+[
+  {"id":"t1","type":"topic","split":"tuning","text":"Which tree grows here?","targets":["00000001_garden"]},
+  {"id":"h1","type":"topic","split":"held_out","text":"What shades the path?","targets":["00000001_garden"],"answer":{"document_id":"00000001_garden","text":"A red oak shades the path."}}
+]
+```
+
+An optional answer gives one target and an exact quotation for the dilution
+check. Supply enough additional held-out questions to meet the minimum.
+The run stops if either group lacks a usable primary score.
+
+The highest tuning mean wins within each kind. Approval order breaks ties.
+`frozen.json` records the choice, counts, means, rule, interval settings and
+approved input digests. The run checks that file before searching held-out
+questions on the rebuilt control and winners. Read `queries.jsonl` for each
+outcome and split, `results.json` for the calculations and `report.md` for the
+summary. Keep all of these private.
+
+Read the main recommendation for each winner first. Each interval uses
+10,000 paired resamples of whole queries. A group below the minimum requires
+further study. Otherwise retain the control if the upper bound falls below
+the margin or another sufficiently large type has an upper bound below the
+negative margin. Adopt only when the primary lower bound exceeds zero, every
+other approved type has enough queries and a lower bound at least as high as
+the negative margin, and the embedded share has fallen by at most the margin.
+Other uncertain cases require further study. An unavailable comparison
+cannot establish a gain or loss. Check exclusions, inapplicable filters,
+gains and losses by ID, and storage and latency before acting.
+
+The other modes are exploratory. Multiple comparisons make chance wins
+more likely. This run holds keyword indexing fixed and times a local server.
+A second look at the same held-out questions is no longer a fresh test.
+A recommendation does not change production indexing.
