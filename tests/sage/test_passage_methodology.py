@@ -167,6 +167,10 @@ async def example(pair, rows=ROWS, alter=None, params=PARAMS):
                 put(root / alter, {})
             if alter == "late" and query.id == "h1":
                 put(root / "frozen.json", {})
+            if alter == "titles":
+                for arm in arms.values():
+                    for doc in arm.account["documents"].values():
+                        doc.update(total=0, embedded=0)
             if alter == "variation":
                 arms["alternate"].account["documents"][A]["embedded"] = 0
             events.append((query.id, list(arms), (root / "frozen.json").exists()))
@@ -196,6 +200,8 @@ async def example(pair, rows=ROWS, alter=None, params=PARAMS):
                             if query.id == "t"
                             else name in ("alternate", "small" if mode == RAW else "both")
                         )
+                        if query.type == "secondary":
+                            win = name in ("production", "alternate")
                         if alter == "reverse" and row["split"] == "held_out":
                             win = name in ("alternate", "production")
                         item.update(
@@ -461,3 +467,40 @@ async def test_primary_settings_reach_each_mode_and_decision(source):  # noqa: F
         assert raw["inapplicable"] == 3
         assert raw["decision"] == dict(decision="unavailable", conditions=["no_queries"])
     assert "**unavailable** (no_queries)" in report
+
+
+async def test_secondary_losses_can_rule_out_the_primary_winner(source):  # noqa: F811
+    rows = [
+        *ROWS,
+        dict(TUNE, id="practice2", type="secondary"),
+        dict(TUNE, id="practice3", type="secondary"),
+        dict(TWO, id="s1", type="secondary"),
+        dict(TWO, id="s2", type="secondary"),
+    ]
+    _, results, report = await example(source, rows)
+    assert results["frozen"]["choice"]["smaller"] == "small"
+    assert results["frozen"]["candidates"]["small"] == dict(count=1, mean=1)
+    row = results["arms"]["small"][RAW]
+    assert row["types"]["topic"]["success@1"]["difference"] == 1
+    losses = row["types"]["secondary"]["success@1"]
+    assert losses["losses"] == ["s1", "s2"] and losses["high"] == -1
+    assert row["decision"] == dict(decision="retain", conditions=["other_type_lost"])
+    assert "other_type_lost" in report
+    _, few, _ = await example(source, rows[:-1])
+    assert few["arms"]["small"][RAW]["decision"] == dict(
+        decision="further_study", conditions=["other_type_too_small"]
+    )
+
+
+async def test_missing_coverage_cannot_override_earlier_rules(source):  # noqa: F811
+    _, data, _ = await example(source, alter="titles")
+    assert data["arms"]["both"][RAW]["decision"] == dict(
+        decision="retain", conditions=["below_margin"]
+    )
+    assert data["arms"]["small"][RAW]["decision"] == dict(
+        decision="unavailable", conditions=["no_characters"]
+    )
+    _, few, _ = await example(source, [TUNE, ONE], alter="titles")
+    assert few["arms"]["small"][RAW]["decision"] == dict(
+        decision="further_study", conditions=["too_few_queries"]
+    )
