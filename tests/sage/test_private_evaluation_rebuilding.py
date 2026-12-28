@@ -241,44 +241,6 @@ async def test_marks_are_recorded(copies, monkeypatch):
     assert [c["selection"]["max_excerpts"] for c in seen[2:]] == [12, 12]
 
 
-@pytest.mark.parametrize(
-    ("change", "causes"),
-    [
-        ("SELECT 1", []),
-        ("UPDATE chunks SET content='fern'", ["division"]),
-        ("UPDATE chunks SET embedding=NULL", ["vector_missing"]),
-        ("UPDATE chunks SET embedding=embedding+embedding", ["vector_differs"]),
-        ("UPDATE document_surface SET matchable='Iris'", ["surface_text"]),
-        ("UPDATE document_surface SET embedding=NULL", ["surface_vector"]),
-        (
-            "UPDATE chunks SET project='other',embedding=embedding+embedding",
-            ["unexplained", "vector_differs"],
-        ),
-        (
-            "UPDATE document_surface SET project='other',embedding=NULL",
-            ["unexplained", "surface_vector"],
-        ),
-        ("UPDATE chunks SET project='other'", ["unexplained"]),
-        (
-            "INSERT INTO chunks(document_id,heading_path,content,chunk_index) "
-            "SELECT document_id,'','old',-1 FROM chunks",
-            ["legacy_row"],
-        ),
-    ],
-)
-async def test_each_difference_has_its_cause(copies, change, causes):
-    from scripts.private_evaluation.rebuilding import compare_copies
-
-    stored, rebuilt = copies
-    await execute(rebuilt if causes != ["legacy_row"] else stored, change)
-    result = (await compare_copies(stored, rebuilt, IDS))[ALPHA]
-    assert set(result["causes"]) == set(causes)
-    if "vector_differs" in causes:
-        assert result["distances"] == [{"stored": 0, "rebuilt": 0, "distance": 0.0}]
-    if "vector_missing" in causes:
-        assert result["rebuilt"]["missing"] == [0] and result["stored"]["missing"] == []
-
-
 @pytest.mark.parametrize("heading", ["Marsh", "reed " * 7000])
 async def test_compare_includes_oversize_stored_inputs(copies, heading):
     from scripts.private_evaluation.rebuilding import compare_copies
@@ -293,10 +255,10 @@ async def test_compare_includes_oversize_stored_inputs(copies, heading):
     assert evidence["stored"]["count"] == 1
     if heading == "Marsh":
         assert evidence["rebuilt"]["count"] > 1
-        assert "division" in evidence["causes"]
+        assert "division" in evidence["differences"]
     else:
         assert evidence["rebuilt"]["missing"] == [0]
-        assert "vector_missing" in evidence["causes"]
+        assert "vector_missing" in evidence["differences"]
 
 
 async def test_numeric_equality_and_occurrence_distances(copies):
@@ -312,7 +274,7 @@ async def test_numeric_equality_and_occurrence_distances(copies):
         )
     await execute(rebuilt, "UPDATE chunks SET embedding=%s", vector(1, -0.0))
     await execute(rebuilt, "UPDATE document_surface SET embedding=%s", vector(1, -0.0))
-    assert (await compare_copies(stored, rebuilt, IDS))[ALPHA]["causes"] == []
+    assert (await compare_copies(stored, rebuilt, IDS))[ALPHA]["differences"] == []
     await execute(rebuilt, "UPDATE chunks SET embedding=%s WHERE chunk_index=1", vector(0, 1))
     await execute(rebuilt, "UPDATE chunks SET chunk_index=2 WHERE chunk_index=1")
     await execute(
@@ -324,6 +286,8 @@ async def test_numeric_equality_and_occurrence_distances(copies):
         vector(1),
     )
     result = (await compare_copies(stored, rebuilt, IDS))[ALPHA]
+    assert result["stored"]["unmatched"] == 0
+    assert result["rebuilt"]["unmatched"] == 1
     assert result["stored"]["count"] == 2 and result["rebuilt"]["count"] == 3
     assert result["stored"]["boundaries"] == [[0, 0, 5], [1, 0, 5]]
     assert result["rebuilt"]["boundaries"] == [[0, 0, 5], [1, 0, 4], [2, 0, 5]]
@@ -331,10 +295,10 @@ async def test_numeric_equality_and_occurrence_distances(copies):
         {"stored": 0, "rebuilt": 0, "distance": 0.0},
         {"stored": 1, "rebuilt": 2, "distance": 1.0},
     ]
-    assert set(result["causes"]) == {"division", "vector_differs"}
+    assert set(result["differences"]) == {"division", "vector_differs"}
 
 
-async def test_failed_inference_is_not_selection(copies):
+async def test_failed_inference_reports_missing_vector(copies):
     from scripts.private_evaluation.rebuilding import compare_copies, rebuild
 
     class Failing(SeededEmbeddingProvider):
@@ -346,11 +310,11 @@ async def test_failed_inference_is_not_selection(copies):
         await rebuild(stored, Failing(128), IDS)
     await run(rebuilt)
     result = (await compare_copies(stored, rebuilt, IDS))[ALPHA]
-    assert "vector_missing" in result["causes"]
-    assert "selection" not in result["causes"]
+    assert "vector_missing" in result["differences"]
+    assert set(result) == {"stored", "rebuilt", "differences", "distances"}
 
 
-async def test_selection_has_input_evidence(copies):
+async def test_missing_vector_with_other_inputs(copies):
     from scripts.private_evaluation.rebuilding import compare_copies, rebuild
 
     stored, rebuilt = copies
@@ -371,7 +335,7 @@ async def test_selection_has_input_evidence(copies):
     result = (await compare_copies(stored, rebuilt, IDS))[ALPHA]
     assert result["stored"]["missing"] == []
     assert result["rebuilt"]["missing"] == [0]
-    assert set(result["causes"]) == {"vector_missing", "selection"}
+    assert set(result["differences"]) == {"vector_missing"}
 
 
 @pytest.mark.parametrize("change", ["project", "keyword_indexed", "none"])
@@ -399,11 +363,12 @@ async def test_split_keeps_independent_search_differences(copies, change):
     assert [bool(h) for h in hits] == [change != "keyword_indexed", change != "project"]
     result = (await compare_copies(stored, rebuilt, IDS))[ALPHA]
     assert result["stored"]["count"] == 1 and result["rebuilt"]["count"] > 1
-    assert "division" in result["causes"]
-    assert ("unexplained" in result["causes"]) == (change != "none")
+    assert "division" in result["differences"]
+    assert ("passage_filters" in result["differences"]) == (change == "project")
+    assert ("keyword_indexing" in result["differences"]) == (change == "keyword_indexed")
 
 
-async def test_zero_new_inputs_still_shows_a_stored_selection(copies):
+async def test_missing_vector_without_other_inputs(copies):
     from scripts.private_evaluation.rebuilding import compare_copies, rebuild
 
     stored, rebuilt = copies
@@ -417,4 +382,125 @@ async def test_zero_new_inputs_still_shows_a_stored_selection(copies):
     result = (await compare_copies(stored, rebuilt, IDS))[ALPHA]
     assert result["stored"]["missing"] == []
     assert result["rebuilt"]["missing"] == [0]
-    assert set(result["causes"]) == {"selection", "vector_missing"}
+    assert set(result["differences"]) == {"vector_missing"}
+
+
+async def test_split_without_vectors_reports_both_differences(copies):
+    from scripts.private_evaluation.rebuilding import compare_copies
+
+    stored, rebuilt = copies
+    await execute(stored, "UPDATE chunks SET content='marshtide'")
+    await execute(rebuilt, "UPDATE chunks SET embedding=NULL")
+    await execute(
+        rebuilt,
+        """INSERT INTO chunks
+        (document_id,heading_path,content,chunk_index,section_index)
+        VALUES (%s,'Reeds','tide',1,0)""",
+        ALPHA,
+    )
+    result = (await compare_copies(stored, rebuilt, IDS))[ALPHA]
+    assert set(result["differences"]) == {"division", "vector_missing"}
+    assert result["stored"]["unmatched"] == 1
+    assert result["rebuilt"]["unmatched"] == 2
+    assert result["distances"] == []
+
+
+@pytest.mark.parametrize("split", [False, True])
+@pytest.mark.parametrize(
+    ("statement", "field"),
+    [
+        ("SELECT 1", None),
+        ("UPDATE chunks SET chunk_index=4 WHERE chunk_index=0", "division"),
+        ("UPDATE chunks SET section_index=4 WHERE chunk_index=0", "division"),
+        ("UPDATE chunks SET heading_path='Moss' WHERE chunk_index=0", "division"),
+        ("UPDATE chunks SET content='dunes' WHERE chunk_index=0", "division"),
+        ("UPDATE chunks SET doc_type='map' WHERE chunk_index=0", "passage_filters"),
+        ("UPDATE chunks SET lifecycle_status='active' WHERE chunk_index=0", "passage_filters"),
+        ("UPDATE chunks SET project='delta' WHERE chunk_index=0", "passage_filters"),
+        ("UPDATE chunks SET keyword_indexed=false WHERE chunk_index=0", "keyword_indexing"),
+        ("UPDATE chunks SET keyword_content='cell' WHERE chunk_index=0", "keyword_indexing"),
+        ("UPDATE chunks SET indexed_structure='bank' WHERE chunk_index=0", "indexed_structure"),
+        ("UPDATE chunks SET embedding=NULL WHERE chunk_index=0", "vector_missing"),
+        ("UPDATE chunks SET embedding=embedding+embedding WHERE chunk_index=3", "vector_differs"),
+        ("UPDATE document_surface SET matchable='Heron'", "title_text"),
+        ("UPDATE document_surface SET orienting='north'", "title_text"),
+        ("UPDATE document_surface SET authored_embedding=false", "title_vector"),
+        ("UPDATE document_surface SET embedding=NULL", "title_vector"),
+        ("UPDATE document_surface SET embedding=embedding+embedding", "title_vector"),
+        ("UPDATE document_surface SET doc_type='map'", "title_filters"),
+        ("UPDATE document_surface SET lifecycle_status='active'", "title_filters"),
+        ("UPDATE document_surface SET project='shore'", "title_filters"),
+        (
+            "INSERT INTO chunks(document_id,heading_path,content,chunk_index) "
+            "SELECT document_id,'','old',-1 FROM chunks WHERE chunk_index=0",
+            "legacy_row",
+        ),
+    ],
+)
+async def test_independent_differences(copies, statement, field, split):
+    from scripts.private_evaluation.rebuilding import compare_copies
+
+    stored, rebuilt = copies
+    for pool in copies:
+        await execute(
+            pool,
+            """INSERT INTO chunks
+            (document_id,heading_path,content,chunk_index,section_index,embedding)
+            SELECT document_id,heading_path,'pond',3,1,embedding FROM chunks""",
+        )
+    if split:
+        await execute(rebuilt, "UPDATE chunks SET content='ma' WHERE chunk_index=0")
+        await execute(
+            rebuilt,
+            """INSERT INTO chunks
+            (document_id,heading_path,content,chunk_index,section_index,embedding)
+            SELECT document_id,heading_path,'rsh',1,0,embedding+embedding
+            FROM chunks WHERE chunk_index=0""",
+        )
+    await execute(stored if field == "legacy_row" else rebuilt, statement)
+    result = (await compare_copies(stored, rebuilt, IDS))[ALPHA]
+    expected = {"division"} if split else set()
+    if field:
+        expected.add(field)
+    assert set(result["differences"]) == expected
+    if field == "vector_differs":
+        assert result["distances"][-1] == {"stored": 3, "rebuilt": 3, "distance": 0.0}
+
+
+async def test_each_search_column_is_accounted_for(copies):
+    from scripts.private_evaluation.rebuilding import COMPARED, EXCLUDED
+
+    for table in ("chunks", "document_surface"):
+        columns = await execute(
+            copies[0],
+            """SELECT attname FROM pg_attribute
+            WHERE attrelid=%s::regclass AND attnum>0 AND NOT attisdropped AND attgenerated=''""",
+            table,
+        )
+        compared = {column for group in COMPARED[table].values() for column in group}
+        assert not compared.intersection(EXCLUDED[table])
+        assert {name for (name,) in columns} == compared | set(EXCLUDED[table])
+        assert all(EXCLUDED[table].values())
+
+
+async def test_offsets_distinguish_moved_gaps(copies):
+    from scripts.private_evaluation.rebuilding import compare_copies
+
+    for pool, first, last in zip(copies, ["mar", "mars"], ["sh", "h"], strict=True):
+        await execute(pool, "UPDATE chunks SET content=%s", first)
+        await execute(
+            pool,
+            """INSERT INTO chunks
+            (document_id,heading_path,content,chunk_index,section_index,project,keyword_indexed)
+            VALUES (%s,'Reeds',%s,1,0,'shore',false)""",
+            ALPHA,
+            last,
+        )
+    result = (await compare_copies(*copies, IDS))[ALPHA]
+    assert set(result["differences"]) == {
+        "division",
+        "passage_filters",
+        "keyword_indexing",
+        "vector_missing",
+    }
+    assert result["stored"]["unmatched"] == result["rebuilt"]["unmatched"] == 2
