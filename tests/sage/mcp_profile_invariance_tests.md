@@ -391,9 +391,8 @@ call to be refused against, and the test would pass or fail by timing.
 **Anti-coincidental-pass:** the deletion is asserted, so the presence check is
 the only thing between this call and a reuse onto a path holding nothing.
 Mutating the guard away leaves no copy at the returned path and fails the final
-presence assertion. This is the third fall-through condition in
-`_retain_or_reuse`; the other two (no document with these bytes, and a stored
-copy whose digest differs) are covered by MPI-009 and MPI-014.
+presence assertion. The fall-through in `_retain_or_reuse` when no document
+holds these bytes is covered by MPI-009.
 
 ## MPI-017: an explicit restore repairs a drifted copy under either binding
 
@@ -564,5 +563,5 @@ that recorded digest.
 **Anti-coincidental-pass:** the recorded configuration shows the call rewrote
 the record, so the unchanged digest is not the result of a refusal. The rival
 this excludes — refreshing the as-stored digest whether or not the call wrote
-the source — leaves the audit green while changing nothing else observable, so
-without the red audit it is invisible.
+the source — moves the recorded digest and leaves the audit green, and each is
+asserted against.

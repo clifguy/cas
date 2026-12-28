@@ -1,4 +1,4 @@
-"""MCP profile-invariance tests (MPI-001 through MPI-017).
+"""MCP profile-invariance tests (MPI).
 
 Prove the MCP document import/export byte channel behaves identically
 whether the vault's source store is bound to the local filesystem or to a
@@ -544,7 +544,8 @@ async def test_mpi_022_accepted_forced_redelivery_does_not_launder_a_drifted_cop
     Anti-coincidental-pass: the call is asserted accepted, and the new
     configuration recorded, so the record really was rewritten. The rival this
     excludes -- refreshing the digest whether or not the call wrote the source
-    -- leaves the audit green while changing nothing else observable.
+    -- moves the recorded digest and leaves the audit green, and each is asserted
+    against.
     """
     services, config, handle = mpi_vault
     src = _write_office_file(tmp_path, "probe_alpha.docx", "Alpha")
@@ -723,11 +724,10 @@ async def test_mpi_016_reuse_falls_through_when_the_stored_copy_is_gone(mpi_vaul
     re-delivery retains the bytes again instead of reusing a path that resolves
     to nothing.
 
-    The third fall-through condition in ``_retain_or_reuse`` -- the other two
-    (no document with these bytes, and a forced ingest) are covered by MPI-009
-    and MPI-013. Without the presence check a document would be "reused" onto a
-    path holding no bytes, which every later read and the integrity audit would
-    then report as missing.
+    This is the presence check in ``_retain_or_reuse``; its fall-through when no
+    document holds these bytes is covered by MPI-009. Without the presence check
+    a document would be "reused" onto a path holding no bytes, which every later
+    read and the integrity audit would then report as missing.
 
     Anti-coincidental-pass: the copy is deleted and its absence asserted, so the
     guard is the only thing standing between this call and a dangling reuse.
