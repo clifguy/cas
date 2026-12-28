@@ -12,7 +12,7 @@ from psycopg.types.json import Jsonb
 from sage.models.abstraction_evidence import encode_package
 from sage.services.selective_embedding import select_passages
 from sage.source_adapters.base import ProjectionResult
-from scripts.private_evaluation import baseline, storage
+from scripts.private_evaluation import baseline, comparing, indexing, storage
 from scripts.private_evaluation.__main__ import _evaluate
 from scripts.private_evaluation.refusals import Reason, Refused
 from tests.helpers.private_evaluation import (
@@ -314,3 +314,20 @@ def test_the_run_is_complete_and_private(source):  # noqa: F811
         for f in output.rglob("*"):
             if f.is_file() and folder not in f.parents:
                 assert SENTINELS["query"].encode() not in f.read_bytes()
+
+
+async def test_a_run_checks_the_indexes_it_builds(source, garden):  # noqa: F811
+    real = indexing.build
+
+    async def lossy(pool, *args):  # noqa: F811
+        built = await real(pool, *args)
+        await execute(pool, "DELETE FROM chunks WHERE chunk_index=1 AND document_id=%s", A)
+        return built
+
+    with (
+        patch.object(indexing, "build", lossy),
+        patch.object(comparing, "ask", side_effect=AssertionError),
+        pytest.raises(Refused) as exc,
+    ):
+        await run_example(source, Compass())
+    assert exc.value.reason is Reason.INDEX_DIFFERS

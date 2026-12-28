@@ -5,6 +5,7 @@ import pytest
 from sage.adapters.content_store_postgres import PostgresContentStore
 from sage.adapters.interfaces import Chunk
 from sage.adapters.stubs import SeededEmbeddingProvider
+from sage.adapters.tokenization import MAX_TOKENIZATION_CHARACTERS
 from sage.services.document_surface import compose_document_surface
 from sage.services.passage_division import divide_sections
 from sage.services.selective_embedding import reindex_passages
@@ -88,6 +89,9 @@ def test_treatments_are_checked():
         arm(kind="production", allowance="none", cap=1)
     with pytest.raises(ValueError):
         parse_treatments([ROW, ROW])
+    for rows in (None, {}, "", 1, [1], [None], ["fine"], [{**ROW, "name": 1}]):
+        with pytest.raises(ValueError):
+            parse_treatments(rows)
 
 
 def test_units_cover_each_section_exactly():
@@ -130,6 +134,8 @@ def test_paragraph_minimum():
         "last",
     ]
     assert parts(0, "\n\n" + a + " \n\n" + b) == ["\n\n" + a + " \n\n", b]
+    # Ten words together, against a bound of eight.
+    assert parts(7, "a b c\n\nd e f g h i\n\nj") == ["a b c\n\n", "d e f g h i\n\nj"]
 
 
 def test_the_heading_counts_against_the_bound():
@@ -186,6 +192,10 @@ def test_crowded_headings_and_cells_keep_production_passages():
     for heading, t in [("a b c d e f g", arm()), ("a b c d e", arm(tokens=4))]:
         units, _, marks = divide(P, t, [chunk("red\n\nblue", heading=heading)])
         assert [u.production_index for u in units] == [0] and "crowded_heading" in marks
+    # Blank, so it costs no words and only its length can crowd out the text.
+    endless = " " * MAX_TOKENIZATION_CHARACTERS
+    units, _, marks = divide(P, arm(), [chunk("red\n\nblue", heading=endless)])
+    assert [u.production_index for u in units] == [0] and "crowded_heading" in marks
     units, _, marks = divide(
         P, arm(), [chunk("red\n\nblue"), replace(chunk("display", 1), keyword_content="")]
     )
@@ -200,6 +210,12 @@ def test_the_allowance_changes_what_is_embedded():
     assert chosen(divide(P, arm(kind="production", allowance="none"), rows)[0]) == {0}
     both, _, _ = divide(P, arm(kind="combined"), rows)
     assert chosen(both) == {2} and both[2].production_index is None
+    words = "one two three four five six"
+    for heading, expected in [("", {0}), ("a b", {0}), ("a b c", set())]:
+        crowded, _, _ = divide(
+            P, arm(kind="production", allowance="none"), [chunk(words, heading=heading)]
+        )
+        assert chosen(crowded, "none") == expected
 
 
 def test_cell_text_is_what_is_embedded():
@@ -217,14 +233,19 @@ def test_cell_text_is_what_is_embedded():
     assert chosen(divide(P, arm(), [long_cell])[0], "none") == set()
 
 
-async def test_selection_equals_production(pg_pool):  # noqa: F811
+@pytest.mark.parametrize(
+    "heading, limits, expected",
+    [("", dict(max_excerpts=2), {1, 3}), ("a b c", dict(max_tokens=12), {0})],
+)
+async def test_selection_equals_production(pg_pool, heading, limits, expected):  # noqa: F811
     doc = _doc(1, title="Garden")
     await PostgresGraphStore(pg_pool).insert_document(doc)
     store = PostgresContentStore(pg_pool)
     rows = [
-        chunk(t, i) for i, t in enumerate(["red petals", "blue sky", "gold answer", "blue sky"])
+        chunk(t, i, heading)
+        for i, t in enumerate(["red petals", "blue sky", "gold answer", "blue sky"])
     ]
-    config = {"selection": {"max_excerpts": 2}}
+    config = {"selection": limits}
     await reindex_passages(store, P, doc, rows, configuration=config)
     async with pg_pool.connection() as conn:
         cursor = await conn.execute(
@@ -244,5 +265,5 @@ async def test_selection_equals_production(pg_pool):  # noqa: F811
             allowance="production",
         )
         == actual
-        == {1, 3}
+        == expected
     )

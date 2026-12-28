@@ -1,5 +1,7 @@
 """Independent checks on a tiny pair of disposable search indexes."""
 
+from contextlib import nullcontext
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
@@ -278,3 +280,78 @@ async def test_latency_times_the_search_production_runs(pair):
     with patch.object(PostgresContentStore, "search_semantic", autospec=True) as search:
         await d.latency(pair, [(EAST, {})], 2, OLD)
     assert {call.args[4] for call in search.call_args_list} == {OLD}
+
+
+async def test_each_arm_has_its_own_rival(pair):
+    await execute(
+        pair["fine"].pool,
+        "UPDATE chunks SET embedding=%s WHERE document_id=%s",
+        vector(0, 1),
+        C,
+    )
+    rows = await d.dilution(pair, Direction(), Q, ANSWER, {}, NONE)
+    assert rows["production"]["rival"] == pytest.approx(0.8)
+    assert rows["fine"]["rival"] == pytest.approx(0.6)
+
+
+async def test_the_best_unit_holding_part_of_the_answer_counts(pair):
+    fine = pair["fine"]
+    # The answer ends one unit and begins the next. Only the second is near.
+    across = dict(ANSWER, text="oak\n\nblue")
+    row = (await d.dilution(pair, Direction(), Q, across, {}, NONE))["fine"]
+    assert row["passage"] == 1
+    # The same offsets in another section hold none of the answer.
+    await execute(fine.pool, "UPDATE chunks SET embedding=%s WHERE document_id=%s", vector(0, 1), A)
+    await execute(
+        fine.pool,
+        """INSERT INTO chunks(document_id,heading_path,content,chunk_index,section_index,embedding)
+        VALUES (%s,'Tree','elm',20,8,%s)""",
+        A,
+        vector(1),
+    )
+    units = fine.account["documents"][A]["units"]
+    units.append([20, 8, 9, 19, True])
+    row = (await d.dilution(pair, Direction(), Q, ANSWER, {}, NONE))["fine"]
+    assert row["passage"] == 0
+    # A unit without a vector is missing, whatever the filters admit.
+    for unit in units:
+        unit[4] = False
+    await execute(fine.pool, "UPDATE chunks SET embedding=NULL WHERE document_id=%s", A)
+    row = (await d.dilution(pair, Direction(), Q, ANSWER, {"document_ids": [B]}, NONE))["fine"]
+    assert row["reason"] == "answer_not_embedded"
+
+
+async def test_indexes_with_little_or_nothing_in_them(pair):
+    pool = pair["production"].pool
+    empty = Arm(pool, None, dict(documents={}))
+    nothing = dict(count=0, minimum=None, q1=None, median=None, q3=None, maximum=None)
+    assert await d.lengths(empty, Direction()) == dict.fromkeys(
+        ("characters", "tokens"), dict(nothing, reason="empty")
+    )
+    await execute(pool, "DELETE FROM chunks WHERE document_id=%s", C)
+    data, _ = await account(pool, Direction(), [C])
+    title = Arm(pool, None, data)
+    values = await d.lengths(title, Direction())
+    for unit, n in [("characters", 0), ("tokens", 1)]:
+        assert values[unit] == dict(count=1, minimum=n, q1=n, median=n, q3=n, maximum=n)
+    assert d.coverage(title) == dict(share=None, none=1, reason="no_characters")
+
+
+async def test_measuring_space_leaves_the_connection_as_it_was(pair):
+    async with pair["production"].pool.connection() as conn:
+        assert not conn.autocommit
+        fixed = SimpleNamespace(connection=lambda: nullcontext(conn))
+        assert await d.space(Arm(fixed, None, {}))
+        assert not conn.autocommit
+
+
+async def test_skipped_requests_are_named_by_their_place(pair):
+    blocked = {"tags": ["garden"]}
+    skipped = dict(seconds=None, reason="filters_not_applicable")
+    result = await d.latency(pair, [(EAST, {}), (EAST, blocked)], 1, NONE)
+    assert result["unavailable"] == [dict(skipped, index=1)]
+    assert result["seconds"]["fine"]["count"] == 5
+    result = await d.latency(pair, [(EAST, blocked)], 1, NONE)
+    assert result["seconds"]["fine"] == dict(
+        count=0, median=None, p95=None, reason="filters_not_applicable"
+    )

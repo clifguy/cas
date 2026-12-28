@@ -15,6 +15,8 @@ def test_measures_at_the_cutoff():
         assert measure(sample, "success@2") == hit
         assert measure(sample, "rr") == rr
         assert measure(sample, "success@1") == 0
+        with pytest.raises(ValueError):
+            measure(sample, "other")
 
 
 def test_choice_per_kind():
@@ -139,6 +141,13 @@ def test_fractional_ranks_preserve_ties_and_margin():
     assert result["candidates"]["a"]["count"] == result["candidates"]["b"]["count"] == 3
     assert result["choice"]["combined"] == "a"
     assert result["candidates"]["a"]["mean"] == result["candidates"]["b"]["mean"] == 5 / 9
+    # Both average 7/24, but their floating-point sums differ in the last place.
+    ranks = {"a": [3, 4], "b": [2, 12]}
+    for order in (["a", "b"], ["b", "a"]):
+        result = choose(
+            dict.fromkeys(order, "combined"), {k: list(map(sample, ranks[k])) for k in order}, "rr"
+        )
+        assert result["choice"]["combined"] == order[0]
     for start, end, margin in [(1 / 5, 1 / 4, 0.05), (0, 1 / 9, 1 / 9)]:
         pair = compare(dict(x=start, y=start), dict(x=end, y=end))
         assert pair["difference"] == pair["low"] == pair["high"] == margin

@@ -289,3 +289,26 @@ async def test_document_state_is_untouched(template):
         )
         expected = await execute(control, sql, A)
         assert expected[0][1] and await execute(pool, sql, A) == expected
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        lambda units: units.append(list(units[-1])),
+        lambda units: units[-1].__setitem__(3, 99),
+        lambda units: units[-1].__setitem__(2, -1),
+        lambda units: units[-1].__setitem__(1, 8),
+        lambda units: units[0].__setitem__(3, 19),
+    ],
+    ids=["twice", "past_the_end", "before_the_start", "no_such_section", "production_moved"],
+)
+async def test_check_refuses_a_wrong_account(template, change):
+    async with arm(template, BOTH) as (pool, control, *rest):
+        built = rest[-1]
+        await check(control, pool, built)
+        units = built.account["documents"][A]["units"]
+        assert units[0][:4] == [0, 7, 0, 28] and units[-1][0] > 0
+        change(units)
+        with pytest.raises(Refused) as caught:
+            await check(control, pool, built)
+        assert caught.value.reason == Reason.INDEX_DIFFERS

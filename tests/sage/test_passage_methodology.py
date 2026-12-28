@@ -146,6 +146,7 @@ async def example(pair, rows=ROWS, alter=None, params=PARAMS):
     )
     real = comparing.ask
     save = m._save
+    write = m.write_new
     log = QueryLog.scored
     events = []
     with short_directory() as root:
@@ -163,7 +164,39 @@ async def example(pair, rows=ROWS, alter=None, params=PARAMS):
             ),
         )
 
+        def tamper(moment):
+            """Replace a file of the run at a named moment, given as (moment, file)."""
+            if not isinstance(alter, tuple) or alter[0] != moment:
+                return
+            name = alter[1]
+            if name == "treatments.json":
+                data = read(root / name)
+                data["arms"]["small"]["settings"]["cap"] = 77
+                put(root / name, data)
+            elif name == "approval.json":
+                # The new record matches the new settings, so only its bytes give it away.
+                put(root / "settings.json", settings(**inputs(made, dict(params, margin=0.9))))
+                put(
+                    root / name,
+                    new_approval(
+                        "Reader",
+                        (root / "settings.json").read_bytes(),
+                        (root / "queries.json").read_bytes(),
+                        datetime.now(UTC),
+                    ),
+                )
+            else:
+                put(root / name, {})
+
+        def published(path, data):
+            write(path, data)
+            if path.name == "report.md":
+                tamper("report")
+
+        instants = set()
+
         async def ranked(arms, query, row, *args):
+            instants.add(args[1])
             if alter in ("queries.json", "settings.json"):
                 assert row["split"] == "tuning"
                 put(root / alter, {})
@@ -220,6 +253,7 @@ async def example(pair, rows=ROWS, alter=None, params=PARAMS):
 
         def written(path, value):
             save(path, value)
+            tamper(path.stem)
             if path.name == "frozen.json":
                 if alter in ("digests", "choice"):
                     data = read(path)
@@ -240,9 +274,16 @@ async def example(pair, rows=ROWS, alter=None, params=PARAMS):
             patch.object(baseline, "make_provider", return_value=Compass()),
             patch.object(comparing, "ask", ranked),
             patch.object(m, "_save", written),
+            patch.object(m, "write_new", published),
             patch.object(QueryLog, "scored", recorded),
         ):
             await _evaluate(root, options, rows, SENTINELS["password"])
+        assert len(instants) == 1
+        labels = {row["id"]: (row["split"], row["type"]) for row in rows}
+        for line in (root / "queries.jsonl").read_text().splitlines():
+            logged = json.loads(line)
+            evidence = logged["evidence"]
+            assert (evidence["split"], evidence["type"]) == labels[logged["id"]]
         frozen = read(root / "frozen.json")
         assert frozen["digests"] == {
             name: digest((root / name).read_bytes()) for name in ["settings.json", "queries.json"]
@@ -288,7 +329,8 @@ async def test_tuning_decides_and_held_out_judges(source):  # noqa: F811
     assert reversed_result["frozen"]["choice"]["smaller"] == "small"
     row = reversed_result["arms"]["small"][RAW]
     assert row["types"]["topic"]["rr"]["losses"] == ["h1", "h2"]
-    assert row["decision"]["decision"] == "retain"
+    # The main type is not also counted among the other types.
+    assert row["decision"] == dict(decision="retain", conditions=["below_margin"])
     assert 'Losses `"h1"`, `"h2"`' in second
     assert "| topic | rr | 2 | 1.0 | 0.0 | -1.0 | -1.0 to -1.0 |" in second
 
@@ -338,6 +380,20 @@ async def test_a_group_without_a_usable_query_is_refused(source):  # noqa: F811
         with pytest.raises(Refused) as error:
             await example(source, rows)
         assert error.value.reason is Reason.NOTHING_TO_SCORE
+        with pytest.raises(Refused) as error:
+            await example(source, [*rows, dict([TUNE, ONE][i], id="spare", type="rare")])
+        assert error.value.reason is Reason.NOTHING_TO_SCORE
+
+
+def test_a_query_is_usable_only_where_every_arm_was_searched():
+    def row(outcome, *arms):
+        return dict(
+            outcome=outcome, evidence=dict(scores={i: {RAW: a} for i, a in enumerate(arms)})
+        )
+
+    assert m._usable(row("scored", {}, {}), RAW)
+    assert not m._usable(row("scored", {}, None), RAW)
+    assert not m._usable(row("excluded", {}, {}), RAW)
 
 
 async def test_substitution_is_noticed(source):  # noqa: F811
@@ -434,6 +490,14 @@ async def test_changes_during_the_run_are_refused(source):  # noqa: F811
         ("settings.json", Reason.FROZEN_DIFFERS),
         ("late", Reason.FROZEN_DIFFERS),
         ("result", Reason.EVIDENCE_CHANGED),
+        (("frozen", "treatments.json"), Reason.EVIDENCE_CHANGED),
+        (("results", "treatments.json"), Reason.EVIDENCE_CHANGED),
+        (("frozen", "approval.json"), Reason.FROZEN_DIFFERS),
+        (("report", "approval.json"), Reason.FROZEN_DIFFERS),
+        (("report", "settings.json"), Reason.FROZEN_DIFFERS),
+        (("report", "frozen.json"), Reason.FROZEN_DIFFERS),
+        (("report", "results.json"), Reason.EVIDENCE_CHANGED),
+        (("report", "report.md"), Reason.EVIDENCE_CHANGED),
     ]:
         with pytest.raises(Refused) as error:
             await example(source, alter=change)
@@ -518,7 +582,7 @@ async def test_missing_coverage_cannot_override_earlier_rules(source):  # noqa: 
     )
 
 
-async def test_the_diagnostics_rank_by_the_vaults_displacement():
+async def test_the_diagnostics_get_each_request_and_the_vaults_rule():
     rule = Displacement(states=frozenset({"old"}))
     lifecycle = SimpleNamespace(displacement=lambda: rule)
     config = SimpleNamespace(lifecycle=lifecycle)
@@ -526,9 +590,14 @@ async def test_the_diagnostics_rank_by_the_vaults_displacement():
     names = ["lengths", "coverage", "cost", "space", "dilution", "latency"]
     with patch.multiple(m.diagnostics, **{name: DEFAULT for name in names}) as fake:
         fake["latency"].return_value = {}
-        query = SimpleNamespace(id="h1", text="pond")
-        await m._describe(
-            arms, AsyncMock(**{"embed.return_value": [[1.0]]}), [(query, {"text": "oak"}, {})], 3
+        first, second = (SimpleNamespace(id=i, text=i) for i in ("h1", "h2"))
+        provider = AsyncMock(**{"embed.side_effect": lambda texts: [[t] for t in texts]})
+        allowed = {"project": "garden"}
+        data = await m._describe(
+            arms, provider, [(first, {"text": "oak"}, {}), (second, None, allowed)], 3
         )
+    assert data["latency"]["queries"] == ["h1", "h2"]
+    assert fake["latency"].call_args.args[1:3] == ([(["h1"], {}), (["h2"], allowed)], 3)
+    assert list(data["dilution"]) == ["h1"]
     assert fake["dilution"].call_args.args[-1] is rule
     assert fake["latency"].call_args.args[-1] is rule
