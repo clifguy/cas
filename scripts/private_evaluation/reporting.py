@@ -12,8 +12,14 @@ def _label(value):
     )
 
 
+def _identifier(key):
+    # JSON quoting preserves separators and whitespace inside a Markdown code span.
+    literal = json.dumps(key, ensure_ascii=True).replace("`", r"\u0060")
+    return f"`{literal}`"
+
+
 def _ids(keys):
-    return ", ".join(map(_label, keys)) or "none"
+    return ", ".join(map(_identifier, keys)) or "none"
 
 
 def _verdict(row):
@@ -90,7 +96,7 @@ def _diagnostics(lines, data):
         lines.append("")
     for item in latency["unavailable"]:
         key = latency["queries"][item["index"]]
-        lines.append(f"- Timing unavailable for {_label(key)} ({item['reason']}).")
+        lines.append(f"- Timing unavailable for {_identifier(key)} ({item['reason']}).")
     lines.extend(
         [
             "",
@@ -112,7 +118,7 @@ def _diagnostics(lines, data):
             scores = ", ".join(
                 f"{k} {item[k]}" for k in ("quote", "passage", "rival") if item.get(k) is not None
             )
-            lines.append(f"- {_label(key)}, {name} — {outcome}. {scores}".rstrip())
+            lines.append(f"- {_identifier(key)}, {name} — {outcome}. {scores}".rstrip())
 
 
 def render(results):
