@@ -127,8 +127,8 @@ async def test_space_counts_rows_and_indexes(pair):
     pool = index.pool
     await execute(
         pool,
-        """INSERT INTO chunks(document_id,content,chunk_index,section_index)
-        SELECT %s,repeat('oak',200),i,7 FROM generate_series(100,599) i""",
+        """INSERT INTO chunks(document_id,heading_path,content,chunk_index,section_index)
+        SELECT %s,'Tree',repeat('oak',200),i,7 FROM generate_series(100,599) i""",
         A,
     )
     large = await d.space(index)
@@ -156,9 +156,13 @@ async def test_latency_is_interleaved(pair):
     a, b = (item.pool for item in pair.values())
     with (
         patch.object(PostgresContentStore, "search_semantic", record),
-        patch.object(d, "perf_counter", side_effect=range(40)) as clock,
+        patch.object(
+            d, "perf_counter", side_effect=[v for i in range(1, 11) for v in (0, i, 0, i)]
+        ) as clock,
     ):
         result = await d.latency(pair, [([1], {}), ([2], {})], 1)
     assert order == [(p, i) for i in (1, 2) for p in [a, b, b, a] * 3]
     assert clock.call_count == 40
-    assert result["seconds"] == {name: dict(count=10, median=1, p95=1) for name in pair}
+    assert result["seconds"] == {
+        name: dict(count=10, median=5.5, p95=pytest.approx(9.55)) for name in pair
+    }
