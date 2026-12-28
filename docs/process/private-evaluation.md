@@ -415,8 +415,8 @@ outcome and split, `results.json` for the calculations and `report.md` for the
 summary. Keep all of these private.
 
 Read the main recommendation for each winner first. Each interval uses
-10,000 paired resamples of whole queries. A group below the minimum requires
-further study. Otherwise retain the control if the upper bound falls below
+10,000 paired resamples of whole queries. A primary group below the minimum
+requires further study. Otherwise retain the control if the upper bound falls below
 the margin or another sufficiently large type has an upper bound below the
 negative margin. Adopt only when the primary lower bound exceeds zero, every
 other approved type has enough queries and a lower bound at least as high as

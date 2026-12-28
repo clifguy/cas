@@ -180,8 +180,14 @@ async def example(pair, rows=ROWS, alter=None, params=PARAMS):
                             rank = 1 if name == "small" else 3
                             if mode == SERVICE:
                                 rank = 2 if name == "alternate" else 3
+                            elif mode == "raw-hybrid":
+                                rank = 1 if name == "alternate" else 2
+                            elif mode == "service-hybrid":
+                                rank = None if name == "alternate" else 1
                             item.update(
-                                rank=rank, rr=1 / rank, success={"1": int(rank == 1), "3": 1}
+                                rank=rank,
+                                rr=1 / rank if rank else 0,
+                                success={"1": int(rank == 1), "3": int(rank is not None)},
                             )
                             continue
                         # The alternate wins both held-out queries if allowed to compete.
@@ -428,20 +434,30 @@ async def test_primary_settings_reach_each_mode_and_decision(source):  # noqa: F
     _, data, report = await example(source, rows, "variation", params)
     row = data["arms"]["alternate"][SERVICE]
     assert row["decision"] == dict(decision="further_study", conditions=["coverage_loss"])
-    for mode, record in data["arms"]["alternate"].items():
-        for metric, comparison in record["types"]["topic"].items():
-            assert comparison["difference"] == (1 / 6 if mode == SERVICE and metric == "rr" else 0)
-            assert (
-                comparison["treated"]
-                == (
-                    {"success@1": 0, "success@3": 1, "rr": 0.5 if mode == SERVICE else 1 / 3}[
-                        metric
-                    ]
-                )
-            )
+    # Treatment mean and paired difference, in rr, success@1, success@3 order.
+    expected = {
+        RAW: [(1 / 3, 0), (0, 0), (1, 0)],
+        SERVICE: [(0.5, 1 / 6), (0, 0), (1, 0)],
+        "raw-hybrid": [(1, 0.5), (1, 1), (1, 0)],
+        "service-hybrid": [(0, -1), (0, -1), (0, -1)],
+    }
+    for mode, pairs in expected.items():
+        measures = data["arms"]["alternate"][mode]["types"]["topic"]
+        assert [
+            (measures[k]["treated"], measures[k]["difference"])
+            for k in ("rr", "success@1", "success@3")
+        ] == pairs
     assert "service-semantic, topic, rr" in report
     assert "coverage_loss" in report
     _, wide, _ = await example(source, rows, "variation", dict(params, margin=0.2))
     assert wide["arms"]["alternate"][SERVICE]["decision"] == dict(
         decision="retain", conditions=["below_margin"]
     )
+
+    restricted = [dict(r, filters={"tags": ["garden"]}) for r in rows]
+    _, limited, report = await example(source, restricted, "variation", params)
+    for mode in (RAW, "raw-hybrid"):
+        raw = limited["arms"]["alternate"][mode]
+        assert raw["inapplicable"] == 3
+        assert raw["decision"] == dict(decision="unavailable", conditions=["no_queries"])
+    assert "**unavailable** (no_queries)" in report

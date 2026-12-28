@@ -58,13 +58,33 @@ def _save(path, value):
 
 
 def _digests(folder):
-    return {
-        name: digest((folder / name).read_bytes()) for name in ("settings.json", "queries.json")
+    try:
+        return {
+            name: digest((folder / name).read_bytes()) for name in ("settings.json", "queries.json")
+        }
+    except OSError as exc:
+        raise Refused(Reason.FROZEN_DIFFERS) from exc
+
+
+def _checked(path, expected, reason=Reason.EVIDENCE_CHANGED):
+    try:
+        raw = path.read_bytes()
+    except OSError as exc:
+        raise Refused(reason) from exc
+    if raw != expected:
+        raise Refused(reason)
+    return raw
+
+
+def _approved(folder, approval):
+    record = strict_json(_checked(folder / "approval.json", approval, Reason.FROZEN_DIFFERS))
+    expected = {
+        "queries.json": record["queries_sha256"],
+        "settings.json": record["settings_sha256"],
     }
-
-
-def _read(folder, name):
-    return strict_json((folder / name).read_bytes())
+    if _digests(folder) != expected:
+        raise Refused(Reason.FROZEN_DIFFERS)
+    return expected
 
 
 def _logged(folder, split):
@@ -108,7 +128,7 @@ def _usable(row, mode):
     )
 
 
-def _freeze(folder, options, treatments, rows):
+def _freeze(folder, options, treatments, rows, approval):
     primary = options["primary"]
     mode = primary["mode"]
     candidates = {t.name: t.kind for t in treatments}
@@ -126,18 +146,14 @@ def _freeze(folder, options, treatments, rows):
         margin=options["margin"],
         minimum_queries=options["minimum_queries"],
         interval=dict(samples=10000, seed=0, percentiles=[2.5, 97.5]),
-        digests=_digests(folder),
+        digests=_approved(folder, approval),
     )
     path = folder / "frozen.json"
     expected = encode(frozen)
     _save(path, frozen)
-    raw = path.read_bytes()
-    if raw != expected:
-        raise Refused(Reason.FROZEN_DIFFERS)
-    stored = json.loads(raw)
-    if stored["digests"] != _digests(folder):
-        raise Refused(Reason.FROZEN_DIFFERS)
-    return stored
+    stored = strict_json(_checked(path, expected, Reason.FROZEN_DIFFERS))
+    _approved(folder, approval)
+    return stored, expected
 
 
 def _mode(name, mode, rows, types, metrics, frozen, change):
@@ -206,19 +222,21 @@ async def run(context):
     approved, treatments = validate(context.settings, context.queries)
     folder = context.log._path.parent
     options = context.settings.parameters
+    approval = (folder / "approval.json").read_bytes()
     async with comparing.open_arms(context, treatments) as (arms, provider, ids, total):
+        arm_record = (folder / "treatments.json").read_bytes()
         now = datetime.now(UTC)
         tuning, _ = await _group(
             context, approved, arms, "tuning", now, ids, total, options["primary"]
         )
-        frozen = _freeze(folder, options, treatments, tuning)
+        frozen, frozen_record = _freeze(folder, options, treatments, tuning, approval)
         chosen = {
             k: v for k, v in arms.items() if k == "production" or k in frozen["choice"].values()
         }
         rows, requests = await _group(
             context, approved, chosen, "held_out", now, ids, total, frozen["primary"]
         )
-        evidence = _read(folder, "treatments.json")["arms"]
+        evidence = strict_json(_checked(folder / "treatments.json", arm_record))["arms"]
         settings = {k: v["settings"] for k, v in evidence.items() if k != "production"}
         types = list(dict.fromkeys(q.type for q in approved))
         results = dict(
@@ -235,5 +253,15 @@ async def run(context):
                 mode.value: _mode(name, mode.value, rows, types, _metrics(options), frozen, change)
                 for mode in Mode
             }
+        result_record = encode(results)
         _save(folder / "results.json", results)
-        write_new(folder / "report.md", reporting.render(_read(folder, "results.json")).encode())
+        saved = strict_json(_checked(folder / "results.json", result_record))
+        report = reporting.render(saved).encode()
+        write_new(folder / "report.md", report)
+
+    # Check the run copies after closing the arms, before the harness seals them.
+    _approved(folder, approval)
+    _checked(folder / "frozen.json", frozen_record, Reason.FROZEN_DIFFERS)
+    _checked(folder / "treatments.json", arm_record)
+    _checked(folder / "results.json", result_record)
+    _checked(folder / "report.md", report)
