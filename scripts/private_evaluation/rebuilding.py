@@ -1,6 +1,5 @@
 """Reconstruct only a second disposable copy and account for search differences."""
 
-import hashlib
 import json
 import math
 from collections import defaultdict, deque
@@ -64,44 +63,55 @@ async def rebuild(pool, provider, document_ids):
     return marks
 
 
+# Non-generated columns of the two search surfaces, grouped by observation.
+_FILTERS = ("doc_type", "lifecycle_status", "project")
+COMPARED = {
+    "chunks": {
+        "division": ("chunk_index", "section_index", "heading_path", "content"),
+        "passage_filters": _FILTERS,
+        "keyword_indexing": ("keyword_indexed", "keyword_content"),
+        "indexed_structure": ("indexed_structure",),
+        "vector_missing": ("embedding",),
+        "vector_differs": ("embedding",),
+    },
+    "document_surface": {
+        "title_text": ("matchable", "orienting"),
+        "title_vector": ("embedding", "authored_embedding"),
+        "title_filters": _FILTERS,
+    },
+}
+EXCLUDED = {
+    table: {"document_id": "The query pairs rows within one document id."} for table in COMPARED
+}
+
+
 async def _read(conn, key):
     async with conn.cursor(row_factory=dict_row) as cursor:
         await cursor.execute(
             """SELECT chunk_index, section_index, heading_path, content, keyword_content,
             keyword_indexed, indexed_structure, doc_type, lifecycle_status, project,
-            embedding::text AS vector FROM chunks WHERE document_id=%s ORDER BY chunk_index""",
+            embedding::text AS embedding FROM chunks WHERE document_id=%s ORDER BY chunk_index""",
             (key,),
         )
         chunks = await cursor.fetchall()
         await cursor.execute(
-            """SELECT matchable, orienting, authored_embedding, embedding::text AS vector,
+            """SELECT matchable, orienting, authored_embedding, embedding::text AS embedding,
             doc_type,lifecycle_status,project FROM document_surface WHERE document_id=%s""",
             (key,),
         )
         title = await cursor.fetchone() or {}
-        await cursor.execute(
-            """SELECT embedding_accounting->'inputs' AS inputs FROM documents
-               WHERE id=%s AND embedding_accounting->>'source'=source_content_hash""",
-            (key,),
-        )
-        ledger = await cursor.fetchone()
     passages = [r for r in chunks if r["chunk_index"] > LEGACY_DOCUMENT_HEADER_CHUNK_INDEX]
-    return passages, title, len(chunks) - len(passages), ledger and ledger["inputs"]
+    return passages, title, len(chunks) - len(passages)
 
 
-def _boundaries(passages):
-    return [
-        [r["chunk_index"], r["section_index"], r["heading_path"], r["content"]] for r in passages
-    ]
-
-
-def _summary(passages, title, legacy, inputs):
+def _summary(passages, title, legacy, *, matched):
     return {
         "count": len(passages),
+        "unmatched": len(passages) - matched,
         "boundaries": [[r["chunk_index"], r["section_index"], len(r["content"])] for r in passages],
-        "missing": [r["chunk_index"] for r in passages if r["vector"] is None],
+        "missing": [r["chunk_index"] for r in passages if r["embedding"] is None],
         "legacy": legacy,
-        "title_vector": title.get("vector") is not None,
+        "title_vector": title.get("embedding") is not None,
     }
 
 
@@ -114,50 +124,49 @@ def _input(row):
     return heading + SECTION_SEPARATOR + body if heading else body
 
 
-def _search_attributes(passages):
-    """Track filter and index changes at text offsets independent of splits."""
+def _offsets(passages, columns):
+    """Record the text offset of each change, ignoring splits inside a run."""
     transitions = []
     offset = 0
     for row in passages:
-        attributes = (
-            row["doc_type"],
-            row["lifecycle_status"],
-            row["project"],
-            row["indexed_structure"],
-            row["keyword_indexed"],
-            row["keyword_content"],
-        )
-        if not transitions or transitions[-1][1] != attributes:
-            transitions.append((offset, attributes))
+        values = tuple(row[k] if k != "embedding" else row[k] is not None for k in columns)
+        if not transitions or transitions[-1][1] != values:
+            transitions.append((offset, values))
         offset += len(row["content"])
     return transitions
 
 
 async def _compare(conn, left, right):
-    before, old, legacy, original_inputs = left
-    after, new, remaining, fresh_inputs = right
-    causes = set()
+    before, old, legacy = left
+    after, new, remaining = right
+    differences = set()
     if legacy != remaining:
-        causes.add("legacy_row")
-    if _boundaries(before) != _boundaries(after):
-        causes.add("division")
-    if any(old.get(k) != new.get(k) for k in ("matchable", "orienting")):
-        causes.add("surface_text")
+        differences.add("legacy_row")
+    chunks = COMPARED["chunks"]
+    division = chunks["division"]
+    if len(before) != len(after) or any(
+        a[k] != b[k] for a, b in zip(before, after, strict=True) for k in division
+    ):
+        differences.add("division")
+    for field in ("passage_filters", "keyword_indexing", "indexed_structure", "vector_missing"):
+        columns = chunks[field]
+        if _offsets(before, columns) != _offsets(after, columns):
+            differences.add(field)
+
+    titles = COMPARED["document_surface"]
+    for field in ("title_text", "title_filters"):
+        if any(old.get(k) != new.get(k) for k in titles[field]):
+            differences.add(field)
     (changed,) = await (
         await conn.execute(
-            "SELECT %s::vector IS DISTINCT FROM %s::vector", (old.get("vector"), new.get("vector"))
+            "SELECT %s::vector IS DISTINCT FROM %s::vector",
+            (old.get("embedding"), new.get("embedding")),
         )
     ).fetchone()
     if changed or old.get("authored_embedding") != new.get("authored_embedding"):
-        causes.add("surface_vector")
+        differences.add("title_vector")
 
-    filters = ("doc_type", "lifecycle_status", "project")
-    if old and new and any(old[k] != new[k] for k in filters):
-        causes.add("unexplained")
-
-    if before and after and _search_attributes(before) != _search_attributes(after):
-        causes.add("unexplained")
-
+    matched = 0
     # Equal inputs can occur repeatedly. Pair occurrences in reading order.
     by_input = defaultdict(deque)
     for row in before:
@@ -168,18 +177,9 @@ async def _compare(conn, left, right):
         if not matches:
             continue
         prior = matches.popleft()
-        a, b = prior["vector"], row["vector"]
+        matched += 1
+        a, b = prior["embedding"], row["embedding"]
         if a is None or b is None:
-            if a != b:
-                causes.add("vector_missing")
-                # A charge is recorded before inference. Failed sends count
-                # as chosen too. Historical absence is unknown. The rebuild
-                # starts clean, so no ledger means no passage was sent.
-                text = _input(row)
-                if original_inputs is not None and text != old.get("matchable"):
-                    token = hashlib.sha256(text.encode()).hexdigest()
-                    if (token in original_inputs) != (token in (fresh_inputs or {})):
-                        causes.add("selection")
             continue
         equal, distance = await (
             await conn.execute(
@@ -187,7 +187,7 @@ async def _compare(conn, left, right):
             )
         ).fetchone()
         if not equal:
-            causes.add("vector_differs")
+            differences.add("vector_differs")
         distances.append(
             {
                 "stored": prior["chunk_index"],
@@ -196,9 +196,9 @@ async def _compare(conn, left, right):
             }
         )
     return {
-        "stored": _summary(*left),
-        "rebuilt": _summary(*right),
-        "causes": sorted(causes),
+        "stored": _summary(*left, matched=matched),
+        "rebuilt": _summary(*right, matched=matched),
+        "differences": sorted(differences),
         "distances": distances,
     }
 
