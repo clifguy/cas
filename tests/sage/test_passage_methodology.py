@@ -273,12 +273,22 @@ async def test_tuning_decides_and_held_out_judges(source):  # noqa: F811
     assert main["count"] == 2 and main["gains"] == ["h1", "h2"]
     assert main["low"] == main["high"] == main["difference"] == 1
     assert "small" in report and "h1" in report and "h2" in report
+    assert "| Type | Measure | Pairs | Control | Treatment | Difference | 95% interval |" in report
+    assert "| topic | rr | 2 | 0.0 | 1.0 | 1.0 | 1.0 to 1.0 |" in report
+    main["gains"] = ["none"]
+    main["losses"] = []
+    assert 'Gains `"none"`. Losses none.' in reporting.render(results)
+    main["gains"] = ["a, b", "foo*bar*"]
+    assert 'Gains `"a, b"`, `"foo*bar*"`.' in reporting.render(results)
+    main["gains"] = ["a", "b"]
+    assert 'Gains `"a"`, `"b"`.' in reporting.render(results)
     _, reversed_result, second = await example(source, alter="reverse")
     assert reversed_result["frozen"]["choice"]["smaller"] == "small"
     row = reversed_result["arms"]["small"][RAW]
     assert row["types"]["topic"]["rr"]["losses"] == ["h1", "h2"]
     assert row["decision"]["decision"] == "retain"
-    assert "Losses h1, h2" in second
+    assert 'Losses `"h1"`, `"h2"`' in second
+    assert "| topic | rr | 2 | 1.0 | 0.0 | -1.0 | -1.0 to -1.0 |" in second
 
 
 async def test_opposite_outcomes_across_arms_and_modes(source):  # noqa: F811
