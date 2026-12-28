@@ -31,8 +31,8 @@ param storageAccountName string
 @description('Existing private container in that account.')
 param containerName string
 
-@description('Longest time one evaluation may run, in seconds.')
-@minValue(600)
+@description('Longest time one execution may take, in seconds. The evaluation itself is stopped ten minutes earlier, which leaves time to store its evidence.')
+@minValue(1800)
 @maxValue(86400)
 param timeoutSeconds int = 21600
 
@@ -204,6 +204,10 @@ resource job 'Microsoft.App/jobs@2024-03-01' = {
             {
               name: 'EVALUATION_CONTAINER_URL'
               value: '${storage.properties.primaryEndpoints.blob}${containerName}'
+            }
+            {
+              name: 'EVALUATION_SECONDS'
+              value: string(timeoutSeconds - 600)
             }
           ]
           resources: {

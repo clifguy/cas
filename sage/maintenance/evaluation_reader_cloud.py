@@ -1,8 +1,8 @@
 """Let one login read one vault for private evaluation, or stop it (CAS-ADR-042).
 
 The vault's schema belongs to the SAGE identity, so only that identity can grant
-access to it. The login must already exist and hold no other right: the
-evaluation refuses a login that can change anything, and so does this command.
+access to it. The login must already exist, belong to no other role, and be unable
+to change anything in the database. An evaluation checks the last of these again.
 """
 
 from __future__ import annotations
@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING, Final
 
 from sage.maintenance._cloud_env import config_from_env, truthy
 from sage.storage.postgres.cloud_bootstrap import validate_role_name
+from sage.storage.postgres.login_rights import excess_rights
 from sage.storage.postgres.schema import refuse_reserved_schema
 
 if TYPE_CHECKING:
@@ -28,23 +29,31 @@ TABLES: Final[tuple[str, ...]] = (
     "document_surface",
 )
 
-_EXCESS: Final[str] = """
-SELECT r.rolsuper OR r.rolcreaterole OR r.rolcreatedb OR r.rolreplication OR r.rolbypassrls
-    OR EXISTS (SELECT 1 FROM pg_auth_members m WHERE m.member = r.oid)
-    OR has_database_privilege(r.oid, current_database(), 'CREATE')
-    OR EXISTS (SELECT 1 FROM pg_namespace n
-                WHERE n.nspname !~ '^pg_' AND n.nspname <> 'information_schema'
-                  AND has_schema_privilege(r.oid, n.oid, 'CREATE'))
-    OR EXISTS (SELECT 1 FROM pg_class c
-                WHERE c.relnamespace = %s::regnamespace AND c.relkind IN ('r', 'p', 'v', 'm')
-                  AND (has_table_privilege(r.oid, c.oid, 'DELETE,TRUNCATE,TRIGGER')
-                       OR has_any_column_privilege(r.oid, c.oid, 'INSERT,UPDATE')))
-  FROM pg_roles r WHERE r.rolname = %s
+#: The checks an evaluation makes of its own login, made here before granting.
+_RIGHTS: Final = excess_rights("%(login)s::name")
+
+#: Rights those checks allow but this login must not have. Membership in any role
+#: could open other vaults to it.
+_REACHES_FURTHER: Final[str] = """
+SELECT r.rolbypassrls OR EXISTS (SELECT 1 FROM pg_auth_members m WHERE m.member = r.oid)
+  FROM pg_roles r WHERE r.rolname = %(login)s
+"""
+
+_STILL_READS: Final[str] = """
+SELECT has_schema_privilege(%(login)s, n.oid, 'USAGE')
+   AND EXISTS (SELECT 1 FROM pg_class c
+                WHERE c.relnamespace = n.oid AND c.relkind IN ('r', 'p', 'v', 'm', 'f')
+                  AND has_any_column_privilege(%(login)s, c.oid, 'SELECT'))
+  FROM pg_namespace n WHERE n.nspname = %(vault)s
 """
 
 
 class AccessRefused(Exception):
     """The request cannot be carried out safely. Nothing was changed."""
+
+
+class AccessRemains(Exception):
+    """The grants were removed, but the login can still read the vault."""
 
 
 async def change_access(
@@ -63,11 +72,14 @@ async def change_access(
         )
         if not (await found.fetchone())[0]:
             raise AccessRefused("There is no such vault.")
-        excess = await (await conn.execute(_EXCESS, (vault_id, role))).fetchone()
-        if excess is None:
+        names = {"login": role, "vault": vault_id}
+        further = await (await conn.execute(_REACHES_FURTHER, names)).fetchone()
+        if further is None:
             raise AccessRefused("There is no such login.")
-        if grant and excess[0]:
-            raise AccessRefused("The login can already do more than read.")
+        if grant:
+            excess = [further, *[await (await conn.execute(q, names)).fetchone() for q in _RIGHTS]]
+            if any(held for (held,) in excess):
+                raise AccessRefused("The login can already do more than read.")
         if apply and grant:
             tables = sql.SQL(", ").join(sql.Identifier(vault_id, table) for table in TABLES)
             await conn.execute(sql.SQL("GRANT USAGE ON SCHEMA {} TO {}").format(schema, login))
@@ -77,6 +89,13 @@ async def change_access(
                 await conn.execute(
                     sql.SQL("REVOKE ALL ON {} {} FROM {}").format(sql.SQL(kind), schema, login)
                 )
+    if apply and not grant:
+        # Checked after the commit, so that what could be removed stays removed.
+        if (await (await conn.execute(_STILL_READS, names)).fetchone())[0]:
+            raise AccessRemains(
+                "The grants were removed, but the login can still read this vault"
+                " through another role or a grant to everyone."
+            )
     action = "read access granted" if grant else "access revoked"
     return f"{'Applied' if apply else 'Preview'}: {action}; vault {vault_id!r}, login {role!r}."
 
@@ -105,6 +124,9 @@ async def _run_cloud(*, vault_id: str, role: str, grant: bool, apply: bool) -> i
     except (AccessRefused, ValueError) as exc:
         print(f"refuse: {exc}", file=sys.stderr)
         return 2
+    except AccessRemains as exc:
+        print(f"failed: {exc}", file=sys.stderr)
+        return 1
     finally:
         await close_postgres_credential()
 

@@ -12,6 +12,7 @@ import time
 from collections.abc import Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
+from types import SimpleNamespace
 from urllib.parse import unquote
 
 import httpx
@@ -46,9 +47,18 @@ class Container:
     order: list[str] = field(default_factory=list)
     lose_answers: int = 0
     refuse: bool = False
+    #: Answers to give before handling anything. ``None`` drops the connection.
+    first: list[httpx.Response | None] = field(default_factory=list)
+    asked: list[str] = field(default_factory=list)
 
     def handle(self, request: httpx.Request) -> httpx.Response:
         assert request.headers["authorization"] == f"Bearer {STORAGE_TOKEN}"
+        self.asked.append(str(request.url))
+        if self.first:
+            answer = self.first.pop(0)
+            if answer is None:
+                raise httpx.ConnectError("zz-address")
+            return answer
         name = unquote(request.url.path).removeprefix("/private/")
         if self.refuse:
             return httpx.Response(403)
@@ -70,7 +80,8 @@ class Container:
         return hosted.EvidenceStore(
             URL,
             lambda: STORAGE_TOKEN,
-            httpx.Client(transport=httpx.MockTransport(self.handle)),
+            # A client that would follow a redirect, to show the store does not.
+            httpx.Client(transport=httpx.MockTransport(self.handle), follow_redirects=True),
             pause=lambda _: None,
         )
 
@@ -93,7 +104,12 @@ class Job:
         for name, data in files.items():
             self.container.blobs[f"{self.vault}/inputs/first/{name}"] = data
 
-    def run(self, module: str = "tests.helpers.private_evaluation", **changes: str) -> int:
+    def run(
+        self,
+        module: str = "tests.helpers.private_evaluation",
+        limit: float | None = None,
+        **changes: str,
+    ) -> int:
         env = environment(
             EVALUATION_INPUT=f"{self.vault}/first",
             CONTAINER_APP_JOB_EXECUTION_NAME="job-one",
@@ -105,6 +121,7 @@ class Job:
             lambda: self.password,
             base=self.base,
             module=module,
+            limit=limit,
         )
 
     def evidence(self) -> dict[str, bytes]:
@@ -177,6 +194,79 @@ def test_copied_data_and_tokens_are_never_stored(job: Job) -> None:
             assert word.encode() not in data, name
 
 
+def invented_run(folder: Path, body: str) -> str:
+    """Write a stand-in for the evaluation command, with ``run`` as its output."""
+    (folder / "standin.py").write_text(
+        "import json, os, pathlib, signal, sys, time\n"
+        "run = pathlib.Path(sys.argv[3], 'runs', 'one')\n"
+        "if sys.argv[1] == 'recover':\n    sys.exit()\n"
+        "run.mkdir(parents=True)\n" + body
+    )
+    return "standin"
+
+
+def run_standin(
+    folder: Path, body: str, limit: float | None = None, **changes: str
+) -> tuple[Job, int]:
+    with short_directory() as base:
+        job = Job(base, "sample", settings(vault="sample"))
+        job.approve()
+        module = invented_run(folder, body)
+        code = job.run(module, limit, PYTHONPATH=str(folder), **changes)
+        return job, code
+
+
+def test_the_run_starts_without_the_jobs_identity(tmp_path: Path) -> None:
+    identity = {"AZURE_CLIENT_ID": "zz-a", "IDENTITY_ENDPOINT": "zz-b", "MSI_SECRET": "zz-c"}
+    body = "(run / 'seen.json').write_text(json.dumps(dict(os.environ)))\n"
+    job, _ = run_standin(tmp_path, body, **identity)
+    seen = json.loads(job.evidence()["one/seen.json"])
+    assert seen["PYTHONPATH"] == str(tmp_path)
+    assert not {*identity, "IDENTITY_HEADER", "EVALUATION_INPUT"} & set(seen)
+
+
+INTERRUPTED = (
+    "def stop(*_):\n"
+    "    (run / 'failed.json').write_text('{\"outcome\": \"interrupted\"}')\n"
+    "    sys.exit('Private evaluation interrupted.')\n"
+    "signal.signal(signal.SIGTERM, stop)\n"
+    "time.sleep(60)\n"
+)
+
+
+def test_a_run_is_stopped_at_its_limit_and_its_evidence_stored(tmp_path: Path) -> None:
+    started = time.monotonic()
+    job, code = run_standin(tmp_path, INTERRUPTED, limit=2)
+    assert (code, job.record()["outcome"]) == (1, "interrupted")
+    assert "one/failed.json" in job.evidence()
+    assert time.monotonic() - started < 30
+
+
+def test_a_run_that_will_not_stop_is_killed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(hosted, "_STOP_SECONDS", 1.0)
+    started = time.monotonic()
+    body = "signal.signal(signal.SIGTERM, signal.SIG_IGN)\ntime.sleep(60)\n"
+    job, code = run_standin(tmp_path, body, limit=2)
+    assert (code, job.record()["outcome"]) == (1, "failed")
+    assert time.monotonic() - started < 30
+
+
+def test_a_failed_cleanup_says_so_without_naming_files(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capfd: pytest.CaptureFixture[str]
+) -> None:
+    def refuse(path: Path) -> None:
+        raise PermissionError(13, "zz-reason", str(path))
+
+    monkeypatch.setattr(hosted, "shutil", SimpleNamespace(rmtree=refuse))
+    job, code = run_standin(tmp_path, "(run / 'complete.json').write_text('{}')\n")
+    assert (code, job.record()["outcome"]) == (0, "completed")
+    shown = assert_quiet(capfd)
+    assert "The working files could not be removed." in shown
+    assert "Traceback" not in shown and "zz-reason" not in shown
+
+
 def test_leftover_copies_and_unexpected_output_stay_private(
     tmp_path: Path, capfd: pytest.CaptureFixture[str]
 ) -> None:
@@ -188,6 +278,7 @@ def test_leftover_copies_and_unexpected_output_stay_private(
         "    (run / name).mkdir(parents=True)\n"
         f"    (run / name / 'rows').write_text('{SENTINELS['title']}')\n"
         "(run / 'failed.json').write_text('{\"outcome\": \"failed\"}')\n"
+        f"(run / 'diagnostics.log').write_text('Failing row contains {SENTINELS['title']}')\n"
         f"sys.exit('{SENTINELS['query']}')\n"
     )
     with short_directory() as base:
@@ -212,8 +303,14 @@ def test_a_failed_run_still_returns_its_evidence(
     assert_quiet(capfd)
     assert job.record()["outcome"] == "failed"
     names = {Path(k).name for k in job.evidence()}
-    assert {"failed.json", "diagnostics.log", "settings.json"} <= names
-    assert "complete.json" not in names
+    assert {"failed.json", "settings.json"} <= names
+    assert not {"complete.json", "diagnostics.log"} & names
+    for name, data in job.evidence().items():
+        assert SENTINELS["crash"].encode() not in data, name
+    (failed,) = [v for k, v in job.evidence().items() if k.endswith("/failed.json")]
+    error = json.loads(failed)["error"][0]
+    assert error["type"]
+    assert "tests/helpers/private_evaluation.py" in error["at"][-1]
 
 
 def test_a_refusal_before_the_run_starts_is_recorded(
@@ -269,6 +366,28 @@ def test_a_lost_answer_does_not_lose_or_duplicate_evidence(job: Job) -> None:
     job.container.lose_answers = 3
     assert job.run() == 0
     assert len(job.container.order) == len(set(job.container.order))
+
+
+def test_a_dropped_connection_and_a_busy_service_are_retried(tmp_path: Path) -> None:
+    container = Container({"a": b"x"}, first=[None, httpx.Response(429), httpx.Response(503)])
+    assert container.store().read("a") == b"x"
+    assert len(container.asked) == 4
+
+
+def test_a_redirect_is_not_followed(tmp_path: Path) -> None:
+    elsewhere = httpx.Response(307, headers={"location": "https://elsewhere.example/a"})
+    container = Container({"a": b"x"}, first=[elsewhere])
+    with pytest.raises(hosted.StorageError):
+        container.store().read("a")
+    assert container.asked == [f"{URL}/a"]
+
+
+@pytest.mark.parametrize("name", ["", "../other", "a/b", "Job", "-job"])
+def test_an_invalid_execution_name_touches_nothing(tmp_path: Path, name: str) -> None:
+    container = Container()
+    job = Job(tmp_path, "sample", {}, container)
+    assert job.run(CONTAINER_APP_JOB_EXECUTION_NAME=name) == 1
+    assert not container.asked
 
 
 def test_existing_evidence_is_never_replaced(job: Job) -> None:

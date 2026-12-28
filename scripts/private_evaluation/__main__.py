@@ -154,34 +154,66 @@ def _run(source_path: Path, output_path: Path) -> str:
         os.chdir(folder)
         terminal = custody.redirect_output(folder / "diagnostics.log")
         outcome, message = "failed", "Private evaluation failed.\n"
-        reason = None
+        reason = error = None
         try:
             _run_inside(folder, source, inputs)
             outcome, message = "completed", "Private evaluation completed.\n"
         except Refused as refused:
             traceback.print_exc()
+            error = _outline(refused)
             outcome, reason = "refused", refused.reason
             message = f"Refused: {refused.reason.value}\n"
-        except Interrupted:
+        except Interrupted as interrupted:
             traceback.print_exc()
+            error = _outline(interrupted)
             outcome, message = "interrupted", "Private evaluation interrupted.\n"
-        except BaseException:
+        except BaseException as exc:
             traceback.print_exc()
+            error = _outline(exc)
         if outcome != "completed":
             shutil.rmtree(folder / "tmp", ignore_errors=True)
-            _record_failure(folder, outcome, reason)
+            _record_failure(folder, outcome, reason, error)
         # The log stays in place for output that arrives while Python exits.
         os.write(terminal, message.encode())
         raise SystemExit(0 if outcome == "completed" else 1)
 
 
-def _record_failure(folder: Path, outcome: str, reason: Reason | None = None) -> None:
+def _outline(error: BaseException) -> list[dict[str, Any]]:
+    """Where an error and its causes arose. Their messages can quote private values."""
+    found: list[dict[str, Any]] = []
+    seen: set[int] = set()
+    current: BaseException | None = error
+    while current is not None and id(current) not in seen:
+        seen.add(id(current))
+        kind = type(current)
+        found.append(
+            {
+                "type": f"{kind.__module__}.{kind.__qualname__}",
+                "at": [
+                    f"{frame.f_code.co_filename}:{line} {frame.f_code.co_name}"
+                    for frame, line in traceback.walk_tb(current.__traceback__)
+                ],
+            }
+        )
+        current = current.__cause__ or (
+            None if current.__suppress_context__ else current.__context__
+        )
+    return found
+
+
+def _record_failure(
+    folder: Path,
+    outcome: str,
+    reason: Reason | None = None,
+    error: list[dict[str, Any]] | None = None,
+) -> None:
     custody.write_new(
         folder / "failed.json",
         custody.encode(
             {
                 "outcome": outcome,
                 "reason": reason.name if reason else None,
+                "error": error,
                 "recorded_at": _now().isoformat(),
             }
         ),

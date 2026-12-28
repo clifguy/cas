@@ -20,6 +20,7 @@ from psycopg import sql
 from psycopg.conninfo import make_conninfo
 from psycopg.rows import dict_row
 
+from sage.storage.postgres.login_rights import excess_rights
 from sage.storage.postgres.pool import pool_from_conninfo
 from sage.storage.postgres.schema import bootstrap_schema
 
@@ -52,39 +53,9 @@ SELECT transaction_timestamp()::text, pg_current_snapshot()::text, pg_backend_pi
        current_setting('transaction_isolation'), current_setting('transaction_read_only')
 """
 
-# Each check covers every role the login could switch to, inherited or not. It
-# starts from the login itself, since a role setting can hide the login's own
-# rights behind another role. It also covers
-# every schema of the database rather than the selected vault alone.
-_ROLES = "SELECT * FROM pg_roles WHERE pg_has_role(session_user, oid, 'MEMBER')"
-_ADMINISTERS = f"""
-SELECT EXISTS (SELECT 1 FROM ({_ROLES}) r
- WHERE rolsuper OR rolcreaterole OR rolcreatedb OR rolreplication
-    OR rolname IN ('pg_write_server_files', 'pg_execute_server_program'))
-"""  # noqa: S608 -- constant text
-_USER_SCHEMAS = """
-SELECT oid FROM pg_namespace WHERE nspname !~ '^pg_' AND nspname <> 'information_schema'
-"""
-_CAN_CREATE = f"""
-SELECT EXISTS (SELECT 1 FROM ({_ROLES}) r
- WHERE has_database_privilege(r.oid, current_database(), 'CREATE')
-    OR EXISTS (SELECT 1 FROM ({_USER_SCHEMAS}) n
-                WHERE has_schema_privilege(r.oid, n.oid, 'CREATE')))
-"""  # noqa: S608 -- constant text
-_CAN_WRITE = f"""
-SELECT EXISTS (
-  SELECT 1 FROM ({_ROLES}) r CROSS JOIN pg_class c
-   WHERE c.relnamespace IN ({_USER_SCHEMAS})
-     AND CASE
-       WHEN c.relkind = 'S' THEN has_sequence_privilege(r.oid, c.oid, 'USAGE,UPDATE')
-       WHEN c.relkind IN ('r', 'p', 'v', 'm', 'f') THEN
-         has_table_privilege(r.oid, c.oid, 'DELETE,TRUNCATE,TRIGGER'
-           || CASE WHEN current_setting('server_version_num')::int >= 170000
-                   THEN ',MAINTAIN' ELSE '' END)
-         -- A right on the whole table counts as one on each column.
-         OR has_any_column_privilege(r.oid, c.oid, 'INSERT,UPDATE')
-       ELSE false END)
-"""  # noqa: S608 -- constant text
+# Asked of the login itself, since a role setting can hide the login's own rights
+# behind another role.
+_RIGHTS = excess_rights("session_user")
 
 
 class SourceReader:
@@ -125,9 +96,9 @@ async def open_source(settings: Settings, password: str | None) -> AsyncIterator
             if (identity.isolation, identity.read_only) != ("repeatable read", "on"):
                 raise Refused(Reason.SNAPSHOT_LOST)
             for check, reason in (
-                (_ADMINISTERS, Reason.SOURCE_ADMINISTERS),
-                (_CAN_CREATE, Reason.SOURCE_CAN_CREATE),
-                (_CAN_WRITE, Reason.SOURCE_CAN_WRITE),
+                (_RIGHTS.administers, Reason.SOURCE_ADMINISTERS),
+                (_RIGHTS.can_create, Reason.SOURCE_CAN_CREATE),
+                (_RIGHTS.can_write, Reason.SOURCE_CAN_WRITE),
             ):
                 if (await (await conn.execute(check)).fetchone())[0]:
                     raise Refused(reason)

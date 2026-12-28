@@ -111,8 +111,22 @@ def test_job_runs_once_by_hand_as_its_own_identity(evaluation: list[dict[str, An
 def test_job_names_no_input_and_no_database(evaluation: list[dict[str, Any]]) -> None:
     """As deployed the job must refuse to run, and must not reveal its source."""
     (container,) = _only(evaluation, "Microsoft.App/jobs")["properties"]["template"]["containers"]
-    assert [e["name"] for e in container["env"]] == ["AZURE_CLIENT_ID", "EVALUATION_CONTAINER_URL"]
+    assert [e["name"] for e in container["env"]] == [
+        "AZURE_CLIENT_ID",
+        "EVALUATION_CONTAINER_URL",
+        "EVALUATION_SECONDS",
+    ]
     assert "@{1}" in container["image"], "the image must be pinned by digest"
+
+
+def test_the_run_is_stopped_before_the_platform_stops_the_job(
+    evaluation: list[dict[str, Any]],
+) -> None:
+    job = _only(evaluation, "Microsoft.App/jobs")
+    assert job["properties"]["configuration"]["replicaTimeout"] == "[parameters('timeoutSeconds')]"
+    (container,) = job["properties"]["template"]["containers"]
+    seconds = {e["name"]: e["value"] for e in container["env"]}["EVALUATION_SECONDS"]
+    assert seconds == "[string(sub(parameters('timeoutSeconds'), 600))]"
 
 
 def test_other_private_blob_names_keep_resolving(evaluation: list[dict[str, Any]]) -> None:

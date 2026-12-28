@@ -36,8 +36,11 @@ _CONTAINER = re.compile(r"https://[a-z0-9]{3,24}\.blob\.core\.windows\.net/[a-z0
 _INPUT = re.compile(r"([a-z][a-z0-9_]*)/([a-z0-9][a-z0-9-]*)")
 _EXECUTION = re.compile(r"[a-z0-9][a-z0-9-]*")
 _INPUTS = ("settings.json", "queries.json", "approval.json")
-#: The disposable database and the run's scratch space, which hold copied data.
-_COPIED = {"pg", "tmp"}
+#: What stays in the container: the disposable database, the run's scratch space and
+#: its log. All can hold copied data; a database error quotes the row it refused.
+_KEPT_BACK = {"pg", "tmp", "diagnostics.log"}
+#: How long a run may take to stop in order before it is killed.
+_STOP_SECONDS = 120.0
 _LAST = ("failed.json", "complete.json")
 _ATTEMPTS = 5
 _STORAGE_SCOPE = "https://storage.azure.com/.default"
@@ -90,6 +93,7 @@ class EvidenceStore:
                         "x-ms-version": "2023-11-03",
                         **headers,
                     },
+                    follow_redirects=False,
                     **options,
                 )
             except httpx.TransportError:
@@ -126,8 +130,13 @@ def child_environment(before: Mapping[str, str]) -> dict[str, str]:
     return {k: v for k, v in before.items() if k in kept or k.startswith("LC_")}
 
 
-def _execute(module: str, arguments: list[object], env: Mapping[str, str]) -> str:
-    """Run the command, passing on a request to stop. Return a fixed sentence."""
+def _execute(
+    module: str, arguments: list[object], env: Mapping[str, str], limit: float | None = None
+) -> str:
+    """Run the command, passing on a request to stop. Return a fixed sentence.
+
+    After ``limit`` seconds the command is asked to stop, and later made to.
+    """
     child: subprocess.Popen[str] | None = None
     stopping = False
 
@@ -148,7 +157,15 @@ def _execute(module: str, arguments: list[object], env: Mapping[str, str]) -> st
         )
         if stopping:
             child.send_signal(signal.SIGTERM)
-        _, shown = child.communicate()
+        try:
+            _, shown = child.communicate(timeout=limit)
+        except subprocess.TimeoutExpired:
+            child.send_signal(signal.SIGTERM)
+            try:
+                _, shown = child.communicate(timeout=_STOP_SECONDS)
+            except subprocess.TimeoutExpired:
+                child.kill()
+                _, shown = child.communicate()
     finally:
         signal.signal(signal.SIGTERM, before)
     lines = shown.strip().splitlines()
@@ -182,7 +199,7 @@ def _evidence(output: Path, folder: Path) -> list[Path]:
         for path in sorted(folder.rglob("*"))
         if path.is_file()
         and not path.is_symlink()
-        and path.relative_to(folder).parts[0] not in _COPIED
+        and path.relative_to(folder).parts[0] not in _KEPT_BACK
     ]
     return sorted(found, key=lambda path: _LAST.index(path.name) + 1 if path.name in _LAST else 0)
 
@@ -195,6 +212,7 @@ def _evaluate(
     store: EvidenceStore,
     password: Callable[[], str],
     module: str,
+    limit: float | None,
 ) -> tuple[str, Path | None]:
     source, output = root / "in", root / "out"
     source.mkdir(mode=0o700)
@@ -206,7 +224,7 @@ def _evaluate(
         return f"Refused: {refused.reason.value}", None
     except Exception:  # noqa: BLE001 -- the exception may quote a private value
         return _FAILED, None
-    message = _execute(module, ["run", source, output], env)
+    message = _execute(module, ["run", source, output], env, limit)
     folder = next(iter((output / "runs").glob("*")), None)
     if folder is not None and not any((folder / name).is_file() for name in _LAST):
         # Killed outright. This stops its server and records it as abandoned.
@@ -221,6 +239,7 @@ def run_job(
     *,
     base: Path = Path("/tmp"),  # noqa: S108 -- a fresh private directory is made inside
     module: str = "scripts.private_evaluation",
+    limit: float | None = None,
 ) -> int:
     """Run the named inputs and store everything the run leaves behind."""
     named = _INPUT.fullmatch(env.get("EVALUATION_INPUT", ""))
@@ -236,7 +255,7 @@ def run_job(
     root = Path(tempfile.mkdtemp(prefix="pe-", dir=base.resolve()))
     try:
         message, folder = _evaluate(
-            root, vault, f"{vault}/inputs/{name}", env, store, password, module
+            root, vault, f"{vault}/inputs/{name}", env, store, password, module, limit
         )
         outcome = _outcome(folder, message)
         destination = f"{vault}/runs/{execution}"
@@ -265,7 +284,11 @@ def run_job(
         print("The evidence could not be stored. This run has no complete record.", file=sys.stderr)
         return 1
     finally:
-        shutil.rmtree(root)
+        try:
+            shutil.rmtree(root)
+        except OSError:
+            # The error would name private files. They go with the container.
+            print("The working files could not be removed.", file=sys.stderr)
     print(message)
     return 0 if outcome == "completed" else 1
 
@@ -279,12 +302,15 @@ def main() -> int:
         store = EvidenceStore(
             os.environ["EVALUATION_CONTAINER_URL"],
             lambda: credential.get_token(_STORAGE_SCOPE).token,
-            httpx.Client(timeout=300, follow_redirects=False),
+            httpx.Client(timeout=300),
         )
+        limit = int(os.environ["EVALUATION_SECONDS"])
     except Exception:  # noqa: BLE001 -- the exception may quote a coordinate
         print("The evaluation job is not configured.", file=sys.stderr)
         return 1
-    return run_job(os.environ, store, lambda: credential.get_token(_DATABASE_SCOPE).token)
+    return run_job(
+        os.environ, store, lambda: credential.get_token(_DATABASE_SCOPE).token, limit=limit
+    )
 
 
 if __name__ == "__main__":

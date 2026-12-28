@@ -5,7 +5,7 @@ in the organization's environment. This procedure runs the
 [private evaluation](private-evaluation.md) inside the hosting network as a job you
 start by hand. The job copies a vault into a temporary database in its own container,
 runs one approved evaluation, stores the evidence in a private blob container and
-stops. The copy disappears with the container.
+stops. The copy and the run's log disappear with the container.
 
 [`infra/evaluation.bicep`](../../infra/evaluation.bicep) declares the job, its
 identity, a private endpoint to the storage account and a private DNS zone. An
@@ -94,8 +94,9 @@ az containerapp job start --resource-group "$HOSTING_GROUP" \
 
 Then dispatch the maintenance workflow for each vault. Choose
 `grant_evaluation_reader`, name the vault, put the login in `target` and retype the
-vault in `confirm`. Run it once with `apply` off, then with it on. It is refused if
-the login can do more than read.
+vault in `confirm`. The form also requires a `reason`, which these commands do not use.
+Run it once with `apply` off, then with it on. It is refused if the login belongs to
+another role or can change anything in the database.
 
 A vault rebuilt or restored after the grant needs it again.
 
@@ -159,7 +160,11 @@ the private address, that the image is pulled, that the login works, and that th
 fits. The container has 8 GiB of temporary disk for the copied database and its
 indexes, and a small shared-memory area that a parallel index build can exhaust.
 
-The job's log shows one fixed sentence. Details are in the evidence.
+The job's log shows only fixed sentences. Details are in the evidence.
+
+An evaluation still running ten minutes before the job's time limit is stopped, and
+its evidence is stored as interrupted, or as abandoned if it had to be killed. The limit is six hours unless you deploy the
+template with another `timeoutSeconds`.
 
 ## 8. Read the evidence
 
@@ -168,7 +173,12 @@ Evidence is stored under `<vault>/runs/<execution>/`:
 | Path | Contents |
 |---|---|
 | `job.json` | The input, the outcome, the build, and a digest of every stored file. Written last |
-| `<run>/` | The run as [section 5 of the private evaluation guide](private-evaluation.md#5-run-and-verify) describes it |
+| `<run>/` | The run as [section 5 of the private evaluation guide](private-evaluation.md#5-run-and-verify) describes it, without `diagnostics.log` |
+
+The evidence holds no document text, but it is still private. It contains your queries,
+document ids and hashes and, for some experiments, the headings of matching passages.
+`diagnostics.log` is left out because a database error in it can quote a copied row.
+`failed.json` gives the types and code locations of the errors instead.
 
 A run that was refused before it began has only `job.json`. An execution without
 `job.json` is not evidence: it was cut off, could not write to the container, or never
@@ -176,7 +186,8 @@ started because the job's settings or input name were wrong. The job's log says 
 except when it was cut off.
 
 To check a run, download `<run>/` into the `runs` directory of a private output
-directory and use `verify`.
+directory and use `verify`. It refuses files that others could read, so run
+`umask 077` in that shell before creating the directory and downloading.
 
 ## 9. Retention
 
@@ -186,10 +197,14 @@ deleted evidence for the period set on the account.
 
 ## 10. Withdraw access or remove everything
 
-Dispatch `revoke_evaluation_reader` for each vault, with the same inputs as the grant.
+Dispatch `revoke_evaluation_reader` for each vault, with the same inputs as the grant. It
+fails if the login can still read the vault some other way.
 
 To remove the whole stack, revoke every vault first. Then delete the job, the private
 endpoint, the DNS zone's link, the zone and the identity from the evaluation group.
 Also delete the identity's `AcrPull` assignment on the registry and its role on the
 container, which outlive it. Keep the evidence account. The database login remains
-but nothing can sign in as it. An administrator can drop it.
+but nothing can sign in as it. Before you deploy the template again under the same
+name, an administrator must drop that login. It belongs to the deleted identity, and the
+bootstrap job keeps any login whose name already exists, so the new identity could not
+sign in.

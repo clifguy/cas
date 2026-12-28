@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 from collections.abc import Iterator
+from contextlib import nullcontext
 
 import psycopg
 import pytest
@@ -60,13 +61,25 @@ async def change(source: InventedSource, *, grant: bool = True, apply: bool = Tr
 
 async def test_grant_allows_reading_that_vault_only(source: InventedSource) -> None:
     await change(source)
-    assert privileges(source) == {(t, "SELECT") for t in reader.TABLES}
+    # Named here, so that widening the grant has to be a decision.
+    tables = {"vault_config", "documents", "document_tags", "chunks", "document_surface"}
+    assert privileges(source) == {(t, "SELECT") for t in tables}
     with psycopg.connect(source.dsn, autocommit=True) as conn:
         conn.execute(sql.SQL("SET ROLE {}").format(sql.Identifier(ROLE)))
         name = sql.Identifier(source.vault)
         assert conn.execute(sql.SQL("SELECT count(*) FROM {}.documents").format(name)).fetchone()
         with pytest.raises(psycopg.errors.InsufficientPrivilege):
             conn.execute(sql.SQL("DELETE FROM {}.documents").format(name))
+
+
+async def test_a_grant_that_fails_partway_changes_nothing(
+    source: InventedSource, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(reader, "TABLES", (*reader.TABLES, "absent"))
+    with pytest.raises(psycopg.errors.UndefinedTable):
+        await change(source)
+    assert not privileges(source)
+    assert not usage(source)
 
 
 async def test_preview_changes_nothing(source: InventedSource) -> None:
@@ -90,6 +103,13 @@ async def test_revoke_removes_everything_and_repeats_safely(source: InventedSour
     [
         ("ALTER ROLE {} CREATEDB", ("role",)),
         ("ALTER ROLE {} CREATEROLE", ("role",)),
+        ("ALTER ROLE {} SUPERUSER", ("role",)),
+        ("ALTER ROLE {} REPLICATION", ("role",)),
+        ("ALTER ROLE {} BYPASSRLS", ("role",)),
+        *[
+            (f"GRANT {right} ON {{}}.documents TO {{}}", ("vault", "role"))
+            for right in ("INSERT", "DELETE", "TRUNCATE", "TRIGGER")
+        ],
         ("GRANT pg_read_all_data TO {}", ("role",)),
         ("GRANT CREATE ON SCHEMA {} TO {}", ("vault", "role")),
         ("GRANT UPDATE ON {}.documents TO {}", ("vault", "role")),
@@ -105,9 +125,44 @@ async def test_a_login_with_other_rights_is_refused(
     with pytest.raises(reader.AccessRefused, match="more than read"):
         await change(source)
     assert privileges(source) == before
-    # Removing access must still work for a login that should not have it.
-    await change(source, grant=False)
+    # Removing access must still work for a login that should not have it, and says
+    # so when a wider right leaves the vault readable.
+    wider = "pg_read_all_data" in statement or "SUPERUSER" in statement
+    with pytest.raises(reader.AccessRemains) if wider else nullcontext():
+        await change(source, grant=False)
     assert not privileges(source)
+
+
+@pytest.mark.parametrize(
+    ("made", "right"),
+    [
+        ("CREATE TABLE {}.kept (id int)", "GRANT INSERT ON {}.kept TO {}"),
+        ("CREATE SEQUENCE {}.kept", "GRANT USAGE ON SEQUENCE {}.kept TO {}"),
+    ],
+)
+async def test_a_login_that_can_write_elsewhere_is_refused(
+    source: InventedSource, made: str, right: str
+) -> None:
+    elsewhere = f"{source.vault}_other"
+    source.admin("CREATE SCHEMA {}", elsewhere)
+    try:
+        source.admin(made, elsewhere)
+        source.admin(right, elsewhere, ROLE)
+        with pytest.raises(reader.AccessRefused, match="more than read"):
+            await change(source)
+    finally:
+        source.admin("DROP SCHEMA {} CASCADE", elsewhere)
+
+
+async def test_revoke_reports_access_it_could_not_remove(source: InventedSource) -> None:
+    await change(source)
+    source.admin("GRANT pg_read_all_data TO {}", ROLE)
+    with pytest.raises(reader.AccessRemains, match="can still read"):
+        await change(source, grant=False)
+    # What it could remove stays removed.
+    assert not privileges(source)
+    source.admin("REVOKE pg_read_all_data FROM {}", ROLE)
+    await change(source, grant=False)
 
 
 async def test_a_login_that_can_create_in_the_database_is_refused(source: InventedSource) -> None:
