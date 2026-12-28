@@ -6,6 +6,7 @@ from enum import StrEnum
 from statistics import mean
 
 from sage.adapters.interfaces import Chunk, SearchResult
+from sage.models.schemas import DiscoverRequest
 from sage.services.passage_division import Tokenizer, divide_projection
 from sage.services.retrieval import RetrievalService
 from sage.source_adapters.base import ProjectionResult
@@ -52,6 +53,23 @@ def parse_queries(rows: list[dict]) -> list[Query]:
 class Mode(StrEnum):
     RAW_SEMANTIC = "raw-semantic"
     RAW_HYBRID = "raw-hybrid"
+
+    SERVICE_SEMANTIC = "service-semantic"
+    SERVICE_HYBRID = "service-hybrid"
+
+    async def served(self, service: RetrievalService, text: str, limit: int, filters: dict | None):
+        return (
+            await service.discover(
+                DiscoverRequest(
+                    mode="semantic",
+                    query=text,
+                    limit=limit,
+                    filters=filters,
+                    response_mode="full",
+                    use_hybrid=self is Mode.SERVICE_HYBRID,
+                )
+            )
+        ).results
 
     async def raw(
         self, service: RetrievalService, text: str, limit: int, filters: dict | None = None

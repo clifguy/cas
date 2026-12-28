@@ -5,6 +5,10 @@ From the checkout root, run `uv sync --locked` and then
 command needs no network, database, model cache or vault. It accepts no
 collection or connection arguments. Standard output is one JSON document.
 
+For service semantic and hybrid results on a private population, follow the
+[private evaluation guide](private-evaluation.md#9-compare-stored-and-rebuilt-retrieval).
+The offline command runs only the two raw modes.
+
 ## Reading the scores
 
 In `runs`, choose `production` or `whole-section`, then `raw-semantic` or
