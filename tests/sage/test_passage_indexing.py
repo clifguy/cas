@@ -214,18 +214,31 @@ async def test_equal_inputs_are_embedded_once_across_arms(template):
 
 
 async def test_the_account_matches_the_rows(template):
+    rows = (
+        "SELECT chunk_index,content,embedding IS NOT NULL FROM chunks "
+        "WHERE document_id=%s ORDER BY chunk_index"
+    )
     async with arm(template, BOTH) as (_, _, before, summary, *_):
         assert before["documents"][A] == dict(
             units=[[0, 7, 0, 28, True]], omitted=0, not_embedded=0, marks=[], embedded=28, total=28
         )
         assert summary["documents"][A]["embedded"] == 28
     capped = Treatment("capped", "smaller", "production", paragraph_minimum=0, cap=1)
-    async with arm(template, capped) as (_, _, _, summary, *_):
+    async with arm(template, capped) as (pool, control, _, summary, *rest):
+        assert await execute(pool, rows, A) == [(0, TEXT, False), (1, BLUE, True)]
+        await check(control, pool, rest[-1])
         assert summary["documents"][A] == dict(
             units=[[1, 7, 9, 19, True]], omitted=2, not_embedded=0, marks=[], embedded=10, total=28
         )
     limited = Treatment("limited", "smaller", "production", paragraph_minimum=0)
-    async with arm(template, limited) as (_, _, _, summary, *_):
+    async with arm(template, limited) as (pool, control, _, summary, *rest):
+        assert await execute(pool, rows, A) == [
+            (0, TEXT, False),
+            (1, RED, False),
+            (2, BLUE, True),
+            (3, RED, False),
+        ]
+        await check(control, pool, rest[-1])
         assert summary["documents"][A] == dict(
             units=[[1, 7, 0, 9, False], [2, 7, 9, 19, True], [3, 7, 19, 28, False]],
             omitted=0,
