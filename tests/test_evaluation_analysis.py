@@ -108,6 +108,15 @@ def test_each_decision():
     )
     check(pair(0, 0.09), [pair(-0.4, -0.3)], 0, "retain", "below_margin", "other_type_lost")
 
+    enough = pair(0.01, 0.05, 3)
+    other = pair(-0.05, 0, 3)
+    assert decide(enough, [other], -0.05, 0.05, 3)["decision"] == "adopt"
+    assert decide(enough, [other], -0.06, 0.05, 3)["conditions"] == ["coverage_loss"]
+    assert decide(enough, [pair(-0.06, 0, 3)], 0, 0.05, 3)["conditions"] == ["other_type_uncertain"]
+    assert decide(enough, [pair(-0.08, -0.06, 3)], 0, 0.05, 3)["decision"] == "retain"
+    assert decide(enough, [pair(0, 0)], 0, 0.05, 3)["conditions"] == ["other_type_too_small"]
+    assert decide(gain, [], 0, 0.05, 3)["conditions"] == ["too_few_queries"]
+
 
 def test_unavailable_is_not_negative():
     result = compare({}, {})
@@ -127,6 +136,7 @@ def test_fractional_ranks_preserve_ties_and_margin():
         {"a": list(map(sample, [1, 3, 3])), "b": list(map(sample, [1, 2, 6]))},
         "rr",
     )
+    assert result["candidates"]["a"]["count"] == result["candidates"]["b"]["count"] == 3
     assert result["choice"]["combined"] == "a"
     assert result["candidates"]["a"]["mean"] == result["candidates"]["b"]["mean"] == 5 / 9
     for start, end, margin in [(1 / 5, 1 / 4, 0.05), (0, 1 / 9, 1 / 9)]:
@@ -138,7 +148,9 @@ def test_fractional_ranks_preserve_ties_and_margin():
 def test_sampling_is_independent_of_mapping_order():
     before = {str(i): int(i < 2) for i in range(12)}
     after = {str(i): int(2 <= i < 10) for i in range(12)}
-    assert compare(before, after)["low"] == compare(dict(reversed(before.items())), after)["low"]
+    for control in (before, dict(reversed(before.items()))):
+        pair = compare(control, after)
+        assert (pair["low"], pair["high"]) == (0, 11 / 12)
 
 
 def test_interpolation_inside_the_lower_tail():
@@ -146,3 +158,7 @@ def test_interpolation_inside_the_lower_tail():
     # The 2.5th percentile lies 39/40 of the way between them.
     pair = compare(dict.fromkeys(range(1, 10), 0), {i: 1 / i for i in range(1, 10)})
     assert pair["low"] == 25799 / 151200
+
+    assert pair["high"] == 55 / 108
+    mirror = compare({i: 1 / i for i in range(1, 10)}, dict.fromkeys(range(1, 10), 0))
+    assert mirror["high"] == -25799 / 151200
