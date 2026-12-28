@@ -43,6 +43,26 @@ local SAGE server, deployment and live smoke tests are never granted to a cohort
 A cohort planned before the repair slice existed has none in its `cohort.md`. Its run and land
 phases follow this procedure as it stood at the cohort's base commit.
 
+**Phase settings and repair decisions.**
+
+Apply [CAS phase selection](../project-policy.md#phase-selection) within plan, run
+and land. Carry the selection evidence into `ledger.md` for every assignment and
+transition, including returns and resumes. Use the verified grant for run and
+land. Recommend the defaults on the decision sheet. Record only scoped owner
+exceptions and supported alternatives. Never treat an unavailable setting as
+permission to improvise.
+
+During run and land, including the repair slice and on resume, apply
+[diagnosis before repair](../review-records.md#diagnosis-before-repair) to all
+relevant evidence, including evidence outside review. Diagnose a design challenge
+at the halt without attempting a speculative fix. Diagnosis does not clear a
+design mismatch or permit a new mechanism.
+Record the diagnosis, dependencies and pending decision in the ledger. Contradictory
+requirements and material redesign halt affected work for the owner even where
+ordinary D1 sorting would allow a finding to be carried or accepted. Continue
+independent work within the grants. Neither sorting nor diagnosis changes the
+review count, stopping rule or requirement for approval of each round after three.
+
 ## Launch authority
 
 The shared bundle's `project-policy/references/cohort-launch.md` is the phase contract: the
@@ -140,6 +160,15 @@ repository and changes nothing in any vault.
    ticket defers stays deferred. Two slices whose fences overlap must be ordered.
    The last slice is always the repair slice. It depends on every other slice, and its brief is
    the standing one in the templates, because the run finds its work.
+   Both the author and the independent checker test joint feasibility across slices
+   under `project-policy/policies/review.md#joint-feasibility`. For each shared
+   constraint trace one execution through all affected promises, tests and consumers,
+   including timing, ordering, failure and recovery. Put all raw inputs in `cohort.md`,
+   including requirements, assumptions, dependencies and source evidence. Keep the
+   author's assessment in the planning context for comparison in step 6. It records
+   the execution or the smallest conflict, counterexample, evidence and affected
+   dependencies. Flag unknowns separately. Return contradictions to the owner with
+   options and tradeoffs before launch.
 4. **Write the briefs** from the brief template, one per slice. A brief is the whole scope of
    its slice. Every path a brief cites must exist at the base or be created by an earlier slice.
 5. **Collect owner decisions.** Every interface, convention or tradeoff a brief depends on that
@@ -155,11 +184,17 @@ repository and changes nothing in any vault.
    ask again for standing access. Never expand an existing launch on resume or
    infer missing permission from a newer template. The planning phase remains
    read-only in SAGE.
-6. **Check the plan independently.** A fresh context with no author history reads the briefs,
-   `cohort.md`, `decisions.md` and the code at the base, and reports into `check.md`: fence
-   gaps, missing or stale paths, ordering errors, tests that cannot fail at the base, decisions
-   a brief takes without the sheet. The author repairs the plan and fills the Resolution
-   column; the same checker, or another fresh context, re-checks the repaired plan, until the
+6. **Check the plan independently.** Withhold the author's feasibility assessment
+   from every checker input until the independent result is recorded. Keep all raw
+   evidence, design proposals, owner questions and answers available.
+   A fresh context with no author history reads the briefs,
+   `cohort.md`, `decisions.md` and the code at the base, and reports into `check.md`: independent
+   joint feasibility evidence for the whole plan, fence gaps, missing or stale paths,
+   ordering errors, tests that cannot fail at the base, decisions a brief takes without
+   the sheet. Only then does the author append the assessment and comparison to
+   `check.md`, repair the plan and fill the Resolution column. For each re-check
+   repeat this order with the revised inputs, excluding prior comparisons. Use the same
+   checker if still independent or a fresh context otherwise. Re-check until the
    report has no blocking item. Repair against the recommended answers while the sheet is
    open; an answer that differs from a recommendation reopens the briefs it touches and their
    check.
@@ -233,6 +268,9 @@ not caches and stay where they are.
 
 **Stops.** The worker stops only for:
 
+- an unresolved [phase setting or repair decision](#invocation)
+  that blocks the work, including an unsupported required switch without an authorized
+  and supported alternative;
 - a design mismatch with the plan: the brief or design cannot deliver its promise, or doing so
   needs a new mechanism the plan did not name;
 - a decision reserved to the owner that `decisions.md` does not answer;
@@ -257,7 +295,9 @@ each carried finding one outcome:
   when its repair needs an owner decision or a mechanism the plan did not name (D1), a file
   outside this fence (D2), or a gate or deployment the run cannot reach (D3). The conditions are
   those of the [ticket procedures](../ticket-procedures.md).
-  Neither D1 case is a stop here, unless the cohort introduced the defect as described below.
+  Neither D1 case is a stop here for ordinary sorting, except for the introduced
+  defect below. The [owner decision halts](#invocation) for contradictory requirements
+  and material redesign always take precedence.
 - **Ticket candidate.** An unrepaired finding that ordinary use can reach, and that then gives a
   wrong answer, loses or damages data, leaves work stuck, exposes something it should not, or
   harms other users. Record its condition, its evidence, and how it is reached.
@@ -275,9 +315,9 @@ into the completion report, and the land phase puts them to the owner.
 
 **Not stops.** Repair these and record them: a cache or temporary-file write denied by the
 sandbox; a local tracking ref that failed to update after a successful push (fetch to repair);
-a review that cannot be dispatched with the requested settings when the `review` grant names a
-fallback. CI does not run on the integration branch; the run's gates are the local ones each
-brief lists.
+a review that cannot be dispatched with the requested settings when the `review` grant names an
+applicable supported fallback (select it again and record it). CI does not run on the
+integration branch. The run's gates are the local ones each brief lists.
 
 **Resume.** On compaction, restart or a new session, repeat the launch check, read the ledger,
 verify the integration branch head against the last settled slice, and continue with the next
@@ -372,11 +412,14 @@ procedure assigns a phase to a host. Host mechanics live in the per-host adapter
 has; such a feature is an optional accelerator.
 
 The ledger records which host, model and effort ran each phase, and which ran each review,
-requested and observed separately. Reviewing on the other host from the one that wrote the code
-is the recommended default for the whole-change review: the owner launches land on the other
+requested and observed separately. Prefer cross-model whole-change review.
+Check the actual model identities. A different host alone proves no model difference.
+By default the owner launches land on the other
 host from the run, and land's reviewer is dispatched from there. The `review` grant may override
 it. Neither host adapter names a way for one host to dispatch a reviewer on the other, so
-per-slice review is dispatched on the run's host.
+per-slice review is dispatched on the run's host. Fresh same-model slice review
+is allowed. Keep all reviewers independent of author history and use canonical
+CAS code review.
 
 ## Never
 

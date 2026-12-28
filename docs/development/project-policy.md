@@ -20,6 +20,43 @@ Only commit and review-pr replace shared review with that canonical procedure;
 coordination and mechanical merge retain shared review responsibilities and consume
 CAS review records as supplements. Additional checks never replace review.
 
+## Phase selection
+
+Use current Astra on Codex and current Opus on Claude Code. Follow the verified
+bundle's `project-policy/references/model-defaults.md` and actual host adapter.
+Run `project-policy/scripts/select_reviewer.py` with input v3 for the work at
+hand on entry, when work changes, before dispatch and on resume.
+
+| Phase | Role | CAS effort | Work |
+|---|---|---|---|
+| `planning` | development | High | Architecture, planning and author plan checks |
+| `independent_review` | review | High | Independent plan checks and code review |
+| `nonconvergence_diagnosis` | development | High | [Diagnosis before repair](review-records.md#diagnosis-before-repair) |
+| `implementation` | development | Medium | Implementation, tests, ordinary repairs and direct author self-checks |
+| `disposition` | development | Medium | Ordinary assessment of findings and choice of remedies |
+| `mechanical` | development | Medium | Prescribed merge steps, fixed checks and housekeeping |
+
+Apply the table as `phase_overrides` over the effective role settings, retaining
+the selected model. Honor explicit owner changes within their scope and duration.
+Reconcile conflicts before proceeding. Keep reviewers in the review role through
+their checks. For other nested work restore the enclosing selection on return.
+
+Verify current release, account support and actual session or dispatch controls.
+Use `requested_settings`. Keep the selector input, output and sources. Hand off
+the candidate, phase, role, both override sources and scopes, requested and
+observed settings separately (unknown where hidden), controls and pending work.
+On resume check the original grant, current policy and host again. Stop affected
+work if a required switch cannot be enforced or an exposed mismatch remains.
+Identify the supported session or scoped owner decision needed. Never silently
+substitute a setting or change global preferences.
+
+Apply `project-policy/policies/review.md#joint-feasibility` during planning and
+any existing independent plan check. Trace acceptance through the design, tests
+and consumers in a single execution per shared constraint, including failures
+and recovery. Bring conflicting requirements to the owner with evidence before
+committing to a design. This adds no review pass and leaves canonical CAS code
+review in force.
+
 ## Work and authorization
 
 Planning and execution use separate contexts. Plans bind test-first cases,

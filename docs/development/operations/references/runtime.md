@@ -19,6 +19,9 @@ The adapters supply mechanics, while canonical procedures and live CAS authority
 supply policy. Existing activation does not authorize replacing its package. A new
 candidate remains trial-only until separately authorized replacement and verification.
 
+Apply [CAS phase selection](../../project-policy.md#phase-selection) within
+each specialized procedure, including independent assignments and returns.
+
 ## Common execution and evidence obligations
 
 - Resolve the selected complete bundle and its exact sibling entry points. A slash command is a workflow, not a callable tool. Missing required dependencies block the affected step.

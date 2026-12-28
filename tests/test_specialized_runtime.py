@@ -561,3 +561,78 @@ def test_cohort_carries_sage_access_through_verified_publication_grants() -> Non
         assert "before proceeding without a confirmation pause" in instructions
         assert "docs/development/project-policy.md#work-and-authorization" in instructions
         assert "docs/development/review-records.md" in instructions
+
+
+# Guard the routes and decisions in the shipped instructions. Disposable trials
+# separately check selection and the decisions made by a reader of these rules.
+def test_cas_phase_selection() -> None:
+    assert "docs/development/project-policy.md#phase-selection" in (ROOT / "CLAUDE.md").read_text()
+    phase = _section((OPS.parent / "project-policy.md").read_text(), "Phase selection")
+    for rule in (
+        "current Astra on Codex and current Opus on Claude Code",
+        "scripts/select_reviewer.py` with input v3",
+        "`planning` | development | High | Architecture",
+        "`independent_review` | review | High | Independent plan checks and code review",
+        "`nonconvergence_diagnosis` | development | High",
+        "`implementation` | development | Medium",
+        "`disposition` | development | Medium",
+        "`mechanical` | development | Medium",
+        "on resume",
+        "Stop affected work if a required switch cannot be enforced",
+    ):
+        assert rule in phase
+
+
+def test_cas_diagnosis_supplements_shared_cycle() -> None:
+    coverage = _section((OPS.parent / "review-records.md").read_text(), "Coverage and stopping")
+    for rule in (
+        "project-policy/policies/review-cycle.md#diagnosis-before-another-repair",
+        "In addition to the shared triggers, diagnose before repair",
+        "round two reports additional consequential introduced findings",
+        "a repair recreates a defect",
+        "fixes oscillate between incompatible requirements",
+        "evidence challenges the design",
+        "a material departure from the approved plan is necessary",
+        "compare all six shared diagnoses",
+        "The owner decides contradictory requirements and material redesign",
+        "Diagnosis neither adds a round nor resets the count",
+        "ask the owner before round 4 and each later round",
+    ):
+        assert rule in coverage
+
+
+def test_cohort_phase_handoffs() -> None:
+    cohort = (OPS / "cohort.md").read_text()
+    assert "Both the author and the independent checker test joint feasibility across slices" in (
+        _section(cohort, "Plan phase")
+    )
+    assert "including evidence outside review" in _section(cohort, "Invocation")
+    assert "same-model slice review" in _section(cohort, "Hosts")
+    assert "cross-model whole-change review" in _section(cohort, "Hosts")
+    templates = (OPS / "references/cohort-templates.md").read_text()
+    for heading in ("worker.md", "landing.md"):
+        instructions = _section(templates, heading)
+        assert "docs/development/project-policy.md#phase-selection" in instructions
+        assert "diagnosis before repair" in instructions
+    assert "Withhold the author's feasibility assessment" in _section(cohort, "Plan phase")
+    assert "Raw feasibility inputs" in _section(templates, "cohort.md")
+    assert "Joint feasibility across slices" not in _section(templates, "cohort.md")
+    check = _section(templates, "check.md")
+    assert "Joint feasibility across slices" in check
+    assert "Record the independent result before reading the author's assessment" in check
+    assert check.index("Joint feasibility across slices") < check.index("Author comparison")
+    assert "pending decision and affected dependencies" in _section(templates, "ledger.md")
+    launch = _section(templates, "launch.json").split("```json ", 1)[1].split("```", 1)[0]
+    grants = json.loads(launch)["grants"]
+    assert "CAS phase defaults" in grants["review"]
+    assert "contradictory requirements or material redesign" in grants["halts"]
+
+
+def test_phase_dependency_and_rollback() -> None:
+    readme = " ".join((OPS.parent / "distribution/README.md").read_text().split())
+    assert (
+        "Build with shared workflow release `workflows-2026-12-28-6054976`"
+        " (`6054976674e1bfab099a462f0d86d32f6b96315e`)" in readme
+    )
+    assert "Return to `workflows-2026-12-21-e56a3ce`" in readme
+    assert "selector input v3" in (OPS / "references/dependencies.md").read_text()
