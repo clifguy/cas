@@ -158,6 +158,10 @@ _CONFORMANCE_STREAMS: Final[str] = (
 )
 
 KNOWN_TEST_REMOVALS: Final[dict[str, str]] = {
+    "tests/infra/test_job_start_overrides.py::test_cli_and_argv_starts_carry_no_override"
+    "[docs/process/postgres-entra-bootstrap.md-start 1-flags6]": (
+        "Renumbered, not removed: starts in an earlier-sorting guide moved it to flags8"
+    ),
     "tests/sage/test_vault_source_binding_bytes.py::"
     "test_vsbb_008_source_size_matches_byte_length": (
         "A source is sized by opening it now; "
