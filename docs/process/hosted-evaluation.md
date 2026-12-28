@@ -160,11 +160,15 @@ the private address, that the image is pulled, that the login works, and that th
 fits. The container has 8 GiB of temporary disk for the copied database and its
 indexes, and a small shared-memory area that a parallel index build can exhaust.
 
-The job's log shows only fixed sentences. Details are in the evidence.
+The job's log shows only fixed sentences. The evidence of a failed run gives the types
+and code locations of its errors. The database server's own messages are lost with the
+container, so if the server itself stops, the evidence does not say why.
 
-An evaluation still running ten minutes before the job's time limit is stopped, and
-its evidence is stored as interrupted, or as abandoned if it had to be killed. The limit is six hours unless you deploy the
-template with another `timeoutSeconds`.
+An evaluation still running about ten minutes before the job's time limit is stopped.
+Its evidence is stored as interrupted, or as abandoned if it had to be killed. The
+limit is six hours unless you deploy the template with another `timeoutSeconds`. The
+ten minutes are counted from the start of the evaluation. If the platform also counts
+the time it takes to pull the image, less remains, so note that time on the first run.
 
 ## 8. Read the evidence
 
@@ -175,8 +179,10 @@ Evidence is stored under `<vault>/runs/<execution>/`:
 | `job.json` | The input, the outcome, the build, and a digest of every stored file. Written last |
 | `<run>/` | The run as [section 5 of the private evaluation guide](private-evaluation.md#5-run-and-verify) describes it, without `diagnostics.log` |
 
-The evidence holds no document text, but it is still private. It contains your queries,
-document ids and hashes and, for some experiments, the headings of matching passages.
+The evidence is private. It holds the approved inputs in full: the queries with any
+answers they quote, the database address and login, and the reviewer's name. It also
+holds document ids and hashes and, for some experiments, the headings of matching
+passages.
 `diagnostics.log` is left out because a database error in it can quote a copied row.
 `failed.json` gives the types and code locations of the errors instead.
 

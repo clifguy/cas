@@ -3,14 +3,16 @@
 from __future__ import annotations
 
 import os
-from collections.abc import Iterator
-from contextlib import nullcontext
+from collections.abc import AsyncIterator, Iterator
+from contextlib import asynccontextmanager, nullcontext
+from types import SimpleNamespace
 
 import psycopg
 import pytest
 from psycopg import sql
 
 from sage.maintenance import evaluation_reader_cloud as reader
+from sage.storage.postgres import managed_identity
 from tests.helpers.private_evaluation import InventedSource, invented_source
 
 ROLE = "id-test-reader-" + os.urandom(4).hex()
@@ -183,6 +185,54 @@ async def test_unknown_names_are_refused(source: InventedSource) -> None:
         await change(source, vault="public")
     with pytest.raises(ValueError):
         await change(source, role='x"; DROP')
+
+
+@pytest.mark.parametrize(
+    ("outcome", "status"),
+    [
+        (None, 0),
+        (reader.AccessRefused("zz-refused"), 2),
+        (ValueError("zz-invalid"), 2),
+        (reader.AccessRemains("zz-remains"), 1),
+    ],
+)
+async def test_only_a_completed_change_exits_with_success(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    outcome: Exception | None,
+    status: int,
+) -> None:
+    @asynccontextmanager
+    async def connected() -> AsyncIterator[None]:
+        yield None
+
+    async def connect(*_: object, **__: object) -> object:
+        return connected()
+
+    async def decide(*_: object, **__: object) -> str:
+        if outcome:
+            raise outcome
+        return "zz-done"
+
+    async def close() -> None:
+        closed.append(True)
+
+    closed: list[bool] = []
+    postgres = SimpleNamespace(host="db.invalid", database="d", user="u")
+    monkeypatch.setattr(reader, "config_from_env", lambda _: SimpleNamespace(postgres=postgres))
+    monkeypatch.setattr(managed_identity, "get_postgres_credential", lambda: None)
+    monkeypatch.setattr(managed_identity, "close_postgres_credential", close)
+    monkeypatch.setattr(
+        managed_identity,
+        "make_token_auth_connection_class",
+        lambda _: SimpleNamespace(connect=connect),
+    )
+    monkeypatch.setattr(reader, "change_access", decide)
+    request = {"vault_id": "sample", "role": "id-reader", "grant": False, "apply": True}
+    assert await reader._run_cloud(**request) == status
+    shown = capsys.readouterr()
+    assert (str(outcome) in shown.err) if outcome else ("zz-done" in shown.out)
+    assert closed == [True]
 
 
 @pytest.mark.parametrize(

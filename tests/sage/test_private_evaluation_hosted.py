@@ -329,6 +329,8 @@ def test_a_writer_is_refused_and_recorded(job: Job, invented: InventedSource) ->
     assert job.run() == 1
     assert job.record()["outcome"] == "refused"
     assert "can change data" in job.record()["message"]
+    (failed,) = [v for k, v in job.evidence().items() if k.endswith("/failed.json")]
+    assert json.loads(failed)["error"][0]["type"].endswith(".Refused")
 
 
 def test_a_missing_input_is_recorded(job: Job) -> None:
@@ -487,6 +489,41 @@ def test_a_killed_run_is_cleaned_up_and_recorded_as_abandoned(job: Job) -> None:
 def test_only_a_plain_container_address_is_accepted(url: str) -> None:
     with pytest.raises(ValueError):
         hosted.EvidenceStore(url, lambda: "", httpx.Client())
+
+
+@pytest.fixture
+def launched(monkeypatch: pytest.MonkeyPatch) -> list[float | None]:
+    """The time limits that ``main`` passes on, in place of running anything."""
+    limits: list[float | None] = []
+
+    def record(*_: object, limit: float | None = None) -> int:
+        limits.append(limit)
+        return 0
+
+    identity = SimpleNamespace(ManagedIdentityCredential=lambda **_: None)
+    monkeypatch.setitem(sys.modules, "azure.identity", identity)
+    monkeypatch.setattr(hosted, "run_job", record)
+    # ``main`` narrows the file mode for its own process, which here is the test's.
+    monkeypatch.setattr(hosted.os, "umask", lambda _: 0)
+    monkeypatch.setenv("AZURE_CLIENT_ID", "zz-client")
+    monkeypatch.setenv("EVALUATION_CONTAINER_URL", URL)
+    return limits
+
+
+def test_the_command_passes_on_the_time_limit(
+    launched: list[float | None], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("EVALUATION_SECONDS", "1200")
+    assert hosted.main() == 0
+    assert launched == [1200]
+
+
+def test_the_command_does_not_run_without_a_time_limit(
+    launched: list[float | None], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("EVALUATION_SECONDS", raising=False)
+    assert hosted.main() == 1
+    assert not launched
 
 
 def test_the_command_reports_bad_configuration_without_detail() -> None:
