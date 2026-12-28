@@ -151,18 +151,77 @@ async def test_latency_is_interleaved(pair):
     order = []
 
     async def record(store, vec, limit, filters):
-        order.append((store._pool, vec[0]))
+        order.append((store._pool, vec[0], clock.call_count))
 
     a, b = (item.pool for item in pair.values())
     with (
         patch.object(PostgresContentStore, "search_semantic", record),
         patch.object(
-            d, "perf_counter", side_effect=[v for i in range(1, 11) for v in (0, i, 0, i)]
+            d,
+            "perf_counter",
+            side_effect=[
+                v
+                for i in range(1, 11)
+                for v in ((0, 10 * i, 0, i) if i % 5 in (1, 3, 0) else (0, i, 0, 10 * i))
+            ],
         ) as clock,
     ):
         result = await d.latency(pair, [([1], {}), ([2], {})], 1)
-    assert order == [(p, i) for i in (1, 2) for p in [a, b, b, a] * 3]
+    assert [(pool, vec) for pool, vec, _ in order] == [
+        (p, i) for i in (1, 2) for p in [a, b, b, a] * 3
+    ]
+    assert [calls for _, _, calls in order] == [0, 0, *range(1, 21, 2), 20, 20, *range(21, 41, 2)]
     assert clock.call_count == 40
     assert result["seconds"] == {
-        name: dict(count=10, median=5.5, p95=pytest.approx(9.55)) for name in pair
+        "production": dict(count=10, median=5.5, p95=pytest.approx(9.55)),
+        "fine": dict(count=10, median=55, p95=pytest.approx(95.5)),
     }
+
+
+async def test_only_eligible_rows_can_compete(pair):
+    for filters in [{"document_ids": [B]}, {"project": "elsewhere"}]:
+        row = (await d.dilution(pair, Direction(), Q, ANSWER, filters))["production"]
+        assert row["diluted"] is None and row["reason"] == "filters_not_applicable"
+        assert row["quote"] == 1 and row["passage"] is None
+    row = (await d.dilution(pair, Direction(), Q, ANSWER, {"document_ids": [A]}))["production"]
+    assert row == dict(quote=1, passage=0, rival=None, diluted=None, reason="no_rival")
+
+
+async def test_undefined_distances_are_savable(pair):
+    from scripts.private_evaluation.custody import encode
+
+    class Zero(Direction):
+        async def embed(self, texts):
+            result = await super().embed(texts)
+            result[self.index] = [0.0] * 768
+            return result
+
+    for index in (0, 1, 2):
+        provider = Zero()
+        provider.index = index
+        if index == 2:
+            await execute(
+                pair["production"].pool,
+                "UPDATE chunks SET embedding=%s WHERE document_id=%s",
+                vector(0),
+                A,
+            )
+            provider = Direction()
+        rows = await d.dilution(pair, provider, Q, ANSWER, {})
+        encode(rows)
+        assert rows["production"]["diluted"] is None
+        assert rows["production"]["reason"] == "answer_not_embedded"
+
+
+async def test_a_better_passage_outside_the_answer_does_not_count(pair):
+    pool = pair["fine"].pool
+    await execute(
+        pool,
+        """UPDATE chunks SET embedding=CASE WHEN content LIKE 'blue%%'
+        THEN %s::vector ELSE %s::vector END WHERE document_id=%s""",
+        vector(0, 1),
+        vector(1),
+        A,
+    )
+    row = (await d.dilution(pair, Direction(), Q, ANSWER, {}))["fine"]
+    assert row["passage"] == 0 and row["diluted"] is True
