@@ -34,6 +34,7 @@ from sage.api.errors import (
     translate_validation_error,
 )
 from sage.config import VaultConfig
+from sage.models.displacement import Displacement
 from sage.models.enums import (
     EdgeType,
     FacetField,
@@ -1891,6 +1892,9 @@ async def _seed(graph_store, content_store, embedder, doc, text: str | list[str]
         embedder,
         doc.id,
         [(f"Section {i + 1}", t) for i, t in enumerate(texts)],
+        doc_type=doc.doc_type,
+        lifecycle_status=doc.lifecycle_status,
+        project=doc.project,
     )
 
 
@@ -2111,6 +2115,170 @@ async def test_bh_069_custom_vocabulary_reads_its_own_declaration(
     assert ids.index(_id("tier_cv_open_head")) < ids.index(_id("tier_cv_retired")), ids
 
 
+# More displaced documents than any step ahead of the final ordering keeps for
+# a limit of two: the widest is a hybrid search under a tag filter, whose arms
+# each fetch sixty.
+_CROWD = 70
+
+
+async def _seed_displaced_crowd(
+    graph_store, content_store, embedder, *, current: str, displaced: str, query: str
+) -> set[str]:
+    """Three current documents behind ``_CROWD`` displaced ones that outscore them.
+
+    Every displaced document's text is the query, so each scores the maximum in
+    both arms. A current one spreads the query's terms over two passages, so it
+    matches and scores below all of them. Returns the current documents' ids.
+    """
+    shared = {"doc_type": "design_spec", "tags": ["crowdtag"]}
+    for n in range(_CROWD):
+        doc = _make_doc(_id(f"crowd_old_{n}"), lifecycle_status=displaced, **shared)
+        await _seed(graph_store, content_store, embedder, doc, query)
+    heads = [
+        _make_doc(_id(f"crowd_head_{n}"), lifecycle_status=current, **shared) for n in range(3)
+    ]
+    first, _, rest = query.partition(" ")
+    for n, doc in enumerate(heads):
+        texts = [f"{first} memorandum draft {n}", f"{rest} appendix sheet {n}"]
+        await _seed(graph_store, content_store, embedder, doc, texts)
+    return {doc.id for doc in heads}
+
+
+@pytest.mark.parametrize(
+    "filters",
+    [
+        pytest.param(None, id="unfiltered"),
+        pytest.param(RetrievalFilters(doc_type="design_spec"), id="doc_type"),
+        pytest.param(RetrievalFilters(tags=["crowdtag"]), id="tags"),
+    ],
+)
+@pytest.mark.parametrize(("mode", "use_hybrid"), _TIER_MODES)
+async def test_bh_069_displaced_crowd_does_not_take_current_places(
+    graph_store,
+    stub_content_store,
+    seeded_embedding_provider,
+    retrieval_service,
+    mode,
+    use_hybrid,
+    filters,
+):
+    """Displaced documents that outnumber and outscore the current ones do not
+    use up the candidates, so the answer is current documents alone."""
+    query = "humidity calibration"
+    current = await _seed_displaced_crowd(
+        graph_store,
+        stub_content_store,
+        seeded_embedding_provider,
+        current="active",
+        displaced="archived",
+        query=query,
+    )
+    request = _tier_request(mode, use_hybrid, query, limit=2)
+    request.filters = filters
+
+    ids = [h.document.id for h in (await retrieval_service.discover(request)).results]
+
+    assert len(ids) == 2, ids
+    assert set(ids) <= current, "displaced documents took places current ones could fill"
+
+
+@pytest.mark.parametrize("only_arm", ["semantic", "keyword"])
+async def test_bh_069_each_hybrid_arm_keeps_displaced_documents_last(
+    graph_store, stub_content_store, seeded_embedding_provider, retrieval_service, only_arm
+):
+    """Each arm is the only one that can bring a current document forward.
+
+    No unrelated current document carries a query term, so the vector arm alone
+    reaches them. The one that does carry the terms sits behind more of them
+    than the vector arm fetches, so the keyword arm alone reaches it. An arm
+    that let the displaced crowd fill it would lose what only it can reach.
+    """
+    seed = (graph_store, stub_content_store, seeded_embedding_provider)
+    query = "humidity calibration"
+    for n in range(_CROWD):
+        doc = _make_doc(_id(f"arm_old_{n}"), lifecycle_status="archived")
+        await _seed(*seed, doc, query)
+    unrelated = 3 if only_arm == "semantic" else _CROWD
+    for n in range(unrelated):
+        await _seed(*seed, _make_doc(_id(f"arm_other_{n}")), f"unrelated ledger entry {n}")
+    match = _make_doc(_id("arm_match"))
+    if only_arm == "keyword":
+        await _seed(*seed, match, ["humidity ledger", "calibration ledger"])
+        [vector] = await seeded_embedding_provider.embed([query])
+        near = await stub_content_store.search_semantic(
+            vector, 30, displacement=Displacement(frozenset({"archived"}))
+        )
+        assert match.id not in {r.document_id for r in near}, "precondition: keyword arm only"
+
+    response = await retrieval_service.discover(
+        _tier_request(RetrievalMode.SEMANTIC, True, query, limit=2)
+    )
+
+    assert [h.document.lifecycle_status for h in response.results] == ["active", "active"]
+    if only_arm == "keyword":
+        assert match.id in {h.document.id for h in response.results}
+
+
+@pytest.mark.parametrize(("mode", "use_hybrid"), _TIER_MODES)
+async def test_bh_069_the_candidate_cut_reads_the_vaults_own_vocabulary(
+    graph_store,
+    stub_content_store,
+    seeded_embedding_provider,
+    minimal_vault_config_dict,
+    mode,
+    use_hybrid,
+):
+    """The states the cut demotes are the ones this vault's supersession lands in."""
+    service = _service_for(
+        graph_store,
+        stub_content_store,
+        seeded_embedding_provider,
+        _custom_vocabulary_config(minimal_vault_config_dict),
+    )
+    query = "humidity calibration"
+    current = await _seed_displaced_crowd(
+        graph_store,
+        stub_content_store,
+        seeded_embedding_provider,
+        current="done",
+        displaced="retired",
+        query=query,
+    )
+
+    response = await service.discover(_tier_request(mode, use_hybrid, query, limit=2))
+
+    ids = [h.document.id for h in response.results]
+    assert len(ids) == 2, ids
+    assert set(ids) <= current, "the cut did not demote this vault's displaced state"
+
+
+@pytest.mark.parametrize(("mode", "use_hybrid"), _TIER_MODES)
+async def test_bh_069_displaced_documents_fill_places_no_current_one_can(
+    graph_store, stub_content_store, seeded_embedding_provider, retrieval_service, mode, use_hybrid
+):
+    """With three current documents and a limit of five, two displaced ones follow
+    them; a caller filtering to the displaced state still receives it."""
+    query = "humidity calibration"
+    current = await _seed_displaced_crowd(
+        graph_store,
+        stub_content_store,
+        seeded_embedding_provider,
+        current="active",
+        displaced="archived",
+        query=query,
+    )
+
+    response = await retrieval_service.discover(_tier_request(mode, use_hybrid, query, limit=5))
+    states = [h.document.lifecycle_status for h in response.results]
+    assert states == ["active"] * 3 + ["archived"] * 2
+    assert {h.document.id for h in response.results[:3]} == current
+
+    asked = _tier_request(mode, use_hybrid, query, limit=5)
+    asked.filters = RetrievalFilters(lifecycle_status="archived")
+    filtered = await retrieval_service.discover(asked)
+    assert [h.document.lifecycle_status for h in filtered.results] == ["archived"] * 5
+
+
 def _scoped_supersession_config(base: dict) -> dict:
     """Supersession lands in `shelved` for memos and in `archived` for notes.
 
@@ -2136,6 +2304,42 @@ def _scoped_supersession_config(base: dict) -> dict:
         {"from_state": "active", "action": "shelve", "to_state": "shelved"}
     )
     return config
+
+
+@pytest.mark.parametrize(("mode", "use_hybrid"), _TIER_MODES)
+async def test_bh_069_the_candidate_cut_reads_displacement_per_doc_type(
+    graph_store,
+    stub_content_store,
+    seeded_embedding_provider,
+    minimal_vault_config_dict,
+    mode,
+    use_hybrid,
+):
+    """A note resting in `shelved` is a candidate where displaced memos are not.
+
+    The memos and the note share a state and a text, so only the doc_type tells
+    them apart. More active notes match, less well, than the cut keeps, so a cut
+    that demoted the resting note would not fetch it.
+    """
+    service = _service_for(
+        graph_store,
+        stub_content_store,
+        seeded_embedding_provider,
+        _scoped_supersession_config(minimal_vault_config_dict),
+    )
+    query = "humidity calibration"
+    weaker = ["humidity memorandum draft", "calibration appendix sheet"]
+    rows = [(f"scope_memo_{n}", "memo", "shelved", query) for n in range(_CROWD)]
+    rows += [(f"scope_note_{n}", "note", "active", weaker) for n in range(_CROWD)]
+    rows.append(("scope_resting", "note", "shelved", query))
+    for key, doc_type, state, text in rows:
+        doc = _make_doc(_id(key), doc_type=doc_type, lifecycle_status=state)
+        await _seed(graph_store, stub_content_store, seeded_embedding_provider, doc, text)
+
+    response = await service.discover(_tier_request(mode, use_hybrid, query, limit=2))
+
+    found = [(h.document.doc_type, h.document.lifecycle_status) for h in response.results]
+    assert found == [("note", "shelved"), ("note", "active")]
 
 
 async def test_bh_069_displacement_is_read_per_doc_type(

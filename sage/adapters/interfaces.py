@@ -25,6 +25,7 @@ from sage.models.coverage import (
     ProcessingIdentity,
 )
 from sage.models.discovery import EvidencePackage
+from sage.models.displacement import Displacement
 from sage.models.enums import ResolutionPolicy
 from sage.models.graph_rows import EdgeQueryRow, LinkReadContext, OnConflict
 from sage.models.schemas import Document, Edge, EdgeDefinition, LinkRequest, StagingEdge
@@ -281,6 +282,10 @@ class SearchResult:
     tallying rows itself -- the heading path cannot, since two sections can
     render the same one -- and is ``None`` on a document-level row and wherever
     a binding does not report it.
+
+    ``is_displaced`` reports that the document is one the search was told is
+    displaced, so a later step that cuts the list can go on keeping it last
+    (CAS-ADR-062). A search told of none reports ``False`` throughout.
     """
 
     document_id: str
@@ -291,6 +296,7 @@ class SearchResult:
     matched_passage_count: int | None = None
     is_document_surface: bool = False
     section_index: int | None = None
+    is_displaced: bool = False
     processing_coverage: ProcessingCoverage | None = None
     # Present with processing_coverage, including a legitimate absent abstract.
     semantic_abstract: str | None = None
@@ -733,6 +739,7 @@ class ContentStore(ABC):
         query_embedding: list[float],
         limit: int = 10,
         filters: dict[str, str | list[str]] | None = None,
+        displacement: Displacement = Displacement(),
     ) -> list[SearchResult]:
         """Vector similarity search.
 
@@ -749,6 +756,15 @@ class ContentStore(ABC):
         Values may be a single string (equality) or a list of strings
         (IN clause). When provided, only chunks matching all predicates
         are searched.
+
+        displacement: which documents are displaced, by doc_type and lifecycle
+        state. They rank after every other document and their passages after
+        every other passage, before ``limit`` applies to either, so a displaced
+        document is returned only where too few others are eligible
+        (CAS-ADR-062). Among themselves they keep their order by similarity.
+        The caller supplies it because it is the vault's declaration, which this
+        port does not read; by default nothing is displaced and similarity alone
+        orders the answer.
         """
 
     @abstractmethod
@@ -781,6 +797,7 @@ class ContentStore(ABC):
         query: str,
         limit: int = 10,
         filters: dict[str, str | list[str]] | None = None,
+        displacement: Displacement = Displacement(),
     ) -> list[SearchResult]:
         """Keyword search. The match unit is the document (CAS-ADR-048).
 
@@ -832,6 +849,9 @@ class ContentStore(ABC):
         excludes -- and computing the union inside the slice is what keeps the
         two consistent, since a document whose terms are spread across chunks
         the filter does not select no longer carries them all.
+
+        displacement: as at ``search_semantic``. A displaced
+        document ranks after every other match before ``limit`` applies.
         """
 
     @abstractmethod

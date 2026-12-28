@@ -50,6 +50,7 @@ from sage.models.coverage import (
     canonical_configuration_hash,
 )
 from sage.models.discovery import EvidencePackage
+from sage.models.displacement import Displacement
 from sage.models.edge_registry import EdgeTypeRegistry
 from sage.models.enums import ABSTRACTION_UNDERWAY_STATUSES, ResolutionPolicy
 from sage.models.graph_rows import EdgeQueryRow, LinkReadContext, OnConflict
@@ -804,6 +805,7 @@ class StubContentStore(ContentStore):
         query_embedding: list[float],
         limit: int = 10,
         filters: dict[str, str | list[str]] | None = None,
+        displacement: Displacement = Displacement(),
     ) -> list[SearchResult]:
         """Cosine similarity search across passages and document surfaces.
 
@@ -817,7 +819,9 @@ class StubContentStore(ContentStore):
         ``limit`` passages, and is at least one where a passage scored it. Its
         nearest passage represents it in either case; otherwise only its surface
         matched and it is a document-level hit. A query with no norm has no
-        similarity to anything and finds nothing, as on the binding.
+        similarity to anything and finds nothing, as on the binding. Displaced
+        rows sort after every other, ahead of both cuts, and each row is read
+        for itself: any one the search measured is enough to displace the document.
         """
         if not any(query_embedding):
             return []
@@ -830,7 +834,7 @@ class StubContentStore(ContentStore):
                 if chunk.embedding is not None and any(chunk.embedding):
                     sim = _cosine_similarity(query_embedding, chunk.embedding)
                     passages.append((sim, chunk.chunk_index, chunk))
-        surfaces: list[tuple[float, str]] = []
+        surfaces: list[tuple[float, DocumentSurface]] = []
         for surface in self._surfaces.values():
             if not surface.authored_embedding:
                 continue
@@ -838,29 +842,38 @@ class StubContentStore(ContentStore):
                 continue
             if surface.embedding is not None and any(surface.embedding):
                 sim = _cosine_similarity(query_embedding, surface.embedding)
-                surfaces.append((sim, surface.document_id))
-        passages.sort(key=lambda x: (-x[0], x[2].document_id, x[1]))
-        surfaces.sort(key=lambda x: (-x[0], x[1]))
+                surfaces.append((sim, surface))
+        measured: list[Chunk | DocumentSurface] = [c for _, _, c in passages]
+        measured += [surface for _, surface in surfaces]
+        displaced = {
+            row.document_id
+            for row in measured
+            if displacement.covers(row.doc_type, row.lifecycle_status)
+        }
 
+        # A document is represented by its nearest passage, whatever its state.
+        passages.sort(key=lambda x: (-x[0], x[2].document_id, x[1]))
         best: dict[str, float] = {}
         representative: dict[str, Chunk] = {}
+        for sim, _, chunk in passages:
+            best.setdefault(chunk.document_id, sim)
+            representative.setdefault(chunk.document_id, chunk)
+
+        # The sort is stable, so each group keeps its order by similarity.
+        passages.sort(key=lambda x: displacement.covers(x[2].doc_type, x[2].lifecycle_status))
         sections: dict[str, set[int]] = {}
         near_passages: dict[str, int] = {}
-        for position, (sim, _, chunk) in enumerate(passages):
-            doc_id = chunk.document_id
-            best[doc_id] = max(best.get(doc_id, sim), sim)
-            first = representative.setdefault(doc_id, chunk) is chunk
-            if first or position < limit:
-                sections.setdefault(doc_id, set()).add(chunk.section_key)
-                near_passages[doc_id] = near_passages.get(doc_id, 0) + 1
-        near = {chunk.document_id for _, _, chunk in passages[:limit]}
-        for sim, doc_id in surfaces:
-            if doc_id not in near and sim > best.get(doc_id, -math.inf):
+        for _, _, chunk in passages[:limit]:
+            sections.setdefault(chunk.document_id, set()).add(chunk.section_key)
+            near_passages[chunk.document_id] = near_passages.get(chunk.document_id, 0) + 1
+        for sim, surface in surfaces:
+            doc_id = surface.document_id
+            if doc_id not in near_passages and sim > best.get(doc_id, -math.inf):
                 representative.pop(doc_id, None)
             best[doc_id] = max(best.get(doc_id, sim), sim)
 
         results: list[SearchResult] = []
-        for doc_id in sorted(best, key=lambda d: (-best[d], d))[:limit]:
+        for doc_id in sorted(best, key=lambda d: (d in displaced, -best[d], d))[:limit]:
             chunk = representative.get(doc_id)
             if chunk is None:
                 # No excerpt and no passage count, as the real binding returns:
@@ -876,6 +889,7 @@ class StubContentStore(ContentStore):
                         matched_chunk_count=0,
                         matched_passage_count=0,
                         is_document_surface=True,
+                        is_displaced=doc_id in displaced,
                     )
                 )
                 continue
@@ -885,9 +899,10 @@ class StubContentStore(ContentStore):
                     heading_path=chunk.heading_path,
                     content=chunk.content,
                     score=best[doc_id],
-                    matched_chunk_count=len(sections[doc_id]),
-                    matched_passage_count=near_passages[doc_id],
+                    matched_chunk_count=len(sections.get(doc_id, ())) or 1,
+                    matched_passage_count=near_passages.get(doc_id, 1),
                     section_index=chunk.section_key,
+                    is_displaced=doc_id in displaced,
                 )
             )
         return results
@@ -897,6 +912,7 @@ class StubContentStore(ContentStore):
         query: str,
         limit: int = 10,
         filters: dict[str, str | list[str]] | None = None,
+        displacement: Displacement = Displacement(),
     ) -> list[SearchResult]:
         """Substring keyword search scoped to the document (CAS-ADR-048).
 
@@ -1039,10 +1055,11 @@ class StubContentStore(ContentStore):
                     score=max(score for score, _ in pool),
                     matched_chunk_count=len({c.section_key for c, hits in authored if hits}),
                     section_index=excerpt.section_key,
+                    is_displaced=displacement.covers(excerpt.doc_type, excerpt.lifecycle_status),
                 )
             )
 
-        results.sort(key=lambda r: (-r.score, r.document_id))
+        results.sort(key=lambda r: (r.is_displaced, -r.score, r.document_id))
         return results[:limit]
 
     async def update_chunk_metadata(

@@ -69,6 +69,7 @@ from sage.adapters.content_store_postgres import (  # noqa: E402
     _passage_rows_only,
 )
 from sage.adapters.interfaces import Chunk, DocumentSurface  # noqa: E402
+from sage.models.displacement import Displacement  # noqa: E402
 from sage.services.passage_structure import indexed_structure  # noqa: E402
 from sage.storage.postgres.schema import (  # noqa: E402
     TEXT_SEARCH_CONFIG,
@@ -361,7 +362,9 @@ async def _before(store: PostgresContentStore, query: str):
     measurement ran: its budget has since moved from rows to documents, so at a
     given depth it now reaches documents the measured arm could not.
     """
-    return await store._search_bm25_within_chunk(query, _RECALL_DEPTH, None)  # noqa: SLF001
+    return await store._search_bm25_within_chunk(  # noqa: SLF001
+        query, _RECALL_DEPTH, None, Displacement()
+    )
 
 
 async def _after(store: PostgresContentStore, query: str):

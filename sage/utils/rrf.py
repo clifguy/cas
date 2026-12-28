@@ -68,6 +68,10 @@ def rrf_fuse(
     carrying neither an excerpt nor a heading for any of them. A document with
     no passage row keeps its surface row, which correctly carries neither.
 
+    A document either list marks ``is_displaced`` sorts after every document
+    neither does, whatever its score, so the cut at ``limit`` drops displaced
+    documents before any other (CAS-ADR-062).
+
     Ties are broken by first-appearance order (``primary`` entries first, then
     ``secondary``-only entries), which Python's stable sort preserves.
     """
@@ -76,6 +80,7 @@ def rrf_fuse(
     passages: dict[str, set[object]] = {}
     carried_counts: dict[str, int] = {}
     all_surface: dict[str, bool] = {}
+    displaced: dict[str, bool] = {}
 
     for source in (primary, secondary):
         seen_in_source: set[str] = set()
@@ -90,6 +95,7 @@ def rrf_fuse(
                 )
             carried_counts[doc_id] = max(carried_counts.get(doc_id, 0), result.matched_chunk_count)
             all_surface[doc_id] = all_surface.get(doc_id, True) and result.is_document_surface
+            displaced[doc_id] = displaced.get(doc_id, False) or result.is_displaced
             if doc_id not in seen_in_source:
                 seen_in_source.add(doc_id)
                 rrf_scores[doc_id] = rrf_scores.get(doc_id, 0.0) + 1.0 / (k + rank + 1)
@@ -100,7 +106,7 @@ def rrf_fuse(
             if held is None or (held.is_document_surface and not result.is_document_surface):
                 result_map[doc_id] = result
 
-    ranked_ids = sorted(rrf_scores, key=lambda doc_id: rrf_scores[doc_id], reverse=True)
+    ranked_ids = sorted(rrf_scores, key=lambda doc_id: (displaced[doc_id], -rrf_scores[doc_id]))
 
     fused: list[SearchResult] = []
     for doc_id in ranked_ids[:limit]:
@@ -114,6 +120,7 @@ def rrf_fuse(
                 matched_chunk_count=max(len(passages[doc_id]), carried_counts[doc_id]),
                 is_document_surface=all_surface[doc_id],
                 section_index=original.section_index,
+                is_displaced=displaced[doc_id],
                 processing_coverage=original.processing_coverage,
                 semantic_abstract=original.semantic_abstract,
             )

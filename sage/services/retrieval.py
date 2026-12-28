@@ -1776,6 +1776,7 @@ class RetrievalService:
                     request.query,
                     fetch_limit,
                     filters=content_filters,
+                    displacement=self._config.lifecycle.displacement(),
                 )
             raw_count = len(results)
             searched = True
@@ -1936,6 +1937,7 @@ class RetrievalService:
                     query_embedding,
                     fetch_limit,
                     filters=content_filters,
+                    displacement=self._config.lifecycle.displacement(),
                 )
 
         # Filter results: exclude failed-pipeline documents (BH-020)
@@ -1969,20 +1971,25 @@ class RetrievalService:
         RRF score = sum(1 / (k + rank)) across result lists. The fusion math
         lives in ``sage.utils.rrf.rrf_fuse`` so the keyword-backend fidelity
         harness can fuse alternative keyword arms through the identical formula.
+        Each arm and the fusion cut displaced documents last, so neither drops a
+        document the final ordering would have kept (CAS-ADR-062).
         """
         # Fetch more candidates than needed so RRF can re-rank
         fetch_limit = limit * 3
+        displacement = self._config.lifecycle.displacement()
 
         async with self._content.processing_snapshot():
             vector_results = await self._content.search_semantic(
                 query_embedding,
                 fetch_limit,
                 filters=filters,
+                displacement=displacement,
             )
             bm25_results = await self._content.search_bm25(
                 query_text,
                 fetch_limit,
                 filters=filters,
+                displacement=displacement,
             )
 
         return rrf_fuse(vector_results, bm25_results, limit)
