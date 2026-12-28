@@ -110,6 +110,15 @@ param casCertificateId string
 @description('Claude model identifier the hosted abstraction provider generates abstracts with. Supplied by main.bicep, which declares the only default.')
 param abstractionModel string
 
+@description('Route the hosted abstraction provider takes: anthropic or foundry.')
+param abstractionProvider string
+
+@description('Name of the Foundry resource; empty unless that route is selected.')
+param foundryResourceName string
+
+@description('Largest input one abstraction request may carry; zero unless the Foundry route is selected.')
+param abstractionMaxInputTokens int
+
 @description('Tenant id that issues the tokens the cloud profile validates.')
 param tenantId string = subscription().tenantId
 
@@ -170,15 +179,27 @@ var clientNameLines = concat(
   empty(deployClientId) ? [] : ['    "${deployClientId}": ci']
 )
 
+// The abstraction section both configs carry. The Foundry coordinates are
+// omitted on the other route, where the runtime refuses them.
+var abstractionLines = concat(
+  [
+    'abstraction:'
+    '  provider: ${abstractionProvider}'
+    '  model: ${abstractionModel}'
+  ],
+  abstractionProvider == 'foundry' ? [
+    '  foundry_resource: ${foundryResourceName}'
+    '  max_input_tokens: ${abstractionMaxInputTokens}'
+  ] : []
+)
+
 var sageConfigLines = concat([
   'profile: cloud'
   'storage_backend: postgres'
   // CAS-ADR-043: the cloud profile keeps retained vault source files in a
   // SharePoint document library over Microsoft Graph.
   'vault_source_backend: document_store'
-  'abstraction:'
-  '  provider: anthropic'
-  '  model: ${abstractionModel}'
+], abstractionLines, [
   'postgres:'
   '  host: ${postgresServerFqdn}'
   '  port: 5432'
@@ -201,12 +222,10 @@ var sageConfigLines = concat([
   'transfer:'
   '  public_base_url: https://${sageHostname}'
 ])
-var bffConfigLines = [
+var bffConfigLines = concat([
   'profile: cloud'
   'storage_backend: postgres'
-  'abstraction:'
-  '  provider: anthropic'
-  '  model: ${abstractionModel}'
+], abstractionLines, [
   'postgres:'
   '  host: ${postgresServerFqdn}'
   '  port: 5432'
@@ -217,7 +236,7 @@ var bffConfigLines = [
   '  enabled: true'
   '  tenant_id: ${tenantId}'
   '  audience: ${sageAudience}'
-]
+])
 var sageConfigYaml = join(sageConfigLines, '\n')
 var bffConfigYaml = join(bffConfigLines, '\n')
 

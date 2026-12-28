@@ -215,7 +215,7 @@ def test_deployed_cloud_config_must_point_to_owned_database_and_source_root():
 
     plan, _ = target()
     text = (
-        "profile: cloud\nabstraction:\n  provider: anthropic\npostgres:\n"
+        "profile: cloud\nabstraction:\n  provider: foundry\npostgres:\n"
         "  host: perf.postgres.example.com\n  database: perf\ndocument_store:\n"
         "  root_path: performance/run-one\n"
     )

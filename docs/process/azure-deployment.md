@@ -55,6 +55,83 @@ The check reads the Models API with a key held as the repository secret
 production abstraction key in Key Vault. Until that secret exists the run fails
 rather than skipping.
 
+#### Serving the model through Microsoft Foundry
+
+`abstractionProvider` selects the route to that model. The default, `anthropic`,
+calls the publisher's own API with the key in Key Vault and is billed by the
+publisher. `foundry` calls a Microsoft Foundry deployment that
+[`foundry.bicep`](../../infra/modules/foundry.bicep) creates in the tenant's
+resource group. Its usage is billed to the subscription through Azure
+Marketplace, and there is no key: sign-in by key is disabled on the resource, and
+SAGE's managed identity holds `Cognitive Services User` on it.
+
+Before selecting it, settle these with whoever can bind the organization:
+
+- **The Marketplace offer.** Creating the deployment accepts the publisher's
+  terms for the organization named in `foundryOrganizationName`, which must be
+  its legal name.
+- **Quota.** `foundryCapacity` is the deployment's allowance in thousands of
+  tokens per minute, and the subscription's quota for the model bounds it. It
+  also sets the largest input one abstraction request may carry, because a
+  request larger than a minute's allowance could never be admitted. SAGE waits
+  out throttling for up to two minutes per request; a document still refused
+  after its retries is recorded as a failed abstract. Those attempts count
+  against the document's generation allowance, so regenerating it may need a
+  `reprocessing_decision`; the bulk maintenance command supplies one.
+
+To move a tenant:
+
+1. Re-run [`deploy-identity-roles.sh`](../../deploy/bootstrap/deploy-identity-roles.sh)
+   for its deploy identity. It registers the `Microsoft.CognitiveServices` and
+   `Microsoft.SaaS` providers and admits the one new role to the identity's condition.
+2. Create the resource under an operator's own sign-in, as a subscription owner.
+   This accepts the Marketplace offer, which may need subscription rights the
+   deploy identity deliberately lacks, and it shows whether the subscription is
+   admitted to the model while SAGE is still on its current route. Select the
+   tenant's subscription first (`az account set`), and use the values step 3
+   sets, since a later deploy changes the resource to match those:
+
+   ```bash
+   SAGE_PRINCIPAL_ID="$(az identity show --resource-group "$RESOURCE_GROUP_NAME" \
+     --name "id-sage-$ENVIRONMENT_NAME" --query principalId -o tsv)"
+   MODEL="$(sed -n "s/^param abstractionModel string = '\(.*\)'$/\1/p" infra/main.bicep)"
+   az deployment group create --name foundry --resource-group "$RESOURCE_GROUP_NAME" \
+     --template-file infra/modules/foundry.bicep \
+     --parameters location="$LOCATION" abstractionModel="$MODEL" capacity=40 \
+       organizationName="<legal name>" countryCode=US industry=other \
+       sagePrincipalId="$SAGE_PRINCIPAL_ID" \
+       tags="{\"project\":\"CAS\",\"environment\":\"$ENVIRONMENT_NAME\",\"managedBy\":\"bicep\"}"
+   ```
+
+3. Set the environment variables and dispatch a deploy. The app tier waits for
+   the Foundry module, so if that module fails SAGE stays on its current route:
+
+   ```bash
+   gh variable set ABSTRACTION_PROVIDER      --env "$ENVIRONMENT" --body "foundry"
+   gh variable set FOUNDRY_ORGANIZATION_NAME --env "$ENVIRONMENT" --body "<legal name>"
+   # Optional; unset means US, other and 40.
+   gh variable set FOUNDRY_COUNTRY_CODE      --env "$ENVIRONMENT" --body "US"
+   gh variable set FOUNDRY_INDUSTRY          --env "$ENVIRONMENT" --body "other"
+   gh variable set FOUNDRY_CAPACITY          --env "$ENVIRONMENT" --body "40"
+   ```
+
+4. The preflight's `foundry_deployment` check reads the deployment, its model,
+   its sign-in setting and SAGE's grant. It sends nothing to the model, so also
+   ingest a document into the validation vault and confirm that its abstract
+   completes.
+
+Setting `ABSTRACTION_PROVIDER` back to `anthropic` and deploying restores the
+other route as long as its key is still in Key Vault. The Foundry resource stays,
+unused and without a charge for idle time. If it is not wanted, delete and then
+purge it: a deleted account is retained for a time, holding its quota and its
+name, which a later deploy would need again.
+
+An image built before this route existed cannot read its configuration. A
+recovery rollback to one is refused while `ABSTRACTION_PROVIDER` is `foundry`;
+set it to `anthropic` first, with that route's key still in Key Vault. The
+infrastructure still scopes a grant to the `anthropic-api-key` secret on either
+route, so the secret must exist even in a tenant that starts on Foundry.
+
 ## Deployment entry point
 
 The authoritative deploy is **operator-triggered, per tenant, from committed
@@ -117,6 +194,11 @@ az deployment sub create \
     postgresAadAdminPrincipalName="$POSTGRES_AAD_ADMIN_PRINCIPAL_NAME" \
     sharepointSiteId="$SHAREPOINT_SITE_ID" \
     sharepointDriveId="$SHAREPOINT_DRIVE_ID" \
+    abstractionProvider="$ABSTRACTION_PROVIDER" \
+    foundryOrganizationName="$FOUNDRY_ORGANIZATION_NAME" \
+    foundryCountryCode="$FOUNDRY_COUNTRY_CODE" \
+    foundryIndustry="$FOUNDRY_INDUSTRY" \
+    foundryCapacity="$FOUNDRY_CAPACITY" \
     updatePgvectorExtension="$UPDATE_PGVECTOR_EXTENSION" > "$RUNNER_TEMP/release-approval.json"
 ```
 

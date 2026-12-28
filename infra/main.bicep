@@ -56,6 +56,22 @@ param deployClientId string = ''
 @description('Claude model identifier the hosted abstraction provider generates abstracts with. The only declared default; a scheduled check fails when a newer Haiku exists or this one stops resolving.')
 param abstractionModel string = 'claude-haiku-5-5'
 
+@description('Route the hosted abstraction provider takes: the model publisher\'s own API with a Key Vault key, or a Microsoft Foundry deployment in this subscription, authorized by SAGE\'s managed identity and billed through Azure.')
+@allowed(['anthropic', 'foundry'])
+param abstractionProvider string = 'anthropic'
+
+@description('Legal name of the organization accepting the model publisher\'s Marketplace offer. Required when abstractionProvider is foundry.')
+param foundryOrganizationName string = ''
+
+@description('Two-letter country code of that organization.')
+param foundryCountryCode string = 'US'
+
+@description('Industry of that organization, as the offer categorizes it.')
+param foundryIndustry string = 'other'
+
+@description('Tokens-per-minute allowance of the Foundry deployment, in thousands. The default is the pay-as-you-go quota for the pinned model.')
+param foundryCapacity int = 40
+
 @description('Enable Key Vault purge protection. Off by default; the setting is irreversible once applied and vault-wide, so enable it per tenant only where every workload sharing the vault can accept a deletion block for the full soft-delete window.')
 param enableKeyVaultPurgeProtection bool = false
 
@@ -106,6 +122,12 @@ param sharepointDriveId string = ''
 
 @description('Folder path within the SharePoint document library the vault tree is rooted at (CAS-ADR-043).')
 param vaultSourceRootPath string = 'vaults'
+
+// The coordinates each consumer of the abstraction provider receives; empty and
+// zero mean the selected route needs none.
+var useFoundry = abstractionProvider == 'foundry'
+var foundryResourceName = useFoundry ? foundry!.outputs.foundryResourceName : ''
+var abstractionMaxInputTokens = useFoundry ? foundry!.outputs.maxInputTokens : 0
 
 // Custom-domain hostnames derive from the owned base domain; the wildcard
 // certificate (*.${baseDomain}) covers both. The certificate's Key Vault secret
@@ -240,6 +262,24 @@ module keyvault 'modules/keyvault.bicep' = {
   }
 }
 
+// The Foundry resource and Claude deployment, present only when the hosted
+// abstraction provider is routed through them. Selecting the other route again
+// leaves an existing resource in place and unused.
+module foundry 'modules/foundry.bicep' = if (useFoundry) {
+  name: 'foundry'
+  scope: rg
+  params: {
+    location: location
+    tags: tags
+    abstractionModel: abstractionModel
+    capacity: foundryCapacity
+    organizationName: foundryOrganizationName
+    countryCode: foundryCountryCode
+    industry: foundryIndustry
+    sagePrincipalId: identity.outputs.sageIdentityPrincipalId
+  }
+}
+
 // The custom-domain certificate binding: imports the owned wildcard certificate
 // into the ACA environment from Key Vault, by reference, for the CAS BFF
 // container app to attach to its custom domain at deploy time. The companion
@@ -296,6 +336,9 @@ module containerApps 'modules/container-apps.bicep' = {
     casHostname: casHostname
     casCertificateId: customDomains.outputs.casCertificateId
     abstractionModel: abstractionModel
+    abstractionProvider: abstractionProvider
+    foundryResourceName: foundryResourceName
+    abstractionMaxInputTokens: abstractionMaxInputTokens
     sharepointSiteId: sharepointSiteId
     sharepointDriveId: sharepointDriveId
     vaultSourceRootPath: vaultSourceRootPath
@@ -357,6 +400,9 @@ module maintenanceJob 'modules/maintenance-job.bicep' = {
     vaultSourceRootPath: vaultSourceRootPath
     keyVaultUri: keyvault.outputs.keyVaultUri
     abstractionModel: abstractionModel
+    abstractionProvider: abstractionProvider
+    foundryResourceName: foundryResourceName
+    abstractionMaxInputTokens: abstractionMaxInputTokens
   }
 }
 
@@ -380,6 +426,9 @@ output postgresDatabaseName string = postgresDatabaseName
 
 @description('Data-plane URI of the Key Vault, consumed by the cloud profile configuration.')
 output keyVaultUri string = keyvault.outputs.keyVaultUri
+
+@description('Name of the Foundry resource the hosted abstraction provider calls; empty when it takes the other route.')
+output foundryResourceName string = foundryResourceName
 
 @description('Name of the Key Vault.')
 output keyVaultName string = keyvault.outputs.keyVaultName

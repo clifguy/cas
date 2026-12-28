@@ -13,7 +13,9 @@ identity (see `azure-deployment.md`) and the app registrations (see
 What the vault holds:
 
 - **`anthropic-api-key`** — the hosted abstraction provider's API key, read at
-  runtime by the SAGE container app via its managed identity.
+  runtime by the SAGE container app via its managed identity. Read only while
+  the deployment's `abstractionProvider` is `anthropic`; the Foundry route signs
+  in by managed identity (see `azure-deployment.md`).
 - **`bff-client-secret`** — the BFF OIDC client secret (the Entra app
   registration credential), read at runtime by the BFF container app via its
   managed identity.

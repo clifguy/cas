@@ -23,6 +23,7 @@ import pytest
 import sage.adapters
 import sage.source_adapters
 from sage.adapters.abstraction_anthropic import AnthropicAbstractionProvider
+from sage.adapters.abstraction_foundry import FoundryAbstractionProvider
 from sage.adapters.abstraction_qwen3 import Qwen3AbstractionProvider
 from sage.adapters.embedding_nomic import NomicEmbeddingProvider
 from sage.adapters.interfaces import AbstractionProvider, EmbeddingProvider
@@ -53,6 +54,7 @@ _PORT_BINDINGS: dict[type, list[type]] = {
     AbstractionProvider: [
         AnthropicAbstractionProvider,
         FailingAbstractionProvider,
+        FoundryAbstractionProvider,
         Qwen3AbstractionProvider,
         StubAbstractionProvider,
     ],

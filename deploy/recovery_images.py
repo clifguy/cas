@@ -694,6 +694,18 @@ def preserve_rollback_database() -> None:
     )
 
 
+def require_abstraction_route(sha: str) -> None:
+    # A rollback pairs an old image with today's configuration. An image that
+    # predates the selected abstraction provider refuses to start on it.
+    provider = env["ABSTRACTION_PROVIDER"]
+    schema = json.loads(run("git", "show", f"{sha}:docs/fs/sage/sage_core_config.schema.json"))
+    if provider not in schema["properties"]["abstraction"]["properties"]["provider"]["enum"]:
+        print(
+            "The selected image predates this environment's ABSTRACTION_PROVIDER.", file=sys.stderr
+        )
+        raise ValueError("historical image does not support the selected abstraction provider")
+
+
 def main(action: str) -> None:
     change = mode()
     if action == "dispatch":
@@ -716,6 +728,7 @@ def main(action: str) -> None:
             roots = rebuild(source["sha"], version, instructions)
         preparation(source, roots, instructions)
         return
+    require_abstraction_route(source["sha"])
     if env["RECOVERY_PREPARATION"]:
         roots = prepared_roots(source)
     preserve_rollback_database()

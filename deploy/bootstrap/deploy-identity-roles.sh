@@ -100,6 +100,7 @@ ASSIGNABLE_ROLES=(
   "Monitoring Metrics Publisher"
   "AcrPull"
   "Key Vault Secrets User"
+  "Cognitive Services User"
 )
 
 # The resource-provider namespaces the templates deploy. Registering one needs
@@ -109,6 +110,7 @@ ASSIGNABLE_ROLES=(
 RESOURCE_PROVIDERS=(
   "Microsoft.ApiManagement"
   "Microsoft.App"
+  "Microsoft.CognitiveServices"
   "Microsoft.ContainerRegistry"
   "Microsoft.DBforPostgreSQL"
   "Microsoft.Insights"
@@ -116,6 +118,7 @@ RESOURCE_PROVIDERS=(
   "Microsoft.ManagedIdentity"
   "Microsoft.Network"
   "Microsoft.OperationalInsights"
+  "Microsoft.SaaS" # the Marketplace subscription behind a Foundry partner model
 )
 
 check_credentials() {

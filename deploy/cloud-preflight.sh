@@ -87,6 +87,15 @@
 #                              version check; CI arms it with
 #                              <script-dir>/postgres-version-probe.sh, which
 #                              needs an authenticated az session)
+#   PREFLIGHT_FOUNDRY_PROBE_CMD  Foundry deployment probe invoked as
+#                              `<cmd> <resource-group> <foundry-resource>
+#                              <deployment> <identity>`; prints
+#                              `<state>|<model>|<local-auth>|<grants>`, exits 0
+#                              (no default: unset SKIPs the check; CI arms it with
+#                              <script-dir>/foundry-probe.sh, which needs an
+#                              authenticated az session)
+#   PREFLIGHT_SAGE_IDENTITY    name of SAGE's managed identity, whose grant the
+#                              Foundry probe looks for (no default: unset SKIPs)
 #   PREFLIGHT_EXPECTED_PG_MAJOR  the declared Postgres major the live server is
 #                              held to, and PREFLIGHT_RESOURCE_GROUP the group to
 #                              probe. Passed in rather than read from
@@ -1071,11 +1080,15 @@ stack_config_vault_source_backend() {
     | head -1 | sed -E 's/.*"([^"]*)"$/\1/'
 }
 
-# The provider inside the abstraction section, not any key of that name.
-stack_config_abstraction_provider() {
+# One string field of the abstraction section, not any key of that name.
+stack_config_abstraction_field() {
   printf '%s' "$STACK_CONFIG_BODY" \
-    | grep -oE '"abstraction"[[:space:]]*:[[:space:]]*\{[^}]*"provider"[[:space:]]*:[[:space:]]*"[^"]*"' \
+    | grep -oE '"abstraction"[[:space:]]*:[[:space:]]*\{[^}]*"'"$1"'"[[:space:]]*:[[:space:]]*"[^"]*"' \
     | head -1 | sed -E 's/.*"([^"]*)"$/\1/'
+}
+
+stack_config_abstraction_provider() {
+  stack_config_abstraction_field provider
 }
 
 # Monotonic milliseconds. The offline harness advances its clock on simulated
@@ -1556,6 +1569,10 @@ check_kv_anthropic() {
       DETAIL_MSG="inferred: provider=anthropic and vaults registered => the eager Key Vault anthropic-api-key fetch_secret succeeded at startup (not a direct KV read)"
       return 0
       ;;
+    foundry)
+      DETAIL_MSG="skipped: provider=foundry signs in by managed identity and reads no key; see foundry_deployment"
+      return 2
+      ;;
     stub)
       DETAIL_MSG="skipped: provider=stub makes no Key Vault fetch at startup, so there is no key to infer"
       return 2
@@ -1565,8 +1582,64 @@ check_kv_anthropic() {
       return 1
       ;;
   esac
-  DETAIL_MSG="unexpected abstraction provider '$provider' for a cloud tenant (expected anthropic or stub)"
+  DETAIL_MSG="unexpected abstraction provider '$provider' for a cloud tenant (expected anthropic, foundry or stub)"
   return 1
+}
+
+check_foundry_deployment() {
+  # The Foundry route signs in lazily, so vaults registering says nothing about
+  # it. The deployment the tenant's own stack configuration names is read from
+  # the control plane instead, with who may call it and whether a key could.
+  # This does not show the model answering; only an abstract does.
+  local provider model resource observed rc state served auth grants
+  if ! fetch_stack_config; then
+    DETAIL_MSG="stack config not readable ($STACK_CONFIG_URL returned $HTTP_CODE); the abstraction provider is unknown"
+    return 1
+  fi
+  provider="$(stack_config_abstraction_provider)"
+  if [ -z "$provider" ]; then
+    DETAIL_MSG="stack config carries no abstraction provider"
+    return 1
+  fi
+  if [ "$provider" != foundry ]; then
+    DETAIL_MSG="skipped: provider=$provider does not use Foundry"
+    return 2
+  fi
+  if [ -z "$PREFLIGHT_FOUNDRY_PROBE_CMD" ] || [ -z "$PREFLIGHT_RESOURCE_GROUP" ] || [ -z "$PREFLIGHT_SAGE_IDENTITY" ]; then
+    DETAIL_MSG="skipped: PREFLIGHT_FOUNDRY_PROBE_CMD, PREFLIGHT_RESOURCE_GROUP or PREFLIGHT_SAGE_IDENTITY unset -- the Foundry deployment not verified"
+    return 2
+  fi
+  model="$(stack_config_abstraction_field model)"
+  resource="$(stack_config_abstraction_field foundry_resource)"
+  if [ -z "$model" ] || [ -z "$resource" ]; then
+    DETAIL_MSG="stack config selects foundry but names no model or no foundry_resource"
+    return 1
+  fi
+  observed="$($PREFLIGHT_FOUNDRY_PROBE_CMD "$PREFLIGHT_RESOURCE_GROUP" "$resource" "$model" "$PREFLIGHT_SAGE_IDENTITY" 2>/dev/null)"
+  rc=$?
+  if [ "$rc" != 0 ]; then
+    DETAIL_MSG="probe could not read deployment '$model' on '$resource' (exit $rc); its state is unknown"
+    return 1
+  fi
+  IFS='|' read -r state served auth grants <<EOF
+$observed
+EOF
+  if [ "$state" != Succeeded ] || [ "$served" != "$model" ]; then
+    DETAIL_MSG="deployment on '$resource' is state='$state' model='$served', expected Succeeded and '$model'"
+    return 1
+  fi
+  if [ "$auth" != disabled ]; then
+    DETAIL_MSG="key sign-in is not disabled on '$resource' (read '$auth')"
+    return 1
+  fi
+  case "$grants" in
+    ""|*[!0-9]*|0)
+      DETAIL_MSG="$PREFLIGHT_SAGE_IDENTITY is not shown to hold model invocation on '$resource' (read '$grants')"
+      return 1
+      ;;
+  esac
+  DETAIL_MSG="deployment '$model' on '$resource' Succeeded, key sign-in disabled, callable by $PREFLIGHT_SAGE_IDENTITY (control plane; no request was sent to the model)"
+  return 0
 }
 
 check_bff_liveness() {
@@ -1823,6 +1896,9 @@ register wildcard_tls_expiry check_wildcard_tls_expiry \
 register kv_anthropic check_kv_anthropic \
   "anthropic-api-key resolved (inferred from vault registration under the served anthropic provider)" \
   "rides vault_load not /health; SKIP if vault_load did not pass or the served provider is stub (no fetch); FAIL if the provider cannot be read or is one a cloud tenant cannot load"
+register foundry_deployment check_foundry_deployment \
+  "the Foundry deployment the served stack config names is provisioned with that model, keyless, and callable by SAGE's identity" \
+  "SKIP unless the served provider is foundry; an unreadable, blank or differing reading FAILs rather than passing as unknown"
 register bff_liveness check_bff_liveness \
   "BFF /health 200 status=ok" \
   "store-free; credited only as BFF process-up"
@@ -2106,6 +2182,8 @@ PREFLIGHT_CURL_CMD="${PREFLIGHT_CURL_CMD:-curl}"
 PREFLIGHT_MCP_PROBE_CMD="${PREFLIGHT_MCP_PROBE_CMD:-python3 $SCRIPT_DIR/mcp_preflight_probe.py}"
 PREFLIGHT_RESOURCE_TOKEN_PROBE_CMD="${PREFLIGHT_RESOURCE_TOKEN_PROBE_CMD:-}"
 PREFLIGHT_POSTGRES_VERSION_PROBE_CMD="${PREFLIGHT_POSTGRES_VERSION_PROBE_CMD:-}"
+PREFLIGHT_FOUNDRY_PROBE_CMD="${PREFLIGHT_FOUNDRY_PROBE_CMD:-}"
+PREFLIGHT_SAGE_IDENTITY="${PREFLIGHT_SAGE_IDENTITY:-}"
 PREFLIGHT_EXPECTED_PG_MAJOR="${PREFLIGHT_EXPECTED_PG_MAJOR:-}"
 PREFLIGHT_RESOURCE_GROUP="${PREFLIGHT_RESOURCE_GROUP:-}"
 PREFLIGHT_SLEEP_CMD="${PREFLIGHT_SLEEP_CMD:-sleep}"

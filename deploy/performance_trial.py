@@ -34,7 +34,7 @@ BASELINE_IMAGE = (
 
 ROLE_IDS = {
     "acr": "7f951dda-4ed3-4680-a7ca-43fe172d538d",
-    "secret": "4633458b-17de-408a-b874-0445c86b69e6",  # gitleaks:allow -- public Azure role ID
+    "model": "a97b65f3-24c7-4388-baec-2e87135dc908",  # gitleaks:allow -- public Azure role ID
     "blob": "ba92f5b4-2d11-453d-a403-e96b0029c9fe",
 }
 
@@ -135,7 +135,7 @@ def validate_plan(plan, now=None, *, allow_expired=False):
         if embedding
         else [
             ("registry_id", "Microsoft.ContainerRegistry/registries/"),
-            ("key_vault_id", "Microsoft.KeyVault/vaults/"),
+            ("foundry_id", "Microsoft.CognitiveServices/accounts/"),
         ]
     ):
         rid = p["binding"][key]
@@ -258,7 +258,8 @@ def manifest_parameters(
         "imageDigest": plan["candidate"]["image"],
         "sourceGroup": plan["source"]["resource_group"],
         "acrName": plan["binding"]["registry_id"].rsplit("/", 1)[1],
-        "keyVaultName": plan["binding"]["key_vault_id"].rsplit("/", 1)[1],
+        "foundryName": plan["binding"]["foundry_id"].rsplit("/", 1)[1],
+        "abstractionMaxInputTokens": plan["candidate"]["abstraction_max_input_tokens"],
         "siteId": plan["binding"]["site_id"],
         "driveId": plan["binding"]["drive_id"],
         "audience": plan["binding"]["audience"],
@@ -389,6 +390,29 @@ class Rest:
         return r
 
 
+def require_reference_match(cfg, plan):
+    """Refuse a reference deployment whose served configuration is not the planned one."""
+    binding = plan["binding"]
+    if (
+        cfg["profile"] != "cloud"
+        or cfg["document_store"]["site_id"] != binding["site_id"]
+        or cfg["document_store"]["drive_id"] != binding["drive_id"]
+        or cfg["auth"]["audience"] != binding["audience"]
+        or cfg["auth"]["tenant_id"] != binding["tenant_id"]
+        or cfg["abstraction"]["provider"] != "foundry"
+        or cfg["abstraction"]["foundry_resource"] != binding["foundry_id"].rsplit("/", 1)[1]
+        or cfg["abstraction"]["model"] != plan["candidate"]["abstraction_model"]
+        or cfg["abstraction"]["max_input_tokens"]
+        != plan["candidate"]["abstraction_max_input_tokens"]
+    ):
+        raise ValueError("reference cloud binding/model drift")
+
+
+def external_role(scope):
+    """The one role a trial grants on an approved resource outside its groups."""
+    return ROLE_IDS["model"] if "/microsoft.cognitiveservices/" in scope else ROLE_IDS["acr"]
+
+
 def preflight(plan, az, rest):
     """Read-only dependencies are checked before resource creation."""
     import base64
@@ -452,16 +476,8 @@ def preflight(plan, az, rest):
     import yaml
 
     cfg = yaml.safe_load(config)
+    require_reference_match(cfg, plan)
     binding = plan["binding"]
-    if (
-        cfg["profile"] != "cloud"
-        or cfg["document_store"]["site_id"] != binding["site_id"]
-        or cfg["document_store"]["drive_id"] != binding["drive_id"]
-        or cfg["auth"]["audience"] != binding["audience"]
-        or cfg["auth"]["tenant_id"] != binding["tenant_id"]
-        or cfg["abstraction"]["model"] != plan["candidate"]["abstraction_model"]
-    ):
-        raise ValueError("reference cloud binding/model drift")
     registry = binding["registry_id"].rsplit("/", 1)[1]
     image = plan["candidate"]["image"]
     if image.split("/")[0] != registry + ".azurecr.io":
@@ -1177,7 +1193,7 @@ def cleanup(plan, az, rest, output, *, export_receipt_sha256=None):
     allowed = {plan["binding"]["registry_id"].casefold()}
     if plan.get("phase") != "embedding_canary":
         principals.add(outputs["bootstrapPrincipalId"])
-        allowed.add((plan["binding"]["key_vault_id"] + "/secrets/anthropic-api-key").casefold())
+        allowed.add(plan["binding"]["foundry_id"].casefold())
     for role_id in outputs["sourceRoleIds"]:
         scopes = [
             x
@@ -1194,11 +1210,9 @@ def cleanup(plan, az, rest, output, *, export_receipt_sha256=None):
             if exc.status == 404:
                 continue
             raise
-        expected_role = ROLE_IDS["secret"] if "/secrets/" in scopes[0] else ROLE_IDS["acr"]
-        if (
-            role["principalId"] not in principals
-            or role["roleDefinitionId"].rsplit("/", 1)[1] != expected_role
-        ):
+        if role["principalId"] not in principals or role["roleDefinitionId"].rsplit("/", 1)[
+            1
+        ] != external_role(scopes[0]):
             raise ValueError("external role identity drift")
         rest.arm("DELETE", role_id, api="2022-04-01")
         if plan.get("phase") == "embedding_canary":

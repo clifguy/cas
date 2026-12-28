@@ -75,6 +75,15 @@ protection is a per-tenant parameter that defaults to off, because the setting i
 irreversible and vault-wide — it binds every workload whose secrets share the
 vault, so it is the operator's call per tenant, not the module's.
 
+## The Foundry route
+
+`foundry.bicep` is deployed only when `abstractionProvider` is `foundry`. It
+declares the Foundry resource with key sign-in disabled, the deployment of
+`abstractionModel`, and SAGE's `Cognitive Services User` grant on that resource
+alone. The orchestrator passes the resource name and the input ceiling it derives
+from the capacity to the container apps and the maintenance job, which write
+them only on this route: the runtime refuses them beside another provider.
+
 ## The API facade
 
 `apim.bicep` provisions the public edge for SAGE (its REST and MCP surfaces):

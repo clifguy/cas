@@ -2332,8 +2332,8 @@ paths:
         The response carries the whole loaded configuration. `profile` is the
         active deployment-profile marker, such as `local`: the stack-scope
         selection that co-binds the adapter ports. `abstraction` carries
-        `provider`, the dispatch key (`local-mlx`, `anthropic`, or `stub`),
-        and `model`, the identifier passed to the provider's factory, which is
+        `provider`, the dispatch key (`local-mlx`, `anthropic`, `foundry`, or
+        `stub`), and `model`, the identifier passed to the provider's factory, which is
         null when the stack is stub-only.
 
 
@@ -2367,7 +2367,7 @@ paths:
                     properties:
                       provider:
                         type: string
-                        enum: [local-mlx, anthropic, stub]
+                        enum: [local-mlx, anthropic, foundry, stub]
                         description: Dispatch key selecting the abstraction provider.
                       model:
                         type: [string, "null"]

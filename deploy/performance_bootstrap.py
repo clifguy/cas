@@ -20,7 +20,7 @@ from pathlib import Path
 CONTRIBUTOR = "b24988ac-6180-42a0-ab88-20f7382dd24c"
 RBAC = "f58310d9-a9f6-439a-9e8d-f62e7b41a168"
 ACR = "7f951dda-4ed3-4680-a7ca-43fe172d538d"
-VAULT_USER = "4633458b-17de-408a-b874-0445c86b69e6"
+MODEL_USER = "a97b65f3-24c7-4388-baec-2e87135dc908"
 BLOB = "ba92f5b4-2d11-453d-a403-e96b0029c9fe"
 READER = "acdd72a7-3385-48ef-bd42-f606fba81ae7"
 DEPLOY_ACTIONS = sorted(
@@ -166,12 +166,8 @@ def expected_assignments(plan, principal):
             (plan["binding"]["registry_id"], READER, None),
             (plan["binding"]["registry_id"], ACR, None),
             (plan["binding"]["registry_id"], RBAC, condition([ACR])),
-            (plan["binding"]["key_vault_id"], READER, None),
-            (
-                plan["binding"]["key_vault_id"] + "/secrets/anthropic-api-key",
-                RBAC,
-                condition([VAULT_USER]),
-            ),
+            (plan["binding"]["foundry_id"], READER, None),
+            (plan["binding"]["foundry_id"], RBAC, condition([MODEL_USER])),
         ]
         for group, permitted in [
             (plan["resource_group"], [CONTRIBUTOR]),

@@ -52,6 +52,7 @@ def config_from_env(env: Mapping[str, str]) -> SageCoreConfig:
             raise ValueError(f"missing required environment variable {key!r}")
         return value
 
+    limit = env.get("ABSTRACTION_MAX_INPUT_TOKENS")
     return SageCoreConfig(
         profile="cloud",
         vault_source_backend="document_store",
@@ -64,6 +65,8 @@ def config_from_env(env: Mapping[str, str]) -> SageCoreConfig:
         abstraction=StackAbstractionConfig(
             provider=env.get("ABSTRACTION_PROVIDER") or "anthropic",
             model=env.get("ABSTRACTION_MODEL") or None,
+            foundry_resource=env.get("ABSTRACTION_FOUNDRY_RESOURCE") or None,
+            max_input_tokens=int(limit) if limit else None,
         ),
         document_store=StackDocumentStoreConfig(
             site_id=_required("SHAREPOINT_SITE_ID"),

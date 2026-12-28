@@ -12,6 +12,7 @@ from tests.deploy.test_performance_trial import NOW, plan
 def preview_setup():
     p = validate_plan(plan(), NOW)
     p["candidate"]["abstraction_model"] = "model-pin"
+    p["candidate"]["abstraction_max_input_tokens"] = 40000
     params = manifest_parameters(p, "operator", "private-ingress")
     resource_id = (
         "/subscriptions/" + p["subscription_id"] + "/resourceGroups/" + p["resource_group"]

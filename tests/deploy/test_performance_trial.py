@@ -6,7 +6,7 @@ from functools import lru_cache
 
 import pytest
 
-from deploy.performance_trial import owned_inventory, validate_plan
+from deploy.performance_trial import ROLE_IDS, owned_inventory, validate_plan
 
 NOW = datetime(2026, 10, 23, tzinfo=UTC)
 
@@ -44,9 +44,9 @@ def plan():
                 "/subscriptions/11111111-1111-1111-1111-111111111111/"
                 "resourceGroups/rg-prod/providers/Microsoft.ContainerRegistry/registries/registry"
             ),
-            "key_vault_id": (
+            "foundry_id": (
                 "/subscriptions/11111111-1111-1111-1111-111111111111/"
-                "resourceGroups/rg-prod/providers/Microsoft.KeyVault/vaults/keys"
+                "resourceGroups/rg-prod/providers/Microsoft.CognitiveServices/accounts/models"
             ),
         },
         "limits": {
@@ -211,6 +211,7 @@ def test_no_billable_stack_before_independent_expiry(tmp_path):
 
     p = validate_plan(plan(), NOW)
     p["candidate"]["abstraction_model"] = "model-pin"
+    p["candidate"]["abstraction_max_input_tokens"] = 40000
     calls = []
 
     def az(*args):
@@ -285,6 +286,7 @@ def test_full_order_places_expiry_before_stack(tmp_path):
 
     p = validate_plan(plan(), NOW)
     p["candidate"]["abstraction_model"] = "model-pin"
+    p["candidate"]["abstraction_max_input_tokens"] = 40000
     effects = []
 
     def apply(p, az, params, path, preview=False, **kwargs):
@@ -438,3 +440,132 @@ def test_unowned_cleanup_never_revokes_external_access(tmp_path):
     with pytest.raises(ValueError, match="unowned"):
         cleanup(p, az, Rest(), tmp_path, export_receipt_sha256=proof)
     assert not any("delete" in x for x in effects)
+
+
+def _reference(p):
+    binding = p["binding"]
+    return {
+        "profile": "cloud",
+        "document_store": {"site_id": binding["site_id"], "drive_id": binding["drive_id"]},
+        "auth": {"audience": binding["audience"], "tenant_id": binding["tenant_id"]},
+        "abstraction": {
+            "provider": "foundry",
+            "foundry_resource": "models",
+            "model": "model-pin",
+            "max_input_tokens": 40000,
+        },
+    }
+
+
+@pytest.mark.parametrize(
+    "field,value",
+    [
+        ("provider", "anthropic"),
+        ("foundry_resource", "other"),
+        ("model", "other"),
+        ("max_input_tokens", 1),
+    ],
+)
+def test_reference_on_another_abstraction_route_is_refused(field, value):
+    from deploy.performance_trial import require_reference_match
+
+    p = validate_plan(plan(), NOW)
+    p["candidate"]["abstraction_model"] = "model-pin"
+    p["candidate"]["abstraction_max_input_tokens"] = 40000
+    cfg = _reference(p)
+    require_reference_match(cfg, p)
+
+    cfg["abstraction"][field] = value
+    with pytest.raises(ValueError, match="drift"):
+        require_reference_match(cfg, p)
+
+
+def test_cleanup_expects_the_role_granted_on_each_external_resource():
+    from deploy.performance_trial import external_role
+
+    binding = validate_plan(plan(), NOW)["binding"]
+
+    # The roles performance-access.bicep assigns: model invocation, image pull.
+    assert external_role(binding["foundry_id"].casefold()) == "a97b65f3-24c7-4388-baec-2e87135dc908"
+    assert (
+        external_role(binding["registry_id"].casefold()) == "7f951dda-4ed3-4680-a7ca-43fe172d538d"
+    )
+
+
+@pytest.mark.parametrize("drifted", [False, True])
+def test_cleanup_revokes_the_model_grant_and_only_that_role(tmp_path, drifted):
+    import hashlib
+    import json
+
+    from deploy.performance_trial import cleanup, export_evidence, plan_digest
+    from tests.deploy.test_performance_export import Snapshot
+
+    p = validate_plan(plan(), NOW)
+    role_id = p["binding"]["foundry_id"] + "/providers/Microsoft.Authorization/roleAssignments/one"
+    outputs = {
+        "exportUrl": "https://stperfunit.blob.core.windows.net/evidence/trial-one",
+        "servicePrincipalId": "service",
+        "bootstrapPrincipalId": "bootstrap",
+        "sourceRoleIds": [role_id],
+    }
+    export_evidence(p, outputs, Snapshot(), tmp_path)
+    proof = hashlib.sha256((tmp_path / "export-receipt.json").read_bytes()).hexdigest()
+    (tmp_path / "provision-receipt.json").write_text(
+        json.dumps({"outputs": outputs, "plan_sha256": plan_digest(p)})
+    )
+    held = "b24988ac-6180-42a0-ab88-20f7382dd24c" if drifted else ROLE_IDS["model"]
+    deleted = []
+
+    class Answer:
+        def json(self):
+            return {"properties": {"principalId": "service", "roleDefinitionId": "/roles/" + held}}
+
+    class Rest:
+        def arm(self, method, path, **kwargs):
+            if method == "DELETE":
+                deleted.append(path)
+            return Answer()
+
+    def az(*args):
+        assert args[:2] == ("group", "exists"), args
+        return False
+
+    if drifted:
+        with pytest.raises(ValueError, match="role identity drift"):
+            cleanup(p, az, Rest(), tmp_path, export_receipt_sha256=proof)
+        assert deleted == []
+    else:
+        cleanup(p, az, Rest(), tmp_path, export_receipt_sha256=proof)
+        assert deleted == [role_id]
+
+
+def test_preflight_compares_the_reference_before_reading_the_registry():
+    import base64
+    import json
+
+    from deploy.performance_trial import preflight
+
+    p = validate_plan(plan(), NOW)
+    p["candidate"]["abstraction_model"] = "model-pin"
+    p["candidate"]["abstraction_max_input_tokens"] = 40000
+    cfg = _reference(p)
+    cfg["abstraction"]["provider"] = "anthropic"
+    claims = json.dumps({"roles": ["AppRoleAssignment.ReadWrite.All", "Sites.FullControl.All"]})
+
+    class Rest:
+        def token(self, scope):
+            return "h." + base64.urlsafe_b64encode(claims.encode()).decode().rstrip("=") + ".s"
+
+    def az(*args):
+        if args == ("account", "show"):
+            return {"id": p["subscription_id"], "tenantId": p["binding"]["tenant_id"]}
+        if args[:2] == ("containerapp", "show"):
+            template = {"containers": [{"image": "x"}]}
+            app = "/subscriptions/" + p["subscription_id"] + "/app"
+            return {"id": app, "properties": {"template": template}}
+        if args[:3] == ("containerapp", "secret", "list"):
+            return json.dumps(cfg)
+        pytest.fail(f"read past a mismatched reference: {args}")
+
+    with pytest.raises(ValueError, match="reference cloud binding/model drift"):
+        preflight(p, az, Rest())

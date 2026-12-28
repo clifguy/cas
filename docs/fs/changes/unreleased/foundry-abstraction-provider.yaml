@@ -1,0 +1,20 @@
+classification: minor
+category:
+  - capability
+  - operator-adaptation
+summary: >-
+  Adds the foundry abstraction provider: the hosted Claude models served through a
+  Microsoft Foundry resource and authorized by the workload's managed identity.
+  sage_core_config.schema.json and StackAbstractionConfig gain the enum value and two
+  nullable fields, foundry_resource and max_input_tokens, both required with that
+  provider and refused at startup with any other. The infrastructure template gains
+  the module that creates the resource and an abstractionProvider parameter that
+  defaults to anthropic, so an existing deployment is unchanged until it opts in.
+for_callers: >-
+  Operators can serve hosted abstracts through Microsoft Foundry, billed to their Azure
+  subscription and signed in by managed identity, by setting the deployment's
+  ABSTRACTION_PROVIDER to foundry. Opting in first needs a re-run of
+  deploy/bootstrap/deploy-identity-roles.sh and a one-time creation of the Foundry
+  resource by a subscription owner (see the Azure deployment runbook), and the
+  anthropic-api-key secret must still exist in Key Vault. Deployments that do not opt in
+  need no change.

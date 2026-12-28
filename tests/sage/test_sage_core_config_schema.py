@@ -41,7 +41,7 @@ def test_sch_s_001_stack_unknown_provider_rejected():
     schema = _abstraction_schema()
 
     # Positive controls: every documented enum value validates.
-    for good in ("local-mlx", "anthropic", "stub"):
+    for good in ("local-mlx", "anthropic", "foundry", "stub"):
         jsonschema.validate({"provider": good, "model": "x"}, schema)
 
     # Unknown value and the retired pre-rename key both fail.
@@ -102,7 +102,7 @@ def test_sch_s_004_stack_provider_field_shape():
     schema = _abstraction_schema()
     provider = schema["properties"]["provider"]
     assert provider["type"] == "string"
-    assert provider["enum"] == ["local-mlx", "anthropic", "stub"]
+    assert provider["enum"] == ["local-mlx", "anthropic", "foundry", "stub"]
     assert provider["default"] == "local-mlx"
 
     model = schema["properties"]["model"]
@@ -772,3 +772,18 @@ def test_sch_s_031_committed_stack_config_pins_the_abstraction_revision():
     abstraction = committed["abstraction"]
     assert abstraction["provider"] == "local-mlx"
     assert abstraction["revision"] == "8b2b98c00a6b4d291155e4890773ca8f769aee53"
+
+
+def test_published_api_names_every_abstraction_provider() -> None:
+    """get_stack_config reports the provider, so its published enum is the config's."""
+    import yaml
+
+    substrate = Path(__file__).resolve().parents[2] / "docs" / "fs" / "sage"
+    config = json.loads((substrate / "sage_core_config.schema.json").read_text())
+    api = yaml.safe_load((substrate / "sage_core_api.openapi.yaml").read_text())
+    operation = api["paths"]["/sage_vaults/maintenance/stack-config"]["get"]
+    body = operation["responses"]["200"]["content"]["application/json"]["schema"]
+    published = body["properties"]["abstraction"]["properties"]["provider"]["enum"]
+
+    assert published == config["properties"]["abstraction"]["properties"]["provider"]["enum"]
+    assert all(f"`{name}`" in operation["description"] for name in published)

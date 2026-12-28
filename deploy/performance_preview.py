@@ -8,7 +8,7 @@ from urllib.parse import urlsplit
 
 from deploy.performance_trial import ROLE_IDS
 
-ACR, SECRET_ROLE, BLOB = ROLE_IDS["acr"], ROLE_IDS["secret"], ROLE_IDS["blob"]
+ACR, MODEL_ROLE, BLOB = ROLE_IDS["acr"], ROLE_IDS["model"], ROLE_IDS["blob"]
 CONTRIBUTOR = "b24988ac-6180-42a0-ab88-20f7382dd24c"
 
 
@@ -108,11 +108,7 @@ def inventory(plan, result, parameters, identities):
             permitted_roles.update(
                 {
                     (plan["binding"]["registry_id"], ACR, bootstrap),
-                    (
-                        plan["binding"]["key_vault_id"] + "/secrets/anthropic-api-key",
-                        SECRET_ROLE,
-                        service,
-                    ),
+                    (plan["binding"]["foundry_id"], MODEL_ROLE, service),
                 }
             )
     roles = {

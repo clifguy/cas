@@ -223,6 +223,12 @@ jobs:
       POSTGRES_AAD_ADMIN_PRINCIPAL_NAME: ${{ vars.POSTGRES_AAD_ADMIN_PRINCIPAL_NAME }}
       SHAREPOINT_SITE_ID: ${{ vars.SHAREPOINT_SITE_ID }}
       SHAREPOINT_DRIVE_ID: ${{ vars.SHAREPOINT_DRIVE_ID }}
+      # Optional: unset selects the template's own default for each.
+      ABSTRACTION_PROVIDER: ${{ vars.ABSTRACTION_PROVIDER || 'anthropic' }}
+      FOUNDRY_ORGANIZATION_NAME: ${{ vars.FOUNDRY_ORGANIZATION_NAME }}
+      FOUNDRY_COUNTRY_CODE: ${{ vars.FOUNDRY_COUNTRY_CODE || 'US' }}
+      FOUNDRY_INDUSTRY: ${{ vars.FOUNDRY_INDUSTRY || 'other' }}
+      FOUNDRY_CAPACITY: ${{ vars.FOUNDRY_CAPACITY || '40' }}
       PREFLIGHT_EXPECTED_VAULTS: ${{ vars.PREFLIGHT_EXPECTED_VAULTS }}
       PREFLIGHT_VAULT_SOURCE: ${{ vars.PREFLIGHT_VAULT_SOURCE }}
       # Optional: unset reaches the preflight empty, which means its default.
@@ -273,6 +279,10 @@ jobs:
         # A malformed template fails what-if non-zero, so this gates the apply.
         run: |
           set -euo pipefail
+          if [ "$ABSTRACTION_PROVIDER" = foundry ] && [ -z "$FOUNDRY_ORGANIZATION_NAME" ]; then
+            echo "::error::ABSTRACTION_PROVIDER is foundry but FOUNDRY_ORGANIZATION_NAME is not set."
+            exit 1
+          fi
           preview=()
           rollback=()
           if [ "$DEPLOYMENT_MODE" = rollback ]; then
@@ -300,6 +310,11 @@ jobs:
               postgresAadAdminPrincipalName="$POSTGRES_AAD_ADMIN_PRINCIPAL_NAME" \
               sharepointSiteId="$SHAREPOINT_SITE_ID" \
               sharepointDriveId="$SHAREPOINT_DRIVE_ID" \
+              abstractionProvider="$ABSTRACTION_PROVIDER" \
+              foundryOrganizationName="$FOUNDRY_ORGANIZATION_NAME" \
+              foundryCountryCode="$FOUNDRY_COUNTRY_CODE" \
+              foundryIndustry="$FOUNDRY_INDUSTRY" \
+              foundryCapacity="$FOUNDRY_CAPACITY" \
               updatePgvectorExtension="$UPDATE_PGVECTOR_EXTENSION" ${rollback[@]+"${rollback[@]}"} > "$RUNNER_TEMP/release-what-if"
           if [ "$DEPLOYMENT_MODE" = rollback ]; then
             python3 deploy/recovery_images.py what-if
@@ -346,6 +361,11 @@ jobs:
               postgresAadAdminPrincipalName="$POSTGRES_AAD_ADMIN_PRINCIPAL_NAME" \
               sharepointSiteId="$SHAREPOINT_SITE_ID" \
               sharepointDriveId="$SHAREPOINT_DRIVE_ID" \
+              abstractionProvider="$ABSTRACTION_PROVIDER" \
+              foundryOrganizationName="$FOUNDRY_ORGANIZATION_NAME" \
+              foundryCountryCode="$FOUNDRY_COUNTRY_CODE" \
+              foundryIndustry="$FOUNDRY_INDUSTRY" \
+              foundryCapacity="$FOUNDRY_CAPACITY" \
               updatePgvectorExtension="$UPDATE_PGVECTOR_EXTENSION" ${rollback[@]+"${rollback[@]}"} > "$RUNNER_TEMP/release-approval.json"
 
       - name: Run the in-VNet Postgres bootstrap job
@@ -460,6 +480,8 @@ jobs:
             PREFLIGHT_RESOURCE_TOKEN_PROBE_CMD="deploy/resource-token-probe.sh" \
             PREFLIGHT_POSTGRES_VERSION_PROBE_CMD="deploy/postgres-version-probe.sh" \
             PREFLIGHT_EXPECTED_PG_MAJOR="$EXPECTED_PG_MAJOR" \
+            PREFLIGHT_FOUNDRY_PROBE_CMD="deploy/foundry-probe.sh" \
+            PREFLIGHT_SAGE_IDENTITY="id-sage-$ENVIRONMENT_NAME" \
             PREFLIGHT_RESOURCE_GROUP="$RESOURCE_GROUP_NAME" \
             deploy/cloud-preflight.sh
 

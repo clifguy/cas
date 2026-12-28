@@ -3075,7 +3075,7 @@ def register_sage_tools(
         the active deployment-profile marker, such as ``local``: the
         stack-scope selection that co-binds the adapter ports. ``abstraction``
         carries ``provider``, the dispatch key (``local-mlx``, ``anthropic``,
-        or ``stub``), and ``model``, the identifier passed to the provider's
+        ``foundry``, or ``stub``), and ``model``, the identifier passed to the provider's
         factory, which is null when the stack is stub-only.
 
         A field the stack leaves unset is reported with a null value rather
