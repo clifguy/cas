@@ -175,12 +175,17 @@ def _mode(name, mode, rows, types, metrics, frozen, change):
     p = frozen["primary"]
     primary = tables[p["type"]][p["metric"]]
     others = [t[p["metric"]] for key, t in tables.items() if key != p["type"]]
-    if change is None and "unavailable" not in primary:
+    # Only adoption requires evidence of adequate body coverage. First ask
+    # whether even unchanged coverage would allow adoption on these scores.
+    decision = analysis.decide(
+        primary,
+        others,
+        change if change is not None else 0,
+        frozen["margin"],
+        frozen["minimum_queries"],
+    )
+    if change is None and decision["decision"] == "adopt":
         decision = dict(decision="unavailable", conditions=["no_characters"])
-    else:
-        decision = analysis.decide(
-            primary, others, change, frozen["margin"], frozen["minimum_queries"]
-        )
     return dict(
         types=tables,
         decision=decision,

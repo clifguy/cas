@@ -9,8 +9,9 @@ The software supplies the boundary. The measurement is an *experiment* registere
 in `scripts/private_evaluation/experiments.py`. The built-in `population-check`
 confirms that each query's expected documents belong to the selected population.
 It measures nothing else, and is the right first run. For ranked results use
-`retrieval-baseline` (§9) to compare stored and rebuilt copies or
-`passage-treatments` (§10) to compare alternative passage indexes.
+`retrieval-baseline` (§9) to compare stored and rebuilt copies,
+`passage-treatments` (§10) to compare alternative passage indexes, or
+`passage-comparison` (§11) to tune and judge them on separate queries.
 
 Every command has the form `python -m scripts.private_evaluation <command>`. A
 command prints one fixed sentence. It never prints a path, a setting or a result,
@@ -152,7 +153,9 @@ The run's name is its directory under `runs/`. A finished run contains:
 | `settings.json`, `queries.json`, `approval.json` | Exact copies of the inputs |
 | `queries.jsonl` | One outcome for each query: scored, or excluded with a reason |
 | `copies.json` | Initial copy counts and optional document differences for retrieval-baseline |
-| `treatments.json` | Copy counts, rebuild marks and index accounts for passage-treatments |
+| `treatments.json` | Copy counts, rebuild marks and index accounts for passage-treatments and passage-comparison |
+| `frozen.json` | Tuning scores, choices, rule and input digests for passage-comparison |
+| `results.json`, `report.md` | Held-out comparisons, recommendations and diagnostics for passage-comparison |
 | `manifest.json` | Source documents and hashes, software versions, the model's name and revision, digests, times |
 | `stack-config.yaml` | The SAGE configuration used during the run |
 | `complete.json` | A digest of every evidence file, written last |
@@ -421,7 +424,9 @@ the margin or another sufficiently large type has an upper bound below the
 negative margin. Adopt only when the primary lower bound exceeds zero, every
 other approved type has enough queries and a lower bound at least as high as
 the negative margin, and the embedded share has fallen by at most the margin.
-Other uncertain cases require further study. An unavailable comparison
+If no document has body text, missing coverage blocks adoption but leaves
+score-based reasons to retain or study further in force. Other uncertain
+cases require further study. An unavailable comparison
 cannot establish a gain or loss. Check exclusions, inapplicable filters,
 gains and losses by ID, and storage and latency before acting.
 
