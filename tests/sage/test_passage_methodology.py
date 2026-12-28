@@ -5,6 +5,7 @@ import subprocess
 import sys
 from copy import deepcopy
 from dataclasses import replace
+from datetime import UTC, datetime
 from unittest.mock import patch
 
 import pytest
@@ -15,6 +16,7 @@ from scripts.private_evaluation.__main__ import _evaluate
 from scripts.private_evaluation.custody import digest
 from scripts.private_evaluation.evidence import QueryLog
 from scripts.private_evaluation.refusals import Reason, Refused
+from scripts.private_evaluation.settings import new_approval
 from tests.helpers.private_evaluation import (
     SENTINELS,
     environment,
@@ -130,14 +132,14 @@ def read(path):
     return json.loads(path.read_bytes())
 
 
-async def example(pair, rows=ROWS, alter=None):
+async def example(pair, rows=ROWS, alter=None, params=PARAMS):
     made = pair[0]
     options = configured(
         made,
         lifecycle_states=["active"],
         experiment=NAME,
         model=MODEL,
-        parameters=deepcopy(PARAMS),
+        parameters=deepcopy(params),
         postgres_bin=str(vector_postgres_bin()),
     )
     real = comparing.ask
@@ -146,16 +148,41 @@ async def example(pair, rows=ROWS, alter=None):
     events = []
     with short_directory() as root:
         (root / "tmp").mkdir()
-        put(root / "settings.json", settings(**inputs(made, PARAMS)))
+        put(root / "settings.json", settings(**inputs(made, params)))
         put(root / "queries.json", queries(*rows))
 
+        put(
+            root / "approval.json",
+            new_approval(
+                "Reader",
+                (root / "settings.json").read_bytes(),
+                (root / "queries.json").read_bytes(),
+                datetime.now(UTC),
+            ),
+        )
+
         async def ranked(arms, query, row, *args):
+            if alter in ("queries.json", "settings.json"):
+                assert row["split"] == "tuning"
+                put(root / alter, {})
+            if alter == "late" and query.id == "h1":
+                put(root / "frozen.json", {})
+            if alter == "variation":
+                arms["alternate"].account["documents"][A]["embedded"] = 0
             events.append((query.id, list(arms), (root / "frozen.json").exists()))
             result = await real(arms, query, row, *args)
             if result:
                 for name, modes in result["scores"].items():
                     for mode, item in modes.items():
                         if item is None:
+                            continue
+                        if alter == "variation":
+                            rank = 1 if name == "small" else 3
+                            if mode == SERVICE:
+                                rank = 2 if name == "alternate" else 3
+                            item.update(
+                                rank=rank, rr=1 / rank, success={"1": int(rank == 1), "3": 1}
+                            )
                             continue
                         # The alternate wins both held-out queries if allowed to compete.
                         win = (
@@ -187,6 +214,10 @@ async def example(pair, rows=ROWS, alter=None):
                 if alter == "memory":
                     options.parameters["treatments"][0]["cap"] = 77
                     value["candidates"]["small"]["mean"] = 77
+            if path.name == "results.json" and alter == "result":
+                data = read(path)
+                data["arms"]["small"][RAW]["decision"]["decision"] = "retain"
+                put(path, data)
             if path.name == "results.json" and alter == "memory":
                 value["arms"]["small"][RAW]["decision"]["decision"] = "altered"
                 value["arms"]["wrong"] = value["arms"].pop("small")
@@ -371,3 +402,46 @@ def test_the_report_repeats_results_and_no_private_text(source):  # noqa: F811
             ]
             (folder / "report.md").write_text("altered")
             assert command("verify", out, folder.name) == 1
+
+
+async def test_changes_during_the_run_are_refused(source):  # noqa: F811
+    for change, reason in [
+        ("queries.json", Reason.FROZEN_DIFFERS),
+        ("settings.json", Reason.FROZEN_DIFFERS),
+        ("late", Reason.FROZEN_DIFFERS),
+        ("result", Reason.EVIDENCE_CHANGED),
+    ]:
+        with pytest.raises(Refused) as error:
+            await example(source, alter=change)
+        assert error.value.reason is reason
+
+
+async def test_primary_settings_reach_each_mode_and_decision(source):  # noqa: F811
+    params = dict(
+        PARAMS, primary=dict(PRIMARY, mode=SERVICE, metric="rr"), minimum_queries=3, margin=0.15
+    )
+    _, short, _ = await example(source, alter="variation", params=params)
+    assert short["frozen"]["choice"]["smaller"] == "alternate"
+    assert short["frozen"]["candidates"]["alternate"] == dict(count=1, mean=0.5)
+    assert short["arms"]["alternate"][SERVICE]["decision"]["conditions"] == ["too_few_queries"]
+    rows = [*ROWS, dict(TWO, id="h3")]
+    _, data, report = await example(source, rows, "variation", params)
+    row = data["arms"]["alternate"][SERVICE]
+    assert row["decision"] == dict(decision="further_study", conditions=["coverage_loss"])
+    for mode, record in data["arms"]["alternate"].items():
+        for metric, comparison in record["types"]["topic"].items():
+            assert comparison["difference"] == (1 / 6 if mode == SERVICE and metric == "rr" else 0)
+            assert (
+                comparison["treated"]
+                == (
+                    {"success@1": 0, "success@3": 1, "rr": 0.5 if mode == SERVICE else 1 / 3}[
+                        metric
+                    ]
+                )
+            )
+    assert "service-semantic, topic, rr" in report
+    assert "coverage_loss" in report
+    _, wide, _ = await example(source, rows, "variation", dict(params, margin=0.2))
+    assert wide["arms"]["alternate"][SERVICE]["decision"] == dict(
+        decision="retain", conditions=["below_margin"]
+    )
