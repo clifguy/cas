@@ -85,6 +85,8 @@ where it was. The `cooldown-exception` label covers both. The job is not a requi
 `postgres.pgvector` names the release of the `vector` extension. The CI service images carry
 it in their tag (`pgvector/pgvector:<release>-pg<major>`) rather than following the bare
 major tag, which moves to each new release. The parity gate rejects a bare major tag.
+Tests that start their own server use programs installed on the runner at the declared
+major, with the extension files copied out of the service container.
 
 The deployed server is the constraint: Azure Database for PostgreSQL ships the pgvector
 releases it supports through its own maintenance, and a server cannot install another. So the

@@ -25,6 +25,7 @@ from tests.helpers.private_evaluation import (
     postgres_bin,
     settings,
     short_directory,
+    vector_postgres_bin,
 )
 
 
@@ -346,14 +347,7 @@ async def test_socket_path_too_long_is_refused_before_starting(run_directory: Pa
 async def test_vault_schema_uses_the_production_definition(
     run_directory: Path, pg_dsn: str
 ) -> None:
-    async with storage.disposable_server(postgres_bin(), run_directory / "pg") as server:
-        async with await server.connect() as conn:
-            found = await conn.execute(
-                "SELECT count(*) FROM pg_available_extensions"
-                " WHERE name IN ('vector', 'pgstattuple')"
-            )
-            if (await found.fetchone())[0] != 2:
-                pytest.skip("these server programs have no vector extension")
+    async with storage.disposable_server(vector_postgres_bin(), run_directory / "pg") as server:
         await server.create_vault("sample_vault")
         async with server.pool("sample_vault") as pool, pool.connection() as conn:
             found = await conn.execute("SELECT count(*) FROM chunks")

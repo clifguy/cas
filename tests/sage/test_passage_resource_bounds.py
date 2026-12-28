@@ -12,7 +12,7 @@ from sage.adapters.embedding_nomic import NomicEmbeddingProvider
 from sage.adapters.stubs import StubEmbeddingProvider
 from sage.models.enums import PipelineStatus, SourceType
 from sage.models.schemas import IngestRequest
-from sage.services.ingestion import IngestionService
+from sage.services.passage_division import divide_projection, divide_sections, fits_embedding_input
 from sage.services.passage_split import embedding_input, split_passage
 from sage.source_adapters.base import ProjectionResult
 from sage.source_adapters.structured_data_adapter import StructuredDataAdapter
@@ -61,17 +61,16 @@ def test_shared_sizing_bounds_actual_tokenizer_calls(heading, text):
             assert len(text) <= CANDIDATE_LIMIT, "unbounded tokenizer input"
             return len(text.encode()) + 2
 
-    service = object.__new__(IngestionService)
-    service._embedding = BoundedProvider(max_input_tokens=256)
+    provider = BoundedProvider(max_input_tokens=256)
 
-    assert not service._fits_embedding_input(heading)(text)
-    chunks = service._passages_for_sections("doc", [(heading, text)])
+    assert not fits_embedding_input(provider, heading)(text)
+    chunks = divide_sections(provider, "doc", [(heading, text)])
 
     assert "".join(c.content for c in chunks) == text
     assert all(c.heading_path == heading and c.section_index == 0 for c in chunks)
     assert [c.chunk_index for c in chunks] == list(range(len(chunks)))
     if len(heading) < CANDIDATE_LIMIT:
-        assert all(service._fits_embedding_input(heading)(c.content) for c in chunks)
+        assert all(fits_embedding_input(provider, heading)(c.content) for c in chunks)
     else:
         assert len(chunks) == 1  # Existing exceptional crowded-heading semantics.
 
@@ -171,13 +170,12 @@ async def test_csv_projection_preserves_records_across_bounded_passages(tmp_path
         config={"discovery_facts": {k: ceilings[k] for k in ("max_rows", "max_parse_nodes")}},
     )
     assert not projection.headings
-    service = object.__new__(IngestionService)
-    service._embedding = StubEmbeddingProvider()
-    chunks = service._chunk_projection("doc", projection)
+    provider = StubEmbeddingProvider()
+    chunks = divide_projection(provider, "doc", projection)
     assert "".join(c.content for c in chunks) == projection.text
     assert len(chunks) > 1
     assert all(len(c.content) <= CANDIDATE_LIMIT for c in chunks)
-    assert all(service._fits_embedding_input("")(c.content) for c in chunks)
+    assert all(fits_embedding_input(provider, "")(c.content) for c in chunks)
     # A fitting record stays whole despite its quoted embedded line ends.
     assert all(c.content.endswith("\r\n\n") for c in chunks[:-1])
     rows = (record for record in csv.reader(io.StringIO(projection.text, newline="")) if record)

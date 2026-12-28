@@ -22,7 +22,7 @@ import re
 import shutil
 import tempfile
 import time
-from collections.abc import AsyncIterator, Callable, Coroutine, Iterator, Sequence
+from collections.abc import AsyncIterator, Callable, Coroutine, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
 from dataclasses import dataclass
@@ -184,13 +184,10 @@ from sage.services.graph_ops import supersedes_heads
 from sage.services.identifier_mention_inference import infer_identifier_mentions_for_document
 from sage.services.identity import generate_document_id
 from sage.services.lifecycle import refuse_supersession_cycle, validate_relocation_landing
+from sage.services.passage_division import divide_projection, redivide_stored
 from sage.services.passage_split import (
-    MAX_TOKENIZATION_CHARACTERS,
     embedding_input,
-    group_sections,
     join_passages,
-    section_text,
-    split_passage,
 )
 from sage.services.passage_structure import indexed_structure
 from sage.services.selective_embedding import (
@@ -6515,122 +6512,7 @@ class IngestionService:
         document_id: str,
         projection: ProjectionResult,
     ) -> list[Chunk]:
-        """Split projection into passages by heading, bounded by the embedder.
-
-        Each heading is a section, and a section is one passage unless it is
-        longer than the embedding provider's input bound, in which case it is
-        divided into consecutive passages that each fit (``split_passage``).
-        Every passage carries its section's heading path and section index;
-        ``chunk_index`` numbers passages across the document.
-
-        A section is emitted whether or not the heading has immediate body
-        content. A heading whose next paragraph is another heading at the same
-        or higher level (e.g. a USPTO Section like "DETAILED DESCRIPTION"
-        immediately followed by another section marker) ends up with empty body
-        content -- but its heading_path must still enter the FTS index so that
-        searches for the heading text find the document, matching the behavior
-        of Word's Find on a heading paragraph.
-
-        Text before the first heading belongs to no heading, and is the first
-        section, addressed by the empty heading path -- the address text under
-        no heading has in a document without headings, where the whole text is
-        that one section. Every heading keeps the address it has without it.
-
-        Passages carry projected content only. Document-identity signals
-        (title, source filename, tags, semantic abstract, and their
-        expansions) live on the document surface (CAS-ADR-049).
-        """
-        if projection.passages is not None:
-            return [
-                Chunk(
-                    document_id=document_id,
-                    heading_path=p.heading_path,
-                    content=p.content,
-                    keyword_content=p.keyword_content,
-                    chunk_index=index,
-                    section_index=p.section_index,
-                )
-                for index, p in enumerate(projection.passages)
-            ]
-        sections: list[tuple[str, str]] = []
-        if projection.headings and projection.preamble.strip():
-            sections.append(("", projection.preamble))
-        for heading in projection.headings:
-            # Prepend the ATX heading line to the section's content so the
-            # heading mark survives into the reconstructed projection text.
-            # Without this, _get_projection_text emits prose-only text and
-            # round-trip through re-ingestion loses the heading hierarchy.
-            atx_line = ("#" * heading.level) + " " + heading.text
-            content = f"{atx_line}\n\n{heading.content}" if heading.content else atx_line
-            sections.append((heading.path, content))
-
-        # If no headings, the full text is a single section
-        if not sections and projection.text.strip():
-            sections.append(("", projection.text))
-
-        return self._passages_for_sections(document_id, sections)
-
-    def _passages_for_sections(
-        self, document_id: str, sections: Sequence[tuple[str, str]]
-    ) -> list[Chunk]:
-        """Divide ``(heading_path, content)`` sections into bounded passages.
-
-        The one division both ingest and the stored-passage migration apply, so
-        a migrated document and a freshly ingested one hold identical passages.
-        A change to what it writes raises ``PASSAGE_DIVISION_RULE``.
-        """
-        chunks: list[Chunk] = []
-        for section_index, (heading_path, content) in enumerate(sections):
-            fits = self._fits_embedding_input(heading_path)
-            # A heading path that leaves under a quarter of the bound for content
-            # divides a section into slivers, each embedded as mostly the same
-            # path, and past the bound into a passage per code point. The
-            # section stays whole instead.
-            room = (
-                self._embedding.max_input_tokens
-                - self._embedding.count_tokens(embedding_input(heading_path, ""))
-                if len(heading_path) + (2 if heading_path else 0) <= MAX_TOKENIZATION_CHARACTERS
-                else 0
-            )
-            crowded = room < self._embedding.max_input_tokens // 4
-            pieces = [content] if crowded else split_passage(content, fits)
-            for piece in pieces:
-                chunks.append(
-                    Chunk(
-                        document_id=document_id,
-                        heading_path=heading_path,
-                        content=piece,
-                        chunk_index=len(chunks),
-                        section_index=section_index,
-                    )
-                )
-        return chunks
-
-    def _fits_embedding_input(self, heading_path: str) -> Callable[[str], bool]:
-        """Whether a passage under ``heading_path`` is embedded whole.
-
-        Tests the text Stage 2 embeds (``embedding_input``). No binding counts
-        more tokens than UTF-8 bytes plus two, so text that plainly fits by
-        bytes is admitted without being counted; only a candidate for division
-        is tokenized.
-        """
-        bound = self._embedding.max_input_tokens
-
-        def fits(piece: str) -> bool:
-            # Check character lengths before joining or encoding. UTF-8 is at
-            # most four bytes per code point, so every actual tokenizer input
-            # and its encoding allocations have a finite bound.
-            if (
-                len(heading_path) + (2 if heading_path else 0) + len(piece)
-                > MAX_TOKENIZATION_CHARACTERS
-            ):
-                return False
-            text = embedding_input(heading_path, piece)
-            if len(text.encode("utf-8")) + 2 <= bound:
-                return True
-            return self._embedding.count_tokens(text) <= bound
-
-        return fits
+        return divide_projection(self._embedding, document_id, projection)
 
     async def divide_passages_over_input_bound(
         self, *, reprocessing_decision: str | None = None
@@ -6654,7 +6536,7 @@ class IngestionService:
             The number of documents whose passages were rewritten.
         """
         # A passage whose embedding input plainly fits by bytes needs no count
-        # (see ``_fits_embedding_input``). That input is the heading path, a
+        # (see ``fits_embedding_input``). That input is the heading path, a
         # two-byte separator and the content, and the byte test allows two more.
         byte_bound = self._embedding.max_input_tokens - 4
         examined = await self._store.passage_division_examined()
@@ -6681,7 +6563,7 @@ class IngestionService:
     ) -> bool:
         """Re-divide one document's stored sections under the embedder's bound.
 
-        The division is ``_passages_for_sections``, the one ingest applies, so
+        The division is ``divide_sections``, the one ingest applies, so
         the rewritten passages are exactly those a fresh ingest would write. A
         passage's derived fields -- its indexed structure and the document
         scalars stamped on it -- are carried from its section, and the document's
@@ -6698,27 +6580,15 @@ class IngestionService:
             if await self._store.get_document(document_id) is None:
                 return False
             stored = await self._content_store.get_all_chunks(document_id)
-            if any(chunk.keyword_content is not None for chunk in stored):
-                # Explicit cell evidence survives legacy passage-shape repairs.
-                # Oversized cells are readable but refused by inference admission.
-                return False
-            sections = group_sections(stored)
             divided = await _run_passage_work(
-                lambda: self._passages_for_sections(
-                    document_id,
-                    [(section[0].heading_path, section_text(section)) for section in sections],
-                )
+                lambda: redivide_stored(self._embedding, document_id, stored)
             )
+            if divided is None:
+                return False
             if [(c.heading_path, c.content) for c in divided] == [
                 (c.heading_path, c.content) for c in stored
             ]:
                 return False
-            for chunk in divided:
-                origin = sections[chunk.section_key][0]
-                chunk.indexed_structure = origin.indexed_structure
-                chunk.doc_type = origin.doc_type
-                chunk.lifecycle_status = origin.lifecycle_status
-                chunk.project = origin.project
             doc = await self._store.get_document(document_id)
             await reindex_passages(
                 self._content_store,

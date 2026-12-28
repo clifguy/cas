@@ -56,7 +56,14 @@ async def check_population(context: RunContext) -> None:
                 context.log.scored(query["id"], found)
 
 
+async def retrieval_baseline(context: RunContext) -> None:
+    from .baseline import retrieval_baseline as run
+
+    await run(context)
+
+
 #: The names a run's settings may use.
 REGISTRY: dict[str, Callable[[RunContext], Awaitable[None]]] = {
     "population-check": check_population,
+    "retrieval-baseline": retrieval_baseline,
 }

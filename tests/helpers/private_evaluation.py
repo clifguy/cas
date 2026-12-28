@@ -59,6 +59,24 @@ def postgres_bin() -> Path:
     pytest.skip("PostgreSQL server programs are not installed")
 
 
+def vector_postgres_bin() -> Path:
+    """The same directory, for a server that must hold a vault schema."""
+    folder = postgres_bin()
+    shared = subprocess.check_output(
+        [folder / "pg_config", "--sharedir"], timeout=10, text=True
+    ).strip()
+    missing = [
+        name
+        for name in ("vector", "pgstattuple")
+        if not (Path(shared) / "extension" / f"{name}.control").is_file()
+    ]
+    if missing and os.environ.get("GITHUB_ACTIONS"):
+        pytest.fail(f"the hosted runner's PostgreSQL lacks {', '.join(missing)}")
+    if missing:
+        pytest.skip(f"these server programs lack {', '.join(missing)}")
+    return folder
+
+
 @contextmanager
 def short_directory() -> Iterator[Path]:
     """A physical directory outside any checkout, short enough for a socket path."""

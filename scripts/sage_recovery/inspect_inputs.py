@@ -15,7 +15,7 @@ async def inspect():
 
     from sage.adapters.embedding_nomic import MAX_INPUT_TOKENS, MODEL_REVISIONS, NOMIC_MODEL_NAME
     from sage.adapters.tokenization import require_bounded_tokenizer_input
-    from sage.services.ingestion import IngestionService
+    from sage.services.passage_division import divide_projection
     from sage.source_adapters.structured_data_adapter import StructuredDataAdapter
 
     class TokenizerOnly:
@@ -29,9 +29,8 @@ async def inspect():
     tokenizer = AutoTokenizer.from_pretrained(
         NOMIC_MODEL_NAME, revision=revision, local_files_only=True, trust_remote_code=False
     )
-    service = IngestionService.__new__(IngestionService)
-    service._embedding = TokenizerOnly()
-    service._embedding.tokenizer = tokenizer
+    provider = TokenizerOnly()
+    provider.tokenizer = tokenizer
     rows = []
     for s in originals()[0]:
         began = time.monotonic()
@@ -40,9 +39,9 @@ async def inspect():
             hashlib.sha256(p.text.encode()).hexdigest() == s["expected_projection_sha256"],
             "projection differs",
         )
-        chunks = service._chunk_projection("00000001_local_diagnostic", p)
+        chunks = divide_projection(provider, "00000001_local_diagnostic", p)
         require("".join(c.content for c in chunks) == p.text, "reconstruction differs")
-        tokens = [service._embedding.count_tokens(c.content) for c in chunks]
+        tokens = [provider.count_tokens(c.content) for c in chunks]
         require(max(tokens) <= MAX_INPUT_TOKENS, "token budget exceeded")
         row = {
             "filename": s["filename"],

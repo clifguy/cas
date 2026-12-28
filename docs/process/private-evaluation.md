@@ -8,7 +8,8 @@ your documents, settings and results stay in directories only you can read.
 The software supplies the boundary. The measurement is an *experiment* registered
 in `scripts/private_evaluation/experiments.py`. The built-in `population-check`
 confirms that each query's expected documents belong to the selected population.
-It measures nothing else, and is the right first run.
+It measures nothing else, and is the right first run. For ranked results use
+`retrieval-baseline` (§9).
 
 Every command has the form `python -m scripts.private_evaluation <command>`. A
 command prints one fixed sentence. It never prints a path, a setting or a result,
@@ -137,8 +138,8 @@ python -m scripts.private_evaluation run "$HOME/evaluation-input" "$HOME/evaluat
 python -m scripts.private_evaluation verify "$HOME/evaluation-output" <name>
 ```
 
-A run reads the source through one unchanging snapshot. Everything an experiment
-writes goes to a new PostgreSQL server created inside the run, reachable only
+A run reads the source through one unchanging snapshot. Database writes go to
+a new PostgreSQL server created inside the run, reachable only
 through a private socket, and deleted at the end. For the duration, SAGE's defaults
 for its database and its vault directory, and the home directory, point inside the
 run.
@@ -149,6 +150,7 @@ The run's name is its directory under `runs/`. A finished run contains:
 |---|---|
 | `settings.json`, `queries.json`, `approval.json` | Exact copies of the inputs |
 | `queries.jsonl` | One outcome for each query: scored, or excluded with a reason |
+| `copies.json` | Initial copy counts and optional document differences for retrieval-baseline |
 | `manifest.json` | Source documents and hashes, software versions, the model's name and revision, digests, times |
 | `stack-config.yaml` | The SAGE configuration used during the run |
 | `complete.json` | A digest of every evidence file, written last |
@@ -208,3 +210,102 @@ source or printing a query. It is not a sandbox against hostile code.
 - The source's own logs may record the queries an experiment sends.
 - A model provider receives whatever an experiment sends to it. Model downloads are
   switched off during a run, but other network access is not blocked.
+
+## 9. Compare stored and rebuilt retrieval
+
+Start with a few documents and queries. Use the same read-only login and private
+directories as above. Confirm the population first. The disposable PostgreSQL
+installation needs pgvector and the source database's locale. Install the locked
+dependencies and have the pinned model snapshot in the local cache before running.
+The run disables model downloads. A rebuild can embed many passages on the CPU.
+
+Keep the source, vault, server binaries and lifecycle settings from §3. Replace
+the following fields in `settings.json`, using actual document IDs in your private
+file. Set `rebuild` to false to measure just the stored copy.
+
+```json
+{
+  "experiment": "retrieval-baseline",
+  "population": ["00000001_alpha", "00000002_beta"],
+  "parameters": {"limit": 10, "cutoffs": [1, 5, 10], "rebuild": true},
+  "model": {
+    "name": "nomic-ai/nomic-embed-text-v1.5",
+    "revision": "e9b6763023c676ca8431644204f50c2b100d9aab"
+  }
+}
+```
+
+All three parameters are required. Use a limit from 1 to 100 and distinct
+positive integer cutoffs no greater than the limit. In `queries.json`, give each
+query a unique string ID, text of at most 32,768 characters, a type for grouping
+and one or more target IDs.
+Optional `sections` are nonnegative integer judgments. Scoring uses document IDs.
+Optional `filters` use the supported service retrieval fields. Omit unused fields.
+
+The service modes support `provenance.created_client`, `provenance.created_agent`,
+`provenance.last_modified_client` and `provenance.last_modified_agent`. These
+read only the document's own row. Validation refuses any non-null
+`provenance.created_by` or `provenance.last_modified_by` before opening the source
+connection or initializing PostgreSQL. This includes keys and display names. Production resolves
+those values using every document and link in the vault, including rows outside
+the copy. To restrict a search to an author, list that author's document IDs in
+`filters.document_ids`. An explicit null on either principal field still tests
+the document's own value.
+
+```json
+{"queries": [
+  {"id": "q1", "type": "topic", "text": "marsh",
+   "targets": ["00000001_alpha"], "sections": [0],
+   "filters": {"document_ids": ["00000001_alpha", "00000002_beta"]}}
+]}
+```
+
+Review and approve the new inputs, then run and verify as in §§4–5. Compare
+results with a production search using the same supported filters and selected documents.
+A partial population adds a document filter, which can change how many candidates
+the service fetches. A whole vault adds none. An explicit document list is
+intersected with the population. An empty intersection or any target outside
+the population excludes the query with `target_outside_population`.
+
+### Read the two baselines
+
+`stored` preserves the selected rows and vectors from one snapshot. `rebuilt`
+uses a separate database, clears old vectors and reconstructs passages and
+title embeddings from stored text. It retains the document visibility fields.
+It does not open source files or generate new abstracts. `not_redivided` marks
+cell evidence that kept its passages. `no_stored_configuration` means the
+rebuild used default selection limits. Production can instead use the vault's
+adapter settings. Rebuilt titles must fit the model input bound. Production
+also checks the document allowance, so a smaller custom token budget can
+leave a title without a vector even when the rebuild embeds it.
+
+In `queries.jsonl`, each scored query records the fixed recency instant and
+the ranked rows for each copy. Raw semantic search uses vector distance.
+Raw hybrid adds keyword ranking through reciprocal rank fusion. Raw modes
+accept `doc_type`, `lifecycle_status`, `project` and `document_ids`. Other filter
+fields, such as `tags`, make both raw modes inapplicable, recorded as JSON
+`null`. Service semantic and service hybrid call full discovery, including
+visibility, metadata and abstract boosts, recency and lifecycle ordering.
+Rows show the ID, score, heading, matched counts, title-only status and a
+digest of the excerpt. The title-only mark includes authored tag matches.
+A null count means the mode did not report it. A zero count indicates no
+match of that kind. Only raw rows carry a section index. Under `scores`,
+read the first relevant rank, reciprocal rank and success at each cutoff.
+A miss has null rank and zero reciprocal rank.
+
+`copies.json` records initial copy counts and server versions. With a rebuild,
+`documents` lists per-document marks and observed `differences`. Boundaries
+give passage index, section index and character length. Each copy counts
+unmatched passages separately. Vector values and PostgreSQL cosine distances
+are compared only for equal embedding inputs, paired in reading order.
+A null distance means cosine was undefined. A distance of zero can occur for
+unequal vectors. Vector presence, filter and indexing differences follow text
+offsets across passage splits. No selection history is inferred.
+
+Under `changes`, compare membership and relative order separately. Scores,
+counts, headings and section indices, excerpt digests and title-only status
+are compared for shared hits. `differences` names changed documents in either
+result. `outside_count` counts other documents with observed differences.
+When the result changes and this count is positive, `through_rank` flags a
+possible ranking effect. These observations alone cannot establish causation
+or determine which result is better.
