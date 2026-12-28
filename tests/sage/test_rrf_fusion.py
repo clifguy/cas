@@ -148,12 +148,12 @@ class _FixedContentStore(StubContentStore):
         self._bm25 = bm25
 
     async def search_semantic(  # noqa: ANN001
-        self, query_embedding, limit, filters=None, demoted_lifecycle_statuses=frozenset()
+        self, query_embedding, limit, filters=None, displacement=None
     ):
         return self._vector[:limit]
 
     async def search_bm25(  # noqa: ANN001
-        self, query, limit, filters=None, demoted_lifecycle_statuses=frozenset()
+        self, query, limit, filters=None, displacement=None
     ):
         return self._bm25[:limit]
 

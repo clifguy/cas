@@ -27,6 +27,7 @@ from pydantic import (
 )
 
 from sage.instrumentation.timing import TimingConfig
+from sage.models.displacement import Displacement
 from sage.models.edge_registry import AuxiliaryRegistry
 from sage.models.enums import SourceType
 from sage.models.schemas import VaultIdStr
@@ -889,6 +890,30 @@ class LifecycleConfig(BaseModel):
         }
         declared = {state.value for state in self.states}
         return frozenset(superseded | ({RELOCATED_STATE} & declared))
+
+    def displacement(self) -> Displacement:
+        """``displaced_states`` for every doc_type at once, as a search takes it.
+
+        A search ranks documents of many doc_types in one pass, so it needs the
+        per-doc_type reading rather than the vault-wide union, under which a
+        document resting in a state that displaces only another doc_type would
+        be ranked last.
+        """
+        shared = self.displaced_states(document_scope(None))
+        named = {
+            doc_type
+            for t in self.transitions
+            if t.action == "supersede"
+            for doc_type in t.doc_types or ()
+        }
+        return Displacement(
+            states=shared,
+            scoped=frozenset(
+                (doc_type, state)
+                for doc_type in named
+                for state in self.displaced_states(doc_type) - shared
+            ),
+        )
 
     def state_scope(self, value: str) -> list[str] | None:
         """The doc_types the state `value` is scoped to, or None if it applies to all.

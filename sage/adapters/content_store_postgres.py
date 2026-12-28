@@ -65,6 +65,7 @@ from sage.models.coverage import (
     canonical_configuration_hash,
 )
 from sage.models.discovery import EvidencePackage
+from sage.models.displacement import Displacement
 from sage.models.enums import (
     ABSTRACTION_UNDERWAY_STATUSES,
     TERMINAL_PIPELINE_STATUSES,
@@ -199,12 +200,26 @@ _SECTION_KEY = "coalesce(section_index, chunk_index)"
 def _displaced(alias: str = "") -> str:
     """Whether a row's document is displaced, as a ``SELECT`` expression.
 
-    Binds one parameter: the lifecycle states the caller demotes. A row with no
-    recorded state is not displaced, and must read as false rather than null,
-    because an ascending sort puts null after true.
+    Binds the parameters ``_displaced_params`` lists. A row with no recorded
+    state is not displaced, and must read as false rather than null, because an
+    ascending sort puts null after true.
     """
-    column = f"{alias}.lifecycle_status" if alias else "lifecycle_status"
-    return f"COALESCE({column} = ANY(%s::text[]), false)"
+    prefix = f"{alias}." if alias else ""
+    return (
+        f"COALESCE({prefix}lifecycle_status = ANY(%s::text[])"  # noqa: S608
+        f" OR ({prefix}doc_type, {prefix}lifecycle_status) IN"
+        " (SELECT * FROM unnest(%s::text[], %s::text[])), false)"
+    )
+
+
+def _displaced_params(displacement: Displacement) -> list[object]:
+    """The values one ``_displaced`` expression binds, in order."""
+    scoped = sorted(displacement.scoped)
+    return [
+        sorted(displacement.states),
+        [doc_type for doc_type, _ in scoped],
+        [state for _, state in scoped],
+    ]
 
 
 def _passage_rows_only(alias: str = "") -> str:
@@ -1871,7 +1886,7 @@ class PostgresContentStore(ContentStore):
         query_embedding: list[float],
         limit: int = 10,
         filters: dict[str, str | list[str]] | None = None,
-        demoted_lifecycle_statuses: frozenset[str] = frozenset(),
+        displacement: Displacement = Displacement(),
     ) -> list[SearchResult]:
         """Vector similarity search; score is ``1 - cosine_distance``.
 
@@ -1909,9 +1924,7 @@ class PostgresContentStore(ContentStore):
         with self._query_timer.measure(
             "search_semantic", params={"limit": limit, "filtered": bool(filters)}
         ):
-            sql, params = self._semantic_statement(
-                query_embedding, limit, filters, demoted_lifecycle_statuses
-            )
+            sql, params = self._semantic_statement(query_embedding, limit, filters, displacement)
             async with observed_context(
                 self._read_connection(),
                 "database.pool",
@@ -1927,7 +1940,7 @@ class PostgresContentStore(ContentStore):
         query_embedding: list[float],
         limit: int,
         filters: dict[str, str | list[str]] | None,
-        demoted_lifecycle_statuses: frozenset[str],
+        displacement: Displacement,
     ) -> tuple[str, list[object]]:
         """The exact document ranking behind ``search_semantic``, with its parameters.
 
@@ -1986,13 +1999,13 @@ class PostgresContentStore(ContentStore):
             " WHERE ctid = b.row_ref) c ON true"
             " ORDER BY d.displaced, d.distance, d.document_id"
         )
-        demoted = sorted(demoted_lifecycle_statuses)
+        displaced = _displaced_params(displacement)
         params: list[object] = [
             query_embedding,
-            demoted,
+            *displaced,
             *where_params,
             query_embedding,
-            demoted,
+            *displaced,
             *where_params,
             limit,
             limit,
@@ -2005,7 +2018,7 @@ class PostgresContentStore(ContentStore):
         query: str,
         limit: int = 10,
         filters: dict[str, str | list[str]] | None = None,
-        demoted_lifecycle_statuses: frozenset[str] = frozenset(),
+        displacement: Displacement = Displacement(),
     ) -> list[SearchResult]:
         """Keyword search scoped to the document (CAS-ADR-048).
 
@@ -2144,19 +2157,15 @@ class PostgresContentStore(ContentStore):
                 # Nothing to rank against, and nothing to intersect on: either
                 # every word was discarded, or the query asked only for
                 # absences, which the decomposition refuses.
-                return await self._search_bm25_within_chunk(
-                    query, limit, filters, demoted_lifecycle_statuses
-                )
+                return await self._search_bm25_within_chunk(query, limit, filters, displacement)
             if branches is None:
-                return await self._search_bm25_within_chunk(
-                    query, limit, filters, demoted_lifecycle_statuses
-                )
+                return await self._search_bm25_within_chunk(query, limit, filters, displacement)
             return await self._search_bm25_across_document(
                 branches,
                 _or_form(parse.terms),
                 limit,
                 filters,
-                demoted_lifecycle_statuses,
+                displacement,
                 folded,
             )
 
@@ -2200,7 +2209,7 @@ class PostgresContentStore(ContentStore):
         or_form: str,
         limit: int,
         filters: dict[str, str | list[str]] | None,
-        demoted_lifecycle_statuses: frozenset[str],
+        displacement: Displacement,
         folded: str | None = None,
     ) -> list[SearchResult]:
         """Resolve each operand across both surfaces, intersect, union, then rank.
@@ -2321,8 +2330,8 @@ class PostgresContentStore(ContentStore):
             " LEFT JOIN surf s USING (document_id)"
             " ORDER BY displaced, doc_score DESC, m.document_id LIMIT %s"
         )
-        demoted = sorted(demoted_lifecycle_statuses)
-        params += [*surface_params, demoted, demoted, or_form, or_form, or_form]
+        displaced = _displaced_params(displacement)
+        params += [*surface_params, *displaced, *displaced, or_form, or_form, or_form]
         params += [*where_params, limit]
         rows = await self._fetchall(sql, params)
         return [self._row_to_document_result(r) for r in rows]
@@ -2332,7 +2341,7 @@ class PostgresContentStore(ContentStore):
         query: str,
         limit: int,
         filters: dict[str, str | list[str]] | None,
-        demoted_lifecycle_statuses: frozenset[str],
+        displacement: Displacement,
     ) -> list[SearchResult]:
         """Evaluate the whole query against a single text unit.
 
@@ -2423,9 +2432,9 @@ class PostgresContentStore(ContentStore):
             # decorates.
             " ORDER BY displaced, doc_score DESC, m.document_id LIMIT %s"
         )
-        demoted = sorted(demoted_lifecycle_statuses)
-        params: list[object] = [demoted, query, *where_params]
-        params += [demoted, query, *where_params, limit]
+        displaced = _displaced_params(displacement)
+        params: list[object] = [*displaced, query, *where_params]
+        params += [*displaced, query, *where_params, limit]
         rows = await self._fetchall(sql, params)
         return [self._row_to_document_result(r) for r in rows]
 

@@ -34,6 +34,7 @@ from sage.adapters.interfaces import (
     Chunk,
     DocumentSurface,
 )
+from sage.models.displacement import Displacement
 from sage.storage.postgres.schema import EMBEDDING_DIM
 from sage.utils.rrf import rrf_fuse
 from tests.helpers.vector_indexes import LEGACY_VECTOR_INDEXES
@@ -785,7 +786,9 @@ async def test_search_semantic_never_reads_the_vector_index(index_bound_store):
     """
     store, pool = index_bound_store
     await store.index_chunks("d0", [_chunk("d0", content="zero", embedding=_emb(0))])
-    sql, params = store._semantic_statement(_emb(0), 5, None, frozenset({"archived"}))
+    sql, params = store._semantic_statement(
+        _emb(0), 5, None, Displacement(frozenset({"archived"}), frozenset({("memo", "shelved")}))
+    )
 
     async def plan(statement: str, args: list[object]) -> str:
         async with pool.connection() as conn:
@@ -4174,7 +4177,7 @@ async def test_record_identifiers_in_a_csv_passage_are_keyword_searchable(store,
 # Displaced documents and the document budget (CAS-ADR-062)
 # ---------------------------------------------------------------------------
 
-_DISPLACED = frozenset({"archived"})
+_DISPLACED = Displacement(frozenset({"archived"}))
 
 # Each reaches one of the three statements that cut a ranking at ``limit``.
 _BUDGETED_SEARCHES = [
@@ -4232,11 +4235,11 @@ async def test_displaced_documents_do_not_spend_the_document_budget(store, searc
         "precondition: the archived documents must win on relevance"
     )
 
-    kept = await search(store, limit=3, demoted_lifecycle_statuses=_DISPLACED)
+    kept = await search(store, limit=3, displacement=_DISPLACED)
     assert {r.document_id for r in kept} == current
     assert not any(r.is_displaced for r in kept)
 
-    filled = await search(store, limit=5, demoted_lifecycle_statuses=_DISPLACED)
+    filled = await search(store, limit=5, displacement=_DISPLACED)
     assert {r.document_id for r in filled[:3]} == current
     assert [(r.document_id, r.is_displaced) for r in filled[3:]] == [
         ("a_old_0", True),
@@ -4253,7 +4256,7 @@ async def test_a_search_of_displaced_documents_alone_ranks_them_by_relevance(sto
         store,
         limit=3,
         filters={"lifecycle_status": "archived"},
-        demoted_lifecycle_statuses=_DISPLACED,
+        displacement=_DISPLACED,
     )
 
     assert [r.document_id for r in rows] == ["a_old_0", "a_old_1", "a_old_2"]
@@ -4294,7 +4297,114 @@ async def test_displaced_passages_do_not_spend_the_passage_budget(store):
         )
     )
 
-    rows = await store.search_semantic(_emb(0), limit=2, demoted_lifecycle_statuses=_DISPLACED)
+    rows = await store.search_semantic(_emb(0), limit=2, displacement=_DISPLACED)
 
     [new] = [r for r in rows if r.document_id == "new"]
     assert (new.content, new.matched_chunk_count, new.matched_passage_count) == ("new 0", 2, 2)
+
+
+@pytest.mark.parametrize("on_surface", [False, True], ids=["passages", "surfaces"])
+@pytest.mark.parametrize("search", _BUDGETED_SEARCHES)
+async def test_a_state_displaces_only_the_doc_types_it_is_scoped_to(store, search, on_surface):
+    """A state displacing memos leaves a note, or a typeless document, in it alone.
+
+    Every document but the active one rests in `shelved`. Both memos outrank
+    the rest on relevance, the ids agreeing where a ranking ties.
+    """
+    rows = [
+        ("a_memo", "memo", "shelved"),
+        ("b_memo", "memo", "shelved"),
+        ("c_note", "note", "shelved"),
+        ("d_untyped", None, "shelved"),
+        ("e_memo", "memo", "active"),
+    ]
+    for n, (doc_id, doc_type, state) in enumerate(rows):
+        text = " ".join(["alphaword"] * (6 - n))
+        embedding = _graded_emb(0.9 - n * 0.1, 1 + n)
+        columns = {"doc_type": doc_type, "lifecycle_status": state}
+        if on_surface:
+            surface = DocumentSurface(doc_id, text, "", embedding, **columns)
+            await store.upsert_document_surface(surface)
+        else:
+            await store.index_chunks(
+                doc_id, [_chunk(doc_id, content=text, embedding=embedding, **columns)]
+            )
+    by_relevance = [r.document_id for r in await search(store, limit=3)]
+    assert by_relevance == ["a_memo", "b_memo", "c_note"], "precondition: memos must lead"
+
+    scoped = Displacement(scoped=frozenset({("memo", "shelved"), ("report", "active")}))
+    found = await search(store, limit=4, displacement=scoped)
+
+    assert [(r.document_id, r.is_displaced) for r in found] == [
+        ("c_note", False),
+        ("d_untyped", False),
+        ("e_memo", False),
+        ("a_memo", True),
+    ]
+
+
+@pytest.mark.parametrize("state_on", ["passage", "surface", "unembedded_surface", "far_passage"])
+async def test_the_stub_reads_displacement_from_the_rows_the_binding_does(store, state_on):
+    """Where a document's rows disagree on its state, both stores answer alike.
+
+    A document is displaced if any row the search measured is; a surface with
+    no embedding is not measured. Its nearest passage represents it whichever
+    passage holds the state.
+    """
+    from sage.adapters.stubs import StubContentStore
+
+    def state(name: str) -> str:
+        return "archived" if state_on == name else "active"
+
+    answers = []
+    for target in (store, StubContentStore()):
+        for doc_id, cosines in (("mixed", (0.9, 0.7)), ("plain", (0.6, 0.5))):
+            mixed = doc_id == "mixed"
+            chunks = [
+                _chunk(
+                    doc_id,
+                    content=f"{doc_id} {n}",
+                    chunk_index=n,
+                    embedding=_graded_emb(cos, 1 + n),
+                    lifecycle_status=state(where) if mixed else "active",
+                )
+                for n, (cos, where) in enumerate(
+                    zip(cosines, ("passage", "far_passage"), strict=True)
+                )
+            ]
+            await target.index_chunks(doc_id, chunks)
+        embedding = None if state_on == "unembedded_surface" else _graded_emb(0.3, 9)
+        surface_state = "archived" if "surface" in state_on else "active"
+        await target.upsert_document_surface(
+            DocumentSurface("mixed", "mixed", "", embedding, lifecycle_status=surface_state)
+        )
+        answers.append(
+            [
+                [
+                    (
+                        r.document_id,
+                        r.content,
+                        r.is_displaced,
+                        r.matched_chunk_count,
+                        r.matched_passage_count,
+                    )
+                    for r in await target.search_semantic(
+                        _emb(0), limit=limit, displacement=_DISPLACED
+                    )
+                ]
+                for limit in (1, 2, 3)
+            ]
+        )
+
+    binding, stub = answers
+    assert stub == binding
+    assert (binding[1][0][0] == "plain") == (state_on != "unembedded_surface")
+
+
+async def test_the_scope_probe_reaches_the_single_passage_path(store):
+    """The measurement script calls this binding's private path, so it must track it."""
+    from scripts.probe_alternation_scope import _before
+
+    await store.index_chunks("doc", [_chunk("doc", content="alphaword")])
+
+    assert [r.document_id for r in await _before(store, "alphaword or absentword")] == ["doc"]

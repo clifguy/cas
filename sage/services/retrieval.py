@@ -1776,7 +1776,7 @@ class RetrievalService:
                     request.query,
                     fetch_limit,
                     filters=content_filters,
-                    demoted_lifecycle_statuses=self._config.lifecycle.displaced_states(),
+                    displacement=self._config.lifecycle.displacement(),
                 )
             raw_count = len(results)
             searched = True
@@ -1937,7 +1937,7 @@ class RetrievalService:
                     query_embedding,
                     fetch_limit,
                     filters=content_filters,
-                    demoted_lifecycle_statuses=self._config.lifecycle.displaced_states(),
+                    displacement=self._config.lifecycle.displacement(),
                 )
 
         # Filter results: exclude failed-pipeline documents (BH-020)
@@ -1976,20 +1976,20 @@ class RetrievalService:
         """
         # Fetch more candidates than needed so RRF can re-rank
         fetch_limit = limit * 3
-        displaced = self._config.lifecycle.displaced_states()
+        displacement = self._config.lifecycle.displacement()
 
         async with self._content.processing_snapshot():
             vector_results = await self._content.search_semantic(
                 query_embedding,
                 fetch_limit,
                 filters=filters,
-                demoted_lifecycle_statuses=displaced,
+                displacement=displacement,
             )
             bm25_results = await self._content.search_bm25(
                 query_text,
                 fetch_limit,
                 filters=filters,
-                demoted_lifecycle_statuses=displaced,
+                displacement=displacement,
             )
 
         return rrf_fuse(vector_results, bm25_results, limit)

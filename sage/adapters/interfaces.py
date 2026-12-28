@@ -25,6 +25,7 @@ from sage.models.coverage import (
     ProcessingIdentity,
 )
 from sage.models.discovery import EvidencePackage
+from sage.models.displacement import Displacement
 from sage.models.enums import ResolutionPolicy
 from sage.models.graph_rows import EdgeQueryRow, LinkReadContext, OnConflict
 from sage.models.schemas import Document, Edge, EdgeDefinition, LinkRequest, StagingEdge
@@ -282,10 +283,9 @@ class SearchResult:
     render the same one -- and is ``None`` on a document-level row and wherever
     a binding does not report it.
 
-    ``is_displaced`` reports that the document's lifecycle state is one the
-    search was told to demote, so a later step that cuts the list can go on
-    keeping such a document last (CAS-ADR-062). A search told of none reports
-    ``False`` throughout.
+    ``is_displaced`` reports that the document is one the search was told is
+    displaced, so a later step that cuts the list can go on keeping it last
+    (CAS-ADR-062). A search told of none reports ``False`` throughout.
     """
 
     document_id: str
@@ -739,7 +739,7 @@ class ContentStore(ABC):
         query_embedding: list[float],
         limit: int = 10,
         filters: dict[str, str | list[str]] | None = None,
-        demoted_lifecycle_statuses: frozenset[str] = frozenset(),
+        displacement: Displacement = Displacement(),
     ) -> list[SearchResult]:
         """Vector similarity search.
 
@@ -757,13 +757,14 @@ class ContentStore(ABC):
         (IN clause). When provided, only chunks matching all predicates
         are searched.
 
-        demoted_lifecycle_statuses: the states whose documents are displaced.
-        They rank after every other document and their passages after every
-        other passage, before ``limit`` applies to either, so a displaced document
-        is returned only where too few others are eligible (CAS-ADR-062). Among
-        themselves they keep their order by similarity. The caller names the
-        states because they are the vault's declaration, which this port does
-        not read; with none named, similarity alone orders the answer.
+        displacement: which documents are displaced, by doc_type and lifecycle
+        state. They rank after every other document and their passages after
+        every other passage, before ``limit`` applies to either, so a displaced
+        document is returned only where too few others are eligible
+        (CAS-ADR-062). Among themselves they keep their order by similarity.
+        The caller supplies it because it is the vault's declaration, which this
+        port does not read; by default nothing is displaced and similarity alone
+        orders the answer.
         """
 
     @abstractmethod
@@ -796,7 +797,7 @@ class ContentStore(ABC):
         query: str,
         limit: int = 10,
         filters: dict[str, str | list[str]] | None = None,
-        demoted_lifecycle_statuses: frozenset[str] = frozenset(),
+        displacement: Displacement = Displacement(),
     ) -> list[SearchResult]:
         """Keyword search. The match unit is the document (CAS-ADR-048).
 
@@ -849,7 +850,7 @@ class ContentStore(ABC):
         two consistent, since a document whose terms are spread across chunks
         the filter does not select no longer carries them all.
 
-        demoted_lifecycle_statuses: as at ``search_semantic``. A displaced
+        displacement: as at ``search_semantic``. A displaced
         document ranks after every other match before ``limit`` applies.
         """
 

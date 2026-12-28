@@ -164,6 +164,7 @@ async def test_raw_semantic_mode_demotes_what_the_service_demotes():
 
     from sage.adapters.interfaces import Chunk
     from sage.adapters.stubs import SeededEmbeddingProvider, StubContentStore
+    from sage.models.displacement import Displacement
     from scripts.retrieval_evaluation.experiment import Mode
 
     provider, store = SeededEmbeddingProvider(), StubContentStore()
@@ -171,7 +172,7 @@ async def test_raw_semantic_mode_demotes_what_the_service_demotes():
     for doc_id, state, vector in (("old", "replaced", exact), ("new", "current", other)):
         chunk = Chunk(doc_id, "Section", doc_id, vector, 0, lifecycle_status=state)
         await store.index_chunks(doc_id, [chunk])
-    lifecycle = SimpleNamespace(displaced_states=lambda: frozenset({"replaced"}))
+    lifecycle = SimpleNamespace(displacement=lambda: Displacement(frozenset({"replaced"})))
     service = SimpleNamespace(
         _embedding=provider, _content=store, _config=SimpleNamespace(lifecycle=lifecycle)
     )

@@ -1703,8 +1703,8 @@ relying on search ranking.
 Every step that cuts the candidates before that sort -- each content-store
 search and the rank fusion -- also keeps displaced documents last, so they
 cannot use up the candidates. A displaced document is returned only when fewer
-other documents than `limit` are eligible. These steps resolve displacement for
-the vault as a whole; the final sort resolves it per doc_type.
+other documents than `limit` are eligible. These steps resolve displacement per
+doc_type, as the final sort does.
 
 **Precondition:** Doc A: `lifecycle_status="active"`, lower content score.
 Doc B: `lifecycle_status="archived"`, highest content score. Doc C:
@@ -1721,7 +1721,9 @@ than `limit` active candidates, a completed document whose text is the query.
   active candidates, rather than being cut at `limit`.
 - A chain head, active or completed, ranks above its archived predecessor.
 - A vault replacing the base vocabulary, or scoping supersession per doc_type,
-  gets the same ordering from its own declaration.
+  gets the same ordering from its own declaration. A document resting in a state
+  that displaces only another doc_type is returned on its relevance, however
+  many candidates there are.
 - Displaced documents that outnumber the candidate limit and outscore every
   current document leave the answer to the current ones, in each mode, with and
   without filters.

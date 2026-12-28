@@ -34,6 +34,7 @@ from sage.api.errors import (
     translate_validation_error,
 )
 from sage.config import VaultConfig
+from sage.models.displacement import Displacement
 from sage.models.enums import (
     EdgeType,
     FacetField,
@@ -2181,6 +2182,43 @@ async def test_bh_069_displaced_crowd_does_not_take_current_places(
     assert set(ids) <= current, "displaced documents took places current ones could fill"
 
 
+@pytest.mark.parametrize("only_arm", ["semantic", "keyword"])
+async def test_bh_069_each_hybrid_arm_keeps_displaced_documents_last(
+    graph_store, stub_content_store, seeded_embedding_provider, retrieval_service, only_arm
+):
+    """Each arm is the only one that can bring a current document forward.
+
+    No unrelated current document carries a query term, so the vector arm alone
+    reaches them. The one that does carry the terms sits behind more of them
+    than the vector arm fetches, so the keyword arm alone reaches it. An arm
+    that let the displaced crowd fill it would lose what only it can reach.
+    """
+    seed = (graph_store, stub_content_store, seeded_embedding_provider)
+    query = "humidity calibration"
+    for n in range(_CROWD):
+        doc = _make_doc(_id(f"arm_old_{n}"), lifecycle_status="archived")
+        await _seed(*seed, doc, query)
+    unrelated = 3 if only_arm == "semantic" else _CROWD
+    for n in range(unrelated):
+        await _seed(*seed, _make_doc(_id(f"arm_other_{n}")), f"unrelated ledger entry {n}")
+    match = _make_doc(_id("arm_match"))
+    if only_arm == "keyword":
+        await _seed(*seed, match, ["humidity ledger", "calibration ledger"])
+        [vector] = await seeded_embedding_provider.embed([query])
+        near = await stub_content_store.search_semantic(
+            vector, 30, displacement=Displacement(frozenset({"archived"}))
+        )
+        assert match.id not in {r.document_id for r in near}, "precondition: keyword arm only"
+
+    response = await retrieval_service.discover(
+        _tier_request(RetrievalMode.SEMANTIC, True, query, limit=2)
+    )
+
+    assert [h.document.lifecycle_status for h in response.results] == ["active", "active"]
+    if only_arm == "keyword":
+        assert match.id in {h.document.id for h in response.results}
+
+
 @pytest.mark.parametrize(("mode", "use_hybrid"), _TIER_MODES)
 async def test_bh_069_the_candidate_cut_reads_the_vaults_own_vocabulary(
     graph_store,
@@ -2266,6 +2304,42 @@ def _scoped_supersession_config(base: dict) -> dict:
         {"from_state": "active", "action": "shelve", "to_state": "shelved"}
     )
     return config
+
+
+@pytest.mark.parametrize(("mode", "use_hybrid"), _TIER_MODES)
+async def test_bh_069_the_candidate_cut_reads_displacement_per_doc_type(
+    graph_store,
+    stub_content_store,
+    seeded_embedding_provider,
+    minimal_vault_config_dict,
+    mode,
+    use_hybrid,
+):
+    """A note resting in `shelved` is a candidate where displaced memos are not.
+
+    The memos and the note share a state and a text, so only the doc_type tells
+    them apart. More active notes match, less well, than the cut keeps, so a cut
+    that demoted the resting note would not fetch it.
+    """
+    service = _service_for(
+        graph_store,
+        stub_content_store,
+        seeded_embedding_provider,
+        _scoped_supersession_config(minimal_vault_config_dict),
+    )
+    query = "humidity calibration"
+    weaker = ["humidity memorandum draft", "calibration appendix sheet"]
+    rows = [(f"scope_memo_{n}", "memo", "shelved", query) for n in range(_CROWD)]
+    rows += [(f"scope_note_{n}", "note", "active", weaker) for n in range(_CROWD)]
+    rows.append(("scope_resting", "note", "shelved", query))
+    for key, doc_type, state, text in rows:
+        doc = _make_doc(_id(key), doc_type=doc_type, lifecycle_status=state)
+        await _seed(graph_store, stub_content_store, seeded_embedding_provider, doc, text)
+
+    response = await service.discover(_tier_request(mode, use_hybrid, query, limit=2))
+
+    found = [(h.document.doc_type, h.document.lifecycle_status) for h in response.results]
+    assert found == [("note", "shelved"), ("note", "active")]
 
 
 async def test_bh_069_displacement_is_read_per_doc_type(

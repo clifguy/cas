@@ -81,7 +81,7 @@ class Mode(StrEnum):
             vector,
             limit,
             filters=filters,
-            demoted_lifecycle_statuses=service._config.lifecycle.displaced_states(),
+            displacement=service._config.lifecycle.displacement(),
         )
 
 
