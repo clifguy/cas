@@ -40,7 +40,15 @@ BUILD_CALLEE: Final[str] = "./.github/workflows/build-images.yml"
 # Directories the Dockerfiles copy whole. Application source changes on almost
 # every pull request; building for each of them is the cost this gating removes,
 # and the default-branch push covers them before any deploy.
-_CODE_DIRECTORIES: Final[frozenset[str]] = frozenset({"sage/", "app/", "app/backend/"})
+_CODE_DIRECTORIES: Final[frozenset[str]] = frozenset(
+    {
+        "sage/",
+        "app/",
+        "app/backend/",
+        "scripts/private_evaluation/",
+        "scripts/retrieval_evaluation/",
+    }
+)
 
 # Recipe files that are not COPY sources but decide what the image contains.
 _RECIPE_FILES: Final[tuple[str, ...]] = (

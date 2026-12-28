@@ -96,6 +96,9 @@ jobs:
       - name: Build and lint isolated performance Bicep
         run: az bicep build --file infra/performance.bicep --outfile "${RUNNER_TEMP}/performance.json"
 
+      - name: Build and lint private evaluation Bicep
+        run: az bicep build --file infra/evaluation.bicep --outfile "${RUNNER_TEMP}/evaluation.json"
+
   dispatch:
     if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest

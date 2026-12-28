@@ -11,7 +11,8 @@
 // Resource-group scoped (the Bicep default): the orchestrator deploys it with
 // scope: rg. The VNet carries two delegated subnets — one for the ACA
 // environment, one a managed Postgres Flexible Server integrates into for
-// private connectivity — so all address-space management stays in one place.
+// private connectivity — and one for private endpoints, so all address-space
+// management stays in one place.
 
 @description('Azure region for all foundation resources.')
 param location string
@@ -34,6 +35,9 @@ param acaInfraSubnetPrefix string = '10.20.0.0/23'
 @description('Prefix of the delegated subnet a managed Postgres Flexible Server integrates into.')
 param postgresSubnetPrefix string = '10.20.2.0/24'
 
+@description('Prefix of the subnet that holds private endpoints to other services.')
+param privateEndpointSubnetPrefix string = '10.20.3.0/27'
+
 @description('Log Analytics workspace retention in days.')
 param logAnalyticsRetentionDays int = 30
 
@@ -43,7 +47,9 @@ param acrSku string = 'Basic'
 // The virtual network. Subnets are declared inline so they are created as part
 // of the single VNet deployment — this avoids the concurrent-subnet-write
 // conflict that nested child subnets hit on a shared network. Subnet 0 is the
-// ACA infrastructure subnet; subnet 1 is the delegated Postgres subnet.
+// ACA infrastructure subnet; subnet 1 is the delegated Postgres subnet; subnet 2
+// holds private endpoints. A subnet declared anywhere else would be missing from
+// this list, and the next deployment of the network would try to remove it.
 resource vnet 'Microsoft.Network/virtualNetworks@2024-05-01' = {
   name: 'vnet-${environmentName}'
   location: location
@@ -81,6 +87,12 @@ resource vnet 'Microsoft.Network/virtualNetworks@2024-05-01' = {
               }
             }
           ]
+        }
+      }
+      {
+        name: 'private-endpoints'
+        properties: {
+          addressPrefix: privateEndpointSubnetPrefix
         }
       }
     ]

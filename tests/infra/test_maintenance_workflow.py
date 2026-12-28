@@ -50,6 +50,8 @@ _COMMANDS: Final[tuple[str, ...]] = (
     "reabstract",
     "source_baseline",
     "recompute",
+    "grant_evaluation_reader",
+    "revoke_evaluation_reader",
 )
 
 MODULE: Final[Path] = REPO_ROOT / "infra" / "modules" / "maintenance-job.bicep"
@@ -280,6 +282,15 @@ def test_only_resumable_arms_raise_the_retry_limit() -> None:
                 "SAGE_BASELINE_CONFIRM": "$CONFIRM",
                 "SAGE_BASELINE_APPLY": "$APPLY",
                 "SAGE_BASELINE_REASON": "$REASON",
+            },
+        ),
+        (
+            "grant_evaluation_reader|revoke_evaluation_reader",
+            {
+                "SAGE_EVALUATION_VAULT_ID": "$VAULT_ID",
+                "SAGE_EVALUATION_ROLE": "$TARGET",
+                "SAGE_EVALUATION_CONFIRM": "$CONFIRM",
+                "SAGE_EVALUATION_APPLY": "$APPLY",
             },
         ),
     ],

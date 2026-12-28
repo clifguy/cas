@@ -1032,3 +1032,43 @@ def test_pure_helpers_need_no_driver() -> None:
         cwd=str(REPO_ROOT),
     )
     assert proc.returncode == 0, f"clean-import check failed:\n{proc.stderr}"
+
+
+# ---------------------------------------------------------------------------
+# Optional evaluation reader
+# ---------------------------------------------------------------------------
+
+_READER_ROLE: Final[str] = "id-reader-prod"
+
+
+async def test_reader_is_enrolled_but_granted_nothing() -> None:
+    """An evaluation refuses a login that can create, so CREATE must not reach it."""
+    factory = _RecordingFactory()
+    await cb.bootstrap_cloud_postgres(
+        factory, database="sage", app_roles=[_SAGE_ROLE, _BFF_ROLE], reader_role=_READER_ROLE
+    )
+    assert _READER_ROLE in _create_principal_roles(factory.conn_for("postgres"))
+    statements = [s for conn in factory.opened for s in conn.sql]
+    assert any("GRANT" in s and _SAGE_ROLE in s for s in statements)
+    assert not [s for s in statements if _READER_ROLE in s]
+
+
+def test_config_reads_the_optional_reader_role() -> None:
+    assert cb._config_from_env(_bootstrap_env()).reader_role is None
+    assert cb._config_from_env({**_bootstrap_env(), "EVALUATION_DB_ROLE": ""}).reader_role is None
+    config = cb._config_from_env({**_bootstrap_env(), "EVALUATION_DB_ROLE": _READER_ROLE})
+    assert config.reader_role == _READER_ROLE
+    assert _READER_ROLE not in config.app_roles
+
+
+async def test_run_passes_the_reader_role(monkeypatch):
+    _patch_run_deferred(monkeypatch)
+    seen: dict[str, object] = {}
+
+    async def _bootstrap(connect, **kwargs):
+        seen.update(kwargs)
+        return ""
+
+    monkeypatch.setattr(cb, "bootstrap_cloud_postgres", _bootstrap)
+    await cb._run(env={**_bootstrap_env(), "EVALUATION_DB_ROLE": _READER_ROLE})
+    assert seen["reader_role"] == _READER_ROLE

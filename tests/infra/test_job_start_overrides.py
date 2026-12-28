@@ -48,6 +48,7 @@ _SHELL_SUFFIXES: Final[frozenset[str]] = frozenset({".yml", ".yaml", ".sh", ".ps
 EXPECTED_SITES: Final[dict[tuple[str, str], int]] = {
     (".github/workflows/infra.yml", "cli"): 1,
     (".github/workflows/maintenance.yml", "cli"): 1,
+    ("docs/process/hosted-evaluation.md", "cli"): 2,
     ("docs/process/postgres-entra-bootstrap.md", "cli"): 1,
     ("deploy/postgres-migration.py", "argv"): 3,
     ("deploy/postgres-restore-verify.py", "argv"): 1,

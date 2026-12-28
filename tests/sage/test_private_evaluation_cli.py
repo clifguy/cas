@@ -315,6 +315,31 @@ def _start(
     pytest.fail(f"the run never started: {process.communicate()}")
 
 
+def test_an_error_is_outlined_with_its_causes_and_without_messages() -> None:
+    def fail() -> None:
+        try:
+            raise KeyError("zz-first")
+        except KeyError as first:
+            raise ValueError("zz-second") from first
+
+    def fail_again() -> None:
+        try:
+            fail()
+        except ValueError:
+            raise RuntimeError("zz-third")  # noqa: B904 -- an implicit cause
+
+    with pytest.raises(RuntimeError) as caught:
+        fail_again()
+    outline = cli._outline(caught.value)
+    assert [e["type"] for e in outline] == [
+        "builtins.RuntimeError",
+        "builtins.ValueError",
+        "builtins.KeyError",
+    ]
+    assert all(e["at"] for e in outline)
+    assert "zz-" not in json.dumps(outline)
+
+
 @pytest.mark.parametrize("sent", [signal.SIGTERM, signal.SIGINT, signal.SIGHUP])
 def test_interruption_stops_the_server_and_is_recorded(work: Workspace, sent: int) -> None:
     process, folder = _start(work)
@@ -326,7 +351,9 @@ def test_interruption_stops_the_server_and_is_recorded(work: Workspace, sent: in
     with pytest.raises(ProcessLookupError):
         os.kill(pid, 0)
     assert not (folder / "pg").exists() and not (folder / "tmp").exists()
-    assert json.loads((folder / "failed.json").read_text())["outcome"] == "interrupted"
+    failed = json.loads((folder / "failed.json").read_text())
+    assert failed["outcome"] == "interrupted"
+    assert failed["error"][0]["type"].endswith(".Interrupted")
     work.assert_contained(subprocess.CompletedProcess([], 1, out, err))
 
 

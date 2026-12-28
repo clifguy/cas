@@ -241,7 +241,10 @@ def _expected_condition() -> str:
 
 
 def _production_templates() -> list[Path]:
+    # Deployed by an operator, never by the deploy identity this gate is about.
     trial_only = {
+        "evaluation.bicep",
+        "modules/evaluation-image-access.bicep",
         "performance.bicep",
         "modules/performance-access.bicep",
         "modules/performance-cleanup-access.bicep",

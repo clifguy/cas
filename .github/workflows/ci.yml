@@ -80,6 +80,7 @@ jobs:
               - 'uv.lock'
               - 'app/package.json'
               - 'app/package-lock.json'
+              - 'versions.json'
               - 'deploy/sage.config.container.yaml'
               - 'deploy/release_images.py'
               - 'deploy/install-trivy.sh'

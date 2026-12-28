@@ -159,14 +159,16 @@ The run's name is its directory under `runs/`. A finished run contains:
 | `manifest.json` | Source documents and hashes, software versions, the model's name and revision, digests, times |
 | `stack-config.yaml` | The SAGE configuration used during the run |
 | `complete.json` | A digest of every evidence file, written last |
-| `diagnostics.log` | Everything the run printed. Not covered by a digest |
+| `failed.json` | Only when a run did not finish: the outcome, the reason for a refusal, and the types and code locations of the errors, without their messages |
+| `diagnostics.log` | Everything the run printed. Not covered by a digest. A database error in it can quote a copied row |
 
 A run without a valid `complete.json` is not evidence. `verify` recomputes the
 digests. It detects damage and accidental edits. It does not detect someone who
 rewrites both the evidence and its record.
 
 Private evaluation refuses to run on a hosted CI runner, where logs and artifacts
-can be public.
+can be public. To evaluate a vault that only the hosting network can reach, see
+[Evaluating a hosted vault](hosted-evaluation.md).
 
 ## 6. Recover an interrupted run
 
