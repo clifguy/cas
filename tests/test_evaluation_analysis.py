@@ -3,8 +3,8 @@
 from itertools import product
 
 import pytest
-from scripts.private_evaluation.analysis import choose, compare, decide, measure
 
+from scripts.private_evaluation.analysis import choose, compare, decide, measure
 from scripts.retrieval_evaluation.experiment import Query, score
 
 
@@ -116,3 +116,33 @@ def test_unavailable_is_not_negative():
         "decision": "unavailable",
         "conditions": ["no_queries"],
     }
+
+
+def test_fractional_ranks_preserve_ties_and_margin():
+    def sample(rank):
+        return score(["x"] * (rank - 1) + ["hit"], Query("x", "rain", "weather", ["hit"]), [1])
+
+    result = choose(
+        {"a": "combined", "b": "combined"},
+        {"a": list(map(sample, [1, 3, 3])), "b": list(map(sample, [1, 2, 6]))},
+        "rr",
+    )
+    assert result["choice"]["combined"] == "a"
+    assert result["candidates"]["a"]["mean"] == result["candidates"]["b"]["mean"] == 5 / 9
+    for start, end, margin in [(1 / 5, 1 / 4, 0.05), (0, 1 / 9, 1 / 9)]:
+        pair = compare(dict(x=start, y=start), dict(x=end, y=end))
+        assert pair["difference"] == pair["low"] == pair["high"] == margin
+        assert decide(pair, [], 0, margin, 2)["decision"] == "adopt"
+
+
+def test_sampling_is_independent_of_mapping_order():
+    before = {str(i): int(i < 2) for i in range(12)}
+    after = {str(i): int(2 <= i < 10) for i in range(12)}
+    assert compare(before, after)["low"] == compare(dict(reversed(before.items())), after)["low"]
+
+
+def test_interpolation_inside_the_lower_tail():
+    # Of 10000 seeded draws, ordered means 250 and 251 are 23/135 and 43/252.
+    # The 2.5th percentile lies 39/40 of the way between them.
+    pair = compare(dict.fromkeys(range(1, 10), 0), {i: 1 / i for i in range(1, 10)})
+    assert pair["low"] == 25799 / 151200
