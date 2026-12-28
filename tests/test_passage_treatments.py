@@ -1,7 +1,6 @@
 from dataclasses import replace
 
 import pytest
-from scripts.private_evaluation.treatments import divide, parse_treatments, select
 
 from sage.adapters.content_store_postgres import PostgresContentStore
 from sage.adapters.interfaces import Chunk
@@ -9,6 +8,7 @@ from sage.adapters.stubs import SeededEmbeddingProvider
 from sage.services.document_surface import compose_document_surface
 from sage.services.selective_embedding import reindex_passages
 from sage.storage.postgres.graph_store import PostgresGraphStore
+from scripts.private_evaluation.treatments import divide, parse_treatments, select
 from tests.sage.conftest import pg_dsn, pg_pool, pg_schema  # noqa: F401
 from tests.sage.test_postgres_graph_store import _doc
 
@@ -123,6 +123,7 @@ def test_paragraph_minimum():
     assert parts(0, a + b + c + d) == [a, b, c, d]
     assert parts(3, a + b + c + d) == [a + b, c + d]
     assert parts(3, a + b + c + "red blue green\n\n" + d) == [a + b, c, "red blue green\n\n" + d]
+    assert parts(8, a + b) == [a + b]
     assert parts(8, "one two three four five six seven eight\n\nlast") == [
         "one two three four five six seven eight\n\n",
         "last",
@@ -196,6 +197,8 @@ def test_cell_text_is_what_is_embedded():
     ]
     units, _, _ = divide(P, arm(), rows)
     assert [u.embed_text for u in units] == ["blue sky", ""]
+    empty = [replace(c, content="", section_index=0) for c in rows]
+    assert [u.production_index for u in divide(P, arm(), empty)[0]] == [0, 1]
     for allowance in ("none", "production"):
         assert chosen(units, allowance) == {0}
 
@@ -209,7 +212,12 @@ async def test_selection_equals_production(pg_pool):  # noqa: F811
     ]
     config = {"selection": {"max_excerpts": 2}}
     await reindex_passages(store, P, doc, rows, configuration=config)
-    actual = {c.chunk_index for c in await store.get_all_chunks(doc.id) if c.embedding is not None}
+    async with pg_pool.connection() as conn:
+        cursor = await conn.execute(
+            "SELECT chunk_index FROM chunks WHERE document_id = %s AND embedding IS NOT NULL",
+            (doc.id,),
+        )
+        actual = {i for (i,) in await cursor.fetchall()}
     units, _, _ = divide(P, arm(kind="production", allowance="none"), rows)
     assert (
         select(
