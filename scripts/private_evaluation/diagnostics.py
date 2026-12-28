@@ -33,8 +33,13 @@ def _locations(chunks, text):
             offset += len(body)
 
 
-async def dilution(arms, provider, query, answer, filters):
-    """Locate an exact answer on the control and follow its spans across arms."""
+async def dilution(arms, provider, query, answer, filters, displacement):
+    """Locate an exact answer on the control and follow its spans across arms.
+
+    ``displacement`` is the vault's, as production search takes it. Those
+    documents rank last whatever their similarity (CAS-ADR-062), so a rival and
+    an answer that differ in it are ordered by that alone.
+    """
 
     def missing(reason):
         return {name: dict(diluted=None, reason=reason) for name in arms}
@@ -55,6 +60,7 @@ async def dilution(arms, provider, query, answer, filters):
         return missing("answer_too_long")
     vector, quote = await provider.embed([query.text, embedding_input(chunk.heading_path, text)])
     where, params = PostgresContentStore._build_where(raw)
+    displaced = displacement.covers(chunk.doc_type, chunk.lifecycle_status)
     results = {}
     for name, arm in arms.items():
         doc = arm.account["documents"][key]
@@ -64,7 +70,7 @@ async def dilution(arms, provider, query, answer, filters):
             if used and s == chunk.section_key and left < start + len(text) and right > start
         ]
         rows = await PostgresContentStore(arm.pool).search_semantic(
-            vector, len(query.targets) + 1, raw
+            vector, len(query.targets) + 1, raw, displacement
         )
         rival = next((r for r in rows if r.document_id not in query.targets), None)
         async with arm.pool.connection() as conn:
@@ -101,6 +107,8 @@ async def dilution(arms, provider, query, answer, filters):
         else:
 
             def wins(score):
+                if displaced != rival.is_displaced:
+                    return rival.is_displaced
                 return score > rival.score or (score == rival.score and first_id)
 
             result["diluted"] = wins(alone) and not wins(passage)
@@ -156,7 +164,7 @@ async def space(arm):
             await conn.set_autocommit(original)
 
 
-async def latency(arms, requests, limit):
+async def latency(arms, requests, limit, displacement):
     stores = [(name, PostgresContentStore(arm.pool)) for name, arm in arms.items()]
     times = {name: [] for name in arms}
     unavailable = []
@@ -169,7 +177,7 @@ async def latency(arms, requests, limit):
             for name, store in stores:
                 if run:
                     start = perf_counter()
-                await store.search_semantic(vector, limit, raw)
+                await store.search_semantic(vector, limit, raw, displacement)
                 if run:
                     times[name].append(perf_counter() - start)
             stores = stores[1:] + stores[:1]

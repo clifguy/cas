@@ -6,10 +6,12 @@ import sys
 from copy import deepcopy
 from dataclasses import replace
 from datetime import UTC, datetime
-from unittest.mock import patch
+from types import SimpleNamespace
+from unittest.mock import DEFAULT, AsyncMock, patch
 
 import pytest
 
+from sage.models.displacement import Displacement
 from scripts.private_evaluation import baseline, comparing, reporting, storage
 from scripts.private_evaluation import methodology as m
 from scripts.private_evaluation.__main__ import _evaluate
@@ -514,3 +516,19 @@ async def test_missing_coverage_cannot_override_earlier_rules(source):  # noqa: 
     assert few["arms"]["small"][RAW]["decision"] == dict(
         decision="further_study", conditions=["too_few_queries"]
     )
+
+
+async def test_the_diagnostics_rank_by_the_vaults_displacement():
+    rule = Displacement(states=frozenset({"old"}))
+    lifecycle = SimpleNamespace(displacement=lambda: rule)
+    config = SimpleNamespace(lifecycle=lifecycle)
+    arms = {"production": SimpleNamespace(service=SimpleNamespace(_config=config))}
+    names = ["lengths", "coverage", "cost", "space", "dilution", "latency"]
+    with patch.multiple(m.diagnostics, **{name: DEFAULT for name in names}) as fake:
+        fake["latency"].return_value = {}
+        query = SimpleNamespace(id="h1", text="pond")
+        await m._describe(
+            arms, AsyncMock(**{"embed.return_value": [[1.0]]}), [(query, {"text": "oak"}, {})], 3
+        )
+    assert fake["dilution"].call_args.args[-1] is rule
+    assert fake["latency"].call_args.args[-1] is rule

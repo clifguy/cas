@@ -5,6 +5,7 @@ from unittest.mock import patch
 import pytest
 
 from sage.adapters.content_store_postgres import PostgresContentStore
+from sage.models.displacement import Displacement
 from scripts.private_evaluation import diagnostics as d
 from scripts.private_evaluation.comparing import Arm
 from scripts.private_evaluation.indexing import account
@@ -13,6 +14,8 @@ from tests.sage.test_passage_indexing import A, B, C, Provider, arm, execute, te
 
 Q = Query("one", "needle", "tree", [A])
 ANSWER = dict(document_id=A, text="blue fir")
+NONE = Displacement()
+OLD = Displacement(states=frozenset({"old"}))
 EAST = [1.0] + [0.0] * 767
 
 
@@ -37,7 +40,7 @@ async def pair(template):  # noqa: F811
 
 
 async def test_dilution_by_arm(pair):
-    rows = await d.dilution(pair, Direction(), Q, ANSWER, {})
+    rows = await d.dilution(pair, Direction(), Q, ANSWER, {}, NONE)
     assert rows["production"] == dict(quote=1, passage=0, rival=pytest.approx(0.8), diluted=True)
     assert rows["fine"] == dict(quote=1, passage=1, rival=pytest.approx(0.8), diluted=False)
 
@@ -53,11 +56,11 @@ async def test_a_tie_with_the_rival_goes_to_the_lower_id(pair):
         query = Query("q", "needle", "tree", [target])
         quote = ANSWER if target == A else dict(document_id=B, text="red oak")
         filters = {"document_ids": [target, other]}
-        rows = await d.dilution(pair, Direction(), query, quote, filters)
+        rows = await d.dilution(pair, Direction(), query, quote, filters, NONE)
         assert rows["production"]["rival"] == 1
         assert rows["production"]["diluted"] is expected
         await execute(pool, "UPDATE chunks SET embedding=NULL WHERE document_id=%s", other)
-        rows = await d.dilution(pair, Direction(), query, quote, filters)
+        rows = await d.dilution(pair, Direction(), query, quote, filters, NONE)
         assert rows["production"]["rival"] == 1
         assert rows["production"]["diluted"] is expected
         await execute(
@@ -67,7 +70,7 @@ async def test_a_tie_with_the_rival_goes_to_the_lower_id(pair):
 
 async def test_dilution_unavailable(pair):
     async def missing(text, reason, provider=None):
-        rows = await d.dilution(pair, provider or Direction(), Q, dict(ANSWER, text=text), {})
+        rows = await d.dilution(pair, provider or Direction(), Q, dict(ANSWER, text=text), {}, NONE)
         expected = dict(diluted=None, reason=reason)
         if reason == "answer_not_embedded":
             expected.update(quote=1, passage=None, rival=pytest.approx(0.8))
@@ -97,18 +100,18 @@ async def test_dilution_unavailable(pair):
 async def test_filters_that_cannot_apply_are_reported(pair):
     allowed = {"document_ids": [A, B]}
     blocked = {"tags": ["garden"]}
-    rows = await d.dilution(pair, Direction(), Q, ANSWER, blocked)
+    rows = await d.dilution(pair, Direction(), Q, ANSWER, blocked, NONE)
     assert rows["fine"] == dict(diluted=None, reason="filters_not_applicable")
-    rows = await d.dilution(pair, Direction(), Q, ANSWER, allowed)
+    rows = await d.dilution(pair, Direction(), Q, ANSWER, allowed, NONE)
     assert rows["production"]["rival"] == pytest.approx(0.6)
     with patch.object(PostgresContentStore, "search_semantic", autospec=True) as search:
-        result = await d.latency(pair, [(EAST, blocked), (EAST, allowed)], 2)
+        result = await d.latency(pair, [(EAST, blocked), (EAST, allowed)], 2, NONE)
         assert result["unavailable"] == [
             dict(index=0, seconds=None, reason="filters_not_applicable")
         ]
         assert search.call_count == 12
         for call in search.call_args_list:
-            assert call.args[1:] == (EAST, 2, {"document_id": [A, B]})
+            assert call.args[1:] == (EAST, 2, {"document_id": [A, B]}, NONE)
 
 
 async def trimmed(pair):
@@ -158,12 +161,12 @@ async def test_space_counts_rows_and_indexes(pair):
 
 
 async def test_latency_is_interleaved(pair):
-    assert (await d.latency(pair, [], 1))["seconds"]["fine"] == dict(
+    assert (await d.latency(pair, [], 1, NONE))["seconds"]["fine"] == dict(
         count=0, median=None, p95=None, reason="empty"
     )
     order = []
 
-    async def record(store, vec, limit, filters):
+    async def record(store, vec, limit, filters, displacement):
         order.append((store._pool, vec[0], clock.call_count))
 
     a, b = (item.pool for item in pair.values())
@@ -179,7 +182,7 @@ async def test_latency_is_interleaved(pair):
             ],
         ) as clock,
     ):
-        result = await d.latency(pair, [([1], {}), ([2], {})], 1)
+        result = await d.latency(pair, [([1], {}), ([2], {})], 1, NONE)
     assert [(pool, vec) for pool, vec, _ in order] == [
         (p, i) for i in (1, 2) for p in [a, b, b, a] * 3
     ]
@@ -193,10 +196,12 @@ async def test_latency_is_interleaved(pair):
 
 async def test_only_eligible_rows_can_compete(pair):
     for filters in [{"document_ids": [B]}, {"project": "elsewhere"}]:
-        row = (await d.dilution(pair, Direction(), Q, ANSWER, filters))["production"]
+        row = (await d.dilution(pair, Direction(), Q, ANSWER, filters, NONE))["production"]
         assert row["diluted"] is None and row["reason"] == "filters_not_applicable"
         assert row["quote"] == 1 and row["passage"] is None
-    row = (await d.dilution(pair, Direction(), Q, ANSWER, {"document_ids": [A]}))["production"]
+    row = (await d.dilution(pair, Direction(), Q, ANSWER, {"document_ids": [A]}, NONE))[
+        "production"
+    ]
     assert row == dict(quote=1, passage=0, rival=None, diluted=None, reason="no_rival")
 
 
@@ -220,7 +225,7 @@ async def test_undefined_distances_are_savable(pair):
                 A,
             )
             provider = Direction()
-        rows = await d.dilution(pair, provider, Q, ANSWER, {})
+        rows = await d.dilution(pair, provider, Q, ANSWER, {}, NONE)
         encode(rows)
         assert rows["production"]["diluted"] is None
         assert rows["production"]["reason"] == "undefined_similarity"
@@ -236,5 +241,40 @@ async def test_a_better_passage_outside_the_answer_does_not_count(pair):
         vector(1),
         A,
     )
-    row = (await d.dilution(pair, Direction(), Q, ANSWER, {}))["fine"]
+    row = (await d.dilution(pair, Direction(), Q, ANSWER, {}, NONE))["fine"]
     assert row["passage"] == 0 and row["diluted"] is True
+
+
+async def test_a_displaced_document_ranks_last(pair):
+    async def retire(*keys):
+        for item in pair.values():
+            for table in ("chunks", "document_surface"):
+                await execute(
+                    item.pool,
+                    f"UPDATE {table} SET lifecycle_status="  # noqa: S608
+                    "CASE WHEN document_id=ANY(%s) THEN 'old' ELSE 'current' END",
+                    list(keys),
+                )
+
+    async def measure(displacement):
+        rows = await d.dilution(pair, Direction(), Q, ANSWER, {}, displacement)
+        return rows["production"]
+
+    await retire(C)
+    near = await measure(NONE)
+    assert (near["rival"], near["diluted"]) == (pytest.approx(0.8), True)
+    current = await measure(OLD)
+    assert (current["rival"], current["diluted"]) == (pytest.approx(0.6), True)
+    await retire(B, C)
+    assert (await measure(OLD))["diluted"] is False
+    await retire(A)
+    assert (await measure(OLD))["diluted"] is False
+    await retire(A, B, C)
+    alike = await measure(OLD)
+    assert (alike["rival"], alike["diluted"]) == (pytest.approx(0.8), True)
+
+
+async def test_latency_times_the_search_production_runs(pair):
+    with patch.object(PostgresContentStore, "search_semantic", autospec=True) as search:
+        await d.latency(pair, [(EAST, {})], 2, OLD)
+    assert {call.args[4] for call in search.call_args_list} == {OLD}

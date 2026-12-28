@@ -203,16 +203,19 @@ async def _describe(arms, provider, requests, limit):
             cost=diagnostics.cost(arm),
             space=await diagnostics.space(arm),
         )
+    displacement = arms["production"].service._config.lifecycle.displacement()
     dilution = {}
     timed = []
     ids = []
     for query, answer, filters in requests:
         if answer:
-            dilution[query.id] = await diagnostics.dilution(arms, provider, query, answer, filters)
+            dilution[query.id] = await diagnostics.dilution(
+                arms, provider, query, answer, filters, displacement
+            )
         (vector,) = await provider.embed([query.text])
         timed.append((vector, filters))
         ids.append(query.id)
-    latency = await diagnostics.latency(arms, timed, limit)
+    latency = await diagnostics.latency(arms, timed, limit, displacement)
     latency["queries"] = ids
     return dict(indexes=indexes, dilution=dilution, latency=latency)
 
