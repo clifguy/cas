@@ -45,15 +45,45 @@ the new model the next time it is ingested or revised.
 Undated model ids follow updates only within their own generation, so the
 scheduled workflow
 [`abstraction-model-drift.yml`](../../.github/workflows/abstraction-model-drift.yml)
-runs `scripts.check_abstraction_model` daily. It fails when a Haiku newer than
-the pin exists, or when the pin no longer resolves (the Models API reports no
-retirement dates, so that is how a retired model shows). A failing run is the
-prompt to bump the pin.
+runs `scripts.check_abstraction_model` daily against Azure's model catalog for
+the deployment region. It fails when a newer Haiku is offered, when the pin is
+not offered, or when the pin's published retirement date is 60 days away or
+less. Only offers a Foundry deployment could use count: hosted on Azure, sold as
+Global Standard, and generally available. A failing run is the prompt to bump the
+pin. While the cloud profile still calls the publisher's own API, this catalog is
+a stand-in for it: the publisher can release or retire a model there on a
+different date, and the check does not see that.
 
-The check reads the Models API with a key held as the repository secret
-`ANTHROPIC_MODELS_API_KEY`, dedicated to this read and separate from the
-production abstraction key in Key Vault. Until that secret exists the run fails
-rather than skipping.
+#### The check's identity
+
+The check signs in as an Entra application of its own, federated to the GitHub
+environment `model-catalog`. It holds one custom role with one action, reading
+the regional model catalog, at subscription scope because the catalog is read
+there. It stores no secret, and the role lets it change nothing. The deploy
+identity is not used: it can change production, and it holds no right to read
+the catalog. Until this setup is done the scheduled run fails rather than
+skipping.
+
+Create the GitHub environment first, with the protections step 4 below
+describes, so the credential never trusts an unprotected one. Then create the
+identity and set the environment's variables:
+
+```bash
+REPO="$(gh repo view --json nameWithOwner -q .nameWithOwner)"
+SUBSCRIPTION_ID="$SUBSCRIPTION_ID" REPO="$REPO" deploy/bootstrap/model-catalog-identity.sh
+
+gh variable set AZURE_CLIENT_ID       --env model-catalog --body "<client id it printed>"
+gh variable set AZURE_TENANT_ID       --env model-catalog --body "$(az account show --query tenantId -o tsv)"
+gh variable set AZURE_SUBSCRIPTION_ID --env model-catalog --body "$SUBSCRIPTION_ID"
+gh variable set LOCATION              --env model-catalog --body "<region>"
+```
+
+`LOCATION` is the tenant's `location` deployment parameter. The script is safe
+to re-run. It refuses an application that carries any other credential, or any
+other role assignment that applies to this subscription, before it writes
+anything; it does not look at other subscriptions, directory roles or group
+memberships. Dispatch the workflow once: only a real run shows that the sign-in
+and the catalog read work.
 
 ## Deployment entry point
 

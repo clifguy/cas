@@ -1,18 +1,19 @@
 name: Abstraction model drift
 
 # Compares the cloud profile's hosted abstraction model, pinned once as the
-# `abstractionModel` default in infra/main.bicep, against the Anthropic Models
-# API, and fails when a newer Haiku exists or the pin no longer resolves. An
+# `abstractionModel` default in infra/main.bicep, against Azure's model catalog
+# for the deployment region. It fails when a newer Haiku is offered, when the
+# pin is not offered, or when the pin is within 60 days of retirement. An
 # undated model id follows updates only within its own generation, so without
 # this read a newer generation would never be noticed; with it, each move is a
 # deliberate one-line change. Divergence surfaces as a failing run rather than
 # as an issue, as in ruleset-drift.yml.
 #
-# The read needs an Anthropic API key, held as the repository secret
-# ANTHROPIC_MODELS_API_KEY and bound only to the step that runs the check. It
-# is a key dedicated to this read, not the production abstraction key. A
-# missing secret fails the run rather than skipping it, so an unprovisioned
-# check cannot report green. See docs/process/azure-deployment.md.
+# The job signs in through the `model-catalog` environment as an identity that
+# can read the model catalog and nothing else; no secret is stored. It never
+# binds a tenant's environment, whose identity can deploy. Until that
+# environment is set up the sign-in fails the run, so an unprovisioned check
+# cannot report green. See docs/process/azure-deployment.md.
 
 on:
   schedule:
@@ -58,6 +59,11 @@ jobs:
   compare:
     needs: versions
     runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: model-catalog
+    permissions:
+      contents: read
+      id-token: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -71,6 +77,17 @@ jobs:
           version: ${{ needs.versions.outputs.uv }}
           python-version: ${{ needs.versions.outputs.python }}
       - run: uv sync --locked
-      - run: .venv/bin/python -m scripts.check_abstraction_model
+      # The identity holds no right to read the subscription itself, so the
+      # sign-in must not require one to be listed; the check names it instead, and
+      # reads the catalog with a bare token rather than `az rest`, which would.
+      - uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          allow-no-subscriptions: true
+      - run: >-
+          .venv/bin/python -m scripts.check_abstraction_model
+          --subscription "$CATALOG_SUBSCRIPTION_ID" --location "$CATALOG_LOCATION"
         env:
-          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_MODELS_API_KEY }}
+          CATALOG_SUBSCRIPTION_ID: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+          CATALOG_LOCATION: ${{ vars.LOCATION }}
