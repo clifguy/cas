@@ -410,7 +410,7 @@ async def test_split_without_vectors_reports_both_differences(copies):
     ("statement", "field"),
     [
         ("SELECT 1", None),
-        ("UPDATE chunks SET chunk_index=4 WHERE chunk_index=0", "division"),
+        ("UPDATE chunks SET chunk_index=2 WHERE chunk_index=0", "division"),
         ("UPDATE chunks SET section_index=4 WHERE chunk_index=0", "division"),
         ("UPDATE chunks SET heading_path='Moss' WHERE chunk_index=0", "division"),
         ("UPDATE chunks SET content='dunes' WHERE chunk_index=0", "division"),
@@ -463,6 +463,9 @@ async def test_independent_differences(copies, statement, field, split):
     if field:
         expected.add(field)
     assert set(result["differences"]) == expected
+    if not split and ("SET heading_path=" in statement or "SET keyword_content=" in statement):
+        assert result["stored"]["unmatched"] == result["rebuilt"]["unmatched"] == 1
+        assert result["distances"] == [{"stored": 3, "rebuilt": 3, "distance": 0.0}]
     if field == "vector_differs":
         assert result["distances"][-1] == {"stored": 3, "rebuilt": 3, "distance": 0.0}
 
