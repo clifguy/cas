@@ -54,6 +54,7 @@ async def dilution(arms, provider, query, answer, filters):
     if not fits_embedding_input(provider, chunk.heading_path)(text):
         return missing("answer_too_long")
     vector, quote = await provider.embed([query.text, embedding_input(chunk.heading_path, text)])
+    where, params = PostgresContentStore._build_where(raw)
     results = {}
     for name, arm in arms.items():
         doc = arm.account["documents"][key]
@@ -68,10 +69,12 @@ async def dilution(arms, provider, query, answer, filters):
         rival = next((r for r in rows if r.document_id not in query.targets), None)
         async with arm.pool.connection() as conn:
             cursor = await conn.execute(
-                """
-                SELECT 1-(%s::vector <=> %s::vector),
-                1-min(embedding <=> %s::vector), %s::text < %s::text
-                FROM chunks WHERE document_id=%s AND chunk_index=ANY(%s)""",
+                f"""
+                SELECT nullif(1-(%s::vector <=> %s::vector),'NaN'::float8),
+                1-min(nullif(embedding <=> %s::vector,'NaN'::float8)),
+                %s::text < %s::text, count(*)
+                FROM chunks WHERE document_id=%s AND chunk_index=ANY(%s)
+                AND ({where or "TRUE"})""",  # noqa: S608 - bound values, fixed column allowlist
                 (
                     json.dumps(quote),
                     json.dumps(vector),
@@ -80,26 +83,26 @@ async def dilution(arms, provider, query, answer, filters):
                     rival.document_id if rival else None,
                     key,
                     indices,
+                    *params,
                 ),
             )
-            alone, passage, first_id = await cursor.fetchone()
-        if passage is None:
-            results[name] = dict(diluted=None, reason="answer_not_embedded")
+            alone, passage, first_id, eligible = await cursor.fetchone()
+        result = dict(
+            quote=alone, passage=passage, rival=rival.score if rival else None, diluted=None
+        )
+        if indices and not eligible:
+            result["reason"] = "filters_not_applicable"
+        elif passage is None or alone is None:
+            result["reason"] = "answer_not_embedded"
         elif rival is None:
-            results[name] = dict(
-                quote=alone, passage=passage, rival=None, diluted=False, reason="no_rival"
-            )
+            result["reason"] = "no_rival"
         else:
 
             def wins(score):
                 return score > rival.score or (score == rival.score and first_id)
 
-            results[name] = dict(
-                quote=alone,
-                passage=passage,
-                rival=rival.score,
-                diluted=wins(alone) and not wins(passage),
-            )
+            result["diluted"] = wins(alone) and not wins(passage)
+        results[name] = result
     return results
 
 

@@ -61,7 +61,10 @@ async def test_a_tie_with_the_rival_goes_to_the_lower_id(pair):
 async def test_dilution_unavailable(pair):
     async def missing(text, reason, provider=None):
         rows = await d.dilution(pair, provider or Direction(), Q, dict(ANSWER, text=text), {})
-        assert rows["production"] == dict(diluted=None, reason=reason)
+        expected = dict(diluted=None, reason=reason)
+        if reason == "answer_not_embedded":
+            expected.update(quote=1, passage=None, rival=pytest.approx(0.8))
+        assert rows["production"] == expected
 
     await missing("maple", "answer_not_found")
     await missing("red oak", "answer_repeated")
