@@ -9,7 +9,9 @@ The software supplies the boundary. The measurement is an *experiment* registere
 in `scripts/private_evaluation/experiments.py`. The built-in `population-check`
 confirms that each query's expected documents belong to the selected population.
 It measures nothing else, and is the right first run. For ranked results use
-`retrieval-baseline` (§9).
+`retrieval-baseline` (§9) to compare stored and rebuilt copies,
+`passage-treatments` (§10) to compare alternative passage indexes, or
+`passage-comparison` (§11) to tune and judge them on separate queries.
 
 Every command has the form `python -m scripts.private_evaluation <command>`. A
 command prints one fixed sentence. It never prints a path, a setting or a result,
@@ -151,6 +153,9 @@ The run's name is its directory under `runs/`. A finished run contains:
 | `settings.json`, `queries.json`, `approval.json` | Exact copies of the inputs |
 | `queries.jsonl` | One outcome for each query: scored, or excluded with a reason |
 | `copies.json` | Initial copy counts and optional document differences for retrieval-baseline |
+| `treatments.json` | Copy counts, rebuild marks and index accounts for passage-treatments and passage-comparison |
+| `frozen.json` | Tuning scores, choices, rule and input digests for passage-comparison |
+| `results.json`, `report.md` | Held-out comparisons, recommendations and diagnostics for passage-comparison |
 | `manifest.json` | Source documents and hashes, software versions, the model's name and revision, digests, times |
 | `stack-config.yaml` | The SAGE configuration used during the run |
 | `complete.json` | A digest of every evidence file, written last |
@@ -191,7 +196,8 @@ computer clears them.
 ## 7. Add an experiment
 
 Write an asynchronous function and add it to `REGISTRY` under the name that settings
-will use. It receives a `RunContext`, reads through `context.source`, writes through
+will use. Register its input checks in `VALIDATORS` to run them before opening the source.
+The experiment receives a `RunContext`, reads through `context.source`, writes through
 `context.server`, and records exactly one outcome for each query in `context.log`.
 
 A vault configuration read from the source can name the live vault's directories.
@@ -309,3 +315,122 @@ result. `outside_count` counts other documents with observed differences.
 When the result changes and this count is positive, `through_rank` flags a
 possible ranking effect. These observations alone cannot establish causation
 or determine which result is better.
+
+## 10. Compare passage indexes
+
+Use the setup and query format in §9. Set `experiment` to `passage-treatments`
+and replace `parameters` with a comparison like this one.
+
+```json
+{
+  "limit": 10,
+  "cutoffs": [1, 5, 10],
+  "treatments": [
+    {"name":"short","kind":"smaller","tokens":128,"allowance":"production"},
+    {"name":"mixed","kind":"combined","paragraph_minimum":0,"cap":100,"allowance":"none"},
+    {"name":"all","kind":"production","allowance":"none"}
+  ]
+}
+```
+
+The control, `production`, is a fresh rebuild. Allow disk space for the rebuilt
+database and one complete copy per treatment, plus the extra rows and indexes.
+Give each treatment a unique name of 1–40 lowercase ASCII letters, digits or
+hyphens. The control name is reserved.
+
+- `smaller` replaces the passage vectors. `combined` keeps the original passages
+  in the selection alongside finer ones. The two sets share one allowance.
+  Choose either a positive `tokens` limit for body text or a `paragraph_minimum`
+  in tokens. Zero separates paragraphs. The heading still has to fit the model.
+  An optional positive `cap` spreads the retained finer units across a document
+  before selection. In a combined index the cap spares original passages.
+- The `production` kind keeps the original division and takes neither a cap nor
+  a size. It requires `allowance` of `none` so you can measure the effect of
+  lifting the budget alone. For the other kinds, choose `production` for the
+  usual selection or `none` to embed every visible input that fits.
+
+Keyword rows and titles stay fixed. This compares vector indexing only. It cannot
+predict the effect of changing keyword indexing too. Read `treatments.json` for
+copy counts, rebuild marks and each arm's settings, distinct inputs, token costs
+and coverage. Each unit lists its row index, section, start, exclusive end and
+whether it has a vector. Offsets count characters from the start of the section.
+Overlapping spans count once toward coverage. Crowded headings and explicit cell
+evidence preserve the original division.
+
+In `queries.jsonl`, compare ranks and scores for the same mode and query across
+arms. A raw mode that cannot apply the filters is null. Passage counts, section
+counts, headings, excerpts and the title-only mark can change even at the same
+rank and score because more passages compete for the same nearest places.
+
+## 11. Choose and judge a passage index
+
+Start small. Each treatment needs a full copy, and a run with the real
+embedding model can take much longer than these examples suggest. Only the
+owner can decide to benchmark real documents. Follow the private setup,
+approval, run and verification steps above. Use `passage-comparison` as
+the experiment and specify all six parameters. For example,
+
+```json
+{
+  "limit": 10,
+  "cutoffs": [1, 5, 10],
+  "treatments": [
+    {"name":"short","kind":"smaller","tokens":128,"allowance":"production"},
+    {"name":"wide","kind":"smaller","tokens":256,"allowance":"production"}
+  ],
+  "primary": {"mode":"raw-semantic","metric":"success@5","type":"topic"},
+  "margin": 0.05,
+  "minimum_queries": 20
+}
+```
+
+Use the treatment rules in §10. Choose one of `raw-semantic`, `raw-hybrid`,
+`service-semantic` or `service-hybrid`. Use `rr` for reciprocal rank or
+`success@k` for a hit within an approved cutoff k. Before looking at scores,
+decide what improvement would justify changing the index and what loss on
+another type or in character coverage you could tolerate. One margin applies
+to all three. It must be positive and at most one. On a success measure,
+0.05 means five percentage points. Set an integer minimum of at least two
+usable held-out queries per type, large enough to represent the range of
+questions you care about. A small group can leave a wide interval.
+
+Add a split to every query. Reserve independent questions for judgment.
+Include the primary type in both groups, keep identical text in one group,
+and use neutral query IDs, type labels and treatment names because they
+appear in the report. For example, two entries in the queries array could be
+
+```json
+[
+  {"id":"t1","type":"topic","split":"tuning","text":"Which tree grows here?","targets":["00000001_garden"]},
+  {"id":"h1","type":"topic","split":"held_out","text":"What shades the path?","targets":["00000001_garden"],"answer":{"document_id":"00000001_garden","text":"A red oak shades the path."}}
+]
+```
+
+An optional answer gives one target and an exact quotation for the dilution
+check. Supply enough additional held-out questions to meet the minimum.
+The run stops if either group lacks a usable primary score.
+
+The highest tuning mean wins within each kind. Approval order breaks ties.
+`frozen.json` records the choice, counts, means, rule, interval settings and
+approved input digests. The run checks that file before searching held-out
+questions on the rebuilt control and winners. Read `queries.jsonl` for each
+outcome and split, `results.json` for the calculations and `report.md` for the
+summary. Keep all of these private.
+
+Read the main recommendation for each winner first. Each interval uses
+10,000 paired resamples of whole queries. A primary group below the minimum
+requires further study. Otherwise retain the control if the upper bound falls below
+the margin or another sufficiently large type has an upper bound below the
+negative margin. Adopt only when the primary lower bound exceeds zero, every
+other approved type has enough queries and a lower bound at least as high as
+the negative margin, and the embedded share has fallen by at most the margin.
+If no document has body text, missing coverage blocks adoption but leaves
+score-based reasons to retain or study further in force. Other uncertain
+cases require further study. An unavailable comparison
+cannot establish a gain or loss. Check exclusions, inapplicable filters,
+gains and losses by ID, and storage and latency before acting.
+
+The other modes are exploratory. Multiple comparisons make chance wins
+more likely. This run holds keyword indexing fixed and times a local server.
+A second look at the same held-out questions is no longer a fresh test.
+A recommendation does not change production indexing.

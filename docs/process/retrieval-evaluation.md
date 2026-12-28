@@ -58,3 +58,6 @@ This checks scoring and sensitivity to passage division and mode. It cannot
 establish PostgreSQL text search, stemming, heading weight, title, tag or
 abstract boosts, recency or lifecycle order, real embedding quality or speed.
 The substring search reads passages and omits title surfaces.
+
+To tune a passage index and judge it on separate queries, see
+[Choose and judge a passage index](private-evaluation.md#11-choose-and-judge-a-passage-index).
