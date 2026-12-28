@@ -40,6 +40,22 @@ def _step(job: dict[str, Any], fragment: str) -> dict[str, Any]:
     return found[0]
 
 
+def test_the_servers_that_tests_start_match_the_service_container() -> None:
+    """Some tests start their own server from programs on the runner."""
+    job = _job(SHARD_JOB)
+    step = _step(job, "docker exec")
+    names = [s.get("name") for s in job["steps"]]
+    run = next(s for s in job["steps"] if "pytest" in s.get("run", ""))
+
+    assert names.index(step["name"]) < names.index(run["name"])
+    assert step["env"] == {
+        "CONTAINER": "${{ job.services.postgres.id }}",
+        "MAJOR": "${{ needs.versions.outputs.postgres_dev_major }}",
+    }
+    assert "postgresql-$MAJOR" in step["run"]
+    assert '/usr/lib/postgresql/$MAJOR/bin" >> "$GITHUB_PATH"' in step["run"]
+
+
 # --- The assignment ---------------------------------------------------------
 
 

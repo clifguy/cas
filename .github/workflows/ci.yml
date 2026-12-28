@@ -304,6 +304,25 @@ jobs:
         run: |
           .venv/bin/python -c "from sage.adapters.embedding_nomic import NomicEmbeddingProvider; NomicEmbeddingProvider()"
 
+      - name: Install the PostgreSQL server programs
+        # Some tests start their own server. The runner's PostgreSQL is another
+        # major and has no `vector` extension. The programs come from the
+        # PostgreSQL project's signed archive. The extension comes from the
+        # service container, so its release is the declared one: the archive
+        # moves its own package to each new release.
+        env:
+          CONTAINER: ${{ job.services.postgres.id }}
+          MAJOR: ${{ needs.versions.outputs.postgres_dev_major }}
+        run: |
+          set -euo pipefail
+          sudo mkdir -p /etc/postgresql-common/createcluster.d
+          echo "create_main_cluster = false" | sudo tee /etc/postgresql-common/createcluster.d/none.conf
+          sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
+          sudo apt-get install -y --no-install-recommends "postgresql-$MAJOR"
+          docker exec "$CONTAINER" sh -c "cd / && tar -cf - usr/lib/postgresql/$MAJOR/lib/vector.so usr/share/postgresql/$MAJOR/extension/vector*" \
+            | sudo tar -C / -xf -
+          echo "/usr/lib/postgresql/$MAJOR/bin" >> "$GITHUB_PATH"
+
       - name: Run pytest (this shard of the full suite)
         env:
           COVERAGE_FILE: .coverage.shard-${{ matrix.shard }}

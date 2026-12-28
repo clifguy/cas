@@ -36,6 +36,7 @@ from tests.helpers.private_evaluation import (
     queries,
     settings,
     short_directory,
+    vector_postgres_bin,
 )
 from tests.sage.test_private_evaluation_copying import ALPHA as A
 from tests.sage.test_private_evaluation_copying import BETA as B
@@ -174,17 +175,6 @@ async def production(pool, config, text, filters, instant):
     return expected
 
 
-def binaries():
-    folder = postgres_bin()
-    shared = subprocess.check_output(
-        [folder / "pg_config", "--sharedir"], timeout=10, text=True
-    ).strip()
-
-    if not (Path(shared) / "extension/vector.control").exists():
-        pytest.skip("disposable server lacks pgvector")
-    return str(folder)
-
-
 async def evidence(source, monkeypatch, approved, provider=None, population="all", params=PARAMS):
     from scripts.private_evaluation import baseline
 
@@ -197,7 +187,7 @@ async def evidence(source, monkeypatch, approved, provider=None, population="all
         model=MODEL,
         population=population,
         lifecycle_states=["active", "archived"],
-        postgres_bin=binaries(),
+        postgres_bin=str(vector_postgres_bin()),
     )
     with short_directory() as root:
         (root / "tmp").mkdir()
@@ -491,7 +481,7 @@ def test_the_run_is_complete_and_private(source):
                 model=MODEL,
                 parameters=PARAMS,
                 experiment="retrieval-baseline",
-                postgres_bin=binaries(),
+                postgres_bin=str(vector_postgres_bin()),
             ),
         )
         put(inputs / "queries.json", queries(dict(QUERY, text=SENTINELS["query"])))
