@@ -306,6 +306,7 @@ async def bootstrap_cloud_postgres(
     *,
     database: str,
     app_roles: tuple[str, ...] | list[str],
+    reader_role: str | None = None,
     extensions: tuple[str, ...] | list[str] = DEFAULT_EXTENSIONS,
     maintenance_database: str = MAINTENANCE_DATABASE,
     declared_pgvector: str | None = None,
@@ -329,6 +330,9 @@ async def bootstrap_cloud_postgres(
     is a no-op on an extension that is already current; if it fails, the error
     propagates and nothing after it runs.
 
+    ``reader_role`` is enrolled as a login and granted nothing. Reading a vault is
+    for the vault's owner to grant, one vault at a time.
+
     Returns the pgvector version report for the application database, compared
     with ``declared_pgvector``.
     """
@@ -338,6 +342,8 @@ async def bootstrap_cloud_postgres(
         for role in app_roles:
             await ensure_principal(admin_conn, role)
             await admin_conn.execute(grant_statement(database, role))
+        if reader_role is not None:
+            await ensure_principal(admin_conn, reader_role)
     # Extensions and their EXECUTE grants: against the application database itself
     # (both extensions and function grants are per-database, so they must run on a
     # connection to it).
@@ -378,6 +384,7 @@ class _JobConfig:
     extensions: tuple[str, ...]
     declared_pgvector: str | None = None
     update_pgvector: bool = False
+    reader_role: str | None = None
 
 
 def _update_switch(env: dict[str, str]) -> bool:
@@ -398,7 +405,8 @@ def _config_from_env(env: dict[str, str]) -> _JobConfig:
     arrive as environment variables. A missing required variable fails loud. The
     declared pgvector release is optional: without it the report still names the
     versions it reads. The extension-update switch is optional and off unless it is
-    exactly ``true``; an unrecognised value fails loud.
+    exactly ``true``; an unrecognised value fails loud. The evaluation reader's
+    login is optional.
     """
 
     def _required(key: str) -> str:
@@ -421,6 +429,7 @@ def _config_from_env(env: dict[str, str]) -> _JobConfig:
         extensions=extensions,
         declared_pgvector=env.get("PGVECTOR_DECLARED_RELEASE") or None,
         update_pgvector=_update_switch(env),
+        reader_role=env.get("EVALUATION_DB_ROLE") or None,
     )
 
 
@@ -466,6 +475,7 @@ async def _run(env: dict[str, str] | None = None) -> None:
             connect,
             database=cfg.database,
             app_roles=cfg.app_roles,
+            reader_role=cfg.reader_role,
             extensions=cfg.extensions,
             declared_pgvector=cfg.declared_pgvector,
             update_pgvector=cfg.update_pgvector,
@@ -480,6 +490,8 @@ async def _run(env: dict[str, str] | None = None) -> None:
             f"(principals via the {MAINTENANCE_DATABASE!r} maintenance database; "
             f"extensions: {', '.join(cfg.extensions)})"
         )
+        if cfg.reader_role:
+            print(f"evaluation reader enrolled with no grants: {cfg.reader_role}")
     finally:
         # Short-lived job: close the cached aio credential's aiohttp session at
         # shutdown so it does not surface unclosed-session warnings on exit.

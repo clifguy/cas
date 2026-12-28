@@ -24,6 +24,8 @@ name: maintenance
 #              target_extra. Confirm the vault id. Apply requires a reason.
 #   source_baseline: confirm the vault id. Leave target blank for verified copies
 #                    or use accept-changed with a reason. No automatic retries.
+#   grant_evaluation_reader, revoke_evaluation_reader: target is the login's name;
+#                   confirm retypes the vault id.
 #   reabstract:     target is the pipeline-status selector (comma-separated, or
 #                   `all`; blank selects failed + abstraction_skipped),
 #                   target_extra an optional cap on documents swept this run;
@@ -50,12 +52,14 @@ on:
           - reabstract
           - source_baseline
           - recompute
+          - grant_evaluation_reader
+          - revoke_evaluation_reader
       vault_id:
         description: Vault id the operation targets (e.g. cas_smoke).
         type: string
         required: true
       target:
-        description: 'Operation target: document id / chain head id / ingested-since timestamp / reabstract status selector / source_baseline accept-changed or blank / recompute types with optional before=YYYY-MM-DD. Reabstract re-dispatch: ''failed'' resumes (recovered documents drop out); ''all'' redoes.'
+        description: 'Operation target: document id / chain head id / ingested-since timestamp / reabstract status selector / source_baseline accept-changed or blank / recompute types with optional before=YYYY-MM-DD / evaluation reader login. Reabstract re-dispatch: ''failed'' resumes (recovered documents drop out); ''all'' redoes.'
         type: string
         required: false
         default: ''
@@ -65,7 +69,7 @@ on:
         required: false
         default: ''
       confirm:
-        description: 'Typed confirmation: retype the vault id (delete_vault/reabstract/source_baseline/recompute), the target id (purge_document/purge_chain), or the target count (purge_batch). For the destructive commands this confirms PERMANENT deletion.'
+        description: 'Typed confirmation: retype the vault id (delete_vault/reabstract/source_baseline/recompute/evaluation reader), the target id (purge_document/purge_chain), or the target count (purge_batch). For the destructive commands this confirms PERMANENT deletion.'
         type: string
         required: true
       confirm_length:
@@ -238,6 +242,13 @@ jobs:
                 "SAGE_BASELINE_CONFIRM=$CONFIRM"
                 "SAGE_BASELINE_APPLY=$APPLY"
                 "SAGE_BASELINE_REASON=$REASON"
+              ) ;;
+            grant_evaluation_reader|revoke_evaluation_reader)
+              ENV_VARS+=(
+                "SAGE_EVALUATION_VAULT_ID=$VAULT_ID"
+                "SAGE_EVALUATION_ROLE=$TARGET"
+                "SAGE_EVALUATION_CONFIRM=$CONFIRM"
+                "SAGE_EVALUATION_APPLY=$APPLY"
               ) ;;
             reabstract)
               RETRY_LIMIT=1

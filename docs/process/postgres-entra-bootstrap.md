@@ -50,6 +50,10 @@ az containerapp job execution list -g "$RG" -n "job-pg-bootstrap-${ENVIRONMENT_N
   --query '[0].properties.status' -o tsv
 ```
 
+To enrol the login of a [hosted evaluation](hosted-evaluation.md), set
+`EVALUATION_DB_ROLE` on the job before starting it. The job creates that login and
+grants it nothing.
+
 ## Least privilege
 
 The two application roles receive **`CONNECT, CREATE ON DATABASE` and nothing more**.

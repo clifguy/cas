@@ -166,7 +166,8 @@ digests. It detects damage and accidental edits. It does not detect someone who
 rewrites both the evidence and its record.
 
 Private evaluation refuses to run on a hosted CI runner, where logs and artifacts
-can be public.
+can be public. To evaluate a vault that only the hosting network can reach, see
+[Evaluating a hosted vault](hosted-evaluation.md).
 
 ## 6. Recover an interrupted run
 
