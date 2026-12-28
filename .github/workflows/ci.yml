@@ -319,8 +319,12 @@ jobs:
           echo "create_main_cluster = false" | sudo tee /etc/postgresql-common/createcluster.d/none.conf
           sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
           sudo apt-get install -y --no-install-recommends "postgresql-$MAJOR"
-          docker exec "$CONTAINER" sh -c "cd / && tar -cf - usr/lib/postgresql/$MAJOR/lib/vector.so usr/share/postgresql/$MAJOR/extension/vector*" \
-            | sudo tar -C / -xf -
+          library="usr/lib/postgresql/$MAJOR/lib/vector.so"
+          extension="usr/share/postgresql/$MAJOR/extension/vector*"
+          # The names are given on both sides: extraction runs as root, so it
+          # writes nothing else the container might send.
+          docker exec "$CONTAINER" sh -c "cd / && tar -cf - $library $extension" \
+            | sudo tar -C / -xf - --wildcards --no-wildcards-match-slash "$library" "$extension"
           echo "/usr/lib/postgresql/$MAJOR/bin" >> "$GITHUB_PATH"
 
       - name: Run pytest (this shard of the full suite)

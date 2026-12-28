@@ -409,6 +409,8 @@ async def test_an_outside_difference_alone_does_not_reach_the_ranking(source, po
     same = changes(rows, rows, outside)
     assert same["outside_count"] == 1 and same["through_rank"] is False
     assert changes(rows, rows[::-1], outside)["through_rank"] is True
+    unchanged = changes(rows, rows[::-1], {C: {"differences": []}})
+    assert unchanged["outside_count"] == 0 and unchanged["through_rank"] is False
 
 
 async def test_a_querys_own_documents_are_not_widened(source, pool, monkeypatch):
