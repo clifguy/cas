@@ -1,5 +1,5 @@
 # Request body for creating the hosted validation vault.
-# Vault configuration is stored in PostgreSQL (CAS-ADR-063). The SharePoint
+# Vault configuration is stored in PostgreSQL (CAS-ADR-064). The SharePoint
 # source store holds retained ingest files (CAS-ADR-043).
 #
 # The id is distinct from the `test` vault on a workstation or a CI runner:

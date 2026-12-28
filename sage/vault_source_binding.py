@@ -2,7 +2,7 @@
 
 The vault-source store retains and serves source files. The on-box target
 uses the filesystem and the managed deployment uses a tenant document store.
-Vault declarations are held in PostgreSQL (CAS-ADR-063).
+Vault declarations are held in PostgreSQL (CAS-ADR-064).
 
 :func:`build_stack_vault_source_store` is the dispatch between bindings.
 Mirroring the storage provisioner's dispatch contract, a test environment

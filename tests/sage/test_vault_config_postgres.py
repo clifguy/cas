@@ -1,4 +1,4 @@
-"""Persistence and serving guarantees for vault declarations (CAS-ADR-063)."""
+"""Persistence and serving guarantees for vault declarations (CAS-ADR-064)."""
 
 from __future__ import annotations
 

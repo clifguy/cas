@@ -361,11 +361,11 @@ KNOWN_TEST_REMOVALS: Final[dict[str, str]] = {
     },
     "tests/sage/test_tier3_unique_activation.py::"
     "test_create_vault_retries_a_build_that_failed_at_load": (
-        "Unique indexes are built once inside the creation transaction (CAS-ADR-063)"
+        "Unique indexes are built once inside the creation transaction (CAS-ADR-064)"
     ),
     **{
         "tests/infra/test_job_poll_budgets.py::"
-        + name: "The infrastructure workflow no longer polls conversion (CAS-ADR-063)"
+        + name: "The infrastructure workflow no longer polls conversion (CAS-ADR-064)"
         for name in (
             "test_budget_is_derived_from_the_replica_settings[infra.yml:deploy:convert]",
             "test_declared_replica_timeout_matches_the_module[infra.yml:deploy:convert]",
@@ -377,17 +377,17 @@ KNOWN_TEST_REMOVALS: Final[dict[str, str]] = {
     },
     **{
         "tests/app/test_edge_inference_identifier_mention.py::"
-        + name: "The workstation-only comparison read a retired configuration file (CAS-ADR-063)"
+        + name: "The workstation-only comparison read a retired configuration file (CAS-ADR-064)"
         for name in ("test_cas_vault_config_matches_canonical_patterns",)
     },
     **{
         "tests/infra/test_federated_signin_renewal.py::"
-        + name: "The one-time vault conversion was removed (CAS-ADR-063)"
+        + name: "The one-time vault conversion was removed (CAS-ADR-064)"
         for name in ("test_landing_conversion_poll_loop_renews_the_sign_in",)
     },
     **{
         "tests/infra/test_job_start_overrides.py::"
-        + name: "The infrastructure workflow no longer starts a conversion job (CAS-ADR-063)"
+        + name: "The infrastructure workflow no longer starts a conversion job (CAS-ADR-064)"
         for name in (
             (
                 "test_cli_and_argv_starts_carry_no_override[.github/workflows/infra.yml-"
@@ -397,7 +397,7 @@ KNOWN_TEST_REMOVALS: Final[dict[str, str]] = {
     },
     **{
         "tests/infra/test_landing_conversion.py::"
-        + name: "The one-time vault conversion was removed (CAS-ADR-063)"
+        + name: "The one-time vault conversion was removed (CAS-ADR-064)"
         for name in (
             "test_conversion_report_step_cannot_fail_the_deploy",
             "test_conversion_step_gates_the_update_and_deploy[deadline]",
@@ -427,7 +427,7 @@ KNOWN_TEST_REMOVALS: Final[dict[str, str]] = {
     ): "Conversion reporting was removed; maintenance failure coverage is retained",
     **{
         "tests/infra/test_recovery_images.py::"
-        + name: "Recovery dispatch dropped conversion parameters (CAS-ADR-063)"
+        + name: "Recovery dispatch dropped conversion parameters (CAS-ADR-064)"
         for name in (
             "test_dispatch_mode[--False-False--False--False-forward]",
             "test_dispatch_mode[15--False-False--False--False-None]",
@@ -440,7 +440,7 @@ KNOWN_TEST_REMOVALS: Final[dict[str, str]] = {
     },
     **{
         "tests/infra/test_recovery_images.py::"
-        + name: "The one-time vault conversion was removed (CAS-ADR-063)"
+        + name: "The one-time vault conversion was removed (CAS-ADR-064)"
         for name in (
             "test_dispatch_mode[--False-True-a,b-False--False-None]",
             "test_dispatch_mode[15-2-False-False-a-False--False-None]",
@@ -457,7 +457,7 @@ KNOWN_TEST_REMOVALS: Final[dict[str, str]] = {
     },
     **{
         "tests/infra/test_recovery_images.py::"
-        + name: "Recovery matrix case reindexed after landing removal (CAS-ADR-063)"
+        + name: "Recovery matrix case reindexed after landing removal (CAS-ADR-064)"
         for name in (
             "test_selected_mode_controls_eligibility_and_apply_inputs[bad-attempt-expected7]",
             "test_selected_mode_controls_eligibility_and_apply_inputs[branch-expected8]",
@@ -469,7 +469,7 @@ KNOWN_TEST_REMOVALS: Final[dict[str, str]] = {
     },
     **{
         "tests/infra/test_recovery_workflow.py::"
-        + name: "The one-time vault conversion was removed (CAS-ADR-063)"
+        + name: "The one-time vault conversion was removed (CAS-ADR-064)"
         for name in (
             "test_prepared_pair_in_preview_apply_and_jobs[landing-ok]",
             (
@@ -488,12 +488,12 @@ KNOWN_TEST_REMOVALS: Final[dict[str, str]] = {
     },
     **{
         "tests/sage/maintenance/test_cloud_job.py::"
-        + name: "The one-time vault conversion was removed (CAS-ADR-063)"
+        + name: "The one-time vault conversion was removed (CAS-ADR-064)"
         for name in ("test_routes_convert_vault_to_the_configuration_import_entrypoint",)
     },
     **{
         "tests/sage/test_cloud_test_vault_seed_config.py::"
-        + name: "Tenant bootstrap and its runbook no longer upload configuration (CAS-ADR-063)"
+        + name: "Tenant bootstrap and its runbook no longer upload configuration (CAS-ADR-064)"
         for name in (
             (
                 "test_every_occurrenc"
@@ -505,7 +505,7 @@ KNOWN_TEST_REMOVALS: Final[dict[str, str]] = {
     },
     **{
         "tests/sage/test_convert_all.py::"
-        + name: "The one-time vault conversion was removed (CAS-ADR-063)"
+        + name: "The one-time vault conversion was removed (CAS-ADR-064)"
         for name in (
             "test_convert_all_changes_nothing_when_any_vault_is_refused",
             "test_convert_all_converts_the_first_named_vaults_first",
@@ -587,7 +587,7 @@ KNOWN_TEST_REMOVALS: Final[dict[str, str]] = {
     },
     **{
         "tests/sage/test_vault_config_postgres.py::"
-        + name: "The one-time vault conversion was removed (CAS-ADR-063)"
+        + name: "The one-time vault conversion was removed (CAS-ADR-064)"
         for name in (
             "test_config_import_dry_run_changes_nothing",
             (
@@ -604,7 +604,7 @@ KNOWN_TEST_REMOVALS: Final[dict[str, str]] = {
     },
     **{
         "tests/sage/test_vault_source_document_store.py::"
-        + name: "Graph vault discovery was removed with the legacy reader (CAS-ADR-063)"
+        + name: "Graph vault discovery was removed with the legacy reader (CAS-ADR-064)"
         for name in ("test_vsb_ds_005_list_vault_ids_skips_folders_without_config",)
     },
     (

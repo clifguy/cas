@@ -786,7 +786,7 @@ def ddl_statements() -> list[str]:
 
 
 def vault_config_table_ddl(schema: str) -> str:
-    """Create the per-schema configuration row's table (CAS-ADR-063)."""
+    """Create the per-schema configuration row's table (CAS-ADR-064)."""
     refuse_reserved_schema(schema)
     return f"""
 CREATE TABLE IF NOT EXISTS "{schema}".vault_config (
