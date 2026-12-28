@@ -72,7 +72,7 @@ async def dilution(arms, provider, query, answer, filters):
                 f"""
                 SELECT nullif(1-(%s::vector <=> %s::vector),'NaN'::float8),
                 1-min(nullif(embedding <=> %s::vector,'NaN'::float8)),
-                %s::text < %s::text, count(*)
+                %s::text < %s::text, count(*), count(embedding)
                 FROM chunks WHERE document_id=%s AND chunk_index=ANY(%s)
                 AND ({where or "TRUE"})""",  # noqa: S608 - bound values, fixed column allowlist
                 (
@@ -86,14 +86,16 @@ async def dilution(arms, provider, query, answer, filters):
                     *params,
                 ),
             )
-            alone, passage, first_id, eligible = await cursor.fetchone()
+            alone, passage, first_id, eligible, embedded = await cursor.fetchone()
         result = dict(
             quote=alone, passage=passage, rival=rival.score if rival else None, diluted=None
         )
         if indices and not eligible:
             result["reason"] = "filters_not_applicable"
-        elif passage is None or alone is None:
+        elif not embedded:
             result["reason"] = "answer_not_embedded"
+        elif passage is None or alone is None:
+            result["reason"] = "undefined_similarity"
         elif rival is None:
             result["reason"] = "no_rival"
         else:
@@ -174,7 +176,12 @@ async def latency(arms, requests, limit):
     seconds = {
         name: dict(count=len(t), median=median(t), p95=quantiles(t, n=20, method="inclusive")[-1])
         if t
-        else None
+        else dict(
+            count=0,
+            median=None,
+            p95=None,
+            reason="filters_not_applicable" if unavailable else "empty",
+        )
         for name, t in times.items()
     }
     return dict(seconds=seconds, unavailable=unavailable)
