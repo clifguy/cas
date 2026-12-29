@@ -95,6 +95,7 @@ jobs:
               - 'tests/deploy/test_container_smoke.py'
               - 'tests/deploy/test_bff_container_smoke.py'
             embedding:
+              - '.github/workflows/build-images.yml'
               - 'Dockerfile'
               - 'uv.lock'
               - 'scripts/embedding_contention_trial.py'
@@ -105,6 +106,7 @@ jobs:
               - 'sage/services/selective_embedding.py'
               - 'sage/storage/postgres/**'
             scan:
+              - '.github/workflows/build-images.yml'
               - 'Dockerfile'
               - 'Dockerfile.bff'
               - '.trivyignore.yaml'

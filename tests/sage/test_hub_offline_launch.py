@@ -191,3 +191,9 @@ def test_launcher_module_imports_no_hub_client():
     )
     out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True)
     assert out.stdout.strip() == "[]"
+
+
+def test_the_cache_key_names_every_pinned_revision():
+    key = hub_cache.pinned_cache_key()
+    for name, revision in MODEL_REVISIONS.items():
+        assert f"{name.replace('/', '--')}-{revision}" in key

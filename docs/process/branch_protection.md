@@ -73,7 +73,7 @@ Unlike the backend jobs, `eslint`, `vitest` and `playwright-e2e` are **path-gate
 
 ### Prelude jobs and the skipped-check rule
 
-That last property — a skipped required check counts as satisfied — cuts both ways, and the surface it applies to has grown. `lint-imports` and `eslint` declare `needs: versions`, the prelude job that reads `versions.json` and `Dockerfile`'s uv line. A job whose dependency fails is *skipped*, not failed, so a `versions` failure would leave both required contexts reported as skipped and therefore satisfied.
+That last property — a skipped required check counts as satisfied — cuts both ways, and the surface it applies to has grown. `lint-imports`, `eslint`, `vitest` and `playwright-e2e` declare `needs: versions`, the prelude job that reads `versions.json` and `Dockerfile`'s uv line. A job whose dependency fails is *skipped*, not failed, so a `versions` failure would leave all of those required contexts reported as skipped and therefore satisfied.
 
 `test` depends on `versions` and on the `test-shard` jobs, and guards itself: it carries `if: always()`, so it runs even when they fail, are cancelled or are skipped, and its first step fails unless every shard succeeded. `tests/infra/test_ci_test_shards.py` holds both halves.
 
