@@ -244,8 +244,10 @@ narrower task limits.
    an applicable supported fallback (reselect and record it). CI does not run on `cohort/<slug>`; the gates below are
    the run's checks.
 8. Gates: follow the cohort procedure and docs/development/checks.md on a throwaway database.
-   If the verified grant, plan, briefs and ledger disagree, use the full suite. Never start
-   another slice with a failed check or pending review.
+   At launch and on resume, stop for missing launch records, unanswered decisions or
+   contradictions among the grant, decisions, plan, briefs and ledger. After a valid launch,
+   use the full suite if coverage or checkpoint evidence is uncertain. Never start another
+   slice with a failed check or pending review.
    <full per slice | T-0904 trial pairs and full checkpoints, including the repair slice>.
    <affected and adjacent tests, repository-wide gates, ruff, pre-commit, lint-imports,
    `uv lock --check`, the release classifier against the slice base, app lint/build/test when

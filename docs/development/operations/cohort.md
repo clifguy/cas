@@ -258,8 +258,11 @@ the run has no network access, first copy the populated default into it, since t
 embedding model and the package caches. Configuration directories, such as the GitHub CLI's, are
 not caches and stay where they are.
 
-**Run synchronously.** Allow focused verification only when the verified grant, plan,
-briefs and ledger agree on the trial pair. Otherwise use the full suite. Verify the
+**Run synchronously.** At launch and on resume, stop if a required launch record is
+missing, a decision is unanswered or the grant, decisions, plan, briefs and ledger
+contradict one another. Running more tests cannot resolve an authority conflict.
+After a valid launch, only the first slice of an agreed trial pair may use focused
+verification. Use the full suite for other slices or uncertain test coverage. Verify the
 worktree's locked environment and disposable database before testing. For every candidate
 follow [What to run locally](../checks.md#what-to-run-locally),
 including repository-wide tests and every applicable platform and path gate. Combine overlapping
@@ -274,7 +277,7 @@ tree. Reuse a passing result for identical content, environment and checks unles
 fresh run is required. A rebase with conflict resolution always requires a fresh full run.
 If scope expands, coverage is uncertain or a new dependency appears, run the full suite
 before proceeding. On resume check the ledger for the last passing tree and any pending
-checkpoint. Missing evidence requires a full run. Never count a failed, interrupted or
+checkpoint. Missing test evidence after a valid launch requires a full run. Never count a failed, interrupted or
 mixed-tree run. Resolve failures before continuing under the existing repair and halt rules.
 If a later check exposes a miss, record where it arose and how far it traveled. If coverage
 proved inadequate or recovery outweighs savings, use full checks for the rest of the cohort.
