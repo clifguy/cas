@@ -516,9 +516,9 @@ def test_entra_script_gates_public_client_on_group() -> None:
         for call in _gate_invocations(text)
     ), "entra script must gate the public MCP client's service principal on its default-access role"
     assert any(
-        '"${SAGE_SP_ID}"' in call and '"${SAGE_READER_ROLE_ID}"' in call
+        '"${SAGE_SP_ID}"' in call and '"${SAGE_READWRITE_ROLE_ID}"' in call
         for call in _gate_invocations(text)
-    ), "entra script must gate the SAGE resource service principal on the Sage.Reader role"
+    ), "entra script must gate the SAGE resource service principal on the Sage.ReadWrite role"
 
 
 def test_entra_script_emits_mcp_client_id_coordinate() -> None:
@@ -566,16 +566,8 @@ def _seed_directory() -> dict:
     }
 
 
-def _run_entra(
-    tmp_path: Path, state: dict, env: dict[str, str] | None = None, *, bare_ids: bool = False
-) -> tuple:
-    """Run the Entra bootstrap against ``state``; return (result, calls, final state).
-
-    ``state`` is persisted between runs in ``tmp_path``, so calling this twice
-    re-runs the bootstrap against the directory the first run left behind. The
-    scope and role ids are passed in the environment, as an operator following
-    the runbook does, unless ``bare_ids`` leaves the script to resolve them.
-    """
+def _entra_bin(tmp_path: Path) -> Path:
+    """A directory holding the fake ``az`` and a ``python3`` with a virtual clock."""
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir(parents=True, exist_ok=True)
     az = bin_dir / "az"
@@ -604,6 +596,20 @@ else:
 """
     )
     python.chmod(0o755)
+    return bin_dir
+
+
+def _run_entra(
+    tmp_path: Path, state: dict, env: dict[str, str] | None = None, *, bare_ids: bool = False
+) -> tuple:
+    """Run the Entra bootstrap against ``state``; return (result, calls, final state).
+
+    ``state`` is persisted between runs in ``tmp_path``, so calling this twice
+    re-runs the bootstrap against the directory the first run left behind. The
+    scope and role ids are passed in the environment, as an operator following
+    the runbook does, unless ``bare_ids`` leaves the script to resolve them.
+    """
+    bin_dir = _entra_bin(tmp_path)
     state_path = tmp_path / "state.json"
     state_path.write_text(json.dumps(state))
     calls_path = tmp_path / "calls.jsonl"
@@ -624,7 +630,7 @@ else:
             "MCP_CLIENT_REDIRECT_URI": "http://127.0.0.1/callback",
             "SAGE_PUBLIC_HOSTNAME": "sage.example.test",
             **({} if bare_ids else {"ACCESS_SCOPE_ID": ids["scope"]}),
-            **({} if bare_ids else {"SAGE_READER_ROLE_ID": ids["role"]}),
+            **({} if bare_ids else {"SAGE_READWRITE_ROLE_ID": ids["role"]}),
             **(env or {}),
         },
         capture_output=True,
@@ -745,7 +751,7 @@ def test_entra_bootstrap_gates_sage_resource_on_group(
     Azure CLI, which the bootstrap pre-authorizes, or any app a user consents
     to -- able to obtain a token for the SAGE audience. A run must leave the
     SAGE service principal requiring assignment, with the access group
-    assigned to the Sage.Reader role (the role it declares for users). On every
+    assigned to the Sage.ReadWrite role (the role it declares for users). On every
     gated principal the assignment lands before the requirement, so the gate
     never engages ahead of its allowlist.
     """
@@ -753,8 +759,8 @@ def test_entra_bootstrap_gates_sage_resource_on_group(
     assert result.returncode == 0, result.stderr
     sage_sp = _sp_of(state, _SAGE_APP)
     group = _group(state)
-    reader_role = next(
-        r["id"] for r in _app(state, _SAGE_APP)["appRoles"] if r["value"] == "Sage.Reader"
+    sage_role = next(
+        r["id"] for r in _app(state, _SAGE_APP)["appRoles"] if r["value"] == "Sage.ReadWrite"
     )
     assert sage_sp["appRoleAssignmentRequired"] is True, (
         "the SAGE resource service principal must require app-role assignment"
@@ -762,9 +768,9 @@ def test_entra_bootstrap_gates_sage_resource_on_group(
     assert any(
         a["resourceId"] == sage_sp["id"]
         and a["principalId"] == group["id"]
-        and a["appRoleId"] == reader_role
+        and a["appRoleId"] == sage_role
         for a in state["assignments"]
-    ), "the access group must be assigned to the SAGE resource's Sage.Reader role"
+    ), "the access group must be assigned to the SAGE resource's Sage.ReadWrite role"
     for name in (_SAGE_APP, _BFF_APP, _MCP_APP):
         sp = _sp_of(state, name)
         assert sp["appRoleAssignmentRequired"] is True, f"{name} must require assignment"
@@ -802,14 +808,14 @@ def test_entra_bootstrap_assigns_the_intended_role_beside_another(
     """An assignment of the group to a different role does not count as the gate.
 
     On a tenant where the group already holds some other role on the SAGE
-    principal, the run must still assign it ``Sage.Reader``: the existence
+    principal, the run must still assign it ``Sage.ReadWrite``: the existence
     check matches the role as well as the principal and resource.
     """
     first, _, built = first_entra_run()
     assert first.returncode == 0, first.stderr
     sage_sp = _sp_of(built, _SAGE_APP)
-    reader_role = next(
-        r["id"] for r in _app(built, _SAGE_APP)["appRoles"] if r["value"] == "Sage.Reader"
+    sage_role = next(
+        r["id"] for r in _app(built, _SAGE_APP)["appRoles"] if r["value"] == "Sage.ReadWrite"
     )
     for assignment in built["assignments"]:
         if assignment["resourceId"] == sage_sp["id"]:
@@ -817,13 +823,13 @@ def test_entra_bootstrap_assigns_the_intended_role_beside_another(
     result, _, final = _run_entra(tmp_path, built)
     assert result.returncode == 0, result.stderr
     roles = [a["appRoleId"] for a in final["assignments"] if a["resourceId"] == sage_sp["id"]]
-    assert reader_role in roles, "the group must hold Sage.Reader on the SAGE principal"
+    assert sage_role in roles, "the group must hold Sage.ReadWrite on the SAGE principal"
 
 
-def test_entra_bootstrap_warns_without_application_reader(
+def test_entra_bootstrap_warns_without_application_holder(
     tmp_path: Path, first_entra_run: Callable[..., tuple]
 ) -> None:
-    """The run reports when no application principal holds Sage.Reader.
+    """The run reports when no application principal holds Sage.ReadWrite.
 
     Requiring assignment on the resource stops an application without the
     role from obtaining a token, so a tenant whose deploy identity was never
@@ -833,11 +839,11 @@ def test_entra_bootstrap_warns_without_application_reader(
     """
     first, _, built = first_entra_run()
     assert first.returncode == 0, first.stderr
-    assert "no application principal holds Sage.Reader" in first.stderr
+    assert "no application principal holds Sage.ReadWrite" in first.stderr
 
     sage_sp = _sp_of(built, _SAGE_APP)
-    reader_role = next(
-        r["id"] for r in _app(built, _SAGE_APP)["appRoles"] if r["value"] == "Sage.Reader"
+    sage_role = next(
+        r["id"] for r in _app(built, _SAGE_APP)["appRoles"] if r["value"] == "Sage.ReadWrite"
     )
     application = {
         "id": str(uuid.uuid4()),
@@ -849,14 +855,14 @@ def test_entra_bootstrap_warns_without_application_reader(
     built["assignments"].append(application)
     other_role, _, built = _run_entra(tmp_path, built)
     assert other_role.returncode == 0, other_role.stderr
-    assert "no application principal holds Sage.Reader" in other_role.stderr, (
+    assert "no application principal holds Sage.ReadWrite" in other_role.stderr, (
         "an application holding some other role does not satisfy the check"
     )
 
-    next(a for a in built["assignments"] if a["id"] == application["id"])["appRoleId"] = reader_role
+    next(a for a in built["assignments"] if a["id"] == application["id"])["appRoleId"] = sage_role
     granted, _, _ = _run_entra(tmp_path, built)
     assert granted.returncode == 0, granted.stderr
-    assert "no application principal holds Sage.Reader" not in granted.stderr
+    assert "no application principal holds Sage.ReadWrite" not in granted.stderr
 
 
 def test_entra_bootstrap_rerun_keeps_scope_and_role_ids(
@@ -865,7 +871,7 @@ def test_entra_bootstrap_rerun_keeps_scope_and_role_ids(
     """A re-run without the ids in the environment keeps the live ones.
 
     The registration PATCH replaces the scope and role collections, so minting
-    fresh ids on a re-run would orphan the access group's Sage.Reader
+    fresh ids on a re-run would orphan the access group's Sage.ReadWrite
     assignment and every consent grant. The second run must reuse the ids the
     registration already carries, leaving the existing assignment valid.
     """
@@ -882,7 +888,271 @@ def test_entra_bootstrap_rerun_keeps_scope_and_role_ids(
     sage_sp = _sp_of(rerun, _SAGE_APP)
     assert [a["appRoleId"] for a in rerun["assignments"] if a["resourceId"] == sage_sp["id"]] == [
         role_id
-    ], "the group's Sage.Reader assignment must still name the live role"
+    ], "the group's Sage.ReadWrite assignment must still name the live role"
+
+
+_OLD_ROLE: Final[str] = "Sage.Reader"
+_NEW_ROLE: Final[str] = "Sage.ReadWrite"
+
+
+def _run_reconcile(
+    tmp_path: Path, state: dict, *args: str, env: dict[str, str] | None = None
+) -> tuple:
+    """Run ``entra-reconcile.py`` directly; return (result, calls, final state)."""
+    bin_dir = _entra_bin(tmp_path)
+    state_path, calls_path = tmp_path / "state.json", tmp_path / "calls.jsonl"
+    state_path.write_text(json.dumps(state))
+    calls_path.write_text("")
+    result = subprocess.run(
+        [str(bin_dir / "python3"), str(ENTRA.with_name("entra-reconcile.py")), *args],
+        env={
+            "PATH": f"{bin_dir}:{os.environ['PATH']}",
+            "HOME": str(tmp_path),
+            "AZURE_STATE": str(state_path),
+            "AZURE_CALLS": str(calls_path),
+            **(env or {}),
+        },
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    calls = [json.loads(line) for line in calls_path.read_text().splitlines()]
+    return result, calls, json.loads(state_path.read_text())
+
+
+def _run_rename(
+    tmp_path: Path, state: dict, old: str, new: str, *, sp_id: str | None = None
+) -> tuple:
+    """Rename the SAGE application's role, as the runbook does."""
+    app_id = _app(state, _SAGE_APP)["id"]
+    sp_id = sp_id or _sp_of(state, _SAGE_APP)["id"]
+    return _run_reconcile(tmp_path, state, "rename-role", app_id, sp_id, old, new)
+
+
+def _patches(calls: list[list[str]]) -> list[dict]:
+    return [
+        json.loads(c[c.index("--body") + 1])
+        for c in calls
+        if c[:1] == ["rest"] and c[c.index("--method") + 1] == "PATCH"
+    ]
+
+
+@pytest.fixture
+def unmigrated_tenant(first_entra_run: Callable[..., tuple]) -> dict:
+    """A tenant whose SAGE role still carries the retired name.
+
+    The group, the deploy identity and one other application hold the role, and
+    the registration also declares a role the bootstrap does not own.
+    """
+    first, _, state = first_entra_run()
+    assert first.returncode == 0, first.stderr
+    app, sage_sp = _app(state, _SAGE_APP), _sp_of(state, _SAGE_APP)
+    (role,) = app["appRoles"]
+    role.update(
+        value=_OLD_ROLE,
+        displayName=_OLD_ROLE,
+        description="Read across the SAGE REST and MCP surfaces.",
+        origin="Application",
+    )
+    app["appRoles"].append(
+        {
+            "id": str(uuid.uuid4()),
+            "value": "Other.Role",
+            "displayName": "Other",
+            "description": "Not owned by the bootstrap.",
+            "allowedMemberTypes": ["Application"],
+            "isEnabled": True,
+            "origin": "Application",
+        }
+    )
+    for _ in range(2):
+        state["assignments"].append(
+            {
+                "id": str(uuid.uuid4()),
+                "principalId": str(uuid.uuid4()),
+                "principalType": "ServicePrincipal",
+                "resourceId": sage_sp["id"],
+                "appRoleId": role["id"],
+            }
+        )
+    held = [a for a in state["assignments"] if a["appRoleId"] == role["id"]]
+    assert len(held) == 3, "the fixture must hold all three assignments"
+    return state
+
+
+def test_entra_bootstrap_first_run_declares_only_the_read_write_role(
+    first_entra_run: Callable[..., tuple],
+) -> None:
+    """A fresh tenant gets one role, named and described for what it grants."""
+    result, _, state = first_entra_run()
+    assert result.returncode == 0, result.stderr
+    (role,) = _app(state, _SAGE_APP)["appRoles"]
+    assert (role["value"], role["displayName"]) == (_NEW_ROLE, _NEW_ROLE)
+    assert role["isEnabled"] is True
+    for word in ("read", "write", "every vault", "maintenance"):
+        assert word in role["description"].lower(), role["description"]
+
+
+@pytest.mark.parametrize("both", [False, True], ids=["old-only", "both"])
+def test_entra_bootstrap_stops_on_the_retired_role(
+    tmp_path: Path, unmigrated_tenant: dict, both: bool
+) -> None:
+    """A tenant still declaring ``Sage.Reader`` is left for the rename procedure.
+
+    Adding the new role beside the old one would strand every assignment on the
+    old one, and renaming it here could issue a role the deployed backend does
+    not accept yet. The run stops with the scopes, roles and assignments as
+    they were, and says where the procedure is.
+    """
+    roles = _app(unmigrated_tenant, _SAGE_APP)["appRoles"]
+    if both:
+        roles.append({**roles[0], "id": str(uuid.uuid4()), "value": _NEW_ROLE})
+    before = deepcopy(unmigrated_tenant)
+    result, calls, final = _run_entra(tmp_path, unmigrated_tenant, bare_ids=True)
+    assert result.returncode != 0
+    assert _OLD_ROLE in result.stderr
+    pointer = re.search(r"Follow (\S+\.md), '([^']+)'", result.stderr)
+    assert pointer, "the refusal must name the runbook and its section"
+    runbook, heading = pointer.groups()
+    assert f"\n### {heading}\n" in (REPO_ROOT / runbook).read_text(), "the section must exist"
+    was, now = _app(before, _SAGE_APP), _app(final, _SAGE_APP)
+    assert (now["appRoles"], now["api"]) == (was["appRoles"], was["api"])
+    assert final["assignments"] == before["assignments"]
+    assert _patches(calls) == []
+
+
+def test_entra_role_rename_keeps_the_id_assignments_and_other_roles(
+    tmp_path: Path, unmigrated_tenant: dict
+) -> None:
+    """The rename changes the name and description of one role and nothing else.
+
+    A bootstrap run afterwards converges: the same roles, the same ids and the
+    same assignments, with no further application write.
+    """
+    unmigrated_tenant["sp_stale_roles"] = deepcopy(_app(unmigrated_tenant, _SAGE_APP)["appRoles"])
+    unmigrated_tenant["sp_stale_role_reads"] = 3
+    before = deepcopy(unmigrated_tenant)
+    old, other = _app(before, _SAGE_APP)["appRoles"]
+    result, calls, renamed = _run_rename(tmp_path, unmigrated_tenant, _OLD_ROLE, _NEW_ROLE)
+    assert result.returncode == 0, result.stderr
+    (body,) = _patches(calls)
+    assert set(body) == {"appRoles"}, "only the role collection may be written"
+    assert not any("origin" in r for r in body["appRoles"]), "origin is read-only in Graph"
+
+    role, kept = _app(renamed, _SAGE_APP)["appRoles"]
+    assert (role["id"], role["value"], role["displayName"]) == (old["id"], _NEW_ROLE, _NEW_ROLE)
+    assert "write" in role["description"].lower()
+    assert role["allowedMemberTypes"] == old["allowedMemberTypes"]
+    assert kept == {k: v for k, v in other.items() if k != "origin"}
+    assert renamed["assignments"] == before["assignments"]
+    assert _app(renamed, _SAGE_APP)["api"] == _app(before, _SAGE_APP)["api"]
+    assert renamed["sp_stale_role_reads"] == 0, (
+        "the run must wait until the service principal shows the new name"
+    )
+
+    again, calls, rerun = _run_entra(tmp_path, renamed, bare_ids=True)
+    assert again.returncode == 0, again.stderr
+    assert _app(rerun, _SAGE_APP)["appRoles"] == _app(renamed, _SAGE_APP)["appRoles"]
+    assert rerun["assignments"] == renamed["assignments"]
+    app_url = f"/applications/{_app(renamed, _SAGE_APP)['id']}"
+    assert _rest_calls(calls, "PATCH", app_url) == []
+
+
+def test_entra_role_rename_reverses_and_repeats(tmp_path: Path, unmigrated_tenant: dict) -> None:
+    """The same command rolls the rename back, and a repeat writes nothing."""
+    old_id = _app(unmigrated_tenant, _SAGE_APP)["appRoles"][0]["id"]
+    held = deepcopy(unmigrated_tenant["assignments"])
+    state = unmigrated_tenant
+    for old, new in ((_OLD_ROLE, _NEW_ROLE), (_NEW_ROLE, _OLD_ROLE)):
+        result, calls, state = _run_rename(tmp_path, state, old, new)
+        assert result.returncode == 0, result.stderr
+        assert len(_patches(calls)) == 1
+        role = _app(state, _SAGE_APP)["appRoles"][0]
+        assert (role["id"], role["value"], role["displayName"]) == (old_id, new, new)
+
+        repeat, calls, after = _run_rename(tmp_path, state, old, new)
+        assert repeat.returncode == 0, repeat.stderr
+        assert _patches(calls) == [], "a completed rename must not be written again"
+        assert after == state
+    assert state["assignments"] == held
+
+
+@pytest.mark.parametrize("present", ["both", "neither"])
+def test_entra_role_rename_refuses_an_ambiguous_registration(
+    tmp_path: Path, unmigrated_tenant: dict, present: str
+) -> None:
+    """With both roles declared, or neither, there is no one role to rename."""
+    app = _app(unmigrated_tenant, _SAGE_APP)
+    if present == "both":
+        app["appRoles"].append({**app["appRoles"][0], "id": str(uuid.uuid4()), "value": _NEW_ROLE})
+    else:
+        del app["appRoles"][0]
+    before = deepcopy(unmigrated_tenant)
+    result, calls, final = _run_rename(tmp_path, unmigrated_tenant, _OLD_ROLE, _NEW_ROLE)
+    assert result.returncode != 0
+    assert "exactly one of" in result.stderr, result.stderr
+    assert _patches(calls) == []
+    assert final == before
+
+
+@pytest.mark.parametrize(
+    ("old", "new"),
+    [("Other.Role", _NEW_ROLE), (_OLD_ROLE, "Other.Name"), (_OLD_ROLE, _OLD_ROLE)],
+)
+def test_entra_role_rename_accepts_only_the_two_names(
+    tmp_path: Path, unmigrated_tenant: dict, old: str, new: str
+) -> None:
+    """The command cannot rename an unrelated role or invent a new name."""
+    result, calls, _ = _run_rename(tmp_path, unmigrated_tenant, old, new)
+    assert result.returncode != 0
+    assert "rename-role accepts only" in result.stderr, result.stderr
+    assert calls == []
+
+
+def test_entra_role_rename_refuses_another_applications_principal(
+    tmp_path: Path, unmigrated_tenant: dict
+) -> None:
+    """The service principal must belong to the application being renamed."""
+    wrong = _sp_of(unmigrated_tenant, _BFF_APP)["id"]
+    result, calls, _ = _run_rename(tmp_path, unmigrated_tenant, _OLD_ROLE, _NEW_ROLE, sp_id=wrong)
+    assert result.returncode != 0
+    assert "does not belong" in result.stderr, result.stderr
+    assert _patches(calls) == []
+
+
+def test_entra_bootstrap_refuses_the_retired_role_id_variable(tmp_path: Path) -> None:
+    """``SAGE_READER_ROLE_ID`` is an error, never silently ignored.
+
+    An operator who still passes it expects that id to be used; ignoring it
+    could mint a different one.
+    """
+    result, calls, final = _run_entra(
+        tmp_path, _seed_directory(), {"SAGE_READER_ROLE_ID": str(uuid.uuid4())}
+    )
+    assert result.returncode != 0
+    assert "SAGE_READER_ROLE_ID" in result.stderr
+    assert "SAGE_READWRITE_ROLE_ID" in result.stderr
+    assert calls == []
+    assert final["apps"] == []
+
+
+def test_reconcile_helper_refuses_the_retired_role_id_variable(
+    tmp_path: Path, first_entra_run: Callable[..., tuple]
+) -> None:
+    """The runbook also calls the helper on its own, without the script's check."""
+    _, _, state = first_entra_run()
+    result, calls, _ = _run_reconcile(
+        tmp_path,
+        state,
+        "resource",
+        _app(state, _SAGE_APP)["id"],
+        _sp_of(state, _SAGE_APP)["id"],
+        str(uuid.uuid4()),
+        env={"SAGE_READER_ROLE_ID": str(uuid.uuid4())},
+    )
+    assert result.returncode != 0
+    assert "SAGE_READWRITE_ROLE_ID" in result.stderr, result.stderr
+    assert calls == []
 
 
 def test_entra_bootstrap_ignores_lookalike_display_names(tmp_path: Path) -> None:

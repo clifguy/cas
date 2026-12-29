@@ -1,21 +1,19 @@
-"""Structural and identity-hygiene gate for the deploy-identity Sage.Reader grant.
+"""Structural and identity-hygiene gate for the deploy-identity SAGE role grant.
 
 Locks the section of ``docs/process/azure-deployment.md`` that grants the
-GitHub-OIDC CI deploy service principal the least-privilege ``Sage.Reader``
-application role on the SAGE resource server. Without it the post-deploy
-preflight's v2 ``.default`` token clears the APIM edge (which validates only
-issuer + audience) but is rejected by the SAGE backend, which requires at least
-one configured role or scope -- a daemon principal carries the ``roles`` claim,
-never a delegated scope, so the read-only ``Sage.Reader`` role is the necessary
-and minimal grant (CAS-ADR-042).
+GitHub-OIDC CI deploy service principal the ``Sage.ReadWrite`` application role
+on the SAGE resource server. Without it the post-deploy preflight's v2
+``.default`` token clears the APIM edge (which validates only issuer + audience)
+but is rejected by the SAGE backend, which requires at least one configured role
+or scope -- a daemon principal carries the ``roles`` claim, never a delegated
+scope (CAS-ADR-042). SAGE has no narrower role, so the section must say that the
+identity can write, not present the grant as read-only.
 
-Modeled on ``test_sharepoint_vault_source_runbook.py`` -- the analogous gate for
-a least-privilege app-role grant runbook. These checks read the tracked runbook
-only; they need no Azure tooling and no live tenant, so they run in the ordinary
-Python test job alongside the other infra gates. The grant assertions are scoped
-to the grant subsection so they cannot pass coincidentally on the unrelated
-"least-privilege" sentence the runbook already carries for the subscription-scope
-role pair. Identity coordinates may never be hardcoded: the deploy and SAGE
+These checks read the tracked runbook only; they need no Azure tooling and no
+live tenant, so they run in the ordinary Python test job alongside the other
+infra gates. The grant assertions are scoped to the grant subsection so they
+cannot pass, or fail, on what the runbook says about the identity's Azure roles.
+Identity coordinates may never be hardcoded: the deploy and SAGE
 service-principal object ids and the role id are resolved at run time into shell
 variables.
 """
@@ -34,7 +32,7 @@ RUNBOOK: Final[Path] = REPO_ROOT / "docs" / "process" / "azure-deployment.md"
 # the text between this heading and the next same-or-higher-level heading, so a
 # match cannot be satisfied by the runbook's role-assignment step, which also
 # discusses what the deploy identity may reach.
-_GRANT_HEADING: Final[str] = "Grant the deploy identity read on SAGE"
+_GRANT_HEADING: Final[str] = "Grant the deploy identity access to SAGE"
 
 # A subscription / tenant / client / object id is a GUID; none may be hardcoded
 # into the runbook -- they arrive resolved into shell variables at run time.
@@ -70,9 +68,9 @@ def _grant_section() -> str:
     """Return the grant subsection text (its heading line to the next heading).
 
     Isolating the subsection is what makes the grant assertions
-    anti-coincidental: the runbook already says "least-privilege" elsewhere (for
-    the subscription-scope role pair), so an unscoped scan would pass on the
-    unmodified file. An empty string is returned when the heading is absent, so
+    anti-coincidental: the runbook says "least-privilege" elsewhere (for the
+    subscription-scope role pair), so an unscoped scan would fail on a correct
+    file. An empty string is returned when the heading is absent, so
     the callers' assertions fail loudly before the section exists.
     """
     text = _runbook_text()
@@ -94,8 +92,8 @@ def _grant_section() -> str:
     return "".join(lines[start:])
 
 
-def test_runbook_grants_deploy_identity_sage_reader() -> None:
-    """The runbook codifies the app-role grant of ``Sage.Reader`` to the deploy
+def test_runbook_grants_deploy_identity_the_sage_role() -> None:
+    """The runbook codifies the app-role grant of ``Sage.ReadWrite`` to the deploy
     identity, anchored on the command lines that perform it -- not prose. The
     grant is an ``az rest`` POST to the deploy SP's ``appRoleAssignments``, with
     the role id resolved by value and the assignment body carrying the
@@ -109,8 +107,8 @@ def test_runbook_grants_deploy_identity_sage_reader() -> None:
         "runbook must POST the grant to the deploy SP's appRoleAssignments endpoint "
         "(anchored on the --uri command line, not prose)"
     )
-    assert "appRoles[?value=='Sage.Reader']" in text, (
-        "runbook must resolve the Sage.Reader role id by value from the SAGE service "
+    assert "appRoles[?value=='Sage.ReadWrite']" in text, (
+        "runbook must resolve the Sage.ReadWrite role id by value from the SAGE service "
         "principal (a command-line anchor, not a prose mention of the role)"
     )
     for field in ("principalId", "resourceId", "appRoleId"):
@@ -119,25 +117,25 @@ def test_runbook_grants_deploy_identity_sage_reader() -> None:
         )
 
 
-def test_sage_reader_grant_is_least_privilege() -> None:
-    """The grant subsection states the least-privilege rationale on its own: the
-    read-only ``Sage.Reader`` role is the minimal grant the preflight read probe
-    needs. Scoped to the subsection so it cannot pass on the runbook's existing
-    "least-privilege" sentence about the subscription-scope role pair.
+def test_sage_role_grant_states_that_the_identity_can_write() -> None:
+    """The grant subsection says what the role allows, not only what CI uses.
+
+    The preflight only reads, but the role it needs admits writes to every
+    vault. A section calling the grant read-only or least-privilege would hide
+    that from the operator making it.
     """
-    section = _grant_section()
+    section = " ".join(_grant_section().split())
     assert section, f"runbook must contain a '### ... {_GRANT_HEADING}' subsection"
-    lowered = section.lower()
-    assert "least privilege" in lowered or "least-privilege" in lowered, (
-        "the grant subsection must state the grant is least-privilege"
+    assert "Sage.ReadWrite" in section, "the subsection must name the role it grants"
+    assert "read and write every vault" in section, (
+        "the subsection must state that the role admits writes to every vault"
     )
-    assert "read-only" in lowered, (
-        "the grant subsection must state Sage.Reader is the read-only / minimal role"
-    )
-    assert "Sage.Reader" in section, "the grant subsection must name the Sage.Reader role it grants"
+    assert "the preflight only reads" in section.lower()
+    for claim in ("read-only", "least-privilege", "least privilege", "no write"):
+        assert claim not in section.lower(), f"the subsection must not claim {claim!r}"
 
 
-def test_sage_reader_grant_resolves_coordinates_at_runtime() -> None:
+def test_sage_role_grant_resolves_coordinates_at_runtime() -> None:
     """No deploy/SAGE service-principal object id or role id is baked into the
     grant subsection -- every coordinate is resolved at run time into a shell
     variable. (Parallels the global infra-surface gate, scoped to this section.)
@@ -156,7 +154,7 @@ def test_sage_reader_grant_resolves_coordinates_at_runtime() -> None:
 
 def test_guid_regex_control() -> None:
     """Control for the negative GUID assert: the detector matches a real GUID and
-    rejects a non-GUID, so ``test_sage_reader_grant_resolves_coordinates_at_runtime``
+    rejects a non-GUID, so ``test_sage_role_grant_resolves_coordinates_at_runtime``
     cannot pass vacuously.
     """
     assert _GUID_RE.search("12345678-90ab-cdef-1234-567890abcdef")

@@ -53,7 +53,7 @@ def test_a2_enabled_block_round_trips_and_forbids_unknown_keys() -> None:
     assert cfg.auth.audience == "api://sage"
     # Defaults preserved.
     assert cfg.auth.required_scopes == ["Sage.Access"]
-    assert cfg.auth.required_roles == ["Sage.Reader"]
+    assert cfg.auth.required_roles == ["Sage.ReadWrite", "Sage.Reader"]
 
     with pytest.raises(ValidationError):
         SageCoreConfig.model_validate({"auth": {"enabled": True, "bogus": 1}})
@@ -73,3 +73,14 @@ def test_a3_schema_matches_model_on_auth_block() -> None:
     )
     with pytest.raises(jsonschema.ValidationError):
         jsonschema.validate({"auth": {"bogus": 1}}, schema)
+
+
+@pytest.mark.parametrize("field", ["required_scopes", "required_roles"])
+def test_a4_schema_and_model_publish_the_same_acceptance_defaults(field: str) -> None:
+    """The published default for what a token must carry is the one that runs.
+
+    An operator who leaves the setting out reads the accepted scopes and roles
+    from the schema, while the model decides what the deployment accepts.
+    """
+    published = _schema()["properties"]["auth"]["properties"][field]["default"]
+    assert published == getattr(StackAuthConfig(), field)

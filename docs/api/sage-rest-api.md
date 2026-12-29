@@ -64,7 +64,7 @@ per-deployment provisioning, and it is where integrations actually stall.
 **Headless service-to-service authentication is supported, but it is a
 per-deployment capability — check the deployment you are targeting.**
 
-`Sage.Reader` is declared with `allowedMemberTypes: ["User", "Application"]`, so
+`Sage.ReadWrite` is declared with `allowedMemberTypes: ["User", "Application"]`, so
 the role can be assigned to a service principal and the OAuth
 **client-credentials grant can produce an accepted token**. Ask the deployment's
 own authorization-server metadata rather than assuming:
@@ -91,7 +91,9 @@ Two things gate the second row, and neither is a code change on your side:
    from the same script, but an older deployment keeps whatever its last
    bootstrap wrote until it is re-run. If `grant_types_supported` omits
    `client_credentials`, this deployment is not there yet — ask its operator.
-2. **Your service principal must be granted the `Sage.Reader` app role.**
+2. **Your service principal must be granted the `Sage.ReadWrite` app role.**
+   The role admits reads and writes in every vault, maintenance operations
+   included; there is no read-only role to ask for instead.
    Admitting application principals to the role does not assign it to anyone.
    This is a per-principal, per-deployment grant, exactly like the group
    membership an interactive user needs (§1.3). Without it, the
@@ -120,7 +122,7 @@ get wrong anyway:
 
 Access is provisioned by membership in a single group per deployment
 (`cas-sage-users` by default). The SAGE application sets
-`appRoleAssignmentRequired: true`, and the group is assigned to its `Sage.Reader`
+`appRoleAssignmentRequired: true`, and the group is assigned to its `Sage.ReadWrite`
 role. So Entra issues a token for the SAGE audience only to a member,
 whichever client asks for it: the CAS web client, the MCP connector, Azure CLI
 (`az account get-access-token`), or your own application. Because each
@@ -134,8 +136,13 @@ assigned to the application). **That error means you need a group assignment,
 not a code fix.** Ask the SAGE operator.
 
 The same holds for the machine path in §1.1. An application acting as itself
-gets a token only once its service principal holds the `Sage.Reader` app role;
+gets a token only once its service principal holds the `Sage.ReadWrite` app role;
 without that, the client-credentials request is refused.
+
+`Sage.ReadWrite` was formerly named `Sage.Reader`. A deployment that has not
+finished the rename may still issue the old name. Your client does not need to
+care: request `/.default` and present the token you are given, and do not test
+its `roles` claim. The deployment's `/openapi.json` lists the names it accepts.
 
 The `Sage.Access` scope is admin-consent-only. Use the deployment's own
 registered clients (the web client, the MCP connector via `POST /register`, or

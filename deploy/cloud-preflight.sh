@@ -609,7 +609,7 @@ check_edge_advertises_grant_types() {
   # acts and never attempts a grant the resource does not advertise, so an
   # unadvertised grant is indistinguishable from an unsupported one. The edge
   # honors two: authorization_code for the interactive browser flow, and
-  # client_credentials for machine callers bearing the Sage.Reader app role
+  # client_credentials for machine callers bearing the Sage.ReadWrite app role
   # (CAS-ADR-042). Each is asserted on its own rather than as one match over the
   # whole array, so dropping either -- while the document keeps 200ing and every
   # other edge check stays green -- is caught here instead of sliding through.

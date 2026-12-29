@@ -103,6 +103,7 @@ def test_bearer_description_names_the_deployment_scope_and_role() -> None:
     assert "Custom.Scope" in description
     assert "Custom.Role" in description
     assert "Sage.Access" not in description
+    assert "Sage.ReadWrite" not in description
     assert "Sage.Reader" not in description
 
 

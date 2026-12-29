@@ -1144,7 +1144,7 @@ def test_apim_edge_documents_advertise_offline_access() -> None:
 def test_apim_as_metadata_advertises_both_grants() -> None:
     """The authorization-server metadata advertises exactly the two grants the
     edge honors: ``authorization_code`` for the interactive browser flow and
-    ``client_credentials`` for machine callers bearing the ``Sage.Reader`` app
+    ``client_credentials`` for machine callers bearing the ``Sage.ReadWrite`` app
     role (CAS-ADR-042).
 
     A conformant OAuth client reads discovery before it acts and will not
@@ -1165,7 +1165,7 @@ def test_apim_as_metadata_advertises_both_grants() -> None:
     assert set(grants) == {"authorization_code", "client_credentials"}, (
         f"{AS_METADATA_OP_POLICY.name}: grant_types_supported must advertise exactly "
         "authorization_code (the interactive browser flow) and client_credentials "
-        f"(machine callers bearing the Sage.Reader app role), got {grants!r}"
+        f"(machine callers bearing the Sage.ReadWrite app role), got {grants!r}"
     )
     assert len(grants) == 2, (
         f"{AS_METADATA_OP_POLICY.name}: grant_types_supported must carry no duplicate "
@@ -1173,12 +1173,12 @@ def test_apim_as_metadata_advertises_both_grants() -> None:
     )
     # _set_body_json neutralises {{sage-resource-url}} to NV. The advertised scope
     # set is untouched by the grant change: the machine leg authorizes on the
-    # Sage.Reader *role*, not on a new scope, so a scopes_supported edit here
+    # Sage.ReadWrite *role*, not on a new scope, so a scopes_supported edit here
     # would be an unintended widening.
     assert body.get("scopes_supported") == ["NV/Sage.Access", "offline_access"], (
         f"{AS_METADATA_OP_POLICY.name}: scopes_supported must remain the host-qualified "
         "{{sage-resource-url}}/Sage.Access plus the bare OIDC offline_access -- the "
-        "client-credentials leg authorizes on the Sage.Reader role, not a new scope, "
+        "client-credentials leg authorizes on the Sage.ReadWrite role, not a new scope, "
         f"got {body.get('scopes_supported')!r}"
     )
 

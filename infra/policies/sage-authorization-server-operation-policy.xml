@@ -26,7 +26,7 @@
             advertise, so the machine-to-machine leg is unreachable while
             unadvertised even though the edge honors it: APIM's validate-jwt
             checks issuer and audience with no required-claims block, and the
-            backend authorizes on the delegated scope OR the Sage.Reader app
+            backend authorizes on the delegated scope OR the Sage.ReadWrite app
             role, which the resource registration admits for application
             principals. Both grants terminate at the issuer's real
             token_endpoint above; neither traverses this facade.
