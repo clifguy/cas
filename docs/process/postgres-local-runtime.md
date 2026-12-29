@@ -202,10 +202,12 @@ run that is terminated or killed, as a timeout does, cleans up nothing, and its
 private server keeps running. The next test session on the same machine reclaims:
 
 - **Private servers**, at once. A running test holds a lock on its directory, so
-  only a directory whose test has ended is touched. The server is stopped, its
-  shared memory released, and the directory removed.
-- **Roles**, on the same terms as databases: over an hour old, and holding no
-  privileges in any database.
+  only a directory whose test has ended is touched. The server is stopped, the
+  shared memory segment it started with released, and the directory removed. On
+  Linux, a server that was killed outright can also leave `/dev/shm/PostgreSQL.*`
+  files, which stay until a restart.
+- **Roles**, once their names show that they are over an hour old, if they hold no
+  privileges in any database. A role with no time in its name is left alone.
 
 A sweep that is itself interrupted is finished by the next one. If a directory
 cannot be reclaimed safely, it is kept, the tests continue, and a warning says
@@ -214,9 +216,14 @@ cannot be reclaimed safely, it is kept, the tests continue, and a warning says
 - *another process still uses it*: something from the killed run is still running.
   Let it finish, or stop that process, then run any test again.
 - *the server's shared memory is in use or could not be checked*: a child of the
-  server may still be writing. Find it with `ps -axww | grep postgres`, stop it, and
-  run any test again. Do not delete the directory first, because it holds the only
-  record of which shared memory was the server's.
+  server may still be writing. List the candidates with
+  `ps -axww -o pid,ppid,command | grep 'postgres:'`. A child whose server has died
+  has 1 in the second column and a command that starts with `postgres:`. Stop only
+  such a process, with `kill -QUIT <pid>`, then run any test again. Any other parent
+  means that its server is alive, and stopping a child of the live server restarts
+  that server. A command that shows `-D` is a server itself, so leave it alone. Do
+  not delete the directory first, because it holds the only record of which segment
+  was the server's.
 
 macOS allows only 32 shared memory segments (`sysctl kern.sysv.shmmni`), and every
 PostgreSQL server needs one to start, including the one that holds live data. List

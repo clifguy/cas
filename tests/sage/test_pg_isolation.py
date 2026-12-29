@@ -16,12 +16,15 @@ from __future__ import annotations
 
 import math
 import re
+import subprocess
+import sys
 import time
 
 import psycopg
 import pytest
 from psycopg.conninfo import conninfo_to_dict
 
+from tests.helpers import pg_isolation
 from tests.helpers.pg_isolation import (
     DISPOSABLE_DATABASE_PREFIX,
     ORPHAN_MIN_AGE_SECONDS,
@@ -33,6 +36,7 @@ from tests.helpers.pg_isolation import (
     sweep_orphan_databases,
     sweep_orphan_roles,
 )
+from tests.helpers.private_evaluation import ROOT, environment, invented_source
 
 # ---------------------------------------------------------------------------
 # A. Guard unit tests (no server)
@@ -296,6 +300,34 @@ def test_sweep_drops_only_old_unused_reader_roles(isolated_db):
             conn.execute(f'REVOKE USAGE ON SCHEMA public FROM "{granted}"')
             for role in roles:
                 conn.execute(f'DROP ROLE IF EXISTS "{role}"')
+
+
+def test_session_start_drops_an_abandoned_reader_role(isolated_db):
+    dsn = isolated_db.maintenance_dsn
+    role = derive_reader_role(now=time.time() - 2 * ORPHAN_MIN_AGE_SECONDS)
+    env = environment() | {"SAGE_TEST_PG_DSN": dsn}
+    with psycopg.connect(dsn, autocommit=True) as conn:
+        conn.execute(f'CREATE ROLE "{role}"')
+        try:
+            subprocess.run(
+                [sys.executable, "-m", "pytest", "-q", "-n", "0", "-p", "no:cacheprovider"]
+                + ["tests/sage/test_pg_isolation.py::test_guard_accepts_prefixed_throwaway"],
+                check=True,
+                capture_output=True,
+                cwd=ROOT,
+                env=env,
+                timeout=120,
+            )
+            found = conn.execute("SELECT 1 FROM pg_roles WHERE rolname = %s", (role,))
+            assert found.fetchone() is None
+        finally:
+            conn.execute(f'DROP ROLE IF EXISTS "{role}"')
+
+
+def test_reader_role_names_say_when_they_were_created(pg_dsn):
+    """Without that the sweep leaves them, and a killed run's stays for good."""
+    with invented_source(pg_dsn) as made:
+        assert pg_isolation._READER_ROLE_RE.match(made.role)
 
 
 # ---------------------------------------------------------------------------

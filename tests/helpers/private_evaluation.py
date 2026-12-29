@@ -14,6 +14,7 @@ import os
 import resource
 import shutil
 import signal
+import stat
 import subprocess
 import sys
 import tempfile
@@ -131,11 +132,13 @@ def sweep_abandoned_directories(base: Path = _TEMPORARY) -> list[Path]:
     """
     removed = []
     for folder in sorted(base.glob(_PREFIX + "*")):
-        if folder.is_symlink() or not folder.is_dir() or folder.stat().st_uid != os.getuid():
-            continue
         try:
+            found = folder.lstat()
+            if not stat.S_ISDIR(found.st_mode) or found.st_uid != os.getuid():
+                continue
             owner = os.open(folder / MARKER, os.O_RDWR | os.O_NOFOLLOW)
         except OSError:
+            # No marker, or its owner has just removed it.
             continue
         try:
             fcntl.flock(owner, fcntl.LOCK_EX | fcntl.LOCK_NB)

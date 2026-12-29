@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import fcntl
 import json
 import os
 import shutil
@@ -177,6 +178,52 @@ def test_marker_is_the_last_file_removed(base: Path, monkeypatch: pytest.MonkeyP
     assert seen == [[private_evaluation.MARKER]] and not folder.exists()
 
 
+def test_marker_is_locked_before_it_has_its_name(
+    base: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A sweep that finds a named marker unlocked takes the directory."""
+    refused = []
+    rename = Path.rename
+
+    def watched(path: Path, target: Path) -> Path:
+        with path.open() as other:
+            with pytest.raises(BlockingIOError):
+                fcntl.flock(other, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            refused.append(target.name)
+        return rename(path, target)
+
+    monkeypatch.setattr(Path, "rename", watched)
+    with short_directory(base):
+        pass
+    assert refused == [private_evaluation.MARKER]
+
+
+@pytest.mark.parametrize("moment", ["before it is examined", "before it is locked"])
+def test_directory_its_owner_removes_meanwhile_is_ignored(
+    base: Path, monkeypatch: pytest.MonkeyPatch, moment: str
+) -> None:
+    folder = base / "pe-finishing"
+    folder.mkdir()
+    (folder / private_evaluation.MARKER).touch()
+    lstat, flock = Path.lstat, fcntl.flock
+
+    def examined(path: Path) -> os.stat_result:
+        if path == folder and folder.exists():
+            shutil.rmtree(folder)
+        return lstat(path)
+
+    def locked(*args: Any) -> None:
+        shutil.rmtree(folder)
+        flock(*args)
+
+    if moment == "before it is examined":
+        monkeypatch.setattr(Path, "lstat", examined)
+    else:
+        monkeypatch.setattr(fcntl, "flock", locked)
+    assert quietly(base) == []
+    assert not folder.exists()
+
+
 def test_directory_named_by_a_running_process_is_kept(base: Path) -> None:
     folder = base / "pe-abandoned"
     folder.mkdir()
@@ -194,21 +241,21 @@ def test_directory_named_by_a_running_process_is_kept(base: Path) -> None:
 def test_refusal_keeps_the_directory_and_the_sweep_continues(
     base: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    for name in ("pe-a", "pe-b"):
+    for name in ("pe-kept-example", "pe-taken-example"):
         (base / name / "pg" / "data").mkdir(parents=True)
         (base / name / private_evaluation.MARKER).touch()
-    (base / "pe-a" / "pg" / "data" / "postmaster.pid").write_text("unreadable")
+    (base / "pe-kept-example" / "pg" / "data" / "postmaster.pid").write_text("unreadable")
     stop = storage.stop_abandoned
 
     def refuse(folder: Path) -> None:
-        if folder.parent.name == "pe-a":
+        if folder.parent.name == "pe-kept-example":
             raise storage.Refused(storage.Reason.SERVER_MEMORY)
         stop(folder)
 
     monkeypatch.setattr(storage, "stop_abandoned", refuse)
-    with pytest.warns(UserWarning, match="pe-a.*shared memory"):
-        assert sweep_abandoned_directories(base) == [base / "pe-b"]
-    assert (base / "pe-a" / "pg" / "data" / "postmaster.pid").exists()
+    with pytest.warns(UserWarning, match="pe-kept-example.*shared memory"):
+        assert sweep_abandoned_directories(base) == [base / "pe-taken-example"]
+    assert (base / "pe-kept-example" / "pg" / "data" / "postmaster.pid").exists()
 
 
 def test_unrecognized_directories_are_never_touched(base: Path) -> None:

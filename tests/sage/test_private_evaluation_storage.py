@@ -417,18 +417,20 @@ def test_recovery_stops_an_orphaned_server(run_directory: Path) -> None:
             server.wait()
 
 
+# Invented: no real segment has these ids, so a sweep that finds a record left by
+# a killed test cannot act on one.
 _MACOS = """IPC status from <running system> as of Tue Dec 29 13:30:16 2026
 T     ID     KEY        MODE       OWNER    GROUP NATTCH
 Shared Memory:
-m 131072 0x022718e7 --rw-------    owner    staff     10
-m  65538 0x35a767e8 --rw-------    owner    staff      0
+m 131071 0x0badc0de --rw-------    owner    staff     10
+m 196607 0x0badcafe --rw-------    owner    staff      0
 
 """
 _LINUX = """
 ------ Shared Memory Segments --------
 key        shmid      owner      perms      bytes      nattch     status
-0x022718e7 131072     owner      600        56         10
-0x35a767e8 65538      owner      600        56         0          dest
+0x0badc0de 131071     owner      600        56         10
+0x0badcafe 196607     owner      600        56         0          dest
 
 """
 
@@ -437,10 +439,10 @@ key        shmid      owner      perms      bytes      nattch     status
 @pytest.mark.parametrize(
     ("key", "segment", "expected"),
     [
-        (0x022718E7, 131072, 10),
-        (0x35A767E8, 65538, 0),
-        (0x35A767E8, 131072, None),  # the id was reused by another key
-        (0x35A767E8, 7, None),
+        (0x0BADC0DE, 131071, 10),
+        (0x0BADCAFE, 196607, 0),
+        (0x0BADCAFE, 131071, None),  # the id was reused by another key
+        (0x0BADCAFE, 65535, None),
     ],
 )
 def test_memory_is_matched_by_key_and_id(
@@ -455,7 +457,7 @@ def test_large_keys_and_ids_are_still_matched(
 ) -> None:
     """Both are signed: the record widens a negative one, and a listing shows its key as hex."""
     _crashed(run_directory / "pg", f"{2**64 - 0x65432110} {2**64 - 65000}")
-    listing = _MACOS.replace(" 65538 0x35a767e8", " -65000 0x9abcdef0")
+    listing = _MACOS.replace(" 196607 0x0badcafe", " -65000 0x9abcdef0")
     monkeypatch.setattr(storage, "_memory_listing", lambda: listing)
     recorded = storage.recorded_memory(run_directory / "pg")
     assert recorded == (-0x65432110, -65000)
@@ -484,7 +486,7 @@ def test_data_is_kept_while_its_memory_is_attached(
     run_directory: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A surviving child of a dead server can still be writing."""
-    record = _crashed(run_directory / "pg", "36116711    131072")
+    record = _crashed(run_directory / "pg", f"{0x0BADC0DE}    131071")
     released = []
     monkeypatch.setattr(storage, "_memory_listing", lambda: _MACOS)
     monkeypatch.setattr(storage, "_remove_memory", released.append)
@@ -498,23 +500,23 @@ def test_data_is_kept_while_its_memory_is_attached(
 def test_only_the_recorded_memory_is_released(
     run_directory: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    _crashed(run_directory / "pg", f"{0x35A767E8}     65538")
+    _crashed(run_directory / "pg", f"{0x0BADCAFE}     196607")
     listing, released = [_MACOS], []
 
     def remove(segment: int) -> None:
         released.append((segment, (run_directory / "pg").exists()))
-        listing[0] = "\n".join(line for line in _MACOS.splitlines() if " 65538 " not in line)
+        listing[0] = "\n".join(line for line in _MACOS.splitlines() if " 196607 " not in line)
 
     monkeypatch.setattr(storage, "_memory_listing", lambda: listing[0])
     monkeypatch.setattr(storage, "_remove_memory", remove)
     storage.stop_abandoned(run_directory / "pg")
-    assert released == [(65538, True)] and not (run_directory / "pg").exists()
+    assert released == [(196607, True)] and not (run_directory / "pg").exists()
 
 
 def test_memory_that_cannot_be_released_keeps_the_data(
     run_directory: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    record = _crashed(run_directory / "pg", f"{0x35A767E8}     65538")
+    record = _crashed(run_directory / "pg", f"{0x0BADCAFE}     196607")
     monkeypatch.setattr(storage, "_memory_listing", lambda: _MACOS)
     monkeypatch.setattr(storage, "_remove_memory", lambda segment: None)
     with pytest.raises(Refused):
@@ -534,7 +536,7 @@ def test_data_from_before_a_restart_is_removed(
     run_directory: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A restart clears shared memory but not the record of it."""
-    _crashed(run_directory / "pg", "36116711    999")
+    _crashed(run_directory / "pg", f"{0x0BADC0DE}    65535")
     monkeypatch.setattr(storage, "_memory_listing", lambda: _MACOS)
     storage.stop_abandoned(run_directory / "pg")
     assert not (run_directory / "pg").exists()
