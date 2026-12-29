@@ -356,7 +356,7 @@ jobs:
           include-hidden-files: true
           if-no-files-found: error
           # As long as the report: re-running one failed shard later still needs
-          # the data the other one uploaded.
+          # the data the others uploaded.
           retention-days: 14
 
   test:

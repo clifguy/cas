@@ -424,8 +424,9 @@ The `APT_REFRESH` argument keys those layers by UTC date. Cache eviction or
 a later build date can change the packages installed from the same commit.
 
 Only the daily build writes the shared layer cache. CI and tenant push
-builds read it. A same-day build can reuse cached package layers until they
-are evicted. Writing on every main push previously displaced dependency
+builds read it. Once that build has run, a same-day build can reuse its
+package layers until they are evicted. A dependency change that lands later in
+the day is rebuilt by each build until the next one. Writing on every main push previously displaced dependency
 layers from the repository's 10 GB Actions cache, and writing from a tenant
 push held the deployment open after its images had been pushed.
 

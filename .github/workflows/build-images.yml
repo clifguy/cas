@@ -120,10 +120,11 @@ jobs:
       # externalizes state to Postgres (CAS-ADR-042); SAGE_TEST_PG_DSN, set on
       # both steps, points at this throwaway container.
       #
-      # Nothing on the push arm uses it. A service whose image is the empty
-      # string does not start.
+      # It starts on the push arm too, where nothing uses it, and costs that arm
+      # about 20 seconds. An empty image would keep it from starting there, but
+      # the workflow scanner cannot tell that a conditional image is pinned.
       postgres:
-        image: ${{ !inputs.push && format('pgvector/pgvector:{0}-pg{1}', needs.versions.outputs.pgvector, needs.versions.outputs.postgres_dev_major) || '' }}
+        image: pgvector/pgvector:${{ needs.versions.outputs.pgvector }}-pg${{ needs.versions.outputs.postgres_dev_major }}
         env:
           POSTGRES_USER: postgres
           POSTGRES_PASSWORD: postgres

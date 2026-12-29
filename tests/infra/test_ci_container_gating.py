@@ -315,8 +315,7 @@ def test_only_the_scheduled_caller_requests_a_cache_write() -> None:
         if (job.get("with") or {}).get("write_cache")
     )
     assert writers == [f"{CACHE_WORKFLOW.name}:{next(iter(_load(CACHE_WORKFLOW)['jobs']))}"], (
-        f"the callers requesting a cache write are {writers}; only the scheduled "
-        "writer may, beside the deploy arm's push"
+        f"the callers requesting a cache write are {writers}; only the scheduled writer may"
     )
 
 
