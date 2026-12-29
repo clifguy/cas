@@ -27,9 +27,11 @@ from tests.helpers.pg_isolation import (
     ORPHAN_MIN_AGE_SECONDS,
     assert_disposable_database,
     database_age_seconds,
+    derive_reader_role,
     derive_throwaway_dbname,
     rewrite_dsn_dbname,
     sweep_orphan_databases,
+    sweep_orphan_roles,
 )
 
 # ---------------------------------------------------------------------------
@@ -244,6 +246,56 @@ def test_sweep_spares_a_young_idle_sibling(isolated_db):
     finally:
         _force_drop(maintenance, young)
         _force_drop(maintenance, old)
+
+
+def test_sweep_leaves_other_databases_in_place(isolated_db):
+    """The database inventory changes by exactly the abandoned database."""
+    maintenance = isolated_db.maintenance_dsn
+    abandoned = derive_throwaway_dbname(now=time.time() - 2 * ORPHAN_MIN_AGE_SECONDS)
+    unrelated = "other_" + derive_throwaway_dbname(now=0)
+
+    with psycopg.connect(maintenance, autocommit=True) as admin:
+        admin.execute(f'CREATE DATABASE "{abandoned}"')
+        admin.execute(f'CREATE DATABASE "{unrelated}"')
+    try:
+        assert abandoned in sweep_orphan_databases(maintenance)
+        assert not _database_exists(maintenance, abandoned)
+        assert _database_exists(maintenance, unrelated)
+        assert _database_exists(maintenance, isolated_db.throwaway_dbname)
+        assert _database_exists(maintenance, isolated_db.maintenance_dbname)
+    finally:
+        _force_drop(maintenance, abandoned)
+        _force_drop(maintenance, unrelated)
+
+
+def test_sweep_drops_only_old_unused_reader_roles(isolated_db):
+    """Roles belong to the server, so dropping a run's database leaves them."""
+    maintenance = isolated_db.maintenance_dsn
+    old = time.time() - 2 * ORPHAN_MIN_AGE_SECONDS
+    unused, granted, young = (
+        derive_reader_role(now=old),
+        derive_reader_role(now=old),
+        derive_reader_role(),
+    )
+    unrelated = "other_" + derive_reader_role(now=old)
+    roles = (unused, granted, young, unrelated)
+    with psycopg.connect(isolated_db.throwaway_dsn, autocommit=True) as conn:
+        try:
+            for role in roles:
+                conn.execute(f'CREATE ROLE "{role}"')
+            conn.execute(f'GRANT USAGE ON SCHEMA public TO "{granted}"')
+            dropped = sweep_orphan_roles(maintenance)
+            left = {
+                name
+                for (name,) in conn.execute(
+                    "SELECT rolname FROM pg_roles WHERE rolname = ANY(%s)", (list(roles),)
+                )
+            }
+            assert unused in dropped and left == {granted, young, unrelated}
+        finally:
+            conn.execute(f'REVOKE USAGE ON SCHEMA public FROM "{granted}"')
+            for role in roles:
+                conn.execute(f'DROP ROLE IF EXISTS "{role}"')
 
 
 # ---------------------------------------------------------------------------

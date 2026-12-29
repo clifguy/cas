@@ -8,6 +8,7 @@ the same entry point an operator uses.
 from __future__ import annotations
 
 import asyncio
+import fcntl
 import json
 import os
 import resource
@@ -16,6 +17,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import warnings
 from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -26,6 +28,8 @@ import psycopg
 import pytest
 from psycopg import sql
 from psycopg.conninfo import conninfo_to_dict
+
+from tests.helpers.pg_isolation import derive_reader_role
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -77,14 +81,92 @@ def vector_postgres_bin() -> Path:
     return folder
 
 
+_TEMPORARY = Path("/tmp").resolve()
+_PREFIX = "pe-"
+
+#: Locked by the process that owns a directory for as long as it runs.
+MARKER = ".owner"
+
+
 @contextmanager
-def short_directory() -> Iterator[Path]:
-    """A physical directory outside any checkout, short enough for a socket path."""
-    folder = Path(tempfile.mkdtemp(prefix="pe-", dir=Path("/tmp").resolve()))
+def short_directory(base: Path = _TEMPORARY) -> Iterator[Path]:
+    """A physical directory outside any checkout, short enough for a socket path.
+
+    A killed process cannot remove it, but the system releases its lock, which
+    is how :func:`sweep_abandoned_directories` knows that nobody owns it.
+    """
+    folder = Path(tempfile.mkdtemp(prefix=_PREFIX, dir=base))
+    pending = folder / (MARKER + ".new")
+    owner = os.open(pending, os.O_CREAT | os.O_EXCL | os.O_RDWR, 0o600)
     try:
-        yield folder
+        # Locked before it has its name, so a sweep never finds it unlocked.
+        fcntl.flock(owner, fcntl.LOCK_EX)
+        pending.rename(folder / MARKER)
+        try:
+            yield folder
+        finally:
+            _remove_marked(folder)
     finally:
-        shutil.rmtree(folder)
+        os.close(owner)
+
+
+def _remove_marked(folder: Path) -> None:
+    """Remove the marker last, so that an interrupted removal can be repeated."""
+    for path in folder.iterdir():
+        if path.name == MARKER:
+            continue
+        if path.is_dir() and not path.is_symlink():
+            shutil.rmtree(path)
+        else:
+            path.unlink()
+    (folder / MARKER).unlink()
+    folder.rmdir()
+
+
+def sweep_abandoned_directories(base: Path = _TEMPORARY) -> list[Path]:
+    """Stop the servers killed runs left behind and remove their directories.
+
+    Only a directory carrying an unlocked marker is touched. One that cannot be
+    reclaimed safely is kept, with a warning. Returns the directories removed.
+    """
+    removed = []
+    for folder in sorted(base.glob(_PREFIX + "*")):
+        if folder.is_symlink() or not folder.is_dir() or folder.stat().st_uid != os.getuid():
+            continue
+        try:
+            owner = os.open(folder / MARKER, os.O_RDWR | os.O_NOFOLLOW)
+        except OSError:
+            continue
+        try:
+            fcntl.flock(owner, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            if os.fstat(owner).st_nlink:
+                _reclaim(folder)
+                removed.append(folder)
+        except BlockingIOError:
+            continue
+        except Exception as exc:  # noqa: BLE001 -- must not stop the tests
+            warnings.warn(f"kept abandoned test directory {folder}: {exc}", stacklevel=2)
+        finally:
+            os.close(owner)
+    return removed
+
+
+def _reclaim(folder: Path) -> None:
+    from scripts.private_evaluation import storage
+
+    servers = [record.parent.parent for record in folder.rglob("data/postmaster.pid")]
+    known = {storage.server_pid(server) for server in servers}
+    shown = subprocess.run(
+        ["/bin/ps", "-axww", "-o", "pid=,command="], capture_output=True, text=True, check=True
+    ).stdout
+    for line in shown.splitlines():
+        pid, _, command = line.strip().partition(" ")
+        # Its name is random, so it identifies the directory however it is spelled.
+        if folder.name in command and int(pid) not in known:
+            raise RuntimeError(f"another process ({pid}) still uses it")
+    for server in servers:
+        storage.stop_abandoned(server)
+    _remove_marked(folder)
 
 
 def settings(**changes: Any) -> dict[str, Any]:
@@ -183,7 +265,7 @@ def invented_source(dsn: str) -> Iterator[InventedSource]:
     from sage.storage.postgres.schema import assert_disposable_target, bootstrap_schema
 
     vault = assert_disposable_target("sage_test_" + os.urandom(4).hex())
-    made = InventedSource(dsn, vault, "sage_test_reader_" + os.urandom(4).hex())
+    made = InventedSource(dsn, vault, derive_reader_role())
 
     async def provision() -> None:
         async with await psycopg.AsyncConnection.connect(dsn, autocommit=True) as conn:

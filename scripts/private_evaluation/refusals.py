@@ -49,6 +49,7 @@ class Reason(Enum):
     COPY_DIFFERS = "the disposable copy differs from the selected source rows"
     SOCKET_PATH = "the output path is too long for a local server socket"
     WRONG_SERVER = "the disposable server could not be identified"
+    SERVER_MEMORY = "the server's shared memory is in use or could not be checked"
     QUERY_UNKNOWN = "evidence names a query that was not approved"
     QUERY_REPEATED = "a query was recorded twice"
     QUERY_UNACCOUNTED = "an approved query has no recorded outcome"

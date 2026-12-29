@@ -8,6 +8,7 @@ import re
 import shutil
 import signal
 import subprocess
+import sys
 import time
 from collections.abc import AsyncIterator, Sequence
 from contextlib import asynccontextmanager
@@ -36,6 +37,9 @@ if TYPE_CHECKING:
 _SOCKET_LIMIT = 104
 _SERVER_USER = "evaluation"
 _SERVER_PORT = 5432
+
+#: Seconds to wait for a dead server's children to let go of its memory.
+_PATIENCE = 10.0
 
 
 class SnapshotIdentity(NamedTuple):
@@ -306,8 +310,99 @@ def server_pid(folder: Path) -> int | None:
         return None
 
 
+def _signed(value: int) -> int:
+    """The 32-bit number that a program printed as unsigned, or widened first."""
+    return (value + 2**31) % 2**32 - 2**31
+
+
+def recorded_memory(folder: Path) -> tuple[int, int] | None:
+    """The key and id of the shared memory recorded by this folder's server.
+
+    A server removes the record when it stops in order, so one that remains
+    after the process has gone means the server was killed.
+    """
+    try:
+        lines = (folder / "data" / "postmaster.pid").read_text().splitlines()
+    except FileNotFoundError:
+        return None
+    if len(lines) < 7:
+        # Written before the server created any.
+        return None
+    try:
+        key, segment = (_signed(int(field)) for field in lines[6].split())
+    except ValueError:
+        raise Refused(Reason.SERVER_MEMORY) from None
+    return key, segment
+
+
+def _memory_listing() -> str:
+    # macOS shows how many processes are attached only on request.
+    options = "-mo" if sys.platform == "darwin" else "-m"
+    return subprocess.run(
+        ["/usr/bin/ipcs", options],
+        capture_output=True,
+        text=True,
+        check=False,
+        env={"LC_ALL": "C"},
+    ).stdout
+
+
+def _remove_memory(segment: int) -> None:
+    subprocess.run(["/usr/bin/ipcrm", "-m", str(segment)], capture_output=True, check=False)
+
+
+def memory_attachments(key: int, segment: int) -> int | None:
+    """How many processes use this shared memory, or ``None`` if it is gone.
+
+    The system reuses ids, so the key must match as well.
+    """
+    columns: list[str] | None = None
+    for line in _memory_listing().splitlines():
+        fields = line.split()
+        names = [{"id": "shmid"}.get(f.lower(), f.lower()) for f in fields]
+        if {"key", "shmid", "nattch"} <= set(names):
+            columns = names
+        elif columns is not None and len(fields) > columns.index("nattch"):
+            row = dict(zip(columns, fields, strict=False))
+            try:
+                found = _signed(int(row["key"], 16)), int(row["shmid"])
+                attached = int(row["nattch"])
+            except ValueError:
+                raise Refused(Reason.SERVER_MEMORY) from None
+            if found == (key, segment):
+                return attached
+    if columns is None:
+        raise Refused(Reason.SERVER_MEMORY)
+    return None
+
+
+def _release_memory(folder: Path) -> None:
+    """Release what a killed server could not, or refuse while it is in use.
+
+    A server's children can outlive it and keep writing to its data. They stay
+    attached to its memory for as long as they do.
+    """
+    recorded = recorded_memory(folder)
+    if recorded is None:
+        return
+    deadline = time.monotonic() + _PATIENCE
+    while attached := memory_attachments(*recorded):
+        if time.monotonic() > deadline:
+            raise Refused(Reason.SERVER_MEMORY)
+        time.sleep(0.1)
+    if attached is None:
+        return
+    _remove_memory(recorded[1])
+    if memory_attachments(*recorded) is not None:
+        raise Refused(Reason.SERVER_MEMORY)
+
+
 def stop_abandoned(folder: Path) -> None:
-    """Stop the server a killed run left behind, then remove its data."""
+    """Stop the server a killed run left behind, then remove its data.
+
+    The data holds the only record of the server's shared memory, so it goes
+    last. Repeating an interrupted call finishes it.
+    """
     pid = server_pid(folder)
     if pid is not None:
         os.kill(pid, signal.SIGINT)
@@ -316,6 +411,7 @@ def stop_abandoned(folder: Path) -> None:
             if time.monotonic() > deadline:
                 raise RuntimeError("the abandoned server did not stop")
             time.sleep(0.1)
+    _release_memory(folder)
     if folder.exists():
         shutil.rmtree(folder)
 

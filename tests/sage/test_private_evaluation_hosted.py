@@ -22,6 +22,7 @@ from scripts.private_evaluation import hosted
 from scripts.private_evaluation.custody import digest
 from scripts.private_evaluation.settings import new_approval
 from tests.helpers.private_evaluation import (
+    MARKER,
     SENTINELS,
     InventedSource,
     command,
@@ -151,7 +152,8 @@ def job(invented: InventedSource) -> Iterator[Job]:
         made = Job(base, invented.vault, config)
         made.approve()
         yield made
-        assert not list(base.iterdir()), "the working directory was left behind"
+        left = [path.name for path in base.iterdir()]
+        assert left == [MARKER], "the working directory was left behind"
 
 
 def assert_quiet(capfd: pytest.CaptureFixture[str]) -> str:

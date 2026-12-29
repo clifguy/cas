@@ -36,6 +36,10 @@ from sage.storage.postgres.schema import (
 # or drop anything without it, and the orphan sweep matches on it.
 DISPOSABLE_DATABASE_PREFIX = "sage_test_db_"
 
+# Read-only logins the private evaluation tests create. A role belongs to the
+# server, not to a database, so dropping a run's database leaves its role.
+READER_ROLE_PREFIX = "sage_test_reader_"
+
 # A throwaway younger than this is never swept: a sibling pytest process holds
 # no connection to its database between creating it and its first storage
 # test, so liveness alone cannot tell a fresh sibling from a crashed run's
@@ -46,6 +50,8 @@ ORPHAN_MIN_AGE_SECONDS = 3600.0
 # Names embed their creation epoch: ``sage_test_db_<10-digit epoch>_<hex>``.
 # Names without the epoch segment predate it and read as infinitely old.
 _EPOCH_NAME_RE = re.compile(rf"^{DISPOSABLE_DATABASE_PREFIX}(\d{{10}})_[0-9a-f]{{8}}$")
+
+_READER_ROLE_RE = re.compile(rf"^{READER_ROLE_PREFIX}(\d{{10}})_[0-9a-f]{{8}}$")
 
 # Databases the guard refuses outright regardless of the caller-supplied
 # maintenance name -- the cluster template databases and the default working db.
@@ -85,6 +91,12 @@ def derive_throwaway_dbname(now: float | None = None) -> str:
     """
     epoch = int(time.time() if now is None else now)
     return f"{DISPOSABLE_DATABASE_PREFIX}{epoch:010d}_{os.urandom(4).hex()}"
+
+
+def derive_reader_role(now: float | None = None) -> str:
+    """A fresh reader role name, stamped with its epoch as database names are."""
+    epoch = int(time.time() if now is None else now)
+    return f"{READER_ROLE_PREFIX}{epoch:010d}_{os.urandom(4).hex()}"
 
 
 def database_age_seconds(name: str, now: float | None = None) -> float:
@@ -193,6 +205,32 @@ def sweep_orphan_databases(
             except psycopg.Error:
                 # A racing concurrent sweep or a backend that connected between
                 # the scan and the drop -- leave it for the next sweep.
+                continue
+    return dropped
+
+
+def sweep_orphan_roles(
+    maintenance_dsn: str, *, min_age_seconds: float = ORPHAN_MIN_AGE_SECONDS
+) -> list[str]:
+    """Drop old reader roles left by killed runs; returns the names dropped.
+
+    Run it after ``sweep_orphan_databases``: PostgreSQL refuses to drop a role
+    that owns something or holds a privilege in any database, so a role still
+    in use is safe and one whose database has gone is not refused. Age covers
+    the moment between a sibling creating its role and granting to it.
+    """
+    dropped: list[str] = []
+    with psycopg.connect(maintenance_dsn, autocommit=True) as conn:
+        rows = conn.execute("SELECT rolname FROM pg_roles").fetchall()
+        for (name,) in rows:
+            match = _READER_ROLE_RE.match(name)
+            if match is None or time.time() - int(match.group(1)) < min_age_seconds:
+                continue
+            try:
+                conn.execute(f'DROP ROLE "{name}"')  # noqa: S608 -- matched above
+                dropped.append(name)
+            except psycopg.Error:
+                # In use, or a concurrent sweep dropped it first.
                 continue
     return dropped
 

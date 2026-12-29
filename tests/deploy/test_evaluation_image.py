@@ -35,6 +35,8 @@ async def main():
         database = await server.create_database("sample", locale)
         await database.create_vault("sample")
         assert storage.server_pid(folder)
+        # Recovery reads this with a program that the base image must supply.
+        assert storage.memory_attachments(*storage.recorded_memory(folder))
     NomicEmbeddingProvider()
 
 asyncio.run(main())
