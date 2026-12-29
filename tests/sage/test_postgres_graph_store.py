@@ -847,12 +847,12 @@ async def test_a_wildcard_in_an_abstract_query_matches_literally(postgres_graph_
 #
 # Both helpers feed a service-layer relevance boost and both cut at ``limit``.
 # The predicate either side of that cut is a bare ILIKE containment, which
-# carries no notion of a better match, so the survivors are ordered by the
-# salience the retrieval layer already applies a few steps later: active
-# first (BH-069), then document_date descending with nulls last (BH-070),
-# then the primary key to make the order total. search_metadata keeps its own
+# carries no notion of a better match, so the survivors are ordered:
+# replaced documents last, then newest first, then the primary key to make the
+# order total. The date is the store's own preference among equally good
+# matches; retrieval applies none itself. search_metadata keeps its own
 # match-quality keys -- title match, then source-path match -- ahead of that
-# block, so a better match still outranks a more salient one.
+# block, so a better match still outranks a newer one.
 #
 # The shared tests are parametrized across both helpers deliberately. The rule
 # has to hold for both, and a fix applied to one alone reds the other arm here

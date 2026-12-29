@@ -2686,7 +2686,7 @@ relevance must not override access control or scope restrictions.
 
 **Decision:** Setting `use_abstract_prefilter = False` on `DiscoverRequest`
 disables the abstract boost entirely. Documents are ranked by chunk relevance
-alone (plus existing salience and metadata boosts).
+alone (plus the metadata boosts and the lifecycle order).
 
 **Precondition:** Two documents. Document A has a strongly matching abstract.
 Document B has identical chunk content but no matching abstract.

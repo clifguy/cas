@@ -250,13 +250,14 @@ async def test_a_group_keeps_to_the_positions_it_holds(source, pool):  # noqa: F
         leaf(1, 0.80, date="2020-01-01"),
         leaf(2, 0.79, vectors=[toward(0.79, axis=2)], date="2025-01-01"),
         leaf(3, 0.78, date=None),
-        leaf(4, 0.77, date="2024-01-01"),
+        leaf(4, 0.77, date="2024-01-01", modified="2026-06-01T00:00:00Z"),
         leaf(5, 0.76, date="2020-01-01"),
         leaf(6, 0.75, date=None, modified="2025-06-01T00:00:00Z"),
     ]
     plain, newest = await orders(source, pool, *rows)
     assert plain == [1, 2, 3, 4, 5, 6]
     # 2 is unlike the rest and 3 has no date; 1 and 5 share one, so keep their order.
+    # 4 counts as 2024, its own date, although its file changed after all the others.
     assert newest == [6, 2, 3, 4, 1, 5]
 
 
