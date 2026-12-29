@@ -365,6 +365,11 @@ nobody new access. For stage 4, remove the line the same way, once every tenant
 has finished stage 3. A release whose own default lists both names needs no
 setting.
 
+The performance trial runs its own SAGE, which this line does not reach. On a
+tenant that still issues `Sage.Reader`, add the same line to the `auth:` block in
+[`performance-stack.bicep`](../../infra/modules/performance-stack.bicep) before a
+service trial, or its requests are refused.
+
 **Rolling back SAGE itself** depends on the stage:
 
 - **Stage 1:** use image recovery to restore the previous image, and leave the
@@ -448,7 +453,10 @@ serving, or if you intend to ship what has landed since.
 
 To roll back the rename, swap the two names. Do this only while the serving SAGE
 accepts both; after stage 4, first make it accept both again. Otherwise every
-application is refused as soon as Entra issues the old name.
+application is refused as soon as Entra issues the old name. SAGE must also go on
+accepting both for 24 hours after the rename back, until tokens carrying the new
+name expire. To recover an image that accepts only `Sage.Reader` sooner than
+that, put the setting on `main` first.
 
 ```bash
 python3 deploy/bootstrap/entra-reconcile.py rename-role \

@@ -655,7 +655,8 @@ Use recovery images that support PostgreSQL vault configuration (CAS-ADR-064).
 Recoveries must preserve the current vault configuration and graph data.
 
 The recovery image must also accept the application-role name Entra currently
-issues. By default, an image from before SAGE accepted `Sage.ReadWrite` refuses
+issues, and any other name still carried by a token issued in the last 24
+hours. By default, an image from before SAGE accepted `Sage.ReadWrite` refuses
 every application on a tenant whose role has been renamed, and the preflight
 reports the `403` only once that image is serving. Before dispatching such a
 recovery, put the `auth.required_roles` setting that accepts both names on
