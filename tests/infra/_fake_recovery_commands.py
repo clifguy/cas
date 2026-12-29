@@ -286,6 +286,8 @@ def container():
         recipe = Path(option("-f")).read_text()
         assert recipe.count("ARG APT_REFRESH") == 1
         assert "dpkg --compare-versions" in recipe
+        # The version the deployment's own receipt was tagged with.
+        assert "SAGE_BUILD_VERSION=1.0.0" in args
         service = option("-t").split("/")[-1].split(":")[0]
         Path(option("--metadata-file")).write_text(
             json.dumps({"containerimage.digest": state["patched"][service]})
