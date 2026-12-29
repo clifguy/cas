@@ -12,7 +12,7 @@ import sys
 import time
 from collections.abc import Iterator
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
@@ -22,7 +22,7 @@ from scripts.private_evaluation import __main__ as cli
 from scripts.private_evaluation import interruption, storage
 from scripts.private_evaluation.custody import digest
 from scripts.private_evaluation.refusals import Reason
-from scripts.private_evaluation.settings import parse_settings
+from scripts.private_evaluation.settings import new_approval, parse_settings
 from tests.helpers.private_evaluation import (
     ROOT,
     SENTINELS,
@@ -93,11 +93,17 @@ def work(invented: InventedSource) -> Iterator[Workspace]:
         put(source / "password", SENTINELS["password"].encode())
         config = settings(vault=invented.vault, source=invented.source, postgres_bin=str(binaries))
         space = Workspace(base, source, output, config)
-        space.approve()
+        # Approved without starting the command, which most tests here do not
+        # exercise. A test that covers approval, or changes the settings, runs it.
+        put(source / "settings.json", config)
+        inputs = [(source / name).read_bytes() for name in ("settings.json", "queries.json")]
+        approval = new_approval(SENTINELS["reviewer"], *inputs, datetime.now(UTC))
+        put(source / "approval.json", approval)
         yield space
 
 
 def test_full_run_is_verifiable_and_contained(work: Workspace) -> None:
+    work.approve()
     before = {p.name: p.read_bytes() for p in work.source.iterdir()}
     done = work.run()
     folder = work.only_run()
