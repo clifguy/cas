@@ -2149,6 +2149,42 @@ def test_expiry_notice_matches_existing_contacts_ignoring_case(
 
 
 @SEED_BASHES
+def test_expiry_notice_finds_a_contact_at_the_head_of_a_long_listing(
+    tmp_path: Path, bash: str
+) -> None:
+    """A match on the first line of a listing larger than a pipe buffer still
+    counts. A writer cut off by the early match must not turn it into a miss,
+    which would add a second, differently-cased contact."""
+    listed = ["Cert-Owner@Example.org"]
+    listed += [f"other-workload-{n:05d}@example.net" for n in range(8000)]
+    state = _kv_state(contacts=list(listed))
+    result, calls, final, _ = _run_notice(
+        tmp_path, state, bash, CERT_EXPIRY_CONTACTS="cert-owner@example.org"
+    )
+    assert result.returncode == 0, result.stderr
+    assert not _call_index(calls, "keyvault", "certificate", "contact", "add"), calls
+    assert final["contacts"] == listed
+
+
+@SEED_BASHES
+@pytest.mark.parametrize(
+    "listed",
+    ["not-cert-owner@example.org", "cert-owner@example.org.example", "cert-owner@example-org"],
+    ids=["longer-at-the-head", "longer-at-the-tail", "dot-is-literal"],
+)
+def test_expiry_notice_adds_a_contact_that_only_resembles_a_listed_one(
+    tmp_path: Path, bash: str, listed: str
+) -> None:
+    """Only the whole address, taken literally, counts as already present."""
+    state = _kv_state(contacts=[listed])
+    result, _, final, _ = _run_notice(
+        tmp_path, state, bash, CERT_EXPIRY_CONTACTS="cert-owner@example.org"
+    )
+    assert result.returncode == 0, result.stderr
+    assert final["contacts"] == [listed, "cert-owner@example.org"]
+
+
+@SEED_BASHES
 def test_expiry_notice_takes_a_contactless_vault(tmp_path: Path, bash: str) -> None:
     """A vault that has never held a contact answers the listing with an error;
     that is an empty list, not a failure."""
@@ -2192,6 +2228,17 @@ def test_expiry_notice_fails_when_the_policy_does_not_read_back(tmp_path: Path, 
     result, _, _, _ = _run_notice(tmp_path, _kv_state(policy_noop=True), bash)
     assert result.returncode != 0
     assert "EmailContacts" in result.stderr, result.stderr
+
+
+@SEED_BASHES
+def test_expiry_notice_fails_when_the_read_back_window_only_contains_the_requested_one(
+    tmp_path: Path, bash: str
+) -> None:
+    """An earlier 300-day action left in place must not pass for the 30 requested."""
+    earlier = {"wildcard-tls": [{"action": "EmailContacts", "days": 300}]}
+    result, _, _, _ = _run_notice(tmp_path, _kv_state(policies=earlier, policy_noop=True), bash)
+    assert result.returncode != 0
+    assert "read: '300'" in result.stderr, result.stderr
 
 
 @SEED_BASHES
