@@ -135,6 +135,25 @@ launched under the earlier procedure lacks `launch.json` and `ledger.json` by de
 
 ## Plan phase
 
+**Synchronous verification trial (T-0904).** Use the next newly planned cohort with two
+related, low-risk slices that can be checked independently. Require fresh independent
+review of every slice, including repairs. For example, two isolated evaluation tools
+can qualify. A change to the production retrieval service they call cannot. Keep existing
+launches and stricter grants intact. Check T-0904 and prior cohort plans and ledgers
+before selecting the trial. Record the pairs in the plan, decisions and ledger. Bind the
+trial and pair IDs in the existing review grant. If another plan has claimed the trial,
+prior use is unclear or the cohort does not qualify, keep full checks on every slice.
+After this trial, return to that default pending the owner's assessment. Phase commands
+and grants still apply.
+
+**Plan the checks.** In each brief name the affected tests, nearby contracts and callers,
+the risk of a miss and the next full check. Have the independent plan checker verify those
+choices. Pair only consecutive, independently checkable low-risk slices. Pairs cannot
+overlap. The first can settle after focused verification and review. The second must finish
+with a full local suite. Always run the full suite for unpaired slices and the final repair
+slice, before integrating dependent work, and whenever shared production behavior, broad
+fixtures or uncertain scope are involved.
+
 The plan phase produces every file in the table above except the reports, and ends when the
 owner has answered the decision sheet and the launch file is bound. It writes nothing to the
 repository and changes nothing in any vault.
@@ -153,7 +172,8 @@ repository and changes nothing in any vault.
    turns on an unanswered decision, record it as conditional on that decision. List other
    in-flight work (open branches and pull requests) that touches a file in any fence, and
    record the expected conflict in the affected brief.
-3. **Cut slices.** Order the work so each slice builds on the last and leaves the suite green.
+3. **Cut slices.** Apply the trial criteria above before finalizing briefs.
+   Order the work so each slice builds on the last and leaves the suite green.
    Give each slice a file fence (the non-test files it may change, narrowed to a region of a
    file where only that region may change), the tests it writes first and their controls,
    its promise (the behavior a reader can check afterwards), and its dependencies. A finding a
@@ -238,16 +258,50 @@ the run has no network access, first copy the populated default into it, since t
 embedding model and the package caches. Configuration directories, such as the GitHub CLI's, are
 not caches and stay where they are.
 
+**Run synchronously.** At launch and on resume, stop if a required launch record is
+missing, a decision is unanswered or the grant, decisions, plan, briefs and ledger
+contradict one another. Running more tests cannot resolve an authority conflict.
+After a valid launch, only the first slice of an agreed trial pair may use focused
+verification. Use the full suite for other slices or uncertain test coverage. Verify the
+worktree's locked environment and disposable database before testing. For every candidate
+follow [What to run locally](../checks.md#what-to-run-locally),
+including repository-wide tests and every applicable platform and path gate. Combine overlapping
+pytest selections in one invocation where practical. Include adjacent modules even when their
+names differ from the changed files. A full run covers the tests it actually executes.
+Keep mutation checks and any separately selected tiers. Finish the required checks before
+review and settle the review before starting the next slice. Do not code ahead.
+
+After a repair, reassess the actual diff, rerun affected checks and satisfy the slice's
+gates on the resulting candidate. A checkpoint requires a passing full suite on its final
+tree. Reuse a passing result for identical content, environment and checks unless a
+fresh run is required. A rebase with conflict resolution always requires a fresh full run.
+If scope expands, coverage is uncertain or a new dependency appears, run the full suite
+before proceeding. On resume check the ledger for the last passing tree and any pending
+checkpoint. Missing test evidence after a valid launch requires a full run. Never count a failed, interrupted or
+mixed-tree run. Resolve failures before continuing under the existing repair and halt rules.
+If a later check exposes a miss, record where it arose and how far it traveled. If coverage
+proved inadequate or recovery outweighs savings, use full checks for the rest of the cohort.
+
+**Assess the trial.** Use the existing ledger and completion report. Record the candidate,
+selection and reason, pass/fail/skip totals, elapsed time and any pending checkpoint.
+Separate coding time from time waiting for local checks, review and CI. Count overlaps once,
+exclude owner pauses and report token use when available. Include delayed failures, repair
+distance and time, retries, troubleshooting and owner interventions. Compare with observed
+full runs on comparable work, label estimates and unknowns, and weigh quality and maintenance
+alongside time and tokens. The 25% benchmark is advisory. Report the outcome at land, including
+any misses first found there, before recommending wider use.
+
 **Per slice.**
 
 1. Confirm the worktree is on the integration branch at the previous slice's recorded head.
    Open the slice's ledger section as in progress, with that start head.
 2. Write the brief's tests first, commit them, and show each fails at that head for the
    brief's stated reason. An import or collection error is not that reason.
-3. Implement inside the fence. Run the gates the brief lists and the [checks](../checks.md) the
-   slice's paths select, with one discriminating mutation per new test, restored exactly.
+3. Implement inside the fence. Run the brief's gates, the [local checks](../checks.md) and
+   the full suite unless this is the first slice of an approved [trial pair](#plan-phase).
+   Make one discriminating mutation per new test and restore it exactly.
 4. Commit with the slice id in each subject line. Push the integration branch.
-5. If the plan asks for per-slice review, dispatch a fresh reviewer on
+5. For the trial and whenever the plan requires per-slice review, dispatch a fresh reviewer on
    `<previous slice head>..<slice head>`; the author dispositions it. Records go in `reviews/`.
    The stopping rule is the one [review records](../review-records.md) state. A finding whose
    repair the slice cannot make is carried: enter it on the ledger's carried line, and record it
@@ -268,6 +322,7 @@ not caches and stay where they are.
 
 **Stops.** The worker stops only for:
 
+- a required check that still fails and cannot be repaired within the slice's authority;
 - an unresolved [phase setting or repair decision](#invocation)
   that blocks the work, including an unsupported required switch without an authorized
   and supported alternative;
@@ -360,7 +415,12 @@ how the whole-change review becomes a cross-host review.
    reverted, and the land section records their commits. Step 7 then repairs or sorts every carried
    finding still without an outcome and lists the result below the disposition's table, except one
    that concerned only reverted work, which is closed.
-5. **Open the landing pull request** from the integration branch to `main` as a draft, through
+5. **Verify the landing tree locally.** Require a passing full suite on the final integration
+   tree, including after a cut. Reuse recorded local evidence only for identical content,
+   environment and checks. Rerun after resolving rebase conflicts and refresh full verification
+   after any landing repair before declaring the change ready. A local pass never replaces required CI.
+
+   **Open the landing pull request** from the integration branch to `main` as a draft, through
    the commit procedure. Its body lists the tickets, the slices and the release classification.
 6. **Checks.** Wait for the full CI run on the landing head; it must pass. A failed job is
    rerun once; if it fails again, run the same check at the base. A defect in the change is
