@@ -26,7 +26,7 @@ import jsonschema
 import pytest
 import yaml
 
-from scripts.substrate_changes import GitError, main, run_check
+from scripts.substrate_changes import GitError, main, release_status, run_check
 from tests.helpers.substrate_repo import (
     APP_SPEC,
     CATALOG,
@@ -439,7 +439,7 @@ def test_a_landed_record_is_never_deleted(landed: SubstrateRepo, slug: str) -> N
     assert result.errors == [f"{RECORDS_DIR}/{slug}.yaml: a change record is never deleted"]
 
 
-@pytest.mark.parametrize("directory", ["unreleased/", ""])
+@pytest.mark.parametrize("directory", ["unreleased/", "", "records/nested/"])
 def test_a_record_where_nothing_reads_it_is_refused(landed: SubstrateRepo, directory: str) -> None:
     """The change touches nothing else, so no other rule would mention it."""
     path = f"docs/fs/changes/{directory}misplaced.yaml"
@@ -448,6 +448,31 @@ def test_a_record_where_nothing_reads_it_is_refused(landed: SubstrateRepo, direc
     result = _check(landed)
 
     assert result.errors == [f"{path}: nothing reads a record here; move it to {RECORDS_DIR}/"]
+
+
+def test_a_nested_record_covers_no_contract_change_and_can_be_moved(landed: SubstrateRepo) -> None:
+    """CI reads the working tree and a release reads the commit; neither may miss it."""
+    landed.edit_yaml(CORE_SPEC, lambda s: s["info"].__setitem__("description", "Reworded."))
+    nested = f"{RECORDS_DIR}/nested/reword.yaml"
+    landed.write_yaml(nested, PATCH)
+
+    for head in (None, landed.commit("a nested record")):
+        errors = "\n".join(run_check(landed.root, base="main", head=head).errors)
+        assert "change record required" in errors
+        assert f"{nested}: nothing reads a record here" in errors
+
+    landed.checkout("repair", create=True)
+    landed.delete(nested)
+    landed.add_record("reword", **PATCH)
+    landed.commit("move it up")
+    assert run_check(landed.root, base="feature", head="HEAD").errors == []
+
+
+def test_a_directory_beside_the_records_is_not_a_record(landed: SubstrateRepo) -> None:
+    landed.write_text(f"{RECORDS_DIR}/nested/notes.txt", "Not a record.\n")
+    commit = landed.commit("a stray file")
+
+    assert release_status(landed.root, commit).record_errors == []
 
 
 @pytest.mark.parametrize(("slug", "refused"), [("released", True), ("waiting", False)])

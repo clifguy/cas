@@ -46,6 +46,7 @@ It refuses, and creates no tag, when:
 - the contract comparison finds minor-level change that no `minor` record covers;
 - a change record is invalid;
 - the commit is not on the default branch, or a later commit is already released;
+- a record it would publish has since been corrected on the default branch;
 - CI has not passed for the commit. A pull request's CI run counts when it
   tested exactly the content that landed, which is the rule a deployment uses.
 

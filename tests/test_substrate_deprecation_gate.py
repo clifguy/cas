@@ -213,6 +213,18 @@ def test_a_removal_after_a_ripe_deprecation_passes(tmp_path: Path) -> None:
     assert [f.kind for f in result.findings] == ["parameter-removed"]
 
 
+def test_releasing_a_change_does_not_alter_its_verdict(tmp_path: Path) -> None:
+    """A repeated run on a released commit must not find its own record already released."""
+    repo = _deprecated_repo(tmp_path, age=30)
+    repo.edit_yaml(CORE_SPEC, _remove_limit)
+    repo.add_record("remove-limit", **_adaptation(follows_deprecation=_follows()))
+    commit = repo.commit("limit is withdrawn")
+
+    assert run_check(repo.root, base="main", head=commit, today=TODAY).errors == []
+    repo.tag_release("3.2", TODAY)
+    assert run_check(repo.root, base="main", head=commit, today=TODAY).errors == []
+
+
 @pytest.mark.parametrize(("age", "ripe"), [(30, True), (29, False)])
 def test_a_deprecation_in_the_closed_history_still_counts(
     tmp_path: Path, age: int, ripe: bool

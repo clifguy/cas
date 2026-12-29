@@ -181,8 +181,9 @@ class _RevisionTree(_Tree):
         return result.stdout if result.returncode == 0 else None
 
     def record_names(self) -> list[str]:
-        listing = _git(self.root, "ls-tree", "--name-only", self.revision, f"{RECORDS_DIR}/")
-        names = (Path(line).name for line in listing.splitlines() if line.strip())
+        listing = _git(self.root, "ls-tree", self.revision, f"{RECORDS_DIR}/")
+        entries = (line.partition("\t") for line in listing.splitlines())
+        names = (Path(path).name for meta, _, path in entries if meta.split()[1] == "blob")
         return sorted(name for name in names if name not in _NON_RECORD_FILES)
 
 
@@ -470,12 +471,12 @@ def run_check(
     # The history is closed, so the base's copy says which releases it holds.
     history = head_manifest if base_manifest is None else base_manifest
     base_released = _released_names(root, base_commit, history)
+    # Released means released before this change. Tagging the change itself must not
+    # alter its verdict, or a repeated run on a released commit would fail.
     unreleased = {
-        name: record
-        for name, record in head_records.items()
-        if name not in _released_names(root, head or "HEAD", history)
+        name: record for name, record in head_records.items() if name not in base_released
     }
-    releases = _releases(root, head or "HEAD", history)
+    releases = _releases(root, base_commit, history)
     result.errors.extend(record_errors)
     result.findings, notes = diff_contracts(base_contract, head_contract)
     result.notes.extend(notes)
@@ -483,7 +484,7 @@ def run_check(
     record_paths = {
         path: status
         for path, status in changed.items()
-        if path.startswith(f"{RECORDS_DIR}/") and Path(path).name not in _NON_RECORD_FILES
+        if Path(path).parent.as_posix() == RECORDS_DIR and Path(path).name not in _NON_RECORD_FILES
     }
     added = sorted(path for path, status in record_paths.items() if status == "A")
 
@@ -503,7 +504,7 @@ def run_check(
 
     for path, status in sorted(changed.items()):
         if status != "D" and path.startswith(CHANGES_PREFIX) and path not in record_paths:
-            if Path(path).suffix in {".yaml", ".yml"}:
+            if Path(path).suffix.lower() in {".yaml", ".yml"}:
                 result.errors.append(
                     f"{path}: nothing reads a record here; move it to {RECORDS_DIR}/"
                 )
