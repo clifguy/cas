@@ -2,17 +2,15 @@ classification: minor
 category: [operator-adaptation]
 summary: >-
   The application role that admits a caller to SAGE is renamed from Sage.Reader to
-  Sage.ReadWrite, because it has always admitted writes as well as reads. The stack
-  configuration's auth.required_roles now accepts both names by default. The Entra
+  Sage.ReadWrite, because it has always admitted writes as well as reads. The Entra
   bootstrap creates Sage.ReadWrite on a new tenant, and entra-reconcile.py gains a
   rename-role command that renames the role on an existing one, keeping its id and
   assignments. Nobody's access changes.
 for_callers: >-
   Callers need no change: request the /.default scope and present the token issued.
-  Operators of an existing tenant rename the role after deploying this release,
-  following "Renaming the application role" in docs/process/entra-app-registrations.md;
-  until then the Entra bootstrap stops without changing scopes or roles. A stack
-  configuration that sets auth.required_roles must list Sage.ReadWrite before the
-  rename. After the rename, do not restore an earlier release without first renaming
-  the role back, or applications are refused. The SAGE_READER_ROLE_ID variable is
-  refused; use SAGE_READWRITE_ROLE_ID.
+  Operators of an existing tenant rename the role in stages, once the deployed SAGE
+  accepts both names, following "Renaming the application role" in
+  docs/process/entra-app-registrations.md; until then the Entra bootstrap stops
+  without changing scopes or roles. After the rename, do not restore an earlier
+  release without first renaming the role back, or applications are refused. The
+  SAGE_READER_ROLE_ID variable is refused; use SAGE_READWRITE_ROLE_ID.

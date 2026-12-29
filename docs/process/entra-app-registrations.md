@@ -345,28 +345,43 @@ day.
 
 | Stage | Action | SAGE accepts | Entra issues | To roll back |
 |---|---|---|---|---|
-| 1 | Deploy SAGE so that it accepts both names | both | `Sage.Reader` | Redeploy the previous image |
+| 1 | Deploy SAGE so that it accepts both names | both | `Sage.Reader` | Recover the previous image |
 | 2 | Rename the role | both | `Sage.ReadWrite` | Rename it back |
 | 3 | Wait at least 24 hours | both | `Sage.ReadWrite` | Rename it back |
-| 4 | Deploy SAGE so that it accepts only `Sage.ReadWrite` | `Sage.ReadWrite` | `Sage.ReadWrite` | Redeploy the stage 1 image |
+| 4 | Deploy SAGE so that it accepts only `Sage.ReadWrite` | `Sage.ReadWrite` | `Sage.ReadWrite` | Make SAGE accept both names again |
 
-By default SAGE accepts only `Sage.ReadWrite`. For stage 1, set
-`auth.required_roles` to `[Sage.ReadWrite, Sage.Reader]` in the stack
-configuration that
-[`container-apps.bicep`](../../infra/modules/container-apps.bicep) renders. For
-stage 4, remove that setting. An image whose own default lists both names needs
-no setting at stage 1.
+By default SAGE accepts only `Sage.ReadWrite`, so stage 1 needs a setting. In
+[`container-apps.bicep`](../../infra/modules/container-apps.bicep), add this line
+to the `auth:` block of `sageConfigLines`, after `audience`. The BFF's own list,
+`bffConfigLines`, does not need it.
 
-Image recovery changes the image and keeps the current configuration. If you used
-the setting, roll back stage 1 by removing it and stage 4 by restoring it, each
-with a normal deployment, rather than by redeploying an image.
+```bicep
+  '  required_roles: [Sage.ReadWrite, Sage.Reader]'
+```
+
+Land the change on `main` and deploy normally. A deployment takes its template
+from `main`, so every tenant deployed meanwhile accepts both names; that gives
+nobody new access. For stage 4, remove the line the same way, once every tenant
+has finished stage 3. A release whose own default lists both names needs no
+setting.
+
+**Rolling back SAGE itself** depends on the stage:
+
+- **Stage 1:** use image recovery to restore the previous image, and leave the
+  setting in place. Do not remove it with a normal deployment while Entra still
+  issues `Sage.Reader`: that deploys the default, which refuses the name.
+- **Stage 4:** put the setting back and deploy normally. If stage 1 used a
+  release whose own default lists both names, recover that image instead.
+
+Image recovery changes only the image. The configuration comes from `main` at the
+time of the dispatch, not from the deployment being restored.
 
 A deployment states the names it accepts in the `entraBearer` description of its
 `/openapi.json`. Read it before stage 2 and after stages 1 and 4.
 
 > **Do not deploy the default to a tenant that still issues `Sage.Reader`.** It
 > refuses every application, the deploy preflight included, with a `403`. Do
-> stages 1 to 3 first. If it has already happened, redeploy the previous image or
+> stages 1 to 3 first. If it has already happened, recover the previous image or
 > do stage 1. People signing in are not affected.
 
 > **An image from before stage 1 refuses the new name.** Restoring one after
@@ -436,7 +451,7 @@ python3 deploy/bootstrap/entra-reconcile.py rename-role \
   "$SAGE_OBJECT_ID" "$SAGE_SP_ID" Sage.ReadWrite Sage.Reader
 ```
 
-After stage 4, redeploy the stage 1 image before renaming back. The bootstrap
+After stage 4, make SAGE accept both names again before renaming back. The bootstrap
 script stops on a registration that declares `Sage.Reader`, so do not re-run it
 between a rollback and the next rename.
 

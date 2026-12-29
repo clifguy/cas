@@ -6,8 +6,8 @@ summary: >-
   delegated scope Sage.Access is unaffected.
 for_callers: >-
   Callers need no change: request the /.default scope and present the token issued.
-  Operators must rename the role, and let tokens carrying the old name expire, before
-  deploying this release; otherwise applications are refused with a 403. Follow
-  "Renaming the application role" in docs/process/entra-app-registrations.md. To
-  accept both names meanwhile, set auth.required_roles to Sage.ReadWrite and
-  Sage.Reader.
+  Operators of a tenant that still issues Sage.Reader must not deploy this release with
+  the default, or applications are refused with a 403. Deploy it with
+  auth.required_roles set to Sage.ReadWrite and Sage.Reader, rename the role, wait 24
+  hours for tokens carrying the old name to expire, and only then remove the setting.
+  Follow "Renaming the application role" in docs/process/entra-app-registrations.md.

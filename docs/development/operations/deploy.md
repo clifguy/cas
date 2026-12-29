@@ -262,7 +262,9 @@ for an authorized read-only comparison. Never paste receipts into a PR.
   [Postgres runtime guidance](../../process/postgres-local-runtime.md#7-vector-indexes-and-rollback)
   before running `migrate_vault` on a hosted vault or loading a large new vault.
 - **Application-role compatibility.** By default SAGE accepts only the role name `Sage.ReadWrite`,
-  so a tenant whose role is still named `Sage.Reader` must rename it before a deploy. An image
+  so deploying the default to a tenant whose role is still named `Sage.Reader` refuses every
+  application. Renaming the role first is no remedy while the serving image accepts only the old
+  name: SAGE must accept both names before the rename, and until old tokens expire. An image
   from before SAGE accepted `Sage.ReadWrite` refuses every application once the tenant's role has
   been renamed. Before recovering such an image, rename the role back and wait for issued tokens to
   expire. Review

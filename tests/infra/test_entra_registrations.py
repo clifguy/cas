@@ -26,6 +26,10 @@ import subprocess
 from pathlib import Path
 from typing import Final
 
+import yaml
+
+from sage.config import SageCoreConfig
+
 REPO_ROOT: Final[Path] = Path(__file__).resolve().parents[2]
 RUNBOOK: Final[Path] = REPO_ROOT / "docs" / "process" / "entra-app-registrations.md"
 BOOTSTRAP: Final[Path] = REPO_ROOT / "deploy" / "bootstrap" / "entra-app-registrations.sh"
@@ -428,3 +432,24 @@ def test_runbook_gates_sage_resource() -> None:
     assert re.search(r'"value"\s*:\s*"Sage\.Access",\s*"type"\s*:\s*"Admin"', plain), (
         'runbook must declare Sage.Access with "type": "Admin"'
     )
+
+
+def test_runbook_setting_accepts_both_role_names() -> None:
+    """The line the rename procedure adds to the template configures both names.
+
+    The operator pastes it into the ``auth:`` block that ``container-apps.bicep``
+    renders, so it is read here the way SAGE reads that block.
+    """
+    fence = re.search(r"^```bicep\n(.*?)^```", _runbook_text(), re.MULTILINE | re.DOTALL)
+    assert fence, "the runbook must give the line to add"
+    (line,) = fence.group(1).splitlines()
+    quoted = re.fullmatch(r"  '(.*)'", line)
+    assert quoted, f"the line must be one Bicep string array element: {line!r}"
+    template = (REPO_ROOT / "infra" / "modules" / "container-apps.bicep").read_text()
+    config_lines = template.split("var sageConfigLines", 1)[1].split("var bffConfigLines", 1)[0]
+    block = re.search(r"^  'auth:'\n(?:  '  .*'\n)+", config_lines, re.MULTILINE)
+    assert block, "sageConfigLines must render an auth block"
+    rendered = re.findall(r"^  '(.*)'$", block.group(0), re.MULTILINE) + [quoted.group(1)]
+    config = SageCoreConfig.model_validate(yaml.safe_load("\n".join(rendered)))
+    assert config.auth is not None
+    assert config.auth.required_roles == ["Sage.ReadWrite", "Sage.Reader"]
