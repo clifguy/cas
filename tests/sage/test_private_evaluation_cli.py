@@ -58,6 +58,7 @@ class Workspace:
         (self.source / "approval.json").unlink(missing_ok=True)
         done = self.call("approve", self.source, SENTINELS["reviewer"])
         assert done.returncode == 0, done.stderr
+        self.assert_contained(done)
 
     def run(self) -> subprocess.CompletedProcess[str]:
         return self.call("run", self.source, self.output)
@@ -94,7 +95,8 @@ def work(invented: InventedSource) -> Iterator[Workspace]:
         config = settings(vault=invented.vault, source=invented.source, postgres_bin=str(binaries))
         space = Workspace(base, source, output, config)
         # Approved without starting the command, which most tests here do not
-        # exercise. A test that covers approval, or changes the settings, runs it.
+        # exercise. A test of the command, or one that needs other settings
+        # approved, runs it.
         put(source / "settings.json", config)
         inputs = [(source / name).read_bytes() for name in ("settings.json", "queries.json")]
         approval = new_approval(SENTINELS["reviewer"], *inputs, datetime.now(UTC))
