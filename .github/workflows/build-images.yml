@@ -7,7 +7,7 @@ name: build-images
 # plus latest to the tenant registry. Rollback skips this build. Recovery
 # preparation can build the reviewed earlier source in a separate job.
 #
-# Operator tooling normally checks main CI before dispatching infra.
+# The infra workflow's dispatch job checks that CI tested the commit first.
 # The reusable build runs its own scans and verification.
 on:
   workflow_call:

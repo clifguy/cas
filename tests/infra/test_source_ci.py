@@ -60,6 +60,11 @@ class Forge:
                 "head": {"sha": HEAD},
             }
         ]
+        self.main_jobs = [
+            {"id": 1, "name": "lint", "conclusion": "success"},
+            {"id": 2, "name": "eslint", "conclusion": "skipped"},
+            {"id": 3, "name": "test", "conclusion": None},
+        ]
         self.jobs = [
             {"id": 7, "name": "container / build", "conclusion": "success"},
             {"id": 8, "name": "test", "conclusion": "success"},
@@ -85,6 +90,7 @@ class Forge:
             f"commits/{LANDED}/pulls": self.pulls,
             f"commits/{LANDED}": {"parents": [{"sha": PARENT}]},
             "actions/runs/10/jobs?per_page=100": {"jobs": self.jobs},
+            "actions/runs/20/jobs?per_page=100": {"jobs": self.main_jobs},
         }[path]
 
 
@@ -114,6 +120,15 @@ def test_a_main_run_that_did_not_pass_outweighs_the_pull_request(
 ) -> None:
     forge.main = [_run(20, LANDED, "push", conclusion=conclusion)]
     with pytest.raises(source_ci.NotTested, match="ended as .*runs/20"):
+        source_ci.evidence(REPO, LANDED)
+
+
+@pytest.mark.parametrize("conclusion", ["failure", "cancelled", "timed_out"])
+def test_an_unfinished_main_run_with_a_failed_job_outweighs_the_pull_request(
+    forge: Forge, conclusion: str
+) -> None:
+    forge.main_jobs[0]["conclusion"] = conclusion
+    with pytest.raises(source_ci.NotTested, match=rf"ended as {conclusion} \(lint\).*runs/20"):
         source_ci.evidence(REPO, LANDED)
 
 
@@ -181,6 +196,10 @@ def test_a_passing_run_of_something_else_does_not_count(
             {"pull": [_run(10, HEAD, "pull_request", head_repository={"full_name": "fork/cas"})]},
             id="run-from-a-fork",
         ),
+        pytest.param(
+            {"pull": [_run(10, HEAD, "pull_request", head_repository=None)]},
+            id="run-from-a-deleted-fork",
+        ),
         pytest.param({"log": _merged(HEAD, OTHER)}, id="tested-on-another-base"),
         pytest.param({"log": _merged(OTHER, PARENT)}, id="tested-another-head"),
         pytest.param(
@@ -212,7 +231,23 @@ def test_only_the_pull_request_that_landed_as_this_commit_counts(
         source_ci.evidence(REPO, LANDED)
 
 
-@pytest.mark.parametrize("broken", ["event=push", "/pulls", "event=pull_request", "jobs?", "/logs"])
+def test_two_pull_requests_claiming_the_commit_settle_nothing(forge: Forge) -> None:
+    forge.pulls = [forge.pulls[0], {**forge.pulls[0], "head": {"sha": OTHER}}]
+    with pytest.raises(source_ci.NotTested, match="has not finished"):
+        source_ci.evidence(REPO, LANDED)
+
+
+@pytest.mark.parametrize("broken", ["/pulls", "event=pull_request", "runs/10/jobs?", "/logs"])
+def test_unreadable_pull_request_evidence_leaves_the_wait_for_main(
+    forge: Forge, broken: str
+) -> None:
+    forge.broken = broken
+    with pytest.raises(source_ci.NotTested, match="gh run watch 20") as refused:
+        source_ci.evidence(REPO, LANDED)
+    assert not isinstance(refused.value, source_ci.Unreadable)
+
+
+@pytest.mark.parametrize("broken", ["event=push", "runs/20/jobs?"])
 def test_an_unreadable_state_is_refused_even_with_the_override(forge: Forge, broken: str) -> None:
     forge.broken = broken
     with pytest.raises(source_ci.Unreadable):
