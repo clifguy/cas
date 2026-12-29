@@ -2,12 +2,12 @@
 
 import re
 from dataclasses import asdict, dataclass, replace
-from datetime import UTC, datetime
 from itertools import combinations
 
 from sage.adapters.interfaces import LEGACY_DOCUMENT_HEADER_CHUNK_INDEX
 from sage.models.schemas import DocumentSummary
 from sage.services.retrieval import RankingSettings, RetrievalService
+from sage.utils.date_parsing import parse_document_date
 from scripts.retrieval_evaluation.experiment import Mode
 
 from . import analysis, baseline
@@ -23,7 +23,7 @@ CONTROL = "control"
 DEFAULTS = RankingSettings(arm_depth=150, pool=50)
 
 _WHOLE = {"arm_depth": (1, 1000), "pool": (1, 1000), "fusion_constant": (1, 1000)}
-_REAL = {"keyword_weight": (0.1, 10), "recency_boost": (0, 1)}
+_REAL = {"keyword_weight": (0.1, 10)}
 _SWITCHES = {"title_boost", "abstract_boost"}
 
 
@@ -92,6 +92,13 @@ def validate(settings, rows):
             _require(isinstance(group, list) and all(isinstance(i, str) for i in group))
             _require(len(set(group)) == len(group) >= 2 and set(group) <= set(query.targets))
     return approved, parse_variants(options["variants"], options["limit"])
+
+
+def dated(document):
+    """The date a document is judged by: its own, or else when its source last changed."""
+    if document.document_date:
+        return parse_document_date(document.document_date)
+    return document.source_modified_at
 
 
 async def alike(pool, ids, similarity):
@@ -177,7 +184,7 @@ class NewestFirstService(RetrievalService):
         worded = {r.document_id for r in await self._content.search_bm25(text, len(ids), **scope)}
         order = reorder(
             ids,
-            {i: self._resolve_document_date(d, None) for i, d in documents.items()},
+            {i: dated(d) for i, d in documents.items()},
             {r.document_id: r.score for r in near},
             {
                 i: (
@@ -209,11 +216,10 @@ def _service(variant, pool, provider, config):
 
 
 async def _dates(service, ids):
-    """The dates the recency boost would use."""
     found = {}
     for key in ids:
         document = DocumentSummary.from_document(await service._graph.get_document(key))
-        found[key] = service._resolve_document_date(document, None)
+        found[key] = dated(document)
     return found
 
 
@@ -294,17 +300,16 @@ async def ranking_variants(context: RunContext):
     record = {"copy": copy, "variants": {name: asdict(v) for name, v in variants.items()}}
     write_new(folder / "rankings.json", encode(record))
     scored = []
-    now = datetime.now(UTC)
     async with server.pool(settings.vault) as pool:
         services = {name: _service(v, pool, provider, config) for name, v in variants.items()}
         for query, row in zip(approved, context.queries, strict=True):
             filters = baseline.request_filters(query, row, ids, total, context.log)
             if filters is None:
                 continue
-            evidence = {"now": now.isoformat(), "results": {}, "scores": {}}
+            evidence = {"results": {}, "scores": {}}
             for name, service in services.items():
                 hits, scores = await baseline.search(
-                    service, query, options, filters, now, modes=[Mode.SERVICE_HYBRID]
+                    service, query, options, filters, modes=[Mode.SERVICE_HYBRID]
                 )
                 # Headings are vault text, so only ids and scores are kept.
                 evidence["results"][name] = [

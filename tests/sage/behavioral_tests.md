@@ -1738,28 +1738,37 @@ paid invoices -- below loosely related active candidates and cut it at
 `limit`, so the tier demotes only what something else now stands in for.
 
 
-### TEST-SAGE-BH-070: Recency boost in semantic retrieval
+### TEST-SAGE-BH-070: Dates do not affect content ranking
 
 **Artifact:** `sage/services/retrieval.py` (_rerank_salience)
 **Category:** retrieval, salience
 
-**Decision:** Documents with recent dates receive up to a 1.10x score multiplier
-via exponential decay with a 365-day half-life. Date resolution priority:
-`document_date` > `source_modified_at`. Documents with no date receive no
-recency boost.
+**Decision:** Neither `document_date` nor `source_modified_at` affects a
+document's score or its position in hybrid, vector-only or keyword-only search.
+One exception remains. When several titles or tags match a query equally well,
+the matches are taken newest first, which sets their scores. The same order
+decides which title, tag and abstract matches are kept when there are more than
+100.
 
-**Precondition:** Two documents indexed with identical content relevance.
-Doc A: `document_date="2026-04-01"` (recent). Doc B: `document_date="2020-01-01"` (old).
+**Precondition:** Two documents with identical content, neither matching the
+query by title, tag or abstract.
 
-**Input:** `discover(mode="semantic", query="matching query")`
+**Input:** `discover(mode="semantic"|"keyword", query="matching query")`
 
 **Expected:**
-- Both documents appear in results.
-- Doc A scores higher than Doc B (recency boost applied).
+- Giving either document a recent date, an old date or no date, in either field,
+  leaves both scores and both positions unchanged.
+- Repeating a request returns documents with equal scores in the same order.
+- A score that no title, tag or abstract match raises is the content score, so
+  `min_relevance` set just above it leaves the document out however new it is.
+- A replaced document ranks last (BH-069) even when it is the newer one and the
+  better match.
+- Two documents whose titles, or whose tags, match equally well come back newest
+  first.
 
-**Rationale:** Recency is a weak relevance signal in personal knowledge bases
-where newer documents tend to be more actionable. The half-life is long (365 days)
-to avoid penalizing reference material.
+**Rationale:** An earlier version raised scores by up to 10 percent for recent
+documents. Measured against judged queries, the boost moved right answers down
+more often than up, and did not reliably put similar documents in date order.
 
 
 ### TEST-SAGE-BH-071: Same-name same-content re-import returns existing path
@@ -2677,7 +2686,7 @@ relevance must not override access control or scope restrictions.
 
 **Decision:** Setting `use_abstract_prefilter = False` on `DiscoverRequest`
 disables the abstract boost entirely. Documents are ranked by chunk relevance
-alone (plus existing salience and metadata boosts).
+alone (plus the metadata boosts and the lifecycle order).
 
 **Precondition:** Two documents. Document A has a strongly matching abstract.
 Document B has identical chunk content but no matching abstract.
@@ -2752,10 +2761,9 @@ Both have identical chunk content and abstract text.
 - Both documents receive the abstract boost.
 - Document A ranks above Document B due to lifecycle tier sort (BH-069).
 
-**Rationale:** Salience reranking captures signals (recency, lifecycle) that are
-orthogonal to abstract relevance. The tier sort guarantees displaced documents
-surface last; within each tier, abstract-boosted scores and recency still
-differentiate.
+**Rationale:** Whether a document has been displaced is orthogonal to abstract
+relevance. The tier sort guarantees displaced documents surface last; within
+each tier, abstract-boosted scores still differentiate.
 
 ### TEST-SAGE-BH-112: document_ids filter constrains keyword search to specified documents
 

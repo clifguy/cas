@@ -1,0 +1,13 @@
+classification: minor
+category: [caller-adaptation]
+summary: >-
+  Ranked search no longer raises the scores of recent documents. The boost of up to
+  10 percent, its 365-day half-life and its ranking setting are removed from hybrid,
+  vector-only and keyword-only search. Equally good title and tag matches are still
+  taken newest first. No schema changes shape; the SAGE Core API's description of
+  document_date no longer names the boost.
+for_callers: >-
+  The order and scores of semantic and keyword search results change: a document's
+  date no longer raises its score. Scores of recent documents fall by up to about
+  9 percent, so a min_relevance threshold may now leave out documents that the boost
+  had lifted over it. Check any threshold you set against the new scores.

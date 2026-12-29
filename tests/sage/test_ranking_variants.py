@@ -16,7 +16,6 @@ from psycopg.types.json import Jsonb
 
 from sage.adapters.content_store_postgres import PostgresContentStore
 from sage.models.schemas import DiscoverRequest
-from sage.services import retrieval
 from sage.services.retrieval import RankingSettings, RetrievalService
 from sage.storage.postgres.graph_store import PostgresGraphStore
 from scripts.private_evaluation import baseline, storage
@@ -110,13 +109,11 @@ async def plant(database, *rows):
 
 
 async def served(database, config, text="delta", limit=10, **ranking):
-    """A direct production request, with its clock held still."""
+    """A direct production request."""
     options = {"ranking": RankingSettings(**ranking)} if ranking else {}
     stores = PostgresGraphStore(database), PostgresContentStore(database)
     service = RetrievalService(*stores, East(), config, **options)
-    with patch.object(retrieval, "datetime") as clock:
-        clock.now.return_value = NOW
-        response = await service.discover(DiscoverRequest(mode="semantic", query=text, limit=limit))
+    response = await service.discover(DiscoverRequest(mode="semantic", query=text, limit=limit))
     return [(int(h.document.id[:8], 16), h.relevance_score) for h in response.results]
 
 
@@ -129,8 +126,8 @@ RECENT = "2026-01-02"
 SETTINGS = {
     # Both lists reach document 2 unless each contributes only its first.
     "arm_depth": (1, [leaf(1, 0.9), leaf(2, 0.8, "delta")], 2, 1),
-    # The recency boost cannot lift a document it is never shown.
-    "pool": (1, [leaf(1, 0.9), leaf(2, 0.8, date=RECENT)], 2, 1),
+    # The abstract boost cannot lift a document it is never shown.
+    "pool": (1, [leaf(1, 0.9), leaf(2, 0.8, abstract="delta")], 2, 1),
     # Fourth in both lists beats first in one, until the first places count for more.
     "fusion_constant": (
         1,
@@ -140,7 +137,6 @@ SETTINGS = {
         1,
     ),
     "keyword_weight": (2.0, [leaf(1, 0.9), leaf(2, 0, "delta", vectors=[None])], 1, 2),
-    "recency_boost": (0.0, [leaf(1, 0.9), leaf(2, 0.8, date=RECENT)], 2, 1),
     "title_boost": (False, [leaf(1, 0.9), leaf(2, 0.8, title="Delta")], 2, 1),
     "abstract_boost": (False, [leaf(1, 0.9), leaf(2, 0.8, abstract="delta")], 2, 1),
 }
@@ -158,8 +154,10 @@ async def test_each_setting_changes_the_order(source, pool, name):  # noqa: F811
 
 
 RULE = {"similarity": 0.9, "match_gap": 0.1}
-NEWEST = {"name": "newest", "recency_boost": 0, "newest_first": RULE}
-PLAIN = {"name": "plain", "recency_boost": 0}
+NEWEST = {"name": "newest", "newest_first": RULE}
+# The control's order. A variant must differ from it, and these sets are too small
+# for one more document of depth to matter.
+PLAIN = {"name": "plain", "arm_depth": 151}
 PARAMS = {"limit": 10, "cutoffs": [1, 10], "variants": [PLAIN, NEWEST]}
 ASK = {"id": "one", "type": "topic", "text": "delta", "targets": [key(1)]}
 
@@ -193,7 +191,7 @@ async def experiment(pair, *asked, params=PARAMS):
 
 
 async def orders(pair, database, *rows, rule=RULE, text="delta"):
-    """The orders without a recency boost, and with the newest-first rule in its place."""
+    """The orders without the newest-first rule, and with it."""
     await plant(database, *rows)
     params = PARAMS | {"variants": [PLAIN, NEWEST | {"newest_first": rule}]}
     saved, _, _ = await experiment(pair, dict(ASK, text=text, targets=[key(1)]), params=params)
@@ -227,11 +225,9 @@ async def test_the_control_is_the_default_request_however_many_are_recorded(
         "ranking": asdict(RankingSettings(arm_depth=150, pool=50)),
         "newest_first": None,
     }
-    instant = datetime.fromisoformat(data["now"])
 
     async def direct(limit):
-        with patch(f"{__name__}.NOW", instant):
-            return await served(pool, source[1], limit=limit)
+        return await served(pool, source[1], limit=limit)
 
     recorded = [(int(r["id"][:8], 16), r["score"]) for r in data["results"]["control"]]
     assert len(recorded) == 50
@@ -254,13 +250,14 @@ async def test_a_group_keeps_to_the_positions_it_holds(source, pool):  # noqa: F
         leaf(1, 0.80, date="2020-01-01"),
         leaf(2, 0.79, vectors=[toward(0.79, axis=2)], date="2025-01-01"),
         leaf(3, 0.78, date=None),
-        leaf(4, 0.77, date="2024-01-01"),
+        leaf(4, 0.77, date="2024-01-01", modified="2026-06-01T00:00:00Z"),
         leaf(5, 0.76, date="2020-01-01"),
         leaf(6, 0.75, date=None, modified="2025-06-01T00:00:00Z"),
     ]
     plain, newest = await orders(source, pool, *rows)
     assert plain == [1, 2, 3, 4, 5, 6]
     # 2 is unlike the rest and 3 has no date; 1 and 5 share one, so keep their order.
+    # 4 counts as 2024, its own date, although its file changed after all the others.
     assert newest == [6, 2, 3, 4, 1, 5]
 
 
@@ -487,7 +484,7 @@ BAD_SETTINGS = [
         "pool": [1001, 60.0, True],
         "fusion_constant": [0, 1001, 1.5],
         "keyword_weight": [0, 0.09, 10.1, True, "1"],
-        "recency_boost": [-0.1, 1.1, False],
+        "recency_boost": [0, 0.1],
         "title_boost": [0, None],
         "abstract_boost": [0, "no"],
         "newest_first": [
@@ -538,7 +535,6 @@ def test_the_ends_of_each_range_are_accepted(source):  # noqa: F811
         "pool": (10, 1000),
         "fusion_constant": (1, 1000),
         "keyword_weight": (0.1, 10),
-        "recency_boost": (0, 1),
     }
     variants = [
         {"name": f"{name.replace('_', '-')}-{i}", name: value}

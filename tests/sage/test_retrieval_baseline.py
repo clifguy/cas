@@ -5,7 +5,7 @@ import json
 import math
 import subprocess
 import sys
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from pathlib import Path
 from unittest.mock import patch
 
@@ -19,7 +19,6 @@ from sage.adapters.embedding_nomic import MODEL_REVISIONS, NOMIC_MODEL_NAME
 from sage.adapters.stubs import SeededEmbeddingProvider
 from sage.config import STORED_CONFIG_CONTEXT, VaultConfig
 from sage.models.schemas import DiscoverRequest
-from sage.services import retrieval
 from sage.services.retrieval import RetrievalService
 from sage.services.vault_registry import VaultRegistryService
 from sage.storage.postgres.graph_store import PostgresGraphStore
@@ -103,10 +102,10 @@ async def pool(source):
         yield pool
 
 
-async def modes(source, pool, text="delta", filters=None, limit=3, now=NOW):
+async def modes(source, pool, text="delta", filters=None, limit=3):
     from scripts.private_evaluation.baseline import open_services, run_modes
 
-    return await run_modes(open_services(pool, East(), source[1]), text, limit, filters, now)
+    return await run_modes(open_services(pool, East(), source[1]), text, limit, filters)
 
 
 def ids(rows):
@@ -117,7 +116,7 @@ def digest(text):
     return None if text is None else hashlib.sha256(text.encode()).hexdigest()
 
 
-async def production(pool, config, text, filters, instant):
+async def production(pool, config, text, filters):
     graph = PostgresGraphStore(pool)
     content = PostgresContentStore(pool)
     service = RetrievalService(graph, content, East(), config)
@@ -148,30 +147,28 @@ async def production(pool, config, text, filters, instant):
             )
             for r in rows
         ]
-    with patch.object(retrieval, "datetime") as clock:
-        clock.now.return_value = instant
-        for name in [SERVICE, BOTH]:
-            request = DiscoverRequest(
-                mode="semantic",
-                query=text,
-                limit=3,
-                filters=filters or None,
-                use_hybrid=name == BOTH,
-                response_mode="full",
+    for name in [SERVICE, BOTH]:
+        request = DiscoverRequest(
+            mode="semantic",
+            query=text,
+            limit=3,
+            filters=filters or None,
+            use_hybrid=name == BOTH,
+            response_mode="full",
+        )
+        result = await service.discover(request)
+        expected[name] = [
+            dict(
+                id=r.document.id,
+                heading=r.heading_path,
+                score=r.relevance_score,
+                passages=r.matched_passage_count,
+                sections=r.matched_chunk_count,
+                title_only=0 in (r.matched_passage_count, r.matched_chunk_count),
+                excerpt=digest(r.chunk_content),
             )
-            result = await service.discover(request)
-            expected[name] = [
-                dict(
-                    id=r.document.id,
-                    heading=r.heading_path,
-                    score=r.relevance_score,
-                    passages=r.matched_passage_count,
-                    sections=r.matched_chunk_count,
-                    title_only=0 in (r.matched_passage_count, r.matched_chunk_count),
-                    excerpt=digest(r.chunk_content),
-                )
-                for r in result.results
-            ]
+            for r in result.results
+        ]
     return expected
 
 
@@ -240,9 +237,7 @@ async def test_copy_answers_as_production_does(source, pool, monkeypatch, part):
             filters["document_ids"] = [A, B]
         data = row["evidence"]
         assert "rebuilt" not in data
-        expected = await production(
-            pool, source[1], q["text"], filters, datetime.fromisoformat(data["now"])
-        )
+        expected = await production(pool, source[1], q["text"], filters)
         assert data["stored"] == expected
         if q["id"] == "tags":
             assert ids(expected[SERVICE]) == [B]
@@ -283,7 +278,7 @@ async def test_ranking_details(source, pool):
     assert ids(abstract) == [B, C, A] and abstract[0]["score"] > 1
     await execute(pool, "UPDATE documents SET document_date='2026-01-02' WHERE id=%s", C)
     recent = (await modes(source, pool, "stream"))[SERVICE]
-    assert ids(recent) == [C, B, A] and recent[0]["score"] > 1
+    assert ids(recent) == [B, C, A] and recent[0]["score"] == pytest.approx(recent[1]["score"])
     await execute(pool, "UPDATE chunks SET embedding=NULL WHERE document_id=%s", A)
     await execute(pool, "UPDATE chunks SET embedding=%s WHERE document_id=%s", vector(0), B)
     await execute(
@@ -313,19 +308,6 @@ async def test_ranking_details(source, pool):
     )
     many = (await modes(source, pool))[RAW]
     assert ids(many) == [A, C] and many[1]["sections"] == 1 and many[1]["passages"] == 3
-
-
-async def test_the_clock_is_fixed_and_restored(source, pool):
-    await execute(pool, "UPDATE documents SET document_date='2026-01-01'")
-    for day in (1, 2):
-        with patch.object(retrieval, "datetime") as clock:
-            clock.now.return_value = NOW + timedelta(days=day)
-            data = await modes(source, pool)
-            assert data[SERVICE][0]["score"] == pytest.approx(1.1 * (1 + 0.1 * 2 ** (-1 / 365)))
-            assert retrieval.datetime is clock
-            with patch.object(East, "embed", side_effect=RuntimeError), pytest.raises(RuntimeError):
-                await modes(source, pool)
-            assert retrieval.datetime is clock
 
 
 async def test_scores_are_postgresqls(source, pool):
@@ -584,9 +566,7 @@ async def test_supported_provenance_matches_partial_production(source, pool, mon
     for index, (query, record) in enumerate(zip(approved, records, strict=True)):
         data = record["evidence"]
         filters = {**query["filters"], "document_ids": [A, B]}
-        expected = await production(
-            pool, source[1], query["text"], filters, datetime.fromisoformat(data["now"])
-        )
+        expected = await production(pool, source[1], query["text"], filters)
         for mode in (SERVICE, BOTH):
             assert ids(expected[mode]) == [[A, B][index % 2]]
             assert data["stored"][mode] == expected[mode]

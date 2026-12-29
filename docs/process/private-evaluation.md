@@ -290,13 +290,12 @@ adapter settings. Rebuilt titles must fit the model input bound. Production
 also checks the document allowance, so a smaller custom token budget can
 leave a title without a vector even when the rebuild embeds it.
 
-In `queries.jsonl`, each scored query records the fixed recency instant and
-the ranked rows for each copy. Raw semantic search uses vector distance.
+In `queries.jsonl`, each scored query records the ranked rows for each copy. Raw semantic search uses vector distance.
 Raw hybrid adds keyword ranking through reciprocal rank fusion. Raw modes
 accept `doc_type`, `lifecycle_status`, `project` and `document_ids`. Other filter
 fields, such as `tags`, make both raw modes inapplicable, recorded as JSON
 `null`. Service semantic and service hybrid call full discovery, including
-visibility, metadata and abstract boosts, recency and lifecycle ordering.
+visibility, metadata and abstract boosts and lifecycle ordering.
 Rows show the ID, score, heading, matched counts, title-only status and a
 digest of the excerpt. The title-only mark includes authored tag matches.
 A null count means the mode did not report it. A zero count indicates no
@@ -452,9 +451,9 @@ and query format in §9. Set `experiment` to `ranking-variants` and replace
   "limit": 50,
   "cutoffs": [1, 5, 10],
   "variants": [
-    {"name":"no-recency","recency_boost":0},
-    {"name":"wide","recency_boost":0,"pool":150},
-    {"name":"newest-first","recency_boost":0,"pool":150,
+    {"name":"no-abstract-boost","abstract_boost":false},
+    {"name":"wide","pool":150},
+    {"name":"newest-first","pool":150,
      "newest_first":{"similarity":0.9,"match_gap":0.1}}
   ]
 }
@@ -473,7 +472,6 @@ and list only what differs from the control. At least one setting must differ.
 | `pool` | 50 | `limit`–1000 | Combined documents the boosts and the newest-first rule see |
 | `fusion_constant` | 60 | 1–1000 | How little first place counts over later places when the two are combined |
 | `keyword_weight` | 1 | 0.1–10 | Weight of the keyword search against the vector search |
-| `recency_boost` | 0.1 | 0–1 | The most a new document's score is raised by. Zero turns it off |
 | `title_boost` | true | true, false | Whether title and tag matches go to the top |
 | `abstract_boost` | true | true, false | Whether abstract matches are raised |
 | `newest_first` | none | see below | Whether similar documents are put newest first |
@@ -493,7 +491,7 @@ similarities to the query. Both must hold for every pair in a group.
 A group never mixes a document that the keyword search matches with one it does not,
 a title or tag match with one that is not, or a replaced version with a current
 document. Only whether they match counts, not how strongly. An abstract match does not
-count, so it does not hold a document's place. The date is the one the recency boost uses. Undated documents and
+count, so it does not hold a document's place. The date is `document_date`, or `source_modified_at` when that is missing. Undated documents and
 documents without passage vectors stay where they are. Averages blur the
 differences between long documents, so a threshold that suits short records may
 group long ones too freely.

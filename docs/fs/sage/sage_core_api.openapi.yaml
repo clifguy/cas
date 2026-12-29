@@ -5969,8 +5969,8 @@ components:
             date, not a UTC-anchored instant). Matches the on-disk
             Document.document_date shape — the projection passes the
             string through unchanged so the wire serialization stays a
-            bare calendar date. Consumers that need a datetime (e.g.,
-            recency scoring) parse it at the use site.
+            bare calendar date. Consumers that need a datetime parse it
+            at the use site.
         relocated_from:
           anyOf:
             - $ref: "#/components/schemas/RelocationPointer"

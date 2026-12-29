@@ -82,7 +82,7 @@ def test_scores_match_the_worked_figures(report):
     assert report["not_established"] == [
         "PostgreSQL text search, stemming and heading weight",
         "title, tag and abstract boosts",
-        "recency and lifecycle order",
+        "lifecycle order",
         "real embedding quality",
         "speed",
     ]

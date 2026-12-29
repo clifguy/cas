@@ -1,8 +1,6 @@
 """Run production ranking over a verified snapshot and an optional separate rebuild."""
 
 from contextlib import AsyncExitStack
-from datetime import UTC, datetime
-from unittest.mock import patch
 
 from psycopg import sql
 
@@ -12,7 +10,6 @@ from sage.adapters.tokenization import require_bounded_tokenizer_input
 from sage.api.errors import SAGEError
 from sage.config import STORED_CONFIG_CONTEXT, VaultConfig
 from sage.models.schemas import DiscoverRequest
-from sage.services import retrieval
 from sage.services.retrieval import RetrievalService
 from sage.storage.postgres.graph_store import PostgresGraphStore
 from scripts.retrieval_evaluation.experiment import Mode, parse_queries, score
@@ -89,56 +86,47 @@ def _excerpt(text):
     return None if text is None else digest(text.encode())
 
 
-async def run_modes(services, query_text, limit, filters, now, modes=Mode):
-    """Fix only the retrieval module's recency clock during the serial evaluation."""
-    instant = now
-
-    class Fixed(datetime):
-        @classmethod
-        def now(cls, tz=None):
-            return instant.astimezone(tz) if tz else instant.astimezone().replace(tzinfo=None)
-
+async def run_modes(services, query_text, limit, filters, modes=Mode):
     raw = dict(filters or {})
     if "document_ids" in raw:
         raw["document_id"] = raw.pop("document_ids")
     results = {}
-    with patch.object(retrieval, "datetime", Fixed):
-        for mode in modes:
-            if mode in (Mode.RAW_SEMANTIC, Mode.RAW_HYBRID):
-                if raw.keys() - {"document_id", "project", "doc_type", "lifecycle_status"}:
-                    results[mode.value] = None
-                    continue
-                rows = await mode.raw(services, query_text, limit, raw or None)
-                results[mode.value] = [
-                    {
-                        "id": r.document_id,
-                        "heading": r.heading_path,
-                        "section": r.section_index,
-                        "score": r.score,
-                        "passages": r.matched_passage_count,
-                        "sections": r.matched_chunk_count,
-                        "title_only": r.is_document_surface,
-                        "excerpt": _excerpt(r.content),
-                    }
-                    for r in rows
-                ]
-            else:
-                hits = await mode.served(services, query_text, limit, filters or None)
-                results[mode.value] = [
-                    {
-                        "id": r.document.id,
-                        "heading": r.heading_path,
-                        "score": r.relevance_score,
-                        "passages": r.matched_passage_count,
-                        "sections": r.matched_chunk_count,
-                        # Fusion preserves section counts when it has no
-                        # passage count. A metadata-only lift has zero passages.
-                        "title_only": r.matched_passage_count == 0
-                        or (r.matched_passage_count is None and r.matched_chunk_count == 0),
-                        "excerpt": _excerpt(r.chunk_content),
-                    }
-                    for r in hits
-                ]
+    for mode in modes:
+        if mode in (Mode.RAW_SEMANTIC, Mode.RAW_HYBRID):
+            if raw.keys() - {"document_id", "project", "doc_type", "lifecycle_status"}:
+                results[mode.value] = None
+                continue
+            rows = await mode.raw(services, query_text, limit, raw or None)
+            results[mode.value] = [
+                {
+                    "id": r.document_id,
+                    "heading": r.heading_path,
+                    "section": r.section_index,
+                    "score": r.score,
+                    "passages": r.matched_passage_count,
+                    "sections": r.matched_chunk_count,
+                    "title_only": r.is_document_surface,
+                    "excerpt": _excerpt(r.content),
+                }
+                for r in rows
+            ]
+        else:
+            hits = await mode.served(services, query_text, limit, filters or None)
+            results[mode.value] = [
+                {
+                    "id": r.document.id,
+                    "heading": r.heading_path,
+                    "score": r.relevance_score,
+                    "passages": r.matched_passage_count,
+                    "sections": r.matched_chunk_count,
+                    # Fusion preserves section counts when it has no
+                    # passage count. A metadata-only lift has zero passages.
+                    "title_only": r.matched_passage_count == 0
+                    or (r.matched_passage_count is None and r.matched_chunk_count == 0),
+                    "excerpt": _excerpt(r.chunk_content),
+                }
+                for r in hits
+            ]
     return results
 
 
@@ -198,9 +186,9 @@ def request_filters(query, row, ids, total, log):
     return filters
 
 
-async def search(service, query, opts, filters, now, **selection):
+async def search(service, query, opts, filters, **selection):
     try:
-        modes = await run_modes(service, query.text, opts["limit"], filters, now, **selection)
+        modes = await run_modes(service, query.text, opts["limit"], filters, **selection)
     except SAGEError as exc:
         if exc.status_code not in (400, 422):
             raise
@@ -238,16 +226,13 @@ async def retrieval_baseline(context: RunContext):
             copies["documents"] = documents
         write_new(folder / "copies.json", encode(copies))
         services = {k: open_services(pool, provider, config) for k, pool in pools.items()}
-        now = datetime.now(UTC)
         for query, row in zip(approved, context.queries, strict=True):
             filters = request_filters(query, row, ids, total, context.log)
             if filters is None:
                 continue
-            result = {"now": now.isoformat(), "scores": {}}
+            result = {"scores": {}}
             for side, service in services.items():
-                result[side], result["scores"][side] = await search(
-                    service, query, opts, filters, now
-                )
+                result[side], result["scores"][side] = await search(service, query, opts, filters)
             if opts["rebuild"]:
                 result["changes"] = {
                     name: None

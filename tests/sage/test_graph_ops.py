@@ -2248,7 +2248,7 @@ def _traversal_row_with_every_document_summary_field() -> dict:
 # document_date passes through from_traversal_row as a bare calendar-date
 # string, not promoted to a UTC-anchored datetime. The field must stay a
 # calendar date through the projection so the wire serialization is
-# YYYY-MM-DD and downstream consumers (frontend formatter, recency scorer)
+# YYYY-MM-DD and downstream consumers (such as the frontend formatter)
 # do not receive a UTC-shifted value.
 def test_from_traversal_row_passes_document_date_through_as_string():
     row = _traversal_row_with_every_document_summary_field()

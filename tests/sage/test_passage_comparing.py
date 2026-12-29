@@ -3,7 +3,6 @@
 import json
 import subprocess
 import sys
-from datetime import datetime
 from unittest.mock import patch
 
 import pytest
@@ -200,11 +199,11 @@ async def test_results_equal_a_direct_production_request(source, garden):  # noq
     original = baseline.run_modes
     requests = []
 
-    async def observe(service, text, limit, filters, now):
+    async def observe(service, text, limit, filters):
         requests.append(
-            (filters, now, await production(service._content._pool, source[1], text, filters, now))
+            (filters, await production(service._content._pool, source[1], text, filters))
         )
-        return await original(service, text, limit, filters, now)
+        return await original(service, text, limit, filters)
 
     with patch.object(baseline, "run_modes", observe):
         records, _ = await run_example(
@@ -216,9 +215,8 @@ async def test_results_equal_a_direct_production_request(source, garden):  # noq
     assert len(requests) == 6
     for i, record in enumerate(records):
         for j, k in enumerate(["production", "small", "both"]):
-            filters, instant, result = requests[i * 3 + j]
+            filters, result = requests[i * 3 + j]
             assert filters.get("document_ids") == [A, B]
-            assert instant == datetime.fromisoformat(records[0]["now"])
             assert record["results"][k] == result
             if i:
                 assert result[RAW] is result[HYBRID] is None
