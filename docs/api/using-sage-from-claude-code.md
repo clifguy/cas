@@ -31,9 +31,10 @@ durable, set-and-forget path for a months-long project.
 One-time setup:
 
 1. Ask the deployment's operator to provision a **service principal** for your app and **grant it the
-   `Sage.Reader` app role** on the resurrection.church deployment. The role assignment is a
+   `Sage.ReadWrite` app role** on the resurrection.church deployment. The role assignment is a
    per-principal grant — without it Entra refuses the token request itself, and
-   it is not something you can self-serve.
+   it is not something you can self-serve. The role lets your app read and write
+   every vault; there is no read-only role.
 2. Store the principal's `client_id` and secret as environment variables (never
    in code).
 
@@ -119,10 +120,10 @@ knowing up front:
 - **A refused token request** (`AADSTS50105` for a person, a refusal of the
   client-credentials request for an app) — the principal has no access to this
   deployment: a person is not in its access group, or your app's service
-  principal lacks the `Sage.Reader` role (step 1 above). Ask the deployment's operator. It is never a
+  principal lacks the `Sage.ReadWrite` role (step 1 above). Ask the deployment's operator. It is never a
   code fix.
 - **`403`** — a token for the SAGE audience that carries neither the
-  `Sage.Access` scope nor the `Sage.Reader` role. The supported paths above never
+  `Sage.Access` scope nor the `Sage.ReadWrite` role. The supported paths above never
   mint one, so report it rather than retrying.
 
 ## Notes

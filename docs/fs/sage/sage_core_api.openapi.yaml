@@ -4976,7 +4976,9 @@ components:
 
 
         The token is accepted when it carries either the delegated scope
-        `<resource>/Sage.Access` or the application role `Sage.Reader`.
+        `<resource>/Sage.Access` or the application role `Sage.ReadWrite`. Either
+        one admits every operation, reads and writes alike. A deployment may also
+        accept `Sage.Reader`, the role's former name, while its tenant renames it.
 
 
         Deployment-portable clients must not hardcode the scope, tenant, or

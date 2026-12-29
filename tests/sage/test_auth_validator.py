@@ -10,12 +10,14 @@ remove the audience check and B3 goes green by accident, and so on.
 from __future__ import annotations
 
 import time
+from types import SimpleNamespace
 
 import jwt
 import pytest
 from cryptography.hazmat.primitives.asymmetric import rsa
 
-from sage.auth import AuthError, EntraTokenValidator, NoAuthValidator
+from sage.auth import AuthError, EntraTokenValidator, NoAuthValidator, build_auth_validator
+from sage.config import StackAuthConfig
 
 ISSUER = "https://login.microsoftonline.com/tid/v2.0"
 AUDIENCE = "api://sage"
@@ -46,7 +48,7 @@ def _validator(public_key, **overrides) -> EntraTokenValidator:
         "audience": AUDIENCE,
         "issuer": ISSUER,
         "required_scopes": frozenset({"Sage.Access"}),
-        "required_roles": frozenset({"Sage.Reader"}),
+        "required_roles": frozenset({"Sage.ReadWrite"}),
         "signing_key_resolver": lambda _token: public_key,
     }
     kwargs.update(overrides)
@@ -122,8 +124,56 @@ async def test_b8_insufficient_scope_is_403(keypair) -> None:
 async def test_b9_app_role_accepted(keypair) -> None:
     priv, pub = keypair
     # No delegated scope, but the app role satisfies the role requirement.
-    principal = await _validator(pub).validate(_token(priv, scp="", roles=["Sage.Reader"]))
-    assert "Sage.Reader" in principal.roles
+    principal = await _validator(pub).validate(_token(priv, scp="", roles=["Sage.ReadWrite"]))
+    assert "Sage.ReadWrite" in principal.roles
+
+
+@pytest.fixture
+def default_validator(keypair, monkeypatch: pytest.MonkeyPatch) -> EntraTokenValidator:
+    """The validator a deployment gets when it configures no scopes or roles.
+
+    Built through ``build_auth_validator`` from the config defaults, so these
+    tests see what is accepted, not what a test passed in. Only the network
+    fetch of the signing key is replaced.
+    """
+    _priv, pub = keypair
+    monkeypatch.setattr(
+        "sage.auth.PyJWKClient.get_signing_key_from_jwt",
+        lambda _self, _token: SimpleNamespace(key=pub),
+    )
+    validator = build_auth_validator(
+        StackAuthConfig(enabled=True, tenant_id="tid", audience=AUDIENCE)
+    )
+    assert isinstance(validator, EntraTokenValidator)
+    return validator
+
+
+@pytest.mark.parametrize("role", ["Sage.ReadWrite", "Sage.Reader"])
+async def test_b9a_default_config_accepts_the_role_alone(keypair, default_validator, role) -> None:
+    """Both names authorize an application while tenants move to the new one."""
+    priv, _pub = keypair
+    principal = await default_validator.validate(_token(priv, scp="", roles=[role]))
+    assert principal.roles == frozenset({role})
+
+
+@pytest.mark.parametrize("role", ["Other.Role", "Sage.Read", "sage.readwrite", "Sage.Access"])
+async def test_b9b_default_config_refuses_an_unrelated_role(
+    keypair, default_validator, role
+) -> None:
+    priv, _pub = keypair
+    with pytest.raises(AuthError) as ei:
+        await default_validator.validate(_token(priv, scp="", roles=[role]))
+    assert ei.value.status_code == 403
+    assert ei.value.error == "insufficient_scope"
+
+
+async def test_b9c_default_config_accepts_the_delegated_scope_alone(
+    keypair, default_validator
+) -> None:
+    priv, _pub = keypair
+    principal = await default_validator.validate(_token(priv, scp="Sage.Access"))
+    assert principal.scopes == frozenset({"Sage.Access"})
+    assert principal.roles == frozenset()
 
 
 async def test_b10_accepts_either_audience_form(keypair) -> None:

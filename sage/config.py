@@ -1627,12 +1627,14 @@ class StackAuthConfig(BaseModel):
         ),
     )
     required_roles: list[str] = Field(
-        default_factory=lambda: ["Sage.Reader"],
+        default_factory=lambda: ["Sage.ReadWrite", "Sage.Reader"],
         description=(
             "Application roles (the token's 'roles' claim) of which an "
             "accepted token may instead carry at least one -- the app-only "
-            "complement to 'required_scopes'. An empty list disables "
-            "role-based acceptance."
+            "complement to 'required_scopes'. An accepted role authorizes "
+            "reads and writes alike, on every surface. The default accepts "
+            "'Sage.Reader', the former name of 'Sage.ReadWrite', while tenants "
+            "rename it. An empty list disables role-based acceptance."
         ),
     )
     client_names: dict[str, str] = Field(

@@ -347,7 +347,7 @@ Complete the role grants, [registry setup](#first-registry) and tenant
 variables before dispatch. Follow the [initial apply](#initial-apply) sequence
 for a new tenant.
 
-### 5. Grant the deploy identity read on SAGE
+### 5. Grant the deploy identity access to SAGE
 
 The post-deploy preflight authenticates to SAGE *as the deploy identity*: it mints
 a v2 `.default` token for the SAGE audience and reads `/sage_vaults` to prove the
@@ -360,11 +360,16 @@ SAGE resource requires app-role assignment (the access-group gate in the
 refuses the deploy identity's `.default` mint outright and the preflight cannot
 obtain a token at all.
 
-Grant the **read-only `Sage.Reader`** application role — the minimal role the
-preflight read needs. This is **least-privilege**: `Sage.Reader` confers read
-across the SAGE surfaces and nothing more; the deploy identity is **not** made an
-owner of the SAGE registration and is granted no write or admin role. Run this
-after the [Entra app-registrations bootstrap](entra-app-registrations.md)
+Grant the `Sage.ReadWrite` application role, the only one SAGE declares. The
+preflight only reads, but the role lets the deploy identity **read and write
+every vault** on the REST and MCP surfaces, maintenance operations included.
+SAGE has no narrower role, so anyone who can mint a token as this identity can
+change vault content; protect its federated credential and its GitHub Environment
+accordingly. The grant does not make the deploy identity an owner of the SAGE
+registration. On a tenant whose registration still declares `Sage.Reader`, the
+former name of the role, first complete
+[Renaming the application role](entra-app-registrations.md#renaming-the-application-role).
+Run this after the [Entra app-registrations bootstrap](entra-app-registrations.md)
 ([Stage 0](cloud-deploy-stages.md)) has created the SAGE resource server, whose
 service principal owns the role. In this shell, first initialize the application
 names using the [environment-selection block](entra-app-registrations.md#environment-selection)
@@ -376,18 +381,18 @@ the deploy identity this application role.
 SAGE_APP_ID="$(az ad app list --filter "displayName eq '${SAGE_APP_NAME}'" \
   --query '[].appId' -o tsv)"
 SAGE_SP_ID="$(az ad sp list --filter "appId eq '${SAGE_APP_ID}'" --query '[0].id' -o tsv)"
-SAGE_READER_ROLE_ID="$(az ad sp show --id "${SAGE_SP_ID}" \
-  --query "appRoles[?value=='Sage.Reader'].id | [0]" -o tsv)"
+SAGE_READWRITE_ROLE_ID="$(az ad sp show --id "${SAGE_SP_ID}" \
+  --query "appRoles[?value=='Sage.ReadWrite'].id | [0]" -o tsv)"
 DEPLOY_SP_ID="$(az ad sp list --filter "appId eq '${APP_ID}'" --query '[0].id' -o tsv)"
 
 EXISTING="$(az rest --method GET \
   --uri "https://graph.microsoft.com/v1.0/servicePrincipals/${SAGE_SP_ID}/appRoleAssignedTo" \
-  --query "value[?principalId=='${DEPLOY_SP_ID}' && appRoleId=='${SAGE_READER_ROLE_ID}'].id" \
+  --query "value[?principalId=='${DEPLOY_SP_ID}' && appRoleId=='${SAGE_READWRITE_ROLE_ID}'].id" \
   -o tsv)"
 if [ -z "$EXISTING" ]; then
   az rest --method POST \
     --uri "https://graph.microsoft.com/v1.0/servicePrincipals/${DEPLOY_SP_ID}/appRoleAssignments" \
-    --body "{\"principalId\":\"${DEPLOY_SP_ID}\",\"resourceId\":\"${SAGE_SP_ID}\",\"appRoleId\":\"${SAGE_READER_ROLE_ID}\"}"
+    --body "{\"principalId\":\"${DEPLOY_SP_ID}\",\"resourceId\":\"${SAGE_SP_ID}\",\"appRoleId\":\"${SAGE_READWRITE_ROLE_ID}\"}"
 fi
 ```
 
@@ -649,6 +654,14 @@ forward dispatch omits all recovery inputs.
 Use recovery images that support PostgreSQL vault configuration (CAS-ADR-064).
 Recoveries must preserve the current vault configuration and graph data.
 
+The recovery image must also accept the application-role name Entra currently
+issues. An image from before SAGE accepted `Sage.ReadWrite` refuses every
+application on a tenant whose role has been renamed, and the preflight reports
+the `403` only once that image is serving. Before dispatching such a recovery,
+rename the role back and wait for tokens carrying the new name to expire, as
+[Renaming the application role](entra-app-registrations.md#renaming-the-application-role)
+describes.
+
 ### Historical compatibility notes for the retired rollback
 
 The retired rollback targeted a reader that used file-backed configuration. It
@@ -838,7 +851,7 @@ in the repository and no workflow edit.
    procedure. Publish the remaining DNS records ([Stage 4](cloud-deploy-stages.md#stage-4--dns-publication-provider-agnostic-manual))
    after obtaining the application coordinates. Confirm the seeded site and
    drive IDs are in the Environment and complete the deploy identity's
-   `Sage.Reader` grant (step 5) before preflight.
+   `Sage.ReadWrite` grant (step 5) before preflight.
 4. Dispatch the normal workflow with preparation off. A new tenant has no
    vault yet, so this first run's [post-deploy preflight gate](#post-deploy-preflight-gate)
    fails its `vault_load` check on zero vaults. Create the validation vault
