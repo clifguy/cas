@@ -193,10 +193,7 @@ async def example(pair, rows=ROWS, alter=None, params=PARAMS):
             if path.name == "report.md":
                 tamper("report")
 
-        instants = set()
-
         async def ranked(arms, query, row, *args):
-            instants.add(args[1])
             if alter in ("queries.json", "settings.json"):
                 assert row["split"] == "tuning"
                 put(root / alter, {})
@@ -278,7 +275,6 @@ async def example(pair, rows=ROWS, alter=None, params=PARAMS):
             patch.object(QueryLog, "scored", recorded),
         ):
             await _evaluate(root, options, rows, SENTINELS["password"])
-        assert len(instants) == 1
         labels = {row["id"]: (row["split"], row["type"]) for row in rows}
         for line in (root / "queries.jsonl").read_text().splitlines():
             logged = json.loads(line)

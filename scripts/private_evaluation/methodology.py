@@ -1,7 +1,6 @@
 """Tune on one group, freeze the choice, then judge it on another."""
 
 import json
-from datetime import UTC, datetime
 from fractions import Fraction
 
 from scripts.retrieval_evaluation.experiment import Mode
@@ -100,16 +99,14 @@ class _Exclusions:
         self.log.excluded(key, reason, evidence | self.labels)
 
 
-async def _group(context, approved, arms, split, now, ids, total, primary):
+async def _group(context, approved, arms, split, ids, total, primary):
     requests = []
     for query, row in zip(approved, context.queries, strict=True):
         if row["split"] != split:
             continue
         labels = dict(split=split, type=query.type)
         log = _Exclusions(context.log, labels)
-        result = await comparing.ask(
-            arms, query, row, context.settings.parameters, now, ids, total, log
-        )
+        result = await comparing.ask(arms, query, row, context.settings.parameters, ids, total, log)
         if result is not None:
             context.log.scored(query.id, result | labels)
             filters = baseline.request_filters(query, row, ids, total, log)
@@ -233,16 +230,13 @@ async def run(context):
     approval = (folder / "approval.json").read_bytes()
     async with comparing.open_arms(context, treatments) as (arms, provider, ids, total):
         arm_record = (folder / "treatments.json").read_bytes()
-        now = datetime.now(UTC)
-        tuning, _ = await _group(
-            context, approved, arms, "tuning", now, ids, total, options["primary"]
-        )
+        tuning, _ = await _group(context, approved, arms, "tuning", ids, total, options["primary"])
         frozen, frozen_record = _freeze(folder, options, treatments, tuning, approval)
         chosen = {
             k: v for k, v in arms.items() if k == "production" or k in frozen["choice"].values()
         }
         rows, requests = await _group(
-            context, approved, chosen, "held_out", now, ids, total, frozen["primary"]
+            context, approved, chosen, "held_out", ids, total, frozen["primary"]
         )
         evidence = strict_json(_checked(folder / "treatments.json", arm_record))["arms"]
         settings = {k: v["settings"] for k, v in evidence.items() if k != "production"}

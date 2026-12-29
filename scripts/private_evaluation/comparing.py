@@ -2,7 +2,6 @@
 
 from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import dataclass
-from datetime import UTC, datetime
 
 from . import baseline, indexing
 from .copying import copy_population
@@ -75,26 +74,23 @@ async def open_arms(context, treatments):
         yield arms, provider, ids, total
 
 
-async def ask(arms, query, row, options, now, ids, total, log):
+async def ask(arms, query, row, options, ids, total, log):
     filters = baseline.request_filters(query, row, ids, total, log)
     if filters is None:
         return None
     results = {}
     scores = {}
     for name, arm in arms.items():
-        results[name], scores[name] = await baseline.search(
-            arm.service, query, options, filters, now
-        )
-    return {"now": now.isoformat(), "results": results, "scores": scores}
+        results[name], scores[name] = await baseline.search(arm.service, query, options, filters)
+    return {"results": results, "scores": scores}
 
 
 async def passage_treatments(context):
     approved, treatments = validate(context.settings, context.queries)
     async with open_arms(context, treatments) as (arms, _, ids, total):
-        now = datetime.now(UTC)
         for query, row in zip(approved, context.queries, strict=True):
             result = await ask(
-                arms, query, row, context.settings.parameters, now, ids, total, context.log
+                arms, query, row, context.settings.parameters, ids, total, context.log
             )
             if result is not None:
                 context.log.scored(query.id, result)

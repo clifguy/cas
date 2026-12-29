@@ -988,12 +988,9 @@ async def test_an_undated_document_is_cut_on_when_it_was_modified(
 ):
     """A document with no authored date is ranked on the date it was modified.
 
-    The cut exists to mirror the reranking that runs after it, and that
-    reranking resolves a document's date as ``document_date`` falling back to
-    ``source_modified_at`` -- so a recently ingested document carrying no
-    authored date is one it boosts. Ranking such a document last here would cut
-    it before it ever reached that boost, which is the shape of the very defect
-    the ordering was added to fix.
+    The cut prefers the newer of two equally good matches, and a document that
+    carries no authored date is still known to be recent when it was modified
+    recently. Ranking it last would cut it as though it were old.
 
     The sibling above cannot see this: every document it builds leaves
     ``source_modified_at`` unset, so the fallback has nothing to reach for and
@@ -1016,7 +1013,7 @@ async def test_an_undated_document_is_cut_on_when_it_was_modified(
 
     assert [d.id for d in found] == [undated_but_fresh.id], (
         "an undated document was cut on its missing authored date rather than "
-        "on when it was modified, so the cut dropped a document the rerank boosts"
+        "on when it was modified"
     )
 
 

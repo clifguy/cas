@@ -2422,172 +2422,133 @@ async def test_bh_069_displacement_is_read_per_doc_type(
 
 
 # ---------------------------------------------------------------------------
-# BH-070: Recent documents rank above older documents in semantic search
+# BH-070: A document's date does not affect its score or its position
 # ---------------------------------------------------------------------------
 
+_FRESH = datetime.now(timezone.utc) - timedelta(days=1)
+_STALE = _FRESH - timedelta(days=3000)
+_DATED_BY = {
+    "document_date": lambda when: when and when.date().isoformat(),
+    "source_modified_at": lambda when: when,
+}
 
-async def test_bh_070_recent_documents_rank_higher(
-    graph_store, stub_content_store, seeded_embedding_provider, retrieval_service
+
+@pytest.mark.parametrize("field", _DATED_BY)
+@pytest.mark.parametrize(("mode", "use_hybrid"), _TIER_MODES)
+async def test_bh_070_dates_change_no_score_or_position(
+    graph_store,
+    stub_content_store,
+    seeded_embedding_provider,
+    retrieval_service,
+    mode,
+    use_hybrid,
+    field,
 ):
-    """Documents with more recent document_date rank above older ones
-    when content relevance is otherwise equal.
-    """
-    now = datetime.now(timezone.utc)
-    doc_recent = _make_doc(
-        _id("doc_recent"),
-        document_date="2026-04-01",
-        source_modified_at=now - timedelta(days=5),
-    )
-    doc_old = _make_doc(
-        _id("doc_old"),
-        document_date="2024-01-15",
-        source_modified_at=now - timedelta(days=800),
-    )
-    await graph_store.insert_document(doc_recent)
-    await graph_store.insert_document(doc_old)
-
-    identical_content = "Report filing process for clinical normalization."
-    for doc_id in [_id("doc_recent"), _id("doc_old")]:
-        await _index_doc_chunks(
-            stub_content_store,
-            seeded_embedding_provider,
-            doc_id,
-            [("Section 1", identical_content)],
+    """However two equally good matches are dated, the same answer comes back."""
+    query = "humidity calibration"
+    pair = [_id("dated_one"), _id("dated_two")]
+    for doc_id in pair:
+        await _seed(
+            graph_store, stub_content_store, seeded_embedding_provider, _make_doc(doc_id), query
         )
 
-    request = DiscoverRequest(
-        mode=RetrievalMode.SEMANTIC,
-        query="report filing clinical normalization",
-    )
-    response = await retrieval_service.discover(request)
+    async def answer(*dates):
+        for doc_id, when in zip(pair, dates, strict=True):
+            await graph_store.update_document(doc_id, {field: _DATED_BY[field](when)})
+        response = await retrieval_service.discover(_tier_request(mode, use_hybrid, query))
+        for hit in response.results:
+            shown = getattr(hit.document, field)
+            assert (shown is None) == (dates[pair.index(hit.document.id)] is None)
+        return [(h.document.id, h.relevance_score) for h in response.results]
 
-    doc_ids = [h.document.id for h in response.results]
-    assert _id("doc_recent") in doc_ids
-    assert _id("doc_old") in doc_ids
-    assert doc_ids.index(_id("doc_recent")) < doc_ids.index(_id("doc_old")), (
-        "Recent document should rank above older document"
-    )
+    undated = await answer(None, None)
+    assert {doc_id for doc_id, _ in undated} == set(pair)
+    assert await answer(None, None) == undated, "the same request answered differently"
+    for dates in [(_FRESH, _STALE), (_STALE, _FRESH), (_FRESH, None), (None, _FRESH)]:
+        assert await answer(*dates) == undated, dates
 
 
-async def test_bh_070_recency_uses_source_modified_at_fallback(
-    graph_store, stub_content_store, seeded_embedding_provider, retrieval_service
+@pytest.mark.parametrize(("mode", "use_hybrid"), _TIER_MODES)
+async def test_bh_070_the_score_is_the_content_score(
+    graph_store,
+    stub_content_store,
+    seeded_embedding_provider,
+    retrieval_service,
+    mode,
+    use_hybrid,
 ):
-    """When document_date is null, recency boost falls back to source_modified_at."""
-    now = datetime.now(timezone.utc)
-    doc_recent = _make_doc(
-        _id("doc_recent_fb"),
-        document_date=None,
-        source_modified_at=now - timedelta(days=3),
+    """A new document that no title, tag or abstract match raises keeps its own score,
+    so a threshold just above that score leaves it out."""
+    query = "humidity calibration"
+    doc = _make_doc(
+        _id("content_score"),
+        document_date=_FRESH.date().isoformat(),
+        source_modified_at=_FRESH,
     )
-    doc_old = _make_doc(
-        _id("doc_old_fb"),
-        document_date=None,
-        source_modified_at=now - timedelta(days=900),
-    )
-    await graph_store.insert_document(doc_recent)
-    await graph_store.insert_document(doc_old)
+    await _seed(graph_store, stub_content_store, seeded_embedding_provider, doc, query)
+    [vector] = await seeded_embedding_provider.embed([query])
+    if mode == RetrievalMode.KEYWORD:
+        [found] = await stub_content_store.search_bm25(query, 10)
+    elif use_hybrid:
+        [found] = await retrieval_service._hybrid_rrf(vector, query, 10)
+    else:
+        [found] = await stub_content_store.search_semantic(vector, 10)
+    assert found.score > 0
 
-    identical_content = "Report filing process for clinical normalization."
-    for doc_id in [_id("doc_recent_fb"), _id("doc_old_fb")]:
-        await _index_doc_chunks(
-            stub_content_store,
-            seeded_embedding_provider,
-            doc_id,
-            [("Section 1", identical_content)],
-        )
+    async def scores(threshold):
+        request = _tier_request(mode, use_hybrid, query)
+        request.min_relevance = threshold
+        return [h.relevance_score for h in (await retrieval_service.discover(request)).results]
 
-    request = DiscoverRequest(
-        mode=RetrievalMode.SEMANTIC,
-        query="report filing clinical normalization",
-    )
-    response = await retrieval_service.discover(request)
-
-    doc_ids = [h.document.id for h in response.results]
-    assert doc_ids.index(_id("doc_recent_fb")) < doc_ids.index(_id("doc_old_fb")), (
-        "Recent source_modified_at should rank above older when document_date is null"
-    )
+    assert await scores(None) == [found.score]
+    assert await scores(found.score * 0.98) == [found.score]
+    assert await scores(found.score * 1.02) == []
 
 
-async def test_bh_070_no_date_documents_not_penalized(
-    graph_store, stub_content_store, seeded_embedding_provider, retrieval_service
+@pytest.mark.parametrize(("mode", "use_hybrid"), _TIER_MODES)
+async def test_bh_070_a_replaced_document_ranks_last_however_new(
+    graph_store, stub_content_store, seeded_embedding_provider, retrieval_service, mode, use_hybrid
 ):
-    """Documents with no date information still appear in results (no crash,
-    no artificial penalty that would push them below relevance threshold).
-    """
-    doc_dated = _make_doc(_id("doc_dated"), document_date="2026-03-01")
-    doc_undated = _make_doc(_id("doc_undated"))  # no document_date, no source_modified_at
-    await graph_store.insert_document(doc_dated)
-    await graph_store.insert_document(doc_undated)
-
-    identical_content = "Report filing process for clinical normalization."
-    for doc_id in [_id("doc_dated"), _id("doc_undated")]:
-        await _index_doc_chunks(
-            stub_content_store,
-            seeded_embedding_provider,
-            doc_id,
-            [("Section 1", identical_content)],
-        )
-
-    request = DiscoverRequest(
-        mode=RetrievalMode.SEMANTIC,
-        query="report filing clinical normalization",
-    )
-    response = await retrieval_service.discover(request)
-
-    doc_ids = [h.document.id for h in response.results]
-    # Both documents must appear -- undated is not excluded
-    assert _id("doc_dated") in doc_ids
-    assert _id("doc_undated") in doc_ids
-
-
-async def test_bh_069_070_combined_active_recent_ranks_highest(
-    graph_store, stub_content_store, seeded_embedding_provider, retrieval_service
-):
-    """Active + recent beats active + old, which beats archived + recent.
-    Both boosts work together additively.
-    """
-    doc_active_recent = _make_doc(
-        _id("doc_ar"),
-        lifecycle_status="active",
-        document_date="2026-04-01",
-    )
-    doc_active_old = _make_doc(
-        _id("doc_ao"),
-        lifecycle_status="active",
-        document_date="2023-01-01",
-    )
-    doc_archived_recent = _make_doc(
-        _id("doc_sr"),
+    query = "humidity calibration"
+    replaced = _make_doc(
+        _id("tier_new_replaced"),
         lifecycle_status="archived",
-        document_date="2026-04-01",
+        document_date=_FRESH.date().isoformat(),
     )
-    await graph_store.insert_document(doc_active_recent)
-    await graph_store.insert_document(doc_active_old)
-    await graph_store.insert_document(doc_archived_recent)
-
-    identical_content = "Report filing process for clinical normalization."
-    for doc_id in [_id("doc_ar"), _id("doc_ao"), _id("doc_sr")]:
-        await _index_doc_chunks(
-            stub_content_store,
-            seeded_embedding_provider,
-            doc_id,
-            [("Section 1", identical_content)],
-        )
-
-    request = DiscoverRequest(
-        mode=RetrievalMode.SEMANTIC,
-        query="report filing clinical normalization",
+    current = _make_doc(_id("tier_old_current"), document_date=_STALE.date().isoformat())
+    await _seed(graph_store, stub_content_store, seeded_embedding_provider, replaced, query)
+    await _seed(
+        graph_store,
+        stub_content_store,
+        seeded_embedding_provider,
+        current,
+        ["humidity appendix", "calibration ledger"],
     )
-    response = await retrieval_service.discover(request)
 
-    doc_ids = [h.document.id for h in response.results]
-    ar_idx = doc_ids.index(_id("doc_ar"))
-    ao_idx = doc_ids.index(_id("doc_ao"))
-    sr_idx = doc_ids.index(_id("doc_sr"))
+    response = await retrieval_service.discover(_tier_request(mode, use_hybrid, query))
 
-    # Active + recent should be first
-    assert ar_idx < ao_idx, "Active+recent should rank above active+old"
-    assert ar_idx < sr_idx, "Active+recent should rank above archived+recent"
+    assert [h.document.id for h in response.results] == [current.id, replaced.id]
+
+
+@pytest.mark.parametrize("matched_on", ["title", "tags"])
+@pytest.mark.parametrize("newer", [0, 1])
+async def test_bh_070_equally_good_title_and_tag_matches_come_newest_first(
+    graph_store, retrieval_service, matched_on, newer
+):
+    """The one place a date still counts: it orders matches that are equally good."""
+    pair = [_id("titled_one"), _id("titled_two")]
+    for n, doc_id in enumerate(pair):
+        when = _FRESH if n == newer else _STALE
+        doc = _make_doc(doc_id, document_date=when.date().isoformat())
+        value = "Humidity log" if matched_on == "title" else ["humidity log"]
+        await graph_store.insert_document(doc.model_copy(update={matched_on: value}))
+
+    response = await retrieval_service.discover(
+        _tier_request(RetrievalMode.KEYWORD, False, "humidity log")
+    )
+
+    assert [h.document.id for h in response.results] == [pair[newer], pair[1 - newer]]
+    assert [h.relevance_score for h in response.results] == pytest.approx([1.0, 0.999])
 
 
 # ---------------------------------------------------------------------------
@@ -2876,7 +2837,7 @@ async def test_metadata_doc_type_change_syncs_to_content_store(
     assert _id("doc_retyped") not in [h.document.id for h in response.results]
 
 
-async def test_bh_070_document_date_in_summary(
+async def test_document_date_in_summary(
     graph_store, stub_content_store, seeded_embedding_provider, retrieval_service
 ):
     """DiscoverHit.document summary includes document_date as datetime."""
@@ -2935,29 +2896,12 @@ async def test_source_modified_at_in_summary(
 async def test_rerank_salience_no_extra_queries(
     graph_store, stub_content_store, seeded_embedding_provider, retrieval_service
 ):
-    """Salience reranking uses summary fields, not extra get_document calls.
-
-    Verifies that source_modified_at fallback works correctly via the
-    DocumentSummary (not via a separate Document fetch).
-    """
-    now = datetime.now(timezone.utc)
-    # Two docs: same content, same lifecycle, but different source_modified_at.
-    # No document_date -- forces the fallback to source_modified_at on the summary.
-    doc_recent = _make_doc(
-        _id("doc_nq_recent"),
-        document_date=None,
-        source_modified_at=now - timedelta(days=5),
-    )
-    doc_old = _make_doc(
-        _id("doc_nq_old"),
-        document_date=None,
-        source_modified_at=now - timedelta(days=900),
-    )
-    await graph_store.insert_document(doc_recent)
-    await graph_store.insert_document(doc_old)
+    """Salience reranking uses summary fields, not extra get_document calls."""
+    await graph_store.insert_document(_make_doc(_id("doc_nq_one")))
+    await graph_store.insert_document(_make_doc(_id("doc_nq_two")))
 
     identical_content = "Report filing process for clinical normalization."
-    for doc_id in [_id("doc_nq_recent"), _id("doc_nq_old")]:
+    for doc_id in [_id("doc_nq_one"), _id("doc_nq_two")]:
         await _index_doc_chunks(
             stub_content_store,
             seeded_embedding_provider,
@@ -2985,11 +2929,7 @@ async def test_rerank_salience_no_extra_queries(
     # Restore original method
     graph_store.get_document = original_get_document
 
-    doc_ids = [h.document.id for h in response.results]
-    # Recency still works via summary field
-    assert doc_ids.index(_id("doc_nq_recent")) < doc_ids.index(_id("doc_nq_old")), (
-        "Recent doc should rank higher via source_modified_at on summary"
-    )
+    assert len(response.results) == 2
 
     # get_document was called during _results_to_hits (doc cache), but NOT
     # during _rerank_salience. With 2 docs, cache calls = 2, rerank calls = 0.
@@ -5330,12 +5270,11 @@ async def test_bh_108_abstract_prefilter_disabled(
     hits_by_id = {h.document.id: h for h in response.results}
     assert _id("boost_a") in hits_by_id
     assert _id("boost_b") in hits_by_id
-    # Scores should be approximately equal (no abstract boost)
     score_a = hits_by_id[_id("boost_a")].relevance_score
     score_b = hits_by_id[_id("boost_b")].relevance_score
     assert score_a is not None and score_b is not None
-    # Allow small difference from salience reranking, but no large abstract boost
-    assert abs(score_a - score_b) / max(score_a, score_b) < 0.25
+    # Rank fusion separates identical passages slightly; the abstract boost is larger
+    assert abs(score_a - score_b) / max(score_a, score_b) < 0.05
 
 
 # BH-109: Keyword mode benefits from abstract prefilter
@@ -6349,24 +6288,6 @@ def test_documentsummary_serializes_document_date_as_bare_calendar_string():
     # category-error form "2026-05-15T00:00:00Z" because the prefix matches.
     assert '"document_date":"2026-05-15"' in payload
     assert '"2026-05-15T' not in payload  # no datetime form anywhere in the payload
-
-
-# T2b: RetrievalService._resolve_document_date parses the bare calendar-date
-# string into a UTC datetime for recency scoring. The parse helper lives at
-# the consumer, where calendar-to-instant conversion is semantically
-# appropriate (the caller does date math: ``(now - ref).total_seconds()``).
-def test_resolve_document_date_parses_string_document_date():
-    doc = _make_doc(_id("doc_resolve"), document_date="2026-05-15")
-    summary = DocumentSummary.from_document(doc)
-    now = datetime(2026, 5, 20, tzinfo=timezone.utc)
-    resolved = RetrievalService._resolve_document_date(summary, now)
-    # Anti-coincidental: assert the *result type and value* match a datetime
-    # — if the consumer forgot to parse and returned the raw string, the
-    # equality comparison against a datetime would raise TypeError on the
-    # caller's `(now - ref_date).total_seconds()` expression in production,
-    # but the assertion below would simply fail the == on its own.
-    assert isinstance(resolved, datetime)
-    assert resolved == datetime(2026, 5, 15, tzinfo=timezone.utc)
 
 
 # T3: None document_date round-trips to None without raising.
@@ -9996,8 +9917,7 @@ async def test_a_completed_metadata_match_survives_a_full_boost_cut(
     completed document, the most recently dated of them all. Nothing else in
     the result can admit it: no passage carries the term. If the cut still put
     active documents first, the completed document would never reach the
-    result; ranked as the rerank ranks, it survives the cut and, newest of the
-    boosted set, leads.
+    result; taken newest first, it survives the cut and leads.
     """
     for n in range(_OVER_CAP):
         await graph_store.insert_document(
