@@ -5570,7 +5570,13 @@ class IngestionService:
                 if only_if_changed and reprocessing_decision is not None
                 else contextlib.nullcontext()
             )
-            async with admission:
+            # Locked first, as every other writer of the document's row does.
+            async with self._locks.lock(document_id), admission:
+                current = await self._store.get_document(document_id)
+                if current is None:
+                    raise DocumentNotFoundError(document_id)
+                # The type may have been edited while the source was read.
+                self._split_for_type(projection, current.doc_type)
                 if reprocessing_decision is not None:
                     if only_if_changed:
                         try:
@@ -6616,7 +6622,8 @@ class IngestionService:
 
         The division is ``divide_sections``, the one ingest applies, and it
         splits paragraphs or not as the stored passages did, so the rewritten
-        passages are exactly those the document's own ingest would write. A
+        passages are those the document's own ingest would write, except that a
+        paragraph already divided keeps the cuts it has. A
         passage's derived fields -- its indexed structure and the document
         scalars stamped on it -- are carried from its section, and the document's
         passages are re-embedded together, since they are replaced together.

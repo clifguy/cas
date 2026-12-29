@@ -39,6 +39,11 @@ Set `"split_paragraphs": true` on such a document type, and each paragraph becom
 a passage of its own. Leave it off for documents whose sections each keep to one
 subject: it gains them nothing and still costs the vectors.
 
+What counts as a paragraph depends on the format. In Markdown and other text a blank
+line ends one. In Word and PowerPoint each paragraph counts, list items included, and
+a table is one. The text SAGE reads from a PDF or a scanned image has line ends but no
+paragraph marks, so little of it is split, and the setting does not help those files.
+
 What it costs and changes:
 
 - One vector per paragraph, several times as many as before in ordinary prose. The

@@ -9,8 +9,10 @@ import io
 import re
 import zipfile
 from abc import ABC, abstractmethod
+from collections.abc import Iterable
 from copy import deepcopy
 from dataclasses import dataclass, field
+from itertools import accumulate
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -218,6 +220,19 @@ class HeadingNode:
     text: str
     path: str  # e.g., "Section 3 > Definitions > Normalization"
     content: str  # Text content under this heading
+    # Offsets in ``content`` at which a paragraph starts, from an adapter whose
+    # format says so (see ``paragraph_starts``). A blank line needs no offset.
+    paragraph_starts: tuple[int, ...] = ()
+
+
+def paragraph_starts(paragraphs: Iterable[str], shift: int = 0) -> tuple[int, ...]:
+    """Where each of ``paragraphs`` starts once they are joined by line ends.
+
+    ``shift`` is added to every offset, for text put before the paragraphs or,
+    as a negative number, removed from their front.
+    """
+    ends = accumulate((len(paragraph) + 1 for paragraph in paragraphs), initial=shift)
+    return tuple(offset for offset in ends if offset > 0)
 
 
 @dataclass(frozen=True)
@@ -260,6 +275,9 @@ class ProjectionResult:
     belongs to no ``HeadingNode``. It is empty when the document opens at a
     heading, and when the document has no headings at all, since ``text`` is
     then the document's one passage.
+
+    ``paragraph_starts`` holds the offsets at which a paragraph starts in
+    ``preamble``, or in ``text`` when there are no headings.
     """
 
     text: str  # Full structured text
@@ -287,6 +305,7 @@ class ProjectionResult:
     # from the document's type, never by an adapter, and never for a projection
     # that supplies its own ``passages``.
     split_paragraphs: bool = False
+    paragraph_starts: tuple[int, ...] = ()
 
 
 def discovery_configuration(config: dict | None) -> tuple["SelectionConfig", "FactLimits"]:

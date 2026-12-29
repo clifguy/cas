@@ -15,7 +15,7 @@ from __future__ import annotations
 
 import re
 from bisect import bisect_right
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Collection, Iterable, Sequence
 from itertools import accumulate
 
 from sage.adapters.interfaces import Chunk
@@ -38,6 +38,10 @@ _BOUNDARIES: tuple[re.Pattern[str], ...] = (
     re.compile(r"(?:(?<=\n\n)|(?<=[\r\n]\r\n)|(?<=[\r\n]\r))(?![\r\n])"),
     re.compile(r"(?<=[\r\n])(?![\r\n])"),
 )
+
+
+# A line with the line end that closes it, if one does.
+_LINE = re.compile(r"[^\r\n]*(?:\r\n|\r|\n)|[^\r\n]+")
 
 
 def embedding_input(heading_path: str, content: str) -> str:
@@ -89,24 +93,27 @@ def split_passage(text: str, fits: Callable[[str], bool]) -> list[str]:
     return _pack(_units(text, bounded_fits, 0), bounded_fits)
 
 
-def paragraphs_of(text: str) -> list[str]:
-    """Cut ``text`` after its blank lines, one piece for each paragraph.
+def paragraphs_of(text: str, starts: Collection[int] = ()) -> list[str]:
+    """Cut ``text`` into one piece for each paragraph.
 
-    Blank text stays with the paragraph before it, or with the first paragraph
-    where none precedes it, so every piece but that of a wholly blank text has
-    something to say. The pieces concatenate to ``text`` exactly.
+    A paragraph ends at a blank line, which may hold spaces or tabs, and before
+    a line that opens at one of ``starts``. Blank text stays with the paragraph
+    before it, or with the first paragraph where none precedes it, so every
+    piece but that of a wholly blank text has something to say. The pieces
+    concatenate to ``text`` exactly.
     """
     pieces: list[str] = []
-    opening = ""
-    for part in _BOUNDARIES[0].split(text):
-        if part.strip():
-            pieces.append(opening + part)
-            opening = ""
-        elif pieces:
-            pieces[-1] += part
-        else:
-            opening += part
-    return pieces or [text]
+    opened = 0
+    spoken = blank = False
+    for line in _LINE.finditer(text):
+        if not line.group().strip():
+            blank = True
+            continue
+        if spoken and (blank or line.start() in starts):
+            pieces.append(text[opened : line.start()])
+            opened = line.start()
+        spoken, blank = True, False
+    return [*pieces, text[opened:]]
 
 
 def _units(text: str, fits: Callable[[str], bool], level: int) -> list[str]:

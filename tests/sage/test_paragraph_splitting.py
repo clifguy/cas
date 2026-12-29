@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import zipfile
 from pathlib import Path
 
 import pytest
@@ -21,19 +22,23 @@ from sage.config import DocTypeEntry
 from sage.models.discovery import SelectionConfig
 from sage.models.enums import RetrievalMode, SourceType
 from sage.models.schemas import DiscoverRequest, IngestRequest, UpdateMetadataRequest
+from sage.services import ingestion
 from sage.services.discovery_selection import selection_identity
 from sage.services.filename_parser import FilenameParser
 from sage.services.metadata import MetadataService
 from sage.services.passage_division import divide_projection, divide_sections
-from sage.services.passage_split import group_sections, section_text
+from sage.services.passage_split import group_sections, paragraphs_of, section_text
 from sage.services.retrieval import RetrievalService
 from sage.services.selective_embedding import paragraphs_were_split, select_passages
 from sage.source_adapters.base import HeadingNode, ProjectedPassage, ProjectionResult
+from sage.source_adapters.docx_adapter import DocxAdapter
 from sage.source_adapters.markdown_adapter import MarkdownAdapter
+from sage.source_adapters.pptx_adapter import PptxAdapter
 from sage.source_adapters.xlsx_adapter import XlsxAdapter
 from scripts.private_evaluation.treatments import divide, parse_treatments
 from scripts.reindex_chunks_with_heading_context import reindex_with_services
 from tests.helpers.pipeline_wait import await_pipeline_idle
+from tests.helpers.writer_schedules import Seam
 from tests.sage.test_embedding_resend import _recording
 from tests.sage.test_processing_allowance import (
     COMPLETE,
@@ -73,7 +78,12 @@ def _contents(chunks):
 
 def _divided(text, heading="", bound=24, split=True):
     return _contents(
-        divide_sections(Bytes(bound), "00000001_a", [(heading, text)], split_paragraphs=split)
+        divide_sections(
+            Bytes(bound),
+            "00000001_a",
+            [(heading, text)],
+            paragraphs=[paragraphs_of(text)] if split else None,
+        )
     )
 
 
@@ -104,6 +114,101 @@ def test_a_section_under_a_crowded_heading_stays_whole():
 @pytest.mark.parametrize("text", ["", "\n\n \n\n"])
 def test_a_section_without_text_is_still_one_passage(text):
     assert _divided(text) == [text]
+
+
+@pytest.mark.parametrize("blank", [" ", "\t", " \t "])
+def test_a_line_of_spaces_or_tabs_is_blank(blank):
+    text = f"one\n{blank}\ntwo\nmore\n{blank}\n{blank}\nx"
+    assert _divided(text) == [
+        f"one\n{blank}\n",
+        f"two\nmore\n{blank}\n{blank}\n",
+        "x",
+    ]
+
+
+def _word(path, *, headings=True, table=True):
+    import docx
+
+    document = docx.Document()
+    document.add_paragraph("  Dawn.")
+    document.add_paragraph("Dusk.")
+    if headings:
+        document.add_heading("Monday", level=1)
+    document.add_paragraph("  We sailed.").add_run().add_break()
+    document.paragraphs[-1].add_run("Far out.")
+    if table:
+        cells = document.add_table(rows=2, cols=1).columns[0].cells
+        cells[0].text, cells[1].text = "Wren", "Gull"
+    document.add_paragraph("My sister called.")
+    document.add_paragraph("")
+    document.add_paragraph("72.5")
+    document.save(path)
+
+
+def _slides(path):
+    from pptx import Presentation
+    from pptx.util import Inches
+
+    deck = Presentation()
+    slide = deck.slides.add_slide(deck.slide_layouts[1])
+    slide.shapes.title.text = "Monday"
+    slide.placeholders[1].text = "We sailed.\nMy sister called."
+    box = (Inches(1), Inches(5), Inches(3), Inches(1))
+    table = slide.shapes.add_table(2, 1, *box).table
+    table.cell(0, 0).text, table.cell(1, 0).text = "Wren", "Gull"
+    slide.notes_slide.notes_text_frame.text = "Slowly.\nThen stop."
+    deck.save(path)
+
+
+async def _projected(adapter, path):
+    projection = await adapter.project(path)
+    whole = divide_projection(Bytes(4000), "00000001_a", projection)
+    projection.split_paragraphs = True
+    split = divide_projection(Bytes(4000), "00000001_a", projection)
+    assert [section_text(g) for g in group_sections(split)] == _contents(whole)
+    return _contents(split)
+
+
+@pytest.mark.parametrize("headings", [True, False], ids=["headings", "no-headings"])
+async def test_each_word_paragraph_is_a_passage_and_so_is_a_table(tmp_path, headings):
+    _word(tmp_path / "a.docx", headings=headings)
+    opening = ["Dawn.\n", "Dusk."] if headings else ["  Dawn.\n", "Dusk.\n"]
+    first = "We sailed.\nFar out.\n" if headings else "  We sailed.\nFar out.\n"
+    assert await _projected(DocxAdapter(), tmp_path / "a.docx") == [
+        *opening,
+        *(["# Monday\n\n"] if headings else []),
+        first,
+        "| Wren |\n| Gull |\n",
+        "My sister called.\n",
+        "72.5",
+    ]
+
+
+async def test_a_word_templates_description_does_not_move_its_paragraphs(tmp_path):
+    _word(tmp_path / "a.docx")
+    with zipfile.ZipFile(tmp_path / "a.docx") as source:
+        with zipfile.ZipFile(tmp_path / "a.dotx", "w") as template:
+            for name in source.namelist():
+                data = source.read(name)
+                if name == "[Content_Types].xml":
+                    data = data.replace(b"document.main+xml", b"template.main+xml")
+                template.writestr(name, data)
+    split = await _projected(DocxAdapter(), tmp_path / "a.dotx")
+    at = split.index("# Monday\n\n")
+    assert split[at - 2 : at + 2] == ["Dawn.\n", "Dusk.", "# Monday\n\n", "We sailed.\nFar out.\n"]
+
+
+async def test_each_slide_paragraph_is_a_passage_and_so_is_a_table(tmp_path):
+    _slides(tmp_path / "a.pptx")
+    assert await _projected(PptxAdapter(), tmp_path / "a.pptx") == [
+        "# Slide 1: Monday\n\n",
+        "We sailed.\n",
+        "My sister called.\n",
+        "| Wren |\n| --- |\n| Gull |",
+        "## Notes\n\n",
+        "Slowly.\n",
+        "Then stop.",
+    ]
 
 
 def _projection(**kwargs):
@@ -230,6 +335,7 @@ def shipped(request, monkeypatch):
 
     made.ship_adapters()
     made.ingestion._adapters[SourceType.XLSX] = XlsxAdapter()
+    made.ingestion._adapters[SourceType.DOCX] = DocxAdapter()
     monkeypatch.setattr(made.ingestion, "_sleep_for_backoff", no_backoff)
     made.config.document_types.doc_types.append(DocTypeEntry(value="misc", label="Misc"))
 
@@ -456,6 +562,40 @@ async def test_a_type_given_during_a_forced_reingest_is_the_one_judged(vault, mo
 
 
 @DIRECTIONS
+@pytest.mark.parametrize("reason", [None, "split differently"], ids=["alone", "with-decision"])
+async def test_a_type_given_while_a_recompute_reads_the_source_is_the_one_judged(
+    vault, monkeypatch, splits, reason
+):
+    _set(vault, not splits, "note")
+    _set(vault, splits, "memo")
+    document_id = await _add(vault)
+    seam = Seam(monkeypatch, ingestion, "_run_inspected_projection", after=True)
+    async with seam.holding(_run(vault, _recompute(vault, reason), document_id)) as held:
+        await _retype(vault, document_id, "memo")
+    refusal, doc, _ = await held
+    assert doc.doc_type == "memo"
+    if reason is None:
+        _assert_unavailable(refusal, document_id, "embedding", "changed")
+    else:
+        assert refusal is None
+    assert await _stored(vault, document_id) == STORED[not splits if reason is None else splits]
+
+
+async def test_a_type_given_once_a_recompute_is_judged_waits_for_its_admission(vault, monkeypatch):
+    _set(vault, True, "memo")
+    document_id = await _add(vault)
+    seam = Seam(monkeypatch, vault.ingestion, "_refuse_uncovered_indexing", after=True)
+    async with seam.holding(_run(vault, _recompute(vault), document_id)) as held:
+        edit = asyncio.create_task(_retype(vault, document_id, "memo"))
+        done, _ = await asyncio.wait({edit}, timeout=0.5)
+        assert not done, "the type changed between the check and what it admitted"
+    await edit
+    assert (await held)[0] is None
+    assert (await _document(vault, document_id)).doc_type == "memo"
+    assert await _stored(vault, document_id) == WHOLE
+
+
+@DIRECTIONS
 @pytest.mark.parametrize("work", ["ingest", "recompute"])
 async def test_a_change_does_not_reach_queued_work(vault, monkeypatch, splits, work):
     _set(vault, splits, "note")
@@ -516,6 +656,20 @@ async def test_dividing_over_the_limit_keeps_each_split(vault):
     assert whole[0].startswith("# Guide\n\nRed.\n\nBlue.")
     for splits, key in made.items():
         assert await _recorded(vault, key) is splits
+
+
+async def test_dividing_over_the_limit_keeps_word_paragraphs_apart(vault, tmp_path):
+    _word(tmp_path / "a.docx")
+    _set(vault, True)
+    data = (tmp_path / "a.docx").read_bytes()
+    document_id = await _add(vault, "a.docx", data, source_type=SourceType.DOCX)
+    before = await _stored(vault, document_id)
+    vault.embedder._max_input_tokens = 26
+    assert await vault.ingestion.divide_passages_over_input_bound(reprocessing_decision="op") == 1
+    after = await _stored(vault, document_id)
+    assert "".join(after) == "".join(before)
+    assert len(after) > len(before), "control: something was over the limit"
+    assert {"Dawn.\n", "Dusk.", "# Monday\n\n", "72.5"} <= set(after)
 
 
 async def test_storing_the_opening_text_keeps_each_split(vault):
@@ -681,6 +835,15 @@ async def test_paragraphs_left_without_vectors_are_reported(vault):
     for n in range(12):
         found = await _keyword(vault, f'"number {n}"')
         assert document_id in found
+
+
+@pytest.mark.parametrize("text", ["72.5", "2026-01-02", "true"])
+async def test_a_paragraph_that_is_only_a_value_has_a_vector(vault, text):
+    _set(vault, True)
+    document_id = await _add(vault, text=f"# Weight\n\nToday.\n\n{text}".encode())
+    assert (await _stored(vault, document_id))[-1] == text
+    coverage = (await _document(vault, document_id)).processing_coverage.passage_embeddings
+    assert (coverage.scope, coverage.limitations) == ("complete", [])
 
 
 def _retrieval(vault):

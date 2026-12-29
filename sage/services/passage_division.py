@@ -64,8 +64,10 @@ def divide_projection(
             for index, p in enumerate(projection.passages)
         ]
     sections: list[tuple[str, str]] = []
+    starts: list[tuple[int, ...]] = []
     if projection.headings and projection.preamble.strip():
         sections.append(("", projection.preamble))
+        starts.append(projection.paragraph_starts)
     for heading in projection.headings:
         # Prepend the ATX heading line to the section's content so the
         # heading mark survives into the reconstructed projection text.
@@ -74,14 +76,21 @@ def divide_projection(
         atx_line = ("#" * heading.level) + " " + heading.text
         content = f"{atx_line}\n\n{heading.content}" if heading.content else atx_line
         sections.append((heading.path, content))
+        shift = len(content) - len(heading.content)
+        starts.append(tuple(start + shift for start in heading.paragraph_starts))
 
     # If no headings, the full text is a single section
     if not sections and projection.text.strip():
         sections.append(("", projection.text))
+        starts.append(projection.paragraph_starts)
 
-    return divide_sections(
-        provider, document_id, sections, split_paragraphs=projection.split_paragraphs
-    )
+    paragraphs = None
+    if projection.split_paragraphs:
+        paragraphs = [
+            paragraphs_of(content, frozenset(at))
+            for (_, content), at in zip(sections, starts, strict=True)
+        ]
+    return divide_sections(provider, document_id, sections, paragraphs=paragraphs)
 
 
 def divide_sections(
@@ -89,12 +98,12 @@ def divide_sections(
     document_id: str,
     sections: Sequence[tuple[str, str]],
     *,
-    split_paragraphs: bool = False,
+    paragraphs: Sequence[Sequence[str]] | None = None,
 ) -> list[Chunk]:
     """Divide ``(heading_path, content)`` sections using the embedding budget.
 
-    With ``split_paragraphs``, each paragraph is a passage of its own, the
-    heading line included, and only one over the budget is divided further.
+    ``paragraphs`` cuts each section's content into pieces that are passages of
+    their own, however short, so that only one over the budget is divided further.
 
     A path leaving less than a quarter of the budget (rounded down) keeps
     the entire section together. That section, or an indivisible code point
@@ -120,7 +129,7 @@ def divide_sections(
         if crowded:
             pieces = [content]
         else:
-            parts = paragraphs_of(content) if split_paragraphs else [content]
+            parts = paragraphs[section_index] if paragraphs is not None else [content]
             pieces = [piece for part in parts for piece in split_passage(part, fits)]
         for piece in pieces:
             chunks.append(
@@ -168,7 +177,8 @@ def redivide_stored(
     """Divide stored sections anew, leaving explicit cell evidence untouched.
 
     ``split_paragraphs`` is the choice the stored passages were made under
-    (``selective_embedding.paragraphs_were_split``).
+    (``selective_embedding.paragraphs_were_split``). Passages made under it stay
+    apart, since only the source can say that some formats' lines are paragraphs.
     """
     if any(chunk.keyword_content is not None for chunk in stored):
         return None
@@ -177,7 +187,14 @@ def redivide_stored(
         provider,
         document_id,
         [(section[0].heading_path, section_text(section)) for section in sections],
-        split_paragraphs=split_paragraphs,
+        paragraphs=(
+            [
+                [p for passage in section for p in paragraphs_of(passage.content)]
+                for section in sections
+            ]
+            if split_paragraphs
+            else None
+        ),
     )
     for chunk in divided:
         origin = sections[chunk.section_key][0]

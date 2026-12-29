@@ -58,6 +58,7 @@ from sage.source_adapters.base import (
     SourceReadError,
     check_zip_package,
     extract_adr_id_from_filename,
+    paragraph_starts,
     respell_created_path,
 )
 
@@ -556,6 +557,17 @@ def _extract_paragraph_text(p_elem, found: _Found) -> str:
     return "".join(parts)
 
 
+def _section_text(paragraphs: list[str]) -> tuple[str, tuple[int, ...]]:
+    """A section's text, and where its paragraphs start; a table counts as one."""
+    joined = "\n".join(paragraphs)
+    text = joined.lstrip()
+    return text.rstrip(), paragraph_starts(paragraphs, len(text) - len(joined))
+
+
+def _fill(heading: HeadingNode, paragraphs: list[str]) -> None:
+    heading.content, heading.paragraph_starts = _section_text(paragraphs)
+
+
 def _local(element) -> str:
     return etree.QName(element.tag).localname if isinstance(element.tag, str) else ""
 
@@ -1003,6 +1015,7 @@ class DocxAdapter(SourceAdapter):
         current_content_lines: list[str] = []
         current_heading_idx = -1
         preamble = ""
+        starts: tuple[int, ...] = ()
         title_style_text: str | None = None
         first_body_para: str | None = None
 
@@ -1041,11 +1054,9 @@ class DocxAdapter(SourceAdapter):
                     # Flush content to the previous heading, or, before the
                     # first heading, to the preamble.
                     if current_heading_idx >= 0:
-                        headings[current_heading_idx].content = "\n".join(
-                            current_content_lines
-                        ).strip()
+                        _fill(headings[current_heading_idx], current_content_lines)
                     else:
-                        preamble = "\n".join(current_content_lines).strip()
+                        preamble, starts = _section_text(current_content_lines)
                     current_content_lines = []
 
                     # Update heading stack
@@ -1086,7 +1097,9 @@ class DocxAdapter(SourceAdapter):
 
         # Flush final heading content
         if current_heading_idx >= 0:
-            headings[current_heading_idx].content = "\n".join(current_content_lines).strip()
+            _fill(headings[current_heading_idx], current_content_lines)
+        else:
+            starts = paragraph_starts(text_parts)
 
         title = self._extract_title(
             title_style_text,
@@ -1123,6 +1136,8 @@ class DocxAdapter(SourceAdapter):
             # these styles" as the dominant topic, and so BM25 matches
             # on custom style names surface with strong weights.
             style_surface_text = self._synthesize_template_text(title, inventory)
+            shift = len(style_surface_text) + 2
+            starts = tuple(start + shift for start in starts)
             if projected_text.strip():
                 projected_text = style_surface_text + "\n\n" + projected_text
             else:
@@ -1140,6 +1155,7 @@ class DocxAdapter(SourceAdapter):
             title=title,
             metadata=metadata,
             preamble=preamble,
+            paragraph_starts=starts,
             projection_complete=not limitations,
             projection_limitations=limitations,
         )

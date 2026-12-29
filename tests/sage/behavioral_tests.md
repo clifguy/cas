@@ -4248,7 +4248,7 @@ would pass whatever the default was.
 **Category:** passage division
 **Precondition:** Sections whose paragraphs are short, blank, surrounded by blank lines, longer than the embedder takes, and separated by LF, CR LF or CR; a heading path that crowds out its text.
 
-**Expected:** With the setting on, every paragraph that is not blank is a passage, however short. Blank text stays with a neighbouring paragraph and the heading line is a paragraph of its own. A paragraph over the input limit is divided as it is without the setting. A section under a crowded heading stays whole. Passages keep their section's heading path and rejoin to its exact text. With the setting off or absent, passages and the identity they are recorded under equal fixed values taken before the setting existed.
+**Expected:** With the setting on, every paragraph that is not blank is a passage, however short. A blank line may hold spaces or tabs. In Word and PowerPoint each paragraph of the source is one, and a table is one. Blank text stays with a neighbouring paragraph and the heading line is a paragraph of its own. A paragraph over the input limit is divided as it is without the setting. A section under a crowded heading stays whole. Passages keep their section's heading path and rejoin to its exact text. With the setting off or absent, passages and the identity they are recorded under equal fixed values taken before the setting existed.
 
 ### TEST-SAGE-BH-206: The type a document ends up with decides how it is split
 
@@ -4272,7 +4272,7 @@ would pass whatever the default was.
 **Category:** passage division, processing allowance
 **Precondition:** A processed document whose type's setting is then changed, or which is given a type with the other setting. Each case runs in both directions.
 
-**Expected:** The change alone leaves passages as they were. `recompute_pipeline` without a decision is refused with `processing_allowance_unavailable` and changes nothing; with one it applies the current type's setting. A forced re-ingest that changes to a type splitting differently proceeds. One that meets only a changed setting is refused. A type given to the document while a forced re-ingest is being checked is the one judged. A change made while work is queued does not alter that work.
+**Expected:** The change alone leaves passages as they were. `recompute_pipeline` without a decision is refused with `processing_allowance_unavailable` and changes nothing; with one it applies the current type's setting. A forced re-ingest that changes to a type splitting differently proceeds. One that meets only a changed setting is refused. A type given to the document while a forced re-ingest or a recompute reads the source is the one judged. A change made while work is queued does not alter that work.
 
 ### TEST-SAGE-BH-209: Maintenance keeps the way a document was split
 
@@ -4288,4 +4288,4 @@ would pass whatever the default was.
 **Category:** passage division, processing coverage
 **Precondition:** A split document with more paragraphs than its embedding allowance covers.
 
-**Expected:** Coverage is `limited`, counts the paragraphs with and without vectors, and carries `selection_budget`. Every paragraph is still stored and searchable by keyword. Control: the same document stored whole is completely embedded.
+**Expected:** Coverage is `limited`, counts the paragraphs with and without vectors, and carries `selection_budget`. Every paragraph is still stored and searchable by keyword. A paragraph that is only a number or a date is embedded like any other. Control: the same document stored whole is completely embedded.

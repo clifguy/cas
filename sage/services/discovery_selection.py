@@ -235,7 +235,8 @@ def select_discovery(
             boundary = fact.location
             regions.add(fact.region)
             fields.add(group)
-            classification = classify(fact.value)
+            # A paragraph is a passage to be found, even one that is only a number.
+            classification = "text" if split_paragraphs else classify(fact.value)
             inventory[(*group, classification)] += 1
             # Machine-shaped scalar values contribute observations. Their authored
             # field paths remain attached to retained text; no domain meaning applies.

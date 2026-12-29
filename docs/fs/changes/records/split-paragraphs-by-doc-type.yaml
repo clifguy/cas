@@ -3,7 +3,8 @@ category: [capability]
 summary: >-
   document_types.schema.json gains an optional split_paragraphs boolean on each
   doc_types entry, false by default. Documents of a type that sets it are stored and
-  embedded one passage per paragraph instead of one per heading section. The choice
+  embedded one passage per paragraph instead of one per heading section. Text read from a PDF
+  or an image marks no paragraphs, so little of it is split. The choice
   is recorded with the passages and in their embedding allowance, so documents whose
   type leaves it off keep their passages, vectors and allowances as they are. The
   descriptions of ingest_document's and recompute_pipeline's
