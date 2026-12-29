@@ -25,7 +25,7 @@ def test_committed_catalog_matches_both_surfaces() -> None:
     assert CATALOG_PATH.read_text(encoding="utf-8") == expected, (
         "the committed MCP tool catalog no longer matches the servers; run "
         "python -m scripts.dump_mcp_catalog --write, then add a change record "
-        "under docs/fs/changes/unreleased/"
+        "under docs/fs/changes/records/"
     )
 
 

@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://cas.local/fs/changes/change_record.schema.json",
   "title": "Formal Substrate Change Record",
-  "description": "The release classification one change carries (CAS-ADR-008). Every change that touches the published contract adds one record as a YAML file under docs/fs/changes/unreleased/. A record carries no version number: the release step assigns every unreleased record to the release that publishes it, folding the records into the manifest's revision_history and deleting the files, so concurrent changes add independent files rather than contending for the next number. The file name is a short kebab-case slug describing the change; it is not read.",
+  "description": "The release classification one change carries (CAS-ADR-008). Every change that touches the published contract adds one record as a YAML file under docs/fs/changes/records/. A record carries no version number: the release that publishes it is the first whose tag contains it, so concurrent changes add independent files rather than contending for the next number. The file name is a short kebab-case slug describing the change; it is not read.",
   "type": "object",
   "required": ["classification", "summary"],
   "additionalProperties": false,

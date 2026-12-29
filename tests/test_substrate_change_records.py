@@ -9,11 +9,8 @@ is tested here against a disposable repository:
   specification, or the MCP tool catalog must add a record;
 - a record must be well formed, and a ``patch`` claim must survive the contract
   comparison unless the owner's override says why;
-- a change that is not a release may not move a version, rewrite the revision
-  history, or delete another change's record, because those are the edits that
-  made concurrent changes conflict;
-- a release, the one change that does fold records and move versions, is
-  recognized as such and held to folding exactly what it deletes.
+- a change may not rewrite the closed revision history, delete a record, or edit
+  a record a release has published.
 
 Most cases come in pairs differing by one file or one field, so a gate that
 always passes, or always fails, is caught by one side of the pair.
@@ -21,7 +18,6 @@ always passes, or always fails, is caught by one side of the pair.
 
 from __future__ import annotations
 
-import datetime as dt
 import json
 from pathlib import Path
 from typing import Any
@@ -30,7 +26,7 @@ import jsonschema
 import pytest
 import yaml
 
-from scripts.substrate_changes import main, release_prepare, run_check
+from scripts.substrate_changes import GitError, main, run_check
 from tests.helpers.substrate_repo import (
     APP_SPEC,
     CATALOG,
@@ -398,132 +394,88 @@ def test_added_refusal_declared_as_patch_needs_override(repo: SubstrateRepo) -> 
 
 
 # ---------------------------------------------------------------------------
-# The retired counters
+# What a change may not touch
 # ---------------------------------------------------------------------------
-
-
-def _bump_artifact_version(manifest: dict[str, Any]) -> None:
-    manifest["schemas"][0]["version"] = "1.1"
-
-
-def _bump_spec_version(spec: dict[str, Any]) -> None:
-    spec["info"]["version"] = "1.1"
-
-
-def _prepend_history(manifest: dict[str, Any]) -> None:
-    manifest["revision_history"].insert(
-        0, {"version": "0.2", "date": "2026-01-02", "summary": "Hand-numbered."}
-    )
 
 
 @pytest.mark.parametrize(
-    ("rel", "mutate"),
+    "mutate",
     [
-        (MANIFEST, _bump_artifact_version),
-        (CORE_SPEC, _bump_spec_version),
-        (MANIFEST, _prepend_history),
-        (MANIFEST, lambda m: m.__setitem__("substrate_version", "1.1")),
+        lambda m: m["revision_history"].insert(0, {"release": "1.1", "date": "2026-01-02"}),
+        lambda m: m["revision_history"][0].__setitem__("summary", "Rewritten."),
+        lambda m: m["revision_history"].clear(),
     ],
-    ids=["artifact-version", "spec-info-version", "revision-history", "substrate-counter"],
+    ids=["entry-added", "entry-rewritten", "emptied"],
 )
-def test_a_non_release_change_may_not_move_a_counter(
-    repo: SubstrateRepo, rel: str, mutate: Any
-) -> None:
-    repo.edit_yaml(CORE_SPEC, _reword)
+def test_the_revision_history_is_closed(repo: SubstrateRepo, mutate: Any) -> None:
     repo.add_record("clarify-list", **PATCH)
     assert _check(repo).errors == [], "control: the recorded change alone must pass"
-    if rel == MANIFEST:
-        repo.edit_json(rel, mutate)
-    else:
-        repo.edit_yaml(rel, mutate)
+    repo.edit_json(MANIFEST, mutate)
 
     result = _check(repo)
 
-    assert any("release" in error for error in result.errors), result.errors
-
-
-def test_the_migration_from_the_counter_scheme_may_move_versions(tmp_path: Path) -> None:
-    """The one change that retires the counters rewrites them; nothing after may."""
-    repo = make_substrate_repo(tmp_path / "legacy", legacy=True)
-    repo.checkout("migrate", create=True)
-
-    def migrate(manifest: dict[str, Any]) -> None:
-        manifest.pop("substrate_version")
-        for entry in manifest["schemas"]:
-            entry["version"] = "1.0"
-
-    repo.edit_json(MANIFEST, migrate)
-    repo.edit_yaml(CORE_SPEC, _reword)
-    assert '+      "version": "1.0"' in repo.git("diff", "main", "--", MANIFEST).stdout, (
-        "control: the migration must move artifact versions for this case to mean anything"
-    )
-    unrecorded = _check(repo)
-    repo.add_record("retire-counters", **PATCH)
-    recorded = _check(repo)
-
-    assert any("change record" in error for error in unrecorded.errors), unrecorded.errors
-    assert recorded.errors == []
-
-
-def test_a_non_release_change_may_not_delete_another_changes_record(tmp_path: Path) -> None:
-    repo = make_substrate_repo(tmp_path / "repo")
-    repo.edit_yaml(CORE_SPEC, _reword)
-    repo.add_record("landed-earlier", **PATCH)
-    repo.commit("an earlier change lands")
-    repo.checkout("feature", create=True)
-    repo.delete(f"{RECORDS_DIR}/landed-earlier.yaml")
-
-    result = _check(repo)
-
-    assert any("landed-earlier" in error for error in result.errors), result.errors
-
-
-# ---------------------------------------------------------------------------
-# Release changes
-# ---------------------------------------------------------------------------
+    assert any("revision_history changed" in error for error in result.errors), result.errors
 
 
 @pytest.fixture
-def released(tmp_path: Path) -> SubstrateRepo:
-    """A repository whose ``release`` branch holds a prepared, uncommitted release."""
+def landed(tmp_path: Path) -> SubstrateRepo:
+    """``main`` holds one released record and one unreleased; ``feature`` is checked out."""
     repo = make_substrate_repo(tmp_path / "repo")
-    repo.edit_yaml(CORE_SPEC, _add_property)
-    repo.add_record("things-carry-a-size", **MINOR_CAPABILITY)
-    repo.commit("a minor change lands")
-    repo.checkout("release", create=True)
-    release_prepare(repo.root, today=dt.date(2026, 2, 1))
+    repo.add_record("released", **PATCH)
+    repo.commit("a change lands")
+    repo.git("tag", "-a", "v1.1.0", "-m", "Fixture 1.1.0")
+    repo.add_record("waiting", **PATCH)
+    repo.commit("another change lands")
+    repo.checkout("feature", create=True)
     return repo
 
 
-def test_a_prepared_release_passes_without_a_record(released: SubstrateRepo) -> None:
-    result = _check(released)
+@pytest.mark.parametrize("slug", ["released", "waiting"])
+def test_a_landed_record_is_never_deleted(landed: SubstrateRepo, slug: str) -> None:
+    landed.delete(f"{RECORDS_DIR}/{slug}.yaml")
 
-    assert result.errors == []
-    assert result.release == "1.1"
-    assert result.classification == "release"
+    result = _check(landed)
+
+    assert result.errors == [f"{RECORDS_DIR}/{slug}.yaml: a change record is never deleted"]
 
 
-@pytest.mark.parametrize(
-    "tamper",
-    [
-        lambda r: r.add_record("left-behind", **PATCH),
-        lambda r: r.edit_json(
-            MANIFEST,
-            lambda m: m["revision_history"][0]["changes"][0].__setitem__("summary", "Rewritten."),
-        ),
-        lambda r: r.edit_yaml(CORE_SPEC, _require_property),
-    ],
-    ids=["record-left-behind", "fold-differs-from-deleted-records", "contract-change-in-release"],
-)
-def test_a_release_folds_exactly_what_it_deletes_and_changes_nothing_else(
-    released: SubstrateRepo, tamper: Any
+@pytest.mark.parametrize(("slug", "refused"), [("released", True), ("waiting", False)])
+def test_a_record_may_be_corrected_only_until_it_is_released(
+    landed: SubstrateRepo, slug: str, refused: bool
 ) -> None:
-    assert _check(released).errors == [], "control: the untampered release must pass"
-    tamper(released)
+    landed.add_record(slug, classification="patch", summary="Corrected.")
 
-    result = _check(released)
+    result = _check(landed)
 
-    assert result.errors, "a tampered release passed the gate"
+    expected = [f"{RECORDS_DIR}/{slug}.yaml: a released change record is never edited"]
+    assert result.errors == (expected if refused else [])
+
+
+def test_a_repository_without_its_release_tags_is_an_error(repo: SubstrateRepo) -> None:
+    """Without tags every released record would read as waiting, and none as published."""
+    repo.git("tag", "-d", "v1.0.0")
+
+    with pytest.raises(GitError, match="fetch the repository's tags"):
+        _check(repo)
+
+
+def test_a_tag_older_than_the_closed_history_is_an_error(tmp_path: Path) -> None:
+    repo = make_substrate_repo(tmp_path / "repo")
+    repo.edit_json(
+        MANIFEST,
+        lambda m: m["revision_history"].insert(
+            0, {"release": "1.10", "date": "2026-01-02", "changes": [PATCH]}
+        ),
+    )
+    repo.commit("release 1.10")
+    repo.git("tag", "-a", "v1.9.0", "-m", "Fixture 1.9.0")
+    repo.checkout("feature", create=True)
+
+    with pytest.raises(GitError, match="v1.10.0 is not reachable"):
+        _check(repo)
+
+    repo.git("tag", "-a", "v1.10.0", "-m", "Fixture 1.10.0")
+    assert _check(repo).errors == []
 
 
 # ---------------------------------------------------------------------------
@@ -610,11 +562,11 @@ def test_cli_exit_status_follows_the_verdict(
 # ---------------------------------------------------------------------------
 
 
-def test_every_committed_unreleased_record_is_valid() -> None:
+def test_every_committed_record_is_valid() -> None:
     schema = json.loads((REAL_SUBSTRATE / "changes" / "change_record.schema.json").read_text())
     validator = jsonschema.Draft202012Validator(schema)
 
-    records = sorted((REAL_SUBSTRATE / "changes" / "unreleased").glob("*.yaml"))
+    records = sorted((REAL_SUBSTRATE / "changes" / "records").glob("*.yaml"))
     for path in records:
         errors = sorted(validator.iter_errors(yaml.safe_load(path.read_text())), key=str)
         assert not errors, f"{path.name}: {[e.message for e in errors]}"

@@ -3,21 +3,19 @@
 
 CAS-ADR-008 makes every change a patch unless it crosses one of three minor
 boundaries, and has each change record its own classification in a numberless
-change record that a release step later folds into the manifest. This script is
-that machinery:
+change record. A release is an annotated ``vMAJOR.MINOR.0`` tag and nothing
+else: the records stay where their changes put them, and a record is released
+once a release tag's tree contains it. This script is that machinery:
 
 ``check``
     The change-record gate. A change that touches a manifest-listed substrate
     file, either OpenAPI specification, or the MCP tool catalog must add a
-    record under ``docs/fs/changes/unreleased/``. Every record must validate
+    record under ``docs/fs/changes/records/``. Every record must validate
     against ``docs/fs/changes/change_record.schema.json``. The contract
     comparison in ``scripts/contract_diff.py`` runs over the change, and a
     ``patch`` claim fails against a minor-level finding unless the record
-    carries the owner's ``detector_override``. A change that is not a release
-    may not move an artifact version, a specification's ``info.version``, or
-    the revision history, and may not delete another change's record: those
-    edits are what made concurrent changes conflict, so only the release step
-    makes them.
+    carries the owner's ``detector_override``. A record is never deleted, and
+    a released one is never edited: its tag's notes were written from it.
 
     A removal, narrowed input, or changed default must follow a deprecation of
     its target that a release after 3.0 published at least 30 days earlier, or
@@ -29,31 +27,23 @@ that machinery:
 
 ``status``
     What is waiting to be released: the unreleased records, whether a minor
-    release is due, the contract comparison against the last release tag, and
-    whether a landed release still lacks its tag.
+    release is due, and the contract comparison against the last release tag.
 
-``release-prepare``
-    Run on a release branch. Folds every unreleased record into a new release
-    entry at the head of the manifest's revision history, sets the version of
-    every artifact changed since the last release, sets both specifications'
-    ``info.version``, and deletes the records.
+``release``
+    Tags a commit of the default branch that CI has tested as the next release.
+    It prints the tag and its notes; ``--push`` creates and publishes the tag.
 
-``release-tag``
-    Run once the release change has landed. Creates the annotated ``vMAJOR.MINOR.0``
-    tag on the commit that introduced the release entry.
-
-**Tag sequencing.** The contract-version gate holds both specifications to the
-version ``git describe`` derives from the tags. A release change declares the
-next version before its tag can exist, because the tag belongs on the commit
-that change becomes once it lands. ``contract_version_ok`` resolves this: the
-specifications may declare the manifest's newest release while that release's
-tag does not yet exist, and at no other time. Between releases the check is as
-strict as it was.
+**Where a release's contents are read.** The manifest's ``revision_history``
+lists the releases made while a release was a change that folded its records. It
+is closed. Every later release is read from its tag: the records its tree adds
+to the previous release's, dated by the tag. A repository without its tags
+would make released records look unreleased and deprecations look unpublished,
+so a missing tag is an error, never an empty history.
 
 **The base of a comparison.** ``check`` compares a change against its merge base
 with the base revision, so the records and findings it reports are the change's
-own. ``status`` and ``release-prepare`` compare against the last release tag,
-because what they report is everything the next release publishes.
+own. ``status`` and ``release`` compare against the last release tag, because
+what they report is everything the next release publishes.
 
 Usage::
 
@@ -61,11 +51,10 @@ Usage::
     python -m scripts.substrate_changes check --base REF --head REF
     python -m scripts.substrate_changes check --format json
     python -m scripts.substrate_changes status
-    python -m scripts.substrate_changes release-prepare [--major]
-    python -m scripts.substrate_changes release-tag [--push]
+    python -m scripts.substrate_changes release [--ref REF] [--major] [--push]
 
-``check`` exits 1 when the gate fails. ``release-prepare`` and ``release-tag``
-exit 1 when they refuse, having changed nothing.
+``check`` exits 1 when the gate fails. ``release`` exits 1 when it refuses,
+having created no tag.
 """
 
 from __future__ import annotations
@@ -76,6 +65,7 @@ import json
 import re
 import subprocess
 import sys
+import tempfile
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -84,6 +74,7 @@ from typing import Any, Final
 import jsonschema
 import yaml
 
+from deploy import source_ci
 from scripts.contract_diff import (
     CALLER_ADAPTATION,
     COMPOSITION_KEYS,
@@ -102,20 +93,16 @@ CORE_SPEC: Final[str] = "docs/fs/sage/sage_core_api.openapi.yaml"
 APP_SPEC: Final[str] = "docs/fs/cas_app_api.openapi.yaml"
 SPEC_PATHS: Final[tuple[str, ...]] = (CORE_SPEC, APP_SPEC)
 CATALOG_PATH: Final[str] = "docs/fs/sage/sage_mcp_tools.catalog.json"
-RECORDS_DIR: Final[str] = "docs/fs/changes/unreleased"
+RECORDS_DIR: Final[str] = "docs/fs/changes/records"
 RECORD_SCHEMA: Final[str] = "docs/fs/changes/change_record.schema.json"
 
 # Files the records directory holds that are not records.
 _NON_RECORD_FILES: Final[frozenset[str]] = frozenset({".gitkeep"})
 _RECORD_NAME: Final[re.Pattern[str]] = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*\.yaml$")
 
-# The counter CAS-ADR-008 v2 retires. Its presence marks a manifest from before
-# the migration, which is the one change allowed to rewrite artifact versions
-# outside a release.
-LEGACY_COUNTER: Final[str] = "substrate_version"
-
 RELEASE_TAG_MATCH: Final[str] = "v*.*.0"
-DEFAULT_BRANCHES: Final[frozenset[str]] = frozenset({"main", "master"})
+_RELEASE_TAG: Final[re.Pattern[str]] = re.compile(r"v(\d+)\.(\d+)\.0")
+DEFAULT_BRANCH: Final[str] = "main"
 CATEGORY_ORDER: Final[tuple[str, ...]] = ("capability", "caller-adaptation", "operator-adaptation")
 
 # CAS-ADR-008 clause 8 binds the adaptations released after the production
@@ -138,7 +125,7 @@ _DEPRECATION_STATEMENT: Final[re.Pattern[str]] = re.compile("deprecat", re.IGNOR
 
 
 class ReleaseRefused(RuntimeError):
-    """A release step declined to act; nothing was changed."""
+    """The release command declined to act; no tag was created."""
 
 
 class GitError(RuntimeError):
@@ -217,38 +204,97 @@ def _tree(root: Path, revision: str | None) -> _Tree:
     return _WorkingTree(root) if revision is None else _RevisionTree(root, revision)
 
 
-def tag_exists(repo_root: Path, release: str) -> bool | None:
-    """Whether ``v<release>.0`` exists, or ``None`` when git cannot say."""
-    try:
-        result = subprocess.run(
-            ["git", "-C", str(repo_root), "rev-parse", "-q", "--verify", f"refs/tags/v{release}.0"],
-            capture_output=True,
-            text=True,
-            check=False,
+@dataclass(frozen=True)
+class _Release:
+    """One release and the change records it published."""
+
+    version: str
+    date: dt.date
+    records: list[Any]
+
+
+def _version_tuple(version: str) -> tuple[int, ...]:
+    return tuple(int(part) for part in version.split("."))
+
+
+def _release_tags(root: Path, revision: str) -> list[str]:
+    """Every release tag ``revision`` contains, oldest first."""
+    listing = _git(root, "tag", "--merged", revision, "--list", RELEASE_TAG_MATCH).split()
+    return sorted(
+        (tag for tag in listing if _RELEASE_TAG.fullmatch(tag)), key=lambda t: _tag_version(t)
+    )
+
+
+def _tag_version(tag: str) -> tuple[int, int]:
+    match = _RELEASE_TAG.fullmatch(tag)
+    if match is None:
+        raise GitError(f"{tag!r} is not a release tag")
+    return int(match.group(1)), int(match.group(2))
+
+
+def _tag_date(root: Path, tag: str) -> dt.date:
+    """The day the release was tagged, in UTC."""
+    stamp = _git(root, "for-each-ref", "--format=%(taggerdate:unix)", f"refs/tags/{tag}").strip()
+    if not stamp:
+        raise GitError(f"{tag} is not an annotated tag, so its release has no date")
+    return dt.datetime.fromtimestamp(int(stamp), dt.UTC).date()
+
+
+def _latest_release_tag(root: Path, revision: str, manifest: Mapping[str, Any] | None) -> str:
+    """The newest release tag ``revision`` contains.
+
+    The closed history names releases whose tags must be there, so their absence
+    means this repository was fetched without its tags.
+    """
+    tags = _release_tags(root, revision)
+    listed = [str(entry["release"]) for entry in release_entries(manifest)]
+    newest_listed = max(listed, key=_version_tuple, default=None)
+    if not tags or (
+        newest_listed is not None and _tag_version(tags[-1]) < _version_tuple(newest_listed)
+    ):
+        wanted = f"v{newest_listed}.0" if newest_listed else "a release tag"
+        raise GitError(
+            f"{wanted} is not reachable from {revision}; fetch the repository's tags "
+            "(git fetch --tags)"
         )
-    except FileNotFoundError:
-        return None
-    if result.returncode not in (0, 1):
-        return None
-    return result.returncode == 0
+    return tags[-1]
+
+
+def _releases(root: Path, revision: str, manifest: Mapping[str, Any] | None) -> list[_Release]:
+    """Every release after the deprecation baseline that ``revision`` contains.
+
+    A release the closed history lists has no record files at its tag, so its tag
+    adds nothing to what its entry says.
+    """
+    _latest_release_tag(root, revision, manifest)
+    baseline = _version_tuple(DEPRECATION_BASELINE)
+    found = [
+        _Release(
+            str(entry["release"]),
+            dt.date.fromisoformat(str(entry["date"])),
+            list(entry.get("changes") or []),
+        )
+        for entry in release_entries(manifest)
+        if _version_tuple(str(entry["release"])) > baseline
+    ]
+    published: set[str] = set()
+    for tag in _release_tags(root, revision):
+        version = "{}.{}".format(*_tag_version(tag))
+        tree = _RevisionTree(root, tag)
+        names = set(tree.record_names())
+        if _tag_version(tag) > baseline:
+            records = [
+                yaml.safe_load(tree.read(f"{RECORDS_DIR}/{name}") or "")
+                for name in sorted(names - published)
+            ]
+            found.append(_Release(version, _tag_date(root, tag), records))
+        published |= names
+    return found
 
 
 # ---------------------------------------------------------------------------
 # Manifest, records, contract
 # ---------------------------------------------------------------------------
-
-
-def render_manifest(manifest: Mapping[str, Any]) -> str:
-    """The manifest's canonical committed text."""
-    return json.dumps(manifest, indent=2, ensure_ascii=False) + "\n"
-
-
-def head_release(manifest: Mapping[str, Any] | None) -> str | None:
-    """The newest release entry's version, or ``None`` before the first release."""
-    history = (manifest or {}).get("revision_history") or []
-    if history and isinstance(history[0], dict) and "release" in history[0]:
-        return str(history[0]["release"])
-    return None
 
 
 def release_entries(manifest: Mapping[str, Any] | None) -> list[dict[str, Any]]:
@@ -258,10 +304,6 @@ def release_entries(manifest: Mapping[str, Any] | None) -> list[dict[str, Any]]:
 
 def _listed(manifest: Mapping[str, Any] | None) -> set[str]:
     return {f"{SUBSTRATE_DIR}/{entry['path']}" for entry in (manifest or {}).get("schemas") or []}
-
-
-def _versions(manifest: Mapping[str, Any]) -> dict[str, Any]:
-    return {entry["path"]: entry.get("version") for entry in manifest.get("schemas") or []}
 
 
 def _load_json(tree: _Tree, rel: str) -> Any:
@@ -280,10 +322,6 @@ def _load_contract(tree: _Tree) -> Contract:
         cas_app_api=_load_yaml(tree, APP_SPEC),
         mcp_catalog=_load_json(tree, CATALOG_PATH),
     )
-
-
-def _info_version(spec: Any) -> Any:
-    return ((spec or {}).get("info") or {}).get("version")
 
 
 def _validator(tree: _Tree) -> jsonschema.Draft202012Validator:
@@ -337,11 +375,8 @@ class CheckResult:
     records: list[Any] = field(default_factory=list)
     classification: str = "patch"
     categories: list[str] = field(default_factory=list)
-    release: str | None = None
 
     def classification_line(self) -> str:
-        if self.release is not None:
-            return f"Release classification: release {self.release}"
         if self.categories:
             return f"Release classification: {self.classification} ({', '.join(self.categories)})"
         return f"Release classification: {self.classification}"
@@ -351,7 +386,6 @@ class CheckResult:
             "base": self.base,
             "classification": self.classification,
             "categories": self.categories,
-            "release": self.release,
             "records": [
                 {"path": path, "record": record}
                 for path, record in zip(self.records_added, self.records, strict=True)
@@ -430,6 +464,15 @@ def run_check(
 
     changed = _changed_paths(root, base_commit, head)
     head_records, record_errors = _load_records(head_tree)
+    # The history is closed, so the base's copy says which releases it holds.
+    history = head_manifest if base_manifest is None else base_manifest
+    base_released = _released_names(root, base_commit, history)
+    unreleased = {
+        name: record
+        for name, record in head_records.items()
+        if name not in _released_names(root, head or "HEAD", history)
+    }
+    releases = _releases(root, head or "HEAD", history)
     result.errors.extend(record_errors)
     result.findings, notes = diff_contracts(base_contract, head_contract)
     result.notes.extend(notes)
@@ -440,22 +483,20 @@ def run_check(
         if path.startswith(f"{RECORDS_DIR}/") and Path(path).name not in _NON_RECORD_FILES
     }
     added = sorted(path for path, status in record_paths.items() if status == "A")
-    deleted = sorted(path for path, status in record_paths.items() if status == "D")
-
-    known_releases = {str(entry["release"]) for entry in release_entries(base_manifest)}
-    newest = head_release(head_manifest)
-    if newest is not None and newest not in known_releases:
-        _check_release(
-            result, base_tree, base_manifest, head_manifest, head_contract, head_records, newest
-        )
-        _check_value_withdrawals(result, [], head_manifest, base_contract, head_contract)
-        return result
 
     result.records_added = added
     result.records = [head_records.get(Path(path).name) for path in added]
-    _check_change(result, base_manifest, head_manifest, base_contract, head_contract)
-    for path in deleted:
-        result.errors.append(f"{path}: a record is deleted only by the release that folds it")
+    if base_manifest is not None and (
+        base_manifest.get("revision_history") != head_manifest.get("revision_history")
+    ):
+        result.errors.append(
+            f"{MANIFEST}: revision_history changed; it is closed, and a release is a tag"
+        )
+    for path, status in sorted(record_paths.items()):
+        if status == "D":
+            result.errors.append(f"{path}: a change record is never deleted")
+        elif Path(path).name in base_released:
+            result.errors.append(f"{path}: a released change record is never edited")
 
     triggers = sorted(
         path
@@ -501,11 +542,17 @@ def run_check(
                     + " and ".join(missing)
                     + " change that no added record names in its category"
                 )
-    _check_value_statements(result, head_records, head_contract)
-    _check_value_withdrawals(result, valid, head_manifest, base_contract, head_contract)
+    _check_value_statements(result, unreleased, head_contract)
+    _check_value_withdrawals(result, valid, releases, base_contract, head_contract)
     if minor:
-        _check_deprecations(result, valid, head_manifest, today or dt.date.today())
+        _check_deprecations(result, valid, releases, today or dt.date.today())
     return result
+
+
+def _released_names(root: Path, revision: str, manifest: Mapping[str, Any] | None) -> set[str]:
+    """The change records the newest release ``revision`` contains has published."""
+    tag = _latest_release_tag(root, revision, manifest)
+    return set(_RevisionTree(root, tag).record_names())
 
 
 @dataclass(frozen=True)
@@ -519,31 +566,23 @@ class _Deprecation:
     earliest: dt.date
 
 
-def _released_deprecations(manifest: Mapping[str, Any] | None) -> list[_Deprecation]:
+def _released_deprecations(releases: list[_Release]) -> list[_Deprecation]:
     """Every deprecation the releases after the baseline published, dated by release."""
-    baseline = _version_tuple(DEPRECATION_BASELINE)
     found: list[_Deprecation] = []
-    for entry in release_entries(manifest):
-        release = str(entry["release"])
-        try:
-            if _version_tuple(release) <= baseline:
-                continue
-            published = dt.date.fromisoformat(str(entry.get("date")))
-        except ValueError:
-            continue
-        for record in entry.get("changes") or []:
+    for release in releases:
+        window = release.date + DEPRECATION_WINDOW
+        for record in release.records:
             if not isinstance(record, Mapping):
                 continue
             for target in _entries(record, "deprecates"):
-                window = published + DEPRECATION_WINDOW
                 try:
                     recorded = dt.date.fromisoformat(str(target.get("earliest_adaptation")))
                 except ValueError:
                     recorded = window
                 found.append(
                     _Deprecation(
-                        release,
-                        published,
+                        release.version,
+                        release.date,
                         str(target.get("surface")),
                         str(target.get("pointer")),
                         max(window, recorded),
@@ -572,12 +611,12 @@ def _covers(target: str, pointer: str) -> bool:
 def _check_deprecations(
     result: CheckResult,
     records: list[dict[str, Any]],
-    head_manifest: Mapping[str, Any],
+    releases: list[_Release],
     today: dt.date,
 ) -> None:
     """Hold a withdrawing adaptation to a ripe deprecation, and marks to declarations."""
-    released = _released_deprecations(head_manifest)
-    follows = _released_follows(head_manifest)
+    released = _released_deprecations(releases)
+    follows = _released_follows(releases)
     named: list[tuple[str, str]] = []
     for record in records:
         for ref in _entries(record, "follows_deprecation"):
@@ -836,12 +875,12 @@ def _stating_site(descriptions: list[str | None]) -> int | None:
     return None
 
 
-def _released_follows(manifest: Mapping[str, Any] | None) -> list[tuple[str, str, str]]:
+def _released_follows(releases: list[_Release]) -> list[tuple[str, str, str]]:
     """Every deprecation a released record followed, as (release, surface, pointer)."""
     return [
         (str(ref.get("release")), str(ref.get("surface")), str(ref.get("pointer")))
-        for entry in release_entries(manifest)
-        for record in entry.get("changes") or []
+        for release in releases
+        for record in release.records
         if isinstance(record, Mapping)
         for ref in _entries(record, "follows_deprecation")
     ]
@@ -858,7 +897,7 @@ def _spent(deprecation: _Deprecation, follows: list[tuple[str, str, str]]) -> bo
 def _check_value_withdrawals(
     result: CheckResult,
     records: list[dict[str, Any]],
-    head_manifest: Mapping[str, Any],
+    releases: list[_Release],
     base_contract: Contract,
     head_contract: Contract,
 ) -> None:
@@ -871,7 +910,7 @@ def _check_value_withdrawals(
     element gone from the head is a removal the comparison reports, held by
     the finding rule instead.
     """
-    released_follows = _released_follows(head_manifest)
+    released_follows = _released_follows(releases)
     named = [
         (str(ref.get("release")), str(ref.get("surface")), str(ref.get("pointer")))
         for record in records
@@ -879,7 +918,7 @@ def _check_value_withdrawals(
     ]
     exempt = any(isinstance(record.get("exemption"), dict) for record in records)
     for deprecation in sorted(
-        _released_deprecations(head_manifest), key=lambda d: (d.surface, d.pointer, d.release)
+        _released_deprecations(releases), key=lambda d: (d.surface, d.pointer, d.release)
     ):
         if not _PROSE_VALUE_POINTER.search(deprecation.pointer):
             continue
@@ -909,7 +948,7 @@ def _check_value_withdrawals(
 
 
 def _check_value_statements(
-    result: CheckResult, records: Mapping[str, Any], contract: Contract
+    result: CheckResult, unreleased: Mapping[str, Any], contract: Contract
 ) -> None:
     """Every unreleased value-format or default deprecation stays stated where it is read.
 
@@ -920,7 +959,7 @@ def _check_value_statements(
     declared = sorted(
         {
             (str(target.get("surface")), str(target.get("pointer")))
-            for record in records.values()
+            for record in unreleased.values()
             if isinstance(record, Mapping)
             for target in _entries(record, "deprecates")
         }
@@ -943,143 +982,6 @@ def _check_value_statements(
             )
 
 
-def _check_change(
-    result: CheckResult,
-    base_manifest: dict[str, Any] | None,
-    head_manifest: dict[str, Any],
-    base_contract: Contract,
-    head_contract: Contract,
-) -> None:
-    """A change that is not a release leaves every version and the history alone."""
-    legacy = base_manifest is not None and LEGACY_COUNTER in base_manifest
-    if legacy or base_manifest is None:
-        return
-    if LEGACY_COUNTER in head_manifest:
-        result.errors.append(
-            f"{MANIFEST}: {LEGACY_COUNTER} is retired (CAS-ADR-008); "
-            "versions move only in a release"
-        )
-    base_versions, head_versions = _versions(base_manifest), _versions(head_manifest)
-    for path in sorted(set(base_versions) & set(head_versions)):
-        if base_versions[path] != head_versions[path]:
-            result.errors.append(
-                f"{SUBSTRATE_DIR}/{path}: manifest version moved from {base_versions[path]!r} to "
-                f"{head_versions[path]!r}; only a release moves versions"
-            )
-    for path in sorted(set(head_versions) - set(base_versions)):
-        if head_versions[path] is not None:
-            result.errors.append(
-                f"{SUBSTRATE_DIR}/{path}: a newly listed artifact carries version null until a "
-                "release publishes it"
-            )
-    for rel, old_spec, new_spec in (
-        (CORE_SPEC, base_contract.sage_core_api, head_contract.sage_core_api),
-        (APP_SPEC, base_contract.cas_app_api, head_contract.cas_app_api),
-    ):
-        if old_spec is not None and new_spec is not None:
-            if _info_version(old_spec) != _info_version(new_spec):
-                result.errors.append(
-                    f"{rel}: info.version moved from {_info_version(old_spec)!r} to "
-                    f"{_info_version(new_spec)!r}; only a release moves the contract version"
-                )
-    if base_manifest.get("revision_history") != head_manifest.get("revision_history"):
-        result.errors.append(
-            f"{MANIFEST}: revision_history changed; only a release adds to it, and existing "
-            "entries are never rewritten"
-        )
-
-
-def _check_release(
-    result: CheckResult,
-    base_tree: _Tree,
-    base_manifest: dict[str, Any] | None,
-    head_manifest: dict[str, Any],
-    head_contract: Contract,
-    head_records: Mapping[str, Any],
-    release: str,
-) -> None:
-    """A release folds exactly the records it deletes and changes no contract."""
-    result.classification = "release"
-    result.release = release
-    base_records, _ = _load_records(base_tree)
-
-    if head_records:
-        result.errors.append(
-            f"release {release} leaves unreleased records behind: "
-            + ", ".join(sorted(head_records))
-        )
-    head_entry = head_manifest["revision_history"][0]
-    expected = [base_records[name] for name in sorted(base_records)]
-    if head_entry.get("changes") != expected:
-        result.errors.append(
-            f"release {release} folds changes that differ from the unreleased records it deletes"
-        )
-    if (head_manifest.get("revision_history") or [])[1:] != (
-        (base_manifest or {}).get("revision_history") or []
-    ):
-        result.errors.append(
-            f"release {release} rewrites revision_history beyond adding its own entry"
-        )
-    if result.findings:
-        result.errors.append(
-            f"release {release} changes the contract; a release moves only versions and history:\n"
-            + "\n".join(f"  {f.render()}" for f in result.findings)
-        )
-    for rel, spec in (
-        (CORE_SPEC, head_contract.sage_core_api),
-        (APP_SPEC, head_contract.cas_app_api),
-    ):
-        if spec is not None and _info_version(spec) != release:
-            result.errors.append(
-                f"{rel}: info.version is {_info_version(spec)!r}; release {release} declares it"
-            )
-
-
-# ---------------------------------------------------------------------------
-# The contract-version rule
-# ---------------------------------------------------------------------------
-
-
-def _version_tuple(version: str) -> tuple[int, ...]:
-    return tuple(int(part) for part in version.split("."))
-
-
-def contract_version_ok(
-    api_version: str,
-    spec_versions: Mapping[str, Any],
-    release: str | None,
-    *,
-    tag_exists: bool,
-) -> list[str]:
-    """Why the declared contract versions disagree with the build, if they do.
-
-    Between releases every specification declares the version the build derives
-    from its tags. Once a release change has landed, the specifications declare
-    that release, and the build may still derive the previous version -- but only
-    until the release's tag exists. A tag that exists yet is not what the build
-    derives, or a release behind the derived version, means the release step and
-    the tags have come apart.
-    """
-    expected = release or api_version
-    errors = [
-        f"{label}.openapi.yaml declares info.version {version!r}; expected {expected!r}"
-        for label, version in spec_versions.items()
-        if version != expected
-    ]
-    if release is not None and release != api_version:
-        if tag_exists:
-            errors.append(
-                f"tag v{release}.0 exists, but this build derives {api_version!r} from its tags; "
-                "the release commit is not an ancestor of this build"
-            )
-        elif _version_tuple(release) <= _version_tuple(api_version):
-            errors.append(
-                f"the manifest's newest release {release!r} is behind the derived version "
-                f"{api_version!r}; a release was tagged without the release step"
-            )
-    return errors
-
-
 # ---------------------------------------------------------------------------
 # status
 # ---------------------------------------------------------------------------
@@ -1089,8 +991,7 @@ def contract_version_ok(
 class ReleaseStatus:
     """What the next release would publish."""
 
-    latest_tag: str | None
-    pending_release: str | None
+    latest_tag: str
     records: dict[str, Any]
     record_errors: list[str]
     minor_due: bool
@@ -1098,11 +999,7 @@ class ReleaseStatus:
     notes: list[str]
 
     def render(self) -> str:
-        lines = [f"last release tag: {self.latest_tag or 'none'}"]
-        if self.pending_release:
-            lines.append(
-                f"release {self.pending_release} has landed without its tag; run release-tag"
-            )
+        lines = [f"last release tag: {self.latest_tag}"]
         lines.append(f"unreleased records: {len(self.records)}")
         for name, record in self.records.items():
             classification = record.get("classification") if isinstance(record, dict) else "?"
@@ -1116,108 +1013,76 @@ class ReleaseStatus:
         return "\n".join(lines)
 
 
-def _latest_tag(root: Path, revision: str) -> str | None:
-    try:
-        return _git(
-            root, "describe", "--abbrev=0", "--tags", "--match", RELEASE_TAG_MATCH, revision
-        ).strip()
-    except GitError:
-        return None
-
-
 def release_status(repo_root: Path | str, ref: str | None = None) -> ReleaseStatus:
     root = Path(repo_root)
     tree = _tree(root, ref)
-    latest = _latest_tag(root, ref or "HEAD")
     manifest = _load_json(tree, MANIFEST)
-    newest = head_release(manifest)
-    pending = newest if newest is not None and tag_exists(root, newest) is False else None
-    records, record_errors = _load_records(tree)
+    latest = _latest_release_tag(root, ref or "HEAD", manifest)
+    released = set(_RevisionTree(root, latest).record_names())
+    every_record, record_errors = _load_records(tree)
+    records = {name: record for name, record in every_record.items() if name not in released}
     minor_due = any(
         isinstance(r, dict) and r.get("classification") == "minor" for r in records.values()
     )
-    findings: list[Finding] = []
-    notes: list[str] = []
-    if latest is not None:
-        findings, notes = diff_contracts(_load_contract(_tree(root, latest)), _load_contract(tree))
-    return ReleaseStatus(latest, pending, records, record_errors, minor_due, findings, notes)
+    findings, notes = diff_contracts(_load_contract(_tree(root, latest)), _load_contract(tree))
+    return ReleaseStatus(latest, records, record_errors, minor_due, findings, notes)
 
 
 # ---------------------------------------------------------------------------
-# release-prepare
+# release
 # ---------------------------------------------------------------------------
 
-_INFO_KEY: Final[re.Pattern[str]] = re.compile(r"^info:\s*$")
-_TOP_LEVEL_KEY: Final[re.Pattern[str]] = re.compile(r"^[^\s#]")
-_VERSION_LINE: Final[re.Pattern[str]] = re.compile(
-    r"""^(?P<lead>\s+version:\s*)(?P<quote>["']?)(?P<value>[^"'\s#]+)(?P=quote)(?P<trail>\s*)$"""
-)
+
+@dataclass(frozen=True)
+class PlannedRelease:
+    """A release that may be made: its tag, the commit it goes on, and its notes."""
+
+    tag: str
+    commit: str
+    message: str
 
 
-def set_info_version(text: str, version: str) -> str:
-    """The specification text with ``info.version`` replaced and nothing else.
+def _tag_message(tag: str, records: Mapping[str, Any]) -> str:
+    notes = [r["for_callers"].strip() for r in records.values() if r.get("for_callers")]
+    lines = [f"CAS {tag.removeprefix('v')}", ""]
+    if notes:
+        lines.append("For callers and operators:")
+        lines.extend(f"- {note}" for note in notes)
+        lines.append("")
+    lines.append("Change records:")
+    lines.extend(f"- {RECORDS_DIR}/{name}" for name in records)
+    return "\n".join(lines) + "\n"
 
-    A targeted line edit rather than a re-dump, so comments, quoting, and line
-    layout survive the release untouched.
+
+def plan_release(
+    repo_root: Path | str, *, ref: str | None = None, major: bool = False
+) -> PlannedRelease:
+    """The next release of ``ref``, or ``ReleaseRefused`` saying why there is none.
+
+    ``ref`` defaults to the default branch as origin now has it. The branch and
+    the tags are fetched first, so a release made elsewhere is seen.
     """
-    lines = text.splitlines(keepends=True)
-    in_info = False
-    for index, line in enumerate(lines):
-        if _INFO_KEY.match(line):
-            in_info = True
-            continue
-        if in_info and _TOP_LEVEL_KEY.match(line):
-            break
-        if in_info:
-            match = _VERSION_LINE.match(line.rstrip("\r\n"))
-            if match:
-                quote = match.group("quote") or '"'
-                ending = line[len(line.rstrip("\r\n")) :]
-                lines[index] = f"{match.group('lead')}{quote}{version}{quote}{ending}"
-                updated = "".join(lines)
-                before, after = yaml.safe_load(text), yaml.safe_load(updated)
-                after_info = dict(after.get("info") or {})
-                if after_info.get("version") != version:
-                    break
-                after_info["version"] = before["info"]["version"]
-                if {**after, "info": after_info} != before:
-                    break
-                return updated
-    raise ReleaseRefused("could not locate a single info.version line to update")
-
-
-def _tag_version(tag: str) -> tuple[int, int]:
-    match = re.fullmatch(r"v(\d+)\.(\d+)\.0", tag)
-    if match is None:
-        raise ReleaseRefused(f"the last release tag {tag!r} is not of the form vMAJOR.MINOR.0")
-    return int(match.group(1)), int(match.group(2))
-
-
-def release_prepare(
-    repo_root: Path | str, *, today: dt.date | None = None, major: bool = False
-) -> str:
-    """Fold the unreleased records into a new release; returns its version."""
     root = Path(repo_root)
-    date = (today or dt.date.today()).isoformat()
+    upstream = f"origin/{DEFAULT_BRANCH}"
+    refspec = f"+refs/heads/{DEFAULT_BRANCH}:refs/remotes/{upstream}"
+    _git(root, "fetch", "--quiet", "--tags", "origin", refspec)
+    commit = _git(root, "rev-parse", "--verify", f"{ref or upstream}^{{commit}}").strip()
+    if commit not in _git(root, "rev-list", "--first-parent", upstream).split():
+        raise ReleaseRefused(f"{commit} is not a commit of {upstream}")
 
-    branch = _git(root, "branch", "--show-current").strip()
-    if not branch or branch in DEFAULT_BRANCHES:
+    status = release_status(root, commit)
+    newest = _release_tags(root, upstream)[-1]
+    if not _git(root, "ls-remote", "origin", f"refs/tags/{newest}").strip():
         raise ReleaseRefused(
-            f"release-prepare runs on a release branch, not on {branch or 'a detached HEAD'}"
+            f"{newest} exists only in this clone; delete it here (git tag -d {newest}) and "
+            "release again"
         )
-    if _git(root, "status", "--porcelain").strip():
-        raise ReleaseRefused("the working tree has uncommitted changes; commit or stash them first")
-
-    status = release_status(root)
-    if status.latest_tag is None:
-        raise ReleaseRefused(f"no {RELEASE_TAG_MATCH} release tag is reachable from HEAD")
-    if status.pending_release is not None:
-        raise ReleaseRefused(
-            f"release {status.pending_release} has landed without its tag "
-            f"v{status.pending_release}.0; run release-tag before preparing another"
-        )
+    if newest != status.latest_tag:
+        raise ReleaseRefused(f"{newest} already releases a later commit than {commit}")
     if status.record_errors:
-        raise ReleaseRefused("unreleased records are invalid:\n" + "\n".join(status.record_errors))
+        raise ReleaseRefused("change records are invalid:\n" + "\n".join(status.record_errors))
+    if not status.records:
+        raise ReleaseRefused(f"no change record is waiting: {status.latest_tag} published them all")
     if not major and not status.minor_due:
         if status.findings:
             raise ReleaseRefused(
@@ -1228,91 +1093,40 @@ def release_prepare(
         raise ReleaseRefused("no minor release is due: no unreleased record is classified minor")
 
     last_major, last_minor = _tag_version(status.latest_tag)
-    release = f"{last_major + 1}.0" if major else f"{last_major}.{last_minor + 1}"
-
-    changed = set(
-        _git(root, "diff", "--name-only", status.latest_tag, "HEAD", "--", SUBSTRATE_DIR).split()
-    )
-    manifest = json.loads((root / MANIFEST).read_text(encoding="utf-8"))
-    for entry in manifest["schemas"]:
-        rel = f"{SUBSTRATE_DIR}/{entry['path']}"
-        if rel in changed or rel in SPEC_PATHS:
-            entry["version"] = release
-    manifest["revision_history"].insert(
-        0,
-        {
-            "release": release,
-            "date": date,
-            "changes": [status.records[name] for name in sorted(status.records)],
-        },
-    )
-    manifest["manifest_date"] = date
-
-    spec_texts = {
-        rel: set_info_version((root / rel).read_text(encoding="utf-8"), release)
-        for rel in SPEC_PATHS
-    }
-
-    (root / MANIFEST).write_text(render_manifest(manifest), encoding="utf-8")
-    for rel, text in spec_texts.items():
-        (root / rel).write_text(text, encoding="utf-8")
-    for name in status.records:
-        (root / RECORDS_DIR / name).unlink()
-    return release
+    tag = f"v{last_major + 1}.0.0" if major else f"v{last_major}.{last_minor + 1}.0"
+    return PlannedRelease(tag, commit, _tag_message(tag, status.records))
 
 
-# ---------------------------------------------------------------------------
-# release-tag
-# ---------------------------------------------------------------------------
-
-
-def _tag_message(release: str, entry: Mapping[str, Any]) -> str:
-    changes = [c for c in entry.get("changes") or [] if isinstance(c, dict)]
-    notes = [c["for_callers"] for c in changes if c.get("for_callers")]
-    lines = [f"CAS {release}.0", ""]
-    if notes:
-        lines.append("For callers and operators:")
-        lines.extend(f"- {note}" for note in notes)
-        lines.append("")
-    lines.append(
-        f"{len(changes)} change(s); the release's entry in {MANIFEST} revision_history lists each."
-    )
-    return "\n".join(lines) + "\n"
-
-
-def release_tag(repo_root: Path | str, *, ref: str = "HEAD", push: bool = False) -> str:
-    """Tag the commit that introduced the newest release entry; returns the tag."""
+def publish_release(repo_root: Path | str, planned: PlannedRelease) -> None:
+    """Create the annotated tag and push it, leaving no local tag if the push fails."""
     root = Path(repo_root)
-    manifest = _load_json(_RevisionTree(root, ref), MANIFEST)
-    release = head_release(manifest)
-    if release is None:
-        raise ReleaseRefused("no release entry heads revision_history; there is nothing to tag")
-    tag = f"v{release}.0"
-    if tag_exists(root, release):
-        raise ReleaseRefused(f"{tag} already exists")
-
-    introducing: str | None = None
-    for commit in _git(root, "rev-list", "--first-parent", ref, "--", MANIFEST).split():
-        if head_release(_load_json(_RevisionTree(root, commit), MANIFEST)) != release:
-            break
-        introducing = commit
-    if introducing is None:
-        raise ReleaseRefused(
-            f"no commit on the first-parent history of {ref} introduced release {release}"
+    with tempfile.NamedTemporaryFile("w", encoding="utf-8", suffix=".txt") as message:
+        message.write(planned.message)
+        message.flush()
+        _git(
+            root,
+            "tag",
+            "--annotate",
+            "--cleanup=verbatim",
+            "--file",
+            message.name,
+            planned.tag,
+            planned.commit,
         )
+    try:
+        _git(root, "push", "origin", f"refs/tags/{planned.tag}")
+    except GitError:
+        _git(root, "tag", "--delete", planned.tag)
+        raise
 
-    _git(
-        root,
-        "tag",
-        "-a",
-        tag,
-        "-m",
-        _tag_message(release, manifest["revision_history"][0]),
-        introducing,
-    )
-    if push:
-        _git(root, "push", "origin", tag)
-    return tag
+
+def _repository(root: Path) -> str:
+    """The ``owner/name`` of the repository origin points at."""
+    url = _git(root, "remote", "get-url", "origin").strip()
+    match = re.search(r"[/:]([^/:]+/[^/]+?)(?:\.git)?/?$", url)
+    if match is None:
+        raise GitError(f"origin is not a repository address: {url}")
+    return match.group(1)
 
 
 # ---------------------------------------------------------------------------
@@ -1338,14 +1152,11 @@ def main(argv: list[str] | None = None) -> int:
     status.add_argument("--ref", help="revision to report on; the working tree when omitted")
     status.add_argument("--format", choices=("text", "json"), default="text")
 
-    prepare = commands.add_parser("release-prepare", help="fold records into a new release")
-    prepare.add_argument("--repo-root", type=Path, default=argparse.SUPPRESS)
-    prepare.add_argument("--major", action="store_true", help="release a new major version")
-
-    tag = commands.add_parser("release-tag", help="tag a landed release")
-    tag.add_argument("--repo-root", type=Path, default=argparse.SUPPRESS)
-    tag.add_argument("--ref", default="HEAD", help="revision whose newest release is tagged")
-    tag.add_argument("--push", action="store_true", help="push the tag to origin")
+    release = commands.add_parser("release", help="tag the next release")
+    release.add_argument("--repo-root", type=Path, default=argparse.SUPPRESS)
+    release.add_argument("--ref", help=f"commit to release; origin/{DEFAULT_BRANCH} when omitted")
+    release.add_argument("--major", action="store_true", help="release a new major version")
+    release.add_argument("--push", action="store_true", help="create the tag and publish it")
 
     args = parser.parse_args(argv)
     root: Path = args.repo_root
@@ -1373,7 +1184,6 @@ def _run_command(args: argparse.Namespace, root: Path) -> int:
                 json.dumps(
                     {
                         "latest_tag": report.latest_tag,
-                        "pending_release": report.pending_release,
                         "records": report.records,
                         "record_errors": report.record_errors,
                         "minor_due": report.minor_due,
@@ -1389,15 +1199,15 @@ def _run_command(args: argparse.Namespace, root: Path) -> int:
         return 0
 
     try:
-        if args.command == "release-prepare":
-            release = release_prepare(root, major=args.major)
-            print(
-                f"prepared release {release}: commit this change on the release branch and land "
-                "it; then run release-tag on the default branch"
-            )
+        planned = plan_release(root, ref=args.ref, major=args.major)
+        print(f"{planned.tag} on {planned.commit}\n\n{planned.message}")
+        print(source_ci.evidence(_repository(root), planned.commit))
+        if args.push:
+            publish_release(root, planned)
+            print(f"published {planned.tag}")
         else:
-            print(f"created {release_tag(root, ref=args.ref, push=args.push)}")
-    except ReleaseRefused as exc:
+            print("nothing was tagged; add --push to publish this release")
+    except (ReleaseRefused, source_ci.NotTested) as exc:
         print(f"refused: {exc}", file=sys.stderr)
         return 1
     return 0
