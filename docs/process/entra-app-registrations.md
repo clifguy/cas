@@ -394,7 +394,7 @@ read the `roles` claim. It must show `['Sage.ReadWrite']`:
 
 ```bash
 az logout
-az login
+az login --allow-no-subscriptions
 az account get-access-token --scope "api://${SAGE_APP_ID}/.default" \
   --query accessToken -o tsv | python3 -c '
 import base64, json, sys
@@ -404,11 +404,16 @@ print(json.loads(base64.urlsafe_b64decode(segment)).get("roles"))
 '
 ```
 
+The sign-out also ends the directory-admin session. Sign in as an admin again
+before any further directory step, a rollback included.
+
 That token also carries `Sage.Access`, so it does not show that SAGE accepts the
-role by itself. An application's request does. The deploy identity can sign in
-only from a workflow run, so dispatch the normal deployment of the commit already
-serving and confirm that its preflight passes, or have the owner of another
-application that holds the role make a request with a newly issued token.
+role by itself. An application's request does, and it must succeed before
+stage 4. Either have the owner of an application that holds the role make a
+request with a newly issued token, or rely on the preflight of the next
+deployment, which signs in as the deploy identity. A deployment always ships the
+head of `main`: dispatch one only for this check if `main` is still the commit
+serving, or if you intend to ship what has landed since.
 
 To roll back, swap the two names:
 
@@ -430,14 +435,29 @@ original role and its holders are untouched, but the current bootstrap and
 `rename-role` then both stop, because they cannot tell which role to keep.
 
 Keep the role whose id is the one recorded before the rename; the deploy
-identity's assignment carries that id. Remove the other role in the Microsoft
-Entra admin center:
+identity's assignment carries that id. Then, as a directory admin, remove the
+other role:
 
-1. In the SAGE enterprise application, under *Users and groups*, note every
-   assignment to the stray role. Each holder must also hold the role being kept;
-   assign that first where it is missing. Then remove the stray assignments.
-2. In the SAGE app registration, under *App roles*, compare the ids, disable the
-   stray role, and then delete it. Entra does not delete an enabled role.
+1. List every assignment with its id. The portal's *Users and groups* page may
+   leave out applications, so use the query:
+
+   ```bash
+   az rest --method GET \
+     --url "https://graph.microsoft.com/v1.0/servicePrincipals/${SAGE_SP_ID}/appRoleAssignedTo" \
+     --query "value[].[id, principalDisplayName, principalType, appRoleId]" -o table
+   ```
+
+   Each holder of the stray role must also hold the role being kept; assign that
+   first where it is missing. Then remove each stray assignment by its id:
+
+   ```bash
+   az rest --method DELETE \
+     --url "https://graph.microsoft.com/v1.0/servicePrincipals/${SAGE_SP_ID}/appRoleAssignedTo/<assignment-id>"
+   ```
+
+2. In the Microsoft Entra admin center, open the SAGE app registration. Under
+   *App roles*, compare the ids, disable the stray role, and then delete it.
+   Entra does not delete an enabled role.
 3. Repeat the assignment query, then re-run the current bootstrap or
    `rename-role`.
 

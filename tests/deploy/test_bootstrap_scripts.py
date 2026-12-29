@@ -1031,8 +1031,11 @@ def test_entra_role_rename_keeps_the_id_assignments_and_other_roles(
     """
     unmigrated_tenant["sp_stale_roles"] = deepcopy(_app(unmigrated_tenant, _SAGE_APP)["appRoles"])
     unmigrated_tenant["sp_stale_role_reads"] = 3
-    unmigrated_tenant["app_stale_roles"] = unmigrated_tenant["sp_stale_roles"]
-    unmigrated_tenant["app_stale_role_reads"] = 3
+    # One read before the write; after it, one that lags, then two that show the
+    # new name without the other role. A wait that stops early leaves some unread.
+    unsaved = unmigrated_tenant["sp_stale_roles"]
+    renamed_only = [{**unsaved[0], "value": _NEW_ROLE, "displayName": _NEW_ROLE}]
+    unmigrated_tenant["app_role_reads"] = [unsaved, unsaved, renamed_only, renamed_only]
     before = deepcopy(unmigrated_tenant)
     old, other = _app(before, _SAGE_APP)["appRoles"]
     result, calls, renamed = _run_rename(tmp_path, unmigrated_tenant, _OLD_ROLE, _NEW_ROLE)
@@ -1048,7 +1051,7 @@ def test_entra_role_rename_keeps_the_id_assignments_and_other_roles(
     assert kept == {k: v for k, v in other.items() if k != "origin"}
     assert renamed["assignments"] == before["assignments"]
     assert _app(renamed, _SAGE_APP)["api"] == _app(before, _SAGE_APP)["api"]
-    assert renamed["app_stale_role_reads"] == 0, (
+    assert renamed["app_role_reads"] == [], (
         "the run must read the application back until it shows the written roles"
     )
     assert renamed["sp_stale_role_reads"] == 0, (

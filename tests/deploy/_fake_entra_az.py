@@ -494,10 +494,10 @@ def _rest(state: dict, args: list[str]) -> Any:
         if method == "GET":
             if state.get("malformed_application_read"):
                 return []
-            if state.get("app_stale_role_reads", 0):
-                # A read can be served by a replica the write has not reached.
-                state["app_stale_role_reads"] -= 1
-                return {**app, "appRoles": state["app_stale_roles"]}
+            if state.get("app_role_reads"):
+                # The role collections the next reads report instead of the
+                # saved one, as a replica that lags behind a write does.
+                return {**app, "appRoles": state["app_role_reads"].pop(0)}
             return app
         if method != "PATCH":
             raise AssertionError(method)
