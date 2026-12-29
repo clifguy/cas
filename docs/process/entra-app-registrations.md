@@ -385,10 +385,30 @@ python3 deploy/bootstrap/entra-reconcile.py rename-role \
 The command prints the role id once the service principal shows the new name. It
 writes only the role collection, keeps every other role, and does nothing if the
 rename is already done. It refuses to run if the registration declares both names
-or neither. Repeat the assignment query: the holders and the role id must be the
-same as before. Then mint a fresh token as an application that holds the role,
-and confirm that its `roles` claim carries `Sage.ReadWrite` and that SAGE accepts
-it.
+(see [below](#a-registration-that-declares-both-names)) or neither. Repeat the
+assignment query: the holders and the role id must be the same as before.
+
+Then confirm that Entra issues the new name. As a member of the provisioning
+group, sign in again so that the Azure CLI does not reuse a cached token, and
+read the `roles` claim. It must show `['Sage.ReadWrite']`:
+
+```bash
+az logout
+az login
+az account get-access-token --scope "api://${SAGE_APP_ID}/.default" \
+  --query accessToken -o tsv | python3 -c '
+import base64, json, sys
+segment = sys.stdin.read().strip().split(".")[1]
+segment += "=" * (-len(segment) % 4)
+print(json.loads(base64.urlsafe_b64decode(segment)).get("roles"))
+'
+```
+
+That token also carries `Sage.Access`, so it does not show that SAGE accepts the
+role by itself. An application's request does. The deploy identity can sign in
+only from a workflow run, so dispatch the normal deployment of the commit already
+serving and confirm that its preflight passes, or have the owner of another
+application that holds the role make a request with a newly issued token.
 
 To roll back, swap the two names:
 
@@ -400,6 +420,26 @@ python3 deploy/bootstrap/entra-reconcile.py rename-role \
 After stage 4, redeploy the stage 1 image before renaming back. The bootstrap
 script stops on a registration that declares `Sage.Reader`, so do not re-run it
 between a rollback and the next rename.
+
+#### A registration that declares both names
+
+After the rename, do not run the bootstrap from a checkout that predates it. The
+older script does not recognize the renamed role, so it adds a second one named
+`Sage.Reader` with a new id and assigns the provisioning group to it. The
+original role and its holders are untouched, but the current bootstrap and
+`rename-role` then both stop, because they cannot tell which role to keep.
+
+Keep the role whose id is the one recorded before the rename; the deploy
+identity's assignment carries that id. Remove the other role in the Microsoft
+Entra admin center:
+
+1. In the SAGE enterprise application, under *Users and groups*, note every
+   assignment to the stray role. Each holder must also hold the role being kept;
+   assign that first where it is missing. Then remove the stray assignments.
+2. In the SAGE app registration, under *App roles*, compare the ids, disable the
+   stray role, and then delete it. Entra does not delete an enabled role.
+3. Repeat the assignment query, then re-run the current bootstrap or
+   `rename-role`.
 
 ### Pre-authorizing Azure CLI for operator-run preflight tokens
 

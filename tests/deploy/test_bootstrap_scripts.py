@@ -1031,6 +1031,8 @@ def test_entra_role_rename_keeps_the_id_assignments_and_other_roles(
     """
     unmigrated_tenant["sp_stale_roles"] = deepcopy(_app(unmigrated_tenant, _SAGE_APP)["appRoles"])
     unmigrated_tenant["sp_stale_role_reads"] = 3
+    unmigrated_tenant["app_stale_roles"] = unmigrated_tenant["sp_stale_roles"]
+    unmigrated_tenant["app_stale_role_reads"] = 3
     before = deepcopy(unmigrated_tenant)
     old, other = _app(before, _SAGE_APP)["appRoles"]
     result, calls, renamed = _run_rename(tmp_path, unmigrated_tenant, _OLD_ROLE, _NEW_ROLE)
@@ -1046,6 +1048,9 @@ def test_entra_role_rename_keeps_the_id_assignments_and_other_roles(
     assert kept == {k: v for k, v in other.items() if k != "origin"}
     assert renamed["assignments"] == before["assignments"]
     assert _app(renamed, _SAGE_APP)["api"] == _app(before, _SAGE_APP)["api"]
+    assert renamed["app_stale_role_reads"] == 0, (
+        "the run must read the application back until it shows the written roles"
+    )
     assert renamed["sp_stale_role_reads"] == 0, (
         "the run must wait until the service principal shows the new name"
     )
@@ -1056,6 +1061,24 @@ def test_entra_role_rename_keeps_the_id_assignments_and_other_roles(
     assert rerun["assignments"] == renamed["assignments"]
     app_url = f"/applications/{_app(renamed, _SAGE_APP)['id']}"
     assert _rest_calls(calls, "PATCH", app_url) == []
+
+
+def test_entra_bootstrap_waits_for_the_role_name_on_the_service_principal(
+    tmp_path: Path, first_entra_run: Callable[..., tuple]
+) -> None:
+    """The bootstrap is not done while the service principal shows another name.
+
+    Tokens take the role's name from the service principal, so a role with the
+    right id and an old name is not ready.
+    """
+    first, _, state = first_entra_run()
+    assert first.returncode == 0, first.stderr
+    (role,) = _app(state, _SAGE_APP)["appRoles"]
+    state["sp_stale_roles"] = [{**role, "value": _OLD_ROLE}]
+    state["sp_stale_role_reads"] = 2
+    result, _, final = _run_entra(tmp_path, state)
+    assert result.returncode == 0, result.stderr
+    assert final["sp_stale_role_reads"] == 0
 
 
 def test_entra_role_rename_reverses_and_repeats(tmp_path: Path, unmigrated_tenant: dict) -> None:

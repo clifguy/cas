@@ -494,6 +494,10 @@ def _rest(state: dict, args: list[str]) -> Any:
         if method == "GET":
             if state.get("malformed_application_read"):
                 return []
+            if state.get("app_stale_role_reads", 0):
+                # A read can be served by a replica the write has not reached.
+                state["app_stale_role_reads"] -= 1
+                return {**app, "appRoles": state["app_stale_roles"]}
             return app
         if method != "PATCH":
             raise AssertionError(method)
