@@ -15,6 +15,7 @@ import zipfile
 from pathlib import Path
 
 import pytest
+from reportlab.pdfgen import canvas
 
 from sage.adapters.interfaces import Chunk, EmbeddingScopeChangedError
 from sage.adapters.stubs import StubEmbeddingProvider
@@ -33,7 +34,9 @@ from sage.services.selective_embedding import paragraphs_were_split, select_pass
 from sage.source_adapters.base import HeadingNode, ProjectedPassage, ProjectionResult
 from sage.source_adapters.docx_adapter import DocxAdapter
 from sage.source_adapters.markdown_adapter import MarkdownAdapter
+from sage.source_adapters.pdf_adapter import PdfAdapter
 from sage.source_adapters.pptx_adapter import PptxAdapter
+from sage.source_adapters.structured_data_adapter import StructuredDataAdapter
 from sage.source_adapters.xlsx_adapter import XlsxAdapter
 from scripts.private_evaluation.treatments import divide, parse_treatments
 from scripts.reindex_chunks_with_heading_context import reindex_with_services
@@ -209,6 +212,38 @@ async def test_each_slide_paragraph_is_a_passage_and_so_is_a_table(tmp_path):
         "Slowly.\n",
         "Then stop.",
     ]
+
+
+async def test_a_word_section_that_another_follows_is_split_too(tmp_path):
+    import docx
+
+    document = docx.Document()
+    for day, first, second in (("Mon", "Sailed.", "Rang."), ("Tue", "Rowed.", "Slept.")):
+        document.add_heading(day, level=1)
+        document.add_paragraph(first)
+        document.add_paragraph(second)
+    document.save(tmp_path / "a.docx")
+    assert await _projected(DocxAdapter(), tmp_path / "a.docx") == [
+        *("# Mon\n\n", "Sailed.\n", "Rang."),
+        *("# Tue\n\n", "Rowed.\n", "Slept."),
+    ]
+
+
+async def test_each_row_of_a_data_file_is_a_passage(tmp_path):
+    (tmp_path / "a.csv").write_text('bird,call\nWren,trill\nGull,"loud\n\ngrey"\n')
+    split = await _projected(StructuredDataAdapter(), tmp_path / "a.csv")
+    assert [text.strip() for text in split[-3:]] == ["Wren,trill", 'Gull,"loud', 'grey"']
+
+
+async def test_a_pdf_is_split_where_a_page_ends(tmp_path):
+    page = canvas.Canvas(str(tmp_path / "a.pdf"))
+    for lines in (("We sailed.", "The boiler broke and the"), ("plumber came.",)):
+        for at, line in enumerate(lines):
+            page.drawString(72, 700 - 40 * at, line)
+        page.showPage()
+    page.save()
+    split = await _projected(PdfAdapter(), tmp_path / "a.pdf")
+    assert split[-2:] == ["We sailed.\nThe boiler broke and the\n\n", "plumber came."]
 
 
 def _projection(**kwargs):
@@ -579,6 +614,50 @@ async def test_a_type_given_while_a_recompute_reads_the_source_is_the_one_judged
     else:
         assert refusal is None
     assert await _stored(vault, document_id) == STORED[not splits if reason is None else splits]
+
+
+@DIRECTIONS
+async def test_recompute_if_changed_judges_a_type_given_while_it_reads(vault, monkeypatch, splits):
+    _set(vault, not splits, "note")
+    _set(vault, splits, "memo")
+    document_id = await _add(vault)
+    seam = Seam(monkeypatch, ingestion, "_run_inspected_projection", after=True)
+    recompute = vault.ingestion.recompute_pipeline(
+        document_id, only_if_changed=True, reprocessing_decision="split differently"
+    )
+    async with seam.holding(recompute) as held:
+        await _retype(vault, document_id, "memo")
+    assert (await held)["status"] != "unchanged"
+    await await_pipeline_idle(vault.graph_store, document_id, service=vault.ingestion)
+    assert await _stored(vault, document_id) == STORED[splits]
+
+
+@pytest.mark.parametrize(("only_if_changed", "turns"), [(False, 1), (True, 2)])
+async def test_an_edit_does_not_wait_for_a_recomputes_turn_on_the_shared_worker(
+    vault, monkeypatch, only_if_changed, turns
+):
+    """Every document's passages are made by one worker, which others can keep busy."""
+    document_id = await _add(vault)
+    _set(vault, True)
+    service = MetadataService(vault.graph_store, vault.ingestion._locks, vault.config, vault.store)
+    work, called, edits = ingestion._run_passage_work, True, []
+
+    async def edited_first(job):
+        if called:
+            edits.append(f"Boat {len(edits)}")
+            edit = service._update_metadata(document_id, UpdateMetadataRequest(project=edits[-1]))
+            await asyncio.wait_for(edit, 5)
+        return await work(job)
+
+    monkeypatch.setattr(ingestion, "_run_passage_work", edited_first)
+    await vault.ingestion.recompute_pipeline(
+        document_id, only_if_changed=only_if_changed, reprocessing_decision="split differently"
+    )
+    called = False
+    assert len(edits) == turns
+    await await_pipeline_idle(vault.graph_store, document_id, service=vault.ingestion)
+    assert (await _document(vault, document_id)).project == edits[-1]
+    assert await _stored(vault, document_id) == SPLIT
 
 
 async def test_a_type_given_once_a_recompute_is_judged_waits_for_its_admission(vault, monkeypatch):

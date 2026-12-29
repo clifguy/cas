@@ -263,9 +263,9 @@ async def test_an_allowance_refusal_stands_when_the_reread_fails(vault, monkeypa
     async def unreachable(_document_id):
         raise ConnectionError("the store is gone")
 
-    async def refuse_then_lose_the_store(*args):
+    async def refuse_then_lose_the_store(*args, **kwargs):
         try:
-            await check(*args)
+            await check(*args, **kwargs)
         finally:
             monkeypatch.setattr(vault.older._store, "get_document", unreachable)
 

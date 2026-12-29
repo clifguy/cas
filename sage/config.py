@@ -1938,14 +1938,15 @@ class DocTypeEntry(BaseModel):
             "paragraph, so a long document reaches its embedding allowance "
             "sooner, and a quoted phrase or an exclusion in a keyword query is "
             "met within one paragraph. What reads of a document or section "
-            "return is unchanged, as are spreadsheet passages. A blank line ends "
-            "a paragraph, and Word and PowerPoint paragraphs count as they are; "
-            "text read from a PDF or an image marks no paragraphs, so little of "
-            "it is split. The type a "
-            "document has when it is processed decides. A later change to this "
-            "setting or to the document's type leaves its passages as they are "
-            "until `recompute_pipeline`, which needs a `reprocessing_decision` "
-            "where the change alters how the document is split."
+            "return is unchanged, as are Excel passages. A blank line ends a "
+            "paragraph, and Word and PowerPoint paragraphs count as they are. "
+            "Each row of a CSV file and each record of a JSON list becomes a "
+            "passage. Text read from a PDF or an image marks no paragraphs, so "
+            "a PDF is split mainly where a page ends. The type a document has "
+            "when it is processed decides. A later change to this setting or to "
+            "the document's type leaves its passages as they are until "
+            "`recompute_pipeline`, which needs a `reprocessing_decision` where "
+            "the change alters how the document is split."
         ),
     )
 

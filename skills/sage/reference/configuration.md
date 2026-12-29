@@ -39,10 +39,18 @@ Set `"split_paragraphs": true` on such a document type, and each paragraph becom
 a passage of its own. Leave it off for documents whose sections each keep to one
 subject: it gains them nothing and still costs the vectors.
 
-What counts as a paragraph depends on the format. In Markdown and other text a blank
-line ends one. In Word and PowerPoint each paragraph counts, list items included, and
-a table is one. The text SAGE reads from a PDF or a scanned image has line ends but no
-paragraph marks, so little of it is split, and the setting does not help those files.
+What counts as a paragraph depends on the format:
+
+- **Markdown and other text:** a blank line ends one.
+- **Word and PowerPoint:** each paragraph counts, list items included, and a table is
+  one. A slide without a title takes a short first text box as its heading, and that box
+  stays one passage.
+- **Data files:** each row of a CSV or TSV file, and each record of a JSON list, becomes a
+  passage. A value that contains a blank line is cut there.
+- **PDF and scanned images:** the text SAGE reads has line ends but no paragraph marks.
+  A PDF is cut where a page ends, even in mid-sentence, and little else is split, so the
+  setting does not help these files.
+- **Excel:** passages are not affected.
 
 What it costs and changes:
 
@@ -55,7 +63,7 @@ What it costs and changes:
   it no longer spans paragraphs.
 - A search result shows the matching paragraph. Use `read_section` for its context.
 - `read_projection`, `read_section` and `list_headings` return the same text either
-  way, and spreadsheet passages are not affected.
+  way.
 
 The setting has no per-document override. The type a document ends up with at
 ingest decides, `misc` included. Changing the setting, or a document's type, leaves
