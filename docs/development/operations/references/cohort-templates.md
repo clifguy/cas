@@ -19,6 +19,9 @@ Integration branch: `cohort/<slug>`
 | Ticket | Title | Head document id | Version token | Acceptance summary (items met at the base marked, with evidence) |
 |---|---|---|---|---|
 
+Verification: <full per slice | T-0904 trial — eligibility, prior-use check and pairs by slice id>
+Independent review of every slice is required for the trial.
+
 ## Slices
 
 | Order | Slice | Tickets | Depends on | Brief | Promise (one line) |
@@ -71,7 +74,7 @@ Put to the owner on <date>, before launch. Briefs are written for the recommende
 | Grant | Question | Recommendation |
 |---|---|---|
 | publication | <what the run and the land phase may push, open and post> | <...> |
-| review | <slice review on/off, landing host, overrides and fallback scope> | CAS phase defaults, fresh slice reviewer when enabled, cross-model whole-change review |
+| review | <T-0904 trial with every slice reviewed, or ordinary slice review on/off, landing host, overrides and fallback scope> | CAS phase defaults, fresh slice reviewer when enabled, cross-model whole-change review |
 | merge | May land merge once the pull request is ready_for_merge? | <granted / withheld> |
 | halts | <the standing halts, and any added for this cohort> | <...> |
 | worktrees | <run and land paths for each host the owner may choose, each set up with the workflow bundle, locked environment and cache root> | <...> |
@@ -144,7 +147,8 @@ file may change; generated files and pins move freely>
 
 ## Gates before the slice is settled
 
-<the checks this slice's paths select, beyond the full suite>
+<affected modules, adjacent callers and contracts, repository-wide checks and path gates>
+<full suite here | first of a T-0904 pair — risk, reason and next slice id requiring full suite>
 
 ## Acceptance
 
@@ -190,7 +194,7 @@ defect's own reason. For a repair to text alone, no test.
 
 ## Gates before the slice is settled
 
-<the full suite, and every gate a file in the fence selects>
+<full suite on the final repair tree, repository-wide checks and every applicable path gate>
 
 ## Acceptance
 
@@ -230,20 +234,25 @@ narrower task limits.
    proceed past a minor brief-to-code mismatch and record it; fix a defect inside the fence and
    record it. Carry a defect outside the fence to the repair slice, which follows its own brief.
    Open no ticket.
-6. In addition to the halts above, stop only for: a design mismatch with the plan; a decision reserved to the owner that
-   decisions.md does not answer; an action outside the grants; in the repair slice only,
+6. Also stop for a required check that still fails and cannot be repaired within the slice's
+   authority, a design mismatch with the plan, a decision reserved to the owner that
+   decisions.md does not answer, an action outside the grants or, in the repair slice only,
    a defect this cohort introduced that the slice cannot repair, when it would otherwise be a
    ticket candidate. Put all of those in one halt, after the other findings have outcomes.
 7. Not stops: cache or temp-file denial (use the cache root); a stale local tracking ref (fetch);
    a review that cannot be dispatched with the requested settings when the review grant names
    an applicable supported fallback (reselect and record it). CI does not run on `cohort/<slug>`; the gates below are
    the run's checks.
-8. Gates: <full suite against a throwaway database, ruff, pre-commit, lint-imports,
+8. Gates: follow the cohort procedure and docs/development/checks.md on a throwaway database.
+   If the verified grant, plan, briefs and ledger disagree, use the full suite. Never start
+   another slice with a failed check or pending review.
+   <full per slice | T-0904 trial pairs and full checkpoints, including the repair slice>.
+   <affected and adjacent tests, repository-wide gates, ruff, pre-commit, lint-imports,
    `uv lock --check`, the release classifier against the slice base, app lint/build/test when
    `app/` is touched, the Azure deploy review when selected, one mutation per new test>.
 9. Commit subjects carry the slice id. Never rebase, squash, amend or force-push the
    integration branch.
-10. Per-slice review: <on, with fresh reviewer on <host> | off>.
+10. Per-slice review: <on with fresh reviewer on host | off outside the trial>.
 11. Never: write directly to vault storage, start or stop the SAGE server, edit permission settings,
     run deployment workflows, merge, or answer for the owner.
 ```
@@ -277,9 +286,10 @@ publication item restores a withheld permission.
       "<per-slice review records: local only | posted where>",
       "<the draft landing pull request from cohort/<slug> to main, and its review and disposition comments>"
     ],
-    "review": "<per-slice review on | off, on the run's host; whole-change review with land started on <other host | same host, and why>; CAS phase defaults or explicit scoped overrides; supported fallback and scope or none>",
+    "review": "<T-0904 trial with named slice pairs and fresh review of every slice | ordinary per-slice review on or off; slice review on the run's host; whole-change review with land started on <other host | same host, and why>; CAS phase defaults or explicit scoped overrides; supported fallback and scope or none>",
     "merge": false,
     "halts": [
+      "a required check still fails and cannot be repaired within the slice's authority",
       "a design mismatch with the plan",
       "contradictory requirements or material redesign",
       "unsupported required settings without a supported authorized alternative",
@@ -350,7 +360,8 @@ narrower task limits.
    recorded land commits; `main` contains the base.
 4. Cut: <none | revert commits for cut slices>; finished repairs of a cut repair slice stay, and its
    open findings go to step 7.
-5. Draft landing pull request `cohort/<slug>` -> `main`; its body lists tickets, slices and the
+5. Verify local full-suite evidence for the landing tree after cuts and any subsequent repairs.
+   Rerun after conflict resolution. Draft landing pull request `cohort/<slug>` -> `main`; its body lists tickets, slices and the
    release classification.
 6. Full CI on the landing head, passing: rerun a failed job once, then test it at the base;
    repair a defect in the change on `cohort/<slug>` and re-run; a base failure is a stop.
@@ -390,6 +401,7 @@ pending decision and affected dependencies, next step>
 Host: <host> | Model: <model> | Effort: <effort> | Observed: <what telemetry showed, or unknown>
 Base: <commit> | Authority heads read: <document id and version per authority>
 Check: <check.md outcome>
+Verification: <full per slice | T-0904 trial, pair IDs and full checkpoints>
 Decisions put: <date> | Answered: <date>
 Launch file bound: <SHA-256 written to ledger.json>
 
@@ -410,7 +422,10 @@ Worktree: <path> | Cache root: <path>
 State: <in progress | settled | halted>
 Start head: <commit> | Final head: <commit> | Reviewed head: <commit or n/a>
 Tests red at start: <test — reason seen>
-Gates: <each gate — result>
+Gates: <checks, selection reason, tested tree, results including skips and elapsed time>
+Trial only: <last full tree, next full checkpoint or none, fallback and reason>
+Trial costs: <coding and non-overlapping waits by activity, tokens or unknown, retries,
+delayed failures, slices and commits since introduction, repair time and owner help or none>
 Mutations: <test — mutation — failure seen — restored>
 Mismatches and in-fence fixes: <or none>
 Carried to the repair slice: <finding, from the work or its review — evidence — introduced by the cohort or older; or none>
@@ -433,6 +448,7 @@ Cut reverts: <commit per cut slice, or none> | Land commits: <commit — reason,
 Steps done: <step numbers>
 Tickets opened: <candidate — ticket, as each is opened; or none>
 Landing pull request: <url> | Head: <commit>
+Local full suite: <tree, environment, result and evidence after final changes>
 CI: <run ids and result> | Whole-change review: <passes, outcome>
 Azure review: <result or not required> | Merge: <commit or halted at ready_for_merge>
 ```
@@ -442,7 +458,7 @@ Azure review: <result or not required> | Merge: <commit or halted at ready_for_m
 ```markdown
 ### Halt <n> — <slice id | land step n> — <date>
 
-Condition: <design mismatch | owner decision | outside authority | introduced defect | phase setting | diagnosis>
+Condition: <unresolved required check | design mismatch | owner decision | outside authority | introduced defect | phase setting | diagnosis>
 Evidence: <what was observed, with paths and commits>
 Diagnosis: <cause, alternatives, affected dependencies and recommendation or none>
 Question: <one sentence the owner can answer>
@@ -474,6 +490,7 @@ Checked by: <fresh context, host, model and effort requested / observed, dispatc
 base <commit>
 Inputs given: <procedure, cohort.md with all raw inputs, decisions.md, briefs, base path>
 Record the independent result before reading the author's assessment, including on re-checks.
+Verification: <confirm affected tests, risk, full checkpoints and independent review for each trial pair, or full per slice>
 Joint feasibility across slices: <independent execution, assumptions and evidence
 or conflict, counterexample, affected dependencies and missing evidence>
 
@@ -505,6 +522,8 @@ Accepted without a ticket: <finding — reason; or none>
 Mismatches recorded: <or none>
 Base defects: <or none>
 Not verified: <or none>
+Trial: <cohort, checkpoints, observed costs and misses, comparable full runs, estimates,
+unknowns, maintenance and recovery burden, or not selected>
 
 # Landing report
 
@@ -512,5 +531,7 @@ Landing pull request: <url> | Merge commit: <commit or not merged>
 Reviews: <whole-change, Azure, release>
 Release status: <status at the merged commit>
 Ticket candidates decided: <finding, from run or land — ticket opened, or accepted by the owner; or none>
+Trial outcome: <add landing waits, failures and recovery, then recommend keeping, adjusting or
+dropping the trial for owner assessment, or not selected>
 Tickets landed and awaiting a live smoke test: <ids>
 ```
