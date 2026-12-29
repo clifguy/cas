@@ -384,11 +384,13 @@ A deployment states the names it accepts in the `entraBearer` description of its
 > stages 1 to 3 first. If it has already happened, recover the previous image or
 > do stage 1. People signing in are not affected.
 
-> **An image from before stage 1 refuses the new name.** Restoring one after
-> stage 2 locks out every application, the deploy preflight included, with a
-> `403`. Rename the role back first, then wait 24 hours for tokens carrying the
-> new name to expire. People signing in are not affected, because their tokens
-> also carry the `Sage.Access` scope.
+> **An image from before SAGE accepted `Sage.ReadWrite` refuses that name by
+> default.** Recovering one after stage 2 without the setting above locks out
+> every application, the deploy preflight included, with a `403`. Put the setting
+> on `main` first, then dispatch the recovery: the older image then accepts both
+> names. Leave the role as it is, and keep the setting until a release that
+> accepts `Sage.ReadWrite` by default is serving again. People signing in are not
+> affected, because their tokens also carry the `Sage.Access` scope.
 
 For stage 2, work from the repository root as a directory admin. Initialize the
 application names with the [environment-selection block](#environment-selection),
@@ -444,16 +446,17 @@ deployment, which signs in as the deploy identity. A deployment always ships the
 head of `main`: dispatch one only for this check if `main` is still the commit
 serving, or if you intend to ship what has landed since.
 
-To roll back, swap the two names:
+To roll back the rename, swap the two names. Do this only while the serving SAGE
+accepts both; after stage 4, first make it accept both again. Otherwise every
+application is refused as soon as Entra issues the old name.
 
 ```bash
 python3 deploy/bootstrap/entra-reconcile.py rename-role \
   "$SAGE_OBJECT_ID" "$SAGE_SP_ID" Sage.ReadWrite Sage.Reader
 ```
 
-After stage 4, make SAGE accept both names again before renaming back. The bootstrap
-script stops on a registration that declares `Sage.Reader`, so do not re-run it
-between a rollback and the next rename.
+The bootstrap script stops on a registration that declares `Sage.Reader`, so do
+not re-run it between a rollback and the next rename.
 
 #### A registration that declares both names
 

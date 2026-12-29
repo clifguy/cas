@@ -264,10 +264,10 @@ for an authorized read-only comparison. Never paste receipts into a PR.
 - **Application-role compatibility.** By default SAGE accepts only the role name `Sage.ReadWrite`,
   so deploying the default to a tenant whose role is still named `Sage.Reader` refuses every
   application. Renaming the role first is no remedy while the serving image accepts only the old
-  name: SAGE must accept both names before the rename, and until old tokens expire. An image
-  from before SAGE accepted `Sage.ReadWrite` refuses every application once the tenant's role has
-  been renamed. Before recovering such an image, rename the role back and wait for issued tokens to
-  expire. Review
+  name: SAGE must accept both names before the rename, and until old tokens expire. By default, an
+  image from before SAGE accepted `Sage.ReadWrite` refuses every application once the tenant's role
+  has been renamed. Before recovering such an image, put the `auth.required_roles` setting that
+  accepts both names on `main`; do not rename the role back instead. Review
   [Renaming the application role](../../process/entra-app-registrations.md#renaming-the-application-role).
 - **Non-cas repos.** The skill is CAS-specific (the domain→Environment map and `infra.yml` shape).
 

@@ -12,5 +12,6 @@ for_callers: >-
   accepts both names, following "Renaming the application role" in
   docs/process/entra-app-registrations.md; until then the Entra bootstrap stops
   without changing scopes or roles. After the rename, do not restore an earlier
-  release without first renaming the role back, or applications are refused. The
-  SAGE_READER_ROLE_ID variable is refused; use SAGE_READWRITE_ROLE_ID.
+  release without first setting auth.required_roles to Sage.ReadWrite and
+  Sage.Reader, or applications are refused. The SAGE_READER_ROLE_ID variable is
+  refused; use SAGE_READWRITE_ROLE_ID.
