@@ -405,7 +405,7 @@ def test_the_registry_gate_is_expressed_identically_everywhere() -> None:
 
 
 def test_the_layer_cache_is_read_everywhere_and_written_only_on_request() -> None:
-    """Every arm reads the layer cache; only the deploy and named callers write it.
+    """Every arm reads the layer cache; only a caller that asks writes it.
 
     A pull-request ref's cache scope is readable by nothing else and dies with
     the branch, so writing one spends several GiB of a fixed repository budget
@@ -416,9 +416,10 @@ def test_the_layer_cache_is_read_everywhere_and_written_only_on_request() -> Non
     every other run reads, and does it quietly, because LRU eviction reports
     nothing.
 
-    Writing is therefore gated on the deploy arm and on a caller's explicit
-    `write_cache` request, which one scheduled caller makes; it is not keyed to
-    any event or ref. Reading is unconditional. The two halves are
+    A deploy that writes also waits for the export after its image is already in
+    the registry. Writing is therefore gated on a caller's explicit `write_cache`
+    request, which one scheduled caller makes; it is not keyed to any event, ref
+    or arm. Reading is unconditional. The two halves are
     asserted by position rather than by presence: both flags appear in the file
     either way, and what distinguishes the correct arrangement from the
     inverted one is which side of the gate each sits on.
@@ -465,10 +466,9 @@ def test_the_layer_cache_is_read_everywhere_and_written_only_on_request() -> Non
     # expression writes from exactly the refs nothing reads -- both identical
     # across the pair, both correctly positioned, both defeating the policy.
     condition = write_conditions[0]
-    assert re.fullmatch(r"inputs\.push \|\| inputs\.write_cache", condition), (
-        "the write gate must admit exactly the deploy dispatch and an explicit "
-        f"`write_cache` request, got {condition!r}; a term keyed to an event or "
-        "ref writes from every run that matches it"
+    assert condition == "inputs.write_cache", (
+        f"the write gate must admit exactly an explicit `write_cache` request, got "
+        f"{condition!r}; any other term writes from every run that matches it"
     )
 
 

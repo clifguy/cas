@@ -1078,31 +1078,15 @@ def _teardown_sleeps(tree: ast.AST) -> list[tuple[int, str]]:
         for stmt in func.body:
             scan(stmt, func, first_yield, False, False)
 
-    for node in ast.walk(tree):
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and not any(
-            isinstance(parent, (ast.FunctionDef, ast.AsyncFunctionDef))
-            for parent in _enclosing(tree, node)
-        ):
-            judge(node)
+    # Outermost functions only: ``judge`` reaches the ones nested in them.
+    pending: list[ast.AST] = [tree]
+    while pending:
+        for child in ast.iter_child_nodes(pending.pop()):
+            if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                judge(child)
+            else:
+                pending.append(child)
     return sorted(findings)
-
-
-def _enclosing(tree: ast.AST, target: ast.AST) -> list[ast.AST]:
-    """The chain of nodes enclosing ``target`` in ``tree``, outermost first."""
-    path: list[ast.AST] = []
-
-    def walk(node: ast.AST) -> bool:
-        for child in ast.iter_child_nodes(node):
-            if child is target:
-                return True
-            path.append(child)
-            if walk(child):
-                return True
-            path.pop()
-        return False
-
-    walk(tree)
-    return path
 
 
 def _format_teardown_sleep_violations(violations: list[tuple[str, int, str]]) -> str:
@@ -3406,6 +3390,21 @@ _SYNTHETIC_TEARDOWN_HELPER_SOURCE: Final[str] = textwrap.dedent(
     """
 )
 
+# A fixture held by something other than a function: a class, and a branch.
+_SYNTHETIC_HELD_TEARDOWN_SLEEP_SOURCE: Final[str] = textwrap.dedent(
+    """
+    class TestVault:
+        async def services(self, config):
+            yield config
+            await asyncio.sleep(0.5)
+
+    if CONDITION:
+        async def branch_services(config):
+            yield config
+            await asyncio.sleep(0.5)
+    """
+)
+
 
 def test_teardown_sleep_detector_flags_a_sleep_after_yield() -> None:
     """The arm has teeth: a sleep below the yield is reported under the fixture's name."""
@@ -3431,6 +3430,14 @@ def test_teardown_sleep_detector_does_not_follow_calls() -> None:
     not in teardown position, and ``vault_services`` itself holds no sleep.
     """
     assert _teardown_sleeps(ast.parse(_SYNTHETIC_TEARDOWN_HELPER_SOURCE)) == [(12, "inner")]
+
+
+def test_teardown_sleep_detector_reaches_functions_held_by_other_statements() -> None:
+    """A fixture in a class or under a condition is judged like one at module level."""
+    assert _teardown_sleeps(ast.parse(_SYNTHETIC_HELD_TEARDOWN_SLEEP_SOURCE)) == [
+        (5, "services"),
+        (10, "branch_services"),
+    ]
 
 
 def test_teardown_sleep_allowlist_has_no_stale_entries() -> None:

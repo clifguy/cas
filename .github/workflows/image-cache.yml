@@ -8,7 +8,7 @@ name: image-cache
 # again for every layer after the daily apt refresh, until eviction began
 # removing the dependency layers every build relies on. One write a day keeps
 # those layers warm for every pull request and default-branch build, which read
-# the cache without writing it. The deploy arm still writes on its own push.
+# the cache without writing it. The deploy build only reads it too.
 #
 # The run is an ordinary non-push build: it also scans both images and runs the
 # container smoke tests, so a day's freshly refreshed apt layer is scanned for

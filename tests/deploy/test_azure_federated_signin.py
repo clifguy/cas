@@ -17,6 +17,7 @@ from __future__ import annotations
 import http.server
 import json
 import os
+import shlex
 import shutil
 import subprocess
 import time
@@ -96,6 +97,7 @@ class Run:
     stdout: str
     stderr: str
     az_calls: list[list[str]]
+    waits: list[str]
     stamp: Path
 
 
@@ -110,6 +112,16 @@ def _fake_az(bin_dir: Path, calls: Path) -> None:
         "sys.exit(int(os.environ.get('FAKE_AZ_EXIT', '0')))\n"
     )
     az.chmod(0o755)
+
+
+def _fake_sleep(bin_dir: Path, waits: Path) -> None:
+    """Record each wait the script asks for, and return at once.
+
+    ``sleep`` is not a bash builtin, so the script finds this one on ``PATH``.
+    """
+    sleep = bin_dir / "sleep"
+    sleep.write_text(f"#!/bin/sh\nprintf '%s\\n' \"$*\" >> {shlex.quote(str(waits))}\n")
+    sleep.chmod(0o755)
 
 
 def _run(
@@ -127,6 +139,9 @@ def _run(
     calls = tmp_path / "az-calls.jsonl"
     calls.write_text("")
     _fake_az(bin_dir, calls)
+    waits = tmp_path / "waits"
+    waits.write_text("")
+    _fake_sleep(bin_dir, waits)
     runner_temp = tmp_path / "runner-temp"
     runner_temp.mkdir(exist_ok=True)
     stamp = runner_temp / STAMP_NAME
@@ -151,7 +166,14 @@ def _run(
         [bash, str(SCRIPT), *args], capture_output=True, text=True, env=env, timeout=60
     )
     az_calls = [json.loads(line) for line in calls.read_text().splitlines() if line]
-    return Run(proc.returncode, proc.stdout, proc.stderr, az_calls, stamp)
+    return Run(
+        proc.returncode,
+        proc.stdout,
+        proc.stderr,
+        az_calls,
+        waits.read_text().splitlines(),
+        stamp,
+    )
 
 
 BASHES = pytest.mark.parametrize("bash", _bash_interpreters())
@@ -311,6 +333,7 @@ def test_a_transient_token_failure_is_retried(
     run = _run(tmp_path, bash, "--if-stale", endpoint=token_endpoint, stamp_age=600)
     assert run.returncode == 0, run.stderr
     assert len(token_endpoint.requests) == 2
+    assert run.waits == ["5"]
     assert [call[0] for call in run.az_calls] == ["login", "account"]
 
 
@@ -320,6 +343,7 @@ def test_retries_are_bounded(tmp_path: Path, bash: str, token_endpoint: TokenEnd
     run = _run(tmp_path, bash, endpoint=token_endpoint)
     assert run.returncode != 0
     assert len(token_endpoint.requests) == 3
+    assert run.waits == ["5", "5"], "a wait between attempts, and none after the last"
     assert run.az_calls == []
 
 

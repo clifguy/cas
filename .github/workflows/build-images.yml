@@ -21,7 +21,7 @@ on:
         type: string
         default: ''
       write_cache:
-        description: Export the layer cache from this build. The push arm always does.
+        description: Export the layer cache from this build.
         type: boolean
         default: false
       embedding_trial:
@@ -120,12 +120,10 @@ jobs:
       # externalizes state to Postgres (CAS-ADR-042); SAGE_TEST_PG_DSN, set on
       # both steps, points at this throwaway container.
       #
-      # It starts on the push arm too, where nothing consumes it, because
-      # `services:` cannot be conditioned on a workflow input. That is a known
-      # cost of keeping one job rather than splitting the build in two, not an
-      # oversight.
+      # Nothing on the push arm uses it. A service whose image is the empty
+      # string does not start.
       postgres:
-        image: pgvector/pgvector:${{ needs.versions.outputs.pgvector }}-pg${{ needs.versions.outputs.postgres_dev_major }}
+        image: ${{ !inputs.push && format('pgvector/pgvector:{0}-pg{1}', needs.versions.outputs.pgvector, needs.versions.outputs.postgres_dev_major) || '' }}
         env:
           POSTGRES_USER: postgres
           POSTGRES_PASSWORD: postgres
@@ -235,13 +233,14 @@ jobs:
             ${{ inputs.push
             && vars.AZURE_CLIENT_ID != ''
             && vars.ACR_LOGIN_SERVER != '' }}
-          # Write the layer cache only from the deploy arm and from a caller
-          # that asks: the scheduled default-branch build. Every arm still reads
-          # it. A pull-request ref's cache scope is readable by nothing else, and
-          # writing from every default-branch push exports fresh blobs for each
-          # changed layer into a fixed 10 GB repository budget; either way the
-          # eviction that buys lands on the entries every other run reads.
-          WRITE_CACHE: ${{ inputs.push || inputs.write_cache }}
+          # Write the layer cache only for a caller that asks: the scheduled
+          # default-branch build. Every arm still reads it. A pull-request ref's
+          # cache scope is readable by nothing else, and each default-branch
+          # write exports fresh blobs for the changed layers into a fixed 10 GB
+          # repository budget; either way the eviction that buys lands on the
+          # entries every other run reads. On the push arm the export would also
+          # hold the deploy open after its image is already in the registry.
+          WRITE_CACHE: ${{ inputs.write_cache }}
         run: |
           set -euo pipefail
           # APT_REFRESH re-resolves the image's apt layer once per UTC day.
@@ -278,13 +277,14 @@ jobs:
             ${{ inputs.push
             && vars.AZURE_CLIENT_ID != ''
             && vars.ACR_LOGIN_SERVER != '' }}
-          # Write the layer cache only from the deploy arm and from a caller
-          # that asks: the scheduled default-branch build. Every arm still reads
-          # it. A pull-request ref's cache scope is readable by nothing else, and
-          # writing from every default-branch push exports fresh blobs for each
-          # changed layer into a fixed 10 GB repository budget; either way the
-          # eviction that buys lands on the entries every other run reads.
-          WRITE_CACHE: ${{ inputs.push || inputs.write_cache }}
+          # Write the layer cache only for a caller that asks: the scheduled
+          # default-branch build. Every arm still reads it. A pull-request ref's
+          # cache scope is readable by nothing else, and each default-branch
+          # write exports fresh blobs for the changed layers into a fixed 10 GB
+          # repository budget; either way the eviction that buys lands on the
+          # entries every other run reads. On the push arm the export would also
+          # hold the deploy open after its image is already in the registry.
+          WRITE_CACHE: ${{ inputs.write_cache }}
         run: |
           set -euo pipefail
           args=(--platform linux/amd64

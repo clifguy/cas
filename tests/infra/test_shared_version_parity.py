@@ -102,6 +102,18 @@ _DEV_IMAGE: Final[str] = (
     "pgvector/pgvector:${{ needs.versions.outputs.pgvector }}"
     "-pg${{ needs.versions.outputs.postgres_dev_major }}"
 )
+# The shared image build needs the server only where it runs the images. An empty
+# image keeps a service from starting, so its push arm resolves to one. The
+# operands are in this order because `'' || x` is `x`: an expression that put the
+# empty string first would start the service on both arms.
+_DEV_IMAGE_WHERE_USED: Final[str] = (
+    "${{ !inputs.push && format('pgvector/pgvector:{0}-pg{1}', "
+    "needs.versions.outputs.pgvector, needs.versions.outputs.postgres_dev_major) || '' }}"
+)
+_EXPECTED_DEV_IMAGE: Final[dict[str, str]] = {
+    "ci.yml": _DEV_IMAGE,
+    "build-images.yml": _DEV_IMAGE_WHERE_USED,
+}
 _BICEP_LINE_COMMENT = re.compile(r"//.*$", re.MULTILINE)
 
 
@@ -437,10 +449,10 @@ def test_service_images_are_the_development_major() -> None:
     assert len(others) == EXPECTED_PG_SERVICE_COUNT, (
         f"expected {EXPECTED_PG_SERVICE_COUNT} Postgres services; found {sorted(others)}"
     )
-    wrong = {site: img for site, img in others.items() if img != _DEV_IMAGE}
+    wrong = {site: img for site, img in others.items() if img != _EXPECTED_DEV_IMAGE[site[0]]}
     assert not wrong, (
-        f"every service image must be exactly {_DEV_IMAGE!r}; a job that "
-        f"should run the development major is bound to something else: {wrong}"
+        f"every service image must be exactly its workflow's entry in {_EXPECTED_DEV_IMAGE}; "
+        f"a job that should run the development major is bound to something else: {wrong}"
     )
 
 
