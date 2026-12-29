@@ -29,6 +29,7 @@ from sage.models.enums import SourceType
 from sage.models.error_contract import tool_error_schema
 from sage.models.schemas import IngestRequest, UpdateVaultConfigRequest
 from sage.services import batch_ingest
+from sage.services import ingestion as ingestion_module
 from sage.services.batch_ingest import BatchIngestService, FileDescriptor
 from tests.helpers.pipeline_wait import drain_abstraction_queue
 from tests.helpers.writer_schedules import Seam, outcome
@@ -187,14 +188,15 @@ async def test_refused_while_a_re_ingest_shares_a_running_repairs_claim(
     """Rival: reading a claim that carries an attempt as work already queued.
 
     The re-ingest joins the claim and records its own attempt on it while the
-    repair request still runs.
+    repair request still runs. A recompute is held while it reads the source,
+    because it writes under the document's lock, which a re-ingest needs.
     """
     service, vaults = registry
     old = vaults["test_vault"]
     ingestion = old.ingestion_service
     document = (await ingestion.ingest(IngestRequest(**REQUEST))).document
     target, held = (
-        (old.graph_store, "update_document")
+        (ingestion_module, "_run_inspected_projection")
         if operation == "recompute_pipeline"
         else (ingestion, "_stamp_pipeline_status")
     )
