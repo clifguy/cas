@@ -13,6 +13,7 @@ import os
 import re
 import stat
 import subprocess
+from fnmatch import fnmatchcase
 from pathlib import Path
 from typing import Any, Final
 
@@ -22,6 +23,16 @@ import yaml
 ROOT: Final = Path(__file__).resolve().parents[2]
 WORKFLOWS: Final = ROOT / ".github" / "workflows"
 WORKFLOW: Final = WORKFLOWS / "image-cooldown.yml"
+_CHECK_INPUTS: Final = (
+    "Dockerfile",
+    "Dockerfile.bff",
+    "worker.DOCKERFILE",
+    "Containerfile",
+    ".github/dependabot.yml",
+    ".github/workflows/image-cooldown.yml",
+    "scripts/check_image_cooldown.py",
+    "scripts/dockerfile_image_refs.py",
+)
 LABEL: Final = "cooldown-exception"
 _EXPR: Final = re.compile(r"\$\{\{(.*?)\}\}", re.DOTALL)
 _LABEL_EXPRESSION: Final = (
@@ -128,10 +139,22 @@ def test_the_label_expression_is_exactly_the_event_label_test() -> None:
     assert step["env"]["EXCEPTION_LABEL"] == _LABEL_EXPRESSION
 
 
+def _starts_the_check(path: str, patterns: list[str]) -> bool:
+    """Whether a changed path matches; in a workflow filter ``*`` stops at ``/``."""
+    return any(
+        fnmatchcase(path, pattern) and path.count("/") == pattern.count("/") for pattern in patterns
+    )
+
+
 def test_nothing_skips_or_softens_the_check_on_any_event() -> None:
     workflow = _load(WORKFLOW)
     pull_request = _triggers(workflow)["pull_request"]
-    assert set(pull_request) == {"types"}, "no paths or branch filter on pull_request"
+    assert set(pull_request) == {"types", "paths"}, "no branch filter on pull_request"
+    # Every input the verdict is computed from must start the check.
+    for path in _CHECK_INPUTS:
+        assert _starts_the_check(path, pull_request["paths"]), path
+    for path in ("app/src/main.tsx", "deploy/Dockerfile"):
+        assert not _starts_the_check(path, pull_request["paths"]), path
     for name in ("versions", "image-cooldown"):
         job = workflow["jobs"][name]
         assert "if" not in job, name

@@ -28,6 +28,7 @@ from pathlib import Path
 
 import pytest
 
+from tests.deploy._preflight_harness import _BASH_BIN_PARAMS, _BASH_BINS
 from tests.deploy._stub_server import serve_threaded
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -35,13 +36,6 @@ SCRIPT = REPO_ROOT / "deploy" / "azure-federated-signin.sh"
 STAMP_NAME = "azure-federated-signin-at"
 FEDERATED_TOKEN = "federated-assertion-value"
 REQUEST_TOKEN = "runtime-request-token"
-
-
-def _bash_interpreters() -> list[str]:
-    found = [shutil.which("bash")]
-    if Path("/bin/bash").exists():
-        found.append("/bin/bash")
-    return sorted({b for b in found if b})
 
 
 @dataclass
@@ -176,7 +170,7 @@ def _run(
     )
 
 
-BASHES = pytest.mark.parametrize("bash", _bash_interpreters())
+BASHES = pytest.mark.parametrize("bash", _BASH_BIN_PARAMS)
 
 
 def test_script_is_executable_strict_and_parses() -> None:
@@ -184,7 +178,7 @@ def test_script_is_executable_strict_and_parses() -> None:
     text = SCRIPT.read_text()
     assert text.startswith("#!/usr/bin/env bash")
     assert "set -euo pipefail" in text
-    for bash in _bash_interpreters():
+    for _, bash in _BASH_BINS:
         proc = subprocess.run([bash, "-n", str(SCRIPT)], capture_output=True, text=True)
         assert proc.returncode == 0, proc.stderr
 

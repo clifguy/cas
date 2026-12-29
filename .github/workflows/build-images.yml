@@ -28,6 +28,10 @@ on:
         description: Run the real-model embedding contention trial (non-push arm only).
         type: boolean
         default: false
+      scan:
+        description: Scan the images for OS-package vulnerabilities (non-push arm only).
+        type: boolean
+        default: true
     outputs:
       sage_root:
         description: Pushed sage root digest from BuildKit.
@@ -315,12 +319,13 @@ jobs:
 
       - name: Scan images for OS-package vulnerabilities
         # Non-push arm only, against the two local tags the builds above loaded.
+        # The caller deploying pushed images scans them itself.
         # OS packages only: the Python packages in each image come from uv.lock,
-        # which the Security workflow's dependency-audit job covers, and the
+        # which the Dependency audit workflow covers, and the
         # SPA's npm dependencies are audited there too. Fails on a HIGH or
         # CRITICAL vulnerability that has a fixed package version, unless
         # .trivyignore.yaml accepts it with a reason and an expiry date.
-        if: ${{ !inputs.push }}
+        if: ${{ !inputs.push && inputs.scan }}
         run: |
           bash deploy/install-trivy.sh
           python3 deploy/release_images.py local

@@ -60,6 +60,9 @@ def test_converged_ci_preserves_required_coverage() -> None:
         "lint-imports",
         "gitleaks",
         "eslint",
+        "vitest",
+        "playwright-e2e",
+        "paths-filter",
         "versions",
     }
 

@@ -10,7 +10,9 @@ contexts (``scripts/check_ruleset_drift.py`` holds it to the live ruleset).
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
+from typing import Final
 
 import pytest
 import yaml
@@ -28,10 +30,20 @@ CI_WORKFLOW = "ci.yml"
 PR_EVENTS = frozenset({"pull_request", "pull_request_target", "merge_group"})
 PROTECTED_BRANCHES = frozenset({"main"})
 
+# A row of the required-status-checks table: a backticked job name in the first
+# column, followed by its purpose. Anchored to the line so prose elsewhere in the
+# document that happens to backtick a job name is not read as a table row.
+_REQUIRED_CHECK_ROW_RE: Final[re.Pattern[str]] = re.compile(
+    r"^\|\s*`([^`]+)`\s*\|[^|]*\|\s*$", re.MULTILINE
+)
+
+
+def _branch_protection() -> str:
+    return (ROOT / "docs" / "process" / "branch_protection.md").read_text(encoding="utf-8")
+
 
 def _required_contexts() -> set[str]:
-    text = (ROOT / "docs" / "process" / "branch_protection.md").read_text(encoding="utf-8")
-    ruleset = extract_captured_ruleset(text)
+    ruleset = extract_captured_ruleset(_branch_protection())
     rule = next(r for r in ruleset["rules"] if r["type"] == "required_status_checks")
     return {check["context"] for check in rule["parameters"]["required_status_checks"]}
 
@@ -97,6 +109,12 @@ def test_required_contexts_are_known() -> None:
     assert contexts, "the captured ruleset lists no required status checks"
     ci = yaml.safe_load((WORKFLOWS / CI_WORKFLOW).read_text(encoding="utf-8"))
     assert contexts <= set(_check_names(ci)), "every required context is a CI job"
+
+
+def test_documented_required_checks_match_the_captured_ruleset() -> None:
+    """The document's readable table and its machine-readable capture agree."""
+    documented = _REQUIRED_CHECK_ROW_RE.findall(_branch_protection())
+    assert sorted(documented) == sorted(_required_contexts())
 
 
 @pytest.mark.parametrize(

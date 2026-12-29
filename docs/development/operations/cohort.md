@@ -259,7 +259,7 @@ not caches and stay where they are.
 **Allowed without asking.** These are the worker's defaults; the grants may narrow them.
 
 - Modify an existing test. Setup may change; what the test asserts stays, and a test whose
-  behavior is removed is replaced or declared in the test-surface allowlist with a reason.
+  behavior is removed is replaced, or its removal is recorded in the ledger with a reason.
 - Proceed past a minor mismatch between a brief and the code, such as a moved line, a renamed
   helper or a consequential edit the brief did not foresee, and record it in the ledger.
 - Fix a defect the slice uncovers when the fix stays inside that slice's fence. Record it.
