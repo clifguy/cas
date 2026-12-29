@@ -423,10 +423,12 @@ Both runtime images install Debian updates from moving package indexes.
 The `APT_REFRESH` argument keys those layers by UTC date. Cache eviction or
 a later build date can change the packages installed from the same commit.
 
-The daily build and tenant push builds write the shared layer cache. CI
-only reads it. A same-day build can reuse cached package layers until they
-are evicted. Writing on every main push previously displaced dependency
-layers from the repository's 10 GB Actions cache.
+Only the daily build writes the shared layer cache. CI and tenant push
+builds read it. Once that build has run, a same-day build can reuse its
+package layers until they are evicted. A dependency change that lands later in
+the day is rebuilt by each build until the next one. Writing on every main push previously displaced dependency
+layers from the repository's 10 GB Actions cache, and writing from a tenant
+push held the deployment open after its images had been pushed.
 
 The deployment job scans the pushed images separately. For forward images,
 BuildKit reports each root digest. The job checks the release tag against

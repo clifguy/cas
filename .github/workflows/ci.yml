@@ -162,19 +162,20 @@ jobs:
           } >> "$GITHUB_OUTPUT"
 
   test-shard:
-    # The suite, divided by file between parallel runners. One runner took from
-    # 11 to 19 minutes over it depending on the machine it was given, against
-    # the limit below. `tests/helpers/shards.py` assigns each file by its path;
-    # the `test` job below joins the results into the required check.
+    # The suite, divided by file between parallel runners.
+    # `tests/helpers/shards.py` assigns each file by its path; the `test` job
+    # below joins the results into the required check.
     #
-    # To add a shard, extend the list: the total is read from its length.
+    # To add a shard, extend the list: the total is read from its length. Each
+    # one repeats the job's setup, and the files are not divided by duration, so
+    # an extra shard can leave the longest one as long as it was.
     needs: versions
     runs-on: ubuntu-latest
     timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2]
+        shard: [1, 2, 3, 4, 5]
     env:
       PYTHONUNBUFFERED: "1"
     services:
@@ -355,7 +356,7 @@ jobs:
           include-hidden-files: true
           if-no-files-found: error
           # As long as the report: re-running one failed shard later still needs
-          # the data the other one uploaded.
+          # the data the others uploaded.
           retention-days: 14
 
   test:

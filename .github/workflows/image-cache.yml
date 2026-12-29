@@ -8,7 +8,7 @@ name: image-cache
 # again for every layer after the daily apt refresh, until eviction began
 # removing the dependency layers every build relies on. One write a day keeps
 # those layers warm for every pull request and default-branch build, which read
-# the cache without writing it. The deploy arm still writes on its own push.
+# the cache without writing it. The deploy build only reads it too.
 #
 # The run is an ordinary non-push build: it also scans both images and runs the
 # container smoke tests, so a day's freshly refreshed apt layer is scanned for
@@ -19,7 +19,10 @@ name: image-cache
 # would land in a scope no other run reads.
 on:
   schedule:
-    - cron: "0 6 * * *"  # Daily 06:00 UTC
+    # Soon after 00:00 UTC, when the date that keys the apt layers changes, so
+    # few builds run before the day's layers are cached. Off the hour because
+    # scheduled runs are most often delayed at the start of one.
+    - cron: "20 0 * * *"
   workflow_dispatch:
     inputs:
       embedding_trial:
