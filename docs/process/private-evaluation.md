@@ -155,6 +155,8 @@ The run's name is its directory under `runs/`. A finished run contains:
 | `queries.jsonl` | One outcome for each query: scored, or excluded with a reason |
 | `copies.json` | Initial copy counts and optional document differences for retrieval-baseline |
 | `treatments.json` | Copy counts, rebuild marks and index accounts for passage-treatments and passage-comparison |
+| `rankings.json` | Copy counts and every variant's full settings for ranking-variants |
+| `comparisons.json` | Each variant's differences from the control, by query type and measure, for ranking-variants |
 | `frozen.json` | Tuning scores, choices, rule and input digests for passage-comparison |
 | `results.json`, `report.md` | Held-out comparisons, recommendations and diagnostics for passage-comparison |
 | `manifest.json` | Source documents and hashes, software versions, the model's name and revision, digests, times |
@@ -490,7 +492,8 @@ similarities to the query. Both must hold for every pair in a group.
 
 A group never mixes a document that the keyword search matches with one it does not,
 a title or tag match with one that is not, or a replaced version with a current
-document. The date is the one the recency boost uses. Undated documents and
+document. Only whether they match counts, not how strongly. An abstract match does not
+count, so it does not hold a document's place. The date is the one the recency boost uses. Undated documents and
 documents without passage vectors stay where they are. Averages blur the
 differences between long documents, so a threshold that suits short records may
 group long ones too freely.

@@ -283,6 +283,23 @@ async def test_a_clearly_better_older_match_stays_first(source, pool, guard):  #
     assert await orders(source, pool, *level, rule=rule) == [[1, 2], [2, 1]]
 
 
+async def test_an_abstract_match_does_not_hold_a_place(source, pool):  # noqa: F811
+    rows = [leaf(1, 0.79, abstract="delta"), leaf(2, 0.8, date=RECENT)]
+    assert await orders(source, pool, *rows) == [[1, 2], [2, 1]]
+
+
+async def test_a_keyword_match_counts_however_many_are_stronger(source, pool):  # noqa: F811
+    """Stronger matches that were not ranked must not use up the lookup's places."""
+    rows = [leaf(1, 0.80, "delta" + " reed" * 9), leaf(2, 0.79, date=RECENT)]
+    rows += [leaf(n, 0.1, "delta " * 9) for n in range(10, 40)]
+    await plant(pool, *rows)
+    variants = [v | {"arm_depth": 2} for v in (PLAIN, NEWEST)]
+    saved, _, _ = await experiment(source, params=PARAMS | {"variants": variants})
+    results = saved["one"]["evidence"]["results"]
+    for name in ("plain", "newest"):
+        assert [int(r["id"][:8], 16) for r in results[name]] == [1, 10, 2, 11]
+
+
 async def test_a_replaced_document_stays_below_every_current_one(source, pool):  # noqa: F811
     rows = [
         leaf(1, 0.80, date="2020-01-01"),
