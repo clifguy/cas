@@ -316,8 +316,6 @@ def container():
 def git():
     if args[0] == "merge-base":
         assert args[2] in (state["source"], state["main"])
-    elif args[0] == "describe":
-        print(f"v1.0.0-0-g{state['source'][:7]}")
     elif args[0] == "show" and args[1].endswith(".trivyignore.yaml"):
         sys.stdout.write(Path(".trivyignore.yaml").read_text())
     elif args[0] == "show" and args[1].endswith("release_images.py"):

@@ -413,9 +413,11 @@ For forward deployments and initial image preparation, the
 tenant. Rollback skips that build. [Recovery preparation](#image-based-recovery)
 can separately rebuild the earlier source with the reviewed package update.
 
-The deploy skill normally checks CI for the current main revision before
-dispatch. A direct workflow dispatch can reach the push build without that
-check.
+The `dispatch` job refuses a forward run of a commit CI has not tested, however
+it was dispatched (see [branch protection](branch_protection.md)). Set
+`allow_red_main` to deploy anyway. The override does not cover a CI state the
+job could not read. Recovery is not held to this check, because it does not
+build the current commit.
 
 **Smoke tests run on non-push builds.** The pinned base images and lockfiles
 keep application dependencies consistent. SAGE also pins its model revision.
