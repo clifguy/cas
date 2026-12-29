@@ -46,6 +46,9 @@ def test_recovery_workflow_binds_dispatch_inputs_and_outputs():
     assert set(input_bindings.values()) <= inputs.keys()
     for variable, input_name in input_bindings.items():
         assert infra["env"][variable] == f"${{{{ inputs.{input_name} }}}}"
+    # Deploying a commit CI has not passed is asked for, never the default.
+    allow = inputs["allow_red_main"]
+    assert (allow["type"], allow["required"], allow["default"]) == ("boolean", False, False)
 
     dispatch = infra["jobs"]["dispatch"]
     assert dispatch["if"] == "github.event_name == 'workflow_dispatch'"
