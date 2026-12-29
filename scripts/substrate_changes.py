@@ -36,9 +36,11 @@ once a release tag's tree contains it. This script is that machinery:
 **Where a release's contents are read.** The manifest's ``revision_history``
 lists the releases made while a release was a change that folded its records. It
 is closed. Every later release is read from its tag: the records its tree adds
-to the previous release's, dated by the tag. A repository without its tags
-would make released records look unreleased and deprecations look unpublished,
-so a missing tag is an error, never an empty history.
+to the previous release's, dated by the tag. A clone without those tags would
+make released records look unreleased and deprecations look unpublished.
+``release`` fetches them first. ``check`` and ``status`` read the tags the clone
+has, and report an error when those do not reach the closed history's end; a
+later tag a clone has not fetched cannot be seen from inside it.
 
 **The base of a comparison.** ``check`` compares a change against its merge base
 with the base revision, so the records and findings it reports are the change's
@@ -93,7 +95,8 @@ CORE_SPEC: Final[str] = "docs/fs/sage/sage_core_api.openapi.yaml"
 APP_SPEC: Final[str] = "docs/fs/cas_app_api.openapi.yaml"
 SPEC_PATHS: Final[tuple[str, ...]] = (CORE_SPEC, APP_SPEC)
 CATALOG_PATH: Final[str] = "docs/fs/sage/sage_mcp_tools.catalog.json"
-RECORDS_DIR: Final[str] = "docs/fs/changes/records"
+CHANGES_PREFIX: Final[str] = "docs/fs/changes/"
+RECORDS_DIR: Final[str] = f"{CHANGES_PREFIX}records"
 RECORD_SCHEMA: Final[str] = "docs/fs/changes/change_record.schema.json"
 
 # Files the records directory holds that are not records.
@@ -497,6 +500,13 @@ def run_check(
             result.errors.append(f"{path}: a change record is never deleted")
         elif Path(path).name in base_released:
             result.errors.append(f"{path}: a released change record is never edited")
+
+    for path, status in sorted(changed.items()):
+        if status != "D" and path.startswith(CHANGES_PREFIX) and path not in record_paths:
+            if Path(path).suffix in {".yaml", ".yml"}:
+                result.errors.append(
+                    f"{path}: nothing reads a record here; move it to {RECORDS_DIR}/"
+                )
 
     triggers = sorted(
         path
@@ -1065,7 +1075,8 @@ def plan_release(
     root = Path(repo_root)
     upstream = f"origin/{DEFAULT_BRANCH}"
     refspec = f"+refs/heads/{DEFAULT_BRANCH}:refs/remotes/{upstream}"
-    _git(root, "fetch", "--quiet", "--tags", "origin", refspec)
+    # Not quiet: that would leave a conflicting tag out of the error.
+    _git(root, "fetch", "--tags", "origin", refspec)
     commit = _git(root, "rev-parse", "--verify", f"{ref or upstream}^{{commit}}").strip()
     if commit not in _git(root, "rev-list", "--first-parent", upstream).split():
         raise ReleaseRefused(f"{commit} is not a commit of {upstream}")
@@ -1083,6 +1094,17 @@ def plan_release(
         raise ReleaseRefused("change records are invalid:\n" + "\n".join(status.record_errors))
     if not status.records:
         raise ReleaseRefused(f"no change record is waiting: {status.latest_tag} published them all")
+    later = _tree(root, upstream)
+    corrected = [
+        path
+        for path in (f"{RECORDS_DIR}/{name}" for name in status.records)
+        if later.read(path) != _RevisionTree(root, commit).read(path)
+    ]
+    if corrected:
+        raise ReleaseRefused(
+            f"{upstream} has since corrected records {commit} would publish uncorrected; "
+            "release a later commit:\n" + "\n".join(f"  {path}" for path in corrected)
+        )
     if not major and not status.minor_due:
         if status.findings:
             raise ReleaseRefused(

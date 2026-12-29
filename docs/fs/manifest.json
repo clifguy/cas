@@ -163,7 +163,7 @@
       "path": "changes/change_record.schema.json",
       "title": "Formal Substrate Change Record",
       "status": "draft",
-      "role": "The per-change release classification record (patch or minor, with category and release-note text) that every change to the published contract adds under changes/unreleased/, and that the release step folds into revision_history.",
+      "role": "The per-change release classification record (patch or minor, with category and release-note text) that every change to the published contract adds under changes/records/, where it stays. The first release tag that contains a record publishes it.",
       "instantiation_checklist_items": []
     },
     {

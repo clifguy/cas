@@ -58,8 +58,9 @@ deployed with, and can still be rolled back to.
 ## What a tag decides
 
 A tag decides which records are released and when a deprecation's window opened.
-Never move or delete a release tag. The tooling stops with an error when the tags
-are missing from a clone; `git fetch --tags` restores them.
+Never move or delete a release tag. `release` fetches the tags before it decides
+anything, and CI checks out all of them. `check` and `status` use the tags your clone
+has, so run `git fetch --tags` first when a release may have been made elsewhere.
 
 The manifest's `revision_history` lists the releases made before records stayed
 in place. It is closed.

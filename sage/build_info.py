@@ -20,10 +20,11 @@ stamp read from the ``SAGE_BUILD_VERSION`` environment variable, which a
 repo-less build populates from a build ARG (e.g. a container's
 ``ARG SAGE_BUILD_VERSION`` → ``ENV SAGE_BUILD_VERSION=1.2.3``) so a ``.git``-less
 deploy still reports its real version; then the installed distribution metadata.
-``API_VERSION`` is its ``MAJOR.MINOR`` contract segment: the FastAPI app version,
-the OpenAPI document, and the committed OpenAPI specs track it, so they stay
-stable between minor releases. The MCP handshake and startup banner surface the
-full ``RELEASE_VERSION`` with the build identity. There is no second read site.
+``API_VERSION`` is its ``MAJOR.MINOR`` contract segment: the FastAPI app version
+and the served OpenAPI document track it, so they stay stable between minor
+releases. The committed OpenAPI specs carry a fixed placeholder. The MCP handshake
+and startup banner surface the full ``RELEASE_VERSION`` with the build identity.
+There is no second read site.
 
 Every value is computed **once at import** and frozen in module constants for
 the lifetime of the process. The build identity therefore reflects the code

@@ -391,8 +391,8 @@ how the whole-change review becomes a cross-host review.
    merge through the merge procedure once the pull request is `ready_for_merge`. Otherwise halt
    there and report.
 10. **Release.** Record the release status of the merged `main`. A release is tagged only by a
-    separately authorized owner action, and only after a review of the release change; that
-    review cannot be waived.
+    separately authorized owner action, and only after the owner has read the tag, commit and
+    notes that the release command prints without `--push`; that reading cannot be waived.
 11. **Report.** Append the landing report to `report.md`, with what the owner decided on each
     ticket candidate, and end by listing the tickets that are landed and awaiting a live smoke
     test.

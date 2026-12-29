@@ -27,7 +27,7 @@
       "type": "string",
       "minLength": 1,
       "pattern": "\\S",
-      "description": "What changed and why, for maintainers: the substrate artifacts touched and the shape of the change. Becomes the change's entry in the release's revision history."
+      "description": "What changed and why, for maintainers: the substrate artifacts touched and the shape of the change."
     },
     "for_callers": {
       "type": "string",
@@ -97,7 +97,7 @@
     "follows_deprecation": {
       "type": "array",
       "minItems": 1,
-      "description": "The earlier deprecations this adaptation follows. Each names a release after 3.0 whose revision-history entry deprecates the element, at the pointer the adaptation withdraws or at an element containing it.",
+      "description": "The earlier deprecations this adaptation follows. Each names a release after 3.0 that published a deprecation of the element, at the pointer the adaptation withdraws or at an element containing it.",
       "items": {
         "type": "object",
         "required": [

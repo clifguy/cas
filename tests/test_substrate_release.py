@@ -140,6 +140,68 @@ def test_without_push_the_notes_are_shown_and_nothing_is_tagged(
     assert _tags(ready) == _origin_tags(ready) == {"v1.0.0"}
 
 
+@pytest.mark.parametrize(
+    ("args", "tag"), [((), "v3.17.0"), (("--major",), "v4.0.0")], ids=["minor", "major"]
+)
+def test_the_next_version_follows_the_last_one(
+    ready: SubstrateRepo, args: tuple[str, ...], tag: str
+) -> None:
+    ready.git("tag", "-a", "v3.16.0", "-m", "earlier", "v1.0.0^{commit}")
+    ready.git("push", "-q", "origin", "v3.16.0")
+
+    assert _release(ready, *args, "--push") == 0
+    assert tag in _origin_tags(ready)
+
+
+def test_a_change_landed_from_another_clone_is_released(ready: SubstrateRepo) -> None:
+    """What origin has decides, not this clone's last look at it."""
+    newest = ready.rev()
+    ready.git("update-ref", "refs/remotes/origin/main", "main~1")
+
+    assert _release(ready, "--push") == 0
+    assert ready.rev("v1.1.0^{commit}") == newest
+
+
+def test_the_notes_follow_the_order_of_the_file_names(
+    ready: SubstrateRepo, capsys: pytest.CaptureFixture[str]
+) -> None:
+    ready.add_record("another-minor", **{**MINOR, "for_callers": "Read this first."})
+    ready.commit("a second note lands")
+    ready.git("push", "-q", "origin", "main")
+
+    assert _release(ready) == 0
+
+    out = capsys.readouterr().out
+    expected = ["Read this first.", "Thing responses", "another-minor", "reword-app", "things-c"]
+    positions = [out.index(text) for text in expected]
+    assert positions == sorted(positions)
+
+
+def test_a_record_corrected_later_is_not_released_uncorrected(
+    ready: SubstrateRepo, capsys: pytest.CaptureFixture[str]
+) -> None:
+    earlier = ready.rev()
+    ready.add_record("things-carry-a-size", **{**MINOR, "for_callers": "Corrected."})
+    ready.commit("the note is corrected")
+    ready.git("push", "-q", "origin", "main")
+
+    assert _release(ready, "--ref", earlier, "--push") == 1
+    assert f"{RECORDS_DIR}/things-carry-a-size.yaml" in capsys.readouterr().err
+    assert _release(ready, "--push") == 0
+
+
+def test_a_conflicting_tag_is_named(
+    ready: SubstrateRepo, capsys: pytest.CaptureFixture[str]
+) -> None:
+    ready.git("tag", "-a", "v1.1.0", "-m", "published elsewhere")
+    ready.git("push", "-q", "origin", "v1.1.0")
+    ready.git("tag", "-d", "v1.1.0")
+    ready.git("tag", "-a", "v1.1.0", "-m", "interrupted here")
+
+    assert _release(ready, "--push") == 1
+    assert "v1.1.0" in capsys.readouterr().err
+
+
 def test_a_major_release_is_asked_for(ready: SubstrateRepo) -> None:
     assert _release(ready, "--major", "--push") == 0
     assert "v2.0.0" in _origin_tags(ready)
@@ -229,6 +291,9 @@ def test_no_minor_is_released_for_patches_alone(
 
     assert _release(repo, "--push") == 1
     assert "no minor release is due" in capsys.readouterr().err
+
+    assert _release(repo, "--major", "--push") == 0
+    assert "v2.0.0" in _origin_tags(repo)
 
 
 def test_a_contract_change_no_minor_record_covers_is_refused(

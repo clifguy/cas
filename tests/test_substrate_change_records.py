@@ -439,6 +439,17 @@ def test_a_landed_record_is_never_deleted(landed: SubstrateRepo, slug: str) -> N
     assert result.errors == [f"{RECORDS_DIR}/{slug}.yaml: a change record is never deleted"]
 
 
+@pytest.mark.parametrize("directory", ["unreleased/", ""])
+def test_a_record_where_nothing_reads_it_is_refused(landed: SubstrateRepo, directory: str) -> None:
+    """The change touches nothing else, so no other rule would mention it."""
+    path = f"docs/fs/changes/{directory}misplaced.yaml"
+    landed.write_yaml(path, PATCH)
+
+    result = _check(landed)
+
+    assert result.errors == [f"{path}: nothing reads a record here; move it to {RECORDS_DIR}/"]
+
+
 @pytest.mark.parametrize(("slug", "refused"), [("released", True), ("waiting", False)])
 def test_a_record_may_be_corrected_only_until_it_is_released(
     landed: SubstrateRepo, slug: str, refused: bool
