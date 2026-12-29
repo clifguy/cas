@@ -152,8 +152,8 @@ async def test_other_process_wins(vault, shipped, monkeypatch, changed, when, pg
 
     compare = svc.compare_passages
 
-    async def during_compare(*args):
-        result = await compare(*args)
+    async def during_compare(*args, **kwargs):
+        result = await compare(*args, **kwargs)
         if when in ("projection", "status"):
             await win(when == "projection")
         return "different" if changed else result

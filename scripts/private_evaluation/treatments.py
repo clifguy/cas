@@ -9,9 +9,9 @@ from sage.adapters.tokenization import MAX_TOKENIZATION_CHARACTERS
 from sage.services.discovery_selection import _spread
 from sage.services.passage_division import Tokenizer, fits_embedding_input
 from sage.services.passage_split import (
-    _BOUNDARIES,
     embedding_input,
     group_sections,
+    paragraphs_of,
     section_text,
     split_passage,
 )
@@ -82,19 +82,9 @@ class Unit:
 def _paragraphs(
     text: str, minimum: int, provider: Tokenizer, fits: Callable[[str], bool]
 ) -> list[str]:
-    paragraphs = []
-    prefix = ""
-    for part in _BOUNDARIES[0].split(text):
-        if part.strip():
-            paragraphs.append(prefix + part)
-            prefix = ""
-        elif paragraphs:
-            paragraphs[-1] += part
-        else:
-            prefix += part
     pieces = []
     pending = ""
-    for paragraph in paragraphs or [prefix]:
+    for paragraph in paragraphs_of(text):
         if pending and not fits(pending + paragraph):
             pieces.append(pending)
             pending = ""

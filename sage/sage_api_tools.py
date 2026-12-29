@@ -2608,11 +2608,12 @@ def register_sage_tools(
         """Re-run the full ingestion pipeline against an existing document.
 
         Operator repair for a document stuck at
-        ``pipeline_status=projection_complete`` with no chunks, the state left
-        when background indexing is lost. Projection re-runs from the
+        ``pipeline_status=projection_complete`` with no chunks, as after
+        lost indexing. Applies the doc_type's current
+        ``split_paragraphs``. Projection re-runs from the
         document's ``source_path`` within this call, so a source or adapter
-        failure is refused here. Indexing and abstraction then run as a
-        background task, and the call returns without waiting for them.
+        failure is refused here. Indexing and abstraction then run in the
+        background, after the call returns.
 
         The document can be read and patched throughout; only passage search
         and its abstract wait on the background task. To observe the outcome,

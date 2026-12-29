@@ -89,6 +89,26 @@ def split_passage(text: str, fits: Callable[[str], bool]) -> list[str]:
     return _pack(_units(text, bounded_fits, 0), bounded_fits)
 
 
+def paragraphs_of(text: str) -> list[str]:
+    """Cut ``text`` after its blank lines, one piece for each paragraph.
+
+    Blank text stays with the paragraph before it, or with the first paragraph
+    where none precedes it, so every piece but that of a wholly blank text has
+    something to say. The pieces concatenate to ``text`` exactly.
+    """
+    pieces: list[str] = []
+    opening = ""
+    for part in _BOUNDARIES[0].split(text):
+        if part.strip():
+            pieces.append(opening + part)
+            opening = ""
+        elif pieces:
+            pieces[-1] += part
+        else:
+            opening += part
+    return pieces or [text]
+
+
 def _units(text: str, fits: Callable[[str], bool], level: int) -> list[str]:
     """Cut a ``text`` that does not fit into units that each do, coarsest boundary first."""
     if level == len(_BOUNDARIES):

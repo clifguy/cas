@@ -1,0 +1,15 @@
+classification: minor
+category: [capability]
+summary: >-
+  document_types.schema.json gains an optional split_paragraphs boolean on each
+  doc_types entry, false by default. Documents of a type that sets it are stored and
+  embedded one passage per paragraph instead of one per heading section. The choice
+  is recorded with the passages and in their embedding allowance, so documents whose
+  type leaves it off keep their passages, vectors and allowances as they are. The
+  descriptions of ingest_document's and recompute_pipeline's
+  processing_allowance_unavailable refusal name the setting.
+for_callers: >-
+  Set split_paragraphs: true on a doc_type whose sections cover several subjects,
+  such as diary entries or running notes, so that a search finds each subject on its
+  own. It takes one vector per paragraph. Documents already stored change only when
+  recompute_pipeline is called on them with a reprocessing_decision.

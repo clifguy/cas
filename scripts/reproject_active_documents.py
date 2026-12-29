@@ -21,7 +21,8 @@ Per-document flow:
 2. Re-read the source file from ``storage_root / source_path``.
 3. Run the adapter to produce a fresh ``ProjectionResult``, with the vault's
    adapter defaults merged under the request config the document recorded
-   at ingest, exactly as ingest merged them.
+   at ingest, exactly as ingest merged them. Paragraphs stay split, or not,
+   as the stored passages were.
 4. Verify the new content hash matches the document's stored
    ``source_content_hash``. On mismatch, the source file has drifted
    since original ingest; skip with a warning (override via
@@ -113,6 +114,7 @@ from sage.models.coverage import canonical_configuration_hash
 from sage.models.enums import TERMINAL_PIPELINE_STATUSES, SourceType
 from sage.models.schemas import canonicalize_sha256
 from sage.services.ingestion import _run_inspected_projection
+from sage.services.selective_embedding import paragraphs_were_split
 from sage.vault_management import load_vault_config_by_id
 
 
@@ -262,6 +264,11 @@ async def reproject_vault_with_services(
                 src_path,
                 effective_config,
                 source_hash=doc.source_content_hash,
+            )
+
+            # Not a decision to divide the document otherwise than it was.
+            projection.split_paragraphs = projection.passages is None and paragraphs_were_split(
+                doc.processing_coverage
             )
 
             # Hash drift guard: source file changed since original ingest.

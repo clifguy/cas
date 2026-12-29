@@ -33,7 +33,7 @@
       "path": "sage/document_types.schema.json",
       "title": "SAGE Document Types",
       "status": "draft",
-      "role": "Defines the doc_type enum for a vault's domain vocabulary. Tier 2 (the vocabulary itself), optional Tier 3 metadata_schema (per-doc_type structured metadata schema for tier3_metadata payloads), and optional unique_keys declaration (tier3_metadata fields whose values must be unique within the doc_type, enforced atomically by the storage substrate per CAS-ADR-031).",
+      "role": "Defines the doc_type enum for a vault's domain vocabulary. Tier 2 (the vocabulary itself), optional Tier 3 metadata_schema (per-doc_type structured metadata schema for tier3_metadata payloads), and optional unique_keys declaration (tier3_metadata fields whose values must be unique within the doc_type, enforced atomically by the storage substrate per CAS-ADR-031), and optional split_paragraphs setting (whether the doc_type's documents are stored one passage per paragraph).",
       "instantiation_checklist_items": [
         2
       ]

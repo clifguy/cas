@@ -30,6 +30,35 @@ explicit, schema-valid `doc_type` can bypass that filename inference constraint;
 a new source format alone is not a reason to edit vault configuration. Confirm the
 served adapter/source-type support separately.
 
+## Splitting paragraphs for search
+
+A heading section is normally one passage with one embedding. Where a section
+covers several subjects, as diary entries and running notes do, that one vector
+stands for all of them and a semantic search for any one subject ranks poorly.
+Set `"split_paragraphs": true` on such a document type, and each paragraph becomes
+a passage of its own. Leave it off for documents whose sections each keep to one
+subject: it gains them nothing and still costs the vectors.
+
+What it costs and changes:
+
+- One vector per paragraph, several times as many as before in ordinary prose. The
+  heading path is embedded with each, so a long document reaches its embedding
+  allowance sooner. Paragraphs left without a vector are reported in
+  `processing_coverage` as `selection_budget`, and stay readable and findable by
+  keyword.
+- A quoted phrase or an exclusion in a keyword query is met within one passage, so
+  it no longer spans paragraphs.
+- A search result shows the matching paragraph. Use `read_section` for its context.
+- `read_projection`, `read_section` and `list_headings` return the same text either
+  way, and spreadsheet passages are not affected.
+
+The setting has no per-document override. The type a document ends up with at
+ingest decides, `misc` included. Changing the setting, or a document's type, leaves
+stored passages as they are, and so does `migrate_vault`. To apply it to a document
+already stored, call `recompute_pipeline` with a `reprocessing_decision`; that also
+regenerates the abstract. Try it on a few documents and compare searches before
+recomputing a whole type.
+
 ## Declaring dates
 
 In a `metadata_schema`, declare a calendar day as `"type": "string", "format":

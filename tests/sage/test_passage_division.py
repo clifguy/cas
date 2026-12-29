@@ -120,7 +120,10 @@ def test_functions_match_the_service(ingestion_service):
         assert shape(divide_projection(Bytes(), OVERSIZE, projection)) == expected
         if projection.passages is None:
             original = ingestion_service._chunk_projection(OVERSIZE, projection)
-            assert shape(redivide_stored(Bytes(), OVERSIZE, original)) == expected
+            assert (
+                shape(redivide_stored(Bytes(), OVERSIZE, original, split_paragraphs=False))
+                == expected
+            )
 
 
 def test_redivision_carries_each_sections_fields():
@@ -133,7 +136,7 @@ def test_redivision_carries_each_sections_fields():
     for c in stored:
         for field in fields:
             setattr(c, field, f"{field}-{c.section_index}")
-    divided = redivide_stored(Bytes(), OVERSIZE, stored)
+    divided = redivide_stored(Bytes(), OVERSIZE, stored, split_paragraphs=False)
     assert shape(divided) == expected and len(divided) > len(stored) > 1
     for c in divided:
         for field in fields:
@@ -145,4 +148,4 @@ def test_cell_evidence_is_not_redivided(ingestion_service):
 
     projection, _ = list(cases())[-1]
     stored = ingestion_service._chunk_projection(OVERSIZE, projection)
-    assert redivide_stored(Bytes(), OVERSIZE, stored) is None
+    assert redivide_stored(Bytes(), OVERSIZE, stored, split_paragraphs=False) is None

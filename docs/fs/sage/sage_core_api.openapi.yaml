@@ -946,10 +946,12 @@ paths:
 
             `processing_allowance_unavailable`: `force: true` and the
             document's embedding or abstract allowance was opened for another
-            adapter version, vault default configuration or limit, judged as the
+            adapter version, vault default configuration or limit, or before its
+            doc_type's `split_paragraphs` setting changed, judged as the
             document is when the call writes it. The document's content and
             metadata are unchanged; `recompute_pipeline` with a `reprocessing_decision`
-            continues. A `config` with another effect opens one fresh
+            continues. A `config` with another effect, or a new `doc_type` that
+            splits paragraphs otherwise, opens one fresh
             allowance for the call; it is refused only if other work then takes
             the document under another configuration. Detail carries `document_id`, `allowance` and
             `reason`.
@@ -3476,11 +3478,12 @@ paths:
       summary: Re-run the full ingestion pipeline against an existing document.
       description: >-
         Operator repair for a document stuck at
-        `pipeline_status=projection_complete` with no chunks, the state left
-        when background indexing is lost. Projection re-runs from the
+        `pipeline_status=projection_complete` with no chunks, as after
+        lost indexing. Applies the doc_type's current
+        `split_paragraphs`. Projection re-runs from the
         document's `source_path` within this call, so a source or adapter
-        failure is refused here. Indexing and abstraction then run as a
-        background task, and the call returns without waiting for them.
+        failure is refused here. Indexing and abstraction then run in the
+        background, after the call returns.
 
 
         The document can be read and patched throughout; only passage search
@@ -3564,7 +3567,8 @@ paths:
             then is.
 
             `processing_allowance_unavailable`: the adapter version or the
-            effective configuration is not the one the document's embedding or
+            effective configuration, the `split_paragraphs` setting of the
+            document's doc_type included, is not the one the document's embedding or
             abstract allowance was opened for; a `reprocessing_decision` not already
             given for it continues. Or the retained bytes are not
             those ingested (`source_changed`), which no decision covers. The

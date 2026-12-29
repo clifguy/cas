@@ -283,6 +283,10 @@ class ProjectionResult:
     # then records projection, keyword indexing and passage embeddings as not
     # applicable rather than complete with zero passages.
     text_bearing: bool = True
+    # Whether each paragraph is stored as a passage of its own. Set by ingestion
+    # from the document's type, never by an adapter, and never for a projection
+    # that supplies its own ``passages``.
+    split_paragraphs: bool = False
 
 
 def discovery_configuration(config: dict | None) -> tuple["SelectionConfig", "FactLimits"]:

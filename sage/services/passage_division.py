@@ -5,7 +5,13 @@ from typing import Protocol
 
 from sage.adapters.interfaces import Chunk
 from sage.adapters.tokenization import MAX_TOKENIZATION_CHARACTERS
-from sage.services.passage_split import embedding_input, group_sections, section_text, split_passage
+from sage.services.passage_split import (
+    embedding_input,
+    group_sections,
+    paragraphs_of,
+    section_text,
+    split_passage,
+)
 from sage.source_adapters.base import ProjectionResult
 
 
@@ -73,13 +79,22 @@ def divide_projection(
     if not sections and projection.text.strip():
         sections.append(("", projection.text))
 
-    return divide_sections(provider, document_id, sections)
+    return divide_sections(
+        provider, document_id, sections, split_paragraphs=projection.split_paragraphs
+    )
 
 
 def divide_sections(
-    provider: Tokenizer, document_id: str, sections: Sequence[tuple[str, str]]
+    provider: Tokenizer,
+    document_id: str,
+    sections: Sequence[tuple[str, str]],
+    *,
+    split_paragraphs: bool = False,
 ) -> list[Chunk]:
     """Divide ``(heading_path, content)`` sections using the embedding budget.
+
+    With ``split_paragraphs``, each paragraph is a passage of its own, the
+    heading line included, and only one over the budget is divided further.
 
     A path leaving less than a quarter of the budget (rounded down) keeps
     the entire section together. That section, or an indivisible code point
@@ -102,7 +117,11 @@ def divide_sections(
             else 0
         )
         crowded = room < provider.max_input_tokens // 4
-        pieces = [content] if crowded else split_passage(content, fits)
+        if crowded:
+            pieces = [content]
+        else:
+            parts = paragraphs_of(content) if split_paragraphs else [content]
+            pieces = [piece for part in parts for piece in split_passage(part, fits)]
         for piece in pieces:
             chunks.append(
                 Chunk(
@@ -144,9 +163,13 @@ def fits_embedding_input(provider: Tokenizer, heading_path: str) -> Callable[[st
 
 
 def redivide_stored(
-    provider: Tokenizer, document_id: str, stored: Sequence[Chunk]
+    provider: Tokenizer, document_id: str, stored: Sequence[Chunk], *, split_paragraphs: bool
 ) -> list[Chunk] | None:
-    """Divide stored sections anew, leaving explicit cell evidence untouched."""
+    """Divide stored sections anew, leaving explicit cell evidence untouched.
+
+    ``split_paragraphs`` is the choice the stored passages were made under
+    (``selective_embedding.paragraphs_were_split``).
+    """
     if any(chunk.keyword_content is not None for chunk in stored):
         return None
     sections = group_sections(stored)
@@ -154,6 +177,7 @@ def redivide_stored(
         provider,
         document_id,
         [(section[0].heading_path, section_text(section)) for section in sections],
+        split_paragraphs=split_paragraphs,
     )
     for chunk in divided:
         origin = sections[chunk.section_key][0]

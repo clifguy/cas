@@ -217,6 +217,19 @@ are exact; source-fact byte sizing remains separately identified. An oversized m
 input is excluded, never silently clipped. Every selected duplicate retains all
 established passage associations within the existing association bounds.
 
+A document type with `split_paragraphs` set stores each paragraph as a passage of its
+own, the heading line included; blank text stays with the paragraph before it, so a
+section still rejoins exactly, and a paragraph over the model's input limit is divided
+as a section is. A section whose heading path leaves under a quarter of that limit is
+not split. The selection identity then carries `split_paragraphs: true`, and carries
+nothing when the setting is off, so existing identities and allowances hold. Turning
+the setting either way, or giving a document a type that has it otherwise, is a scope
+change for the next `recompute_pipeline`. A forced ingest that names such a type is
+recorded as a decision; one that meets only a changed setting is refused. Queued work
+keeps the choice it was admitted with. Passage migrations, the stored-passage reindex
+and reprojection scripts and the repair of lost vectors read the recorded choice, never the current
+setting; interrupted work takes the current one only if its allowance was opened for it.
+
 All projected passages publish before inference, with genuine NULL vectors where
 none exist. Keyword indexing covers the full supported projection by default.
 `discovery_selection.max_keyword_characters` is an optional finite limit; null keeps
