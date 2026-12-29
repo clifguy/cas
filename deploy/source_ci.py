@@ -59,6 +59,10 @@ def passed(row: dict) -> bool:
     return (row["status"], row["conclusion"]) == ("completed", "success")
 
 
+def jobs_of(repo: str, row: dict) -> list[dict]:
+    return gh_json(repo, f"actions/runs/{row['id']}/jobs?per_page=100")["jobs"]
+
+
 def pull_request_evidence(repo: str, sha: str) -> str | None:
     """The URL of a pull-request run that tested exactly the content of ``sha``.
 
@@ -79,8 +83,11 @@ def pull_request_evidence(repo: str, sha: str) -> str | None:
     row = newest_run(repo, head, "pull_request")
     if row is None or not passed(row):
         return None
-    jobs = gh_json(repo, f"actions/runs/{row['id']}/jobs?per_page=100")["jobs"]
-    built = [job for job in jobs if job["name"] == IMAGE_JOB and job["conclusion"] == "success"]
+    built = [
+        job
+        for job in jobs_of(repo, row)
+        if job["name"] == IMAGE_JOB and job["conclusion"] == "success"
+    ]
     if len(built) != 1:
         return None
     # The run's own record does not name the base it was tested against; the
@@ -113,7 +120,19 @@ def evidence(repo: str, sha: str) -> str:
                 f"CI on main is being run again: {main['html_url']}\n"
                 f"Wait for it with: gh run watch {main['id']} --exit-status"
             )
-        if url := pull_request_evidence(repo, sha):
+        for job in jobs_of(repo, main) if main else ():
+            if job["conclusion"] not in (None, "success", "skipped"):
+                # The run cannot pass now, though it reports no conclusion yet.
+                raise NotTested(
+                    f"CI on main has a job that ended as {job['conclusion']}"
+                    f" ({job['name']}): {main['html_url']}"
+                )
+        try:
+            url = pull_request_evidence(repo, sha)
+        except READ_ERRORS:
+            # Main's own state is known, so this only leaves the wait for it.
+            url = None
+        if url:
             return f"CI passed on the pull request, which tested the same content: {url}"
         if main:
             raise NotTested(
