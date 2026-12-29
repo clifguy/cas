@@ -1,6 +1,6 @@
 """Advisories the dependency audit ignores stay recorded, narrow and temporary.
 
-``security.yml`` runs pip-audit over the root lock with no exception file, so an
+``dependency-audit.yml`` runs pip-audit over the root lock with no exception file, so an
 accepted advisory is an ``--ignore-vuln`` flag on that command. pip-audit honors
 the flag forever, including after a fixed release exists. Each flag is therefore
 recorded here with its last affected version and a review date. The tests fail when
@@ -50,7 +50,7 @@ ACCEPTED: Final[dict[str, Acceptance]] = {
 
 RETIRE: Final[str] = (
     "To retire it, remove its --ignore-vuln flag and its reason in the job comment "
-    "from security.yml, and its ACCEPTED entry here."
+    "from dependency-audit.yml, and its ACCEPTED entry here."
 )
 
 # Python that ships in an image or runs in a job, as opposed to test code.
@@ -60,7 +60,7 @@ _SHIPPED_SOURCE: Final[tuple[str, ...]] = ("sage", "app/backend", "scripts", "de
 def _ignored_advisories() -> list[str]:
     """Every advisory id given to ``--ignore-vuln`` by any step of the workflow."""
     ignored = []
-    for job in workflow("security")["jobs"].values():
+    for job in workflow("dependency-audit")["jobs"].values():
         for step in job["steps"]:
             run = str(step.get("run") or "")
             if "--ignore-vuln" not in run:
@@ -81,7 +81,7 @@ def _locked_versions(package: str) -> list[str]:
 
 def test_ignored_advisories_are_exactly_the_accepted_ones() -> None:
     assert sorted(_ignored_advisories()) == sorted(ACCEPTED), (
-        "every --ignore-vuln flag in security.yml needs one ACCEPTED entry, and the reverse"
+        "every --ignore-vuln flag in dependency-audit.yml needs one ACCEPTED entry, and the reverse"
     )
 
 

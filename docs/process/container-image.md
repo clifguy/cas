@@ -146,3 +146,7 @@ runs the smoke tests above against it, via the reusable
 [`build-images`](../../.github/workflows/build-images.yml) workflow. The push to
 a tenant registry happens on the deploy pipeline's call to that same workflow;
 see [Container images and the ACR push](azure-deployment.md#container-images-and-the-acr-push).
+
+The images' operating-system packages are scanned daily, at every deploy, and in
+CI when a Dockerfile or the scan itself changes. The embedding trial runs daily
+and in CI when a change touches what it measures.

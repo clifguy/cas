@@ -38,7 +38,7 @@ this repository's classification of every site into one class or the other.
 | Reads the declaration | Mechanism |
 |---|---|
 | `infra/modules/postgres.bicep`, `infra/modules/postgres-bootstrap.bicep`, replacement templates and migration driver | `loadJsonContent` at compile time |
-| `ci.yml`, `build-images.yml`, `dependabot-triage.yml`, `ruleset-drift.yml`, `abstraction-model-drift.yml`, `security.yml`, `image-cooldown.yml`, `ingest-performance.yml` | a `versions` prelude job's outputs |
+| `ci.yml`, `build-images.yml`, `dependabot-triage.yml`, `ruleset-drift.yml`, `abstraction-model-drift.yml`, `security.yml`, `dependency-audit.yml`, `image-cooldown.yml`, `ingest-performance.yml` | a `versions` prelude job's outputs |
 | the test suite | `tests/helpers/versions.py` |
 | every `setup-uv` step in those workflows, for the uv version | the same prelude job, which reads the tag from `Dockerfile` |
 

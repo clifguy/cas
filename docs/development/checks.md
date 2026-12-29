@@ -9,9 +9,8 @@ SAGE_TEST_PG_DSN; never point tests at live vault storage. Real Qwen tests are r
 only to adapter changes and run serially under their documented opt-in.
 
 Before planning tests, trace CI and hooks to invoked scripts, not only tests/:
-`.github/workflows/ci.yml` invokes substrate_changes and test-surface comparison.
-Read relevant invariants and allowlists, including test-removal exceptions, without
-editing unrelated exceptions. A downstream invariant with no allowlist matters too.
+`.github/workflows/ci.yml` invokes substrate_changes.
+Read relevant invariants and allowlists without editing unrelated exceptions. A downstream invariant with no allowlist matters too.
 Pair defect cases with controls; remove each distinct setup block and mutate actual
 protected behavior to show the expected failure, then restore exactly. Prose checks
 need observed disposable decisions/effects; string presence proves retention only.
@@ -73,7 +72,16 @@ competing model run is active. A rename out of either path still selects the gat
 Missing weights, runtime or required capability is blocked validation, never a
 successful skip. Fixture tests validate selection without loading real weights.
 
-CI's full pytest suite, substrate classification and active-test-surface comparison
-are separate obligations. Preserve `KNOWN_TEST_REMOVALS` and other unrelated
-exceptions. A focused conformance run does not replace the full required suite or
-the exact-head forge result.
+## What to run locally
+
+CI's pull-request run is the full-suite gate, and its `test` check is required.
+Before pushing, run the tests for the touched files and the repository-wide gates:
+`tests/*.py`, `tests/infra`, and the conformance and coverage gates under
+`tests/sage`. When a deploy shell script changes, also run `tests/deploy`: CI runs
+on Linux only, so macOS's Bash 3.2 and a newer ShellCheck are exercised nowhere else.
+Run the full suite locally before landing a cohort and after a rebase that needed
+conflict resolution.
+
+A focused run does not replace the exact-head forge result. Nothing compares the
+set of tests that run before and after a change, so a review also looks for a
+deleted test module and a test newly placed behind an opt-in.
