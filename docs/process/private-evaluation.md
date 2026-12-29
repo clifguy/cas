@@ -190,13 +190,18 @@ If the process was killed outright, or the machine stopped, run:
 python -m scripts.private_evaluation recover "$HOME/evaluation-output" <name>
 ```
 
-This stops that run's server if it is still running, removes its data and records
-the run as abandoned. It never touches another server and never completes a run.
-Start a new run instead.
+This stops that run's server if it is still running, releases its shared memory
+segment, removes its data and records the run as abandoned. It never touches another
+server and never completes a run. Start a new run instead.
 
-If a new server reports that it cannot create shared memory, earlier servers were
-probably killed and left segments behind. `ipcs -m` lists them. Restarting the
-computer clears them.
+If it refuses because the server's shared memory is in use, part of that server is
+still running and the data is kept. [Local Postgres runtime](postgres-local-runtime.md)
+§5 explains how to tell that process from the live server's and stop it. Then run the
+command again.
+
+If a new server reports that it cannot create shared memory, earlier servers left
+segments behind. [Local Postgres runtime](postgres-local-runtime.md) §5 explains how
+to recognize and remove them.
 
 ## 7. Add an experiment
 

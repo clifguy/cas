@@ -22,6 +22,7 @@ from scripts.private_evaluation import hosted
 from scripts.private_evaluation.custody import digest
 from scripts.private_evaluation.settings import new_approval
 from tests.helpers.private_evaluation import (
+    MARKER,
     SENTINELS,
     InventedSource,
     command,
@@ -151,7 +152,8 @@ def job(invented: InventedSource) -> Iterator[Job]:
         made = Job(base, invented.vault, config)
         made.approve()
         yield made
-        assert not list(base.iterdir()), "the working directory was left behind"
+        left = [path.name for path in base.iterdir()]
+        assert left == [MARKER], "the working directory was left behind"
 
 
 def assert_quiet(capfd: pytest.CaptureFixture[str]) -> str:
@@ -249,7 +251,8 @@ def test_a_run_that_will_not_stop_is_killed(
     started = time.monotonic()
     body = "signal.signal(signal.SIGTERM, signal.SIG_IGN)\ntime.sleep(60)\n"
     job, code = run_standin(tmp_path, body, limit=2)
-    assert (code, job.record()["outcome"]) == (1, "failed")
+    # The stand-in cannot recover, as when recovery refuses, so nothing else says so.
+    assert (code, job.record()["outcome"]) == (1, "abandoned")
     assert time.monotonic() - started < 30
 
 

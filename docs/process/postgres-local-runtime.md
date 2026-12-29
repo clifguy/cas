@@ -195,6 +195,48 @@ in order to create each per-process database. Within each per-process database
 the harness still creates and drops its own disposable `sage_test_*` schemas
 and per-test vault schemas.
 
+The private evaluation tests also start whole **private servers**, each with its data
+and socket in its own `/tmp/pe-*` directory, and create read-only
+`sage_test_reader_*` roles on the shared server. `Ctrl-C` cleans up all of these. A
+run that is terminated or killed, as a timeout does, cleans up nothing, and its
+private server keeps running. The next test session on the same machine reclaims:
+
+- **Private servers**, at once. A running test holds a lock on its directory, so
+  only a directory whose test has ended is touched. The server is stopped, the
+  shared memory segment it started with released, and the directory removed.
+- **Roles**, once their names show that they are over an hour old, if they hold no
+  privileges in any database. A role with no time in its name is left alone.
+
+A server that was itself killed outright, rather than orphaned, also leaves things
+that nothing reclaims before a restart: `/dev/shm/PostgreSQL.*` files on Linux, and
+about 140 semaphores on macOS (`ipcs -s`), which allows 87,381 (`sysctl
+kern.sysv.semmns`). Hundreds of such servers would have to be killed before no new one
+could start.
+
+A sweep that is itself interrupted is finished by the next one. If a directory
+cannot be reclaimed safely, it is kept, the tests continue, and a warning says
+`kept abandoned test directory`, with the reason:
+
+- *another process still uses it*: something from the killed run is still running.
+  Let it finish, or stop that process, then run any test again.
+- *the server's shared memory is in use or could not be checked*: a child of the
+  server may still be writing. List the candidates with
+  `ps -axww -o pid,ppid,command | grep 'postgres:'`. A child whose server has died
+  has 1 in the second column and a command that starts with `postgres:`. Stop only
+  such a process, with `kill -QUIT <pid>`, then run any test again. Any other parent
+  means that its server is alive, and stopping a child of the live server restarts
+  that server. A command that shows `-D` is a server itself, so leave it alone. Do
+  not delete the directory first, because it holds the only record of which segment
+  was the server's.
+
+macOS allows only 32 shared memory segments (`sysctl kern.sysv.shmmni`), and every
+PostgreSQL server needs one to start, including the one that holds live data. List
+them with `ipcs -mop`. The seventh line of `postmaster.pid` in a server's data
+directory gives that server's key, in decimal, and its segment id. A segment may be
+an orphan only if `NATTCH` is 0, no process has its `CPID`, and no server's
+`postmaster.pid` names it. Remove one with `ipcrm -m <id>`. If you cannot tell,
+leave it: a restart clears them all.
+
 The connecting role must be able to `CREATE DATABASE` and `CREATE EXTENSION`
 (the local superuser role and CI's `postgres` role both do).
 
