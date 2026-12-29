@@ -4,18 +4,18 @@ name: Security
 # not been told to accept, and every acceptance lives next to the job that
 # reads it, with its reason:
 #
-#   dependency-audit  Python packages resolved in uv.lock (pip-audit)
-#   npm-audit         production dependencies of the app/ SPA (npm audit)
 #   workflow-lint     GitHub Actions workflows and Dependabot config (zizmor)
 #   iac-scan          the compiled Azure deployment template (Checkov)
 #   secret-history    the whole git history, every branch (gitleaks)
 #
-# Container images are scanned where they are built, in build-images.yml. The
-# Dependabot cooldown for container-image pins is enforced in image-cooldown.yml,
-# apart from these scans so that a label change re-runs that check alone.
+# Python and npm packages are audited in dependency-audit.yml, which runs only
+# when a lockfile changes and daily. Container images are scanned where they are
+# built, in build-images.yml. The Dependabot cooldown for container-image pins is
+# enforced in image-cooldown.yml, apart from these scans so that a label change
+# re-runs that check alone.
 # These jobs are not required checks; they run beside CI so a new finding is
-# visible on the pull request that introduces it, and weekly so an advisory
-# published against an unchanged lock is not missed.
+# visible on the pull request that introduces it, and weekly for the history scan
+# and the scanner-exception review dates.
 
 on:
   pull_request:
@@ -45,7 +45,6 @@ jobs:
     outputs:
       python: ${{ steps.declared.outputs.python }}
       uv: ${{ steps.declared.outputs.uv }}
-      node: ${{ steps.declared.outputs.node }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -59,87 +58,10 @@ jobs:
           set -euo pipefail
           python="$(jq -er .python.version versions.json)"
           uv="$(awk -F'[:@]' '/^FROM ghcr\.io\/astral-sh\/uv:[0-9]+\.[0-9]+\.[0-9]+@sha256:/ { print $2; n++ } END { exit n != 1 }' Dockerfile)"
-          node="$(jq -er .node.major versions.json)"
           {
             echo "python=$python"
             echo "uv=$uv"
-            echo "node=$node"
           } >> "$GITHUB_OUTPUT"
-
-  dependency-audit:
-    # Audits every package the lock resolves, on every platform and across all
-    # extras, against the PyPI advisory database. The export is pinned versions
-    # without hashes, so pip-audit reads the list as given (--no-deps) instead of
-    # resolving it again. Two rewrites keep packages from dropping out unseen:
-    # environment markers are removed, since pip-audit skips any requirement
-    # whose marker does not match the runner (the darwin-only extras would never
-    # be audited); and local version labels are removed, since a `+cpu` build is
-    # not on PyPI and would be skipped as unauditable. --strict fails the job on
-    # any package it still cannot audit.
-    #
-    # An accepted advisory is an --ignore-vuln flag below, with its reason here.
-    # tests/infra/test_dependency_audit_exceptions.py records each one with its
-    # last affected version and a review date, and fails when either has passed.
-    #   CVE-2026-137940 (pillow <= 13.0.0): ImageMath division or modulo by -1
-    #     can crash the process. When accepted, no fixed release existed and
-    #     nothing here or in the locked dependencies called ImageMath.
-    needs: versions
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
-        with:
-          version: ${{ needs.versions.outputs.uv }}
-          python-version: ${{ needs.versions.outputs.python }}
-      - name: Export the locked dependency set
-        run: |
-          set -euo pipefail
-          uv export --locked --all-extras --no-hashes --no-emit-project --no-annotate \
-            -o "${RUNNER_TEMP}/export.txt"
-          grep -E '^[A-Za-z0-9]' "${RUNNER_TEMP}/export.txt" \
-            | sed -E 's/ *;.*$//; s/\+[A-Za-z0-9.]+$//' \
-            | sort -u > "${RUNNER_TEMP}/requirements.txt"
-          test -s "${RUNNER_TEMP}/requirements.txt"
-          wc -l < "${RUNNER_TEMP}/requirements.txt"
-      - name: Install pip-audit from its hash-locked uv project
-        # --locked refuses a lock that has drifted from its pyproject.toml; the
-        # export carries every hash, and --require-hashes enforces them. The
-        # zizmor and Checkov installs below follow the same pattern.
-        run: |
-          set -euo pipefail
-          uv export --locked --no-emit-project --project requirements/security/pip-audit \
-            -o "${RUNNER_TEMP}/pip-audit-requirements.txt"
-          uv venv "${RUNNER_TEMP}/pip-audit"
-          uv pip install --python "${RUNNER_TEMP}/pip-audit/bin/python" --require-hashes \
-            -r "${RUNNER_TEMP}/pip-audit-requirements.txt"
-      - name: Run pip-audit
-        run: |
-          set -euo pipefail
-          "${RUNNER_TEMP}/pip-audit/bin/pip-audit" \
-            -r "${RUNNER_TEMP}/requirements.txt" \
-            --disable-pip --no-deps --strict --progress-spinner off \
-            --ignore-vuln CVE-2026-137940
-
-  npm-audit:
-    # Production dependencies only: dev tooling never reaches the built bundle.
-    needs: versions
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    defaults:
-      run:
-        working-directory: app
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: ${{ needs.versions.outputs.node }}
-      - name: Run npm audit
-        run: npm audit --omit=dev --audit-level=high
 
   workflow-lint:
     # zizmor in offline mode, so no run depends on GitHub API quota. The online

@@ -30,6 +30,8 @@ from typing import Final
 
 import pytest
 
+from tests.deploy._preflight_harness import _BASH_BIN_PARAMS
+
 REPO_ROOT: Final[Path] = Path(__file__).resolve().parents[2]
 BOOTSTRAP_DIR: Final[Path] = REPO_ROOT / "deploy" / "bootstrap"
 ENTRA: Final[Path] = BOOTSTRAP_DIR / "entra-app-registrations.sh"
@@ -1336,14 +1338,7 @@ _SEED_SITE_PATH: Final[str] = "/sites/cas-vaults"
 _SEED_LIBRARY: Final[str] = "Documents"
 
 
-def _bash_interpreters() -> list[str]:
-    found = [shutil.which("bash")]
-    if Path("/bin/bash").exists():
-        found.append("/bin/bash")
-    return sorted({b for b in found if b})
-
-
-SEED_BASHES = pytest.mark.parametrize("bash", _bash_interpreters())
+SEED_BASHES = pytest.mark.parametrize("bash", _BASH_BIN_PARAMS)
 
 
 def _graph_sp(name: str = "Microsoft Graph") -> dict:

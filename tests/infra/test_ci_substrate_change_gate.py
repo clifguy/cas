@@ -8,20 +8,18 @@ passes exactly as a working one does. This file reads the workflow and holds
 both properties.
 
 The gate lives in the ``test-shard`` jobs, whose results the required ``test``
-check depends on, so adding it needed no change to the required checks. Its base resolution
-mirrors the ``test-surface`` job's, and the arm coverage below is derived from
-the workflow's own trigger list for the same reason that job's gate derives
-it: a curated list passes on the day it is written.
+check depends on, so adding it needed no change to the required checks. The arm
+coverage below is derived from the workflow's own trigger list, because a
+curated list passes on the day it is written.
 """
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 from typing import Any, Final
 
 import yaml
-
-from tests.infra.test_ci_test_surface_job import case_arms, step_script, workflow_triggers
 
 REPO_ROOT: Final[Path] = Path(__file__).resolve().parents[2]
 CI_WORKFLOW: Final[Path] = REPO_ROOT / ".github" / "workflows" / "ci.yml"
@@ -29,6 +27,49 @@ TEST_JOB: Final[str] = "test-shard"
 BASE_STEP_ID: Final[str] = "substrate-base"
 CHECK_COMMAND: Final[str] = "scripts.substrate_changes check"
 FIRST_PARENT: Final[str] = "sha=\"$(git rev-parse 'HEAD^1')\""
+
+# A ``case`` arm label. Anchored to the start of a line, with the closing
+# paren required immediately after the label, so a subshell or a glob inside an
+# arm body cannot be mistaken for an arm of its own. The body may follow on the
+# same line, because a one-line arm is the ordinary form here.
+_CASE_ARM_RE: Final[re.Pattern[str]] = re.compile(
+    r"^[ \t]*([A-Za-z_*][A-Za-z0-9_|*]*)\)(?=[ \t]|$)", re.MULTILINE
+)
+
+
+def workflow_triggers(workflow: dict[str, Any]) -> set[str]:
+    """The event names a workflow answers.
+
+    YAML 1.1 reads a bare ``on:`` key as the boolean ``True``, so the mapping
+    arrives under that key rather than under the string. Both spellings are
+    accepted; a quoted ``"on":`` is legal and some workflows use it.
+    """
+    triggers = workflow.get(True, workflow.get("on"))
+    assert isinstance(triggers, dict) and triggers, (
+        f"could not read the workflow's triggers (got {triggers!r}); the arm gate "
+        "would compare against nothing"
+    )
+    return set(triggers)
+
+
+def case_arms(script: str) -> set[str]:
+    """The event labels a shell ``case`` block branches on.
+
+    ``a|b)`` counts as both. The catch-all ``*)`` is dropped: it is the arm
+    that yields no base, so counting it would let it stand in for a real event.
+    """
+    arms: set[str] = set()
+    for label in _CASE_ARM_RE.findall(script):
+        arms.update(part for part in label.split("|") if part != "*")
+    return arms
+
+
+def step_script(job: dict[str, Any], step_id: str) -> str:
+    """The ``run:`` body of the step carrying ``step_id``."""
+    for step in job.get("steps") or []:
+        if (step or {}).get("id") == step_id:
+            return str(step.get("run") or "")
+    return ""
 
 
 def case_arm_body(script: str, label: str) -> str:

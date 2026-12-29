@@ -81,9 +81,11 @@ def test_every_file_in_the_tree_is_left_to_exactly_one_shard() -> None:
     files = sorted(REPO_ROOT.glob("tests/**/test_*.py"))
     assert Path(__file__).resolve() in files
 
+    shards = _job(SHARD_JOB)["strategy"]["matrix"]["shard"]
+    count = len(shards)
     for path in files:
-        kept = [k for k in (1, 2) if not pytest_ignore_collect(path, _Sharded((k, 2)))]
-        assert kept == [shard_of(path.relative_to(REPO_ROOT).as_posix(), 2)], path
+        kept = [k for k in shards if not pytest_ignore_collect(path, _Sharded((k, count)))]
+        assert kept == [shard_of(path.relative_to(REPO_ROOT).as_posix(), count)], path
         assert pytest_ignore_collect(path, _Sharded(None)) is None, path
 
 
@@ -123,11 +125,12 @@ def test_the_option_reaches_collection() -> None:
 
 def test_the_files_are_divided_about_evenly() -> None:
     files = [p.relative_to(REPO_ROOT).as_posix() for p in REPO_ROOT.glob("tests/**/test_*.py")]
-    shards = [shard_of(name, 2) for name in files]
+    count = len(_job(SHARD_JOB)["strategy"]["matrix"]["shard"])
+    shards = [shard_of(name, count) for name in files]
 
-    assert set(shards) == {1, 2}
-    # Neither shard may drift back towards holding the whole suite.
-    assert min(shards.count(1), shards.count(2)) > len(files) / 3
+    assert set(shards) == set(range(1, count + 1))
+    # No shard may drift back towards holding the whole suite.
+    assert max(map(shards.count, set(shards))) < 1.5 * len(files) / count
     assert {shard_of(name, 1) for name in files} == {1}
 
 

@@ -1,0 +1,147 @@
+name: Dependency audit
+
+# Checks the locked Python and npm packages against published advisories.
+#
+# A result here depends on two things: the lockfiles, and the advisory databases,
+# which change on their own. So it runs when a lockfile changes, to show a
+# finding on the pull request that introduces it, and daily, to catch an advisory
+# published against an unchanged lock. Running it on every other change could
+# only report the daily run's finding against work that did not cause it.
+#
+# These are not required checks and no deployment reads them: a Python or npm
+# advisory does not block a merge or a deploy. The image scan at deploy covers
+# operating-system packages only.
+
+on:
+  pull_request:
+    paths:
+      - 'uv.lock'
+      - 'app/package-lock.json'
+      - 'requirements/security/pip-audit/**'
+      - '.github/workflows/dependency-audit.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'uv.lock'
+      - 'app/package-lock.json'
+      - 'requirements/security/pip-audit/**'
+      - '.github/workflows/dependency-audit.yml'
+  schedule:
+    - cron: "40 6 * * *"
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  versions:
+    # Shared-component version manifest as job outputs, the same mechanism the
+    # other workflows use. See `docs/process/shared-version-parity.md`.
+    #
+    # Named apart from CI's `versions` job: a required status check is bound by
+    # check-run name, so a second `versions` here would join the required set.
+    name: dependency-audit-versions
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    outputs:
+      python: ${{ steps.declared.outputs.python }}
+      uv: ${{ steps.declared.outputs.uv }}
+      node: ${{ steps.declared.outputs.node }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            /versions.json
+            /Dockerfile
+          sparse-checkout-cone-mode: false
+      - id: declared
+        run: |
+          set -euo pipefail
+          python="$(jq -er .python.version versions.json)"
+          uv="$(awk -F'[:@]' '/^FROM ghcr\.io\/astral-sh\/uv:[0-9]+\.[0-9]+\.[0-9]+@sha256:/ { print $2; n++ } END { exit n != 1 }' Dockerfile)"
+          node="$(jq -er .node.major versions.json)"
+          {
+            echo "python=$python"
+            echo "uv=$uv"
+            echo "node=$node"
+          } >> "$GITHUB_OUTPUT"
+
+  dependency-audit:
+    # Audits every package the lock resolves, on every platform and across all
+    # extras, against the PyPI advisory database. The export is pinned versions
+    # without hashes, so pip-audit reads the list as given (--no-deps) instead of
+    # resolving it again. Two rewrites keep packages from dropping out unseen:
+    # environment markers are removed, since pip-audit skips any requirement
+    # whose marker does not match the runner (the darwin-only extras would never
+    # be audited); and local version labels are removed, since a `+cpu` build is
+    # not on PyPI and would be skipped as unauditable. --strict fails the job on
+    # any package it still cannot audit.
+    #
+    # An accepted advisory is an --ignore-vuln flag below, with its reason here.
+    # tests/infra/test_dependency_audit_exceptions.py records each one with its
+    # last affected version and a review date, and fails when either has passed.
+    #   CVE-2026-137940 (pillow <= 13.0.0): ImageMath division or modulo by -1
+    #     can crash the process. When accepted, no fixed release existed and
+    #     nothing here or in the locked dependencies called ImageMath.
+    needs: versions
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: ${{ needs.versions.outputs.uv }}
+          python-version: ${{ needs.versions.outputs.python }}
+      - name: Export the locked dependency set
+        run: |
+          set -euo pipefail
+          uv export --locked --all-extras --no-hashes --no-emit-project --no-annotate \
+            -o "${RUNNER_TEMP}/export.txt"
+          grep -E '^[A-Za-z0-9]' "${RUNNER_TEMP}/export.txt" \
+            | sed -E 's/ *;.*$//; s/\+[A-Za-z0-9.]+$//' \
+            | sort -u > "${RUNNER_TEMP}/requirements.txt"
+          test -s "${RUNNER_TEMP}/requirements.txt"
+          wc -l < "${RUNNER_TEMP}/requirements.txt"
+      - name: Install pip-audit from its hash-locked uv project
+        # --locked refuses a lock that has drifted from its pyproject.toml; the
+        # export carries every hash, and --require-hashes enforces them. The
+        # zizmor and Checkov installs in security.yml follow the same pattern.
+        run: |
+          set -euo pipefail
+          uv export --locked --no-emit-project --project requirements/security/pip-audit \
+            -o "${RUNNER_TEMP}/pip-audit-requirements.txt"
+          uv venv "${RUNNER_TEMP}/pip-audit"
+          uv pip install --python "${RUNNER_TEMP}/pip-audit/bin/python" --require-hashes \
+            -r "${RUNNER_TEMP}/pip-audit-requirements.txt"
+      - name: Run pip-audit
+        run: |
+          set -euo pipefail
+          "${RUNNER_TEMP}/pip-audit/bin/pip-audit" \
+            -r "${RUNNER_TEMP}/requirements.txt" \
+            --disable-pip --no-deps --strict --progress-spinner off \
+            --ignore-vuln CVE-2026-137940
+
+  npm-audit:
+    # Production dependencies only: dev tooling never reaches the built bundle.
+    needs: versions
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    defaults:
+      run:
+        working-directory: app
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ needs.versions.outputs.node }}
+      - name: Run npm audit
+        run: npm audit --omit=dev --audit-level=high
