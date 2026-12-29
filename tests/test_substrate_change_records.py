@@ -439,10 +439,18 @@ def test_a_landed_record_is_never_deleted(landed: SubstrateRepo, slug: str) -> N
     assert result.errors == [f"{RECORDS_DIR}/{slug}.yaml: a change record is never deleted"]
 
 
-@pytest.mark.parametrize("directory", ["unreleased/", "", "records/nested/"])
-def test_a_record_where_nothing_reads_it_is_refused(landed: SubstrateRepo, directory: str) -> None:
+@pytest.mark.parametrize(
+    "name",
+    [
+        "unreleased/misplaced.yaml",
+        "misplaced.yaml",
+        "records/nested/misplaced.yaml",
+        "unreleased/déplacé.yaml",
+    ],
+)
+def test_a_record_where_nothing_reads_it_is_refused(landed: SubstrateRepo, name: str) -> None:
     """The change touches nothing else, so no other rule would mention it."""
-    path = f"docs/fs/changes/{directory}misplaced.yaml"
+    path = f"docs/fs/changes/{name}"
     landed.write_yaml(path, PATCH)
 
     result = _check(landed)

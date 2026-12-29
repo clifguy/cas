@@ -141,8 +141,12 @@ class GitError(RuntimeError):
 
 
 def _git(root: Path, *args: str) -> str:
+    # Paths are matched as text, so git must not escape their non-ASCII characters.
     result = subprocess.run(
-        ["git", "-C", str(root), *args], capture_output=True, text=True, check=False
+        ["git", "-C", str(root), "-c", "core.quotePath=false", *args],
+        capture_output=True,
+        text=True,
+        check=False,
     )
     if result.returncode != 0:
         raise GitError(f"git {' '.join(args)}: {result.stderr.strip() or result.stdout.strip()}")
