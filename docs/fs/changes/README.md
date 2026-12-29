@@ -1,10 +1,9 @@
 # Change records
 
 Every change to the published contract carries a **change record**: one YAML
-file under `unreleased/` stating whether the change is a patch or requires a new
-minor release (CAS-ADR-008). A record carries no version number. The release
-step assigns every unreleased record to the release that publishes it, folds the
-records into `revision_history` in `../manifest.json`, and deletes the files.
+file under `records/` stating whether the change is a patch or requires a new
+minor release (CAS-ADR-008). A record carries no version number and stays where
+it lands. The release that publishes it is the first whose tag contains it.
 Concurrent changes therefore add independent files instead of contending for the
 next number, which is what made them conflict at merge under the counters this
 replaces.
@@ -16,8 +15,7 @@ A change needs a record when it touches any of:
 - a file listed in `../manifest.json`;
 - either OpenAPI specification (`../sage/sage_core_api.openapi.yaml`,
   `../cas_app_api.openapi.yaml`);
-- `../manifest.json` itself, outside a release (an artifact delisted, an entry
-  reworded);
+- `../manifest.json` itself (an artifact delisted, an entry reworded);
 - the MCP tool catalog, `../sage/sage_mcp_tools.catalog.json`. The catalog is
   generated from the servers, and a test gate fails when it is stale, so a change
   to an MCP tool's signature or docstring reaches this rule through the catalog:
@@ -30,9 +28,8 @@ hatch.
 
 The file name is a short kebab-case slug describing the change, ending in
 `.yaml` (`scored-response-excerpts.yaml`). It is not parsed, but it orders the
-release: records fold into the release entry, and their caller notes into the
-tag message, in file-name order. Two concurrent changes choosing the same name
-would conflict, so make it specific.
+release notes, which take the records in file-name order. Records are never
+removed, so the name must be new; make it specific.
 
 The fields are defined by `change_record.schema.json`:
 
@@ -137,8 +134,7 @@ response, not the request: a response warns exactly when it carries that
 component, including a shape the server chose itself.
 
 **Adapting.** The adaptation ships in a later release than the deprecation, and
-no sooner than 30 days after that release's date in the manifest's revision
-history, or the recorded `earliest_adaptation` if later. Its record names the
+no sooner than 30 days after the day that release was tagged, or the recorded `earliest_adaptation` if later. Its record names the
 deprecation it follows. A deprecated element covers the elements inside it, so a
 deprecated operation covers the removal of its parameters:
 
@@ -159,8 +155,7 @@ instead. Take the nearest description at or above the element the pointer
 names that mentions deprecation on the base. If on the head neither it nor any
 description between it and the element does, the change withdraws the form,
 and an added record must name that deprecation in `follows_deprecation` or
-claim an exemption. This holds whatever the record's classification, release
-changes included, and each deprecation the change withdraws needs its own
+claim an exemption. This holds whatever the record's classification, and each deprecation the change withdraws needs its own
 entry, naming the release that published it. A deprecation is spent once a
 released record has followed it, by that release and by its pointer or an
 enclosing one on the same surface; naming a spent deprecation is refused.
@@ -183,8 +178,8 @@ exemption:
 
 ## What a change may not do
 
-Only a release moves a version. A change that is not a release fails the gate if
-it edits an artifact's `version` in the manifest, a specification's
-`info.version`, or `revision_history`, or if it deletes another change's record.
+A change fails the gate if it deletes a record, edits a record a release has
+published, or edits the manifest's `revision_history`. A record can still be
+corrected until a release publishes it.
 
 The release procedure is in `docs/process/substrate-releases.md`.

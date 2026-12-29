@@ -1,8 +1,8 @@
 """A disposable git repository carrying a Formal Substrate, for release tooling tests.
 
-The change-record gate, the release step, and the conflict property are all
-claims about git history: what a change adds relative to its base, which commit
-introduced a release, whether two branches merge. They can only be exercised
+The change-record gate, the release command, and the conflict property are all
+claims about git history: what a change adds relative to its base, what a release
+tag contains, whether two branches merge. They can only be exercised
 against a real repository, and never against this one, whose tags and history the
 tests must not touch. ``make_substrate_repo`` builds a small repository with the
 layout ``scripts/substrate_changes.py`` reads -- a manifest, both OpenAPI
@@ -17,7 +17,9 @@ a test observes.
 from __future__ import annotations
 
 import copy
+import datetime as dt
 import json
+import os
 import shutil
 import subprocess
 from collections.abc import Callable
@@ -35,13 +37,13 @@ APP_SPEC: Final[str] = "docs/fs/cas_app_api.openapi.yaml"
 CATALOG: Final[str] = "docs/fs/sage/sage_mcp_tools.catalog.json"
 OTHER_SCHEMA: Final[str] = "docs/fs/sage/other.schema.json"
 RECORD_SCHEMA: Final[str] = "docs/fs/changes/change_record.schema.json"
-RECORDS_DIR: Final[str] = "docs/fs/changes/unreleased"
+RECORDS_DIR: Final[str] = "docs/fs/changes/records"
 
 
 def _spec(title: str, path: str) -> dict[str, Any]:
     return {
         "openapi": "3.1.0",
-        "info": {"title": title, "version": "1.0", "description": f"{title} fixture."},
+        "info": {"title": title, "version": "0.0.0", "description": f"{title} fixture."},
         "paths": {
             path: {
                 "get": {
@@ -113,28 +115,21 @@ FIXTURE_OTHER_SCHEMA: Final[dict[str, Any]] = {
 }
 
 
-def _fixture_manifest(*, legacy: bool) -> dict[str, Any]:
-    version = "0.1" if legacy else "1.0"
-    manifest: dict[str, Any] = {
+def _fixture_manifest() -> dict[str, Any]:
+    return {
         "title": "Fixture manifest",
         "description": "Fixture substrate manifest.",
         "manifest_version": "1.0",
-        "manifest_date": "2026-01-01",
         "schemas": [
-            {"path": "sage/sage_core_api.openapi.yaml", "version": version},
-            {"path": "cas_app_api.openapi.yaml", "version": version},
-            {"path": "sage/sage_mcp_tools.catalog.json", "version": version},
-            {"path": "sage/other.schema.json", "version": version},
-            {"path": "changes/change_record.schema.json", "version": version},
+            {"path": "sage/sage_core_api.openapi.yaml"},
+            {"path": "cas_app_api.openapi.yaml"},
+            {"path": "sage/sage_mcp_tools.catalog.json"},
+            {"path": "sage/other.schema.json"},
+            {"path": "changes/change_record.schema.json"},
         ],
         "deferred": [],
+        "revision_history": [{"version": "0.1", "date": "2026-01-01", "summary": "Legacy entry."}],
     }
-    if legacy:
-        manifest["substrate_version"] = "0.1"
-    manifest["revision_history"] = [
-        {"version": "0.1", "date": "2026-01-01", "summary": "Legacy entry."}
-    ]
-    return manifest
 
 
 def render_manifest(manifest: dict[str, Any]) -> str:
@@ -148,9 +143,12 @@ class SubstrateRepo:
     def __init__(self, root: Path) -> None:
         self.root = root
 
-    def git(self, *args: str, check: bool = True) -> subprocess.CompletedProcess[str]:
+    def git(
+        self, *args: str, check: bool = True, env: dict[str, str] | None = None
+    ) -> subprocess.CompletedProcess[str]:
         result = subprocess.run(
             ["git", "-C", str(self.root), *args],
+            env={**os.environ, **(env or {})},
             capture_output=True,
             text=True,
             check=False,
@@ -211,6 +209,11 @@ class SubstrateRepo:
         self.git("commit", "-q", "--allow-empty", "-m", message)
         return self.rev()
 
+    def tag_release(self, release: str, date: dt.date) -> None:
+        """Tag ``HEAD`` as ``release``, dated ``date``."""
+        when = {"GIT_COMMITTER_DATE": f"{date.isoformat()}T12:00:00+0000"}
+        self.git("tag", "-a", f"v{release}.0", "-m", f"Fixture {release}.0", env=when)
+
     def checkout(self, branch: str, *, create: bool = False, start: str | None = None) -> None:
         args = ["checkout", "-q"]
         if create:
@@ -242,10 +245,10 @@ def _init(root: Path) -> SubstrateRepo:
     return repo
 
 
-def make_substrate_repo(root: Path, *, legacy: bool = False) -> SubstrateRepo:
+def make_substrate_repo(root: Path) -> SubstrateRepo:
     """A repository holding a minimal substrate, committed on ``main`` and tagged ``v1.0.0``."""
     repo = _init(root)
-    repo.write_json(MANIFEST, _fixture_manifest(legacy=legacy))
+    repo.write_json(MANIFEST, _fixture_manifest())
     repo.write_yaml(CORE_SPEC, _spec("Core API", "/things"))
     repo.write_yaml(APP_SPEC, _spec("App API", "/app/things"))
     repo.write_text(CATALOG, json.dumps(FIXTURE_CATALOG, indent=2, sort_keys=True) + "\n")
@@ -283,5 +286,6 @@ def make_real_substrate_repo(root: Path, *, legacy: bool = False) -> SubstrateRe
         repo.write_json(MANIFEST, manifest)
     repo.write_text(f"{RECORDS_DIR}/.gitkeep", "")
     repo.commit("initial")
-    repo.git("tag", "-a", "v1.0.0", "-m", "Fixture 1.0.0")
+    newest = repo.read_json(MANIFEST)["revision_history"][0]["release"]
+    repo.git("tag", "-a", f"v{newest}.0", "-m", f"Fixture {newest}.0")
     return repo

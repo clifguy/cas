@@ -360,8 +360,8 @@ narrower task limits.
 9. Merge: only when `merge` is `true` in the verified launch file and the owner started land, and
    the live CAS Invocation Authority permits a cohort merge on that grant —
    <granted: merge procedure at ready_for_merge | not granted: halt>.
-10. Release status of the merged `main`; tagging is a separate owner action after a release
-   review.
+10. Release status of the merged `main`; tagging is a separate owner action, after the
+   owner has read what the release command prints without `--push`.
 11. Landing report: the decided ticket candidates, then the tickets awaiting a live smoke test.
 
 ## Owner actions after landing

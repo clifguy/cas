@@ -1,103 +1,67 @@
 # Releasing the Formal Substrate
 
-CAS-ADR-008 fixes the version line. An annotated `vMAJOR.MINOR.0` tag fixes
-`MAJOR.MINOR`, and `PATCH` is the commit distance from that tag. Every change is
-a patch unless it crosses a minor boundary. A change that crosses one is followed
-by a new minor release. This document is the procedure. Record format and
-authoring rules are in `docs/fs/changes/README.md`. Which changes cross which
-boundary is enumerated in *CAS Release Classification* (CAS vault, steering
-document).
+A release is an annotated `vMAJOR.MINOR.0` tag (CAS-ADR-008). It changes no file,
+so it needs no branch, pull request, or CI run of its own. `PATCH` is the commit
+distance from the tag. Every change is a patch unless it crosses a minor
+boundary, and a change that crosses one is followed by a new minor release.
+Record format and authoring rules are in `docs/fs/changes/README.md`. Which
+changes cross which boundary is enumerated in *CAS Release Classification* (CAS
+vault, steering document).
 
 ## Is a release due?
 
 ```sh
-.venv/bin/python -m scripts.substrate_changes status
+.venv/bin/python -m scripts.substrate_changes status --ref origin/main
 ```
 
-`status` reports:
+`status` lists the unreleased change records and says whether a minor release is
+due, which is the case when any of them is `minor`. It also compares the contract
+with the last release tag. Minor changes that land before a release is made share
+it. A patch needs no release.
 
-- the last release tag;
-- every unreleased change record and its classification;
-- whether a minor release is due, which is the case when any record is `minor`;
-- the contract comparison against the last tag;
-- whether a landed release still lacks its tag.
+## Making a release
 
-Concurrent minor changes that land before a minor is cut share that release.
+Look at the tag and its notes:
 
-A patch needs no release act, because its version is derived. Patch records
-accumulate until the next minor release folds them.
+```sh
+.venv/bin/python -m scripts.substrate_changes release
+```
 
-## Cutting a minor release
+Then publish them:
 
-1. **Prepare**, on a branch from an up-to-date default branch with a clean tree:
+```sh
+.venv/bin/python -m scripts.substrate_changes release --push
+```
 
-   ```sh
-   git switch -c release-2.4 origin/main
-   .venv/bin/python -m scripts.substrate_changes release-prepare
-   ```
+The command fetches the default branch and its tags, and works on what origin
+has, whatever is checked out. It derives the next version from the last tag and
+writes the notes from the records' `for_callers` text. It needs an authenticated
+`gh`. `--ref` releases an earlier commit of the default branch, leaving later
+changes for the next release. `--major` makes a major release, which is an owner
+decision and never the consequence of a category.
 
-   The step refuses, and changes nothing, when:
-   - no record is `minor`;
-   - the contract comparison finds minor-level change that no `minor` record
-     covers;
-   - a record is invalid;
-   - an earlier release still lacks its tag.
+It refuses, and creates no tag, when:
 
-   Otherwise it does four things:
-   - folds every unreleased record, in file-name order, into a new
-     `revision_history` entry `{release, date, changes}`;
-   - sets each manifest artifact changed since the last tag to the new version,
-     together with both OpenAPI specifications;
-   - sets both specifications' `info.version`, editing that one line only;
-   - deletes the record files.
+- no unreleased record is `minor`, unless `--major` is given;
+- the contract comparison finds minor-level change that no `minor` record covers;
+- a change record is invalid;
+- the commit is not on the default branch, or a later commit is already released;
+- a record it would publish has since been corrected on the default branch;
+- CI has not passed for the commit. A pull request's CI run counts when it
+  tested exactly the content that landed, which is the rule a deployment uses.
 
-   Pass `--major` only for a deliberate major. A major is an owner decision and is
-   never the automatic consequence of a category.
+## Releasing and deploying
 
-2. **Land it.** Commit, open a pull request, and merge it like any other change.
-   The change-record gate recognizes a release: it requires no record of its own,
-   and it requires the release to fold exactly the records it deletes and to
-   change no contract.
+A deployment derives its version when it builds, so tag first and then deploy the
+tagged commit. A commit deployed before it was tagged keeps the version it was
+deployed with, and can still be rolled back to.
 
-3. **Tag it**, on the default branch after the merge:
+## What a tag decides
 
-   ```sh
-   git switch main && git pull --ff-only
-   .venv/bin/python -m scripts.substrate_changes release-tag --push
-   ```
+A tag decides which records are released and when a deprecation's window opened.
+Never move or delete a release tag. `release` fetches the tags before it decides
+anything, and CI checks out all of them. `check` and `status` use the tags your clone
+has, so run `git fetch --tags` first when a release may have been made elsewhere.
 
-   The tag goes on the first-parent commit that introduced the release entry, even
-   if later changes have landed on top. Its message carries the release's
-   caller-facing notes. Without `--push`, the tag is created locally only.
-
-## Why the tag comes last
-
-The contract-version gate (`test_openapi_info_version_matches_api_version`)
-checks three versions against each other:
-- the live OpenAPI document;
-- both committed specifications;
-- the `API_VERSION` that `git describe` derives from the tags.
-
-A release change declares the next version in the specifications. The tag for
-that version belongs on the commit the change becomes when it lands, and that
-commit exists only after the merge.
-
-The gate therefore makes one allowance. The specifications may declare the
-manifest's newest release while that release's tag does not exist, and at no
-other time. The release change lands green, and the tag follows. From then on the
-check is as strict as before:
-- a tag that exists but is not an ancestor of the build fails;
-- a release behind the derived version fails;
-- a specification ahead of both fails.
-
-The rule is `contract_version_ok` in `scripts/substrate_changes.py`, which the
-gate calls, so the tooling and the gate cannot disagree.
-
-Between the merge and the tag, builds from the default branch still report the
-previous minor. Tag promptly: `status` and the release step both flag a release
-waiting for its tag, and the next release cannot be prepared until the tag exists.
-
-Before this procedure existed, the order was the reverse: tag first, then a
-change moving both specifications. That order made the pull request that moved
-the version unable to go green until the tag was pushed. The procedure above
-replaces it.
+The manifest's `revision_history` lists the releases made before records stayed
+in place. It is closed.

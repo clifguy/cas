@@ -305,7 +305,7 @@ jobs:
       - name: Check substrate change records
         # The change-record gate (CAS-ADR-008): a change to the published
         # contract adds a change record whose classification the contract
-        # comparison agrees with, and only a release moves a version. Runs
+        # comparison agrees with. Runs
         # before the suite so a missing record is reported in seconds.
         if: steps.substrate-base.outputs.sha != ''
         env:

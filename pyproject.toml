@@ -374,8 +374,8 @@ build-backend = "setuptools.build_meta"
 # at import; a build-time-baked SAGE_BUILD_VERSION env stamp and then this
 # setuptools-scm metadata are the successive no-git fallbacks, where
 # ``no-guess-dev`` keeps the commit distance in the ``.devN`` segment that
-# build_info parses. The committed OpenAPI info.version tracks only MAJOR.MINOR,
-# so it does not churn between minor releases. No ``version_file`` is written: a
+# build_info parses. The committed OpenAPI info.version is a fixed placeholder;
+# only the served document carries the version. No ``version_file`` is written: a
 # generated, tracked module would leave the working tree perpetually dirty.
 # ``fallback_version`` mirrors build_info's runtime ``unknown`` degradation when
 # built outside a git checkout.

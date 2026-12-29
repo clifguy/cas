@@ -1,0 +1,7 @@
+classification: patch
+summary: >-
+  A release is an annotated tag and no longer a change of its own. The manifest
+  drops its per-artifact versions and closes its revision history, both OpenAPI
+  specifications declare a fixed placeholder version, and change records stay in
+  changes/records/ after the release that publishes them. The served OpenAPI
+  document still carries the running release's version.

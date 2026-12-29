@@ -1,19 +1,14 @@
-"""The release step folds change records into a release and tags it (CAS-ADR-008).
+"""A release is one annotated tag on a commit CI has tested (CAS-ADR-008).
 
-A minor release does four things in one change: it moves the unreleased records
-into the manifest's revision history under the new version, sets the version of
-every artifact changed since the last release, sets both OpenAPI specifications'
-declared contract version, and -- once that change has landed -- creates the
-annotated tag the version is derived from.
+Making a release changes no file. The change records stay where they landed, and
+the release publishes those its tag contains and no earlier release tag does. The
+command is therefore held to four things: it tags only what the default branch
+holds and CI has passed, it derives the version and notes itself, it changes
+nothing unless told to publish, and a release it could not publish leaves no tag.
 
-The last step is the one that needed designing. The contract-version gate holds
-both specifications to the version ``git describe`` derives, so a release
-change that declares the next version cannot go green before its tag exists,
-and its tag cannot be placed on a commit that does not yet exist. The resolution
-tested here: the gate accepts specifications declaring the manifest's newest
-release while, and only while, that release's tag does not exist. The release
-change lands green, the tag is placed on the commit that introduced the release,
-and from then on the three-way check is exactly as strict as before.
+Each case runs against a repository with a real origin, because what is released
+is what origin has. CI's verdict is the one stand-in; reading it is tested with
+the deployment, which asks the same question.
 
 The conflict property closes the file: two changes landing concurrently, each
 touching a specification and recording itself, merge in either order, where the
@@ -22,22 +17,14 @@ counter scheme this replaces conflicted.
 
 from __future__ import annotations
 
-import datetime as dt
 import re
 from pathlib import Path
 from typing import Any
 
 import pytest
 
-from scripts.substrate_changes import (
-    ReleaseRefused,
-    contract_version_ok,
-    head_release,
-    main,
-    release_prepare,
-    release_tag,
-    run_check,
-)
+from deploy import source_ci
+from scripts.substrate_changes import main, release_status, run_check
 from tests.helpers.substrate_repo import (
     APP_SPEC,
     CATALOG,
@@ -48,22 +35,18 @@ from tests.helpers.substrate_repo import (
     SubstrateRepo,
     make_real_substrate_repo,
     make_substrate_repo,
-    render_manifest,
 )
 
 MINOR: dict[str, Any] = {
     "classification": "minor",
     "category": ["capability"],
     "summary": "Things carry a size.",
-    "for_callers": "Thing responses now include size.",
+    "for_callers": "Thing responses now include size:\n#size is an integer.",
 }
-# Summaries sort opposite to their records' file names, so a fold ordered by
-# content rather than by file name produces a different sequence.
 PATCH: dict[str, Any] = {
     "classification": "patch",
     "summary": "Update the application API wording.",
 }
-TODAY = dt.date(2026, 2, 1)
 
 
 def _add_property(spec: dict[str, Any]) -> None:
@@ -74,53 +57,34 @@ def _add_property(spec: dict[str, Any]) -> None:
 
 
 # ---------------------------------------------------------------------------
-# The contract-version rule
-# ---------------------------------------------------------------------------
-
-SPECS_AT = lambda version: {"sage_core_api": version, "cas_app_api": version}  # noqa: E731
-
-
-@pytest.mark.parametrize(
-    ("api", "specs", "release", "tag_exists", "ok"),
-    [
-        ("2.3", SPECS_AT("2.3"), None, False, True),
-        ("2.4", SPECS_AT("2.4"), "2.4", True, True),
-        ("2.3", SPECS_AT("2.4"), "2.4", False, True),
-        ("2.3", SPECS_AT("2.4"), "2.4", True, False),
-        ("2.5", SPECS_AT("2.4"), "2.4", True, False),
-        ("2.5", SPECS_AT("2.4"), "2.4", False, False),
-        ("2.3", {"sage_core_api": "2.4", "cas_app_api": "2.3"}, "2.4", False, False),
-        ("2.3", SPECS_AT("2.4"), None, False, False),
-        ("2.3", SPECS_AT("3.0"), "3.0", False, True),
-    ],
-    ids=[
-        "between-releases",
-        "released-and-tagged",
-        "release-landed-tag-pending",
-        "tag-exists-but-not-reached",
-        "release-behind-the-tag",
-        "release-behind-an-untagged-derivation",
-        "one-spec-behind",
-        "spec-ahead-with-no-release",
-        "major-pending",
-    ],
-)
-def test_contract_version_rule(
-    api: str, specs: dict[str, str], release: str | None, tag_exists: bool, ok: bool
-) -> None:
-    errors = contract_version_ok(api, specs, release, tag_exists=tag_exists)
-
-    assert (errors == []) is ok, errors
-
-
-# ---------------------------------------------------------------------------
-# release-prepare
+# release
 # ---------------------------------------------------------------------------
 
 
 @pytest.fixture
-def ready(tmp_path: Path) -> SubstrateRepo:
-    """``main`` carries a minor and a patch change since ``v1.0.0``; ``release`` is checked out."""
+def asked(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, str]]:
+    """Every commit CI was asked about; it has passed all of them."""
+    calls: list[tuple[str, str]] = []
+
+    def passed(repo: str, sha: str) -> str:
+        calls.append((repo, sha))
+        return "CI passed on main"
+
+    monkeypatch.setattr(source_ci, "evidence", passed)
+    return calls
+
+
+def _with_origin(repo: SubstrateRepo) -> SubstrateRepo:
+    origin = repo.root.parent / "owner" / "name.git"
+    repo.git("init", "-q", "--bare", "-b", "main", str(origin))
+    repo.git("remote", "add", "origin", str(origin))
+    repo.git("push", "-q", "origin", "main", "--tags")
+    return repo
+
+
+@pytest.fixture
+def ready(tmp_path: Path, asked: list[tuple[str, str]]) -> SubstrateRepo:
+    """Origin's ``main`` carries a minor and a patch change since ``v1.0.0``."""
     repo = make_substrate_repo(tmp_path / "repo")
     repo.edit_yaml(CORE_SPEC, _add_property)
     repo.add_record("things-carry-a-size", **MINOR)
@@ -128,165 +92,246 @@ def ready(tmp_path: Path) -> SubstrateRepo:
     repo.edit_yaml(APP_SPEC, lambda s: s["info"].__setitem__("description", "Reworded."))
     repo.add_record("reword-app", **PATCH)
     repo.commit("a patch change lands")
-    repo.checkout("release", create=True)
-    return repo
+    return _with_origin(repo)
 
 
-def _version_line_neutral(text: str) -> str:
-    return re.sub(r'(?m)^(\s+version:\s*)["\']?[0-9.]+["\']?\s*$', r"\1X", text, count=1)
+def _release(repo: SubstrateRepo, *args: str) -> int:
+    return main(["release", "--repo-root", str(repo.root), *args])
 
 
-def test_release_prepare_folds_records_and_sets_versions(ready: SubstrateRepo) -> None:
-    core_before, app_before = ready.read_text(CORE_SPEC), ready.read_text(APP_SPEC)
-    records = {
-        name: ready.read_yaml(f"{RECORDS_DIR}/{name}.yaml")
-        for name in ("reword-app", "things-carry-a-size")
-    }
-
-    release = release_prepare(ready.root, today=TODAY)
-
-    manifest = ready.read_json(MANIFEST)
-    assert release == "1.1"
-    assert manifest["revision_history"][0] == {
-        "release": "1.1",
-        "date": "2026-02-01",
-        "changes": [records["reword-app"], records["things-carry-a-size"]],
-    }
-    assert manifest["revision_history"][1:] == [
-        {"version": "0.1", "date": "2026-01-01", "summary": "Legacy entry."}
-    ]
-    assert manifest["manifest_date"] == "2026-02-01"
-    assert sorted(p.name for p in ready.path(RECORDS_DIR).iterdir()) == [".gitkeep"]
-
-    versions = {entry["path"]: entry["version"] for entry in manifest["schemas"]}
-    assert versions == {
-        "sage/sage_core_api.openapi.yaml": "1.1",
-        "cas_app_api.openapi.yaml": "1.1",
-        "sage/sage_mcp_tools.catalog.json": "1.0",
-        "sage/other.schema.json": "1.0",
-        "changes/change_record.schema.json": "1.0",
-    }
-
-    for rel, before in ((CORE_SPEC, core_before), (APP_SPEC, app_before)):
-        after = ready.read_text(rel)
-        assert ready.read_yaml(rel)["info"]["version"] == "1.1"
-        assert _version_line_neutral(after) == _version_line_neutral(before), (
-            f"{rel} changed beyond its info.version line"
-        )
-    assert ready.read_text(MANIFEST) == render_manifest(manifest), "manifest is not canonical"
+def _origin_tags(repo: SubstrateRepo) -> set[str]:
+    listing = repo.git("ls-remote", "--tags", "--refs", "origin").stdout.splitlines()
+    return {line.rpartition("/")[2] for line in listing}
 
 
-def test_release_prepare_major(ready: SubstrateRepo) -> None:
-    assert release_prepare(ready.root, today=TODAY, major=True) == "2.0"
-    assert head_release(ready.read_json(MANIFEST)) == "2.0"
+def _tags(repo: SubstrateRepo) -> set[str]:
+    return set(repo.git("tag", "--list").stdout.split())
 
 
-def test_release_prepare_accepts_no_explicit_version(ready: SubstrateRepo) -> None:
-    with pytest.raises(SystemExit):
-        main(["release-prepare", "--repo-root", str(ready.root), "--version", "1.5"])
+def test_a_release_is_an_annotated_tag_on_origins_newest_commit(
+    ready: SubstrateRepo, asked: list[tuple[str, str]]
+) -> None:
+    commit = ready.rev()
+    ready.write_text("sage/app.py", "VALUE = 9\n")
+    ready.commit("work that has not been pushed")
+
+    assert _release(ready, "--push") == 0
+
+    assert _origin_tags(ready) == {"v1.0.0", "v1.1.0"}
+    assert ready.git("cat-file", "-t", "v1.1.0").stdout.strip() == "tag"
+    assert ready.rev("v1.1.0^{commit}") == commit
+    assert asked == [("owner/name", commit)]
+    message = ready.git("tag", "-l", "--format=%(contents)", "v1.1.0").stdout
+    assert message.startswith("CAS 1.1.0\n")
+    assert f"- {MINOR['for_callers']}" in message
+    assert f"- {RECORDS_DIR}/reword-app.yaml" in message
+    assert ready.git("status", "--porcelain").stdout == ""
+    status = release_status(ready.root, "origin/main")
+    assert (status.latest_tag, status.records, status.minor_due) == ("v1.1.0", {}, False)
 
 
-def test_release_prepare_refuses_with_no_minor_due(tmp_path: Path) -> None:
+def test_without_push_the_notes_are_shown_and_nothing_is_tagged(
+    ready: SubstrateRepo, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert _release(ready) == 0
+
+    out = capsys.readouterr().out
+    assert "v1.1.0" in out and MINOR["for_callers"] in out
+    assert _tags(ready) == _origin_tags(ready) == {"v1.0.0"}
+
+
+@pytest.mark.parametrize(
+    ("args", "tag"), [((), "v3.17.0"), (("--major",), "v4.0.0")], ids=["minor", "major"]
+)
+def test_the_next_version_follows_the_last_one(
+    ready: SubstrateRepo, args: tuple[str, ...], tag: str
+) -> None:
+    ready.git("tag", "-a", "v3.16.0", "-m", "earlier", "v1.0.0^{commit}")
+    ready.git("push", "-q", "origin", "v3.16.0")
+
+    assert _release(ready, *args, "--push") == 0
+    assert tag in _origin_tags(ready)
+
+
+def test_a_change_landed_from_another_clone_is_released(ready: SubstrateRepo) -> None:
+    """What origin has decides, not this clone's last look at it."""
+    newest = ready.rev()
+    ready.git("update-ref", "refs/remotes/origin/main", "main~1")
+
+    assert _release(ready, "--push") == 0
+    assert ready.rev("v1.1.0^{commit}") == newest
+
+
+def test_the_notes_follow_the_order_of_the_file_names(
+    ready: SubstrateRepo, capsys: pytest.CaptureFixture[str]
+) -> None:
+    ready.add_record("another-minor", **{**MINOR, "for_callers": "Read this first."})
+    ready.commit("a second note lands")
+    ready.git("push", "-q", "origin", "main")
+
+    assert _release(ready) == 0
+
+    out = capsys.readouterr().out
+    expected = ["Read this first.", "Thing responses", "another-minor", "reword-app", "things-c"]
+    positions = [out.index(text) for text in expected]
+    assert positions == sorted(positions)
+
+
+def test_a_record_corrected_later_is_not_released_uncorrected(
+    ready: SubstrateRepo, capsys: pytest.CaptureFixture[str]
+) -> None:
+    earlier = ready.rev()
+    ready.add_record("things-carry-a-size", **{**MINOR, "for_callers": "Corrected."})
+    ready.commit("the note is corrected")
+    ready.git("push", "-q", "origin", "main")
+
+    assert _release(ready, "--ref", earlier, "--push") == 1
+    assert f"{RECORDS_DIR}/things-carry-a-size.yaml" in capsys.readouterr().err
+    assert _release(ready, "--push") == 0
+
+
+def test_a_conflicting_tag_is_named(
+    ready: SubstrateRepo, capsys: pytest.CaptureFixture[str]
+) -> None:
+    ready.git("tag", "-a", "v1.1.0", "-m", "published elsewhere")
+    ready.git("push", "-q", "origin", "v1.1.0")
+    ready.git("tag", "-d", "v1.1.0")
+    ready.git("tag", "-a", "v1.1.0", "-m", "interrupted here")
+
+    assert _release(ready, "--push") == 1
+    assert "v1.1.0" in capsys.readouterr().err
+
+
+def test_a_major_release_is_asked_for(ready: SubstrateRepo) -> None:
+    assert _release(ready, "--major", "--push") == 0
+    assert "v2.0.0" in _origin_tags(ready)
+
+
+def test_an_earlier_commit_can_be_released(ready: SubstrateRepo) -> None:
+    """Later changes wait for the next release."""
+    earlier = ready.rev("HEAD~1")
+
+    assert _release(ready, "--ref", earlier, "--push") == 0
+
+    assert ready.rev("v1.1.0^{commit}") == earlier
+    assert list(release_status(ready.root, "main").records) == ["reword-app.yaml"]
+
+
+def test_a_commit_ci_has_not_passed_is_not_released(
+    ready: SubstrateRepo, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    def untested(repo: str, sha: str) -> str:
+        raise source_ci.NotTested("CI on main has not finished")
+
+    monkeypatch.setattr(source_ci, "evidence", untested)
+
+    assert _release(ready, "--push") == 1
+
+    assert "CI on main has not finished" in capsys.readouterr().err
+    assert _tags(ready) == _origin_tags(ready) == {"v1.0.0"}
+
+
+def _branch_commit(repo: SubstrateRepo) -> list[str]:
+    repo.checkout("feature", create=True)
+    repo.commit("work on a branch")
+    return ["--ref", "feature"]
+
+
+def _already_released(repo: SubstrateRepo) -> list[str]:
+    assert _release(repo, "--push") == 0
+    return ["--major"]
+
+
+def _older_than_a_release(repo: SubstrateRepo) -> list[str]:
+    assert _release(repo, "--push") == 0
+    return ["--ref", "main~1"]
+
+
+def _tag_never_pushed(repo: SubstrateRepo) -> list[str]:
+    repo.git("tag", "-a", "v1.1.0", "-m", "interrupted")
+    return []
+
+
+def _invalid_record(repo: SubstrateRepo) -> list[str]:
+    repo.add_record("malformed", classification="patch")
+    repo.commit("a malformed record lands")
+    repo.git("push", "-q", "origin", "main")
+    return []
+
+
+@pytest.mark.parametrize(
+    ("arrange", "reason"),
+    [
+        (_branch_commit, "is not a commit of origin/main"),
+        (_already_released, "no change record is waiting"),
+        (_older_than_a_release, "v1.1.0 already releases a later commit"),
+        (_tag_never_pushed, "v1.1.0 exists only in this clone"),
+        (_invalid_record, "change records are invalid"),
+    ],
+)
+def test_a_release_is_refused(
+    ready: SubstrateRepo, arrange: Any, reason: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    args = arrange(ready)
+    before = _origin_tags(ready)
+
+    assert _release(ready, "--push", *args) == 1
+
+    assert reason in capsys.readouterr().err
+    assert _origin_tags(ready) == before
+
+
+def test_no_minor_is_released_for_patches_alone(
+    tmp_path: Path, asked: list[tuple[str, str]], capsys: pytest.CaptureFixture[str]
+) -> None:
     repo = make_substrate_repo(tmp_path / "repo")
-    repo.edit_yaml(APP_SPEC, lambda s: s["info"].__setitem__("description", "Reworded."))
     repo.add_record("reword-app", **PATCH)
     repo.commit("a patch lands")
-    repo.checkout("release", create=True)
+    _with_origin(repo)
 
-    with pytest.raises(ReleaseRefused, match="no minor"):
-        release_prepare(repo.root, today=TODAY)
-    assert repo.git("status", "--porcelain").stdout == "", "a refused release changed files"
+    assert _release(repo, "--push") == 1
+    assert "no minor release is due" in capsys.readouterr().err
+
+    assert _release(repo, "--major", "--push") == 0
+    assert "v2.0.0" in _origin_tags(repo)
 
 
-def test_release_prepare_refuses_an_uncovered_contract_finding(tmp_path: Path) -> None:
+def test_a_contract_change_no_minor_record_covers_is_refused(
+    tmp_path: Path, asked: list[tuple[str, str]], capsys: pytest.CaptureFixture[str]
+) -> None:
     repo = make_substrate_repo(tmp_path / "repo")
     repo.edit_yaml(CORE_SPEC, _add_property)
     repo.add_record("declare-size", **PATCH, detector_override={"reason": "Already returned."})
     repo.commit("an overridden change lands")
-    repo.checkout("release", create=True)
+    _with_origin(repo)
 
-    with pytest.raises(ReleaseRefused, match="property-added"):
-        release_prepare(repo.root, today=TODAY)
-
-
-def test_release_prepare_refuses_on_the_default_branch(ready: SubstrateRepo) -> None:
-    ready.checkout("main")
-
-    with pytest.raises(ReleaseRefused, match="branch"):
-        release_prepare(ready.root, today=TODAY)
+    assert _release(repo, "--push") == 1
+    assert "property-added" in capsys.readouterr().err
 
 
-def test_release_prepare_refuses_a_dirty_tree(ready: SubstrateRepo) -> None:
-    ready.write_text("sage/app.py", "VALUE = 3\n")
+def test_a_push_origin_refuses_leaves_no_tag_and_can_be_repeated(ready: SubstrateRepo) -> None:
+    hook = ready.root.parent / "owner" / "name.git" / "hooks" / "pre-receive"
+    hook.parent.mkdir(exist_ok=True)
+    hook.write_text("#!/bin/sh\nexit 1\n")
+    hook.chmod(0o755)
+    ready.git("--git-dir", str(hook.parents[1]), "config", "core.hooksPath", str(hook.parent))
 
-    with pytest.raises(ReleaseRefused, match="uncommitted"):
-        release_prepare(ready.root, today=TODAY)
+    assert _release(ready, "--push") == 1
+    assert _tags(ready) == {"v1.0.0"}
 
-
-def test_release_prepare_refuses_while_a_release_awaits_its_tag(ready: SubstrateRepo) -> None:
-    release_prepare(ready.root, today=TODAY)
-    ready.commit("release 1.1")
-    ready.edit_yaml(
-        CORE_SPEC,
-        lambda s: s["components"]["schemas"]["Thing"]["properties"].__setitem__(
-            "shape", {"type": "string", "description": "Shape."}
-        ),
-    )
-    ready.add_record("things-carry-a-shape", **MINOR)
-    ready.commit("another minor lands before the tag")
-
-    with pytest.raises(ReleaseRefused, match="1.1"):
-        release_prepare(ready.root, today=TODAY)
+    hook.unlink()
+    assert _release(ready, "--push") == 0
+    assert "v1.1.0" in _origin_tags(ready)
 
 
-# ---------------------------------------------------------------------------
-# release-tag
-# ---------------------------------------------------------------------------
+def test_a_release_made_elsewhere_is_seen(
+    ready: SubstrateRepo, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert _release(ready, "--push") == 0
+    ready.git("tag", "-d", "v1.1.0")
 
-
-def _land_release(repo: SubstrateRepo) -> str:
-    release_prepare(repo.root, today=TODAY)
-    repo.commit("prepare release")
-    release_commit = repo.squash_merge("release", "Release 1.1")
-    # A later change that edits the manifest without releasing anything, so the
-    # newest manifest-touching commit is not the release commit.
-    repo.edit_json(MANIFEST, lambda m: m.__setitem__("description", "Reworded manifest."))
-    repo.add_record("reword-manifest", classification="patch", summary="Reword the manifest.")
-    repo.commit("a manifest edit lands after the release")
-    repo.write_text("sage/app.py", "VALUE = 9\n")
-    repo.commit("an unrelated change lands after the release")
-    return release_commit
-
-
-def test_release_tag_tags_the_commit_that_introduced_the_release(ready: SubstrateRepo) -> None:
-    release_commit = _land_release(ready)
-    assert ready.rev("HEAD") != release_commit, "control: HEAD must not be the release commit"
-
-    tag = release_tag(ready.root)
-
-    assert tag == "v1.1.0"
-    assert ready.git("cat-file", "-t", "v1.1.0").stdout.strip() == "tag", "tag is not annotated"
-    assert ready.rev("v1.1.0^{commit}") == release_commit
-    message = ready.git("tag", "-l", "--format=%(contents)", "v1.1.0").stdout
-    assert MINOR["for_callers"] in message
-    described = ready.git("describe", "--long", "--tags", "--match", "v*", release_commit).stdout
-    assert described.startswith("v1.1.0-0-g")
-    assert contract_version_ok("1.1", SPECS_AT("1.1"), "1.1", tag_exists=True) == []
-
-
-def test_release_tag_refuses_twice(ready: SubstrateRepo) -> None:
-    _land_release(ready)
-    release_tag(ready.root)
-
-    with pytest.raises(ReleaseRefused, match="v1.1.0"):
-        release_tag(ready.root)
-
-
-def test_release_tag_refuses_with_no_release(tmp_path: Path) -> None:
-    repo = make_substrate_repo(tmp_path / "repo")
-
-    with pytest.raises(ReleaseRefused, match="no release"):
-        release_tag(repo.root)
+    assert _release(ready, "--push") == 1
+    assert "no change record is waiting: v1.1.0" in capsys.readouterr().err
 
 
 # ---------------------------------------------------------------------------
