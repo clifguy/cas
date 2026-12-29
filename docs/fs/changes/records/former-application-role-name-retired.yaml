@@ -1,0 +1,13 @@
+classification: minor
+category: [operator-adaptation]
+summary: >-
+  SAGE no longer accepts the application role name Sage.Reader by default. The stack
+  configuration's auth.required_roles now defaults to Sage.ReadWrite alone. The
+  delegated scope Sage.Access is unaffected.
+for_callers: >-
+  Callers need no change: request the /.default scope and present the token issued.
+  Operators must rename the role, and let tokens carrying the old name expire, before
+  deploying this release; otherwise applications are refused with a 403. Follow
+  "Renaming the application role" in docs/process/entra-app-registrations.md. To
+  accept both names meanwhile, set auth.required_roles to Sage.ReadWrite and
+  Sage.Reader.

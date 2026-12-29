@@ -345,15 +345,29 @@ day.
 
 | Stage | Action | SAGE accepts | Entra issues | To roll back |
 |---|---|---|---|---|
-| 1 | Deploy a release that accepts both names | both | `Sage.Reader` | Redeploy the previous image |
+| 1 | Deploy SAGE so that it accepts both names | both | `Sage.Reader` | Redeploy the previous image |
 | 2 | Rename the role | both | `Sage.ReadWrite` | Rename it back |
 | 3 | Wait at least 24 hours | both | `Sage.ReadWrite` | Rename it back |
-| 4 | Deploy a release that accepts only `Sage.ReadWrite` | `Sage.ReadWrite` | `Sage.ReadWrite` | Redeploy the stage 1 image |
+| 4 | Deploy SAGE so that it accepts only `Sage.ReadWrite` | `Sage.ReadWrite` | `Sage.ReadWrite` | Redeploy the stage 1 image |
+
+By default SAGE accepts only `Sage.ReadWrite`. For stage 1, set
+`auth.required_roles` to `[Sage.ReadWrite, Sage.Reader]` in the stack
+configuration that
+[`container-apps.bicep`](../../infra/modules/container-apps.bicep) renders. For
+stage 4, remove that setting. An image whose own default lists both names needs
+no setting at stage 1.
+
+Image recovery changes the image and keeps the current configuration. If you used
+the setting, roll back stage 1 by removing it and stage 4 by restoring it, each
+with a normal deployment, rather than by redeploying an image.
 
 A deployment states the names it accepts in the `entraBearer` description of its
-`/openapi.json`. Read it before stage 2 and after stages 1 and 4. If the stack
-configuration sets `auth.required_roles`, that list decides instead of the
-release's default; change it at stages 1 and 4 to match the table.
+`/openapi.json`. Read it before stage 2 and after stages 1 and 4.
+
+> **Do not deploy the default to a tenant that still issues `Sage.Reader`.** It
+> refuses every application, the deploy preflight included, with a `403`. Do
+> stages 1 to 3 first. If it has already happened, redeploy the previous image or
+> do stage 1. People signing in are not affected.
 
 > **An image from before stage 1 refuses the new name.** Restoring one after
 > stage 2 locks out every application, the deploy preflight included, with a

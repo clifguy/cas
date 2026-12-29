@@ -10,6 +10,7 @@ remove the audience check and B3 goes green by accident, and so on.
 from __future__ import annotations
 
 import time
+from collections.abc import Callable
 from types import SimpleNamespace
 
 import jwt
@@ -129,34 +130,45 @@ async def test_b9_app_role_accepted(keypair) -> None:
 
 
 @pytest.fixture
-def default_validator(keypair, monkeypatch: pytest.MonkeyPatch) -> EntraTokenValidator:
-    """The validator a deployment gets when it configures no scopes or roles.
+def build_validator(keypair, monkeypatch: pytest.MonkeyPatch) -> Callable[..., EntraTokenValidator]:
+    """Build the validator a deployment gets from its ``auth`` configuration.
 
-    Built through ``build_auth_validator`` from the config defaults, so these
-    tests see what is accepted, not what a test passed in. Only the network
-    fetch of the signing key is replaced.
+    Goes through ``build_auth_validator``, so these tests see what a
+    configuration accepts, not what a test passed to the validator. Only the
+    network fetch of the signing key is replaced.
     """
     _priv, pub = keypair
     monkeypatch.setattr(
         "sage.auth.PyJWKClient.get_signing_key_from_jwt",
         lambda _self, _token: SimpleNamespace(key=pub),
     )
-    validator = build_auth_validator(
-        StackAuthConfig(enabled=True, tenant_id="tid", audience=AUDIENCE)
-    )
-    assert isinstance(validator, EntraTokenValidator)
-    return validator
+
+    def build(**auth: list[str]) -> EntraTokenValidator:
+        validator = build_auth_validator(
+            StackAuthConfig(enabled=True, tenant_id="tid", audience=AUDIENCE, **auth)
+        )
+        assert isinstance(validator, EntraTokenValidator)
+        return validator
+
+    return build
 
 
-@pytest.mark.parametrize("role", ["Sage.ReadWrite", "Sage.Reader"])
-async def test_b9a_default_config_accepts_the_role_alone(keypair, default_validator, role) -> None:
-    """Both names authorize an application while tenants move to the new one."""
+@pytest.fixture
+def default_validator(build_validator) -> EntraTokenValidator:
+    """The validator for a deployment that configures no scopes or roles."""
+    return build_validator()
+
+
+async def test_b9a_default_config_accepts_the_role_alone(keypair, default_validator) -> None:
     priv, _pub = keypair
-    principal = await default_validator.validate(_token(priv, scp="", roles=[role]))
-    assert principal.roles == frozenset({role})
+    principal = await default_validator.validate(_token(priv, scp="", roles=["Sage.ReadWrite"]))
+    assert principal.roles == frozenset({"Sage.ReadWrite"})
 
 
-@pytest.mark.parametrize("role", ["Other.Role", "Sage.Read", "sage.readwrite", "Sage.Access"])
+# Sage.Reader is the former name of Sage.ReadWrite; it no longer authorizes.
+@pytest.mark.parametrize(
+    "role", ["Sage.Reader", "Other.Role", "Sage.Read", "sage.readwrite", "Sage.Access"]
+)
 async def test_b9b_default_config_refuses_an_unrelated_role(
     keypair, default_validator, role
 ) -> None:
@@ -174,6 +186,16 @@ async def test_b9c_default_config_accepts_the_delegated_scope_alone(
     principal = await default_validator.validate(_token(priv, scp="Sage.Access"))
     assert principal.scopes == frozenset({"Sage.Access"})
     assert principal.roles == frozenset()
+
+
+async def test_b9d_a_tenant_can_configure_both_role_names(keypair, build_validator) -> None:
+    """A tenant that has yet to rename its role can accept both names meanwhile."""
+    priv, _pub = keypair
+    both = ["Sage.ReadWrite", "Sage.Reader"]
+    validator = build_validator(required_roles=both)
+    for role in both:
+        principal = await validator.validate(_token(priv, scp="", roles=[role]))
+        assert principal.roles == frozenset({role})
 
 
 async def test_b10_accepts_either_audience_form(keypair) -> None:

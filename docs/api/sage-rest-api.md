@@ -139,11 +139,6 @@ The same holds for the machine path in §1.1. An application acting as itself
 gets a token only once its service principal holds the `Sage.ReadWrite` app role;
 without that, the client-credentials request is refused.
 
-`Sage.ReadWrite` was formerly named `Sage.Reader`. A deployment that has not
-finished the rename may still issue the old name. Your client does not need to
-care: request `/.default` and present the token you are given, and do not test
-its `roles` claim. The deployment's `/openapi.json` lists the names it accepts.
-
 The `Sage.Access` scope is admin-consent-only. Use the deployment's own
 registered clients (the web client, the MCP connector via `POST /register`, or
 Azure CLI). A third-party application cannot be granted delegated access by a
