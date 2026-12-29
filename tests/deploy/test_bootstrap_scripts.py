@@ -2149,6 +2149,24 @@ def test_expiry_notice_matches_existing_contacts_ignoring_case(
 
 
 @SEED_BASHES
+def test_expiry_notice_finds_a_contact_at_the_head_of_a_long_listing(
+    tmp_path: Path, bash: str
+) -> None:
+    """A match on the first line of a listing larger than a pipe buffer still
+    counts. A writer cut off by the early match must not turn it into a miss,
+    which would add a second, differently-cased contact."""
+    listed = ["Cert-Owner@Example.org"]
+    listed += [f"other-workload-{n:05d}@example.net" for n in range(8000)]
+    state = _kv_state(contacts=list(listed))
+    result, calls, final, _ = _run_notice(
+        tmp_path, state, bash, CERT_EXPIRY_CONTACTS="cert-owner@example.org"
+    )
+    assert result.returncode == 0, result.stderr
+    assert not _call_index(calls, "keyvault", "certificate", "contact", "add"), calls
+    assert final["contacts"] == listed
+
+
+@SEED_BASHES
 def test_expiry_notice_takes_a_contactless_vault(tmp_path: Path, bash: str) -> None:
     """A vault that has never held a contact answers the listing with an error;
     that is an empty list, not a failure."""
