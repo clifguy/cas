@@ -10,8 +10,9 @@ in `scripts/private_evaluation/experiments.py`. The built-in `population-check`
 confirms that each query's expected documents belong to the selected population.
 It measures nothing else, and is the right first run. For ranked results use
 `retrieval-baseline` (§9) to compare stored and rebuilt copies,
-`passage-treatments` (§10) to compare alternative passage indexes, or
-`passage-comparison` (§11) to tune and judge them on separate queries.
+`passage-treatments` (§10) to compare alternative passage indexes,
+`passage-comparison` (§11) to tune and judge them on separate queries, or
+`ranking-variants` (§12) to compare ways of ranking one index.
 
 Every command has the form `python -m scripts.private_evaluation <command>`. A
 command prints one fixed sentence. It never prints a path, a setting or a result,
@@ -154,6 +155,8 @@ The run's name is its directory under `runs/`. A finished run contains:
 | `queries.jsonl` | One outcome for each query: scored, or excluded with a reason |
 | `copies.json` | Initial copy counts and optional document differences for retrieval-baseline |
 | `treatments.json` | Copy counts, rebuild marks and index accounts for passage-treatments and passage-comparison |
+| `rankings.json` | Copy counts and every variant's full settings for ranking-variants |
+| `comparisons.json` | Each variant's differences from the control, by query type and measure, for ranking-variants |
 | `frozen.json` | Tuning scores, choices, rule and input digests for passage-comparison |
 | `results.json`, `report.md` | Held-out comparisons, recommendations and diagnostics for passage-comparison |
 | `manifest.json` | Source documents and hashes, software versions, the model's name and revision, digests, times |
@@ -436,3 +439,111 @@ The other modes are exploratory. Multiple comparisons make chance wins
 more likely. This run holds keyword indexing fixed and times a local server.
 A second look at the same held-out questions is no longer a fresh test.
 A recommendation does not change production indexing.
+
+## 12. Compare ways of ranking
+
+This asks one stored copy the same questions under different ranking settings.
+Nothing is rebuilt, and nothing here changes how production ranks. Use the setup
+and query format in §9. Set `experiment` to `ranking-variants` and replace
+`parameters` with a comparison like this one.
+
+```json
+{
+  "limit": 50,
+  "cutoffs": [1, 5, 10],
+  "variants": [
+    {"name":"no-recency","recency_boost":0},
+    {"name":"wide","recency_boost":0,"pool":150},
+    {"name":"newest-first","recency_boost":0,"pool":150,
+     "newest_first":{"similarity":0.9,"match_gap":0.1}}
+  ]
+}
+```
+
+`limit` is how many results are recorded. It never changes how deeply a variant
+searches. `cutoffs` must include 10. Every variant is a hybrid search through the
+full service, compared with `control`, whose name is reserved. The control ranks as
+production ranks an unfiltered request for ten results, and its first ten are the
+same documents in the same order with the same scores. Name each variant as in §10
+and list only what differs from the control. At least one setting must differ.
+
+| Setting | Control | Accepted | What it sets |
+|---|---|---|---|
+| `arm_depth` | 150 | 1–1000 | Documents the vector search and the keyword search each contribute |
+| `pool` | 50 | `limit`–1000 | Combined documents the boosts and the newest-first rule see |
+| `fusion_constant` | 60 | 1–1000 | How little first place counts over later places when the two are combined |
+| `keyword_weight` | 1 | 0.1–10 | Weight of the keyword search against the vector search |
+| `recency_boost` | 0.1 | 0–1 | The most a new document's score is raised by. Zero turns it off |
+| `title_boost` | true | true, false | Whether title and tag matches go to the top |
+| `abstract_boost` | true | true, false | Whether abstract matches are raised |
+| `newest_first` | none | see below | Whether similar documents are put newest first |
+
+The control's pool is 50, so `limit` can be at most 50. Title and tag matches join
+the documents being ranked even when they are outside the pool.
+
+### Put similar documents newest first
+
+This rule runs after the other adjustments. It finds groups of documents that are
+alike and match the query about equally well, and puts each group newest first in
+the positions the group already holds. No other document moves. `similarity`, above
+0 and up to 1, is the least cosine similarity between two documents' average passage
+vectors. `match_gap`, from 0 to 1, is the largest difference between their vector
+similarities to the query. Both must hold for every pair in a group.
+
+A group never mixes a document that the keyword search matches with one it does not,
+a title or tag match with one that is not, or a replaced version with a current
+document. Only whether they match counts, not how strongly. An abstract match does not
+count, so it does not hold a document's place. The date is the one the recency boost uses. Undated documents and
+documents without passage vectors stay where they are. Averages blur the
+differences between long documents, so a threshold that suits short records may
+group long ones too freely.
+
+A result's recorded score is the one it had before the rule moved it, so scores in
+such a variant need not fall in order. Give the rule a larger pool than the control
+if the newest documents start well down the ranking, and include a variant with the
+larger pool alone, as above, to tell the two effects apart. The thresholds in the
+example are places to start, not findings.
+
+### Judge recency
+
+Add `newest_first` to a query to name at least two of its targets that should come
+newest first.
+
+```json
+{"id":"q1","type":"recent-group","text":"pond survey",
+ "targets":["00000001_spring","00000002_autumn"],
+ "newest_first":["00000001_spring","00000002_autumn"]}
+```
+
+Choose the group yourself from what a reader would want. Do not take it from the
+rule's own results. A conclusion about recency needs two types of query. One names
+groups that should come newest first. The other has an older document as the right
+answer. Without the first type a run shows only what favouring newer documents
+costs, and without the second only what it gains.
+
+### Read the comparison
+
+`rankings.json` records the copy counts and every variant's complete settings. In
+`queries.jsonl`, each scored query has, for every variant, the ids and scores of its
+results and the same measures as §9. No headings or excerpts are kept. A query with
+a group also has `recency`:
+
+- `correct` of `counted` pairs had the newer document above the older one, and
+  `share` is the first divided by the second. If only one of a pair was returned,
+  the pair is correct only if that is the newer one. Pairs are not counted if their
+  dates are equal, if either has no date, or if neither document was returned. The
+  share is null when no pair counts.
+- `newest_rank` is where the newest document came, or null if it was not returned.
+  If several are equally new, it is the best placed. `newest_rr` is its reciprocal,
+  zero when it was not returned and null when nothing in the group has a date.
+
+`comparisons.json` pairs every variant with the control for each query type and
+measure, with the intervals, gains and losses described in §11. `left_out` lists
+queries with no value on one side or the other. Two variants can return different
+documents and so count different pairs. Read `counted` beside each share.
+
+Nothing is chosen or recommended. Comparing many variants makes a chance gain
+likely, so tune settings on one set of queries and confirm the one you prefer on
+fresh ones. For a query with filters, or a partial population, production searches to
+a different depth. The control does not, so it matches production only for unfiltered
+searches of a whole vault.

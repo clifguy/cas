@@ -182,7 +182,7 @@ Evidence is stored under `<vault>/runs/<execution>/`:
 The evidence is private. It holds the approved inputs in full: the queries with any
 answers they quote, the database address and login, and the reviewer's name. It also
 holds document ids and hashes and, for some experiments, the headings of matching
-passages.
+passages. `ranking-variants` keeps document ids, scores and settings, but no headings.
 `diagnostics.log` is left out because a database error in it can quote a copied row.
 `failed.json` gives the types and code locations of the errors instead.
 
