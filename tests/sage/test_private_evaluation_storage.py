@@ -537,6 +537,9 @@ def test_data_from_before_a_restart_is_removed(
 ) -> None:
     """A restart clears shared memory but not the record of it."""
     _crashed(run_directory / "pg", f"{0x0BADC0DE}    65535")
+    released = []
     monkeypatch.setattr(storage, "_memory_listing", lambda: _MACOS)
+    monkeypatch.setattr(storage, "_remove_memory", released.append)
     storage.stop_abandoned(run_directory / "pg")
-    assert not (run_directory / "pg").exists()
+    # The id may belong to another program by now.
+    assert not (run_directory / "pg").exists() and released == []

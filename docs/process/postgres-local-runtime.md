@@ -203,11 +203,15 @@ private server keeps running. The next test session on the same machine reclaims
 
 - **Private servers**, at once. A running test holds a lock on its directory, so
   only a directory whose test has ended is touched. The server is stopped, the
-  shared memory segment it started with released, and the directory removed. On
-  Linux, a server that was killed outright can also leave `/dev/shm/PostgreSQL.*`
-  files, which stay until a restart.
+  shared memory segment it started with released, and the directory removed.
 - **Roles**, once their names show that they are over an hour old, if they hold no
   privileges in any database. A role with no time in its name is left alone.
+
+A server that was itself killed outright, rather than orphaned, also leaves things
+that nothing reclaims before a restart: `/dev/shm/PostgreSQL.*` files on Linux, and
+about 140 semaphores on macOS (`ipcs -s`), which allows 87,381 (`sysctl
+kern.sysv.semmns`). Hundreds of such servers would have to be killed before no new one
+could start.
 
 A sweep that is itself interrupted is finished by the next one. If a directory
 cannot be reclaimed safely, it is kept, the tests continue, and a warning says

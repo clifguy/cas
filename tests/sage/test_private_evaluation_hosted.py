@@ -251,7 +251,8 @@ def test_a_run_that_will_not_stop_is_killed(
     started = time.monotonic()
     body = "signal.signal(signal.SIGTERM, signal.SIG_IGN)\ntime.sleep(60)\n"
     job, code = run_standin(tmp_path, body, limit=2)
-    assert (code, job.record()["outcome"]) == (1, "failed")
+    # The stand-in cannot recover, as when recovery refuses, so nothing else says so.
+    assert (code, job.record()["outcome"]) == (1, "abandoned")
     assert time.monotonic() - started < 30
 
 

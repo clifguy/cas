@@ -94,6 +94,11 @@ def run(base: Path) -> Iterator[Run]:
         made.finish()
 
 
+def unique(name: str) -> str:
+    """A directory name that no other process can have in its command line."""
+    return f"pe-{name}-{os.urandom(8).hex()}"
+
+
 def quietly(base: Path) -> list[Path]:
     """Sweep, and fail on any warning."""
     with warnings.catch_warnings():
@@ -225,12 +230,12 @@ def test_directory_its_owner_removes_meanwhile_is_ignored(
 
 
 def test_directory_named_by_a_running_process_is_kept(base: Path) -> None:
-    folder = base / "pe-abandoned"
+    folder = base / unique("abandoned")
     folder.mkdir()
     (folder / private_evaluation.MARKER).touch()
     user = subprocess.Popen([sys.executable, "-c", "input()", str(folder)], stdin=subprocess.PIPE)
     try:
-        with pytest.warns(UserWarning, match="pe-abandoned.*another process"):
+        with pytest.warns(UserWarning, match=f"{folder.name}.*another process"):
             assert sweep_abandoned_directories(base) == []
         assert folder.exists()
     finally:
@@ -241,21 +246,22 @@ def test_directory_named_by_a_running_process_is_kept(base: Path) -> None:
 def test_refusal_keeps_the_directory_and_the_sweep_continues(
     base: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    for name in ("pe-kept-example", "pe-taken-example"):
+    kept, taken = unique("kept"), unique("taken")
+    for name in (kept, taken):
         (base / name / "pg" / "data").mkdir(parents=True)
         (base / name / private_evaluation.MARKER).touch()
-    (base / "pe-kept-example" / "pg" / "data" / "postmaster.pid").write_text("unreadable")
+    (base / kept / "pg" / "data" / "postmaster.pid").write_text("unreadable")
     stop = storage.stop_abandoned
 
     def refuse(folder: Path) -> None:
-        if folder.parent.name == "pe-kept-example":
+        if folder.parent.name == kept:
             raise storage.Refused(storage.Reason.SERVER_MEMORY)
         stop(folder)
 
     monkeypatch.setattr(storage, "stop_abandoned", refuse)
-    with pytest.warns(UserWarning, match="pe-kept-example.*shared memory"):
-        assert sweep_abandoned_directories(base) == [base / "pe-taken-example"]
-    assert (base / "pe-kept-example" / "pg" / "data" / "postmaster.pid").exists()
+    with pytest.warns(UserWarning, match=f"{kept}.*shared memory"):
+        assert sweep_abandoned_directories(base) == [base / taken]
+    assert (base / kept / "pg" / "data" / "postmaster.pid").exists()
 
 
 def test_unrecognized_directories_are_never_touched(base: Path) -> None:
@@ -297,6 +303,10 @@ def test_session_start_sweeps_before_it_needs_a_server() -> None:
             shutil.rmtree(abandoned, ignore_errors=True)
 
 
+@pytest.mark.skipif(
+    sys.platform == "darwin",
+    reason="PostgreSQL on macOS also holds semaphores, which each run would leave behind",
+)
 def test_killed_server_is_reclaimed_with_its_memory(base: Path, run: Run) -> None:
     """Killed outright, a server cannot release its own shared memory."""
     run.kill()

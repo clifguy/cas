@@ -189,7 +189,8 @@ def _outcome(folder: Path | None, message: str) -> str:
         return "completed"
     if (folder / "failed.json").is_file():
         return json.loads((folder / "failed.json").read_bytes())["outcome"]
-    return "failed"
+    # Killed outright, and the recovery that would have recorded it refused.
+    return "abandoned"
 
 
 def _evidence(output: Path, folder: Path) -> list[Path]:
