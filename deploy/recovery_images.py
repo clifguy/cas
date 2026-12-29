@@ -15,8 +15,10 @@ from urllib.parse import urlencode
 
 if __package__:
     from . import release_images as release
+    from . import source_ci
 else:
     import release_images as release
+    import source_ci
 
 run = release.run
 env = release.env
@@ -179,11 +181,15 @@ def historical_pair(
     sha: str,
     run_id: str,
     attempt: str,
-    version: str,
     scanner: str,
-) -> dict[str, str]:
+) -> tuple[dict[str, str], str]:
     if len(scans) != len(SERVICES) or len(serving) != len(SERVICES):
         raise ValueError("incomplete historical image pair")
+    # The version the images were built with. A tag can be added after a
+    # deployment, so deriving it from the repository again could disagree.
+    tag = re.fullmatch(rf"(\d+\.\d+\.\d+)-{sha[:7]}", scans[0]["tag"])
+    if tag is None:
+        raise ValueError("historical release version is unavailable")
     roots = {}
     for service, scan, served in zip(SERVICES, scans, serving, strict=True):
         keys = {
@@ -209,7 +215,7 @@ def historical_pair(
             "platform": release.PLATFORM,
             "result": "pass",
             "scanner": f"trivy {scanner}",
-            "tag": f"{version}-{sha[:7]}",
+            "tag": tag[0],
         }
         if (
             set(scan) != keys
@@ -235,7 +241,7 @@ def historical_pair(
         ):
             raise ValueError("untrusted historical serving receipt")
         roots[service] = release.digest(scan["root"])
-    return roots
+    return roots, tag[1]
 
 
 def corroborate_revisions(serving: list[dict], apply: dict) -> None:
@@ -274,14 +280,8 @@ def manifest_pair(roots: dict[str, str]) -> dict[str, str]:
     return {service: release.inspect_platform(service, roots[service]) for service in SERVICES}
 
 
-def historical_build_identity(sha: str) -> tuple[str, str]:
-    # Resolve the same VCS version stamp as the production build without
-    # importing any Python from the historical tree.
-    described = run("git", "describe", "--long", "--tags", "--match", "v*", sha)
-    match = re.fullmatch(r"v(\d+)\.(\d+)(?:\.\d+)?-(\d+)-g[0-9a-f]+", described)
-    if match is None:
-        raise ValueError("historical release version is unavailable")
-    version = ".".join(match.groups())
+def historical_scanner(sha: str) -> str:
+    # Read the pin without importing any Python from the historical tree.
     source = ast.parse(run("git", "show", f"{sha}:deploy/release_images.py"))
     scanner = [
         ast.literal_eval(node.value)
@@ -295,7 +295,7 @@ def historical_build_identity(sha: str) -> tuple[str, str]:
         or not re.fullmatch(r"\d+\.\d+\.\d+", scanner[0])
     ):
         raise ValueError("historical scanner version is unavailable")
-    return version, scanner[0]
+    return scanner[0]
 
 
 def historical() -> tuple[dict, dict[str, str], str]:
@@ -322,8 +322,8 @@ def historical() -> tuple[dict, dict[str, str], str]:
     serving = private_records(
         run_id, attempt, "serving", steps["Compare serving revisions to private scan receipts"]
     )
-    version, scanner = historical_build_identity(sha)
-    roots = historical_pair(scans, serving, sha, run_id, attempt, version, scanner)
+    scanner = historical_scanner(sha)
+    roots, version = historical_pair(scans, serving, sha, run_id, attempt, scanner)
     policy_bytes = subprocess.run(  # noqa: S603 - fixed tool and validated source SHA
         ["git", "show", f"{sha}:.trivyignore.yaml"],  # noqa: S607 - runner Git
         capture_output=True,
@@ -697,6 +697,14 @@ def preserve_rollback_database() -> None:
 def main(action: str) -> None:
     change = mode()
     if action == "dispatch":
+        # Only a forward run builds this commit. A recovery serves images built
+        # from an earlier one, and may be needed because this one is broken.
+        if change == "forward":
+            source_ci.require(
+                env["GITHUB_REPOSITORY"],
+                env["GITHUB_SHA"],
+                allow_untested=env["ALLOW_RED_MAIN"] == "true",
+            )
         with Path(env["GITHUB_OUTPUT"]).open("a") as output:
             print(f"mode={change}", file=output)
         return
@@ -733,5 +741,7 @@ def main(action: str) -> None:
 if __name__ == "__main__":
     try:
         main(sys.argv[1])
+    except source_ci.NotTested as missing:
+        sys.exit(f"This commit is not ready to deploy. {missing}")
     except (KeyError, TypeError, ValueError, OSError, subprocess.SubprocessError):  # fmt: skip
         sys.exit("Recovery selection or eligibility failed. No rollout was approved by this step.")

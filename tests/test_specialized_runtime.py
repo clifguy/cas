@@ -490,10 +490,10 @@ def test_deploy_uses_selected_wait_mechanics() -> None:
     assert "available Codex execution/session" not in source
     assert "selected host adapter" in source
     for retained in [
-        "3000-second",
-        "120 seconds",
-        "Do not reset the deadline",
-        "one exact-SHA lookup",
+        "python3 deploy/source_ci.py",
+        "Allow 50 minutes in total",
+        "ask once, report the answer and do not wait",
+        "-f allow_red_main=true",
         "stop the local watcher",
     ]:
         assert retained in source
