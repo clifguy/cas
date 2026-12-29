@@ -599,7 +599,7 @@ def test_local_workflow_scans_verified_archive(release, tmp_path: Path, failure:
     build = yaml.safe_load((ROOT / ".github/workflows/build-images.yml").read_text())
     steps = build["jobs"]["build"]["steps"]
     step = next(s for s in steps if s.get("name") == "Scan images for OS-package vulnerabilities")
-    assert step["if"] == "${{ !inputs.push }}" and "continue-on-error" not in step
+    assert step["if"] == "${{ !inputs.push && inputs.scan }}" and "continue-on-error" not in step
 
     def executable(name: str, body: str) -> Path:
         path = tmp_path / name

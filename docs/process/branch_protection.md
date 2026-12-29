@@ -41,7 +41,7 @@ Because `main` can now go transiently red, two things that previously held by co
 
 A merge queue would supply the strict policy's guarantee without its price, by building a temporary branch holding `main` plus the queued changes and testing *that* tree. It is not available here: GitHub offers merge queues only on repositories owned by an organization, and the rules API rejects the rule on any other repository before it reads the rule's parameters. Transferring the repository to an organization is the only route to one, and that route touches the deploy identity's federated-credential subject, which is why it has not been taken.
 
-**`ci.yml` still answers the `merge_group` event, dormantly and on purpose.** The event never fires without a queue, so the trigger costs nothing; retaining it keeps the workflow ready if the ownership question is ever revisited, and removing it would mean editing the locked trigger set, the secret scan's merge-group arm, and the tests covering both, for no present benefit. The trigger set is locked by [`tests/infra/test_ci_workflow_triggers.py`](../../tests/infra/test_ci_workflow_triggers.py) so it cannot regress silently.
+**`ci.yml` still answers the `merge_group` event, dormantly and on purpose.** The event never fires without a queue, so the trigger costs nothing; retaining it keeps the workflow ready if the ownership question is ever revisited, and removing it would mean editing the trigger set and the secret scan's merge-group arm for no present benefit.
 
 Per push to a pull-request branch there is exactly one CI run, where an unrestricted `push` trigger previously fired a second run on the same commit. The trade is that a branch pushed with no open pull request, and a tag push, get no run at all; opening a draft pull request is enough to get one.
 
@@ -58,15 +58,18 @@ The following CI jobs from [`.github/workflows/ci.yml`](../../.github/workflows/
 | `lint-imports` | `import-linter` contract enforcement. |
 | `gitleaks` | Secret-scanning over the commits the event introduced. |
 | `eslint` | Frontend eslint (`npm run lint` = `eslint . --max-warnings 0`) over `app/`. |
+| `vitest` | Frontend type-check, production build and unit tests over `app/`. |
+| `playwright-e2e` | Browser tests of the client against a running server. |
+| `paths-filter` | The job that decides whether the three `app/` checks run. Required because they are skipped if it fails, and a skipped required check counts as satisfied. |
 | `versions` | The prelude job that reads `versions.json`, and the uv release from `Dockerfile`, and exposes each declared version as a job output. Required because checks above declare `needs: versions`, and a job skipped for a failed dependency counts as satisfied. |
 
-**A required context is a job's *display* name, which is its `jobs:` key only when the job sets no `name:`.** All six required contexts currently use their job keys. If a job is renamed *or gains or loses a `name:` key*, this document and the ruleset definition must be updated together. Read the live contexts with `gh api repos/<owner>/<repo>/commits/<sha>/check-runs --jq '.check_runs[].name'` rather than inferring them from the workflow.
+**A required context is a job's *display* name, which is its `jobs:` key only when the job sets no `name:`.** Every required context currently uses its job key. If a job is renamed *or gains or loses a `name:` key*, this document and the ruleset definition must be updated together. Read the live contexts with `gh api repos/<owner>/<repo>/commits/<sha>/check-runs --jq '.check_runs[].name'` rather than inferring them from the workflow.
 
 The PostgreSQL 17 full-suite job is the storage gate. The temporary PostgreSQL 16
 check is retired together with its live ruleset entry; keep the captured ruleset
 and the live configuration synchronized.
 
-Unlike the backend jobs, `eslint` is **path-gated** on `app/**` (via the `paths-filter` job, like `vitest`/`playwright-e2e`): a pull request that touches no `app/` files skips the job, and GitHub counts a skipped required check as satisfied. The gate therefore blocks a merge only when the change can affect frontend lint, while remaining mandatory whenever `app/` is touched.
+Unlike the backend jobs, `eslint`, `vitest` and `playwright-e2e` are **path-gated** on `app/**` (via the `paths-filter` job): a pull request that touches no `app/` files skips them, and GitHub counts a skipped required check as satisfied. They therefore block a merge only when the change can affect the frontend, while remaining mandatory whenever `app/` is touched.
 
 ### Prelude jobs and the skipped-check rule
 
@@ -78,7 +81,7 @@ The prelude is built to make that unlikely: it sparse-checks out two tracked fil
 
 **The guard is that `versions` is itself a required context**, so its failure blocks the merge directly rather than being laundered into skips. That entry is live, and it is what makes the preludes' fail-fast form safe: they read each value into a shell variable so `set -e` fails the job on a manifest path that does not resolve. Before the entry existed the preludes deliberately used a form that could not fail — writing `k=null` and letting the consuming job go red — because a loud failure was better than a silent skip. Removing `versions` from the required checks without reverting that form would reopen the gap in its worst shape.
 
-The `paths-filter` job needs no special checkout depth for this. The filter resolves each event's base itself — the merge group's `base_sha`, the push event's `before` — and fetches that commit when the checkout does not already carry it.
+The `paths-filter` job is required for the same reason: `eslint`, `vitest` and `playwright-e2e` need it, so its failure would otherwise skip all three. It needs no special checkout depth. The filter resolves each event's base itself — the merge group's `base_sha`, the push event's `before` — and fetches that commit when the checkout does not already carry it.
 
 ## Required reviews
 
@@ -122,6 +125,9 @@ The following is the live ruleset definition (captured via `gh api repos/<owner>
           { "context": "lint-imports", "integration_id": 15368 },
           { "context": "gitleaks",     "integration_id": 15368 },
           { "context": "eslint",       "integration_id": 15368 },
+          { "context": "vitest",         "integration_id": 15368 },
+          { "context": "playwright-e2e", "integration_id": 15368 },
+          { "context": "paths-filter",   "integration_id": 15368 },
           { "context": "versions",     "integration_id": 15368 }
         ]
       }

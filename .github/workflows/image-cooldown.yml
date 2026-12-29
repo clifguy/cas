@@ -20,6 +20,16 @@ name: Image cooldown
 on:
   pull_request:
     types: [opened, synchronize, reopened, labeled, unlabeled]
+    # What the verdict is computed from. The check reads every root file whose
+    # name contains "dockerfile" or "containerfile" in any case, and path
+    # patterns are case-sensitive, hence the character classes.
+    paths:
+      - '*[Dd][Oo][Cc][Kk][Ee][Rr][Ff][Ii][Ll][Ee]*'
+      - '*[Cc][Oo][Nn][Tt][Aa][Ii][Nn][Ee][Rr][Ff][Ii][Ll][Ee]*'
+      - '.github/dependabot.yml'
+      - '.github/workflows/image-cooldown.yml'
+      - 'scripts/check_image_cooldown.py'
+      - 'scripts/dockerfile_image_refs.py'
   workflow_dispatch:
     # Re-run the check against an earlier change. A revision already in the
     # clone (any form `git rev-parse` reads) is used as given; a commit on no
