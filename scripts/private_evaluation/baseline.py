@@ -29,8 +29,9 @@ def make_provider(model):
     return NomicEmbeddingProvider(model.name)
 
 
-def open_services(pool, provider, config):
-    return RetrievalService(PostgresGraphStore(pool), PostgresContentStore(pool), provider, config)
+def open_services(connections, provider, config, kind=RetrievalService, **options):
+    stores = PostgresGraphStore(connections), PostgresContentStore(connections)
+    return kind(*stores, provider, config, **options)
 
 
 def validate(settings, rows):
@@ -88,7 +89,7 @@ def _excerpt(text):
     return None if text is None else digest(text.encode())
 
 
-async def run_modes(services, query_text, limit, filters, now):
+async def run_modes(services, query_text, limit, filters, now, modes=Mode):
     """Fix only the retrieval module's recency clock during the serial evaluation."""
     instant = now
 
@@ -102,7 +103,7 @@ async def run_modes(services, query_text, limit, filters, now):
         raw["document_id"] = raw.pop("document_ids")
     results = {}
     with patch.object(retrieval, "datetime", Fixed):
-        for mode in Mode:
+        for mode in modes:
             if mode in (Mode.RAW_SEMANTIC, Mode.RAW_HYBRID):
                 if raw.keys() - {"document_id", "project", "doc_type", "lifecycle_status"}:
                     results[mode.value] = None
@@ -197,9 +198,9 @@ def request_filters(query, row, ids, total, log):
     return filters
 
 
-async def search(service, query, opts, filters, now):
+async def search(service, query, opts, filters, now, **selection):
     try:
-        modes = await run_modes(service, query.text, opts["limit"], filters, now)
+        modes = await run_modes(service, query.text, opts["limit"], filters, now, **selection)
     except SAGEError as exc:
         if exc.status_code not in (400, 422):
             raise
