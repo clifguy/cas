@@ -21,7 +21,7 @@ from sage.app import _initialize_services, create_app
 from sage.config import SageCoreConfig, VaultConfig
 from sage.models.schemas import IngestResponse
 from sage.models.wire import to_wire
-from tests.helpers.pipeline_wait import drain_vaults
+from tests.helpers.pipeline_wait import TERMINAL_PIPELINE_STATES, drain_vaults
 
 
 @pytest.fixture
@@ -75,7 +75,9 @@ async def test_ingest_201(client):
     assert resp.status_code == 201
     body = resp.json()
     assert "document" in body
-    assert body["pipeline_status"] == "abstraction_complete"
+    # Created means stored: indexing and abstraction are still to come.
+    assert body["pipeline_status"] not in TERMINAL_PIPELINE_STATES
+    assert body["document"]["pipeline_status"] == body["pipeline_status"]
     assert body["document"]["source_path"] == "test/sample.md"
     # The route builds its own response to choose between 201 and 200, so it
     # renders the body itself and owes it the per-field null rule: a fresh
@@ -643,6 +645,7 @@ async def test_discover_deterministic_200(app, client):
     )
     assert resp1.status_code == 201
     doc_id = resp1.json()["document"]["id"]
+    await drain_vaults(app.state.vault_registry)
 
     resp2 = await client.post(
         "/sage_vaults/test_vault/discover",
@@ -827,6 +830,7 @@ async def test_export_projection_200(app, client):
     )
     assert resp1.status_code == 201
     doc_id = resp1.json()["document"]["id"]
+    await drain_vaults(app.state.vault_registry)
 
     resp2 = await client.post(
         f"/sage_vaults/test_vault/documents/{doc_id}/export",
@@ -863,6 +867,7 @@ async def test_read_projection_200(app, client):
     )
     assert resp1.status_code == 201
     doc_id = resp1.json()["document"]["id"]
+    await drain_vaults(app.state.vault_registry)
 
     resp2 = await client.get(
         f"/sage_vaults/test_vault/documents/{doc_id}/projection",

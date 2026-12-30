@@ -1,0 +1,18 @@
+classification: minor
+category: [caller-adaptation]
+summary: >-
+  A single-document ingest over the Core API returns once the document is stored, as the
+  MCP tool already did, instead of waiting for indexing and abstraction. The service
+  decides this for every request surface. No schema changes shape: pipeline_status in the
+  response is now non-terminal. The ingest_document descriptions in both specifications
+  state the same timing, and now say that the stored text projection waits for indexing
+  too. Bulk ingest is unchanged. The change ships without a prior deprecation: the project
+  owner waived the notice period on 2026-12-30.
+for_callers: >-
+  This breaks Core API callers that read a final pipeline_status, passages, projection
+  text or an abstract straight after POST /sage_vaults/{vault_id}/documents, and it takes
+  effect at once, without a deprecation period. Read the document until pipeline_status is
+  abstraction_complete, abstraction_skipped, failed or abstraction_interrupted before any
+  step that needs what processing produces, and bound the wait. Processing failures now
+  appear on the document rather than in the ingest response. Reading, patching, linking and
+  superseding the document need no wait.

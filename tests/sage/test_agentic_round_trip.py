@@ -525,7 +525,7 @@ async def test_bh_129_supersede_atomic_with_ingest_response(
 
 
 # ---------------------------------------------------------------------------
-# TEST-SAGE-BH-130: wait_for_pipeline=False returns in bounded time
+# TEST-SAGE-BH-130: wait_for_pipeline decides whether ingest() waits
 # ---------------------------------------------------------------------------
 
 

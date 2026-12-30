@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import re
@@ -13,6 +14,8 @@ from urllib.parse import urlsplit
 import httpx
 
 from sage.models.schemas import IngestRequest
+
+POLL_SECONDS = 1.0
 
 
 def validate_target(plan: dict, live: dict) -> str:
@@ -169,7 +172,11 @@ def ready_replica(revision: dict, replicas: list[dict]) -> dict:
 
 
 async def ingest_source(client: httpx.AsyncClient, origin: str, vault_id: str, path: Path) -> dict:
-    """Deliver one digest-bound source and complete its synchronous REST ingest."""
+    """Deliver one digest-bound source, ingest it, and wait until it is processed.
+
+    The ingest returns once the document is stored, so the time reported covers
+    the wait for processing too. The caller bounds that wait.
+    """
     raw = path.read_bytes()
     digest = hashlib.sha256(raw).hexdigest()
     payload = {
@@ -222,19 +229,30 @@ async def ingest_source(client: httpx.AsyncClient, origin: str, vault_id: str, p
     payload["transfer_token"] = item["token"]
     response = await client.post(endpoint, json=payload)
     response.raise_for_status()
-    result = response.json()
-    document = result["document"]
-    if result["pipeline_status"] not in ("abstraction_complete", "abstraction_skipped"):
-        raise ValueError("ingest did not complete successfully")
+    document = response.json()["document"]
     if document["source_content_hash"].removeprefix("sha256:") != digest:
         raise ValueError("source identity changed")
+    status = await _processed(client, endpoint + "/" + document["id"])
     return {
         "document_id": document["id"],
         "source_sha256": digest,
         "source_bytes": len(raw),
         "elapsed_seconds": time.monotonic() - started,
-        "pipeline_status": result["pipeline_status"],
+        "pipeline_status": status,
     }
+
+
+async def _processed(client: httpx.AsyncClient, document_url: str) -> str:
+    """Read a stored document until its processing succeeds, and return that status."""
+    while True:
+        response = await client.get(document_url)
+        response.raise_for_status()
+        status = response.json()["pipeline_status"]
+        if status in ("abstraction_complete", "abstraction_skipped"):
+            return status
+        if status in ("failed", "abstraction_interrupted"):
+            raise ValueError("ingest did not complete successfully")
+        await asyncio.sleep(POLL_SECONDS)
 
 
 def latency_summary(samples: list[dict]) -> dict:

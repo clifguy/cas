@@ -2990,19 +2990,14 @@ class UpdateMetadataResponse(BaseModel):
 class IngestResponse(BaseModel):
     """Returned by `POST /sage_vaults/{vault_id}/documents`.
 
-    The endpoint is synchronous and returns after the three-stage
-    ingestion pipeline completes.
-
-    The REST endpoint is synchronous: `pipeline_status` is at a terminal
-    value (`abstraction_complete`, `abstraction_skipped`, or `failed`)
-    by the time this response is returned. The MCP `ingest_document` wrapper
-    inverts this and returns early with a non-terminal status; that
-    behavior is MCP-specific and does not affect the REST surface.
+    Returned once the document is stored. Indexing and abstraction follow, so
+    `pipeline_status` is non-terminal here; the document's own
+    `pipeline_status` reports when they finish and how.
     """
 
     document: Document = Field(description="The ingested document record.")
     pipeline_status: PipelineStatus = Field(
-        description="Terminal pipeline status reached during the synchronous ingest."
+        description="Pipeline status when the document was stored, before indexing finishes."
     )
     warnings: list[str] = Field(
         default_factory=list,

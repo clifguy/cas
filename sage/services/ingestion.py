@@ -4,9 +4,11 @@ Stage 1 (projection): Reads source file, produces structured text.
 Stage 2 (indexing): Chunks, embeds, stores in content store.
 Stage 3 (abstraction): Generates semantic abstract via LLM.
 
-All three stages run sequentially within ingest(). The method returns
-after the full pipeline completes, keeping peak memory bounded to one
-document at a time (BH-026, BH-068).
+A single-document ingest returns once Stage 1 and the document's record are
+stored, and the vault's abstraction worker runs Stages 2-3 afterwards, one
+document at a time (BH-130). Bulk ingest waits for each document's Stages 2-3
+before it starts the next, keeping peak memory bounded to one document
+(BH-026, BH-068).
 """
 
 import asyncio
@@ -2081,9 +2083,8 @@ class IngestionService:
         single worker runs them with bounded retry; the call returns after
         projection, record insertion, metadata application, and the
         supersede lifecycle transition (if requested) have committed.
-        Used by the MCP `ingest_document` tool to stay under the 60-second
-        MCP client timeout on documents whose abstraction latency would
-        otherwise exceed it. The supersede transition runs synchronously
+        This is how every single-document ingest a caller requests runs,
+        by :meth:`ingest_from_caller`. The supersede transition runs synchronously
         regardless of this flag (BH-129): the version chain must be
         complete when the call returns.
 
@@ -2337,7 +2338,7 @@ class IngestionService:
             logger.exception("Could not clean up failed ingest source %s/%s", vault_id, path)
 
     async def ingest_from_request(
-        self, request: IngestRequest, wait_for_pipeline: bool = True
+        self, request: IngestRequest
     ) -> IngestResult | IngestPreview | UploadRecipe:
         """Ingest a request that names its source by either delivery shape.
 
@@ -2364,7 +2365,6 @@ class IngestionService:
             ),
             lambda path: request.model_copy(update={"source": path, "transfer_token": None}),
             dry_run=request.dry_run,
-            wait_for_pipeline=wait_for_pipeline,
         )
 
     async def ingest_from_caller(
@@ -2373,7 +2373,6 @@ class IngestionService:
         build_request: Callable[[str], IngestRequest],
         *,
         dry_run: bool = False,
-        wait_for_pipeline: bool = True,
     ) -> IngestResult | IngestPreview | UploadRecipe:
         """Apply the caller-local delivery gate, then ingest what it resolves.
 
@@ -2390,6 +2389,14 @@ class IngestionService:
         file carries the caller's own basename -- derives it from the bytes
         actually being ingested. The path the caller named reaches the refusal
         messages through :meth:`ingest`'s ``caller_source``.
+
+        The call returns once the document is stored, with a requested
+        supersession complete and Stages 2-3 handed to the vault's abstraction
+        worker. That is decided here, for the same reason the gate is, and no
+        surface can ask for anything else: processing can outlast the timeout a
+        caller's transport imposes, and a stored document can already be read,
+        patched, linked and superseded. The document's ``pipeline_status`` is
+        where a later failure, or completion, is reported.
 
         A dry run reads redeemed bytes without spending the token, so the real
         ingest it previews can still redeem it. A dry run the gate answers with
@@ -2431,7 +2438,7 @@ class IngestionService:
             request = _refuse_unstorable_text(build_request(delivery.path))
             result = await self.ingest(
                 request,
-                wait_for_pipeline=wait_for_pipeline,
+                wait_for_pipeline=False,
                 caller_source=delivery.declared_source,
             )
             if isinstance(result, IngestResult):

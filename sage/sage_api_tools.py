@@ -860,12 +860,12 @@ def register_sage_tools(
         document_date: _INGEST_TRIPWIRE = None,
         tags: _INGEST_TRIPWIRE = None,
     ) -> dict:
-        """Ingest a file through projection, indexing and abstraction.
+        """Ingest a file into the vault.
 
-        Stages 2-3 run in the background; a requested supersede runs
-        synchronously, so the version chain is complete on return. The
-        document can at once be read, patched, linked or superseded;
-        only passage search and the abstract wait.
+        Returns once the document is stored and any supersede complete.
+        It can at once be read, patched, linked and superseded. The
+        stored projection, headings, sections, passage search and
+        inferred links wait on indexing, the abstract on abstraction.
         Wait for a terminal ``pipeline_status`` if a next step needs
         it, else once per batch, bounded: ``abstraction_complete``,
         ``abstraction_skipped``, ``failed`` (sets ``pipeline_error``) or
@@ -955,15 +955,10 @@ def register_sage_tools(
             # surface and the HTTP one reach the caller-local transfer on the
             # same terms. An omitted source_type is inferred beneath it too,
             # from the path the gate resolves.
-            #
-            # Fire-and-forget pipeline keeps this RPC under the 60s MCP client
-            # timeout (BH-130). Callers wait for a terminal pipeline_status on
-            # the document rather than requesting status per unit of work.
             result = await v.ingestion_service.ingest_from_caller(
                 DeliveryDeclaration(source=source, transfer_token=transfer_token, sha256=sha256),
                 _build_request,
                 dry_run=dry_run,
-                wait_for_pipeline=False,
             )
             if isinstance(result, (UploadRecipe, IngestPreview)):
                 return serialize(result)

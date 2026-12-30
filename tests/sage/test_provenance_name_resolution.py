@@ -35,6 +35,7 @@ from sage.auth import AuthenticatedPrincipal
 from sage.config import SageCoreConfig, StackAuthConfig, VaultConfig
 from sage.models.enums import EdgeType, PipelineStatus, SourceType
 from sage.models.schemas import AssertedAgent, Document
+from tests.helpers.pipeline_wait import drain_vaults
 from tests.helpers.write_attribution import (
     VAULT,
     client,
@@ -124,6 +125,9 @@ async def _ingest(app, token: str, tmp_vault_dir, name: str) -> str:
             f"/sage_vaults/{VAULT}/documents", json={"source": source, "source_type": "markdown"}
         )
     assert resp.status_code in (200, 201), resp.text
+    # Processing moves ``updated_at``, which orders the names these tests read,
+    # so each document is finished before the next write.
+    await drain_vaults(app.state.vault_registry, [VAULT])
     return resp.json()["document"]["id"]
 
 
