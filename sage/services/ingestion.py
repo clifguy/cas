@@ -5112,7 +5112,7 @@ class IngestionService:
             return await offload(_projection_executor(), "abstraction.inspection_recovery", inspect)
 
     def _prepare_generation(
-        self, package: EvidencePackage | None, doc_type: str | None, generation: int
+        self, package: EvidencePackage | None, doc_type: str | None
     ) -> _PreparedGeneration:
         """The provider input a package yields and what generating from it reserves.
 
@@ -5122,7 +5122,7 @@ class IngestionService:
         if package is None:
             raise AbstractionAllowanceExhausted("bounded authored evidence unavailable")
         config = self._config.abstraction
-        request = abstraction_request(package, config, doc_type, generation=generation)
+        request = abstraction_request(package, config, doc_type)
         provider_text = request.text
         publication_budget = None
         calibration_refs = {}
@@ -5184,9 +5184,7 @@ class IngestionService:
         self, doc: Document, package: EvidencePackage | None
     ) -> bool:
         """Whether opening an allowance could not admit even one generation."""
-        prepared = self._prepare_generation(
-            package, doc.doc_type, doc.processing_coverage.attempt + 1
-        )
+        prepared = self._prepare_generation(package, doc.doc_type)
         if not prepared.provider_text:
             return False
         decision, _ = reserve_generation(
@@ -5200,10 +5198,7 @@ class IngestionService:
 
     async def _abstract_decision(self, doc: Document, package: EvidencePackage | None) -> str:
         """What the abstract allowance would answer the next generation, unspent."""
-        # The attempt the admitted work would run under is part of its input.
-        prepared = self._prepare_generation(
-            package, doc.doc_type, doc.processing_coverage.attempt + 1
-        )
+        prepared = self._prepare_generation(package, doc.doc_type)
         if not prepared.provider_text:
             return "admitted"
         return await self._content_store.abstraction_admission(
@@ -5391,7 +5386,7 @@ class IngestionService:
         attempt: int,
         package: EvidencePackage | None,
     ) -> None:
-        prepared = self._prepare_generation(package, doc_type, attempt)
+        prepared = self._prepare_generation(package, doc_type)
         if not await self._content_store.publish_processing(
             document_id, attempt, {"abstraction_evidence": prepared.request.evidence}
         ):

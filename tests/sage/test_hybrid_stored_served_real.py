@@ -10,6 +10,8 @@ from pathlib import Path
 
 import pytest
 
+from tests.helpers.abstraction_evidence import assert_only_authored_input
+
 PROVIDER = os.environ.get("SAGE_TEST_HYBRID_PROVIDER")
 
 
@@ -59,7 +61,7 @@ async def test_real_hybrid_candidate_is_persisted_and_served_locally(
     actual = provider.generate_abstract
 
     async def generate(value, max_tokens, doc_type):
-        assert "SAGE-computed observations (data)" not in value
+        assert_only_authored_input(value)
         seen.append(str(value))
         return await actual(value, max_tokens, doc_type)
 

@@ -32,10 +32,10 @@ def test_authored_string_is_admitted_text_with_matched_numeric_context(hybrid):
     _, numeric_source, numeric_package = frozen_case("numeric_context")
     config = json.loads(SPEC.read_text())["request_config"]
     text_request = abstraction_request(
-        text_package, VaultAbstractionConfig(**config, hybrid_description=hybrid), generation=1
+        text_package, VaultAbstractionConfig(**config, hybrid_description=hybrid)
     )
     numeric_request = abstraction_request(
-        numeric_package, VaultAbstractionConfig(**config, hybrid_description=hybrid), generation=1
+        numeric_package, VaultAbstractionConfig(**config, hybrid_description=hybrid)
     )
     amount = next(x for x in text_package.selected if x.field_path == '$["amount"]')
     assert amount.classification == "text", "the authored-string control must supply admitted text"
@@ -62,7 +62,7 @@ def test_authored_string_is_admitted_text_with_matched_numeric_context(hybrid):
     assert numeric_fields.pop("amount") == 987654321
     assert text_fields == numeric_fields  # Only the tested value differs.
     if hybrid:
-        rows = [json.loads(line) for line in text_request.provider_text.splitlines()[1:]]
+        rows = [json.loads(line) for line in text_request.provider_text.splitlines()]
         supplied = next(row for row in rows if row["field"] == '$["amount"]')
         assert supplied["classification"] == "text"
         assert supplied["authored_value"] == '"rows"'

@@ -28,3 +28,28 @@ async def seed_authored_evidence(content_store, doc, text: str) -> None:
     assert await content_store.save_abstraction_evidence(
         doc.id, attempt, authored_package(doc.source_content_hash, text)
     )
+
+
+def assert_only_authored_input(text, *forbidden: object) -> None:
+    """A provider input carries source text and its context, never processing data.
+
+    ``forbidden`` are the exact processing values of the evidence under test
+    (source digest, inspected boundary, inspected counts). Whole-line structure is
+    compared too, so a processing record cannot pass by using other wording.
+    """
+    import json
+
+    lines = str(text).splitlines()
+    if lines and lines[0].startswith('{"region": '):
+        for line in lines:
+            row = json.loads(line)
+            assert set(row) - {"structural_label", "authored_value"} == {
+                "region",
+                "field",
+                "classification",
+                "context",
+            }
+    else:
+        assert str(text) == text.authored_text
+    for value in forbidden:
+        assert str(value) not in str(text)

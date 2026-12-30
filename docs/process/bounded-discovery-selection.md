@@ -344,31 +344,40 @@ omitted. This changes no source bytes, stored provenance, or publication compari
 
 Generation consumes the immutable authored `EvidencePackage` captured by shared
 inspection. Its complete selected inputs already contain source context. Prior
-abstracts and other document-surface prose are excluded by construction. Computed
-observations remain separately typed. Request construction may supply them as
-explicitly identified data after the authored excerpts. Each measurement states
-its operation, unit, region/field, inspected boundary, source hash and processing
-generation. Only inspected-value counts are supplied, exact within that scope.
-Retained-distinct and repetition counters describe rendered candidate inputs,
-which can be structural labels or include context; they are withheld from model
-evidence because they do not establish native-value distinctness or repetition.
-No full-source totals are inferred. Labels receive the same syntax neutralization
-as source text.
-A protected system instruction permits descriptions of supplied values while
-prohibiting new calculations, extrapolation, importance or comprehensive claims.
-Caller metadata and source assertions are never parsed into this evidence class.
+abstracts and other document-surface prose are excluded by construction. The
+provider is given that authored text and the region and field labels that place it,
+and nothing SAGE measured while selecting it. The inspected boundary, source hash,
+processing generation and whole-source totals are reported in `processing_coverage`.
+Inspected-value counts for each region and field stay in the retained package; callers
+see them only under hybrid publication, in the quality record's `measurements`.
+Supplied to a model, such facts come back as statements about the source.
+Statements an author makes about processing are ordinary source text and are kept.
+A Word template is a deliberate exception to "authored": its content is mostly its
+styles, so the adapter's projection describes them in a sentence that names the file
+and says how many styles it defines. That text is evidence like the rest of the
+projection. It describes the file, not what SAGE inspected.
+Labels receive the same syntax neutralization as source text.
 
-Authored inputs fit first; complete observation groups fit in the remaining
-protected-prompt allowance, at deterministic spread positions. Omitted groups
-add `abstraction_observation_budget` to limited evidence coverage. Observations
-do not increase the sizing target or authorize another generation call.
+The protected system instruction asks for one to three sentences on the source's
+subject and its main claims, findings or actions. It prohibits commentary on how the
+text was selected, speaking for a whole source, and new calculations, extrapolation
+or inferred importance. Whether a model follows it is a matter for the behavioral
+evaluation below, not for a deterministic filter on the output.
+
+Authored inputs fit the protected-prompt allowance at deterministic spread
+positions; omitted inputs add `abstraction_prompt_budget` to limited evidence
+coverage. Evidence limited by selection, inspection or that allowance also reports
+`selected_authored_evidence_only`. A run that keeps the served abstract because its
+allowance is spent reports `abstract_not_regenerated_allowance_spent`, and adds nothing
+else to otherwise complete evidence.
+Coverage recorded by an earlier release may carry `abstraction_observation_budget`
+or `selected_authored_and_scoped_computed_evidence_only`, which are no longer issued.
 Admission fences source/selection identity and processing attempt before inference;
 the generation marker describes the current admitted use of the retained evidence,
 not a claim that reabstract inspected the source again.
 
 The acronym check and calibrated repair retain exactly their prior authored/context
-baseline. Added observations cannot attest expansions, including expansions inside
-their labels. The cardinal and structure instruments retain their recording posture;
+baseline. Observations never reach that baseline and cannot attest expansions. The cardinal and structure instruments retain their recording posture;
 no general numeric, identifier or paraphrase validator is claimed. The behavioral
 evaluation command below retains raw outputs separately from gloss-repaired text:
 
@@ -486,18 +495,21 @@ idempotent vault schema migration for the nullable durable-state column.
 `abstraction.hybrid_description` defaults to false. Enabling it requires the
 companion architecture and contract alignment; existing vaults retain their
 configured abstraction behavior. In hybrid mode the provider receives only
-selected authored evidence. SAGE appends at most eight whole inspected-value
-measurements with region, field, inspected boundary and completeness labels.
-Candidate distinctness and repetition do not establish native value counts.
-Both components share the evidence source and attempt identity.
+selected authored evidence, one record per excerpt with its region, field,
+classification and context. The published description is generated prose or quoted
+source text and nothing else. At most eight whole inspected-value measurements,
+with region, field, inspected boundary and completeness labels, are published
+beside it in the quality record. Candidate distinctness and repetition do not
+establish native value counts. Both components share the evidence source and
+attempt identity.
 
 The final description reserves its entire configured bound before generation.
 UTF-8 bytes conservatively bound tokens; the final bound is at most 1,500 bytes.
-Complete observations fit after room is reserved for prose. Empty or oversized
-prose falls back to complete contextual source units in stable source order,
-quoted with source labels. At most three units fit within 256 bytes (therefore
+Measurements take nothing from that bound. Empty or oversized prose falls back to
+complete contextual source units in stable source order, quoted without labels;
+the quality mode records that the description is a quotation. At most three units fit within 256 bytes (therefore
 also within 256 tokens and the separate 2,048-byte ceiling), subject to the
-stricter remaining final bound. Units are skipped whole, never clipped. If none
+stricter final bound. Units are skipped whole, never clipped. If none
 fits, the description is unavailable and old prose is cleared. Retained source
 and readable passages remain available.
 

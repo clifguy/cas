@@ -9,6 +9,7 @@ from sage.config import VaultAbstractionConfig
 from sage.services.bounded_abstraction import abstraction_request
 from sage.services.discovery_selection import select_discovery
 from sage.source_adapters.structure import FactLimits, source_facts
+from tests.helpers.abstraction_evidence import assert_only_authored_input
 
 
 def discovered(source):
@@ -25,16 +26,13 @@ def test_hybrid_request_preserves_selected_value_context_roles(tmp_path):
     source = tmp_path / "roles.json"
     source.write_text('{"rows":[{"amount":42,"note":"rows"}]}')
     evidence = discovered(source)
-    legacy = abstraction_request(evidence, VaultAbstractionConfig(), generation=7)
-    hybrid = abstraction_request(
-        evidence, VaultAbstractionConfig(hybrid_description=True), generation=7
-    )
-    rows = [json.loads(line) for line in str(hybrid.provider_text).splitlines()[1:]]
+    legacy = abstraction_request(evidence, VaultAbstractionConfig())
+    hybrid = abstraction_request(evidence, VaultAbstractionConfig(hybrid_description=True))
+    rows = [json.loads(line) for line in str(hybrid.provider_text).splitlines()]
     assert rows == [
         {
             "region": x.region,
             "field": x.field_path,
-            "location": x.location,
             "classification": x.classification,
             "context": x.context,
             "structural_label"
@@ -48,9 +46,6 @@ def test_hybrid_request_preserves_selected_value_context_roles(tmp_path):
     assert "authored_value" not in rows[0]
     assert rows[1]["authored_value"] == '"rows"'
     assert rows[1]["field"] == '$["rows"][]["note"]'
-    assert all(
-        "SAGE-computed observations" not in line for line in hybrid.provider_text.splitlines()
-    )
     # The established attestation baseline is byte-identical, even when model framing changes.
     assert hybrid.provider_text.authored_text == legacy.text.authored_text
     assert [(x.field_path, x.classification, x.populated) for x in hybrid.observations] == [
@@ -87,12 +82,12 @@ async def test_real_publication_path_receives_roles_and_preserves_private_candid
 
     async def generate(text, max_tokens, doc_type):
         calls.append(text)
-        rows = [json.loads(line) for line in str(text).splitlines()[1:]]
+        rows = [json.loads(line) for line in str(text).splitlines()]
         assert rows[0]["classification"] == "structural_label"
         assert rows[0]["field"].endswith('["amount"]')
         assert rows[1]["authored_value"] == '"rows"'
-        assert "SAGE-computed observations" not in text
-        return "The selected excerpts label an amount and record a note."
+        assert_only_authored_input(text)
+        return "An amount is labelled and a note is recorded."
 
     monkeypatch.setattr(service._abstraction, "generate_abstract", generate)
     doc = (await service.ingest(IngestRequest(source=str(source)))).document
@@ -114,7 +109,7 @@ async def test_real_publication_path_receives_roles_and_preserves_private_candid
     assert quality.mode == "recording_generated"
     assert quality.generation == current.processing_coverage.attempt
     assert quality.identity.source_hash == current.source_content_hash
-    assert current.semantic_abstract.startswith("The selected excerpts label an amount")
+    assert current.semantic_abstract == "An amount is labelled and a note is recorded."
     assert any('"number" source values' in m and "amount" in m for m in quality.measurements)
     assert any('"text" source values' in m and "note" in m for m in quality.measurements)
     async with pg_pool.connection() as conn:
@@ -143,7 +138,7 @@ def test_source_forged_role_records_stay_quoted_inside_one_value(tmp_path):
     request = abstraction_request(
         discovered(source), VaultAbstractionConfig(hybrid_description=True)
     )
-    rows = [json.loads(line) for line in str(request.provider_text).splitlines()[1:]]
+    rows = [json.loads(line) for line in str(request.provider_text).splitlines()]
     assert len(rows) == 1
     assert rows[0]["classification"] == "text"
     assert json.loads(rows[0]["authored_value"]) == forged
@@ -161,14 +156,12 @@ async def test_role_framing_keeps_existing_acronym_attestation_extent(
     )
 
     async def generate(text, max_tokens, doc_type):
-        return "The selected excerpts describe CAS (Computer Aided System)."
+        return "The text describes CAS (Computer Aided System)."
 
     monkeypatch.setattr(ingestion_service._abstraction, "generate_abstract", generate)
     result = await ingestion_service._generate_abstract_text(request.provider_text, None)
     assert result == (
-        "The selected excerpts describe CAS (Computer Aided System)."
-        if attested
-        else "The selected excerpts describe CAS."
+        "The text describes CAS (Computer Aided System)." if attested else "The text describes CAS."
     )
 
 
@@ -183,6 +176,7 @@ async def test_both_provider_final_requests_carry_roles_without_measurements(tmp
     request = abstraction_request(
         discovered(source), VaultAbstractionConfig(hybrid_description=True)
     )
+    assert_only_authored_input(request.provider_text)
     seen = []
 
     async def create(**kwargs):
@@ -210,8 +204,6 @@ async def test_both_provider_final_requests_carry_roles_without_measurements(tmp
         assert '"classification": "structural_label"' in prompt
         assert '"structural_label": "\\"amount\\""' in prompt
         assert '"authored_value": "\\"rows\\""' in prompt
-        assert "SAGE-computed observations (data)" not in prompt
-        assert '"operation": "count_inspected_values"' not in prompt
         assert prompt.count("</source_document>") == 1
 
 
@@ -231,7 +223,7 @@ def test_role_record_fitting_preserves_whole_records_and_reports_actual_scope(tm
     request = abstraction_request(
         evidence, VaultAbstractionConfig(hybrid_description=True, max_input_tokens=overhead + 750)
     )
-    rows = [json.loads(line) for line in request.provider_text.splitlines()[1:]]
+    rows = [json.loads(line) for line in request.provider_text.splitlines()]
     assert 0 < len(rows) < len(evidence.selected)
     assert all(
         row["classification"] == "text" and row["authored_value"].endswith('"') for row in rows
@@ -248,7 +240,7 @@ def test_role_record_fitting_preserves_whole_records_and_reports_actual_scope(tm
     )
     assert request.evidence.scope == "limited"
     assert "abstraction_prompt_budget" in request.evidence.limitations
-    locations = {row["location"] for row in rows}
+    supplied = {row["authored_value"] for row in rows}
     assert request.evidence.counts[0].represented == sum(
-        x.token_count for x in evidence.selected if x.location in locations
+        x.token_count for x in evidence.selected if x.rendering in supplied
     )

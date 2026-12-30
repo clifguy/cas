@@ -2,6 +2,8 @@
 
 import pytest
 
+from tests.helpers.abstraction_evidence import assert_only_authored_input
+
 
 async def test_hybrid_ingest_keeps_measurements_out_of_provider_input(
     ingestion_service, tmp_vault_dir, monkeypatch
@@ -18,12 +20,12 @@ async def test_hybrid_ingest_keeps_measurements_out_of_provider_input(
 
     async def generate(text, max_tokens, doc_type):
         seen.append(text)
-        return "The selected excerpts describe orchard pruning."
+        return "The text describes orchard pruning."
 
     monkeypatch.setattr(service._abstraction, "generate_abstract", generate)
     doc = (await service.ingest(IngestRequest(source=str(source)))).document
     assert seen
-    assert "SAGE-computed observations (data)" not in seen[0]
+    assert_only_authored_input(seen[0], doc.source_content_hash.removeprefix("sha256:"))
     current = await service._store.get_document(doc.id)
     assert current.pipeline_status.value == "abstraction_complete"
     quality = current.processing_coverage.abstraction_quality
@@ -31,7 +33,7 @@ async def test_hybrid_ingest_keeps_measurements_out_of_provider_input(
     assert quality.generation == current.processing_coverage.attempt
     assert quality.identity.source_hash == current.source_content_hash
     assert quality.measurements
-    assert "SAGE counted" in current.semantic_abstract
+    assert current.semantic_abstract == "The text describes orchard pruning."
     await service.stop_worker()
 
 
@@ -54,7 +56,7 @@ def prepared(text="The orchard team documents pruning.", maximum=1500):
     from sage.services.bounded_abstraction import abstraction_request
 
     evidence = package(text)
-    request = abstraction_request(evidence, VaultAbstractionConfig(), generation=1)
+    request = abstraction_request(evidence, VaultAbstractionConfig())
     return evidence, request, prepare_publication(evidence, request, maximum)
 
 
@@ -98,14 +100,13 @@ def test_recording_does_not_silently_enforce_or_claim_screening():
     from sage.services.abstraction_publication import compose_publication
 
     evidence, request, budget = prepared()
-    candidate = "The selected excerpts describe item06886."
+    candidate = "The text describes item06886."
     outcome = compose_publication(evidence, request, candidate, budget, 1, {})
-    assert outcome.text.startswith(candidate)
+    assert outcome.text == candidate
     assert outcome.quality.mode == "recording_generated"
     assert outcome.quality.findings == ["unsupported_identifier"]
     assert not outcome.quality.calibration_refs
     assert all('field "body"' in x and "1" in x for x in outcome.quality.measurements)
-    assert "SAGE counted" in outcome.text
 
 
 def test_promoted_signature_withholds_candidate_without_inventing_repair():
@@ -115,17 +116,44 @@ def test_promoted_signature_withholds_candidate_without_inventing_repair():
     outcome = compose_publication(
         evidence,
         request,
-        "The selected excerpts describe item06886.",
+        "The text describes item06886.",
         budget,
         1,
         {"unsupported_identifier": "b" * 64},
     )
     assert outcome.quality.mode == "extractive_fallback"
     assert "item06886" not in outcome.text
-    assert '"The orchard team documents pruning."' in outcome.text
-    assert "quoted; limited" in outcome.text
+    # The quoted source unit and nothing else: the mode carries the disposition.
+    assert outcome.text == '"The orchard team documents pruning."'
+    assert outcome.quality.measurements
     assert "item06886" in outcome.candidate["raw"]
     assert len(outcome.text.encode()) <= budget.final_bytes
+
+
+@pytest.mark.parametrize("character,kept", [("r", True), ('"', False)])
+def test_a_measurement_too_long_to_publish_is_dropped_whole(character, kept):
+    """Quoting doubles a label of quotation marks, past the published limit."""
+    from dataclasses import replace
+
+    from sage.config import VaultAbstractionConfig
+    from sage.services.abstraction_publication import compose_publication, prepare_publication
+    from sage.services.bounded_abstraction import abstraction_request
+
+    evidence = package()
+    label = character * 512
+    evidence = replace(
+        evidence,
+        observations=tuple(
+            replace(x, region=label, field_path=label) for x in evidence.observations
+        ),
+    )
+    request = abstraction_request(evidence, VaultAbstractionConfig())
+    budget = prepare_publication(evidence, request, 1500)
+    outcome = compose_publication(evidence, request, "Pruning is documented.", budget, 1, {})
+    assert outcome.text == "Pruning is documented."
+    assert bool(outcome.quality.measurements) is kept
+    assert all(label in x for x in outcome.quality.measurements)
+    assert outcome.quality.measurements_limited is not kept
 
 
 def test_fallback_never_clips_an_oversized_authored_unit():
@@ -138,6 +166,60 @@ def test_fallback_never_clips_an_oversized_authored_unit():
     assert outcome.text is None
     assert outcome.quality.mode == "unavailable"
     assert not outcome.quality.measurements
+
+
+def test_measurements_take_no_space_from_the_description():
+    """A budget the measurements alone would fill still belongs to the prose."""
+    evidence, request, budget = prepared(maximum=200)
+    assert budget.measurements
+    assert budget.prose_tokens == min(request.target_tokens, 200)
+    from sage.services.abstraction_publication import compose_publication
+
+    prose = "x" * 199 + "."
+    outcome = compose_publication(evidence, request, prose, budget, 1, {})
+    assert outcome.text == prose
+    assert outcome.quality.mode == "recording_generated"
+    assert outcome.quality.measurements == list(budget.measurements)
+
+
+def test_measurements_beyond_the_metadata_limit_are_reported_as_limited():
+    import dataclasses
+
+    from sage.services.abstraction_publication import prepare_publication
+
+    evidence, request, _ = prepared()
+    observations = tuple(
+        dataclasses.replace(evidence.observations[0], region=f"region {i}") for i in range(9)
+    )
+    for count, limited in ((8, False), (9, True)):
+        many = dataclasses.replace(evidence, observations=observations[:count])
+        budget = prepare_publication(
+            many, dataclasses.replace(request, observations=many.observations), 1500
+        )
+        assert len(budget.measurements) == 8
+        assert budget.measurements_limited is limited
+
+
+def test_fallback_keeps_authored_context_and_source_order_without_labels():
+    import dataclasses
+
+    from sage.services.abstraction_publication import extractive_fallback
+
+    evidence = package()
+    first = dataclasses.replace(
+        evidence.selected[0],
+        order=1,
+        location="row:1",
+        field_path="column:7",
+        input_text="Orchard > Season\n\nPruning begins in March.",
+    )
+    second = dataclasses.replace(first, order=2, location="row:2", input_text="Harvest follows.")
+    evidence = dataclasses.replace(evidence, selected=(second, first))
+    assert extractive_fallback(evidence, 256) == (
+        '"Orchard > Season\\n\\nPruning begins in March."\n"Harvest follows."'
+    )
+    # A unit that does not fit is dropped whole and the next that fits is kept.
+    assert extractive_fallback(evidence, 30) == '"Harvest follows."'
 
 
 def test_hostile_fallback_and_fact_labels_remain_data():
@@ -183,8 +265,8 @@ async def test_promoted_withholding_persists_coherently_for_all_entry_paths(
     calls = []
 
     async def generate(text, max_tokens, doc_type):
-        calls.append(str(text))
-        return "The selected excerpts describe item06886."
+        calls.append(text)
+        return "The text describes item06886."
 
     monkeypatch.setattr(service._abstraction, "generate_abstract", generate)
     doc = (await service.ingest(IngestRequest(source=str(source)))).document
@@ -216,7 +298,8 @@ async def test_promoted_withholding_persists_coherently_for_all_entry_paths(
         assert "item06886" in row[1] and "item06886" not in row[2]
         assert row[3] == "extractive_fallback"
     assert len(calls) == 3  # withholding introduces no identical-input retry
-    assert all("SAGE-computed observations (data)" not in text for text in calls)
+    for text in calls:
+        assert_only_authored_input(text)
     await service.stop_worker()
 
 
@@ -235,7 +318,7 @@ async def test_unavailable_description_clears_old_prose_but_preserves_source(
     source.write_text("The source explains pruning and preserves community resources. " * 30)
 
     async def faithful(text, max_tokens, doc_type):
-        return "The selected excerpts describe pruning."
+        return "The text describes pruning."
 
     monkeypatch.setattr(service._abstraction, "generate_abstract", faithful)
     doc = (await service.ingest(IngestRequest(source=str(source)))).document
@@ -246,7 +329,7 @@ async def test_unavailable_description_clears_old_prose_but_preserves_source(
     )
 
     async def bad(text, max_tokens, doc_type):
-        return "The selected excerpts describe item06886."
+        return "The text describes item06886."
 
     monkeypatch.setattr(service._abstraction, "generate_abstract", bad)
     await service.reabstract(doc.id)
@@ -429,7 +512,7 @@ async def test_maintenance_text_repair_invalidates_prior_quality(
     source.write_text("The orchard team documents pruning.")
 
     async def faithful(text, max_tokens, doc_type):
-        return "The selected excerpts describe orchard pruning."
+        return "The text describes orchard pruning."
 
     monkeypatch.setattr(service._abstraction, "generate_abstract", faithful)
     doc = (await service.ingest(IngestRequest(source=str(source)))).document
@@ -493,7 +576,7 @@ def test_hybrid_measurements_use_native_inventory_not_candidate_counts(tmp_path,
         tokenizer=lambda s: len(s.encode()),
         tokenizer_identity="utf8-byte-tokens:1",
     )
-    request = abstraction_request(evidence, VaultAbstractionConfig(), generation=1)
+    request = abstraction_request(evidence, VaultAbstractionConfig())
     budget = prepare_publication(evidence, request, 1500)
     assert len(budget.measurements) == 1
     assert budget.measurements[0].startswith(f"SAGE counted {len(values)} ")
@@ -581,7 +664,7 @@ async def test_generic_document_writes_invalidate_quality(
     source.write_text("The orchard team documents pruning.")
 
     async def faithful(text, max_tokens, doc_type):
-        return "The selected excerpts describe orchard pruning."
+        return "The text describes orchard pruning."
 
     monkeypatch.setattr(service._abstraction, "generate_abstract", faithful)
     doc = (await service.ingest(IngestRequest(source=str(source)))).document
@@ -645,7 +728,6 @@ async def test_hybrid_recovery_keeps_operational_failure_distinct_from_quality(
     )
 
 
-@pytest.mark.parametrize("renderer", ["legacy", "hybrid"])
 @pytest.mark.parametrize(
     "tokens,values,count,complete",
     [
@@ -655,7 +737,7 @@ async def test_hybrid_recovery_keeps_operational_failure_distinct_from_quality(
     ],
 )
 def test_inspection_completion_is_independent_of_selection_limit(
-    tmp_path, renderer, tokens, values, count, complete
+    tmp_path, tokens, values, count, complete
 ):
     import hashlib
     import json
@@ -687,19 +769,9 @@ def test_inspection_completion_is_independent_of_selection_limit(
         assert len(evidence.selected) == 1
     if values == 1:
         assert evidence.boundary and not evidence.inspection_complete
-    request = abstraction_request(evidence, VaultAbstractionConfig(), generation=1)
-    if renderer == "legacy":
-        rows = [
-            json.loads(row)
-            for row in request.text.split("SAGE-computed observations (data)\n")[1].splitlines()
-            if row
-        ]
-        assert [row["value"] for row in rows] == [count]
-        assert all(row["inspection_boundary"] == evidence.boundary for row in rows)
-        assert all(row["inspection_complete"] is complete for row in rows)
-    else:
-        rendered = prepare_publication(evidence, request, 1500).measurements
-        assert rendered
-        assert all(value.startswith(f"SAGE counted {count} ") for value in rendered)
-        suffix = "inspection complete." if complete else "inspection incomplete."
-        assert all(value.endswith(suffix) for value in rendered)
+    request = abstraction_request(evidence, VaultAbstractionConfig())
+    rendered = prepare_publication(evidence, request, 1500).measurements
+    assert rendered
+    assert all(value.startswith(f"SAGE counted {count} ") for value in rendered)
+    suffix = "inspection complete." if complete else "inspection incomplete."
+    assert all(value.endswith(suffix) for value in rendered)
