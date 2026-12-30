@@ -27,7 +27,7 @@ from tests.helpers.private_evaluation import (
     short_directory,
     vector_postgres_bin,
 )
-from tests.helpers.real_models import requires_real_models
+from tests.helpers.real_models import real_model_lock, requires_real_models
 from tests.sage.test_ranking_variants import (
     ASK,
     PLAIN,
@@ -396,10 +396,20 @@ def test_the_model_loads_pinned_and_only_from_the_cache():
     from scripts.private_evaluation import reranking
 
     assert reranking.MODELS == {NAME: REVISION}
+    scored, counted = [], []
     with patch("sentence_transformers.CrossEncoder") as made:
-        made.return_value = SimpleNamespace(max_seq_length=9, predict=lambda *a, **k: [0.0])
-        made.return_value.tokenizer = lambda *a, **k: {"input_ids": [0]}
-        assert reranking.load(Model(**PINNED)).token_limit == 9
+        made.return_value = SimpleNamespace(
+            max_seq_length=9,
+            predict=lambda pairs, **k: scored.extend(pairs) or [0.0],
+            tokenizer=lambda *pair, **k: counted.append(pair) or {"input_ids": [0]},
+        )
+        model = reranking.load(Model(**PINNED))
+        assert model.token_limit == 9
+        # Loading runs the model once, so the first query is not the slow one.
+        assert len(scored) == 1
+        model.score("asked", ["read"])
+    # The model was trained on the query first.
+    assert scored[1:] == counted[1:] == [("asked", "read")]
     [call] = made.call_args_list
     assert call.args == (NAME,)
     assert call.kwargs == {
@@ -490,17 +500,18 @@ def test_the_pinned_model_prefers_the_relevant_passage(monkeypatch):
     from scripts.private_evaluation import reranking
 
     monkeypatch.setenv("HF_HUB_OFFLINE", "1")
-    model = reranking.load(Model(**PINNED))
-    assert model.token_limit == 7999
     query = "Which plants were counted in the autumn pond survey?"
-    (right, _), (wrong, _), (_, tokens) = model.score(
-        query,
-        [
-            "The autumn pond survey counted reeds and marsh marigolds.",
-            "The invoice was paid by bank transfer.",
-            "reed " * 9000,
-        ],
-    )
+    with real_model_lock():
+        model = reranking.load(Model(**PINNED))
+        (right, _), (wrong, _), (_, tokens) = model.score(
+            query,
+            [
+                "The autumn pond survey counted reeds and marsh marigolds.",
+                "The invoice was paid by bank transfer.",
+                "reed " * 9000,
+            ],
+        )
+    assert model.token_limit == 7999
     assert right > wrong
     assert tokens > model.token_limit
 
@@ -512,6 +523,13 @@ def test_the_guides_example_is_accepted(source):  # noqa: F811
     section = guide[guide.index("## 13.") :]
     [example] = [json.loads(b) for b in re.findall(r"```json\n(.*?)```", section, re.DOTALL)]
     validate(options(source, example, population=[key(1)]), [ASK])
+
+
+@pytest.mark.parametrize("guide", ["private-evaluation.md", "hosted-evaluation.md"])
+def test_the_guides_download_the_pinned_model(guide):
+    text = (ROOT / "docs/process" / guide).read_text()
+    fetched = re.findall(r"snapshot_download\('([^']+)', revision='([^']+)'", text)
+    assert fetched == [(NAME, REVISION)]
 
 
 async def test_a_run_quotes_nothing_from_the_vault(source, pool):  # noqa: F811

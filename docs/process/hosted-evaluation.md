@@ -189,10 +189,12 @@ the time it takes to pull the image, less remains, so note that time on the firs
 
 Reordering results with a model uses the job's four processors and shares its 8 GiB of
 memory with the database copy. Its speed there has not been measured. Before a whole
-vault, run a few documents and read `seconds` for each query and `peak_memory_mib`, as
+vault, run at least `depth` documents, including some of the longest, and read
+`peak_memory_mib`, as
 [section 13 of the private evaluation guide](private-evaluation.md#13-reorder-results-with-a-model)
-describes. Multiply the seconds by the number of queries and check that the run fits the
-time limit.
+describes. To estimate the model's time, check that each query has `depth` entries in
+`read`, then multiply its `seconds` by the number of queries. Allow for the copy and the
+searches as well, and check that the run fits the time limit.
 
 ## 8. Read the evidence
 

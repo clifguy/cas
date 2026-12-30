@@ -612,7 +612,9 @@ Run on a computer that is not short of memory, and follow these steps in order.
    evaluation never loads the model that writes abstracts, but a SAGE server on the
    same computer does when it writes one. The run cannot detect this, so do not add
    or reprocess documents until it ends.
-3. Run a few documents by name, with real queries. Read `whole_run` under
+3. Run at least `depth` documents by name, including some of the longest, with real
+   queries. The model reads only documents in the run, so fewer would take less time
+   than a whole vault, and shorter ones less memory. Read `whole_run` under
    `peak_memory_mib` in `reranking.json`.
 4. If that fits comfortably beside everything else on the computer, set
    `measured_peak_mib` to it and `population` to `"all"`, then approve the new settings.
