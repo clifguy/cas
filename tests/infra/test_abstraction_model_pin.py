@@ -3,30 +3,32 @@
 The cloud profile's abstraction model is a single Bicep parameter default. An
 undated model id follows updates only within its own generation, so a newer
 Haiku never arrives on its own; the scheduled check compares the pin against
-the Anthropic Models API and fails when a newer Haiku exists or when the pin
-no longer resolves (the API reports no retirement dates, so a retired pin is
-one that stops resolving).
+Azure's model catalog and fails when a newer Haiku is offered, when the pin is
+not offered, or when the pin is close to its published retirement date.
 
-Everything here is offline: the detector is a pure function driven with
-fixture model lists, and the API edge is exercised against a fake client.
-Each detector case is paired with a control so a comparison that compares
+Everything here is offline: the detector is a pure function driven with fixture
+offers, and the catalog edge is exercised against a stand-in for the Azure CLI
+call. Each detector case is paired with a control so a comparison that compares
 nothing cannot pass vacuously.
 """
 
 from __future__ import annotations
 
+import copy
+import io
 import re
-from datetime import UTC, datetime
+import subprocess
+import urllib.error
+from datetime import UTC, date, datetime
+from email.message import Message
 from pathlib import Path
-from typing import Final
+from typing import Any, Final
 
-import httpx
 import pytest
 import yaml
-from anthropic import InternalServerError, NotFoundError
 
 from scripts import check_abstraction_model as check
-from scripts.check_abstraction_model import ModelEntry, assess, fetch, read_pin
+from scripts.check_abstraction_model import Offer, assess, fetch, parse_offers, read_pin
 
 REPO_ROOT: Final[Path] = Path(__file__).resolve().parents[2]
 MAIN_BICEP: Final[Path] = REPO_ROOT / "infra" / "main.bicep"
@@ -35,50 +37,42 @@ WORKFLOW: Final[Path] = REPO_ROOT / ".github" / "workflows" / "abstraction-model
 DEPLOYMENT_DOC: Final[Path] = REPO_ROOT / "docs" / "process" / "azure-deployment.md"
 
 CURRENT_HAIKU: Final[str] = "claude-haiku-5-5"
-SECRET_NAME: Final[str] = "ANTHROPIC_MODELS_API_KEY"
+CATALOG_ENVIRONMENT: Final[str] = "model-catalog"
 
-_OLD_HAIKU = ModelEntry("claude-haiku-4-5-20251001", datetime(2025, 10, 1, tzinfo=UTC))
-_NEW_HAIKU = ModelEntry("claude-haiku-5-5", datetime(2026, 9, 1, tzinfo=UTC))
-# Newer than both Haikus, so a family filter that admitted it would report it
-# as the model to move to.
-_NEWER_OPUS = ModelEntry("claude-opus-5-5", datetime(2026, 10, 1, tzinfo=UTC))
+_TODAY: Final[date] = date(2026, 12, 28)
+_OLD_HAIKU = Offer("claude-haiku-4-5", datetime(2025, 10, 31, tzinfo=UTC), date(2027, 2, 22))
+_NEW_HAIKU = Offer("claude-haiku-5-5", datetime(2026, 9, 28, tzinfo=UTC), date(2027, 9, 29))
+_OFFERS: Final[list[Offer]] = [_NEW_HAIKU, _OLD_HAIKU]
 
 
 def _bicep(declaration: str) -> str:
     return f"targetScope = 'resourceGroup'\n\n{declaration}\n\nparam other string = 'x'\n"
 
 
-def _sdk_error(cls, status: int) -> Exception:
-    request = httpx.Request("GET", "https://api.anthropic.com/v1/models/x")
-    return cls("error", response=httpx.Response(status, request=request), body=None)
+def _entry(name: str, created: str, retires: str | None, **changes: Any) -> dict[str, Any]:
+    """One catalog entry in Azure's shape; ``changes`` replace model fields."""
+    model: dict[str, Any] = {
+        "format": "Anthropic",
+        "name": name,
+        "version": "2",
+        "lifecycleStatus": "GenerallyAvailable",
+        "capabilities": {"chatCompletion": "true", "hostedOn": "azure"},
+        "deprecation": {"inference": retires},
+        "skus": [
+            {
+                "name": "GlobalStandard",
+                "lifecycleStatus": "GenerallyAvailable",
+                "deprecationDate": retires,
+            }
+        ],
+        "systemData": {"createdAt": created},
+    }
+    model.update(changes)
+    return {"kind": "AIServices", "model": model}
 
 
-class _FakeModel:
-    def __init__(self, entry: ModelEntry) -> None:
-        self.id = entry.id
-        self.created_at = entry.created_at
-
-
-class _FakeModels:
-    def __init__(self, resolve: dict[str, ModelEntry], listed: list[ModelEntry], error=None):
-        self._resolve = resolve
-        self._listed = listed
-        self._error = error
-
-    def retrieve(self, model_id: str) -> _FakeModel:
-        if self._error is not None:
-            raise self._error
-        if model_id not in self._resolve:
-            raise _sdk_error(NotFoundError, 404)
-        return _FakeModel(self._resolve[model_id])
-
-    def list(self) -> list[_FakeModel]:
-        return [_FakeModel(entry) for entry in self._listed]
-
-
-class _FakeClient:
-    def __init__(self, resolve, listed, error=None) -> None:
-        self.models = _FakeModels(resolve, listed, error)
+_NEW_ENTRY = _entry("claude-haiku-5-5", "2026-09-28T00:00:00Z", "2027-09-29T00:00:00Z")
+_OLD_ENTRY = _entry("claude-haiku-4-5", "2025-10-31T00:00:00Z", "2027-02-22T00:00:00Z")
 
 
 # ---------------------------------------------------------------------------
@@ -137,104 +131,255 @@ def test_read_pin_refuses_an_unreadable_pin(declaration: str) -> None:
 
 
 # ---------------------------------------------------------------------------
+# parse_offers -- which catalog entries SAGE could deploy
+# ---------------------------------------------------------------------------
+
+
+def test_parse_reads_a_deployable_haiku() -> None:
+    """O1 (control): an Azure-hosted Global Standard Haiku is an offer."""
+    assert parse_offers([_NEW_ENTRY]) == [_NEW_HAIKU]
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"name": "claude-opus-9"},
+        {"format": "OpenAI"},
+        {"capabilities": {"hostedOn": "anthropic"}},
+        {"capabilities": None},
+        {"skus": [{"name": "DataZoneStandard", "lifecycleStatus": "GenerallyAvailable"}]},
+        {"skus": None},
+        {"lifecycleStatus": "Preview"},
+        {"lifecycleStatus": "Deprecating"},
+        {"lifecycleStatus": "Deprecated"},
+        {"lifecycleStatus": "Legacy"},
+        {"lifecycleStatus": None},
+        {"skus": [{"name": "GlobalStandard", "lifecycleStatus": "Deprecated"}]},
+        {"skus": [{"name": "GlobalStandard"}]},
+    ],
+    ids=[
+        "family",
+        "publisher",
+        "host",
+        "no-host",
+        "sku",
+        "no-sku",
+        "preview",
+        "deprecating",
+        "deprecated",
+        "legacy",
+        "no-status",
+        "sku-deprecated",
+        "sku-no-status",
+    ],
+)
+def test_parse_skips_what_sage_could_not_deploy(changes: dict[str, Any]) -> None:
+    """O2: each condition alone removes an otherwise newer entry."""
+    other = _entry("claude-haiku-9", "2030-01-01T00:00:00Z", "2031-01-01T00:00:00Z")
+    assert len(parse_offers([_NEW_ENTRY, other])) == 2, "the unchanged entry must count"
+    other["model"].update(changes)
+
+    assert parse_offers([_NEW_ENTRY, other]) == [_NEW_HAIKU]
+
+
+def test_parse_merges_repeated_listings_of_one_model() -> None:
+    """O3: a model listed under several kinds or versions is one offer, created
+    when first offered and offered until its last version retires."""
+    first = _entry("claude-haiku-5-5", "2026-09-28T00:00:00Z", "2027-03-01T00:00:00Z")
+    later = _entry("claude-haiku-5-5", "2026-11-01T00:00:00Z", "2027-09-29T00:00:00Z")
+
+    assert parse_offers([later, first]) == [_NEW_HAIKU]
+    assert parse_offers([first, later]) == [_NEW_HAIKU]
+
+
+def test_parse_takes_the_earlier_of_the_two_published_dates() -> None:
+    """O4: the sku and the model can publish different dates for one version;
+    the first to arrive ends service."""
+    entry = copy.deepcopy(_NEW_ENTRY)
+    entry["model"]["deprecation"]["inference"] = "2027-05-01T00:00:00Z"
+    assert parse_offers([entry])[0].retires_on == date(2027, 5, 1)
+
+    entry = copy.deepcopy(_NEW_ENTRY)
+    entry["model"]["skus"][0]["deprecationDate"] = "2027-04-01T00:00:00Z"
+    assert parse_offers([entry])[0].retires_on == date(2027, 4, 1)
+
+
+def test_parse_reports_an_absent_retirement_date_as_none() -> None:
+    """O5: no published date is carried as unknown, not as far away."""
+    entry = _entry("claude-haiku-5-5", "2026-09-28T00:00:00Z", None)
+
+    assert parse_offers([entry]) == [Offer(CURRENT_HAIKU, _NEW_HAIKU.created_at, None)]
+
+
+def test_parse_refuses_an_offer_without_a_creation_date() -> None:
+    """O6: a deployable Haiku that cannot be ordered is an error, not skipped."""
+    entry = _entry("claude-haiku-9", "", "2031-01-01T00:00:00Z", systemData=None)
+
+    with pytest.raises(ValueError, match="claude-haiku-9"):
+        parse_offers([_NEW_ENTRY, entry])
+
+
+# ---------------------------------------------------------------------------
 # assess -- the detector
 # ---------------------------------------------------------------------------
 
-_LISTED: Final[list[ModelEntry]] = [_NEWER_OPUS, _NEW_HAIKU, _OLD_HAIKU]
-
 
 def test_assess_current_pin_has_no_findings() -> None:
-    """D1 (control): the newest Haiku pinned is clean, even though a newer
-    non-Haiku model is listed."""
-    assert assess(CURRENT_HAIKU, _NEW_HAIKU, _LISTED) == []
+    """D1 (control): the newest Haiku, far from retirement, is clean."""
+    assert assess(CURRENT_HAIKU, _OFFERS, _TODAY) == []
 
 
 def test_assess_older_pin_names_both_ids() -> None:
-    """D2: a newer Haiku than the pin is a finding naming both, compared on
-    the pin's resolved id rather than its alias."""
-    findings = assess("claude-haiku-4-5", _OLD_HAIKU, _LISTED)
+    """D2: a newer Haiku than the pin is a finding naming both."""
+    findings = assess("claude-haiku-4-5", _OFFERS, date(2026, 10, 1))
 
     assert len(findings) == 1
     assert "claude-haiku-4-5" in findings[0]
-    assert _NEW_HAIKU.id in findings[0]
-
-
-def test_assess_current_alias_pin_compares_on_resolved_id() -> None:
-    """D2b (control): an alias pin whose resolved, dated id is the newest
-    Haiku is current. The alias itself never appears in the listing, so a
-    comparison on the pin's spelling rather than its resolved id would report
-    a stale pin here."""
-    dated = ModelEntry("claude-haiku-6-0-20270101", datetime(2027, 1, 1, tzinfo=UTC))
-
-    assert assess("claude-haiku-6-0", dated, [dated, _NEW_HAIKU, _OLD_HAIKU]) == []
+    assert CURRENT_HAIKU in findings[0]
 
 
 def test_assess_orders_by_creation_date_not_list_position() -> None:
-    """D3: the newest Haiku is chosen by ``created_at``; listing the older one
-    first must not make it the newest."""
-    reordered = [_OLD_HAIKU, _NEW_HAIKU, _NEWER_OPUS]
+    """D3: the newest Haiku is chosen by creation date, not listing order."""
+    reordered = [_OLD_HAIKU, _NEW_HAIKU]
 
-    assert assess(CURRENT_HAIKU, _NEW_HAIKU, reordered) == []
-    assert len(assess("claude-haiku-4-5", _OLD_HAIKU, reordered)) == 1
+    assert assess(CURRENT_HAIKU, reordered, _TODAY) == []
+    assert len(assess("claude-haiku-4-5", reordered, date(2026, 10, 1))) == 1
 
 
 def test_assess_tie_on_creation_date_accepts_either() -> None:
-    """D3b: two Haikus created at the same instant are both newest, so a pin
-    resolving to either is current whichever the listing puts first."""
-    twin = ModelEntry("claude-haiku-5-5-twin", _NEW_HAIKU.created_at)
+    """D3b: two Haikus created at the same instant are both newest."""
+    twin = Offer("claude-haiku-5-5-twin", _NEW_HAIKU.created_at, _NEW_HAIKU.retires_on)
 
-    assert assess(CURRENT_HAIKU, _NEW_HAIKU, [twin, _NEW_HAIKU, _OLD_HAIKU]) == []
-    assert assess(CURRENT_HAIKU, _NEW_HAIKU, [_NEW_HAIKU, twin, _OLD_HAIKU]) == []
+    assert assess(CURRENT_HAIKU, [twin, _NEW_HAIKU, _OLD_HAIKU], _TODAY) == []
+    assert assess(CURRENT_HAIKU, [_NEW_HAIKU, twin, _OLD_HAIKU], _TODAY) == []
 
 
-def test_assess_unresolvable_pin_is_a_finding() -> None:
-    """D4: a pin the API no longer resolves is retired or mistyped."""
-    findings = assess("claude-haiku-4-5", None, _LISTED)
+def test_assess_unoffered_pin_is_a_finding() -> None:
+    """D4: a pin the catalog does not offer is retired or mistyped."""
+    findings = assess("claude-haiku-3-0", _OFFERS, _TODAY)
 
     assert len(findings) == 1
-    assert "claude-haiku-4-5" in findings[0]
+    assert "claude-haiku-3-0" in findings[0]
 
 
 def test_assess_empty_haiku_family_is_a_finding() -> None:
-    """D5: a listing with no Haiku at all cannot confirm the pin, so it is
-    reported rather than passed."""
-    findings = assess(CURRENT_HAIKU, _NEW_HAIKU, [_NEWER_OPUS])
+    """D5: a catalog with no deployable Haiku cannot confirm the pin."""
+    assert len(assess(CURRENT_HAIKU, [], _TODAY)) == 1
 
-    assert len(findings) == 1
+
+@pytest.mark.parametrize(
+    ("today", "alarms"),
+    [
+        (date(2027, 7, 30), False),  # 61 days
+        (date(2027, 7, 31), True),  # 60 days
+        (date(2027, 10, 1), True),  # already past
+    ],
+)
+def test_assess_warns_ahead_of_retirement(today: date, alarms: bool) -> None:
+    """D6: the finding starts exactly 60 days out and names the date."""
+    findings = assess(CURRENT_HAIKU, _OFFERS, today)
+
+    assert bool(findings) is alarms
+    if alarms:
+        assert "2027-09-29" in findings[0]
+
+
+def test_assess_unknown_retirement_date_is_a_finding() -> None:
+    """D7: without a published date the check cannot warn, so it says so."""
+    undated = Offer(CURRENT_HAIKU, _NEW_HAIKU.created_at, None)
+
+    assert len(assess(CURRENT_HAIKU, [undated, _OLD_HAIKU], _TODAY)) == 1
+
+
+def test_assess_reports_staleness_and_retirement_together() -> None:
+    """D8: an old pin near retirement gets both findings in one run."""
+    assert len(assess("claude-haiku-4-5", _OFFERS, date(2027, 2, 1))) == 2
 
 
 # ---------------------------------------------------------------------------
-# fetch -- the API edge
+# fetch -- the catalog edge
 # ---------------------------------------------------------------------------
 
 
-def test_fetch_resolves_the_alias_and_lists_models() -> None:
-    """F1: the pin is resolved through the API, which maps an alias to its
-    dated id, and the listing is returned in full."""
-    client = _FakeClient({"claude-haiku-4-5": _OLD_HAIKU}, _LISTED)
+def test_fetch_reads_every_page() -> None:
+    """F1: the listing is paged; a newer Haiku on a later page must be seen."""
+    pages = {
+        "first": {"value": [_OLD_ENTRY], "nextLink": "https://management.azure.com/next"},
+        "https://management.azure.com/next": {"value": [_NEW_ENTRY]},
+    }
+    urls: list[str] = []
 
-    resolved, listed = fetch("claude-haiku-4-5", client)
+    def get(url: str) -> dict[str, Any]:
+        urls.append(url)
+        return pages["first" if len(urls) == 1 else url]
 
-    assert resolved == _OLD_HAIKU
-    assert listed == _LISTED
-
-
-def test_fetch_maps_not_found_to_none() -> None:
-    """F2: a 404 on the pin means unresolvable, not an error to raise."""
-    client = _FakeClient({}, _LISTED)
-
-    resolved, _ = fetch("claude-haiku-3-0", client)
-
-    assert resolved is None
+    assert fetch("sub-1", "eastus2", get) == [_OLD_ENTRY, _NEW_ENTRY]
+    assert "/subscriptions/sub-1/" in urls[0]
+    assert urls[0].endswith("/locations/eastus2/models?api-version=2025-12-01")
 
 
-def test_fetch_raises_on_other_api_errors() -> None:
-    """F3: a server error is not converted into an unresolvable pin or a
-    pass; the run must fail on it."""
-    client = _FakeClient({}, _LISTED, error=_sdk_error(InternalServerError, 500))
+@pytest.mark.parametrize("answer", [{}, {"value": None}, {"error": {"code": "Denied"}}])
+def test_fetch_refuses_an_answer_without_a_listing(answer: dict[str, Any]) -> None:
+    """F2: a response of another shape is an error, not an empty catalog."""
+    with pytest.raises(ValueError, match="model catalog"):
+        fetch("sub-1", "eastus2", lambda _url: answer)
 
-    with pytest.raises(InternalServerError):
-        fetch(CURRENT_HAIKU, client)
+
+def test_fetch_refuses_a_next_page_elsewhere() -> None:
+    """F3: a page link outside Azure Resource Manager is not followed."""
+    with pytest.raises(ValueError, match="page link"):
+        fetch("sub-1", "eastus2", lambda _url: {"value": [], "nextLink": "https://example.org/x"})
+
+
+def test_azure_get_sends_the_cli_token_to_the_catalog(monkeypatch) -> None:
+    """F4a: the read is a plain authorized GET, so it needs no subscription to be
+    listed for the sign-in."""
+    sent: list[Any] = []
+
+    def run(command: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        assert command[:3] == ["az", "account", "get-access-token"]
+        assert command[command.index("--resource") + 1] == "https://management.azure.com/"
+        return subprocess.CompletedProcess(command, 0, stdout="tok\n")
+
+    def urlopen(request: Any, timeout: int) -> io.BytesIO:
+        sent.append(request)
+        return io.BytesIO(b'{"value": []}')
+
+    monkeypatch.setattr(check.subprocess, "run", run)
+    monkeypatch.setattr(check.urllib.request, "urlopen", urlopen)
+
+    assert check._azure_get("https://management.azure.com/x") == {"value": []}
+    assert sent[0].full_url == "https://management.azure.com/x"
+    assert sent[0].get_method() == "GET"
+    assert sent[0].get_header("Authorization") == "Bearer tok"
+
+
+def test_azure_get_raises_when_the_catalog_refuses(monkeypatch) -> None:
+    """F4b: a refused read is an error, not an empty answer."""
+
+    def refuse(request: Any, timeout: int) -> Any:
+        raise urllib.error.HTTPError(request.full_url, 403, "Forbidden", Message(), None)
+
+    monkeypatch.setattr(
+        check.subprocess, "run", lambda c, **_: subprocess.CompletedProcess(c, 0, stdout="tok")
+    )
+    monkeypatch.setattr(check.urllib.request, "urlopen", refuse)
+
+    with pytest.raises(urllib.error.HTTPError):
+        check._azure_get("https://management.azure.com/x")
+
+
+def test_azure_get_raises_when_the_cli_fails(monkeypatch) -> None:
+    """F4: a sign-in failure or a refused read fails the run."""
+
+    def run(command: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        assert kwargs.get("check") is True
+        raise subprocess.CalledProcessError(1, command)
+
+    monkeypatch.setattr(check.subprocess, "run", run)
+
+    with pytest.raises(subprocess.CalledProcessError):
+        check._azure_get("https://management.azure.com/x")
 
 
 # ---------------------------------------------------------------------------
@@ -243,48 +388,41 @@ def test_fetch_raises_on_other_api_errors() -> None:
 
 
 @pytest.fixture
-def _pinned_bicep(tmp_path: Path):
-    def write(pin: str) -> Path:
+def _run_main(tmp_path: Path, monkeypatch):
+    def run(pin: str, *, today: date = _TODAY, extra: tuple[str, ...] = ()) -> int:
         path = tmp_path / "main.bicep"
         path.write_text(_bicep(f"param abstractionModel string = '{pin}'"), encoding="utf-8")
-        return path
+        monkeypatch.setattr(check, "_azure_get", lambda _u: {"value": [_NEW_ENTRY, _OLD_ENTRY]})
+        monkeypatch.setattr(check, "_today", lambda: today)
+        coordinates = extra or ("--subscription", "sub-1", "--location", "eastus2")
+        return check.main(["--bicep", str(path), *coordinates])
 
-    return write
+    return run
 
 
-def test_main_exits_zero_when_current(monkeypatch, _pinned_bicep) -> None:
+def test_main_exits_zero_when_current(_run_main) -> None:
     """M1 (control): a current pin exits 0."""
-    monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key")
-    monkeypatch.setattr(check, "_client", lambda: _FakeClient({CURRENT_HAIKU: _NEW_HAIKU}, _LISTED))
-
-    assert check.main(["--bicep", str(_pinned_bicep(CURRENT_HAIKU))]) == 0
+    assert _run_main(CURRENT_HAIKU) == 0
 
 
-def test_main_exits_one_when_stale(monkeypatch, _pinned_bicep) -> None:
-    """M2: an older pin exits 1."""
-    monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key")
-    monkeypatch.setattr(
-        check, "_client", lambda: _FakeClient({"claude-haiku-4-5": _OLD_HAIKU}, _LISTED)
-    )
-
-    assert check.main(["--bicep", str(_pinned_bicep("claude-haiku-4-5"))]) == 1
+def test_main_exits_one_for_each_condition(_run_main) -> None:
+    """M2: an older, an unoffered and a retiring pin each exit 1."""
+    assert _run_main("claude-haiku-4-5") == 1
+    assert _run_main("claude-haiku-3-0") == 1
+    assert _run_main(CURRENT_HAIKU, today=date(2027, 9, 1)) == 1
 
 
-def test_main_exits_one_when_unresolvable(monkeypatch, _pinned_bicep) -> None:
-    """M3: a pin the API does not resolve exits 1."""
-    monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key")
-    monkeypatch.setattr(check, "_client", lambda: _FakeClient({}, _LISTED))
-
-    assert check.main(["--bicep", str(_pinned_bicep("claude-haiku-3-0"))]) == 1
-
-
-def test_main_refuses_to_run_without_a_key(monkeypatch, _pinned_bicep) -> None:
-    """M4: no credential fails the run; it never skips to green."""
-    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
-    monkeypatch.setattr(check, "_client", lambda: _FakeClient({CURRENT_HAIKU: _NEW_HAIKU}, _LISTED))
-
-    with pytest.raises(RuntimeError, match="ANTHROPIC_API_KEY"):
-        check.main(["--bicep", str(_pinned_bicep(CURRENT_HAIKU))])
+@pytest.mark.parametrize(
+    "coordinates",
+    [("--subscription", "", "--location", "eastus2"), ("--subscription", "s", "--location", "")],
+    ids=["subscription", "location"],
+)
+def test_main_refuses_an_empty_coordinate(_run_main, coordinates: tuple[str, ...]) -> None:
+    """M3: an unset workflow variable arrives as an empty string; the run fails
+    rather than querying something else."""
+    with pytest.raises(SystemExit) as caught:
+        _run_main(CURRENT_HAIKU, extra=coordinates)
+    assert caught.value.code == 2
 
 
 # ---------------------------------------------------------------------------
@@ -306,7 +444,7 @@ def _on_block(workflow: dict) -> dict:
 
 def test_workflow_runs_on_schedule_and_dispatch_only() -> None:
     """W1: a daily schedule plus manual dispatch, and never on pull requests,
-    where it would need the secret and could collide with a required check."""
+    which cannot use the environment and could collide with a required check."""
     on = _on_block(_workflow())
 
     assert "workflow_dispatch" in on
@@ -316,33 +454,50 @@ def test_workflow_runs_on_schedule_and_dispatch_only() -> None:
 
 
 def test_workflow_least_privilege_permissions() -> None:
-    """W2: the check reads and reports; divergence is a failing run."""
-    perms = _workflow().get("permissions") or {}
-
-    assert perms == {"contents": "read"}
-
-
-def test_workflow_binds_the_secret_only_on_the_check_step() -> None:
-    """W3: the credential reaches exactly the step that runs the check.
-
-    Read from the parsed workflow rather than its text, so a header comment
-    naming the secret cannot keep this green after the binding is removed.
-    """
+    """W2: only the job that signs in may mint a federated token."""
     workflow = _workflow()
-    assert SECRET_NAME not in str(workflow.get("env") or {})
 
-    check_steps = []
-    for job in (workflow.get("jobs") or {}).values():
-        assert SECRET_NAME not in str(job.get("env") or {}), "secret must not be job-wide"
-        for step in job.get("steps") or []:
-            if "scripts.check_abstraction_model" in (step.get("run") or ""):
-                check_steps.append(step)
-            else:
-                assert SECRET_NAME not in str(step), "secret must reach only the check step"
+    assert workflow.get("permissions") == {"contents": "read"}
+    assert workflow["jobs"]["compare"]["permissions"] == {"contents": "read", "id-token": "write"}
+    assert "permissions" not in workflow["jobs"]["versions"]
 
-    assert len(check_steps) == 1, "workflow must invoke the check module once"
-    env = check_steps[0].get("env") or {}
-    assert f"secrets.{SECRET_NAME}" in env.get("ANTHROPIC_API_KEY", "")
+
+def test_workflow_signs_in_as_the_catalog_identity_without_a_secret() -> None:
+    """W3: the job binds the catalog environment, never a tenant's, and signs in
+    before the check runs. No stored secret is read."""
+    workflow = _workflow()
+    job = workflow["jobs"]["compare"]
+    assert job["environment"] == CATALOG_ENVIRONMENT
+    assert "secrets." not in str(workflow)
+
+    steps = job["steps"]
+    login = [i for i, s in enumerate(steps) if str(s.get("uses", "")).startswith("azure/login@")]
+    runs = [i for i, s in enumerate(steps) if "scripts.check_abstraction_model" in s.get("run", "")]
+    assert len(login) == 1 and len(runs) == 1
+    assert login[0] < runs[0]
+    assert steps[login[0]]["with"] == {
+        "client-id": "${{ vars.AZURE_CLIENT_ID }}",
+        "tenant-id": "${{ vars.AZURE_TENANT_ID }}",
+        "allow-no-subscriptions": True,
+    }
+    assert steps[runs[0]]["env"] == {
+        "CATALOG_SUBSCRIPTION_ID": "${{ vars.AZURE_SUBSCRIPTION_ID }}",
+        "CATALOG_LOCATION": "${{ vars.LOCATION }}",
+    }
+
+
+def test_workflow_cannot_pass_without_the_check() -> None:
+    """W4: nothing swallows the check's exit status or skips it."""
+    job = _workflow()["jobs"]["compare"]
+    runs = [s["run"] for s in job["steps"] if "scripts.check_abstraction_model" in s.get("run", "")]
+
+    assert [" ".join(r.split()) for r in runs] == [
+        ".venv/bin/python -m scripts.check_abstraction_model "
+        '--subscription "$CATALOG_SUBSCRIPTION_ID" --location "$CATALOG_LOCATION"'
+    ]
+    for part in (job, *job["steps"]):
+        assert "continue-on-error" not in part
+        assert "if" not in part
 
 
 # ---------------------------------------------------------------------------
@@ -350,11 +505,13 @@ def test_workflow_binds_the_secret_only_on_the_check_step() -> None:
 # ---------------------------------------------------------------------------
 
 
-def test_deployment_guide_names_the_check_and_the_secret() -> None:
+def test_deployment_guide_names_the_check_and_its_identity() -> None:
     """P1: the next person bumping the pin can see what verifies it and what
     it needs."""
     text = DEPLOYMENT_DOC.read_text(encoding="utf-8")
 
     assert WORKFLOW.name in text
-    assert SECRET_NAME in text
+    assert "deploy/bootstrap/model-catalog-identity.sh" in text
+    assert f"`{CATALOG_ENVIRONMENT}`" in text
     assert "abstractionModel" in text
+    assert "ANTHROPIC_MODELS_API_KEY" not in text
