@@ -96,7 +96,7 @@ held_assignments() {
   local rows attempt=1
   while :; do
     rows="$(assignments)" || return 1
-    if { [ -n "$rows" ] && ! printf '%s\n' "$rows" | grep -q '^/'; } || [ "$attempt" -ge "$ATTEMPTS" ]; then
+    if { [ -n "$rows" ] && ! grep -q '^/' <<<"$rows"; } || [ "$attempt" -ge "$ATTEMPTS" ]; then
       printf '%s' "$rows"
       return 0
     fi

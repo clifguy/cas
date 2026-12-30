@@ -53,9 +53,9 @@ def emit(*lines):
         print(line)
 
 
-def lagging(rows):
-    if rows and state["lag"]:
-        state["lag"] -= 1
+def lagging(rows, counter="lag"):
+    if rows and state[counter]:
+        state[counter] -= 1
         json.dump(state, open(path, "w"))
         return []
     return rows
@@ -128,7 +128,7 @@ elif verb == "role assignment list":
         json.dump(state, open(path, "w"))
         emit(*("/defs/r|" + row.split("|")[1] for row in state["assignments"]))
     else:
-        emit(*lagging(state["assignments"]))
+        emit(*lagging(lagging(state["assignments"]), "assignment_lag"))
 elif verb == "role assignment create":
     if state["assign_failures"]:
         state["assign_failures"] -= 1
@@ -151,6 +151,7 @@ _EMPTY: Final[dict[str, Any]] = {
     "assignments": [],
     "writes": [],
     "lag": 0,
+    "assignment_lag": 0,
     "unresolved": 0,
     "assign_failures": 0,
 }
@@ -227,6 +228,14 @@ def test_first_run_survives_directory_lag(tmp_path: Path) -> None:
 
     assert result.returncode == 0, result.stderr
     assert after["assignments"] == [f"{_ROLE}|{_SCOPE}"]
+
+
+def test_a_new_assignment_that_lists_late_is_read_again(tmp_path: Path) -> None:
+    result, after = _run(tmp_path, {**copy.deepcopy(_EMPTY), "assignment_lag": 2})
+
+    assert result.returncode == 0, result.stderr
+    assert after["assignment_lag"] == 0
+    assert [c["subject"] for c in after["credentials"]] == [_SUBJECT]
 
 
 def test_rerun_survives_a_listing_that_omits_what_exists(tmp_path: Path) -> None:

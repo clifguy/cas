@@ -80,7 +80,7 @@ jobs:
       # The identity holds no right to read the subscription itself, so the
       # sign-in must not require one to be listed; the check names it instead, and
       # reads the catalog with a bare token rather than `az rest`, which would.
-      - uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
+      - uses: azure/login@dd104cccd42cbd608de2c6d3d0c5822097a29b4e # v3.1.1
         with:
           client-id: ${{ vars.AZURE_CLIENT_ID }}
           tenant-id: ${{ vars.AZURE_TENANT_ID }}
