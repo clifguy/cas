@@ -218,10 +218,10 @@ input is excluded, never silently clipped. Every selected duplicate retains all
 established passage associations within the existing association bounds.
 
 A document type with `split_paragraphs` set stores each paragraph as a passage of its
-own, the heading line included. A paragraph ends at a blank line, or where the Word or
-PowerPoint adapter reports that one starts (a table is one paragraph); PDF and recognized
-text mark none, though a blank line stands between the pages of a PDF, the rows of a CSV
-file and the records of a JSON list. Blank text stays with the paragraph before it, so a
+own, the heading line included. A paragraph ends at a blank line, or where the Word,
+PowerPoint or image adapter reports that one starts (a table is one paragraph). PDF text
+marks none, though a blank line stands between its pages, as it does between the rows of
+a CSV file and the records of other data files. Blank text stays with the paragraph before it, so a
 section still rejoins exactly, and a paragraph over the model's input limit is divided
 as a section is. A section whose heading path leaves under a quarter of that limit is
 not split. The selection identity then carries `split_paragraphs: true`, and carries

@@ -45,11 +45,14 @@ What counts as a paragraph depends on the format:
 - **Word and PowerPoint:** each paragraph counts, list items included, and a table is
   one. A slide without a title takes a short first text box as its heading, and that box
   stays one passage.
-- **Data files:** each row of a CSV or TSV file, and each record of a JSON list, becomes a
-  passage. A value that contains a blank line is cut there.
-- **PDF and scanned images:** the text SAGE reads has line ends but no paragraph marks.
-  A PDF is cut where a page ends, even in mid-sentence, and little else is split, so the
-  setting does not help these files.
+- **Images:** each paragraph that text recognition finds counts.
+- **Data files:** each row of a CSV or TSV file becomes a passage, and so does each
+  record or top-level group of a JSON, JSON Lines, YAML or TOML file. XML is split the
+  same way only where its elements stand on lines of their own. A value that contains a
+  blank line is cut there.
+- **PDF:** the text SAGE reads has line ends but no paragraph marks. It is cut where a
+  page ends, even in mid-sentence, and little else is split, so the setting does not
+  help these files. Scanned PDFs are the same.
 - **Excel:** passages are not affected.
 
 What it costs and changes:

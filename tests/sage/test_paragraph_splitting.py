@@ -33,6 +33,7 @@ from sage.services.retrieval import RetrievalService
 from sage.services.selective_embedding import paragraphs_were_split, select_passages
 from sage.source_adapters.base import HeadingNode, ProjectedPassage, ProjectionResult
 from sage.source_adapters.docx_adapter import DocxAdapter
+from sage.source_adapters.image_adapter import ImageAdapter
 from sage.source_adapters.markdown_adapter import MarkdownAdapter
 from sage.source_adapters.pdf_adapter import PdfAdapter
 from sage.source_adapters.pptx_adapter import PptxAdapter
@@ -43,6 +44,7 @@ from scripts.reindex_chunks_with_heading_context import reindex_with_services
 from tests.helpers.pipeline_wait import await_pipeline_idle
 from tests.helpers.writer_schedules import Seam
 from tests.sage.test_embedding_resend import _recording
+from tests.sage.test_image_adapter import _TSV_HEADER, _png, _stub_ocr
 from tests.sage.test_processing_allowance import (
     COMPLETE,
     _assert_refused_untouched,
@@ -233,6 +235,38 @@ async def test_each_row_of_a_data_file_is_a_passage(tmp_path):
     (tmp_path / "a.csv").write_text('bird,call\nWren,trill\nGull,"loud\n\ngrey"\n')
     split = await _projected(StructuredDataAdapter(), tmp_path / "a.csv")
     assert [text.strip() for text in split[-3:]] == ["Wren,trill", 'Gull,"loud', 'grey"']
+
+
+@pytest.mark.parametrize(
+    ("name", "text", "last"),
+    [
+        ("a.json", '[{"a": 1}, {"a": 2}]', '{\n    "a": 2\n  }\n]'),
+        ("a.jsonl", '{"a":1}\n{"a":2}\n', '{"a":2}'),
+        ("a.yaml", "a:\n  x: 1\nb:\n  x: 2\n", "b:\n  x: 2"),
+        ("a.toml", "[a]\nx = 1\n[b]\nx = 2\n", "[b]\nx = 2"),
+        ("a.xml", "<r>\n<i><n>1</n></i>\n<i><n>2</n></i>\n</r>", "<i><n>2</n></i>\n</r>"),
+    ],
+)
+async def test_each_record_of_a_data_file_is_a_passage(tmp_path, name, text, last):
+    (tmp_path / name).write_text(text)
+    split = await _projected(StructuredDataAdapter(), tmp_path / name)
+    assert len(split) == 2 and split[-1].strip() == last
+
+
+async def test_each_paragraph_recognized_in_an_image_is_a_passage(tmp_path, monkeypatch):
+    words = [
+        (1, 1, 1, "We"),
+        (1, 1, 1, "sailed."),
+        (1, 1, 2, "Far."),
+        (1, 2, 1, "Rang."),
+        (2, 1, 1, "Slept."),
+    ]
+    rows = [f"5\t1\t{b}\t{p}\t{line}\t1\t0\t0\t9\t9\t90\t{word}" for b, p, line, word in words]
+    _stub_ocr(monkeypatch, tsv=_TSV_HEADER + "\n".join(rows) + "\n")
+    assert await _projected(ImageAdapter(), _png(tmp_path / "a.png")) == [
+        *("# Text block 1\n\n", "We sailed.\nFar.\n", "Rang."),
+        *("# Text block 2\n\n", "Slept."),
+    ]
 
 
 async def test_a_pdf_is_split_where_a_page_ends(tmp_path):

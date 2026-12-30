@@ -3885,7 +3885,7 @@ are drawn with Pillow at test time.
 **Category:** projection
 **Precondition:** A hand-written TSV with block 1 (two lines, three words), block 2 (one word), structural rows of confidence -1 with empty text, a word whose text is only whitespace, and a word-level row with text "ghost" and confidence -1.
 
-**Expected:** Two passages. Block 1 reads "alpha beta\ngamma" exactly, and block 2 reads "delta". The empty, whitespace and confidence -1 rows contribute nothing.
+**Expected:** Two blocks of one paragraph each. Block 1 reads "alpha beta\ngamma" exactly, and block 2 reads "delta". The empty, whitespace and confidence -1 rows contribute nothing.
 
 **Rationale:** Pins the grouping without the binary, so CI covers it.
 
