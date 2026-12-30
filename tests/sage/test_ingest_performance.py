@@ -1,12 +1,15 @@
 """Causal checks for bounded stage accounting across asynchronous workers."""
 
+import ast
 import asyncio
 import json
 import logging
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 
 import pytest
 
+import sage
 from sage.instrumentation.performance import current_trace, offload, scope, span
 
 
@@ -147,8 +150,42 @@ def test_cardinality_is_bounded(caplog):
             with span(str(i)):
                 pass
     [row] = records(caplog)
-    assert len(row["stages"]) <= 33
-    assert len(row["counts"]) <= 33
+    assert len(row["stages"]) == 65
+    assert len(row["counts"]) == 65
+
+
+def _recorded_stage_names():
+    """Every stage name written at a timing call in the package."""
+    root = Path(sage.__file__).parent
+    names = set()
+    for path in root.rglob("*.py"):
+        if path == root / "instrumentation" / "performance.py":
+            continue
+        for call in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+            if not isinstance(call, ast.Call):
+                continue
+            called = getattr(call.func, "id", getattr(call.func, "attr", None))
+            if called in ("span", "observe_operation", "observe"):
+                names.add(ast.literal_eval(call.args[0]))
+            elif called == "offload":
+                label = ast.literal_eval(call.args[1])
+                names |= {f"{label}.queue", f"{label}.execute"}
+            elif called == "observed_context":
+                names |= {ast.literal_eval(name) for name in call.args[1:4]}
+    return names | {"pipeline.queue"}
+
+
+def test_no_recorded_stage_falls_into_the_overflow(caplog):
+    """One record can name every stage, whichever of them an operation reaches."""
+    names = _recorded_stage_names()
+    assert {"store.read_back", "projection.execute", "graph.commit", "abstraction"} <= names
+    caplog.set_level(logging.INFO, logger="sage.ingestion.performance")
+    with scope("vault", "doc", "ingest"):
+        for name in names:
+            with span(name):
+                pass
+    [row] = records(caplog)
+    assert row["stages"].keys() == names
 
 
 @pytest.mark.parametrize("hook_name", ["tokenize", "preprocess"])

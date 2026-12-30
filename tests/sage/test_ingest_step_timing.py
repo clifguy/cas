@@ -62,7 +62,7 @@ async def test_fresh_ingest_times_each_store_step_once(
 async def test_only_an_unclaimed_file_under_the_name_is_hashed(
     ingestion_service, tmp_vault_dir, monkeypatch, caplog, claimed
 ):
-    """A name a document's record holds is passed over without reading its file."""
+    """A name held by the record of a document of different bytes is passed over unread."""
     fake = select_vault_source_binding(monkeypatch, "document_store")
     if claimed:
         await _ingest(ingestion_service, tmp_vault_dir / "one" / "same.md", "# One\n\nFirst.")

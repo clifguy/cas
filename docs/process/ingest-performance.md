@@ -74,11 +74,12 @@ are bounded observations, not a retained per-passage histogram. Missing values a
 unknown. Provider input/output usage is recorded when returned. Server-side prefill,
 decode and SDK-internal retry counts are not inferred from request wall time.
 
-Each operation retains at most 32 named stage/count/range keys plus an overflow
-bucket, rather than a record per passage. No text, paths, exception messages or
-credentials are included. A cancelled request's summary waits for already-submitted
-worker work to drain; its outcome remains cancelled. The existing timing setting
-can disable these observations. Measure enabled/disabled overhead before accepting
+Each operation retains at most 64 named stage/count/range keys plus an overflow
+bucket, rather than a record per passage. The limit is kept above the number of
+stage names in the code, so no stage falls into the overflow. No text, paths,
+exception messages or credentials are included. A cancelled request's summary waits
+for already-submitted worker work to drain; its outcome remains cancelled. The
+existing timing setting can disable these observations. Measure enabled/disabled overhead before accepting
 Azure throughput results. Normal console-log retention/ingestion charges still apply.
 
 ## Model-call benchmark

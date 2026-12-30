@@ -26,7 +26,8 @@ _LOG = logging.getLogger("sage.ingestion.performance")
 _TRACE: contextvars.ContextVar[Trace | None] = contextvars.ContextVar(
     "performance_trace", default=None
 )
-_MAX_KEYS = 32
+# Holds every stage name the code can record, so that none of them reaches ``other``.
+_MAX_KEYS = 64
 _T = TypeVar("_T")
 
 
