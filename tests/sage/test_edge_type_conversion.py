@@ -1,7 +1,6 @@
 """Postgres startup and reproject coverage for CAS-ADR-063."""
 
 import asyncio
-import json
 import sys
 from pathlib import Path
 
@@ -106,9 +105,11 @@ async def test_startup_skips_a_schema_without_edge_keys(connection, config, tmp_
     async with serving(tmp_path) as client:
         response = await client.get("/sage_vaults")
         assert response.status_code == 200
-        assert LEGACY not in json.dumps(response.json())
+        listing = response.json()
+        assert LEGACY not in {vault["id"] for vault in listing["vaults"]}
+        assert listing["unavailable_vaults"] == [{"id": LEGACY, "reason": "storage_outdated"}]
     assert any(
-        LEGACY in record.message and "missing required edge keys" in record.message
+        LEGACY in record.message and "missing required tables or edge keys" in record.message
         for record in caplog.records
     )
     before = await durable_snapshot(connection)

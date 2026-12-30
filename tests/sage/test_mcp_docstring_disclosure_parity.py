@@ -557,7 +557,7 @@ UNENROLLED_PAIRS: Final[dict[tuple[str, str], Pin]] = {
     ("sage_core", "ingest_document"): Pin(12, 1),
     # doc_only fell from 3 as the paging paragraph landed on both sides.
     ("sage_core", "list_pending_metadata"): Pin(7, 2),
-    ("sage_core", "list_vaults"): Pin(4, 5),
+    ("sage_core", "list_vaults"): Pin(3, 5),
     # spec_only fell from 7 as the docstring gained the vault_not_found detail
     # its operation already declares.
     # Both counts fell as the backfill narrative was condensed to the budget
@@ -627,7 +627,7 @@ UNENROLLED_PAIRS: Final[dict[tuple[str, str], Pin]] = {
     # Both counts fell again once the per-item and per-argument rules moved
     # into the published parameter descriptions, which the whole-docstring
     # side credits, in the wording the operation already used.
-    ("cas_app", "bulk_ingest_document"): Pin(9, 8),
+    ("cas_app", "bulk_ingest_document"): Pin(9, 7),
     ("cas_app", "list_directory"): Pin(6, 9),
 }
 

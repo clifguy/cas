@@ -13,7 +13,7 @@ the two answer alike.
 """
 
 import logging
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from typing import Annotated, Any, Literal
 
 from mcp.server.fastmcp import FastMCP
@@ -799,7 +799,7 @@ def _carries_undeclared_key(model: type[BaseModel], item: object) -> bool:
 
 def register_sage_tools(
     mcp: FastMCP,
-    get_vault: Callable[[str], SAGEServices],
+    get_vault: Callable[[str], Awaitable[SAGEServices]],
     serialize: Callable[[object], dict],
     error_response: Callable[[SAGEError | ValueError], dict],
     get_vault_registry_service: Callable[[], VaultRegistryService],
@@ -864,17 +864,17 @@ def register_sage_tools(
 
         Stages 2-3 run in the background; a requested supersede runs
         synchronously, so the version chain is complete on return. The
-        document can at once be read, patched, linked and superseded;
+        document can at once be read, patched, linked or superseded;
         only passage search and the abstract wait.
-        Wait for a terminal ``pipeline_status`` if the next step needs
+        Wait for a terminal ``pipeline_status`` if a next step needs
         it, else once per batch, bounded: ``abstraction_complete``,
         ``abstraction_skipped``, ``failed`` (sets ``pipeline_error``) or
-        ``abstraction_interrupted`` (resumes after an edit, else at restart).
+        ``abstraction_interrupted`` (resumes on an edit or restart).
 
         Metadata is caller-authoritative.
 
         Error modes:
-        - ``vault_not_found`` (404)
+        - ``vault_not_found`` (404), ``vault_unavailable`` (503)
         - 400: ``invalid_vault_id``, ``invalid_document_id``,
           ``invalid_document_date``, ``invalid_sha256``, ``misplaced_metadata``,
           ``misplaced_top_level_field``, ``undeclared_key``, ``invalid_doc_type``,
@@ -921,7 +921,7 @@ def register_sage_tools(
                 document_id = _DOCUMENT_ID_ADAPTER.validate_python(document_id)
             if sha256 is not None:
                 sha256 = _SHA256_ADAPTER.validate_python(sha256)
-            v = get_vault(vault_id)
+            v = await get_vault(vault_id)
 
             def _build_request(resolved_source: str) -> IngestRequest:
                 # The model is named to the envelope, as the HTTP handler names
@@ -1009,13 +1009,13 @@ def register_sage_tools(
 
         Error modes:
         - ``invalid_vault_id`` (400)
-        - ``vault_not_found`` (404)
+        - ``vault_not_found`` (404), ``vault_unavailable`` (503)
         - ``adapter_not_found`` (400): no source adapter is registered for
           ``source_type``.
         """
         try:
             vault_id = _VAULT_ID_ADAPTER.validate_python(vault_id)
-            v = get_vault(vault_id)
+            v = await get_vault(vault_id)
             source_type_enum = SourceType(source_type)
             response = v.ingestion_service.parse_filename(filename, source_type_enum)
             return serialize(response)
@@ -1074,7 +1074,7 @@ def register_sage_tools(
 
         Error modes (store codes only for bytes):
         - ``invalid_vault_id`` (400)
-        - ``vault_not_found`` (404)
+        - ``vault_not_found`` (404), ``vault_unavailable`` (503)
         - ``invalid_document_id`` (400)
         - ``document_not_found`` (404): no document with that id.
         - ``content_file_missing`` (404): the vault-local file is absent.
@@ -1107,7 +1107,7 @@ def register_sage_tools(
                 )
             resolved_document_id = document_id if document_id is not None else doc_id
             vault_id = _VAULT_ID_ADAPTER.validate_python(vault_id)
-            v = get_vault(vault_id)
+            v = await get_vault(vault_id)
             response = await v.documents_service.get_document_with_content(
                 resolved_document_id, include_content, write_to_path
             )
@@ -1165,7 +1165,7 @@ def register_sage_tools(
 
         Error modes:
         - ``invalid_vault_id`` (400)
-        - ``vault_not_found`` (404)
+        - ``vault_not_found`` (404), ``vault_unavailable`` (503)
         - ``undeclared_key`` (400): ``detail.parameter`` locates the object
         - ``invalid_document_id`` (400)
         - ``invalid_sha256`` (400)
@@ -1179,7 +1179,7 @@ def register_sage_tools(
             # ``response_mode`` ValueError from Pydantic enum validation
             # rides this same up-front rejection path.
             validated_items = _validated_items(BATCH_ITEM_MODELS["update_lifecycles"], items)
-            v = get_vault(vault_id)
+            v = await get_vault(vault_id)
             request = BulkLifecycleRequest(
                 agent=agent,
                 items=validated_items,
@@ -1201,7 +1201,7 @@ def register_sage_tools(
         dry_run: model_param(bool, BulkLinkRequest, "dry_run") = False,
         agent: model_param(str | None, BulkLinkRequest, "agent") = None,
     ) -> dict:
-        """Create typed edges between documents in the graph.
+        """Create typed edges between documents.
 
         ``items=[{...}]`` is the single-edge form; this is the sole MCP entry
         point for edge creation. Dispatch is idempotent: a duplicate
@@ -1217,7 +1217,7 @@ def register_sage_tools(
         created;** ``verify_preconditions`` evaluates it. With no
         configuration the dependency-satisfying set is the engine default,
         ``active`` and ``completed``, so a target that is still open
-        satisfies the dependency: ``depends_on`` means the target exists and
+        satisfies it: ``depends_on`` means the target exists and
         is live, not that it is finished. A vault opts a base state out by
         declaring ``satisfies_dependency: false`` on it in its lifecycle
         configuration, and opts a domain state in with
@@ -1239,7 +1239,7 @@ def register_sage_tools(
         - 409: ``retired_edge_type``, ``supersession_cycle``
 
         Error modes:
-        - ``vault_not_found`` (404)
+        - ``vault_not_found`` (404), ``vault_unavailable`` (503)
         - 400: ``invalid_vault_id``, ``undeclared_key``, ``invalid_sha256``,
           ``invalid_document_id``, ``invalid_edge_id``
         - ``invalid_parameter`` (422): a malformed item or ``response_mode``
@@ -1253,7 +1253,7 @@ def register_sage_tools(
             # ``response_mode`` ValueError from Pydantic enum validation
             # rides this same up-front rejection path.
             validated_items = _validated_items(BATCH_ITEM_MODELS["create_edges"], items)
-            v = get_vault(vault_id)
+            v = await get_vault(vault_id)
             request = BulkLinkRequest(
                 agent=agent,
                 items=validated_items,
@@ -1314,7 +1314,7 @@ def register_sage_tools(
 
         Error modes:
         - ``invalid_vault_id`` (400)
-        - ``vault_not_found`` (404)
+        - ``vault_not_found`` (404), ``vault_unavailable`` (503)
         - 400: ``legacy_form``, ``invalid_document_id``, ``invalid_document_date``
         - ``undeclared_key`` (400): ``lifecycle_status`` is set with ``update_lifecycles``
         - ``invalid_parameter`` (422): a malformed item or ``response_mode``
@@ -1338,7 +1338,7 @@ def register_sage_tools(
             # ``response_mode`` ValueError from Pydantic enum validation
             # rides this same up-front rejection path.
             validated_items = _validated_items(BATCH_ITEM_MODELS["update_metadata"], items)
-            v = get_vault(vault_id)
+            v = await get_vault(vault_id)
             request = BulkMetadataRequest(
                 agent=agent,
                 items=validated_items,
@@ -1386,14 +1386,14 @@ def register_sage_tools(
 
         Error modes:
         - ``invalid_vault_id`` (400)
-        - ``vault_not_found`` (404)
+        - ``vault_not_found`` (404), ``vault_unavailable`` (503)
         - ``invalid_edge_id`` (400)
         - ``edge_not_found`` (404): raised on a dry run too
         """
         try:
             vault_id = _VAULT_ID_ADAPTER.validate_python(vault_id)
             edge_id = _EDGE_ID_ADAPTER.validate_python(edge_id)
-            v = get_vault(vault_id)
+            v = await get_vault(vault_id)
             result = await v.graph_ops_service.unlink(edge_id, dry_run=dry_run)
             return serialize(result)
         except (SAGEError, ValueError) as e:
@@ -1446,14 +1446,14 @@ def register_sage_tools(
 
         Error modes:
         - ``invalid_vault_id`` (400)
-        - ``vault_not_found`` (404)
+        - ``vault_not_found`` (404), ``vault_unavailable`` (503)
         - ``invalid_document_id`` (400)
         - ``document_not_found`` (404)
         """
         try:
             vault_id = _VAULT_ID_ADAPTER.validate_python(vault_id)
             document_id = _DOCUMENT_ID_ADAPTER.validate_python(document_id)
-            v = get_vault(vault_id)
+            v = await get_vault(vault_id)
             result = await v.graph_ops_service.check_preconditions(document_id)
             return serialize(result)
         except (SAGEError, ValueError) as e:
@@ -1522,7 +1522,7 @@ def register_sage_tools(
 
         Error modes:
         - ``invalid_vault_id`` (400)
-        - ``vault_not_found`` (404)
+        - ``vault_not_found`` (404), ``vault_unavailable`` (503)
         - ``invalid_document_id`` (400)
         - ``undeclared_edge_type`` (400)
         - ``tbd_policy_edge`` (400)
@@ -1553,7 +1553,7 @@ def register_sage_tools(
                 )
             resolved_start_id = start_id if start_id is not None else document_id
             vault_id = _VAULT_ID_ADAPTER.validate_python(vault_id)
-            v = get_vault(vault_id)
+            v = await get_vault(vault_id)
             request = TraverseRequest(
                 start_id=resolved_start_id,
                 edge_type=edge_type,
@@ -1626,7 +1626,7 @@ def register_sage_tools(
 
         Error modes:
         - ``invalid_vault_id`` (400)
-        - ``vault_not_found`` (404)
+        - ``vault_not_found`` (404), ``vault_unavailable`` (503)
         - ``invalid_document_id`` (400)
         - ``document_not_found`` (404)
         - ``undeclared_edge_type`` (400)
@@ -1649,7 +1649,7 @@ def register_sage_tools(
                 )
             resolved_document_id = document_id if document_id is not None else doc_id
             vault_id = _VAULT_ID_ADAPTER.validate_python(vault_id)
-            v = get_vault(vault_id)
+            v = await get_vault(vault_id)
             request = ChainRequest(
                 document_id=resolved_document_id,
                 edge_type=edge_type,
@@ -1701,7 +1701,7 @@ def register_sage_tools(
         target_id: _SEARCH_TRIPWIRE = None,
         edge_type: _SEARCH_TRIPWIRE = None,
     ) -> dict:
-        """Search documents, edges, or facets.
+        """Search documents, edges or facets.
 
         `processing_coverage`: scope/generation, not outcome; unknown is not full.
         `abstraction_quality`: class-limited; absent/unknown isn't screened.
@@ -1711,9 +1711,9 @@ def register_sage_tools(
         Modes (for the default ``target="documents"``):
             semantic: Vector + optional BM25 fusion. Requires query.
             keyword: BM25-only. Requires query; ``query`` gives the syntax.
-            catalog: Filter-only canonical vault-document listing. Metadata only, paged
+            catalog: Filter-only canonical document listing. Metadata only, paged
                 by limit + offset; ``limit=0`` returns ``total_available`` alone.
-            deterministic: Exact heading-path extraction. Requires
+            deterministic: Exact extraction. Requires
                 document_id + heading_path.
 
         Edge enumeration:
@@ -1738,7 +1738,7 @@ def register_sage_tools(
 
         Error modes:
         - ``invalid_vault_id`` (400)
-        - ``vault_not_found`` (404)
+        - ``vault_not_found`` (404), ``vault_unavailable`` (503)
         - ``misplaced_filters`` (400)
         - ``invalid_mode`` (400)
         - ``unknown_filter_key`` (400)
@@ -1776,7 +1776,7 @@ def register_sage_tools(
             vault_id = _VAULT_ID_ADAPTER.validate_python(vault_id)
             if document_id is not None:
                 document_id = _DOCUMENT_ID_ADAPTER.validate_python(document_id)
-            v = get_vault(vault_id)
+            v = await get_vault(vault_id)
             # Pass the raw dict so DiscoverRequest performs the
             # nested RetrievalFilters validation. This keeps the
             # ValidationError loc prefixed with ``("filters", ...)``, which
@@ -1866,7 +1866,7 @@ def register_sage_tools(
 
         Error modes:
         - ``invalid_vault_id`` (400)
-        - ``vault_not_found`` (404)
+        - ``vault_not_found`` (404), ``vault_unavailable`` (503)
         - ``invalid_document_id`` (400)
         - ``document_not_found`` (404)
         - ``no_projection`` (404)
@@ -1892,7 +1892,7 @@ def register_sage_tools(
                 )
             resolved_document_id = document_id if document_id is not None else doc_id
             vault_id = _VAULT_ID_ADAPTER.validate_python(vault_id)
-            v = get_vault(vault_id)
+            v = await get_vault(vault_id)
             response = await v.utilities_service.read_projection(
                 resolved_document_id, write_to_path=write_to_path, delivery=delivery
             )
@@ -1944,7 +1944,7 @@ def register_sage_tools(
 
         Error modes:
         - ``invalid_vault_id`` (400)
-        - ``vault_not_found`` (404)
+        - ``vault_not_found`` (404), ``vault_unavailable`` (503)
         - ``invalid_document_id`` (400)
         """
         try:
@@ -1965,7 +1965,7 @@ def register_sage_tools(
                 )
             resolved_document_id = document_id if document_id is not None else doc_id
             vault_id = _VAULT_ID_ADAPTER.validate_python(vault_id)
-            v = get_vault(vault_id)
+            v = await get_vault(vault_id)
             response = await v.utilities_service.read_section(resolved_document_id, heading_path)
             return serialize(response)
         except (SAGEError, ValueError) as e:
@@ -2004,7 +2004,7 @@ def register_sage_tools(
 
         Error modes:
         - ``invalid_vault_id`` (400)
-        - ``vault_not_found`` (404)
+        - ``vault_not_found`` (404), ``vault_unavailable`` (503)
         - ``invalid_document_id`` (400)
         """
         try:
@@ -2025,7 +2025,7 @@ def register_sage_tools(
                 )
             resolved_document_id = document_id if document_id is not None else doc_id
             vault_id = _VAULT_ID_ADAPTER.validate_python(vault_id)
-            v = get_vault(vault_id)
+            v = await get_vault(vault_id)
             response = await v.utilities_service.list_headings(resolved_document_id)
             return serialize(response)
         except (SAGEError, ValueError) as e:
@@ -2059,12 +2059,12 @@ def register_sage_tools(
 
         Error modes:
         - ``invalid_vault_id`` (400)
-        - ``vault_not_found`` (404)
+        - ``vault_not_found`` (404), ``vault_unavailable`` (503)
         - ``caller_filesystem_unavailable`` (501): cloud profile; nothing is touched
         """
         try:
             vault_id = _VAULT_ID_ADAPTER.validate_python(vault_id)
-            v = get_vault(vault_id)
+            v = await get_vault(vault_id)
             response = await v.utilities_service.refresh_views()
             return serialize(response)
         except (SAGEError, ValueError) as e:
@@ -2082,11 +2082,11 @@ def register_sage_tools(
 
         Error modes:
         - ``invalid_vault_id`` (400)
-        - ``vault_not_found`` (404)
+        - ``vault_not_found`` (404), ``vault_unavailable`` (503)
         """
         try:
             vault_id = _VAULT_ID_ADAPTER.validate_python(vault_id)
-            return serialize(await get_vault(vault_id).graph_ops_service.edge_types())
+            return serialize(await (await get_vault(vault_id)).graph_ops_service.edge_types())
         except (SAGEError, ValueError) as e:
             return error_response(e)
 
@@ -2102,6 +2102,10 @@ def register_sage_tools(
         of it is current; ``get_vault_stats`` gives the per-state
         breakdown for one vault. A plausible-looking vault with a count of
         zero is empty and not worth a further call.
+
+        ``unavailable_vaults`` names vaults that exist but cannot be served,
+        each with a ``reason`` code; do not create a replacement.
+        ``inventory_complete`` is false when others may exist unlisted.
         """
         try:
             listing = await get_vault_registry_service().vault_list()
@@ -2116,6 +2120,8 @@ def register_sage_tools(
                     for s in listing.vaults
                 ],
                 "count": listing.count,
+                "unavailable_vaults": [serialize(v) for v in listing.unavailable_vaults],
+                "inventory_complete": listing.inventory_complete,
                 "read_meta": serialize(listing.read_meta),
             }
         except (SAGEError, ValueError) as e:
@@ -2193,11 +2199,11 @@ def register_sage_tools(
 
         Error modes:
         - ``invalid_vault_id`` (400)
-        - ``vault_not_found`` (404)
+        - ``vault_not_found`` (404), ``vault_unavailable`` (503)
         """
         try:
             vault_id = _VAULT_ID_ADAPTER.validate_python(vault_id)
-            services = get_vault(vault_id)
+            services = await get_vault(vault_id)
             return services.vault_config_service.get_config()
         except (SAGEError, ValueError) as e:
             return error_response(e)
@@ -2232,7 +2238,7 @@ def register_sage_tools(
 
         Error modes:
         - ``invalid_vault_id`` (400)
-        - ``vault_not_found`` (404)
+        - ``vault_not_found`` (404), ``vault_unavailable`` (503)
         - ``vault_config_validation_error`` (400): invalid configuration or version
         - ``stale_vault_config`` (409): version changed
         - ``edge_type_in_use`` (409): removing a referenced type
@@ -2247,7 +2253,7 @@ def register_sage_tools(
 
         try:
             vault_id = _VAULT_ID_ADAPTER.validate_python(vault_id)
-            services = get_vault(vault_id)
+            services = await get_vault(vault_id)
             body = UpdateVaultConfigRequest(
                 vault=vault,
                 document_types=document_types,
@@ -2305,11 +2311,11 @@ def register_sage_tools(
 
         Error modes:
         - ``invalid_vault_id`` (400)
-        - ``vault_not_found`` (404)
+        - ``vault_not_found`` (404), ``vault_unavailable`` (503)
         """
         try:
             vault_id = _VAULT_ID_ADAPTER.validate_python(vault_id)
-            services = get_vault(vault_id)
+            services = await get_vault(vault_id)
             stats = await services.vault_config_service.get_stats()
             return serialize(stats)
         except (SAGEError, ValueError) as e:
@@ -2365,12 +2371,12 @@ def register_sage_tools(
         Error modes:
         - ``invalid_sha256`` (400): names the offending value as supplied.
         - ``invalid_vault_id`` (400)
-        - ``vault_not_found`` (404)
+        - ``vault_not_found`` (404), ``vault_unavailable`` (503)
         """
         try:
             vault_id = _VAULT_ID_ADAPTER.validate_python(vault_id)
             hashes = _SHA256_LIST_ADAPTER.validate_python(hashes)
-            services = get_vault(vault_id)
+            services = await get_vault(vault_id)
             body = HashCheckRequest(hashes=hashes)
             return serialize(await services.vault_config_service.hash_check(body))
         except (SAGEError, ValueError) as e:
@@ -2392,11 +2398,11 @@ def register_sage_tools(
 
         Error modes:
         - ``invalid_vault_id`` (400)
-        - ``vault_not_found`` (404)
+        - ``vault_not_found`` (404), ``vault_unavailable`` (503)
         """
         try:
             vault_id = _VAULT_ID_ADAPTER.validate_python(vault_id)
-            v = get_vault(vault_id)
+            v = await get_vault(vault_id)
             response = serialize(await v.staging_edges_service.list_staging_edges())
             return {
                 **response,
@@ -2446,7 +2452,7 @@ def register_sage_tools(
 
         Error modes:
         - ``invalid_vault_id`` (400)
-        - ``vault_not_found`` (404)
+        - ``vault_not_found`` (404), ``vault_unavailable`` (503)
         - ``invalid_edge_id`` (400)
         - ``staging_edge_not_found`` (404): already confirmed, already dismissed, or never existed
         - ``invalid_action`` (400): ``detail.known_actions`` names the accepted verbs
@@ -2464,7 +2470,7 @@ def register_sage_tools(
                 request = StagingEdgeConfirmRequest(agent=agent)
             except ValidationError as exc:
                 raise validation_error_envelope(exc, root_model=StagingEdgeConfirmRequest) from exc
-            v = get_vault(vault_id)
+            v = await get_vault(vault_id)
             return serialize(
                 await v.staging_edges_service.update_staging_edge(
                     edge_id, action, agent=request.agent
@@ -2529,13 +2535,13 @@ def register_sage_tools(
 
         Error modes:
         - ``invalid_vault_id`` (400)
-        - ``vault_not_found`` (404)
+        - ``vault_not_found`` (404), ``vault_unavailable`` (503)
         - ``invalid_parameter`` (422): ``limit``, ``offset`` or
           ``response_mode`` out of range.
         """
         try:
             vault_id = _VAULT_ID_ADAPTER.validate_python(vault_id)
-            v = get_vault(vault_id)
+            v = await get_vault(vault_id)
             page = await v.metadata_service.list_pending_metadata(limit, offset, response_mode)
             return {
                 **serialize(page),
@@ -2574,7 +2580,7 @@ def register_sage_tools(
 
         Error modes:
         - ``invalid_vault_id`` (400)
-        - ``vault_not_found`` (404)
+        - ``vault_not_found`` (404), ``vault_unavailable`` (503)
         - ``invalid_document_id`` (400)
         - ``document_not_found`` (404)
         - ``no_projection`` (404): no stored chunks
@@ -2586,7 +2592,7 @@ def register_sage_tools(
         try:
             vault_id = _VAULT_ID_ADAPTER.validate_python(vault_id)
             document_id = _DOCUMENT_ID_ADAPTER.validate_python(document_id)
-            v = get_vault(vault_id)
+            v = await get_vault(vault_id)
             body = ReprocessingRequest(reprocessing_decision=reprocessing_decision)
             result = await v.ingestion_service.reabstract(
                 document_id, reprocessing_decision=body.reprocessing_decision
@@ -2630,7 +2636,7 @@ def register_sage_tools(
 
         Error modes:
         - ``invalid_vault_id`` (400)
-        - ``vault_not_found`` (404)
+        - ``vault_not_found`` (404), ``vault_unavailable`` (503)
         - ``invalid_document_id`` (400)
         - ``document_not_found`` (404)
         - ``adapter_not_found``, ``adapter_config_invalid``, ``source_unreadable`` (400)
@@ -2644,7 +2650,7 @@ def register_sage_tools(
         try:
             vault_id = _VAULT_ID_ADAPTER.validate_python(vault_id)
             document_id = _DOCUMENT_ID_ADAPTER.validate_python(document_id)
-            v = get_vault(vault_id)
+            v = await get_vault(vault_id)
             body = ReprocessingRequest(reprocessing_decision=reprocessing_decision)
             result = await v.ingestion_service.recompute_pipeline(
                 document_id, reprocessing_decision=body.reprocessing_decision
@@ -2721,13 +2727,13 @@ def register_sage_tools(
 
         Error modes:
         - ``invalid_vault_id`` (400)
-        - ``vault_not_found`` (404)
+        - ``vault_not_found`` (404), ``vault_unavailable`` (503)
         - ``pipeline_work_in_flight`` (409): retry once drained
         - ``vault_migration_in_flight`` (409): another ``migrate_vault`` is running
         """
         try:
             vault_id = _VAULT_ID_ADAPTER.validate_python(vault_id)
-            v = get_vault(vault_id)
+            v = await get_vault(vault_id)
             if v.maintenance_service is None:
                 raise RuntimeError(
                     f"Vault {vault_id!r} was initialized without a "
@@ -2767,14 +2773,14 @@ def register_sage_tools(
 
         Error modes:
         - ``invalid_vault_id`` (400)
-        - ``vault_not_found`` (404)
+        - ``vault_not_found`` (404), ``vault_unavailable`` (503)
         - ``chain_nonlinear``: a report row, not an error, so one forked chain
           does not mask drift elsewhere
         - Graph-store query failures (500): infrastructure; retrying is appropriate
         """
         try:
             vault_id = _VAULT_ID_ADAPTER.validate_python(vault_id)
-            v = get_vault(vault_id)
+            v = await get_vault(vault_id)
             if v.maintenance_service is None:
                 raise RuntimeError(
                     f"Vault {vault_id!r} was initialized without a "
@@ -2824,7 +2830,7 @@ def register_sage_tools(
 
         Error modes:
         - ``invalid_vault_id`` (400)
-        - ``vault_not_found`` (404)
+        - ``vault_not_found`` (404), ``vault_unavailable`` (503)
         - ``invalid_document_id`` (400): an entry in ``document_ids``
         - ``document_scope_unmatched`` (404): ``detail.unmatched_ids`` lists every such id
         - ``vault_source_store_refused`` (502): resolve it at the store before retrying
@@ -2838,7 +2844,7 @@ def register_sage_tools(
                 # at least one id -- so an empty scope is refused here by the
                 # same rule, and naming the same parameter, as on the REST body.
                 SourceFileIntegrityRequest(document_ids=document_ids)
-            v = get_vault(vault_id)
+            v = await get_vault(vault_id)
             if v.maintenance_service is None:
                 raise RuntimeError(
                     f"Vault {vault_id!r} was initialized without a "
@@ -2893,7 +2899,7 @@ def register_sage_tools(
         - 400: ``ambiguous_ingest_source``, ``missing_ingest_source``
         - 400: ``restore_source_not_absolute``, ``restore_provenance_mismatch``
         - 400: ``source_digest_mismatch``, ``vault_source_path_refused``
-        - ``vault_not_found`` (404)
+        - ``vault_not_found`` (404), ``vault_unavailable`` (503)
         - 404: ``document_not_found``, ``source_file_not_found``, ``restore_target_unresolved``
         - 409: ``source_path_shared``, ``transfer_not_staged``, ``vault_migration_in_flight``
         - 410: ``transfer_token_invalid``
@@ -2907,7 +2913,7 @@ def register_sage_tools(
                 document_id = _DOCUMENT_ID_ADAPTER.validate_python(document_id)
             if sha256 is not None:
                 sha256 = _SHA256_ADAPTER.validate_python(sha256)
-            v = get_vault(vault_id)
+            v = await get_vault(vault_id)
             if v.maintenance_service is None:
                 raise RuntimeError(
                     f"Vault {vault_id!r} was initialized without a "
@@ -2964,14 +2970,14 @@ def register_sage_tools(
 
         Error modes:
         - ``invalid_vault_id`` (400)
-        - ``vault_not_found`` (404)
+        - ``vault_not_found`` (404), ``vault_unavailable`` (503)
         - ``reabstract_already_in_flight`` (409)
         - ``vault_migration_in_flight`` (409): retry once ``migrate_vault`` has returned
         - ``RuntimeError``: the vault is not wired for abstraction; a deployed vault always is
         """
         try:
             vault_id = _VAULT_ID_ADAPTER.validate_python(vault_id)
-            v = get_vault(vault_id)
+            v = await get_vault(vault_id)
             if v.maintenance_service is None:
                 raise RuntimeError(
                     f"Vault {vault_id!r} was initialized without a "
@@ -3008,12 +3014,12 @@ def register_sage_tools(
 
         Error modes:
         - ``invalid_vault_id`` (400)
-        - ``vault_not_found`` (404)
+        - ``vault_not_found`` (404), ``vault_unavailable`` (503)
         - ``ValueError``: ``cleanup_older_than_days`` is negative
         """
         try:
             vault_id = _VAULT_ID_ADAPTER.validate_python(vault_id)
-            v = get_vault(vault_id)
+            v = await get_vault(vault_id)
             if v.maintenance_service is None:
                 raise RuntimeError(
                     f"Vault {vault_id!r} was initialized without a "
@@ -3045,7 +3051,7 @@ def register_sage_tools(
 
         Error modes:
         - ``invalid_vault_id`` (400)
-        - ``vault_not_found`` (404)
+        - ``vault_not_found`` (404), ``vault_unavailable`` (503)
         - ``vault_config_validation_error`` (400): stored configuration failed validation
         - ``vault_migration_in_flight``, ``pipeline_work_in_flight`` (409): a migration, ingest,
           recompute, restore, ``update_lifecycles``, ``update_metadata`` or
@@ -3056,7 +3062,7 @@ def register_sage_tools(
             # ``get_vault`` raises ``VaultNotFoundError`` when ``vault_id`` is
             # not registered; the ``except`` block below routes it through
             # ``error_response`` as the ``vault_not_found`` envelope.
-            get_vault(vault_id)
+            await get_vault(vault_id)
             # The registry service is resolved through its call-time getter;
             # see ``register_sage_tools``' docstring for the rationale.
             report = await get_vault_registry_service().reload_vault(vault_id)
@@ -3146,7 +3152,7 @@ def register_sage_tools(
 
         Error modes:
         - ``invalid_vault_id`` (400)
-        - ``vault_not_found`` (404)
+        - ``vault_not_found`` (404), ``vault_unavailable`` (503)
         - ``assertions_not_configured`` (400): no ``retrieval_health.assertions_file`` entry
         - ``assertions_file_invalid`` (400): malformed, wrongly structured, or
           outside ``storage_root``
@@ -3157,7 +3163,7 @@ def register_sage_tools(
         """
         try:
             vault_id = _VAULT_ID_ADAPTER.validate_python(vault_id)
-            v = get_vault(vault_id)
+            v = await get_vault(vault_id)
             report = await v.utilities_service.eval_retrieval()
             return serialize(report)
         except (SAGEError, ValueError) as e:
@@ -3196,7 +3202,7 @@ def register_sage_tools(
         Error modes:
         - ``invalid_vault_id``, ``invalid_document_id`` (400)
         - ``path_traversal_denied``, ``output_path_invalid`` (400): see above
-        - ``vault_not_found`` (404)
+        - ``vault_not_found`` (404), ``vault_unavailable`` (503)
         - ``document_not_found`` (404)
         - ``no_projection`` (404): e.g. ingestion failed mid-pipeline
         - ``caller_filesystem_unavailable`` (501): cloud profile
@@ -3204,7 +3210,7 @@ def register_sage_tools(
         try:
             vault_id = _VAULT_ID_ADAPTER.validate_python(vault_id)
             document_id = _DOCUMENT_ID_ADAPTER.validate_python(document_id)
-            v = get_vault(vault_id)
+            v = await get_vault(vault_id)
             response = await v.utilities_service.export_projection(document_id, output_path)
             return serialize(response)
         except (SAGEError, ValueError) as e:

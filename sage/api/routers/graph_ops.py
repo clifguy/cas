@@ -9,7 +9,7 @@
 from fastapi import APIRouter, Depends
 
 from sage.api.dependencies import get_graph_ops_service, get_vault_id
-from sage.api.response_docs import boundary_400, invalid_parameter_422
+from sage.api.response_docs import boundary_400, invalid_parameter_422, vault_unavailable_503
 from sage.api.wire_route import WireRoute
 from sage.models.schemas import (
     BulkLinkRequest,
@@ -53,6 +53,7 @@ router = APIRouter(route_class=WireRoute, tags=["Graph Operations"])
             ),
         },
         422: invalid_parameter_422(),
+        503: vault_unavailable_503(),
     },
 )
 async def create_edges(
@@ -79,6 +80,7 @@ async def create_edges(
             ),
         },
         422: invalid_parameter_422(),
+        503: vault_unavailable_503(),
     },
 )
 async def unlink(
@@ -109,6 +111,7 @@ async def unlink(
                 "lists the registered vaults."
             ),
         },
+        503: vault_unavailable_503(),
     },
 )
 async def check_preconditions(
@@ -140,6 +143,7 @@ async def check_preconditions(
             ),
         },
         422: invalid_parameter_422(),
+        503: vault_unavailable_503(),
     },
 )
 async def traverse(
@@ -168,6 +172,7 @@ async def traverse(
             ),
         },
         422: invalid_parameter_422(),
+        503: vault_unavailable_503(),
     },
 )
 async def chain(

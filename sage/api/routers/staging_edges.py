@@ -11,7 +11,7 @@ POST /sage_vaults/{vault_id}/staging-edges/{edge_id}/dismiss -- delete (BE-012);
 from fastapi import APIRouter, Body, Depends
 
 from sage.api.dependencies import get_staging_edges_service, get_vault_id
-from sage.api.response_docs import boundary_400, invalid_parameter_422
+from sage.api.response_docs import boundary_400, invalid_parameter_422, vault_unavailable_503
 from sage.api.wire_route import WireRoute
 from sage.models.schemas import (
     EdgeIdStr,
@@ -40,6 +40,7 @@ router = APIRouter(route_class=WireRoute, tags=["staging_edges"])
                 "lists the registered vaults."
             ),
         },
+        503: vault_unavailable_503(),
     },
 )
 async def list_staging_edges(
@@ -94,6 +95,7 @@ _STAGING_CONFIRM_422 = (
         404: _STAGING_EDGE_NOT_FOUND_404,
         409: _STAGING_CONFIRM_409,
         422: invalid_parameter_422(_STAGING_CONFIRM_422),
+        503: vault_unavailable_503(),
     },
 )
 async def update_staging_edge(
@@ -127,6 +129,7 @@ async def update_staging_edge(
         },
         409: _STAGING_CONFIRM_409,
         422: invalid_parameter_422(_STAGING_CONFIRM_422),
+        503: vault_unavailable_503(),
     },
 )
 async def confirm_staging_edge(
@@ -160,6 +163,7 @@ async def confirm_staging_edge(
                 "lists the registered vaults."
             ),
         },
+        503: vault_unavailable_503(),
     },
 )
 async def dismiss_staging_edge(

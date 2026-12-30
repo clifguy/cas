@@ -129,7 +129,7 @@ async def test_a_vault_with_no_stored_configuration_outlives_its_ingest(
         return False
 
     async def act():
-        return await (service.list_vaults() if how == "list" else _replace(how, service, old))
+        return await (service.vault_list() if how == "list" else _replace(how, service, old))
 
     seam = Seam(monkeypatch, old.graph_store, "insert_document")
     async with seam.holding(old.ingestion_service.ingest(IngestRequest(**REQUEST))) as writer:
@@ -140,7 +140,7 @@ async def test_a_vault_with_no_stored_configuration_outlives_its_ingest(
             torn_down.setattr(old.graph_store, "storage_present", gone)
             refused = await outcome(act())
         if how == "list":
-            assert refused == []
+            assert (refused.vaults, refused.unavailable_vaults) == ([], [])
             assert "eviction deferred" in caplog.text
             assert "Registry reconcile" not in caplog.text
         else:
@@ -152,7 +152,10 @@ async def test_a_vault_with_no_stored_configuration_outlives_its_ingest(
 
     monkeypatch.setattr(old.graph_store, "storage_present", gone)
     ended = await outcome(act())
-    assert ended == [] if how == "list" else isinstance(ended, VaultNotFoundError)
+    if how == "list":
+        assert (ended.vaults, ended.unavailable_vaults) == ([], [])
+    else:
+        assert isinstance(ended, VaultNotFoundError)
     assert "test_vault" not in vaults
 
 

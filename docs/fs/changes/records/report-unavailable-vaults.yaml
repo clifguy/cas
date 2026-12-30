@@ -1,0 +1,21 @@
+classification: minor
+category: [capability, caller-adaptation]
+summary: >-
+  The vault listing reports vaults that exist but cannot be served, where it used to
+  leave them out. list_vaults, on the Core API and as an MCP tool, gains
+  unavailable_vaults, each entry an id and a reason code, and inventory_complete, false
+  when the server could not read which vaults exist when it started. A request that
+  names a vault skipped at startup is refused as 503 vault_unavailable, with vault_id
+  and the reason code in detail, where it used to be refused as vault_not_found. Every
+  operation and tool that addresses a vault declares the new code in both API
+  specifications. vaults and count keep their meaning.
+for_callers: >-
+  Treat vault_unavailable as a vault that exists and needs an operator: do not create a
+  replacement, and do not retry until the server has been repaired and restarted. Code
+  that recognised such a vault by vault_not_found must accept the new code as well.
+  Before concluding that a vault does not exist, check that it is in neither vaults nor
+  unavailable_vaults and that inventory_complete is true. Even then, a vault that another
+  process added after the server started, or removed and put back while it was being
+  served, stays unlisted until a restart. The reason codes are
+  configuration_missing, configuration_invalid, storage_outdated, load_failed,
+  storage_absent and storage_error; the server log carries the failure itself.

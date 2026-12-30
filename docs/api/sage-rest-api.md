@@ -151,6 +151,21 @@ user's own consent; it needs the operator to consent it for the tenant.
 
 ---
 
+### 1.4 When a vault cannot be served
+
+`GET /sage_vaults` lists the vaults being served in `vaults`, and those that
+exist but cannot be served in `unavailable_vaults`, each with a `reason` code.
+`inventory_complete` is false when the server could not read which vaults exist.
+A request naming a vault that was skipped when the server started is refused as
+`vault_unavailable` (503), with the same code in `detail.reason`.
+
+Such a vault needs repair by the SAGE operator. Do not create a replacement.
+A vault in neither list, with `inventory_complete` true, is one this server does
+not know of. One that another process added after the server started, or removed
+and put back while it was being served, stays unlisted until the server restarts.
+
+---
+
 ## 2. Maturity
 
 Be aware of where this surface is proven before you depend on it. Coverage is

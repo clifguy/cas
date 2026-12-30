@@ -1294,9 +1294,9 @@ resolve_probe_vault() {
   [ -n "$(get_result vault_load)" ] && return 0
   http_get "$SAGE_BASE_URL/sage_vaults" "$AUTH_TOKEN"
   [ "$HTTP_CODE" = 200 ] || return 0
-  PROBE_VAULT_ID="$(printf '%s' "$HTTP_BODY" \
-    | grep -oE '"id"[[:space:]]*:[[:space:]]*"[^"]*"' | head -1 \
-    | sed -E 's/.*"([^"]*)"$/\1/')"
+  local ids
+  ids="$(vault_ids)" || return 0
+  PROBE_VAULT_ID="${ids%%$'\n'*}"
   return 0
 }
 

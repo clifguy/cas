@@ -23,7 +23,7 @@ from sage.api.dependencies import (
     get_vault_registry_service,
     get_vault_services,
 )
-from sage.api.response_docs import boundary_400, invalid_parameter_422
+from sage.api.response_docs import boundary_400, invalid_parameter_422, vault_unavailable_503
 from sage.api.wire_route import WireRoute
 from sage.mcp_init import SAGEServices
 from sage.models.schemas import (
@@ -104,6 +104,7 @@ async def _format_reabstract_stream(
                 "on this vault. Detail carries `vault_id` and the time it started."
             ),
         },
+        503: vault_unavailable_503(),
     },
 )
 async def migrate_vault(
@@ -146,15 +147,12 @@ async def migrate_vault(
                 "`vault_id`; retry once the running call has returned."
             ),
         },
-        503: {
-            "model": ErrorResponse,
-            "description": (
-                "`vault_schema_busy`: the vault's storage schema needs a change that "
-                "could not take its locks while the vault is in use. Nothing was changed "
-                "and the vault keeps serving from its current services; the same "
-                "request may succeed on a later attempt. Detail carries `vault_id`."
-            ),
-        },
+        503: vault_unavailable_503(
+            "`vault_schema_busy`: the vault's storage schema needs a change that "
+            "could not take its locks while the vault is in use. Nothing was changed "
+            "and the vault keeps serving from its current services; the same "
+            "request may succeed on a later attempt. Detail carries `vault_id`."
+        ),
     },
 )
 async def reload_vault(
@@ -176,6 +174,7 @@ async def reload_vault(
                 "`detail.available_vaults` lists the registered vaults."
             ),
         },
+        503: vault_unavailable_503(),
     },
 )
 async def detect_drift(
@@ -220,6 +219,7 @@ async def detect_drift(
             ),
         },
         422: invalid_parameter_422(),
+        503: vault_unavailable_503(),
     },
 )
 async def reabstract_deferred(
@@ -260,6 +260,7 @@ async def reabstract_deferred(
             ),
         },
         422: invalid_parameter_422(),
+        503: vault_unavailable_503(),
     },
 )
 async def optimize_content_store(
@@ -297,14 +298,11 @@ async def optimize_content_store(
                 "`detail.store_status` carries the status it declined with."
             ),
         },
-        503: {
-            "model": ErrorResponse,
-            "description": (
-                "`vault_source_store_unavailable`: the vault-source store declined to "
-                "serve the operation just now -- throttling, or a transient backend "
-                "signal. The same request may succeed on a later attempt."
-            ),
-        },
+        503: vault_unavailable_503(
+            "`vault_source_store_unavailable`: the vault-source store declined to "
+            "serve the operation just now -- throttling, or a transient backend "
+            "signal. The same request may succeed on a later attempt."
+        ),
         422: invalid_parameter_422(),
     },
 )
@@ -402,15 +400,12 @@ async def verify_vault_source_files(
                 "retrying; `detail.store_status` carries the status it declined with."
             ),
         },
-        503: {
-            "model": ErrorResponse,
-            "description": (
-                "`vault_source_store_unavailable`: the vault-source store declined to "
-                "serve the operation just now -- throttling, a transient backend "
-                "signal, an upload session it expired. The same request may succeed "
-                "on a later attempt."
-            ),
-        },
+        503: vault_unavailable_503(
+            "`vault_source_store_unavailable`: the vault-source store declined to "
+            "serve the operation just now -- throttling, a transient backend "
+            "signal, an upload session it expired. The same request may succeed "
+            "on a later attempt."
+        ),
         422: invalid_parameter_422(),
     },
 )

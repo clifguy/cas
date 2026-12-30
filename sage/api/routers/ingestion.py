@@ -29,7 +29,7 @@ from sage.api.errors import (
     translate_validation_error,
     undeclared_entry_key_error,
 )
-from sage.api.response_docs import boundary_400, invalid_parameter_422
+from sage.api.response_docs import boundary_400, invalid_parameter_422, vault_unavailable_503
 from sage.api.wire_route import WireRoute
 from sage.mcp_init import SAGEServices
 from sage.models.schemas import (
@@ -502,17 +502,14 @@ def _codes_and_tags_conflict(
                 "retrying; `detail.store_status` carries the status it declined with."
             ),
         },
-        503: {
-            "model": ErrorResponse,
-            "description": (
-                "`vault_source_store_unavailable`: the vault-source store declined to "
-                "serve the operation just now -- throttling, a transient backend "
-                "signal, an upload session it expired. The same request may succeed "
-                "on a later attempt. A `force: true` re-ingest also answers this when other "
-                "work on the document was accepted before each of its writes: the document's "
-                "content and metadata were not changed, and the same call may be retried."
-            ),
-        },
+        503: vault_unavailable_503(
+            "`vault_source_store_unavailable`: the vault-source store declined to "
+            "serve the operation just now -- throttling, a transient backend "
+            "signal, an upload session it expired. The same request may succeed "
+            "on a later attempt. A `force: true` re-ingest also answers this when other "
+            "work on the document was accepted before each of its writes: the document's "
+            "content and metadata were not changed, and the same call may be retried."
+        ),
     },
 )
 async def ingest(
@@ -597,6 +594,7 @@ async def ingest(
                 "in an entry is refused as `undeclared_key` (400) instead."
             ),
         ),
+        503: vault_unavailable_503(),
     },
 )
 async def bulk_ingest_document_upload(

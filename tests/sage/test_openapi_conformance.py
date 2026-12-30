@@ -2096,12 +2096,32 @@ def test_path_shape_detectors_have_teeth():
 def _store_refusal_statuses(responses: dict) -> set[str]:
     """The 502 and 503 an operation declares for the vault-source store.
 
-    A 503 whose text is about the vault's own schema being busy, and not about
-    the store, is a different refusal and has no 502 beside it.
+    Told by the code each names, since a 503 also answers for refusals that
+    are not the store's and have no 502 beside them.
     """
-    unavailable = (responses.get("503") or {}).get("description") or ""
-    other = "vault_schema_busy" in unavailable and "vault_source_store" not in unavailable
-    return set(responses) & ({"502"} if other else {"502", "503"})
+    codes = {"502": "vault_source_store_refused", "503": "vault_source_store_unavailable"}
+    return {
+        status
+        for status, code in codes.items()
+        if code in ((responses.get(status) or {}).get("description") or "")
+    }
+
+
+@pytest.mark.parametrize(
+    "declared, expected",
+    [
+        ({"502": "`vault_source_store_refused`"}, {"502"}),
+        ({"503": "`vault_source_store_unavailable`"}, {"503"}),
+        ({"502": "`vault_source_store_refused`", "503": "`vault_unavailable`"}, {"502"}),
+        ({"503": "`vault_unavailable`"}, set()),
+    ],
+)
+def test_a_lone_store_status_is_seen_beside_another_503(
+    declared: dict[str, str], expected: set[str]
+) -> None:
+    """The pairing check still sees half a pair when the other status is something else."""
+    responses = {status: {"description": text} for status, text in declared.items()}
+    assert _store_refusal_statuses(responses) == expected
 
 
 def test_store_refusal_operations_each_declare_both_not_one(live_openapi: dict):
@@ -2127,6 +2147,14 @@ def test_store_refusal_operations_each_declare_both_not_one(live_openapi: dict):
     assert not lopsided, (
         f"operations declaring one store-refusal status but not the pair: {lopsided}"
     )
+    paired = [
+        operation
+        for methods in (live_openapi.get("paths") or {}).values()
+        for operation in methods.values()
+        if isinstance(operation, dict)
+        and len(_store_refusal_statuses(operation.get("responses") or {})) == 2
+    ]
+    assert paired, "no operation names both store codes, so the check above read nothing"
 
 
 def test_precondition_operation_names_document_id_throughout(sage_core_spec):
