@@ -190,11 +190,21 @@ def test_unlabelled_text_is_kept_when_only_the_instruction_does_not_fit(hybrid):
     assert "abstraction_prompt_budget" in request.evidence.limitations
 
 
+def test_text_that_does_not_all_fit_is_kept_from_the_whole_source():
+    package = evidence(texts=[f"entry {i:02} {'detail ' * 20}" for i in range(40)])
+    assert len(package.selected) == 40
+    request = abstraction_request(package, VaultAbstractionConfig(max_input_tokens=6_000))
+    kept = [i for i in range(40) if f"entry {i:02}" in request.text]
+    assert 1 < len(kept) < 30
+    assert min(kept) < 10 and max(kept) >= 30
+
+
 def test_the_instruction_forbids_only_values_that_are_not_supplied():
     """A labelled field can also hold authored text whose quantities must survive."""
     from sage.adapters.abstraction_prompt import VALUE_KINDS_INSTRUCTION
 
     assert "Do not state or guess a value you are not given." in VALUE_KINDS_INSTRUCTION
+    assert "Describe the field by what it records" in VALUE_KINDS_INSTRUCTION
     prose = "Revenue rose 14% in 2025."
     request = abstraction_request(typed_evidence((prose, 12)), VaultAbstractionConfig())
     assert "(numbers)" in request.text
@@ -226,7 +236,9 @@ async def test_evaluation_scripts_send_and_record_the_production_prompt(name, tm
     for case, _, package in cases(include_packages=True):
         if package is None:
             continue
-        expected = abstraction_request(package, VaultAbstractionConfig()).text
+        hybrid = name == "hybrid_description"
+        request = abstraction_request(package, VaultAbstractionConfig(hybrid_description=hybrid))
+        expected = request.provider_text if hybrid else request.text
         system = _format_system_prompt(None, bounded=True, value_kinds=expected.names_value_kinds)
         assert recorded[case]["system"] == system
         assert recorded[case]["user"] == wrap_source_document(expected)

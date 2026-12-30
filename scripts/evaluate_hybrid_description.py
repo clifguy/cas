@@ -27,15 +27,16 @@ from scripts.evaluate_abstraction_faithfulness import cases
 
 
 async def evaluate(provider, output: Path, repeats: int) -> None:
+    config = VaultAbstractionConfig(hybrid_description=True)
     records = []
     try:
         for name, old_text, package in cases(include_packages=True):
-            request = abstraction_request(package, VaultAbstractionConfig()) if package else None
+            request = abstraction_request(package, config) if package else None
             budget = prepare_publication(package, request, 1500) if package else None
             authored = (
                 old_text.authored_text if isinstance(old_text, BoundedEvidenceText) else old_text
             )
-            text = request.text if request else authored
+            text = request.provider_text if request else authored
             target = min(225, budget.prose_tokens) if budget else 225
             for repeat in range(repeats):
                 started = time.monotonic()
@@ -53,7 +54,7 @@ async def evaluate(provider, output: Path, repeats: int) -> None:
                 system = _format_system_prompt(
                     None,
                     bounded=request is not None,
-                    value_kinds=request is not None and request.text.names_value_kinds,
+                    value_kinds=request is not None and request.provider_text.names_value_kinds,
                 )
                 user = wrap_source_document(text)
                 records.append(
