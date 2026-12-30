@@ -3,14 +3,15 @@
 import re
 from dataclasses import asdict, dataclass, replace
 from itertools import combinations
+from time import perf_counter
 
 from sage.adapters.interfaces import LEGACY_DOCUMENT_HEADER_CHUNK_INDEX
 from sage.models.schemas import DocumentSummary
 from sage.services.retrieval import RankingSettings, RetrievalService
 from sage.utils.date_parsing import parse_document_date
-from scripts.retrieval_evaluation.experiment import Mode
+from scripts.retrieval_evaluation.experiment import Mode, score
 
-from . import analysis, baseline
+from . import analysis, baseline, reranking
 from .copying import copy_population
 from .custody import encode, write_new
 from .experiments import RunContext
@@ -57,16 +58,16 @@ def _rule(value):
     return NewestFirst(**value)
 
 
-def parse_variants(rows, limit):
+def parse_variants(rows, limit, optional=False):
     """Every variant by name, the control first."""
-    _require(isinstance(rows, list) and rows)
+    _require(isinstance(rows, list) and (rows or optional))
     variants = {CONTROL: Variant()}
     for row in rows:
         _require(isinstance(row, dict))
         changed = dict(row)
         name = changed.pop("name", None)
         _require(isinstance(name, str) and re.fullmatch("[a-z0-9-]{1,40}", name))
-        _require(name not in variants)
+        _require(name not in variants and name != reranking.ARM)
         rule = _rule(changed.pop("newest_first")) if "newest_first" in changed else None
         for key, value in changed.items():
             _require(
@@ -82,7 +83,7 @@ def parse_variants(rows, limit):
 
 def validate(settings, rows):
     options = settings.parameters
-    _require(set(options) == {"limit", "cutoffs", "variants"})
+    _require(set(options) - {"rerank"} == {"limit", "cutoffs", "variants"})
     stripped = [{k: v for k, v in row.items() if k != "newest_first"} for row in rows]
     approved = baseline.validate_requests(settings, stripped)
     _require(10 in options["cutoffs"])
@@ -91,7 +92,12 @@ def validate(settings, rows):
             group = row["newest_first"]
             _require(isinstance(group, list) and all(isinstance(i, str) for i in group))
             _require(len(set(group)) == len(group) >= 2 and set(group) <= set(query.targets))
-    return approved, parse_variants(options["variants"], options["limit"])
+    limit = options["limit"]
+    if "rerank" not in options:
+        return approved, parse_variants(options["variants"], limit), None
+    variants = parse_variants(options["variants"], limit, optional=True)
+    whole_vault = settings.population is None
+    return approved, variants, reranking.parse(options["rerank"], variants, limit, whole_vault)
 
 
 def dated(document):
@@ -215,6 +221,20 @@ def _service(variant, pool, provider, config):
     )
 
 
+class _Kept:
+    """A service that keeps its last results and how long they took."""
+
+    def __init__(self, service):
+        self._service = service
+
+    async def discover(self, request):
+        started = perf_counter()
+        response = await self._service.discover(request)
+        self.seconds = perf_counter() - started
+        self.hits = response.results
+        return response
+
+
 async def _dates(service, ids):
     found = {}
     for key in ids:
@@ -259,25 +279,25 @@ def _values(evidence, name, cutoffs):
     return values
 
 
-def compare(scored, variants, cutoffs):
-    """Pair each variant with the control, by query type. Nothing is chosen."""
+def compare(scored, variants, cutoffs, against=CONTROL):
+    """Pair each variant with one of them, by query type. Nothing is chosen."""
     types = {}
     for kind, key, evidence in scored:
         types.setdefault(kind, {})[key] = {n: _values(evidence, n, cutoffs) for n in variants}
     result = {}
     for kind, queries in types.items():
         result[kind] = {}
-        metrics = {m: None for q in queries.values() for m in q[CONTROL]}
+        metrics = {m: None for q in queries.values() for m in q[against]}
         for name in variants:
-            if name == CONTROL:
+            if name == against:
                 continue
             result[kind][name] = {}
             for metric in metrics:
-                asked = {k: q for k, q in queries.items() if metric in q[CONTROL]}
+                asked = {k: q for k, q in queries.items() if metric in q[against]}
                 both = {
-                    k: (q[CONTROL][metric], q[name][metric])
+                    k: (q[against][metric], q[name][metric])
                     for k, q in asked.items()
-                    if None not in (q[CONTROL][metric], q[name][metric])
+                    if None not in (q[against][metric], q[name][metric])
                 }
                 result[kind][name][metric] = analysis.compare(
                     {k: v[0] for k, v in both.items()}, {k: v[1] for k, v in both.items()}
@@ -288,10 +308,14 @@ def compare(scored, variants, cutoffs):
 async def ranking_variants(context: RunContext):
     settings = context.settings
     options = settings.parameters
-    approved, variants = validate(settings, context.queries)
+    approved, variants, rerank = validate(settings, context.queries)
     folder = context.log._path.parent
     config, total = await baseline._configuration(context, folder)
     ids = [d["id"] for d in context.population.documents]
+    if rerank:
+        # A missing model should fail before the vault is copied.
+        memory = {"before_loading": reranking.peak_mib()}
+        reranker = reranking.load(rerank.model)
     provider = baseline.make_provider(settings.model)
     server = await context.server.create_database("stored", await source_locale(context.source))
     copy = await copy_population(
@@ -302,12 +326,15 @@ async def ranking_variants(context: RunContext):
     scored = []
     async with server.pool(settings.vault) as pool:
         services = {name: _service(v, pool, provider, config) for name, v in variants.items()}
+        searched = dict(services)
+        if rerank:
+            searched[rerank.start] = kept = _Kept(services[rerank.start])
         for query, row in zip(approved, context.queries, strict=True):
             filters = baseline.request_filters(query, row, ids, total, context.log)
             if filters is None:
                 continue
             evidence = {"results": {}, "scores": {}}
-            for name, service in services.items():
+            for name, service in searched.items():
                 hits, scores = await baseline.search(
                     service, query, options, filters, modes=[Mode.SERVICE_HYBRID]
                 )
@@ -316,6 +343,20 @@ async def ranking_variants(context: RunContext):
                     {"id": h["id"], "score": h["score"]} for h in hits[Mode.SERVICE_HYBRID]
                 ]
                 evidence["scores"][name] = scores[Mode.SERVICE_HYBRID]
+            if rerank:
+                started = perf_counter()
+                rows, read = reranking.rerank(
+                    reranker, query.text, kept.hits, rerank, config.lifecycle.displacement()
+                )
+                evidence["reranking"] = {
+                    "search_seconds": kept.seconds,
+                    "seconds": perf_counter() - started,
+                    "read": read,
+                }
+                evidence["results"][reranking.ARM] = rows
+                evidence["scores"][reranking.ARM] = score(
+                    [r["id"] for r in rows], query, options["cutoffs"]
+                )
             if "newest_first" in row:
                 dates = await _dates(services[CONTROL], row["newest_first"])
                 evidence["recency"] = {
@@ -324,5 +365,17 @@ async def ranking_variants(context: RunContext):
                 }
             context.log.scored(query.id, evidence)
             scored.append((query.type, query.id, evidence))
-    comparisons = compare(scored, variants, options["cutoffs"])
-    write_new(folder / "comparisons.json", encode(comparisons))
+    cutoffs = options["cutoffs"]
+    names = [*variants, reranking.ARM] if rerank else [*variants]
+    write_new(folder / "comparisons.json", encode(compare(scored, names, cutoffs)))
+    if rerank:
+        memory["whole_run"] = reranking.peak_mib()
+        record = {
+            "settings": asdict(rerank),
+            "token_limit": reranker.token_limit,
+            "peak_memory_mib": memory,
+            "comparisons": compare(
+                scored, [rerank.start, reranking.ARM], cutoffs, against=rerank.start
+            ),
+        }
+        write_new(folder / "reranking.json", encode(record))

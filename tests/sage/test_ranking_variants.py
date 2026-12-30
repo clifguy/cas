@@ -552,7 +552,7 @@ def test_the_guides_example_is_accepted(source):  # noqa: F811
     from scripts.private_evaluation.ranking import validate
 
     guide = (ROOT / "docs/process/private-evaluation.md").read_text()
-    section = guide[guide.index("## 12.") :]
+    section = guide[guide.index("## 12.") : guide.index("## 13.")]
     params, asked = [
         json.loads(block) for block in re.findall(r"```json\n(.*?)```", section, re.DOTALL)
     ]
