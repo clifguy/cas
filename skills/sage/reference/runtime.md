@@ -23,11 +23,19 @@ evidence that the tool exists or is the right one.
 Resolve the requested deployment using configured endpoints and live vault
 inventory. Connected local MCP tools do not imply hosted access. When a vault
 is absent from one deployment, check every other configured deployment before
-reporting it unavailable. Several deployments can appear under look-alike server
+reporting it not found. Several deployments can appear under look-alike server
 names, and a host may show the same display name for more than one. Identify each
 by what its own `list_vaults` returns, never by its name. If those results do not
 tell two deployments apart, or both hold the vault the request names, ask which
 is meant.
+
+A vault missing from the served list is not always absent, and a vault of the same
+name on another deployment is a different vault. When a deployment lists the vault as
+unavailable, report that and stop work on it; do not switch to a namesake unless the
+user chooses it. When a deployment reports an incomplete inventory, the vault may
+exist there unlisted: check the other deployments, and if one serves that name, say
+what could not be ruled out and confirm it is the vault meant before writing to it.
+In neither case create a replacement.
 
 A maintenance surface has no `list_vaults`, so do not pair it with a deployment
 by name either. Confirm the pairing with a read-only maintenance call, such as

@@ -81,6 +81,8 @@ for against the descriptions from `list_vaults`.
   action was only inferred, ask and wait. Apply `reference/writing.md`.
 - **Genuinely ambiguous:** ask. Two plausible vaults is a question, not a
   coin flip.
+- **Best match listed as unavailable:** say so and stop work on that vault. Do
+  not settle for the next-best one. See `reference/runtime.md`.
 
 ## Routing
 
