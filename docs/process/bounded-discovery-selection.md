@@ -346,11 +346,16 @@ Generation consumes the immutable authored `EvidencePackage` captured by shared
 inspection. Its complete selected inputs already contain source context. Prior
 abstracts and other document-surface prose are excluded by construction. The
 provider is given that authored text and the region and field labels that place it,
-and nothing SAGE measured while selecting it. Inspected-value counts, the inspected
-boundary, source hash and processing generation stay in the package, in
-`processing_coverage` and, under hybrid publication, in the quality record's
-`measurements`. Supplied to a model, they come back as statements about the source.
+and nothing SAGE measured while selecting it. The inspected boundary, source hash,
+processing generation and whole-source totals are reported in `processing_coverage`.
+Inspected-value counts for each region and field stay in the retained package; callers
+see them only under hybrid publication, in the quality record's `measurements`.
+Supplied to a model, such facts come back as statements about the source.
 Statements an author makes about processing are ordinary source text and are kept.
+A Word template is a deliberate exception to "authored": its content is mostly its
+styles, so the adapter's projection describes them in a sentence that names the file
+and says how many styles it defines. That text is evidence like the rest of the
+projection. It describes the file, not what SAGE inspected.
 Labels receive the same syntax neutralization as source text.
 
 The protected system instruction asks for one to three sentences on the source's
@@ -361,7 +366,10 @@ evaluation below, not for a deterministic filter on the output.
 
 Authored inputs fit the protected-prompt allowance at deterministic spread
 positions; omitted inputs add `abstraction_prompt_budget` to limited evidence
-coverage. Any limited evidence also reports `selected_authored_evidence_only`.
+coverage. Evidence limited by selection, inspection or that allowance also reports
+`selected_authored_evidence_only`. A run that keeps the served abstract because its
+allowance is spent reports `abstract_not_regenerated_allowance_spent`, and adds nothing
+else to otherwise complete evidence.
 Coverage recorded by an earlier release may carry `abstraction_observation_budget`
 or `selected_authored_and_scoped_computed_evidence_only`, which are no longer issued.
 Admission fences source/selection identity and processing attempt before inference;

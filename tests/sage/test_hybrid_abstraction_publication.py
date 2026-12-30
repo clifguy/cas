@@ -130,6 +130,32 @@ def test_promoted_signature_withholds_candidate_without_inventing_repair():
     assert len(outcome.text.encode()) <= budget.final_bytes
 
 
+@pytest.mark.parametrize("character,kept", [("r", True), ('"', False)])
+def test_a_measurement_too_long_to_publish_is_dropped_whole(character, kept):
+    """Quoting doubles a label of quotation marks, past the published limit."""
+    from dataclasses import replace
+
+    from sage.config import VaultAbstractionConfig
+    from sage.services.abstraction_publication import compose_publication, prepare_publication
+    from sage.services.bounded_abstraction import abstraction_request
+
+    evidence = package()
+    label = character * 512
+    evidence = replace(
+        evidence,
+        observations=tuple(
+            replace(x, region=label, field_path=label) for x in evidence.observations
+        ),
+    )
+    request = abstraction_request(evidence, VaultAbstractionConfig())
+    budget = prepare_publication(evidence, request, 1500)
+    outcome = compose_publication(evidence, request, "Pruning is documented.", budget, 1, {})
+    assert outcome.text == "Pruning is documented."
+    assert bool(outcome.quality.measurements) is kept
+    assert all(label in x for x in outcome.quality.measurements)
+    assert outcome.quality.measurements_limited is not kept
+
+
 def test_fallback_never_clips_an_oversized_authored_unit():
     from sage.services.abstraction_publication import compose_publication
 

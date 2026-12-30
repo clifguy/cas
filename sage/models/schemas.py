@@ -925,8 +925,9 @@ class Document(BaseModel):
         default=None,
         description=(
             "Nullable discovery description of what the source says: generated prose, or, "
-            "under hybrid publication, complete quoted source text when no generated prose "
-            "is admissible. How much of the source it rests on, what SAGE measured, and its "
+            "under hybrid publication, complete quoted units of the source's projected text "
+            "when no generated prose is admissible. How much of the source it rests on, "
+            "what SAGE measured, and its "
             "quality are reported in processing_coverage, and SAGE adds none of them to this "
             "text; an abstract published by an earlier release can still mention them until "
             "it is regenerated. Null when disabled, pending, skipped or unavailable, including "
@@ -1080,8 +1081,9 @@ class DocumentSummary(BaseModel):
         default=None,
         description=(
             "Nullable discovery description of what the source says: generated prose, or, "
-            "under hybrid publication, complete quoted source text when no generated prose "
-            "is admissible. How much of the source it rests on, what SAGE measured, and its "
+            "under hybrid publication, complete quoted units of the source's projected text "
+            "when no generated prose is admissible. How much of the source it rests on, "
+            "what SAGE measured, and its "
             "quality are reported in processing_coverage, and SAGE adds none of them to this "
             "text; an abstract published by an earlier release can still mention them until "
             "it is regenerated. Null when disabled, pending, skipped or unavailable, including "
